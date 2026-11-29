@@ -59,6 +59,7 @@ CHECKS = [
     ("S", "sweep", "no arc sweep flip"),
     ("W", "way", "no way-round flip"),
     ("L", "rev", "no line turned end for end"),
+    ("T", "late", "no held line turned round in the frame after a stop"),
     ("G", "grew", "held radii never grow"),
     ("J", "jumps", "no jump over 50x the pointer"),
     ("X", "stop", "a refused frame changes nothing"),
@@ -297,7 +298,8 @@ def summary(drags, heads):
     noted = [("own", "frames an arc held by a dragged point swept over 90 degrees"),
              ("shrank", "frames a held radius was smaller than it began"),
              ("thru", "frames a line was squeezed through no length"),
-             ("res", "drags that stopped and went on again")]
+             ("res", "drags that stopped and went on again"),
+             ("mir", "held lines that ended a drag pointing the other way from their start, a frame having turned them round at length")]
     lines.append("Noted, not judged: " + "; ".join(
         f"{sum(d.n(f) for d in drags.values())} {what}" for f, what in noted) + ".")
     unopened = [h for h in heads if " LOAD" in h]

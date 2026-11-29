@@ -19,6 +19,7 @@
 //! | `S` | **no arc sweep flip**: an arc the drag doesn't hold by a point swept over 90° more or less in one frame (a short arc become a near-full circle with every row still met) |
 //! | `W` | **no way-round flip**: a tangency changed side, a signed distance changed sign, or a Parallel, Perpendicular or Angle pair turned round (not by a line it is measured along that was squeezed through no length, or turned end for end and counted as `L`: that flip is the line's) |
 //! | `L` | a line the drag doesn't hold by an end turned end for end in one frame (not one squeezed through no length at the pointer's pace: see [`TURNED_SHARE`]) |
+//! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`TURNED_SHARE`] of its length as the drag began), at any pace: the drag's own rule doesn't loosen as the pointer goes on past a stop (#526) |
 //! | `G` | **held radii**: an arc or circle the drag doesn't move grew (more than [`HELD`] of its radius as the drag began) |
 //! | `J` | **no jump**: a point, or the radius of a circle the drag moves, moved more than [`JUMP`] (50) times as far as the pointer did since the last accepted frame |
 //! | `X` | **the stop rule**: a refused frame changed geometry (a drag that can't go on stops at the last shape that went) |
@@ -28,8 +29,11 @@
 //!
 //! Noted, not judged: an arc the drag holds by a point sweeping over 90° in a frame (`own`:
 //! its own end taken round), held radii that shrank (`shrank`: a drag that lands may shrink
-//! one), a line squeezed through no length (`thru`), and a drag that stopped and went on again
-//! (`res`).
+//! one), a line squeezed through no length (`thru`), a drag that stopped and went on again
+//! (`res`), and the lines the drag doesn't hold by an end that end it pointing the other way
+//! from how they began (its end length over [`TURNED_SHARE`] of its start) and that one frame
+//! turned the other way round with both lengths over [`TURNED_SHARE`] of it (`mir`, at any
+//! pace: not a linkage's arm turned right round frame by frame, nor a line squeezed short).
 //!
 //! [`corpus_sweep`] prints one `D` line per drag: the record `scripts/solver-bar/corpus.py`
 //! runs, judges against `corpus-baseline.txt` and diffs between two builds.
@@ -513,6 +517,11 @@ struct Outcome {
     own_sweeps: usize,
     ways: usize,
     reversed: usize,
+    /// Lines turned round in the first frame that went after a stop (`T`).
+    late: usize,
+    /// Held lines that end the drag pointing the other way from how they began, one frame
+    /// having turned them the other way round at length.
+    mirrored: usize,
     through: usize,
     grew: usize,
     shrank: usize,
@@ -541,6 +550,7 @@ impl Outcome {
             (self.sweeps > 0, 'S'),
             (self.ways > 0, 'W'),
             (self.reversed > 0, 'L'),
+            (self.late > 0, 'T'),
             (self.grew > 0, 'G'),
             (self.jumps > 0, 'J'),
             (self.stop_moved > 0, 'X'),
@@ -581,12 +591,18 @@ fn digest(state: &State) -> u64 {
 
 /// Drag `id` of `base` (a curve whole, or a point) along path `k`, judging every frame.
 fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
+    sweep_with(base, &[id], k, trace)
+}
+
+/// [`sweep_one`] of `ids[0]`, with the rest of `ids` dragged along in the same drag (the path
+/// sized and aimed by the first alone).
+fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outcome {
     let mut out = Outcome::default();
     let mut ed = Editor::new(base.clone());
-    let ids = [id];
+    let ids = ids.to_vec();
     let dragged: Vec<Param> = ed
         .doc
-        .defining_points(ids)
+        .defining_points(ids.iter().copied())
         .into_iter()
         .flat_map(Param::point)
         .collect();
@@ -603,7 +619,11 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
                 .fold(0.0, f64::max);
         (middle, size)
     };
-    let (middle, mut size) = extent(&start.points);
+    let (middle, mut size) = if ids.len() == 1 {
+        extent(&start.points)
+    } else {
+        extent(&Watch::new(&ed.doc, &ids[..1]).state(&ed.doc).points)
+    };
     if size.is_nan() || size <= 0.0 {
         let all: Vec<DVec2> = ed
             .doc
@@ -620,7 +640,7 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
     }
     let grabbed: Vec<DVec2> = ed
         .doc
-        .defining_points(ids)
+        .defining_points(ids[..1].iter().copied())
         .into_iter()
         .filter_map(|p| ed.doc.point(p).ok())
         .collect();
@@ -644,6 +664,7 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
     let mut applied = DVec2::ZERO;
     let mut last = start.clone();
     let mut stopped = false;
+    let mut jumped: Vec<bool> = Vec::new();
     for (n, &target) in path.iter().enumerate() {
         let n = n + 1;
         let went = ed.drag(&ids, target - applied, &dragged);
@@ -669,7 +690,8 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
             }
             continue;
         }
-        if std::mem::take(&mut stopped) {
+        let resumed = std::mem::take(&mut stopped);
+        if resumed {
             out.resumes += 1;
         }
         let travel = (target - applied).length();
@@ -766,6 +788,7 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
         // `TURNED_SHARE`), or turned end for end, and counted (`L`) where the drag doesn't
         // hold it.
         let mut turned_round = vec![false; watch.lines.len()];
+        jumped.resize(watch.lines.len(), false);
         for (i, &(line, [a, b], moved)) in watch.lines.iter().enumerate() {
             let (was, is) = (
                 last.points[b] - last.points[a],
@@ -775,11 +798,24 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
                 continue;
             }
             let began = start.points[a].distance(start.points[b]);
+            let long = was.length().min(is.length()) > TURNED_SHARE * began;
+            jumped[i] |= long;
+            if resumed && !moved && long {
+                out.late += 1;
+                fail(
+                    &mut first,
+                    out.late,
+                    format!("frame {n}: {line} turned round after a stop, {was:?} to {is:?}"),
+                );
+            }
             let turned = was.length().min(is.length()) > TURNED_SHARE * began
                 && was.distance(is) > TURNED_PACE * travel;
             if !turned {
                 turned_round[i] = true;
                 out.through += 1;
+                if trace {
+                    println!("  frame {n}: {line} squeezed through, {was:?} to {is:?}");
+                }
             } else if !moved {
                 turned_round[i] = true;
                 out.reversed += 1;
@@ -828,6 +864,21 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
     let moved = last != start;
     let committed = ed.commit("Move");
     let end = watch.state(&ed.doc);
+    out.mirrored = watch
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(_, [a, b], moved))| {
+            let (was, is) = (
+                start.points[b] - start.points[a],
+                end.points[b] - end.points[a],
+            );
+            !moved
+                && jumped.get(i).copied().unwrap_or(false)
+                && was.dot(is) < 0.0
+                && is.length() > TURNED_SHARE * was.length()
+        })
+        .count();
     // (A commit refused with nothing to keep is no failure: nothing was accepted.)
     out.commit = (!committed && moved) || broken(&ed.doc, ed.lowering().as_deref()).is_some();
     if out.commit {
@@ -863,7 +914,7 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
 /// One line of the record.
 fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> String {
     format!(
-        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} \
+        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} late {} mir {} \
          thru {} grew {} shrank {} jumps {} worst {:.3e} stop {} back {} creep {:.3e} solves {} \
          ex {} end {:016x}",
         if curve { "c" } else { "p" },
@@ -877,6 +928,8 @@ fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> Str
         o.own_sweeps,
         o.ways,
         o.reversed,
+        o.late,
+        o.mirrored,
         o.through,
         o.grew,
         o.shrank,
@@ -992,10 +1045,11 @@ fn the_corpus_opens_and_drags() {
 
 /// #526: drags of the corpus that, on main at b92d400, turned a line end for end in one frame
 /// (a slider's 20 mm side, a flange's end, a wall face beside an opening, a linkage's arm), or
-/// swung an arc's sweep from 206.5° to 63.1° (`arcs-coradial`). Each now keeps the line and
-/// the arc the way round they were, frame against frame, stopping where it can't
-/// (`Editor::turns_held_shape`); none breaks a hard rule doing it, and each still goes most
-/// of its frames.
+/// swung an arc's sweep from 206.5° to 63.1° (`arcs-coradial`). Each now stops where the next
+/// frame would turn the shape round, and holds there while the pointer is past the fold
+/// (`Editor::turns_held_shape`): no line the drag doesn't hold by an end is turned end for end
+/// in a frame (`L`) or in the first frame after a stop (`T`), none ends the drag pointing the
+/// other way from how it began, no arc's sweep flips, and no hard rule breaks.
 #[test]
 fn drags_that_turned_a_line_round_keep_it() {
     let all = sketches(false);
@@ -1020,17 +1074,70 @@ fn drags_that_turned_a_line_round_keep_it() {
         let o = sweep_one(&doc, id, k, false);
         assert!(
             o.reversed == 0
+                && o.late == 0
+                && o.mirrored == 0
                 && o.sweeps == 0
                 && o.rows == 0
                 && o.stop_moved == 0
                 && !o.commit
                 && !o.outside
-                && o.refused * 2 < o.frames,
-            "{name} {target} {path}: {} with {} of {} frames refused ({:?})",
+                && o.refused < o.frames,
+            "{name} {target} {path}: {} with {} of {} frames refused, {} lines ending the other way round ({:?})",
             o.verdict(),
             o.refused,
             o.frames,
+            o.mirrored,
             o.first
         );
     }
+}
+
+/// The same judgment in a drag of several parts: the crank-slider's crank end dragged together
+/// with eight free lines drawn after it (higher ids, parts that go whole). A frame's points are
+/// then gathered whole parts first, the solved part after; looked up by id they must be found
+/// all the same (the Opus review of #561: from the second frame on they weren't, and the check
+/// did nothing), so the crank-slider holds its slider side and stops where it stops alone.
+#[test]
+fn a_drag_of_several_parts_keeps_a_line_round_too() {
+    let all = sketches(false);
+    let sketch = all
+        .iter()
+        .find(|s| s.name == "linkage-crank-slider")
+        .unwrap();
+    let doc = opened(&sketch.doc).unwrap();
+    let (targets, _) = targets(&doc, false);
+    let (crank, _) = *targets
+        .iter()
+        .find(|(id, _)| id.to_string() == "e9")
+        .unwrap();
+    let k = PATHS.iter().position(|p| *p == "long-nw").unwrap();
+    let alone = sweep_one(&doc, crank, k, false);
+    let mut ed = Editor::new(doc.clone());
+    ed.doc.begin();
+    let mut ids = vec![crank];
+    for i in 0..8 {
+        let at = DVec2::new(-500.0, -500.0 - 20.0 * f64::from(i));
+        let a = ed.doc.add_point(at);
+        let b = ed.doc.add_point(at + DVec2::new(20.0, 10.0));
+        ids.push(ed.doc.add_line(a, b).unwrap());
+    }
+    assert!(ed.commit("Sketch"));
+    assert!(ids[1] > crank);
+    let both = sweep_with(&ed.doc, &ids, k, false);
+    assert!(
+        both.reversed == 0
+            && both.late == 0
+            && both.mirrored == 0
+            && both.rows == 0
+            && both.stop_moved == 0
+            && !both.outside,
+        "several parts: {} ({:?})",
+        both.verdict(),
+        both.first
+    );
+    assert_eq!(
+        (both.frames, both.refused),
+        (alone.frames, alone.refused),
+        "several parts stop where one does"
+    );
 }

@@ -3040,6 +3040,7 @@
     "S": 1,
     "W": 4,
     "L": 94,
+    "T": 5,
     "G": 0,
     "J": 1,
     "X": 0,
@@ -3052,6 +3053,7 @@
     "S": 0,
     "W": 1,
     "L": 0,
+    "T": 0,
     "G": 0,
     "J": 0,
     "X": 0,
@@ -3059,10 +3061,10 @@
     "P": 0,
     "O": 0
    },
-   "newly_failing": 97,
+   "newly_failing": 98,
    "newly_passing": 1,
-   "moved": 9,
-   "refusals_differ": 97,
+   "moved": 45,
+   "refusals_differ": 98,
    "cases": [
     "arcs-coradial e11p through: ok -> S",
     "bracket-l-holes e15p through: ok -> L",
@@ -3071,24 +3073,24 @@
     "linkage-bell-crank e4p long-se: ok -> WL",
     "linkage-bell-crank e5c long-se: ok -> W",
     "linkage-bell-crank e13c long-sw: ok -> L",
+    "linkage-bell-crank e14p through: ok -> T",
     "linkage-bell-crank e15c long-se: W -> L",
     "linkage-bell-crank e15c through: ok -> L",
     "linkage-crank-slider e9p long-nw: ok -> L",
-    "linkage-crank-slider e9p circle: ok -> L",
+    "linkage-crank-slider e9p circle: ok -> LT",
     "linkage-crank-slider e9p through: ok -> L",
     "linkage-crank-slider e10p long-nw: ok -> L",
     "linkage-crank-slider e10p long-sw: ok -> L",
-    "linkage-crank-slider e10p circle: ok -> L",
+    "linkage-crank-slider e10p circle: ok -> LT",
     "linkage-crank-slider e10p through: ok -> L",
     "linkage-crank-slider e11p long-nw: ok -> L",
     "linkage-crank-slider e11p long-sw: ok -> L",
-    "linkage-crank-slider e11p circle: ok -> L",
+    "linkage-crank-slider e11p circle: ok -> LT",
     "linkage-crank-slider e11p through: ok -> L",
     "linkage-crank-slider e12p long-sw: ok -> L",
-    "linkage-crank-slider e12p circle: ok -> L",
+    "linkage-crank-slider e12p circle: ok -> LT",
     "linkage-crank-slider e14c long-nw: ok -> L",
-    "linkage-crank-slider e14c long-sw: ok -> L",
-    "linkage-crank-slider e14c through: ok -> L"
+    "linkage-crank-slider e14c long-sw: ok -> L"
    ],
    "cost": {
     "solves": 1651536,
@@ -3102,6 +3104,7 @@
    "finished": true,
    "solver": [],
    "edit": [
+    "drag_props::corpus::a_drag_of_several_parts_keeps_a_line_round_too",
     "drag_props::corpus::drags_that_turned_a_line_round_keep_it"
    ]
   }

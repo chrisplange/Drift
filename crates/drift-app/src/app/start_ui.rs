@@ -51,6 +51,14 @@ fn rule(ui: &mut egui::Ui) {
     );
 }
 
+/// Drift's wordmark, `height` points tall, read out as "Drift".
+fn wordmark(ui: &mut egui::Ui, height: f32, ink: egui::Color32) {
+    let (rect, response) =
+        ui.allocate_exact_size(icons::wordmark_size(height), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Drift"));
+    icons::wordmark(ui.painter(), rect, ink);
+}
+
 /// A recent sketch on the start panel: a small file tile, its name and the folder it is in
 /// (both cut short to fit). It is called by the file's name.
 fn recent_row(ui: &mut egui::Ui, path: &std::path::Path) -> egui::Response {
@@ -180,18 +188,11 @@ impl DriftApp {
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
-                            let (logo, _) = ui
-                                .allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-                            icons::logo(ui.painter(), logo);
-                            ui.add_space(6.0);
+                            // The wordmark alone: its open D is the icon's, so no tile.
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(
-                                    egui::RichText::new("Drift")
-                                        .family(theme::bold())
-                                        .size(theme::size::DISPLAY)
-                                        .color(n.text),
-                                );
+                                wordmark(ui, 40.0, n.text);
+                                ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "Parametric 2D sketching · {VERSION}"
@@ -487,11 +488,10 @@ impl DriftApp {
                     icons::logo(ui.painter(), logo);
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("Drift")
-                                .family(theme::bold())
-                                .size(theme::size::DISPLAY),
-                        );
+                        ui.add_space(2.0);
+                        let ink = ui.visuals().strong_text_color();
+                        wordmark(ui, 32.0, ink);
+                        ui.add_space(4.0);
                         ui.label(format!("Version {VERSION}"));
                         ui.label(egui::RichText::new("Parametric 2D sketching").weak());
                         ui.label(

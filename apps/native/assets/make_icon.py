@@ -1,16 +1,24 @@
-"""Draw Drift's app icon. Pure Python, no dependencies:
+"""Draw Drift's app icon and logo. Pure Python, no dependencies:
 
     python apps/native/assets/make_icon.py
 
 It writes, beside this file:
 
-- icon.png      256 px, the window icon
-- icon.ico      16 to 256 px, for the Windows executable and installer
-- icon-mac.png  1024 px with the margin macOS icons carry, for the .icns
+- icon.png              256 px, the window icon
+- icon.ico              16 to 256 px, for the Windows executable and installer
+- icon-mac.png          1024 px with the margin macOS icons carry, for the .icns
+- drift-icon.svg        the icon's master, 1024 units square
+- drift-wordmark.svg    the wordmark "Drift" in black ink, for light grounds
+- drift-wordmark-dark.svg  the same in cream ink, for dark grounds
+- drift-wordmark-hero.svg, drift-wordmark-hero-dark.svg  the same with the i-dot's trail,
+  for large uses (website header, print, splash); its hairlines vanish when small
 
-The mark is the same drawing as `icons::logo` in drift-app: a bold white Swiss sans-serif
-"D" (a straight stem, flat bars and a squarish super-elliptic bowl), centred on a flat
-charcoal tile with a hairline rim.
+The mark is an open "D": a black stem, and a red bowl that has drifted a little away from
+it. The wordmark sets the same D (bowl in ink) before a geometric "rift" whose i-dot has
+drifted up and to the right, in red. Each mark has one red part: the part that drifted.
+
+All geometry is in "units" (the D is 76 units tall) and lives here; `icons::logo` in
+drift-app draws the same icon and must be kept in step with `ICON` below.
 """
 
 import math
@@ -19,98 +27,195 @@ import struct
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TILE = (0x16, 0x18, 0x1C)
-RIM = (0x2C, 0x30, 0x37)
-WHITE = (0xF4, 0xF5, 0xF7)
+
+INK = (0x14, 0x14, 0x14)
+CREAM = (0xF2, 0xEF, 0xE8)  # the wordmark's ink on dark grounds
+RED = (0xE0, 0x3A, 0x2F)
+TILE = (0xF4, 0xF1, 0xEA)
+RIM = (0xD9, 0xD4, 0xC8)
+GHOST = (0x9A, 0x9A, 0x9A)  # the hero wordmark's ghost circle, on light or dark grounds
+
+# The open D, in units: a stem, and a half ring off to its right. The 10-unit gap between
+# them is the drift.
+STEM = (40.0, 110.0, 52.0, 186.0)  # x0, y0, x1, y1
+BOWL_C = (62.0, 148.0)
+BOWL_R, BOWL_IR = 38.0, 26.0
+
+ICON = {
+    # The tile is a superellipse |x|^n + |y|^n = 1 (a squircle, as app icons are drawn).
+    "n": 5.0,
+    # The D's height as a share of the tile.
+    "height": 0.55,
+    # The D sits 6.5 units right of its outline's centre so it looks centred: the solid
+    # stem carries more weight than the open bowl. (Set by eye; leave it.)
+    "centre": (63.5, 148.0),
+    # The rim, as a share of the tile, so the cream tile reads on light grounds.
+    "rim": 1.0 / 256.0,
+}
 
 
-def clamp(v, lo=0.0, hi=1.0):
-    return max(lo, min(hi, v))
+def hex_(c):
+    return "#%02X%02X%02X" % c
 
 
-def contour(x0, y0, y1, xb, rx, ry, cy, n=2.6, k=96):
-    """A D's closed contour: the stem side, the top bar, a super-elliptic bowl (exponent
-    `n`, squarer than a circle) and the bottom bar, with sharp corners."""
-    pts = [(xb, y1), (x0, y1), (x0, y0), (xb, y0)]
-    for i in range(1, k):
-        t = -math.pi / 2 + math.pi * i / k
-        c, sn = math.cos(t), math.sin(t)
-        pts.append(
-            (
-                xb + rx * abs(c) ** (2 / n) * (1 if c >= 0 else -1),
-                cy + ry * abs(sn) ** (2 / n) * (1 if sn >= 0 else -1),
-            )
-        )
-    pts.append((xb, y1))
-    return pts
+# ---------------------------------------------------------------- the icon, rasterised
 
 
-def letter(s):
-    """The D's outer and inner contours in an `s`-sized tile, centred on it. Keep in step
-    with `icons::logo`."""
-    x0, y0, y1 = 0.305 * s, 0.245 * s, 0.755 * s
-    h = y1 - y0
-    w = 0.80 * h
-    ry, rx = h / 2, 0.60 * w
-    xb, cy = x0 + w - rx, (y0 + y1) / 2
-    t = 0.15 * s  # the stroke weight
-    outer = contour(x0 - t / 2, y0 - t / 2, y1 + t / 2, xb, rx + t / 2, ry + t / 2, cy)
-    inner = contour(x0 + t / 2, y0 + t / 2, y1 - t / 2, xb, rx - t / 2, ry - t / 2, cy)
-    xs, ys = [p[0] for p in outer], [p[1] for p in outer]
-    dx = s / 2 - (min(xs) + max(xs)) / 2
-    dy = s / 2 - (min(ys) + max(ys)) / 2
-    return [[(x + dx, y + dy) for x, y in ring] for ring in (outer, inner)]
+def icon_sampler(s):
+    """A function from a point in an `s`-pixel tile to its colour (or None outside)."""
+    n = ICON["n"]
+    a = s / 2.0
+    k = ICON["height"] * s / 76.0
+    ux, uy = ICON["centre"]
+    rim = max(ICON["rim"] * s, 0.75)
+    ai = a - rim
+    sx0, sy0, sx1, sy1 = STEM
+    bx, by = BOWL_C
 
+    def colour(x, y):
+        dx, dy = abs(x - a), abs(y - a)
+        if (dx / a) ** n + (dy / a) ** n > 1.0:
+            return None
+        # Back to units.
+        u = (x - a) / k + ux
+        v = (y - a) / k + uy
+        if sx0 <= u <= sx1 and sy0 <= v <= sy1:
+            return INK
+        if u >= bx:
+            r = math.hypot(u - bx, v - by)
+            if BOWL_IR <= r <= BOWL_R:
+                return RED
+        if (dx / ai) ** n + (dy / ai) ** n > 1.0:
+            return RIM
+        return TILE
 
-def seg_dist(px, py, ax, ay, bx, by):
-    dx, dy = bx - ax, by - ay
-    l2 = dx * dx + dy * dy
-    t = 0.0 if l2 == 0 else clamp(((px - ax) * dx + (py - ay) * dy) / l2)
-    return math.hypot(px - ax - t * dx, py - ay - t * dy)
-
-
-def inside(px, py, ring):
-    c = False
-    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
-        if (ay > py) != (by > py) and px < ax + (py - ay) * (bx - ax) / (by - ay):
-            c = not c
-    return c
+    return colour
 
 
 def render(size, margin=0.0):
-    """RGBA bytes of the icon at `size` pixels, antialiased from signed distances.
-    `margin` is the clear space round the tile, as a fraction of the size."""
+    """RGBA bytes of the icon at `size` pixels, antialiased by supersampling. `margin` is
+    the clear space round the tile, as a fraction of the size."""
     off = margin * size
     s = float(size) - 2.0 * off
-    radius = 0.225 * s
-    rim = max(s / 256, 1.0)
-    outer, inner = letter(s)
-    segs = list(zip(outer, outer[1:])) + list(zip(inner, inner[1:]))
-    xs, ys = [p[0] for p in outer], [p[1] for p in outer]
-    box = (min(xs) - 1, max(xs) + 1, min(ys) - 1, max(ys) + 1)
+    colour = icon_sampler(s)
+    q = 8 if size <= 64 else 4 if size <= 256 else 3
+    steps = [(i + 0.5) / q for i in range(q)]
     out = bytearray()
     for j in range(size):
-        y = j + 0.5 - off
         for i in range(size):
-            x = i + 0.5 - off
-            # The rounded tile, with a hairline rim so it reads on dark docks.
-            qx = abs(x - s / 2) - (s / 2 - radius)
-            qy = abs(y - s / 2) - (s / 2 - radius)
-            tile = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - radius
-            alpha = clamp(0.5 - tile)
-            if alpha <= 0.0:
+            r = g = b = 0.0
+            hit = 0
+            for sy in steps:
+                y = j + sy - off
+                for sx in steps:
+                    c = colour(i + sx - off, y)
+                    if c is not None:
+                        r += c[0]
+                        g += c[1]
+                        b += c[2]
+                        hit += 1
+            if hit == 0:
                 out += b"\x00\x00\x00\x00"
                 continue
-            edge = clamp(0.5 - abs(tile + 0.6 * rim) + 0.5 * rim)
-            rgb = [TILE[k] + (RIM[k] - TILE[k]) * edge for k in range(3)]
-            # The letter: inside the outer contour and outside the inner one.
-            if box[0] <= x <= box[1] and box[2] <= y <= box[3]:
-                d = min(seg_dist(x, y, *a, *b) for a, b in segs)
-                ink = inside(x, y, outer) and not inside(x, y, inner)
-                white = clamp(0.5 + (d if ink else -d))
-                rgb = [rgb[k] + (WHITE[k] - rgb[k]) * white for k in range(3)]
-            out += bytes(int(round(c)) for c in rgb) + bytes([int(round(alpha * 255))])
+            alpha = hit / (q * q)
+            out += bytes(
+                (round(r / hit), round(g / hit), round(b / hit), round(alpha * 255))
+            )
     return bytes(out)
+
+
+# ---------------------------------------------------------------- the SVG masters
+
+
+def squircle_path(cx, cy, a, n, k=256):
+    pts = []
+    for i in range(k):
+        t = 2 * math.pi * i / k
+        c, sn = math.cos(t), math.sin(t)
+        pts.append(
+            (
+                cx + a * abs(c) ** (2 / n) * (1 if c >= 0 else -1),
+                cy + a * abs(sn) ** (2 / n) * (1 if sn >= 0 else -1),
+            )
+        )
+    return "M" + " L".join("%.2f %.2f" % p for p in pts) + " Z"
+
+
+def d_shapes(bowl_fill, ink_fill):
+    sx0, sy0, sx1, sy1 = STEM
+    bx, by = BOWL_C
+    R, r = BOWL_R, BOWL_IR
+    bowl = "M{x:g} {t:g} A{R:g} {R:g} 0 0 1 {x:g} {b:g} L{x:g} {ib:g} A{r:g} {r:g} 0 0 0 {x:g} {it:g} Z".format(
+        x=bx, t=by - R, b=by + R, ib=by + r, it=by - r, R=R, r=r
+    )
+    return (
+        '<rect x="%g" y="%g" width="%g" height="%g" fill="%s"/>\n'
+        % (sx0, sy0, sx1 - sx0, sy1 - sy0, ink_fill)
+        + '<path d="%s" fill="%s"/>\n' % (bowl, bowl_fill)
+    )
+
+
+def icon_svg():
+    s = 1024.0
+    a = s / 2
+    k = ICON["height"] * s / 76.0
+    ux, uy = ICON["centre"]
+    rim = ICON["rim"] * s
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" '
+        'width="1024" height="1024">\n'
+        "<title>Drift</title>\n"
+        '<path d="%s" fill="%s"/>\n' % (squircle_path(a, a, a, ICON["n"]), hex_(RIM))
+        + '<path d="%s" fill="%s"/>\n'
+        % (squircle_path(a, a, a - rim, ICON["n"]), hex_(TILE))
+        + '<g transform="translate(%g %g) scale(%.6f) translate(%g %g)">\n'
+        % (a, a, k, -ux, -uy)
+        + d_shapes(hex_(RED), hex_(INK))
+        + "</g>\n</svg>\n"
+    )
+
+
+def wordmark_svg(ink, hero=False):
+    """The wordmark, cropped to its ink. The "rift" letters are 12-unit strokes, as the
+    D's stem is; the D is filled shapes. `hero` adds the dot's trail (a ghost circle where
+    it was and a dashed line to where it went): hairlines, for large uses only."""
+    i = hex_(ink)
+    trail = (
+        '<circle cx="162" cy="118" r="6" fill="none" stroke="%s" stroke-width="1" '
+        'stroke-dasharray="2 2"/>\n'
+        '<path d="M166 113 L176 102" fill="none" stroke="%s" stroke-width="1" '
+        'stroke-dasharray="3 2"/>\n' % (hex_(GHOST), hex_(RED))
+        if hero
+        else ""
+    )
+    letters = (
+        # r
+        '<path d="M122 134 V186 M122 162 Q122 140 146 140"/>\n'
+        # i (dotless: its dot is the red one below)
+        '<path d="M162 134 V186"/>\n'
+        # f
+        '<path d="M190 186 V132 Q190 116 208 116"/>\n'
+        '<path d="M178 146 H204" stroke-width="10"/>\n'
+        # t
+        '<path d="M224 122 V186"/>\n'
+        '<path d="M212 146 H236" stroke-width="10"/>\n'
+    )
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 88 196 98" '
+        'width="392" height="196">\n'
+        "<title>Drift</title>\n"
+        + d_shapes(i, i)
+        + '<g fill="none" stroke="%s" stroke-width="12">\n' % i
+        + letters
+        + "</g>\n"
+        + trail
+        # The i's dot, drifted up and right from (162, 118).
+        + '<circle cx="182" cy="96" r="8" fill="%s"/>\n' % hex_(RED)
+        + "</svg>\n"
+    )
+
+
+# ---------------------------------------------------------------- file formats
 
 
 def png(size, rgba):
@@ -155,16 +260,27 @@ def ico(images):
     return header + entries + blobs
 
 
+def write(name, data):
+    if isinstance(data, str):
+        with open(os.path.join(HERE, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(data)
+    else:
+        with open(os.path.join(HERE, name), "wb") as f:
+            f.write(data)
+
+
 if __name__ == "__main__":
     sizes = (16, 24, 32, 48, 64, 128, 256)
     drawn = {n: render(n) for n in sizes}
-    with open(os.path.join(HERE, "icon.png"), "wb") as f:
-        f.write(png(256, drawn[256]))
+    write("icon.png", png(256, drawn[256]))
     # Bitmaps for the small sizes, PNG for 256 (the form Windows tools all accept).
     images = [(n, png(n, drawn[n]) if n == 256 else dib(n, drawn[n])) for n in sizes]
-    with open(os.path.join(HERE, "icon.ico"), "wb") as f:
-        f.write(ico(images))
+    write("icon.ico", ico(images))
     # macOS icons sit inside a margin of about a tenth of the canvas.
-    with open(os.path.join(HERE, "icon-mac.png"), "wb") as f:
-        f.write(png(1024, render(1024, margin=0.098)))
-    print("wrote icon.png, icon.ico and icon-mac.png")
+    write("icon-mac.png", png(1024, render(1024, margin=0.098)))
+    write("drift-icon.svg", icon_svg())
+    write("drift-wordmark.svg", wordmark_svg(INK))
+    write("drift-wordmark-dark.svg", wordmark_svg(CREAM))
+    write("drift-wordmark-hero.svg", wordmark_svg(INK, hero=True))
+    write("drift-wordmark-hero-dark.svg", wordmark_svg(CREAM, hero=True))
+    print("wrote icon.png, icon.ico, icon-mac.png and the five SVG masters")

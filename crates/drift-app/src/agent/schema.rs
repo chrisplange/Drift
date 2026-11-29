@@ -215,7 +215,7 @@ Relations already implied are skipped; one that conflicts fails the call.",
         },
         ToolSpec {
             name: "add_dimensions",
-            description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (points or lines' midpoints; a point and a line gives the perpendicular distance); \
+            description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (two points; a point and a line gives the perpendicular distance; two parallel lines the gap between them); \
 horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diameter {curve}; radial_gap {a, b concentric circles/arcs} (the gap between them: the difference of their radii); angle {a, b lines} (counter-clockwise from a to b). \
 `value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement).",
             schema: object(

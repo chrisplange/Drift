@@ -1725,3 +1725,45 @@ fn every_built_in_pattern_hatches_a_panel() {
     pattern_sheet("patterns_site.png", "Site", 0, 10.0);
     pattern_sheet("patterns_decorative.png", "Decorative", 0, 12.0);
 }
+
+/// #243: a `distance` between two parallel lines is the gap between them, as the
+/// Dimension tool makes it; lines at an angle are told to use `angle`.
+#[test]
+fn smoke_distance_between_parallel_lines() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "line", "from": [0, 0], "to": [100, 0] },
+            { "type": "line", "from": [0, 30], "to": [100, 30] },
+            { "type": "line", "from": [0, 60], "to": [100, 110] }
+        ]}),
+    );
+    let id = |i: usize| str_at(&made["created"][i], &["id"]).to_owned();
+    let (bottom, top, slant) = (id(0), id(1), id(2));
+    let v = ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "distance", "a": bottom, "b": top, "value": 40 }] }),
+    );
+    assert_eq!(v["added"].as_array().map(Vec::len), Some(1), "{v}");
+    // Both lines stay level (their auto relations), so the gap is the difference in y.
+    let ys: Vec<f64> = s
+        .editor
+        .doc
+        .iter()
+        .filter_map(|(id, _)| match s.editor.doc.shape(id) {
+            Some(drift_core::Shape::Line { a, b }) if (a.y - b.y).abs() < 1e-9 => Some(a.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    assert!(((ys[0] - ys[1]).abs() - 40.0).abs() < 1e-6, "{ys:?}");
+    let e = err(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "distance", "a": bottom, "b": slant, "value": 10 }] }),
+    );
+    assert!(e.contains("angle"), "{e}");
+}

@@ -123,6 +123,32 @@ pub(super) fn relations(s: &mut Session, a: &Value) -> Res {
     Ok(v)
 }
 
+/// Lines within this of parallel are dimensioned by the gap between them (as the
+/// Dimension tool does): lines drawn by eye as parallel are rarely exact.
+const PARALLEL_DEGREES: f64 = 1.0;
+
+/// The distance between two lines that run alongside each other, as the Dimension tool
+/// makes it: from the first line's start (a wall's face itself) square to the second.
+fn line_gap(doc: &Document, l1: EntityId, l2: EntityId) -> Result<Constraint, String> {
+    let dir = |l: EntityId| match doc.shape(l) {
+        Some(drift_core::Shape::Line { a, b }) => (b - a).try_normalize(),
+        _ => None,
+    };
+    let (Some(u), Some(v)) = (dir(l1), dir(l2)) else {
+        return Err("a line has no length".into());
+    };
+    if l1 == l2 || u.perp_dot(v).abs() > PARALLEL_DEGREES.to_radians().sin() {
+        return Err("the distance between two lines needs them parallel; use type `angle` for lines at an angle".into());
+    }
+    let face = doc.has_walls() && doc.wall_owners().generated(l1);
+    let point = if face { l1 } else { line_ends(doc, l1)?.0 };
+    Ok(Constraint::PointLineDistance {
+        point,
+        line: l2,
+        value: 1.0,
+    })
+}
+
 /// A dimension from its JSON description, with a placeholder value.
 fn dimension(doc: &Document, d: &Value) -> Result<Constraint, String> {
     let t = args::str_(d, "type")?;
@@ -154,9 +180,8 @@ fn dimension(doc: &Document, d: &Value) -> Result<Constraint, String> {
                         line: a,
                         value: 1.0,
                     },
-                    (true, true) => {
-                        return Err("for the distance between two parallel lines use type `point_line` from an end of one to the other".into());
-                    }
+                    // Two lines: the gap between them, as the Dimension tool measures it.
+                    (true, true) => line_gap(doc, a, b)?,
                     _ => Constraint::Distance { a, b, value: 1.0 },
                 }
             } else {

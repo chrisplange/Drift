@@ -2940,3 +2940,56 @@ fn a_poche_with_no_outline_shows_lost_while_areas_wait() {
     ed.settle_areas();
     assert!(ed.fill_shapes()[&poche].lost);
 }
+
+/// #464 (the owner's rule): a fill whose outline an edit opened shows its last shape, marked
+/// lost; saved and opened again, it shows the same. Once found again, it keeps none.
+#[test]
+fn a_lost_fill_shows_its_last_shape_after_save_and_reopen() {
+    let mut ed = Editor::new(Document::new());
+    // A 40 × 20 plate whose top right corner is two points in one place.
+    ed.doc.begin();
+    let p: Vec<EntityId> = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 20.0), v(0.0, 20.0)]
+        .iter()
+        .map(|c| ed.doc.add_point(*c))
+        .collect();
+    let twin = ed.doc.add_point(v(40.0, 20.0));
+    for (a, b) in [(p[0], p[1]), (p[1], twin), (p[2], p[3]), (p[3], p[0])] {
+        ed.doc.add_line(a, b).unwrap();
+    }
+    ed.commit("Lines");
+    let id = area_fill_at(&mut ed, v(20.0, 10.0));
+    assert!(close(found(&mut ed, id).0, 800.0));
+    // One of them moved off: the outline is open.
+    assert!(ed.move_point_to(twin, v(45.0, 25.0)));
+    let before = ed.fill_shapes()[&id].clone();
+    assert!(
+        before.lost && close(before.region.area, 800.0),
+        "its last shape"
+    );
+
+    let text = drift_io::save(&ed.doc_as_saved(), &Default::default());
+    assert!(text.contains("\"last\":"), "the file keeps it");
+    let (doc, _) = drift_io::load(&text).unwrap();
+    let mut opened = Editor::new(doc);
+    let after = opened.fill_shapes()[&id].clone();
+    assert!(after.lost, "marked lost after reopening");
+    assert_eq!(after.region.outer.edges, before.region.outer.edges);
+    assert_eq!(after.region.area, before.region.area);
+    assert_eq!(after.region.bounds, before.region.bounds);
+    assert_eq!(after.curves, before.curves);
+    // Saved again unchanged: the same file.
+    assert!(matches!(
+        opened.doc_as_saved(),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert_eq!(
+        drift_io::save(&opened.doc_as_saved(), &Default::default()),
+        text
+    );
+
+    // Closed again, it is found, and the file no longer keeps a last shape.
+    assert!(opened.move_point_to(twin, v(40.0, 20.0)));
+    assert!(close(found(&mut opened, id).0, 800.0));
+    let text = drift_io::save(&opened.doc_as_saved(), &Default::default());
+    assert!(!text.contains("\"last\":"), "{text}");
+}

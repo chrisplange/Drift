@@ -3,9 +3,9 @@
 
 use drift_core::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, DVec2, DimNote, Document,
-    DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LayerId, Leader, LeaderEnd,
-    LeaderShape, LineWeight, NoteFrame, NoteStyle, OrdinateAxis, Rgb, Shown, Standard,
-    StyleOverride, TextAlign, Tolerance,
+    DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
+    LeaderEnd, LeaderShape, LineWeight, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb,
+    Shown, Standard, StyleOverride, TextAlign, Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,90 @@ pub(crate) struct FillRecord {
     /// The path (a shape drawn as one) it fills the inside of (v38).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<String>,
+    /// The shape a lost fill last had (v47, #464).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<LastRecord>,
+}
+
+/// A lost fill's last shape: each loop a list of edges, a line `[ax, ay, bx, by]` or an arc
+/// `[cx, cy, radius, start, sweep]` (angles in radians: a kept shape, read back bit for bit),
+/// and the curves that moved with it.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LastRecord {
+    outer: Vec<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    holes: Vec<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    curves: Vec<String>,
+}
+
+#[cfg(not(feature = "demo"))]
+fn last_record(doc: &Document, last: &LastShape) -> LastRecord {
+    let edges = |l: &[OutlineEdge]| {
+        l.iter()
+            .map(|e| match *e {
+                OutlineEdge::Line { a, b } => vec![a.x, a.y, b.x, b.y],
+                OutlineEdge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } => vec![center.x, center.y, radius, start, sweep],
+            })
+            .collect()
+    };
+    LastRecord {
+        outer: edges(&last.outer),
+        holes: last.holes.iter().map(|h| edges(h)).collect(),
+        // (Curves deleted since are dropped, as from a boundary.)
+        curves: last
+            .curves
+            .iter()
+            .filter(|e| doc.contains(**e))
+            .map(|e| id_string(*e))
+            .collect(),
+    }
+}
+
+fn parse_last(id: &str, r: LastRecord) -> Result<LastShape, LoadError> {
+    let bad = || LoadError::MissingField {
+        id: id.to_owned(),
+        field: "last",
+    };
+    let edges = |l: Vec<Vec<f64>>| -> Result<Vec<OutlineEdge>, LoadError> {
+        if l.is_empty() {
+            return Err(bad());
+        }
+        l.into_iter()
+            .map(|e| {
+                if !e.iter().all(|v| v.is_finite()) {
+                    return Err(LoadError::NonFinite(id.to_owned()));
+                }
+                match e[..] {
+                    [ax, ay, bx, by] => Ok(OutlineEdge::Line {
+                        a: DVec2::new(ax, ay),
+                        b: DVec2::new(bx, by),
+                    }),
+                    [cx, cy, radius, start, sweep] if radius > 0.0 => Ok(OutlineEdge::Arc {
+                        center: DVec2::new(cx, cy),
+                        radius,
+                        start,
+                        sweep,
+                    }),
+                    _ => Err(bad()),
+                }
+            })
+            .collect()
+    };
+    let curves: Result<Vec<EntityId>, _> = r.curves.iter().map(|c| parse_id(c)).collect();
+    let mut curves = curves?;
+    curves.sort_unstable();
+    curves.dedup();
+    Ok(LastShape {
+        outer: edges(r.outer)?,
+        holes: r.holes.into_iter().map(edges).collect::<Result<_, _>>()?,
+        curves,
+    })
 }
 
 #[cfg(not(feature = "demo"))]
@@ -87,6 +171,7 @@ pub(crate) fn fill_record(doc: &Document, id: FillId, f: &Fill) -> FillRecord {
         .path
         .filter(|p| doc.path(*p).is_some())
         .map(|p| p.to_string());
+    r.last = f.last.as_deref().map(|l| last_record(doc, l));
     r
 }
 
@@ -123,6 +208,7 @@ fn style_record(f: &Fill) -> FillRecord {
         order: f.order,
         divided: f.divided,
         path: None,
+        last: None,
     };
     match &f.kind {
         FillKind::Solid => {
@@ -156,6 +242,7 @@ pub(crate) fn parse_block_fill(mut r: FillRecord, block: &str) -> Result<Fill, L
     fill.boundary.clear();
     fill.layer = LayerId::DEFAULT;
     fill.divided = false;
+    fill.last = None;
     fill.path = shape.then_some(drift_core::blocks::SHAPE_FILL);
     Ok(fill)
 }
@@ -194,6 +281,10 @@ fn parse_fill_body(r: FillRecord) -> Result<Fill, LoadError> {
     fill.divided = r.divided;
     fill.path = match &r.path {
         Some(p) => Some(drift_core::PathId(crate::parse_prefixed(p, 'p')?)),
+        None => None,
+    };
+    fill.last = match r.last {
+        Some(last) => Some(std::sync::Arc::new(parse_last(&r.id, last)?)),
         None => None,
     };
     Ok(fill)
@@ -1000,9 +1091,17 @@ pub(crate) fn insert_all(
 ) -> Result<(), LoadError> {
     for r in fills {
         let id_text = r.id.clone();
-        let (id, fill) = parse_fill(r)?;
+        let (id, mut fill) = parse_fill(r)?;
         if doc.fill(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
+        }
+        // A last shape's curves an older build deleted are let go (it shows the same).
+        if let Some(last) = &mut fill.last
+            && last.curves.iter().any(|e| !doc.contains(*e))
+        {
+            std::sync::Arc::make_mut(last)
+                .curves
+                .retain(|e| doc.contains(*e));
         }
         doc.insert_fill(id, fill).map_err(LoadError::Document)?;
     }

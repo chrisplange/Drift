@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 46,
+//!   "version": 47,
 //!   "reader": 46,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
@@ -141,8 +141,10 @@ pub const EXTENSION: &str = "drift";
 /// paper mm, tied to model geometry through a viewport) and a viewport's `id` (what those
 /// annotations name it by) (#432). Breaking: `reader` is 45 too (see [`READER_VERSION`]);
 /// 46 = adds `radial_gap` (the gap between two concentric circles or arcs: the difference of
-/// their radii).
-pub const FORMAT_VERSION: u32 = 46;
+/// their radii); 47 = adds a fill's `last` (the shape a lost fill last had, so it shows the
+/// same once opened again: #464). An addition (an older build passes over it and keeps it),
+/// so `reader` stays 46.
+pub const FORMAT_VERSION: u32 = 47;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -2581,7 +2583,7 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 46,
+  "version": 47,
   "reader": 46,
   "meta": {"units":"mm"},
   "layers": [

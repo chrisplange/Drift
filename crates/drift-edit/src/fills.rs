@@ -543,6 +543,105 @@ impl SolidCurves {
     }
 }
 
+/// What the file keeps of a lost fill's last shape (#464).
+fn last_shape_of(shape: &FillShape) -> drift_core::LastShape {
+    use drift_core::OutlineEdge;
+    use drift_geom::regions::Edge;
+    let edges = |l: &drift_geom::regions::Loop| {
+        l.edges
+            .iter()
+            .map(|e| match *e {
+                Edge::Line { a, b } => OutlineEdge::Line { a, b },
+                Edge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } => OutlineEdge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                },
+            })
+            .collect()
+    };
+    drift_core::LastShape {
+        outer: edges(&shape.region.outer),
+        holes: shape.region.holes.iter().map(edges).collect(),
+        curves: shape.curves.clone(),
+    }
+}
+
+/// A lost fill's last shape as the file kept it, as last found.
+fn fill_shape_of(last: &drift_core::LastShape) -> FillShape {
+    use drift_core::OutlineEdge;
+    use drift_geom::regions::{Edge, Loop};
+    let lp = |l: &[OutlineEdge]| Loop {
+        edges: l
+            .iter()
+            .map(|e| match *e {
+                OutlineEdge::Line { a, b } => Edge::Line { a, b },
+                OutlineEdge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } => Edge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                },
+            })
+            .collect(),
+        // (Found among no curves: an index that names none.)
+        sources: vec![usize::MAX; l.len()],
+    };
+    FillShape {
+        region: Region::from_loops(lp(&last.outer), last.holes.iter().map(|h| lp(h)).collect()),
+        lost: false,
+        curves: last.curves.clone(),
+        crossed: false,
+        parts: 0,
+    }
+}
+
+impl Editor {
+    /// The last shapes of the drawing's lost fills, as its file kept them (#464): they show
+    /// as they did before it was saved.
+    pub(crate) fn seed_last_fill_shapes(&mut self) {
+        for (id, f) in self.doc.fills() {
+            if let Some(last) = &f.last {
+                self.last_fill_shapes.insert(id, fill_shape_of(last));
+            }
+        }
+    }
+
+    /// The fills whose kept [`last`](Fill::last) shape isn't what saving now should write:
+    /// a lost fill's last shape, and nothing for any other (#464).
+    pub(crate) fn last_shapes_to_save(
+        &mut self,
+    ) -> Vec<(FillId, Option<std::sync::Arc<drift_core::LastShape>>)> {
+        // (No fill shows a last shape when none has one.)
+        if self.last_fill_shapes.is_empty() && self.doc.fills().all(|(_, f)| f.last.is_none()) {
+            return Vec::new();
+        }
+        let shapes = self.fill_shapes();
+        self.doc
+            .fills()
+            .filter_map(|(id, f)| {
+                let want = shapes
+                    .get(&id)
+                    .filter(|s| s.lost)
+                    .and_then(|_| self.last_fill_shapes.get(&id))
+                    .map(last_shape_of);
+                (f.last.as_deref() != want.as_ref()).then(|| (id, want.map(std::sync::Arc::new)))
+            })
+            .collect()
+    }
+}
+
 impl Editor {
     /// Wall poché `id`'s shape: its cluster's outline and holes, or its last shape marked
     /// lost when the outline can't be found. None if it never had one.

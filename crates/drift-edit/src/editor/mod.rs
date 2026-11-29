@@ -423,11 +423,13 @@ impl Editor {
     /// An editor over `doc` with `prefs` and nothing worked out yet (no snap index, no
     /// analysis): what only reads the drawing, such as output, needs no more.
     pub(crate) fn bare(doc: Document, prefs: EditPrefs) -> Self {
-        Self {
+        let mut editor = Self {
             doc,
             prefs,
             ..Default::default()
-        }
+        };
+        editor.seed_last_fill_shapes();
+        editor
     }
 
     pub fn new(doc: Document) -> Self {
@@ -439,6 +441,8 @@ impl Editor {
             },
             ..Default::default()
         };
+        // Lost fills show the last shapes the file kept (#464).
+        editor.seed_last_fill_shapes();
         // Bring linked dimensions up to date with their expressions (not an undo step), and
         // check the walls: a file stores what they made, so nothing should change unless an
         // older build edited it.

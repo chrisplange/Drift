@@ -758,6 +758,14 @@ fn smoke_fills_hatch_quick_switch_from_the_canvas_menu() {
         right_click(h, pos);
         h.get_by_label("Hatch ⏵").click();
         h.run();
+        // (A pattern is in the browser, under its section of the library.)
+        if let Some(p) = drift_draft::find(pattern) {
+            h.get_by_label("Browse patterns…").click();
+            h.run();
+            h.run();
+            h.get_by_label(p.section()).click();
+            h.run();
+        }
         h.get_by_label(pattern).click();
         h.run();
         h.run();
@@ -851,6 +859,14 @@ fn smoke_fills_hatch_menu_switches_several_fills_and_solid() {
         right_click(h, pos);
         h.get_by_label("Hatch ⏵").click();
         h.run();
+        // (A pattern is in the browser, under its section of the library.)
+        if let Some(p) = drift_draft::find(item) {
+            h.get_by_label("Browse patterns…").click();
+            h.run();
+            h.run();
+            h.get_by_label(p.section()).click();
+            h.run();
+        }
         h.get_all_by_label(item).last().unwrap().click();
         h.run();
         h.run();
@@ -869,4 +885,98 @@ fn smoke_fills_hatch_menu_switches_several_fills_and_solid() {
     assert_eq!(hatches(&h), [None, None]);
     undo(&mut h);
     assert_eq!(hatches(&h), before);
+}
+
+/// Pictures of the pattern browser, the canvas menu and a finish made to size, to look at
+/// (in target/tmp); and the browser picks, searches and remembers.
+#[test]
+fn smoke_fills_pattern_browser_picks_searches_and_remembers() {
+    let Some(mut h) = harness() else { return };
+    view(
+        &mut h,
+        DVec2::new(-200.0, -200.0),
+        DVec2::new(1400.0, 1000.0),
+    );
+    let (_, fill) = rectangle(&mut h, DVec2::ZERO, DVec2::new(1200.0, 800.0), Fill::Hatch);
+    let fill = fill.unwrap();
+    let pattern =
+        |h: &Harness<'_, DriftApp>| match &h.state().drawing.editor.doc.fill(fill).unwrap().kind {
+            FillKind::Hatch(hatch) => (hatch.pattern.clone(), hatch.model),
+            FillKind::Solid => panic!("a hatch"),
+        };
+    let inside = DVec2::new(600.0, 400.0);
+    click_world(&mut h, inside);
+    h.run();
+    // The button says what the pattern is; the browser opens on its section.
+    h.get_by_label("Iron, brick, stone masonry").click();
+    h.run();
+    h.run();
+    super::super::save_png("picker_1_browser_ansi.png", &mut h);
+    h.get_by_label("Finishes").click();
+    h.run();
+    h.run();
+    super::super::save_png("picker_2_browser_finishes.png", &mut h);
+    // A finish is picked at its real size.
+    h.get_by_label("SUBWAY-3X6").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h), ("SUBWAY-3X6".to_owned(), true));
+    // Search goes across the sections, by what a pattern is.
+    h.get_by_label("Tile 3 × 6 in, running bond").click();
+    h.run();
+    // (The search field has the keyboard as it opens.)
+    h.event(egui::Event::Text("brass".to_owned()));
+    h.run();
+    h.run();
+    super::super::save_png("picker_3_browser_search.png", &mut h);
+    h.get_by_label("ANSI33").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h), ("ANSI33".to_owned(), false));
+    // What was picked is kept in Recent, the last first.
+    h.get_by_label("Bronze, brass, copper").click();
+    h.run();
+    h.get_by_label("Recent").click();
+    h.run();
+    h.run();
+    super::super::save_png("picker_4_browser_recent.png", &mut h);
+    h.get_by_label("SUBWAY-3X6").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h).0, "SUBWAY-3X6");
+    // A tile made to size: its rows, and how many the area takes.
+    h.get_by_label("Tile 3 × 6 in, running bond").click();
+    h.run();
+    h.get_by_label("Finishes").click();
+    h.run();
+    h.get_by_label("TILE:609.6x304.8:3:0").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h), ("TILE:609.6x304.8:3:0".to_owned(), true));
+    super::super::save_png("picker_5_made_to_size.png", &mut h);
+    h.get_by_label("1/2").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h).0, "TILE:609.6x304.8:2:0");
+    // The canvas menu has the patterns picked lately above the sections.
+    let pos = screen(&h, inside);
+    right_click(&mut h, pos);
+    h.get_by_label("Hatch ⏵").click();
+    h.run();
+    h.run();
+    super::super::save_png("picker_6_menu.png", &mut h);
+    // Browse patterns… opens the browser by the pointer, on the hatch's own section, with
+    // Finishes and Materials listed before the standards.
+    h.get_by_label("Browse patterns…").click();
+    h.run();
+    h.run();
+    super::super::save_png("picker_7_browse_from_menu.png", &mut h);
+    h.get_by_label("Materials").click();
+    h.run();
+    h.get_by_label("CONCRETE").click();
+    h.run();
+    h.run();
+    assert_eq!(pattern(&h), ("CONCRETE".to_owned(), false));
+    // It closed on the pick.
+    assert!(h.query_by_label("Materials").is_none());
 }

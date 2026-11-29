@@ -445,6 +445,14 @@ impl CadWriter {
                 EntityType::Hatch(Box::new(hatch))
             }
             Prim::Hatch(h) => {
+                // A HATCH pattern holds straight lines only: a pattern with a tile (curves)
+                // goes out as the lines and arcs it is drawn with.
+                if h.pattern.as_ref().is_some_and(|(p, _)| p.tile.is_some()) {
+                    for part in item.hatch_parts(h) {
+                        self.item(&part, owner);
+                    }
+                    return;
+                }
                 let Some(hatch) = hatch(h) else { return };
                 self.add(
                     EntityType::Hatch(Box::new(hatch)),

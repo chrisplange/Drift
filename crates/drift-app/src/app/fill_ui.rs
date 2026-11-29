@@ -15,6 +15,19 @@ pub(super) fn swatch(
     size: egui::Vec2,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint_swatch(ui, rect, pattern, None);
+    response
+}
+
+/// Draw a hatch pattern's swatch in `rect` (no pattern: a solid fill's): about five of its
+/// rows, whatever its real size, or at `scale` (points to a millimetre of the pattern) where
+/// swatches side by side are to show their sizes against each other.
+pub(super) fn paint_swatch(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    pattern: Option<&Pattern>,
+    scale: Option<f64>,
+) {
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     painter.rect_filled(rect, 3.0, visuals.extreme_bg_color);
@@ -30,29 +43,38 @@ pub(super) fn swatch(
             let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
             // (The swatch itself, as a region: no need to find it among curves each paint.)
             let region = drift_geom::regions::Region::rectangle(DVec2::ZERO, DVec2::new(w, h));
-            {
-                // Show model patterns (real-world size) shrunk to a few courses.
-                let spacing = pattern.min_spacing();
-                let scale = if spacing.is_finite() && spacing > 0.0 {
-                    (3.5 / spacing).clamp(0.01, 4.0)
-                } else {
-                    1.0
-                };
-                let placement = Placement {
-                    scale,
-                    ..Placement::default()
-                };
-                let hatching = drift_draft::hatch(&region, pattern, &placement, None, 2000);
-                let stroke = egui::Stroke::new(1.0, visuals.text_color());
-                let to =
-                    |p: DVec2| egui::pos2(rect.left() + p.x as f32, rect.bottom() - p.y as f32);
-                for [a, b] in hatching.segments {
-                    if a == b {
-                        painter.circle_filled(to(a), 0.8, stroke.color);
-                    } else {
-                        painter.line_segment([to(a), to(b)], stroke);
-                    }
+            let spacing = pattern.min_spacing();
+            let scale = match scale {
+                Some(scale) => scale,
+                None if spacing.is_finite() && spacing > 0.0 => {
+                    (h / 5.0 / spacing).clamp(0.01, 40.0)
                 }
+                None => 1.0,
+            };
+            let placement = Placement {
+                scale,
+                ..Placement::default()
+            };
+            let hatching = drift_draft::hatch(&region, pattern, &placement, None, 6000);
+            let stroke = egui::Stroke::new(1.0, visuals.text_color());
+            let to = |p: DVec2| egui::pos2(rect.left() + p.x as f32, rect.bottom() - p.y as f32);
+            for [a, b] in hatching.segments {
+                if a == b {
+                    painter.circle_filled(to(a), 0.8, stroke.color);
+                } else {
+                    painter.line_segment([to(a), to(b)], stroke);
+                }
+            }
+            for a in hatching.arcs {
+                // (Small on screen: a chord every 15° is round enough.)
+                let steps = (a.sweep.to_degrees() / 15.0).ceil().max(1.0) as usize;
+                let points = (0..=steps)
+                    .map(|i| {
+                        let t = a.start + a.sweep * i as f64 / steps as f64;
+                        to(a.center + DVec2::from_angle(t) * a.radius)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, stroke));
             }
         }
     }
@@ -62,41 +84,11 @@ pub(super) fn swatch(
         egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
-    response
 }
 
-/// A menu of the hatch patterns, each with its swatch.
-fn pattern_combo(
-    ui: &mut egui::Ui,
-    h: &mut Hatch,
-    patterns: &PatternLibrary,
-    id: &str,
-    width: f32,
-) {
-    egui::ComboBox::from_id_salt(("hatch_pattern", id))
-        .icon(crate::theme::combo_icon)
-        .selected_text(&h.pattern)
-        .width(width)
-        .height(360.0)
-        .show_ui(ui, |ui| {
-            for p in patterns.all() {
-                ui.horizontal(|ui| {
-                    swatch(ui, Some(p), egui::vec2(34.0, 18.0));
-                    let label = if p.description.is_empty() {
-                        p.name.clone()
-                    } else {
-                        format!("{}  ·  {}", p.name, p.description)
-                    };
-                    if ui
-                        .selectable_label(h.pattern.eq_ignore_ascii_case(&p.name), label)
-                        .clicked()
-                    {
-                        h.pattern = p.name.clone();
-                        h.model = p.model;
-                    }
-                });
-            }
-        });
+/// A hatch's pattern: a button that opens the pattern browser.
+fn pattern_combo(ui: &mut egui::Ui, h: &mut Hatch, patterns: &PatternLibrary, width: f32) {
+    super::pattern_browser::pattern_button(ui, h, patterns, width);
 }
 
 /// Edit a fill style. Returns true if it changed. `follows`: what its colour shows as while
@@ -201,7 +193,7 @@ fn fill_style_fields(
                 ui.horizontal(|ui| {
                     swatch(ui, patterns.get(&h.pattern), egui::vec2(34.0, 20.0));
                     let width = ui.available_width();
-                    pattern_combo(ui, h, patterns, id, width);
+                    pattern_combo(ui, h, patterns, width);
                 });
             });
             theme::row(ui, "Scale", |ui| {
@@ -226,13 +218,19 @@ fn fill_style_fields(
             }
             // Drafting patterns keep their size on paper (scaled by the drawing scale); model
             // patterns have a real-world size and scale with the geometry.
-            theme::row(ui, "Size", |ui| {
-                if let Some(model) =
-                    theme::segmented(ui, h.model, &[(false, "Drafting"), (true, "Model")])
-                {
-                    h.model = model;
-                }
-            });
+            // (A finish is a real thing with a real size: it has no paper size to choose.)
+            let finish = patterns
+                .get(&h.pattern)
+                .is_some_and(|p| p.model && p.section() == "Finishes");
+            if !finish || !h.model {
+                theme::row(ui, "Size", |ui| {
+                    if let Some(model) =
+                        theme::segmented(ui, h.model, &[(false, "Paper size"), (true, "Real size")])
+                    {
+                        h.model = model;
+                    }
+                });
+            }
             theme::row(ui, "Lines", |ui| {
                 if let Some(c) = color_choice(
                     ui,
@@ -416,6 +414,7 @@ impl DriftApp {
                 self.drawing.editor.commit("Edit fill");
             }
             if aligned {
+                self.made_to_size(ui, first);
                 self.pattern_alignment(ui, first);
             }
             theme::section(ui, "Arrange");
@@ -521,7 +520,7 @@ impl DriftApp {
     fn fill_style_bar(&mut self, ui: &mut egui::Ui) {
         let mut style = self.drawing.editor.prefs.fill_style.clone();
         let follows = self.new_fill_follows();
-        self.style_bar(ui, &mut style, follows, "bar");
+        self.style_bar(ui, &mut style, follows);
         if style != self.drawing.editor.prefs.fill_style {
             // Hatch after Solid brings back the pattern it had, not the default.
             if let (FillKind::Solid, FillKind::Hatch(_)) =
@@ -572,15 +571,13 @@ impl DriftApp {
         fill_by_layer_follows(doc, [doc.current_layer()])
     }
 
-    /// Solid or hatch, and the colour or pattern, of a fill style (`salt` keeps its
-    /// pattern list's id apart from others on screen), across a bar. `follows`: what its
+    /// Solid or hatch, and the colour or pattern, of a fill style, across a bar. `follows`: what its
     /// colour shows as while By layer.
     pub(crate) fn style_bar(
         &mut self,
         ui: &mut egui::Ui,
         style: &mut FillStyle,
         follows: Option<Follows>,
-        salt: &str,
     ) {
         let dark = ui.visuals().dark_mode;
         self.style_kind(ui, style);
@@ -604,7 +601,7 @@ impl DriftApp {
                     self.hatch_patterns.get(&h.pattern),
                     egui::vec2(34.0, 20.0),
                 );
-                pattern_combo(ui, h, &self.hatch_patterns, salt, 120.0);
+                pattern_combo(ui, h, &self.hatch_patterns, 120.0);
             }
         }
     }
@@ -632,7 +629,6 @@ impl DriftApp {
         ui: &mut egui::Ui,
         style: &mut FillStyle,
         follows: Option<Follows>,
-        salt: &str,
     ) {
         let dark = ui.visuals().dark_mode;
         match &mut style.kind {
@@ -653,7 +649,7 @@ impl DriftApp {
                         egui::vec2(34.0, 20.0),
                     );
                     let width = ui.available_width();
-                    pattern_combo(ui, h, &self.hatch_patterns, salt, width);
+                    pattern_combo(ui, h, &self.hatch_patterns, width);
                 });
             }
         }
@@ -720,37 +716,102 @@ impl DriftApp {
         };
         let mut picked: Option<Option<(String, bool)>> = None;
         ui.menu_button("Hatch", |ui| {
-            ui.set_min_width(220.0);
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show(ui, |ui| {
-                    if ui
-                        .selectable_label(current.as_deref() == Some(""), "Solid")
-                        .clicked()
-                    {
-                        picked = Some(None);
-                    }
-                    for p in self.hatch_patterns.all() {
-                        ui.horizontal(|ui| {
-                            swatch(ui, Some(p), egui::vec2(34.0, 18.0));
-                            let on = current
-                                .as_deref()
-                                .is_some_and(|c| c.eq_ignore_ascii_case(&p.name));
-                            if ui.selectable_label(on, &p.name).clicked() {
-                                picked = Some(Some((p.name.clone(), p.model)));
-                            }
-                        });
+            ui.set_min_width(180.0);
+            if ui
+                .selectable_label(current.as_deref() == Some(""), "Solid")
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            let mut row = |ui: &mut egui::Ui, p: &drift_draft::Pattern, label: &str| {
+                ui.horizontal(|ui| {
+                    swatch(ui, Some(p), egui::vec2(34.0, 18.0));
+                    let on = current
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(&p.name));
+                    if ui.selectable_label(on, label).clicked() {
+                        picked = Some(Some((p.name.clone(), p.model)));
                     }
                 });
+            };
+            // The patterns picked lately, a click away.
+            let recent: Vec<_> = super::pattern_browser::recent(ui)
+                .iter()
+                .filter_map(|n| self.hatch_patterns.get(n))
+                .take(6)
+                .collect();
+            if !recent.is_empty() {
+                ui.separator();
+                for p in recent {
+                    row(ui, p, &format!("{} ", super::pattern_browser::title(p)));
+                }
+            }
+            ui.separator();
+            // The whole library is the browser's: a list of a hundred has no place in a menu.
+            if ui
+                .button("Browse patterns…")
+                .on_hover_text("The pattern library: sections, search, favorites")
+                .clicked()
+            {
+                let at = ui
+                    .ctx()
+                    .pointer_latest_pos()
+                    .unwrap_or_else(|| ui.max_rect().left_top());
+                super::pattern_browser::open_floating(ui.ctx(), at);
+                ui.close();
+            }
         });
-        let Some(choice) = picked else { return };
+        if let Some(Some((name, _))) = &picked {
+            super::pattern_browser::remember(ui, name);
+        }
+        if let Some(choice) = picked {
+            self.set_fills_pattern(&fills, choice.as_ref());
+            ui.close();
+        }
+    }
+
+    /// The pattern browser opened from the canvas menu: what is picked in it goes to every
+    /// picked fill, in one undo step.
+    pub(crate) fn pattern_browser_floating(&mut self, ctx: &egui::Context) {
+        let ed = &self.drawing.editor;
+        let fills: Vec<FillId> = ed
+            .selected_fills
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.fill(*id).is_some())
+            .collect();
+        let current = match fills
+            .first()
+            .and_then(|id| ed.doc.fill(*id))
+            .map(|f| &f.kind)
+        {
+            Some(FillKind::Hatch(h)) if fills.len() == 1 => h.pattern.clone(),
+            _ => String::new(),
+        };
+        self.hatch_patterns
+            .update(self.drawing.editor.doc.custom_patterns());
+        let picked = super::pattern_browser::floating(
+            ctx,
+            &current,
+            &self.hatch_patterns,
+            !fills.is_empty(),
+        )
+        .map(|p| (p.name.clone(), p.model));
+        if let Some(choice) = picked {
+            self.set_fills_pattern(&fills, Some(&choice));
+        }
+    }
+
+    /// Give fills a hatch pattern (its name, and whether it is real size), or make them
+    /// solid, in one undo step. A hatch keeps its scale, angle and origin.
+    fn set_fills_pattern(&mut self, fills: &[FillId], choice: Option<&(String, bool)>) {
         let ed = &mut self.drawing.editor;
         ed.doc.begin();
-        for id in fills {
+        for &id in fills {
             let Some(mut f) = ed.doc.fill(id).cloned() else {
                 continue;
             };
-            f.kind = match (&choice, f.kind) {
+            f.kind = match (choice, f.kind) {
                 (None, _) => FillKind::Solid,
                 (Some((name, model)), FillKind::Hatch(mut h)) => {
                     h.pattern = name.clone();
@@ -766,6 +827,5 @@ impl DriftApp {
             ed.doc.set_fill(id, f);
         }
         ed.commit("Edit fill");
-        ui.close();
     }
 }

@@ -5,6 +5,10 @@
 //! and paired into inside intervals (even–odd), which the family's dash pattern then cuts into
 //! segments. Arcs are split where they turn back across the scan direction, so every piece
 //! crosses a scan line at most once.
+//!
+//! A pattern's tile (a cell of lines and arcs, repeated) is laid cell by cell over the region.
+//! Its lines are cut the same way; an arc is cut where its circle meets the boundary, and the
+//! pieces whose middle is inside are kept, so curves stay true arcs.
 
 use std::f64::consts::{PI, TAU};
 
@@ -12,7 +16,7 @@ use drift_core::tolerance;
 use drift_core::{Bounds, DVec2};
 use drift_geom::regions::{Edge, Region};
 
-use crate::pattern::Pattern;
+use crate::pattern::{Pattern, SizedFinish, Tile, TileShape};
 
 /// Where and how big a pattern is laid out.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,16 +37,33 @@ impl Default for Placement {
     }
 }
 
-/// Hatch segments in world coordinates. A segment with equal ends is a dot.
+/// An arc of a hatch: counter-clockwise from `start` over `sweep` radians (2π: a circle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HatchArc {
+    pub center: DVec2,
+    pub radius: f64,
+    pub start: f64,
+    pub sweep: f64,
+}
+
+impl HatchArc {
+    pub fn is_circle(&self) -> bool {
+        self.sweep >= TAU - tolerance::SAME_ANGLE
+    }
+}
+
+/// Hatch segments and arcs in world coordinates. A segment with equal ends is a dot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hatching {
     pub segments: Vec<[DVec2; 2]>,
+    /// The curves of a pattern's tile.
+    pub arcs: Vec<HatchArc>,
     /// The segment limit was reached (the pattern is too dense for the area asked for).
     pub truncated: bool,
 }
 
 /// Hatch `region` with `pattern`. Only the part inside `window` (if given) is generated, and
-/// at most `limit` segments.
+/// at most `limit` segments and arcs.
 pub fn hatch(
     region: &Region,
     pattern: &Pattern,
@@ -143,7 +164,277 @@ pub fn hatch(
             }
         }
     }
+    if let Some(tile) = &pattern.tile
+        && !lay_tiles(&mut out, tile, placement, &edges, area, limit)
+    {
+        out.truncated = true;
+    }
     out
+}
+
+/// Lay `tile` over `area`, cell by cell, keeping what is inside the boundary `edges`. Returns
+/// false at the limit.
+fn lay_tiles(
+    out: &mut Hatching,
+    tile: &Tile,
+    placement: &Placement,
+    edges: &[&Edge],
+    area: Bounds,
+    limit: usize,
+) -> bool {
+    let scale = placement.scale.abs().max(tolerance::NONE);
+    let rotation = DVec2::from_angle(placement.angle.to_radians());
+    let to_world = |p: DVec2| placement.origin + rotation.rotate(p * scale);
+    let to_tile =
+        |w: DVec2| DVec2::new(rotation.x, -rotation.y).rotate(w - placement.origin) / scale;
+    // What one cell draws, in the tile's coordinates.
+    let mut content = Bounds::EMPTY;
+    for s in &tile.shapes {
+        match *s {
+            TileShape::Line { a, b } => {
+                content.include(a);
+                content.include(b);
+            }
+            TileShape::Arc { center, radius, .. } => {
+                content.include(center - DVec2::splat(radius));
+                content.include(center + DVec2::splat(radius));
+            }
+        }
+    }
+    let det = tile.a.perp_dot(tile.b);
+    if content.is_empty() || det.abs() <= tolerance::NONE {
+        return true;
+    }
+    // The cells that can reach the area: cell (i, j) draws within content + i·a + j·b.
+    let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    for w in [
+        area.min,
+        DVec2::new(area.max.x, area.min.y),
+        area.max,
+        DVec2::new(area.min.x, area.max.y),
+    ] {
+        for c in [
+            content.min,
+            DVec2::new(content.max.x, content.min.y),
+            content.max,
+            DVec2::new(content.min.x, content.max.y),
+        ] {
+            let p = to_tile(w) - c;
+            let ij = DVec2::new(p.perp_dot(tile.b), tile.a.perp_dot(p)) / det;
+            lo = lo.min(ij);
+            hi = hi.max(ij);
+        }
+    }
+    let (lo, hi) = (lo.floor(), hi.ceil());
+    let cells = (hi.x - lo.x + 1.0) * (hi.y - lo.y + 1.0);
+    if !cells.is_finite() || cells > limit as f64 {
+        return false;
+    }
+    let mut cuts = Vec::new();
+    for i in lo.x as i64..=hi.x as i64 {
+        for j in lo.y as i64..=hi.y as i64 {
+            let cell = tile.a * i as f64 + tile.b * j as f64;
+            for s in &tile.shapes {
+                match *s {
+                    TileShape::Line { a, b } => {
+                        let (a, b) = (to_world(a + cell), to_world(b + cell));
+                        let mut reach = Bounds::EMPTY;
+                        reach.include(a);
+                        reach.include(b);
+                        if reach.intersects(&area) {
+                            clip_line(out, edges, a, b, &mut cuts);
+                        }
+                    }
+                    TileShape::Arc {
+                        center,
+                        radius,
+                        start,
+                        sweep,
+                    } => {
+                        let center = to_world(center + cell);
+                        let radius = radius * scale;
+                        let reach = Bounds::from_center_half_size(center, DVec2::splat(radius));
+                        if reach.intersects(&area) {
+                            // Counter-clockwise, turned with the pattern.
+                            let (start, sweep) = if sweep < 0.0 {
+                                (start + sweep, -sweep)
+                            } else {
+                                (start, sweep)
+                            };
+                            let arc = HatchArc {
+                                center,
+                                radius,
+                                start: (start + placement.angle).to_radians(),
+                                sweep: sweep.to_radians().min(TAU),
+                            };
+                            clip_arc(out, edges, arc, &mut cuts);
+                        }
+                    }
+                }
+                if out.segments.len() + out.arcs.len() >= limit {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether `p` is inside the boundary (even–odd, holes out): a ray from it along +x crosses
+/// the edges an odd number of times.
+fn inside(edges: &[&Edge], p: DVec2, cuts: &mut Vec<f64>) -> bool {
+    cuts.clear();
+    for e in edges {
+        edge_crossings(e, p, DVec2::X, DVec2::Y, 0.0, tolerance::TINY_MM, cuts);
+    }
+    cuts.iter().filter(|u| **u > 0.0).count() % 2 == 1
+}
+
+/// The parts of the line from `a` to `b` inside the boundary.
+fn clip_line(out: &mut Hatching, edges: &[&Edge], a: DVec2, b: DVec2, cuts: &mut Vec<f64>) {
+    let len = a.distance(b);
+    if len <= tolerance::NONE {
+        return;
+    }
+    let d = (b - a) / len;
+    cuts.clear();
+    for e in edges {
+        edge_crossings(e, a, d, d.perp(), 0.0, tolerance::TINY_MM, cuts);
+    }
+    cuts.sort_by(f64::total_cmp);
+    for [ua, ub] in cuts.as_chunks::<2>().0 {
+        let (ua, ub) = (ua.max(0.0), ub.min(len));
+        if ub > ua {
+            out.segments.push([a + d * ua, a + d * ub]);
+        }
+    }
+}
+
+/// The parts of `arc` inside the boundary: it is cut where its circle meets an edge, and each
+/// piece is kept if it is inside (so a touch without a crossing cuts nothing off).
+fn clip_arc(out: &mut Hatching, edges: &[&Edge], arc: HatchArc, cuts: &mut Vec<f64>) {
+    let HatchArc {
+        center,
+        radius,
+        start,
+        sweep,
+    } = arc;
+    let whole = arc.is_circle();
+    let mut stops: Vec<f64> = Vec::new();
+    for e in edges {
+        circle_hits(center, radius, e, &mut |p: DVec2| {
+            let q = p - center;
+            let t = (q.y.atan2(q.x) - start).rem_euclid(TAU);
+            if whole || t < sweep {
+                stops.push(t);
+            }
+        });
+    }
+    stops.sort_by(f64::total_cmp);
+    // A circle is cut from its first crossing round (not at an angle of its own that nothing
+    // crosses).
+    let start = match stops.first() {
+        Some(&first) if whole => {
+            for t in &mut stops {
+                *t -= first;
+            }
+            start + first
+        }
+        _ => {
+            stops.insert(0, 0.0);
+            start
+        }
+    };
+    stops.push(sweep);
+    let at = |t: f64| center + DVec2::from_angle(start + t) * radius;
+    // A piece is all in or all out, but a point of it may touch the boundary without crossing
+    // (a scallop whose top is on an edge), where in and out can't be told: two points are
+    // asked, and a third if they disagree.
+    let mut within = |a: f64, b: f64| {
+        let mut ask = |f: f64| inside(edges, at(a + (b - a) * f), cuts);
+        let (first, second) = (ask(0.3), ask(0.7));
+        if first == second { first } else { ask(0.5) }
+    };
+    let mut run: Option<(f64, f64)> = None;
+    for w in stops.windows(2) {
+        if w[1] - w[0] <= tolerance::SAME_ANGLE {
+            continue;
+        }
+        if within(w[0], w[1]) {
+            run = Some((run.map_or(w[0], |r| r.0), w[1]));
+        } else if let Some((a, b)) = run.take() {
+            out.arcs.push(HatchArc {
+                center,
+                radius,
+                start: start + a,
+                sweep: b - a,
+            });
+        }
+    }
+    if let Some((a, b)) = run {
+        out.arcs.push(HatchArc {
+            center,
+            radius,
+            start: start + a,
+            sweep: b - a,
+        });
+    }
+}
+
+/// Where the circle round `center` meets an edge.
+fn circle_hits(center: DVec2, radius: f64, e: &Edge, hit: &mut impl FnMut(DVec2)) {
+    match *e {
+        Edge::Line { a, b } => {
+            // |a + t·d − center|² = radius², for t in 0..1.
+            let d = b - a;
+            let f = a - center;
+            let qa = d.length_squared();
+            if qa <= tolerance::NONE {
+                return;
+            }
+            let half_b = f.dot(d);
+            let disc = half_b * half_b - qa * (f.length_squared() - radius * radius);
+            if disc < 0.0 {
+                return;
+            }
+            let root = disc.sqrt();
+            for t in [(-half_b - root) / qa, (-half_b + root) / qa] {
+                if (0.0..=1.0).contains(&t) {
+                    hit(a + d * t);
+                }
+            }
+        }
+        Edge::Arc {
+            center: other,
+            radius: r2,
+            start,
+            sweep,
+        } => {
+            let between = other - center;
+            let dist = between.length();
+            if dist <= tolerance::NONE || dist > radius + r2 || dist < (radius - r2).abs() {
+                return;
+            }
+            // Along the line of centres to the chord the circles share, then half the chord
+            // either way.
+            let along = (dist * dist + radius * radius - r2 * r2) / (2.0 * dist);
+            let half = (radius * radius - along * along).max(0.0).sqrt();
+            let u = between / dist;
+            for side in [half, -half] {
+                let p = center + u * along + u.perp() * side;
+                let q = p - other;
+                let phi = q.y.atan2(q.x);
+                let t = if sweep >= 0.0 {
+                    (phi - start).rem_euclid(TAU)
+                } else {
+                    (start - phi).rem_euclid(TAU)
+                };
+                if t <= sweep.abs() + tolerance::SAME_ANGLE {
+                    hit(p);
+                }
+            }
+        }
+    }
 }
 
 /// Emit the dashes of one inside interval. Returns false at the segment limit.
@@ -260,6 +551,108 @@ fn edge_crossings(e: &Edge, o: DVec2, d: DVec2, n: DVec2, c: f64, side: f64, out
     }
 }
 
+/// How many units of a finish made to size an area takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileCount {
+    /// Units that fit whole.
+    pub whole: usize,
+    /// Units the outline cuts.
+    pub cut: usize,
+    /// The narrowest piece a cut leaves (so a layout can be moved off a sliver).
+    pub smallest_cut: Option<f64>,
+}
+
+/// Count the units of `finish`, laid out as `placement` has it, in `region`: those wholly
+/// inside and those its outline (or a hole) cuts. None if there are too many to count.
+pub fn count_tiles(
+    region: &Region,
+    finish: &SizedFinish,
+    placement: &Placement,
+) -> Option<TileCount> {
+    const LIMIT: usize = 20_000;
+    let scale = placement.scale.abs().max(tolerance::NONE);
+    let rotation = DVec2::from_angle(placement.angle.to_radians());
+    let to_world = |p: DVec2| placement.origin + rotation.rotate(p * scale);
+    let to_tile =
+        |w: DVec2| DVec2::new(rotation.x, -rotation.y).rotate(w - placement.origin) / scale;
+    let b = region.bounds;
+    let mut area = Bounds::EMPTY;
+    for corner in [
+        b.min,
+        DVec2::new(b.max.x, b.min.y),
+        b.max,
+        DVec2::new(b.min.x, b.max.y),
+    ] {
+        area.include(to_tile(corner));
+    }
+    let edges: Vec<&Edge> = std::iter::once(&region.outer)
+        .chain(region.holes.iter())
+        .flat_map(|l| l.edges.iter())
+        .collect();
+    let mut count = TileCount {
+        whole: 0,
+        cut: 0,
+        smallest_cut: None,
+    };
+    let mut cuts = Vec::new();
+    let mut inside_length = |a: DVec2, b: DVec2| {
+        let mut part = Hatching::default();
+        clip_line(&mut part, &edges, a, b, &mut cuts);
+        part.segments
+            .iter()
+            .map(|[a, b]| a.distance(*b))
+            .sum::<f64>()
+    };
+    let face = finish.face() * scale;
+    // (A touch is not a cut: less than this of a unit inside is none of it.)
+    let trace = 4.0 * tolerance::NEAR * face.min_element();
+    // Asked a hair inside each unit, so an edge that lies along the outline is inside it.
+    let hair = DVec2::splat(tolerance::NEAR * finish.face().min_element());
+    for [low, high] in finish.faces(area, LIMIT)? {
+        let (low, high) = (low + hair, high - hair);
+        let corners = [
+            to_world(low),
+            to_world(DVec2::new(high.x, low.y)),
+            to_world(high),
+            to_world(DVec2::new(low.x, high.y)),
+        ];
+        // How much of each edge is inside: bottom, right, top, left.
+        let along =
+            inside_length(corners[0], corners[1]).max(inside_length(corners[3], corners[2]));
+        let up = inside_length(corners[1], corners[2]).max(inside_length(corners[0], corners[3]));
+        // Through its middle too, for a unit with the outline inside all four edges.
+        let middle = (corners[0] + corners[2]) / 2.0;
+        let (half_x, half_y) = (
+            (corners[1] - corners[0]) / 2.0,
+            (corners[3] - corners[0]) / 2.0,
+        );
+        let along = along.max(inside_length(middle - half_x, middle + half_x));
+        let up = up.max(inside_length(middle - half_y, middle + half_y));
+        if along >= face.x - trace && up >= face.y - trace {
+            // Whole unless the outline dips into it between the lines asked.
+            let whole = [(corners[0], corners[1]), (corners[3], corners[2])]
+                .into_iter()
+                .all(|(a, b)| inside_length(a, b) >= face.x - trace)
+                && [(corners[1], corners[2]), (corners[0], corners[3])]
+                    .into_iter()
+                    .all(|(a, b)| inside_length(a, b) >= face.y - trace);
+            if whole {
+                count.whole += 1;
+                continue;
+            }
+        }
+        if along <= trace || up <= trace {
+            continue;
+        }
+        count.cut += 1;
+        let piece = along.min(up);
+        if count.smallest_cut.is_none_or(|s| piece < s) {
+            count.smallest_cut = Some(piece);
+        }
+    }
+    Some(count)
+}
+
 /// Tessellate a region (holes excluded) into world-space triangles. Arcs are flattened to
 /// chords within `tolerance` of them.
 pub fn tessellate(region: &Region, tolerance: f64) -> Option<(Vec<DVec2>, Vec<u32>)> {
@@ -330,6 +723,188 @@ mod tests {
 
     fn total_length(h: &Hatching) -> f64 {
         h.segments.iter().map(|[a, b]| a.distance(*b)).sum()
+    }
+
+    fn arc_length(h: &Hatching) -> f64 {
+        h.arcs.iter().map(|a| a.radius * a.sweep).sum()
+    }
+
+    fn tile(text: &str) -> Pattern {
+        crate::pattern::parse_pat(text).unwrap().remove(0)
+    }
+
+    fn region_of(curves: &[Shape]) -> Region {
+        regions(curves).into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn whole_circles_stay_circles_and_cut_ones_are_arcs() {
+        // Circles of radius 2 on a 10 grid: one whole in the middle of the square, one cut in
+        // half by each side, a quarter in each corner.
+        let p = tile("*T\n;%TILE=10,0,0,10\n;%CIRCLE=0,0,2\n");
+        let r = region_of(&rect(-10.0, -10.0, 10.0, 10.0));
+        let h = hatch(&r, &p, &Placement::default(), None, 10_000);
+        assert!(!h.truncated && h.segments.is_empty());
+        let whole: Vec<_> = h.arcs.iter().filter(|a| a.is_circle()).collect();
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].center, v(0.0, 0.0));
+        // 1 whole + 4 halves + 4 quarters = 4 circles in all.
+        assert_eq!(h.arcs.len(), 9);
+        assert!((arc_length(&h) - 4.0 * TAU * 2.0).abs() < 1e-9);
+        // Every kept piece is inside.
+        for a in &h.arcs {
+            let mid = a.center + DVec2::from_angle(a.start + a.sweep / 2.0) * a.radius;
+            assert!(mid.abs().max_element() <= 10.0 + 1e-9, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn tiles_follow_scale_angle_and_origin() {
+        let p = tile("*T\n;%TILE=10,0,0,10\n;%ARC=0,0,2,0,90\n;%LINE=0,0,2,0\n");
+        let r = region_of(&rect(0.0, 0.0, 100.0, 100.0));
+        let placement = Placement {
+            scale: 2.0,
+            angle: 90.0,
+            origin: v(50.0, 50.0),
+        };
+        let h = hatch(&r, &p, &placement, None, 10_000);
+        // The cell at the origin: its arc from 90° to 180°, radius 4; its line up from it.
+        let a = h
+            .arcs
+            .iter()
+            .find(|a| a.center.distance(v(50.0, 50.0)) < 1e-9)
+            .unwrap();
+        assert!((a.radius - 4.0).abs() < 1e-12);
+        assert!((a.start - PI / 2.0).abs() < 1e-12 && (a.sweep - PI / 2.0).abs() < 1e-12);
+        assert!(
+            h.segments
+                .iter()
+                .any(|[a, b]| a.distance(v(50.0, 50.0)) < 1e-9 && b.distance(v(50.0, 54.0)) < 1e-9)
+        );
+    }
+
+    #[test]
+    fn tile_arcs_stop_at_holes_and_round_outlines() {
+        // A ring: tiles between the circles only.
+        let ring = [
+            Shape::Circle {
+                center: v(0.0, 0.0),
+                radius: 30.0,
+            },
+            Shape::Circle {
+                center: v(0.0, 0.0),
+                radius: 12.0,
+            },
+        ];
+        let r = regions(&ring)
+            .into_iter()
+            .find(|r| !r.holes.is_empty())
+            .unwrap();
+        let p = tile("*T\n;%TILE=7,0,3.5,6\n;%CIRCLE=0,0,3\n;%LINE=-3,0,3,0\n");
+        let h = hatch(&r, &p, &Placement::default(), None, 10_000);
+        assert!(!h.arcs.is_empty() && !h.segments.is_empty());
+        let in_ring = |q: DVec2| q.length() <= 30.0 + 1e-6 && q.length() >= 12.0 - 1e-6;
+        for a in &h.arcs {
+            for t in [0.0, 0.5, 1.0] {
+                let q = a.center + DVec2::from_angle(a.start + a.sweep * t) * a.radius;
+                assert!(in_ring(q), "{a:?} at {t}");
+            }
+        }
+        for [a, b] in &h.segments {
+            assert!(in_ring(*a) && in_ring(*b) && in_ring((*a + *b) / 2.0));
+        }
+        // Some circles are cut by the outline or the hole, some are whole.
+        assert!(h.arcs.iter().any(HatchArc::is_circle));
+        assert!(h.arcs.iter().any(|a| !a.is_circle()));
+    }
+
+    #[test]
+    fn tiles_respect_the_window_and_the_limit() {
+        let p = find("PENNY").unwrap();
+        let r = region_of(&rect(0.0, 0.0, 3000.0, 3000.0));
+        // A floor of pennies is too much...
+        assert!(hatch(&r, p, &Placement::default(), None, 5_000).truncated);
+        // ...but the part in view isn't, and only that is made.
+        let view = Bounds {
+            min: v(1000.0, 1000.0),
+            max: v(1200.0, 1200.0),
+        };
+        let h = hatch(&r, p, &Placement::default(), Some(view), 5_000);
+        assert!(!h.truncated && !h.arcs.is_empty());
+        for a in &h.arcs {
+            assert!(a.center.x > 980.0 && a.center.x < 1220.0, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn an_arc_that_only_touches_the_outline_from_outside_is_left_out() {
+        // The row of scallops below the area has its tops on the bottom edge.
+        let p = find("FISHSCALE").unwrap();
+        for x in [0.0, 700.0, 1234.5] {
+            let r = region_of(&rect(x, 0.0, x + 600.0, 600.0));
+            let h = hatch(&r, p, &Placement::default(), None, 10_000);
+            assert!(!h.arcs.is_empty());
+            for a in &h.arcs {
+                for t in [0.25, 0.75] {
+                    let q = a.center + DVec2::from_angle(a.start + a.sweep * t) * a.radius;
+                    assert!(q.y > -1e-6 && q.y < 600.0 + 1e-6, "{a:?} from {x}");
+                    assert!(q.x > x - 1e-6 && q.x < x + 600.0 + 1e-6, "{a:?} from {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tiles_are_counted_whole_and_cut() {
+        // 100 mm tile, stacked, on a 350 × 250 floor from a tile's corner: 3 × 2 whole, and
+        // a half tile along the right and the top (4 + 3 cut, the corner one among them).
+        let tile = SizedFinish::parse("TILE:100x100:0:0").unwrap();
+        let r = region_of(&rect(0.0, 0.0, 350.0, 250.0));
+        let c = count_tiles(&r, &tile, &Placement::default()).unwrap();
+        assert_eq!((c.whole, c.cut), (6, 6));
+        assert!((c.smallest_cut.unwrap() - 50.0).abs() < 1e-3);
+        // Moved 25 along: a 25 sliver at the left, 25 less at the right.
+        let moved = Placement {
+            origin: v(25.0, 0.0),
+            ..Placement::default()
+        };
+        let c = count_tiles(&r, &tile, &moved).unwrap();
+        assert_eq!((c.whole, c.cut), (6, 9));
+        assert!((c.smallest_cut.unwrap() - 25.0).abs() < 1e-3);
+        // A floor of whole tiles has no cuts; turned with the floor's tile it still has none.
+        let r = region_of(&rect(0.0, 0.0, 300.0, 200.0));
+        let c = count_tiles(&r, &tile, &Placement::default()).unwrap();
+        assert_eq!((c.whole, c.cut, c.smallest_cut), (6, 0, None));
+        // With 10 mm joints a unit is 90 across: three and a bit fit in 350.
+        let jointed = SizedFinish::parse("TILE:100x100:0:10").unwrap();
+        let r = region_of(&rect(0.0, 0.0, 350.0, 90.0));
+        let c = count_tiles(&r, &jointed, &Placement::default()).unwrap();
+        assert_eq!((c.whole, c.cut), (3, 1));
+        assert!((c.smallest_cut.unwrap() - 50.0).abs() < 1e-3);
+        // Too many to count is said, not waited for.
+        let r = region_of(&rect(0.0, 0.0, 100_000.0, 100_000.0));
+        assert!(count_tiles(&r, &tile, &Placement::default()).is_none());
+    }
+
+    #[test]
+    fn fish_scales_meet_the_row_below() {
+        let p = find("FISHSCALE").unwrap();
+        let r = region_of(&rect(0.0, 0.0, 762.0, 381.0));
+        let h = hatch(&r, p, &Placement::default(), None, 10_000);
+        // Each scallop ends on the tops of the two below it.
+        let tops: Vec<DVec2> = h
+            .arcs
+            .iter()
+            .filter(|a| (a.sweep - PI).abs() < 1e-9)
+            .map(|a| a.center + DVec2::Y * a.radius)
+            .collect();
+        let a = h
+            .arcs
+            .iter()
+            .find(|a| (a.center - v(190.5, 114.3)).length() < 1e-6)
+            .unwrap();
+        let end = a.center + DVec2::from_angle(a.start) * a.radius;
+        assert!(tops.iter().any(|t| t.distance(end) < 1e-6));
     }
 
     #[test]

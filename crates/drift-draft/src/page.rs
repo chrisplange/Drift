@@ -204,10 +204,27 @@ impl HatchPrim {
         if hatching.truncated {
             return vec![(on_paper(color, LIGHT_FILL), solid())];
         }
+        let arcs = hatching.arcs.into_iter().map(|a| {
+            if a.is_circle() {
+                Prim::Circle {
+                    center: a.center,
+                    radius: a.radius,
+                }
+            } else {
+                Prim::Arc {
+                    center: a.center,
+                    radius: a.radius,
+                    start: a.start,
+                    sweep: a.sweep,
+                }
+            }
+        });
         hatching
             .segments
             .into_iter()
-            .map(|[a, b]| (color, Prim::Line(a, b)))
+            .map(|[a, b]| Prim::Line(a, b))
+            .chain(arcs)
+            .map(|prim| (color, prim))
             .collect()
     }
 
@@ -229,6 +246,9 @@ impl HatchPrim {
                     l.angle = -l.angle;
                     l.origin.y = -l.origin.y;
                     l.delta.y = -l.delta.y;
+                }
+                if let Some(tile) = &mut pattern.tile {
+                    tile.mirror_y();
                 }
                 angle = 180.0 - placement.angle + t.angle;
             }

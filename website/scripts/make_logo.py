@@ -1,61 +1,59 @@
-"""Write the website's logo and favicon as SVG, from the same drawing as the app icon:
+"""Write the website's favicon and logos from the app's own drawing:
 
+    python apps/native/assets/make_icon.py   (first, if the mark changed)
     python website/scripts/make_logo.py
 
-The D's contours come from apps/native/assets/make_icon.py, so the logo stays in step
-with the icon. It writes, into website/public:
+The geometry lives in apps/native/assets/make_icon.py, so the site stays in step with the
+app icon. It writes:
 
-- logo.svg     the white D on its charcoal tile with a hairline rim
-- logo-mark.svg  the D alone in `currentColor`, for use inline
+- website/public/favicon.svg, logo.svg  the icon (open D on its cream squircle)
+- website/public/favicon.ico, icon.png  copies of the app's icon.ico and icon.png
+- website/public/logo-mark.svg          the open D alone in `currentColor`
+- website/src/assets/wordmark.svg       the wordmark in `currentColor` with its red
+                                        i-dot, inlined by the header
 """
 
 import os
+import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "apps", "native", "assets"))
+ASSETS = os.path.join(ROOT, "apps", "native", "assets")
+sys.path.insert(0, ASSETS)
 
 import make_icon  # noqa: E402
 
-S = 256
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    print("wrote", os.path.relpath(path, ROOT))
 
 
-def path_data():
-    rings = make_icon.letter(S)
-    parts = []
-    for ring in rings:
-        pts = ring[:-1] if ring[0] == ring[-1] else ring
-        head, *rest = pts
-        parts.append(
-            f"M{head[0]:.1f} {head[1]:.1f}"
-            + "".join(f"L{x:.1f} {y:.1f}" for x, y in rest)
-            + "Z"
-        )
-    return "".join(parts)
-
-
-def hexc(rgb):
-    return "#%02x%02x%02x" % rgb
+def mark_svg():
+    """The open D alone, cropped to it, in `currentColor`."""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 110 60 76">\n'
+        + make_icon.d_shapes("currentColor", "currentColor")
+        + "</svg>\n"
+    )
 
 
 def main():
-    d = path_data()
-    out = os.path.join(ROOT, "website", "public")
-    tile = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {S} {S}">'
-        f'<rect x="1" y="1" width="{S - 2}" height="{S - 2}" rx="{S * 0.225:.1f}" '
-        f'fill="{hexc(make_icon.TILE)}" stroke="{hexc(make_icon.RIM)}" stroke-width="2"/>'
-        f'<path fill="{hexc(make_icon.WHITE)}" fill-rule="evenodd" d="{d}"/></svg>\n'
+    public = os.path.join(ROOT, "website", "public")
+    icon = make_icon.icon_svg()
+    write(os.path.join(public, "favicon.svg"), icon)
+    write(os.path.join(public, "logo.svg"), icon)
+    write(os.path.join(public, "logo-mark.svg"), mark_svg())
+    for src, dst in (("icon.ico", "favicon.ico"), ("icon.png", "icon.png")):
+        shutil.copyfile(os.path.join(ASSETS, src), os.path.join(public, dst))
+        print("copied", dst)
+    write(
+        os.path.join(ROOT, "website", "src", "assets", "wordmark.svg"),
+        make_icon.wordmark_svg("currentColor"),
     )
-    mark = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {S} {S}">'
-        f'<path fill="currentColor" fill-rule="evenodd" d="{d}"/></svg>\n'
-    )
-    for name, text in (("logo.svg", tile), ("logo-mark.svg", mark)):
-        with open(os.path.join(out, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        print("wrote", name)
 
 
 if __name__ == "__main__":

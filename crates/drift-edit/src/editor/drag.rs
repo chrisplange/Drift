@@ -56,12 +56,11 @@ const SQUEEZED_SHUT: f64 = 5e-4;
 
 /// A line a drag doesn't move that points the other way after a frame, against the last frame
 /// that went, was turned end for end (#526) where both its lengths are over `TURNED_SHARE` of
-/// its length as the drag began and its ends moved apart by more than `TURNED_PACE` times the
-/// pointer's own move that frame (from where the frame before asked for, not from the last
-/// frame that went: a stop doesn't loosen as the pointer goes on past it), or at any pace
-/// right after a refused frame. The frame is refused and the line kept its way round until a
-/// frame lands it so (`Editor::turns_held_shape`). Otherwise it was squeezed through no length
-/// at the pointer's own pace, the shape going inside out, and the frame goes.
+/// its length as the drag began and the vector from one end to the other changed by more than
+/// `TURNED_PACE` times the pointer's move, or at any pace right after a refused frame: the
+/// frame is refused (`Editor::turns_held_shape`), so the line keeps its way round until a
+/// frame lands it so. Otherwise it was squeezed through no length at the pointer's own pace,
+/// the shape going inside out, and the frame goes.
 const TURNED_SHARE: f64 = 0.25;
 const TURNED_PACE: f64 = 4.0;
 
@@ -230,8 +229,9 @@ pub(super) struct DragSession {
     /// How far the drag has gone (the last frame that could go).
     offset: DVec2,
     /// Where the last frame left the scope's points and circles: a call that doesn't find the
-    /// points there (something else moved them) starts a new drag. In id order, as
-    /// [`Editor::turns_held_shape`] looks them up.
+    /// points there (something else moved them) starts a new drag. In id order where a part
+    /// solves, as [`Editor::turns_held_shape`] looks them up (where every part goes whole,
+    /// nothing is judged and it isn't sorted).
     end: Geometry,
     /// The scope the last frame moved.
     scope: Rc<HashSet<EntityId>>,
@@ -258,10 +258,6 @@ pub(super) struct DragSession {
     /// the drag's start, so the same offset is refused the same way; a pointer held against a
     /// stop asks for it frame after frame.
     refused: Option<(DVec2, bool)>,
-    /// The lines and arcs the drag doesn't move that a refused frame turned round (#526): kept
-    /// the way round the last frame that went left them, at any pace, until a frame lands them
-    /// so (see [`Editor::turns_held_shape`]). Empty after a frame that went.
-    kept_round: Vec<EntityId>,
     /// The drawing's [`make_up`](drift_core::Document::make_up) as the drag began.
     make_up: u64,
     /// Whether the last frame pushed curves along that couldn't give way any further.
@@ -532,10 +528,6 @@ impl Editor {
         // (A drag starting now starts with its transaction when nothing changed since it began.)
         let at_begin = self.doc.revision() == self.doc.revision_at_begin();
         let refused = session.as_ref().and_then(|s| s.refused);
-        let mut kept_round = session
-            .as_ref()
-            .map(|s| s.kept_round.clone())
-            .unwrap_or_default();
         let (start, offset, parts, whole, lowering, joins) = match session {
             Some(s) => (s.start, s.offset, s.parts, s.whole, s.lowering, s.joins),
             None => {
@@ -562,9 +554,6 @@ impl Editor {
             }
         };
         let to = offset + delta;
-        // The pointer's own move this frame: from where the frame before asked for (refused or
-        // not), not from where the drag is. What a frame may turn round is judged by it.
-        let pace = (to - refused.map_or(offset, |(at, _)| at)).length();
         // (Refused already in this drag, at this very offset: refused again, with no solve.)
         let known = refused == Some((to, self.drag_to_a_place))
             && !self.drag_always_look
@@ -629,16 +618,8 @@ impl Editor {
             };
             ok = self.drag_from_start(&mut frame, to, part)
                 && !self.breaks_held_shape(part, to, frame.bar);
-            if ok {
-                let turned =
-                    self.turns_held_shape(part, &now, pace, refused.is_some(), &kept_round);
-                ok = turned.is_empty();
-                for id in turned {
-                    if !kept_round.contains(&id) {
-                        kept_round.push(id);
-                    }
-                }
-            }
+            // (Right after a refused frame, at any pace: see `turns_held_shape`.)
+            ok = ok && !self.turns_held_shape(part, &now, delta.length(), refused.is_some());
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
                 - frame.fold_solves_left
@@ -716,7 +697,6 @@ impl Editor {
             } else {
                 Some((to, self.drag_to_a_place))
             },
-            kept_round: if ok { Vec::new() } else { kept_round },
             make_up,
             pushed,
             parts,
@@ -1332,54 +1312,47 @@ impl Editor {
                     .any(|l| flung_short(&l) || crushed(&l)))
     }
 
-    /// The shapes of `part` the drag doesn't move that this frame turned round against the last
+    /// Whether this frame turned a shape of `part` the drag doesn't move round against the last
     /// frame that went (`last`, the geometry as the frame found it), the pointer having moved by
-    /// `pace` this frame (#526). Any is a frame [`drag`](Self::drag) refuses: the drag stops at
-    /// the last shape that went (the binding rule, as where a radius can't follow), and the
-    /// shapes it names are kept their way round (`kept`, [`DragSession::kept_round`]) until a
-    /// frame lands them so. Right after a refused frame (`stopped`), every held line and arc is
-    /// judged so, at any pace: the frame that goes next is not one pointer's move from the last
-    /// shape that went, so its pace can't tell a line squeezed through no length from one
-    /// turned round, and either would jump the shape shown.
+    /// `pace` since (#526). Such a frame [`drag`](Self::drag) refuses: the drag stops at the
+    /// last shape that went (the binding rule, as where a radius can't follow).
     ///
     /// - A held line pointing the other way, both its lengths over [`TURNED_SHARE`] of its
-    ///   length as the drag began: turned where its ends moved apart by more than
-    ///   [`TURNED_PACE`] times `pace`, or at any pace once it is kept or the drag stopped. (Slower, it was squeezed
-    ///   through no length at the pointer's pace, the shape going inside out.)
+    ///   length as the drag began: turned where the vector between its ends changed by more
+    ///   than [`TURNED_PACE`] times `pace`. (Slower, it was squeezed through no length at the
+    ///   pointer's pace, the shape going inside out.)
     /// - A held arc whose sweep changed by more than a quarter turn: turned where the pointer
-    ///   moved less than its radius this frame (a longer move may reshape it any way, and a free
-    ///   move of curves must go, `free_moves_go`), or at any pace once it is kept or the drag
-    ///   stopped. An arc whose
-    ///   end slides past its start goes from a sliver to a near-full circle, and is turned too.
+    ///   moved less than its radius (a longer move may reshape it any way, and a free move of
+    ///   curves must go, `free_moves_go`). An arc whose end slides past its start goes from a
+    ///   sliver to a near-full circle, and is turned too.
+    /// - Right after a refused frame (`stopped`, whatever refused it), either at any pace. The
+    ///   frame is not one pointer's move from the last shape that went, so its pace can't tell
+    ///   a line squeezed through no length from one turned round, and either would jump the
+    ///   shape shown. This is what makes the stop hold: past a fold every frame is measured
+    ///   against the last shape that went, and refused, until one lands the line (or the arc)
+    ///   its way round again, however far the pointer goes.
     ///
     /// Not where the whole part moved as one, turned and shifted from where the last frame left
-    /// it ([`moved_rigidly`](Self::moved_rigidly)): nothing in it turned against the rest, as
-    /// where a part pinned at a corner is swung by a point near the pin, its far side going many
-    /// times the pointer's way.
+    /// it ([`moved_rigidly`](Self::moved_rigidly)), stopped or not: nothing in it turned against
+    /// the rest, as where a part pinned at a corner is swung by a point near the pin, its far
+    /// side going many times the pointer's way.
     ///
     /// The relations on such a line (level, plumb, a length set by a dimension or an Equal) hold
     /// just as well with it mirrored through one of its ends, and each frame is solved from the
     /// drag's start: two frames a pointer's move apart can land either side of that fold, every
-    /// relation met in both. Only the frames side by side show it. Past the fold every frame
-    /// lands the line mirrored, so the drag holds there until the pointer comes back. (Taking
-    /// a step that turns such a line in halves was tried: it stopped 68 fewer of the corpus's
-    /// frames, and doubled the solves of a 48-bar chain folded round.)
+    /// relation met in both. Only the frames side by side show it. (Taking a step that turns
+    /// such a line in halves was tried: it stopped 68 fewer of the corpus's frames, and doubled
+    /// the solves of a 48-bar chain folded round.)
     ///
     /// Not judged for a move to a typed place ([`drag_to`](Self::drag_to): the inspector, a
     /// nudge, a dimension's value, the AI link), which names a place, not a way there. A modal
-    /// move's confirm (`confirm_grab`) moves again from the start as one pointer frame, then
-    /// in sixteenths, and is judged as such: a move across a fold lands at the last sixteenth
-    /// before it, as one across a radius's stop does.
-    fn turns_held_shape(
-        &self,
-        part: &DragPart,
-        last: &Geometry,
-        pace: f64,
-        stopped: bool,
-        kept: &[EntityId],
-    ) -> Vec<EntityId> {
+    /// move's confirm (`confirm_grab`) moves again from the start as one pointer frame of the
+    /// whole move, then, refused, in sixteenths: judged at the whole move's pace, a confirmed
+    /// move longer than about half a held line's length may land it turned round where the live
+    /// move stopped short (as the radius rule, judged by the offset too, may).
+    fn turns_held_shape(&self, part: &DragPart, last: &Geometry, pace: f64, stopped: bool) -> bool {
         if self.drag_to_a_place || ablation::off(Switch::TurnedFromLastFrame) {
-            return Vec::new();
+            return false;
         }
         let was = |id: EntityId| {
             last.points
@@ -1387,7 +1360,7 @@ impl Editor {
                 .ok()
                 .map(|i| last.points[i].1)
         };
-        let mut turned = Vec::new();
+        let mut turned = false;
         for &(id, a0, b0) in &part.held_lines {
             let Some(EntityKind::Line { a, b }) = self.doc.get(id).map(|e| e.kind) else {
                 continue;
@@ -1401,9 +1374,9 @@ impl Editor {
             let began = a0.distance(b0);
             if before.dot(now) < 0.0
                 && before.length().min(now.length()) > TURNED_SHARE * began
-                && (stopped || kept.contains(&id) || before.distance(now) > TURNED_PACE * pace)
+                && (stopped || before.distance(now) > TURNED_PACE * pace)
             {
-                turned.push(id);
+                turned = true;
             }
         }
         // (An arc's counter-clockwise sweep from its start to its end, in (0, 2π].)
@@ -1431,16 +1404,13 @@ impl Editor {
             let (Some(c0), Some(s0), Some(e0)) = (was(center), was(start), was(end)) else {
                 continue;
             };
-            if (stopped || kept.contains(&id) || pace < c0.distance(s0))
+            if (stopped || pace < c0.distance(s0))
                 && (sweep(c, s, e) - sweep(c0, s0, e0)).abs() > std::f64::consts::FRAC_PI_2
             {
-                turned.push(id);
+                turned = true;
             }
         }
-        if !turned.is_empty() && self.moved_rigidly(part, &was) {
-            turned.clear();
-        }
-        turned
+        turned && !self.moved_rigidly(part, &was)
     }
 
     /// Whether this frame moved every point of `part` as one, turned (not mirrored) and shifted

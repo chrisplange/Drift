@@ -19,7 +19,7 @@
 //! | `S` | **no arc sweep flip**: an arc the drag doesn't hold by a point swept over 90° more or less in one frame (a short arc become a near-full circle with every row still met) |
 //! | `W` | **no way-round flip**: a tangency changed side, a signed distance changed sign, or a Parallel, Perpendicular or Angle pair turned round (not by a line it is measured along that was squeezed through no length, or turned end for end and counted as `L`: that flip is the line's) |
 //! | `L` | a line the drag doesn't hold by an end turned end for end in one frame (not one squeezed through no length at the pointer's pace: see [`TURNED_SHARE`]) |
-//! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`TURNED_SHARE`] of its length as the drag began), at any pace: the drag's own rule doesn't loosen as the pointer goes on past a stop (#526) |
+//! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`TURNED_SHARE`] of its length as the drag began), at any pace: a stop doesn't lift as the pointer goes on past it (#526; the drag's own rule since: `mir` is the check that isn't) |
 //! | `G` | **held radii**: an arc or circle the drag doesn't move grew (more than [`HELD`] of its radius as the drag began) |
 //! | `J` | **no jump**: a point, or the radius of a circle the drag moves, moved more than [`JUMP`] (50) times as far as the pointer did since the last accepted frame |
 //! | `X` | **the stop rule**: a refused frame changed geometry (a drag that can't go on stops at the last shape that went) |
@@ -1045,11 +1045,12 @@ fn the_corpus_opens_and_drags() {
 
 /// #526: drags of the corpus that, on main at b92d400, turned a line end for end in one frame
 /// (a slider's 20 mm side, a flange's end, a wall face beside an opening, a linkage's arm), or
-/// swung an arc's sweep from 206.5° to 63.1° (`arcs-coradial`). Each now stops where the next
-/// frame would turn the shape round, and holds there while the pointer is past the fold
-/// (`Editor::turns_held_shape`): no line the drag doesn't hold by an end is turned end for end
-/// in a frame (`L`) or in the first frame after a stop (`T`), none ends the drag pointing the
-/// other way from how it began, no arc's sweep flips, and no hard rule breaks.
+/// swung an arc's sweep from 206.5° to 63.1° (`arcs-coradial`). Each now stops rather than turn
+/// the shape round, and holds while the pointer is past the fold (`Editor::turns_held_shape`):
+/// no line the drag doesn't hold by an end is turned end for end in a frame (`L`) or in the
+/// first frame after a stop (`T`), none ends the drag pointing the other way from how it began
+/// after a frame turned it round at length (`mir`), no arc's sweep flips, no hard rule breaks,
+/// and each goes some of its frames.
 #[test]
 fn drags_that_turned_a_line_round_keep_it() {
     let all = sketches(false);
@@ -1096,7 +1097,8 @@ fn drags_that_turned_a_line_round_keep_it() {
 /// with eight free lines drawn after it (higher ids, parts that go whole). A frame's points are
 /// then gathered whole parts first, the solved part after; looked up by id they must be found
 /// all the same (the Opus review of #561: from the second frame on they weren't, and the check
-/// did nothing), so the crank-slider holds its slider side and stops where it stops alone.
+/// did nothing), so the crank-slider holds its slider side and refuses as many of its frames as
+/// dragged alone.
 #[test]
 fn a_drag_of_several_parts_keeps_a_line_round_too() {
     let all = sketches(false);

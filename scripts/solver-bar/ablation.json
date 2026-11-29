@@ -3040,7 +3040,7 @@
     "S": 1,
     "W": 4,
     "L": 94,
-    "T": 5,
+    "T": 6,
     "G": 0,
     "J": 1,
     "X": 0,
@@ -3061,10 +3061,10 @@
     "P": 0,
     "O": 0
    },
-   "newly_failing": 98,
+   "newly_failing": 99,
    "newly_passing": 1,
    "moved": 45,
-   "refusals_differ": 98,
+   "refusals_differ": 99,
    "cases": [
     "arcs-coradial e11p through: ok -> S",
     "bracket-l-holes e15p through: ok -> L",

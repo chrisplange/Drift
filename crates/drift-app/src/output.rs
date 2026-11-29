@@ -589,6 +589,20 @@ fn fill(
                 d.items
                     .push(item(&layer_name, pen, Prim::Line(s.at(a), s.at(b)), s.clip));
             }
+            for a in hatching.arcs {
+                let (center, radius) = (s.at(a.center), a.radius * s.k);
+                let prim = if a.is_circle() {
+                    Prim::Circle { center, radius }
+                } else {
+                    Prim::Arc {
+                        center,
+                        radius,
+                        start: a.start,
+                        sweep: a.sweep,
+                    }
+                };
+                d.items.push(item(&layer_name, pen, prim, s.clip));
+            }
         }
     }
 }

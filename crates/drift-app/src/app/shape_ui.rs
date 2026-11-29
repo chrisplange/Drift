@@ -147,6 +147,7 @@ impl DriftApp {
             !aligned,
         );
         if aligned && edit != FillEdit::Removed {
+            self.made_to_size(ui, shapes.fills[0]);
             self.pattern_alignment(ui, shapes.fills[0]);
         }
         match edit {

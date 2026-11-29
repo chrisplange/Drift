@@ -252,6 +252,181 @@ impl DriftApp {
         self.drawing.editor.doc.set_fill(id, fill);
     }
 
+    /// The rows of a hatch whose pattern is a finish made to size (tile, plank, brick): its
+    /// sizes, joint and layout, how many units the area takes, and the layout centred on a
+    /// unit or on a joint.
+    pub(crate) fn made_to_size(&mut self, ui: &mut egui::Ui, id: FillId) {
+        use drift_draft::{SizedFinish, SizedKind};
+        const UNITS: &str = "units and variables work, e.g. 12in or =width/4";
+        let Some(FillKind::Hatch(h)) = self.drawing.editor.doc.fill(id).map(|f| f.kind.clone())
+        else {
+            return;
+        };
+        let Some(spec) = SizedFinish::parse(&h.pattern) else {
+            return;
+        };
+        let units = self.drawing.editor.doc.units();
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!("{} made to size", spec.kind.word()))
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+        let plank = spec.kind == SizedKind::Plank;
+        let (along, across) = if plank {
+            ("Length", "Width")
+        } else {
+            ("Width", "Height")
+        };
+        let mut next = spec;
+        let mut typed = Vec::new();
+        for (k, label, value, tip) in [
+            (
+                0,
+                along,
+                spec.width,
+                "One unit along its row, joint included",
+            ),
+            (1, across, spec.height, "One row, joint included"),
+            (
+                2,
+                "Joint",
+                spec.joint,
+                "The joint's width: each unit is drawn with its own edges. 0 draws a joint \
+                 as one line",
+            ),
+        ] {
+            theme::row(ui, label, |ui| {
+                let key = egui::Id::new(("made_to_size", id.0, k));
+                let width = ui.available_width();
+                let tip = format!("{tip} ({UNITS})");
+                if let Some(text) =
+                    app::panels::value_field(ui, key, &units.format_length(value), width, &tip)
+                {
+                    typed.push((k, text));
+                }
+            });
+        }
+        if !plank {
+            theme::row(ui, "Layout", |ui| {
+                let layouts = [(0, "Stack"), (2, "1/2"), (3, "1/3"), (4, "1/4")];
+                if let Some(offset) = theme::segmented(ui, spec.offset, &layouts) {
+                    next.offset = offset;
+                }
+            });
+        }
+
+        // How many it takes, and where the layout starts.
+        let region = self
+            .drawing
+            .editor
+            .fill_shapes()
+            .get(&id)
+            .filter(|s| !s.lost)
+            .map(|s| s.region.clone());
+        let mut origin = None;
+        if let Some(region) = region {
+            let paper = if h.model {
+                1.0
+            } else {
+                self.drawing.editor.doc.draft_style().scale
+            };
+            let placement = drift_draft::Placement {
+                scale: h.scale * paper,
+                angle: h.angle,
+                origin: h.origin,
+            };
+            // (Counted when something it depends on changes, not each frame.)
+            let key = egui::Id::new(("tile_count", id.0));
+            let stamp = format!(
+                "{}|{placement:?}|{}|{}|{:?}",
+                h.pattern, region.area, region.perimeter, region.bounds
+            );
+            let kept = ui
+                .data(|d| d.get_temp::<(String, Option<drift_draft::TileCount>)>(key))
+                .filter(|kept| kept.0 == stamp);
+            let count = match kept {
+                Some(kept) => kept.1,
+                None => {
+                    let count = drift_draft::count_tiles(&region, &spec, &placement);
+                    ui.data_mut(|d| d.insert_temp(key, (stamp, count)));
+                    count
+                }
+            };
+            let text = match count {
+                Some(c) => {
+                    let mut text = format!("{} whole · {} cut", c.whole, c.cut);
+                    if let Some(s) = c.smallest_cut {
+                        text.push_str(&format!(" · smallest cut {}", units.format_length(s)));
+                    }
+                    text
+                }
+                None => "Too many to count".to_owned(),
+            };
+            theme::row(ui, "Count", |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text).size(theme::size::CAPTION)).wrap(),
+                );
+            });
+            theme::row(ui, "Start", |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let center = region.bounds.center();
+                if ui
+                    .button("Center a unit")
+                    .on_hover_text("A whole unit in the middle of the area, equal cuts either side")
+                    .clicked()
+                {
+                    let half = spec.face() / 2.0 * placement.scale;
+                    origin = Some(center - DVec2::from_angle(h.angle.to_radians()).rotate(half));
+                }
+                if ui
+                    .button("Center a joint")
+                    .on_hover_text("A joint through the middle of the area")
+                    .clicked()
+                {
+                    let joint = DVec2::splat(spec.joint / 2.0) * placement.scale;
+                    origin = Some(center + DVec2::from_angle(h.angle.to_radians()).rotate(joint));
+                }
+            });
+        }
+
+        for (k, text) in typed {
+            match self
+                .drawing
+                .editor
+                .evaluate_text(&text, drift_core::units::Kind::Length)
+            {
+                Ok(v) => match k {
+                    0 => next.width = v.value,
+                    1 => next.height = v.value,
+                    _ => next.joint = v.value,
+                },
+                Err(e) => self.drawing.editor.out.notice = Some(format!("Can't use {text}: {e}")),
+            }
+        }
+        if next != spec {
+            let ed = &mut self.drawing.editor;
+            if !next.is_valid() {
+                ed.out.notice = Some(
+                    "Can't use those sizes: a joint is less than half a unit, and a unit is \
+                     between 1 mm and 100 m"
+                        .to_owned(),
+                );
+            } else if let Some(mut fill) = ed.doc.fill(id).cloned()
+                && let FillKind::Hatch(hatch) = &mut fill.kind
+            {
+                hatch.pattern = next.name();
+                hatch.model = true;
+                ed.doc.begin();
+                ed.doc.set_fill(id, fill);
+                ed.commit("Edit fill");
+            }
+        }
+        if origin.is_some() {
+            self.drawing.editor.align_hatch(id, origin, None);
+        }
+    }
+
     /// The Fill section's Pattern alignment rows for one hatch: its origin (typed, or put on
     /// a corner or the centre of the area), its angle (typed, or along one of the outline's
     /// edges), and Reset.

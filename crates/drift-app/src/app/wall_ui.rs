@@ -77,7 +77,7 @@ impl DriftApp {
         if self.drawing.editor.prefs.wall_poche.on {
             let mut style = self.drawing.editor.prefs.wall_poche.style.clone();
             let follows = self.new_fill_follows();
-            self.style_bar(ui, &mut style, follows, "wall_bar");
+            self.style_bar(ui, &mut style, follows);
             self.drawing.editor.prefs.wall_poche.style = style;
         }
     }
@@ -179,7 +179,7 @@ impl DriftApp {
                 doc,
                 walls.iter().filter_map(|w| doc.wall(*w)).map(|w| w.layer),
             );
-            self.style_row(ui, &mut style, follows, "wall_inspector");
+            self.style_row(ui, &mut style, follows);
         }
         if (on, style.clone()) != was {
             self.drawing

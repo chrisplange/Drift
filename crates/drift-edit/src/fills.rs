@@ -3562,14 +3562,31 @@ fn fill_group(
                 None => tint(line, 0.25, &mut group),
                 Some(hatching) => {
                     let weight = fill.weight.unwrap_or_default().0;
-                    group
-                        .lines
-                        .extend(hatching.segments.into_iter().map(|[a, b]| {
-                            let mut item = SketchItem::new(Shape::Line { a, b });
-                            item.color = own.map(|c| c.0);
-                            item.weight = weight;
-                            item
-                        }));
+                    let arcs = hatching.arcs.into_iter().map(|a| {
+                        if a.is_circle() {
+                            Shape::Circle {
+                                center: a.center,
+                                radius: a.radius,
+                            }
+                        } else {
+                            Shape::Arc {
+                                center: a.center,
+                                radius: a.radius,
+                                start: a.start,
+                                sweep: a.sweep,
+                            }
+                        }
+                    });
+                    let lines = hatching
+                        .segments
+                        .into_iter()
+                        .map(|[a, b]| Shape::Line { a, b });
+                    group.lines.extend(lines.chain(arcs).map(|shape| {
+                        let mut item = SketchItem::new(shape);
+                        item.color = own.map(|c| c.0);
+                        item.weight = weight;
+                        item
+                    }));
                 }
             }
         }

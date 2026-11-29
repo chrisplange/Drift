@@ -1605,3 +1605,165 @@ fn items_of_one_call_that_continue_a_path_are_one_figure() {
     assert!(chain.contains(&right), "{wall}");
     assert_eq!(chain.len(), 4, "faces and caps: {wall}");
 }
+
+#[test]
+fn finishes_with_curves_are_hatched_at_real_size() {
+    let mut s = Session::new();
+    // Three 600 mm panels, the last with a round hole.
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "rectangle", "corner": [0, 0], "width": 600, "height": 600 },
+            { "type": "rectangle", "corner": [700, 0], "width": 600, "height": 600 },
+            { "type": "rectangle", "corner": [1400, 0], "width": 600, "height": 600 },
+            { "type": "circle", "center": [1700, 300], "radius": 150 }
+        ] }),
+    );
+    for (x, pattern) in [(300, "PENNY"), (1000, "FISHSCALE"), (1500, "SOFTSQUARE")] {
+        ok(
+            &mut s,
+            "add_fill",
+            json!({ "at": [x, 100], "kind": "hatch", "pattern": pattern }),
+        );
+    }
+    // Real size: a model pattern, whatever the drawing scale.
+    let doc = &s.editor.doc;
+    let hatches: Vec<_> = doc
+        .fills()
+        .filter_map(|(_, f)| match &f.kind {
+            drift_core::FillKind::Hatch(h) => Some(h.clone()),
+            drift_core::FillKind::Solid => None,
+        })
+        .collect();
+    assert_eq!(hatches.len(), 3);
+    assert!(hatches.iter().all(|h| h.model), "{hatches:?}");
+    let out = s.call("render", &json!({ "width": 1600 }));
+    assert!(!out.is_error, "{}", out.json);
+    save_png("agent_render_curved_finishes.png", out.image.as_deref());
+    // The pennies are round: ink on a round (9.525 mm from a centre, at 45 degrees), none at
+    // its centre.
+    let img = tiny_skia::Pixmap::decode_png(&out.image.expect("an image")).expect("decodes");
+    let mpp = out.json["mm_per_pixel"].as_f64().unwrap();
+    let r = &out.json["region"];
+    let inked = |x: f64, y: f64| {
+        let px = ((x - r[0].as_f64().unwrap()) / mpp) as u32;
+        let py = ((r[3].as_f64().unwrap() - y) / mpp) as u32;
+        // (A pixel either side: the line is thin.)
+        (px.saturating_sub(1)..=px + 1).any(|i| {
+            (py.saturating_sub(1)..=py + 1).any(|j| img.pixel(i, j).is_some_and(|p| p.red() < 200))
+        })
+    };
+    let center = (20.6375 * 10.0, 17.872599 * 10.0 * 2.0);
+    let on = 9.525 * std::f64::consts::FRAC_1_SQRT_2;
+    assert!(inked(center.0 + on, center.1 + on));
+    assert!(!inked(center.0, center.1));
+}
+
+/// A sheet of panels to look at, one for each built-in pattern of a section, each scaled so
+/// about `repeats` of its rows fit (the picture checks the shapes, not the sizes).
+fn pattern_sheet(file: &str, section: &str, skip: usize, repeats: f64) {
+    const PANEL: f64 = 1000.0;
+    const COLUMNS: usize = 6;
+    let mut s = Session::new();
+    let patterns: Vec<_> = drift_draft::builtin()
+        .iter()
+        .filter(|p| p.section() == section)
+        .skip(skip)
+        .take(18)
+        .collect();
+    let corner = |i: usize| {
+        let (column, row) = ((i % COLUMNS) as f64, (i / COLUMNS) as f64);
+        (column * PANEL * 1.2, -row * PANEL * 1.3)
+    };
+    let items: Vec<Value> = (0..patterns.len())
+        .map(|i| {
+            let (x, y) = corner(i);
+            json!({ "type": "rectangle", "corner": [x, y], "width": PANEL, "height": PANEL })
+        })
+        .collect();
+    ok(&mut s, "add_geometry", json!({ "items": items }));
+    for (i, p) in patterns.iter().enumerate() {
+        let (x, y) = corner(i);
+        ok(
+            &mut s,
+            "add_text",
+            json!({ "text": p.name, "at": [x, y + PANEL + 40.0], "height": 90 }),
+        );
+    }
+    // The picture's scale (4 pixels to a millimetre of its page), before the hatches go in.
+    let look = json!({ "width": 2000, "relations": false, "labels": "none", "points": false, "dof_colors": false });
+    let view = ok(&mut s, "render", look.clone())["mm_per_pixel"]
+        .as_f64()
+        .unwrap()
+        * 4.0;
+    for (i, p) in patterns.iter().enumerate() {
+        let (x, y) = corner(i);
+        // (A pattern sized for paper is drawn at the picture's scale.)
+        let paper = if p.model { 1.0 } else { view };
+        let scale = PANEL / (repeats * p.min_spacing() * paper);
+        let f = ok(
+            &mut s,
+            "add_fill",
+            json!({ "at": [x + 500.0, y + 500.0], "kind": "hatch", "pattern": p.name, "scale": scale }),
+        );
+        assert!(f["area_mm2"].as_f64().is_some(), "{}: {f}", p.name);
+    }
+    let out = s.call("render", &look);
+    assert!(!out.is_error, "{}", out.json);
+    save_png(file, out.image.as_deref());
+}
+
+#[test]
+fn every_built_in_pattern_hatches_a_panel() {
+    pattern_sheet("patterns_ansi.png", "ANSI", 0, 14.0);
+    pattern_sheet("patterns_iso.png", "ISO", 0, 14.0);
+    pattern_sheet("patterns_materials.png", "Materials", 0, 14.0);
+    pattern_sheet("patterns_finishes_1.png", "Finishes", 0, 8.0);
+    pattern_sheet("patterns_finishes_2.png", "Finishes", 18, 8.0);
+    pattern_sheet("patterns_finishes_3.png", "Finishes", 36, 8.0);
+    pattern_sheet("patterns_site.png", "Site", 0, 10.0);
+    pattern_sheet("patterns_decorative.png", "Decorative", 0, 12.0);
+}
+
+/// #243: a `distance` between two parallel lines is the gap between them, as the
+/// Dimension tool makes it; lines at an angle are told to use `angle`.
+#[test]
+fn smoke_distance_between_parallel_lines() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "line", "from": [0, 0], "to": [100, 0] },
+            { "type": "line", "from": [0, 30], "to": [100, 30] },
+            { "type": "line", "from": [0, 60], "to": [100, 110] }
+        ]}),
+    );
+    let id = |i: usize| str_at(&made["created"][i], &["id"]).to_owned();
+    let (bottom, top, slant) = (id(0), id(1), id(2));
+    let v = ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "distance", "a": bottom, "b": top, "value": 40 }] }),
+    );
+    assert_eq!(v["added"].as_array().map(Vec::len), Some(1), "{v}");
+    // Both lines stay level (their auto relations), so the gap is the difference in y.
+    let ys: Vec<f64> = s
+        .editor
+        .doc
+        .iter()
+        .filter_map(|(id, _)| match s.editor.doc.shape(id) {
+            Some(drift_core::Shape::Line { a, b }) if (a.y - b.y).abs() < 1e-9 => Some(a.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    assert!(((ys[0] - ys[1]).abs() - 40.0).abs() < 1e-6, "{ys:?}");
+    let e = err(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "distance", "a": bottom, "b": slant, "value": 10 }] }),
+    );
+    assert!(e.contains("angle"), "{e}");
+}

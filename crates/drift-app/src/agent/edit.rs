@@ -531,9 +531,11 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
         "hatch" => {
             let mut h = Hatch::new(args::opt_str(a, "pattern")?.unwrap_or("ANSI31"));
             s.patterns.update(s.editor.doc.custom_patterns());
-            if s.patterns.get(&h.pattern).is_none() {
+            let Some(pattern) = s.patterns.get(&h.pattern) else {
                 return Err(format!("no hatch pattern `{}`", h.pattern));
-            }
+            };
+            // A pattern with a real size (brick, tile) is drawn at it, as the Fill tool does.
+            h.model = pattern.model;
             h.scale = args::opt_f64(a, "scale")?.unwrap_or(1.0);
             h.angle = args::opt_f64(a, "angle")?.unwrap_or(0.0);
             FillKind::Hatch(h)

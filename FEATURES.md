@@ -84,6 +84,10 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Fills and hatches
 - Solid fills of closed areas. `crates/drift-edit/src/tools/fill.rs`
 - Hatch patterns. `crates/drift-draft/src/hatch.rs`
+- Pattern library in sections (ANSI, ISO, Materials, Finishes, Site, Decorative); finishes are real size. `crates/drift-draft/src/pattern.rs`
+- Patterns with true arcs and circles (penny round, fish scale, arabesque). `crates/drift-draft/src/hatch.rs`
+- Pattern browser: sections, swatch grid, search, Recent and Favorites. `crates/drift-app/src/app/pattern_browser.rs`
+- Tile, plank and brick made to size, with joint width and layout; tile count and smallest cut; center a unit or a joint. `crates/drift-app/src/app/hatch_ui.rs`
 - H with the Fill tool on switches between the last hatch and Solid. `crates/drift-app/src/app/fill_ui.rs`
 - Edit fill. `crates/drift-app/src/app/fill_ui.rs`
 - Closed-area detection. `crates/drift-geom/src/regions.rs`

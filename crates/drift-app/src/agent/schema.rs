@@ -215,7 +215,7 @@ Relations already implied are skipped; one that conflicts fails the call.",
         },
         ToolSpec {
             name: "add_dimensions",
-            description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (points or lines' midpoints; a point and a line gives the perpendicular distance); \
+            description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (two points; a point and a line gives the perpendicular distance; two parallel lines the gap between them); \
 horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diameter {curve}; radial_gap {a, b concentric circles/arcs} (the gap between them: the difference of their radii); angle {a, b lines} (counter-clockwise from a to b). \
 `value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement).",
             schema: object(
@@ -377,7 +377,7 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "add_fill",
-            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38, BRICK, BLOCK, CONCRETE, DOTS, EARTH, GLASS, GRID, INSULATION, SAND, STEEL, WOOD; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`.",
+            description: "Fill or hatch the closed area around a point. Built-in hatch patterns: ANSI31 (diagonal, the default) to ANSI38; ISO02W100 to ISO15W100; materials (CONCRETE, EARTH, SAND, GRAVEL, STONE, INSULATION, WOOD, PLYWOOD, STEEL, GLASS); finishes at real size (SUBWAY-3X6, TILE-12X24, PENNY, HEX-2, FISHSCALE, PLANK-5, HERRINGBONE-3X18, BRICK-RUNNING, CMU-RUNNING, ASHLAR-RANDOM, CEILING-2X2, SIDING-LAP-6, SHINGLE and more); site (GRASS, WATER, MULCH, PEBBLES); decorative (LINES, GRID, DOTS, HONEYCOMB, CIRCLES); a finish made to size, by a name of its sizes in millimetres: TILE:WxH:offset:joint, BRICK:WxH:offset:joint or PLANK:LxW:0:joint (W along the course, H the course, joints included; offset 0 stacked, 2 half, 3 third, 4 quarter; joint 0 for single-line joints), e.g. TILE:609.6x304.8:3:3.175; the drawing may have imported more. Hatch `scale` multiplies the pattern's spacing. An area that is already filled gets no second fill: its fill takes the new style, and the result says `restyled`.",
             schema: object(
                 json!({
                     "at": coord(), "kind": { "type": "string", "enum": ["solid", "hatch"] },

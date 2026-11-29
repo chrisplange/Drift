@@ -3618,7 +3618,9 @@ impl Patterns {
                         name: name.clone(),
                         description: "From a DXF or DWG file".into(),
                         model: true,
+                        group: String::new(),
                         lines: h.definition.clone(),
+                        tile: None,
                     });
                     self.changed = true;
                     break;

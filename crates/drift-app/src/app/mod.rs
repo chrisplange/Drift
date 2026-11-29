@@ -30,6 +30,7 @@ pub(crate) mod offset_ui;
 pub(crate) mod opening_ui;
 pub(crate) mod palette;
 pub(crate) mod panels;
+mod pattern_browser;
 pub(crate) mod pick_filter_ui;
 pub(crate) mod pie;
 pub(crate) mod pie_style;

@@ -1421,6 +1421,7 @@ impl eframe::App for DriftApp {
             }
         });
         self.floating_panels(&ctx);
+        self.pattern_browser_floating(&ctx);
         self.dock_drag(&ctx);
         // A new pick: its layer shown, or made current (Preferences → Layers).
         self.follow_pick(now);

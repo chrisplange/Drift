@@ -295,6 +295,28 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .filter(|(id, f)| f.path.is_some() && !walls.fills.contains_key(id))
             .count();
         assert_eq!(fills_on_paths, paths, "{}", at("fills on paths"));
+        // (47) A lost fill's last shape: the column's, half of it with a hole.
+        let last = doc.fills().find_map(|(_, f)| f.last.clone());
+        assert_eq!(last.is_some(), version >= 47, "{}", at("last shape"));
+        if let Some(last) = last {
+            assert_eq!(
+                (
+                    last.outer.len(),
+                    last.holes.len(),
+                    last.curves.len(),
+                    last.parts
+                ),
+                (2, 1, 1, 2),
+                "{}",
+                at("last shape")
+            );
+            assert!(
+                matches!(last.outer[0], drift_core::OutlineEdge::Arc { radius, sweep, .. }
+                    if radius == 150.0 && sweep == std::f64::consts::PI),
+                "{}",
+                at("last shape's arc")
+            );
+        }
         // Walls (42.1): an L, a T, an X and a curve, with their faces and two pochés, and
         // regenerating them changes nothing.
         let has_walls = (version, addition) >= (42, 1);
@@ -614,6 +636,39 @@ fn fixture_drawing() -> Document {
     );
     column_fill.weight = Some(LineWeight(18));
     column_fill.path = Some(column_path);
+    // (47) The shape it last had, as a lost fill keeps it: half the column, with a hole.
+    let (c, r) = (DVec2::new(3600.0, 2400.0), 150.0);
+    column_fill.last = Some(std::sync::Arc::new(drift_core::LastShape {
+        outer: vec![
+            drift_core::OutlineEdge::Arc {
+                center: c,
+                radius: r,
+                start: 0.0,
+                sweep: std::f64::consts::PI,
+            },
+            drift_core::OutlineEdge::Line {
+                a: c - DVec2::new(r, 0.0),
+                b: c + DVec2::new(r, 0.0),
+            },
+        ],
+        holes: vec![vec![
+            drift_core::OutlineEdge::Line {
+                a: c + DVec2::new(0.0, 20.0),
+                b: c + DVec2::new(-20.0, 60.0),
+            },
+            drift_core::OutlineEdge::Line {
+                a: c + DVec2::new(-20.0, 60.0),
+                b: c + DVec2::new(20.0, 60.0),
+            },
+            drift_core::OutlineEdge::Line {
+                a: c + DVec2::new(20.0, 60.0),
+                b: c + DVec2::new(0.0, 20.0),
+            },
+        ]],
+        curves: vec![column],
+        crossed: false,
+        parts: 2,
+    }));
     doc.add_fill(column_fill);
     doc.add_group(drift_core::Group {
         name: "Column".into(),

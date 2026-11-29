@@ -18,7 +18,7 @@
 //! | `R` | **rows met**: an accepted frame leaves a relation or a structural row off |
 //! | `S` | **no arc sweep flip**: an arc the drag doesn't hold by a point swept over 90° more or less in one frame (a short arc become a near-full circle with every row still met) |
 //! | `W` | **no way-round flip**: a tangency changed side, a signed distance changed sign, or a Parallel, Perpendicular or Angle pair turned round (not by a line it is measured along that was squeezed through no length, or turned end for end and counted as `L`: that flip is the line's) |
-//! | `L` | a line the drag doesn't hold by an end turned end for end in one frame (not one squeezed through no length at the pointer's pace: see [`TURNED_SHARE`]) |
+//! | `L` | a line the drag doesn't hold by an end turned end for end in one frame (not one squeezed through no length at the pointer's pace: see [`TURNED_PACE`]; with the pointer back where the drag began it came home, and is noted, `homej`) |
 //! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`ROUND_SHARE`] of its length as the drag began), at any pace: a stop doesn't lift as the pointer goes on past it (#526) |
 //! | `G` | **held radii**: an arc or circle the drag doesn't move grew (more than [`HELD`] of its radius as the drag began) |
 //! | `J` | **no jump**: a point, or the radius of a circle the drag moves, moved more than [`JUMP`] (50) times as far as the pointer did since the last accepted frame |
@@ -32,8 +32,8 @@
 //! its own end taken round), held radii that shrank (`shrank`: a drag that lands may shrink
 //! one), a line squeezed through no length (`thru`), a drag that stopped and went on again
 //! (`res`), and the lines the drag doesn't hold by an end that end it pointing the other way
-//! from how they began (its end length over [`TURNED_SHARE`] of its start) and that one frame
-//! turned the other way round with both lengths over [`TURNED_SHARE`] of it (`mir`, at any
+//! from how they began (its end length over [`ROUND_SHARE`] of its start) and that one frame
+//! turned the other way round with both lengths over [`ROUND_SHARE`] of it (`mir`, at any
 //! pace: not a linkage's arm turned right round frame by frame, nor a line squeezed short).
 //!
 //! [`corpus_sweep`] prints one `D` line per drag: the record `scripts/solver-bar/corpus.py`
@@ -84,15 +84,15 @@ const CREEP: f64 = 1e-6;
 const FRAME: f64 = 0.02;
 
 /// A line that points the other way after a frame turned end for end if both lengths are over
-/// this share of its length as the drag began, and its ends moved apart by more than
-/// [`TURNED_PACE`] times the pointer's move. Otherwise it was squeezed through no length at
-/// the pointer's own pace, which is the shape going inside out, not a flip.
-const TURNED_SHARE: f64 = 0.25;
+/// [`ROUND_SHARE`] of its length as the drag began, and the vector between its ends changed by
+/// more than this times the pointer's move. Otherwise it was squeezed through no length at the
+/// pointer's own pace, which is the shape going inside out, not a flip.
 const TURNED_PACE: f64 = 4.0;
 
-/// A line counted by `T` and `mir` points the other way with both lengths over this share of
-/// its length as the drag began: the corpus's own floor, a hundredth (the drag's rule has none
-/// but a line with no way round left), so these checks don't share the rule's own exemption.
+/// A line counted by `L`, `T` and `mir` points the other way with both lengths over this share
+/// of its length as the drag began: the corpus's own floor, a hundredth (the drag's rule has
+/// none but a line with no way round left), so these checks don't share the rule's own
+/// exemption.
 const ROUND_SHARE: f64 = 0.01;
 
 /// The paths each target is dragged along, in the order the baseline lists them.
@@ -797,7 +797,7 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
             }
         }
         // Each line that points the other way: squeezed through no length (see
-        // `TURNED_SHARE`), or turned end for end, and counted (`L`) where the drag doesn't
+        // `TURNED_PACE`), or turned end for end, and counted (`L`) where the drag doesn't
         // hold it.
         let mut turned_round = vec![false; watch.lines.len()];
         jumped.resize(watch.lines.len(), false);
@@ -810,8 +810,9 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
                 continue;
             }
             let began = start.points[a].distance(start.points[b]);
-            // (Put back the way it began, in one frame or not, a line came home: not a flip.)
-            let home = (start.points[b] - start.points[a]).dot(is) > 0.0;
+            // (With the pointer back where the drag began, a line turned round came home: not a
+            // flip. Judged by the pointer, which the drag's rule doesn't look at.)
+            let home = target.length() <= CREEP * size;
             let long = was.length().min(is.length()) > ROUND_SHARE * began;
             jumped[i] |= long;
             if resumed && !moved && long && !home {
@@ -822,8 +823,7 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
                     format!("frame {n}: {line} turned round after a stop, {was:?} to {is:?}"),
                 );
             }
-            let turned = was.length().min(is.length()) > TURNED_SHARE * began
-                && was.distance(is) > TURNED_PACE * travel;
+            let turned = long && was.distance(is) > TURNED_PACE * travel;
             if !turned {
                 turned_round[i] = true;
                 out.through += 1;

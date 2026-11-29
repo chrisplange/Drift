@@ -193,14 +193,14 @@ ellipse-riders e4p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e5p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e6p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e7c ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e2p ok ok ok ok ok ok W ok ok ok
-linkage-bell-crank e3c ok ok ok ok ok ok W ok ok ok
-linkage-bell-crank e4p ok ok ok ok ok ok ok W ok ok
-linkage-bell-crank e5c ok ok ok ok ok ok ok W ok ok
+linkage-bell-crank e2p ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e3c ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e4p ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e5c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e12p ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e13c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e14p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e15c ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e15c ok ok ok ok ok ok ok W ok ok
 linkage-belt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-belt e4c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e5p ok ok ok ok ok ok ok ok ok ok
@@ -417,7 +417,7 @@ plan-corridor e6c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e7p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e8p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e9c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e10c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e10c ok ok ok ok ok ok ok ok ok W
 plan-corridor e11c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e12p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e13p ok ok ok ok ok ok ok ok ok ok
@@ -428,7 +428,7 @@ plan-corridor e17c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e18p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e19p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e20c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e21c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e21c ok ok ok ok ok ok ok ok ok W
 plan-corridor e22c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e23p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e24p ok ok ok ok ok ok ok ok ok ok
@@ -711,7 +711,7 @@ profile-dovetail e10c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e11p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e12c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e13p ok ok ok ok ok ok ok ok ok ok
-profile-dovetail e14c ok ok ok ok ok ok ok ok ok ok
+profile-dovetail e14c ok ok ok ok ok ok ok ok ok W
 profile-dovetail e15p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e16c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e17p ok ok ok ok ok ok ok ok ok ok
@@ -825,7 +825,7 @@ profile-t-section e5p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e6c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e7p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e8c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e9p ok ok ok ok ok ok ok ok ok ok
+profile-t-section e9p ok ok ok ok ok ok ok ok T ok
 profile-t-section e10c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e11p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e12c ok ok ok ok ok ok ok ok ok ok

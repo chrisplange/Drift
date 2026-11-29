@@ -302,7 +302,7 @@ def summary(drags, heads):
              ("shrank", "frames a held radius was smaller than it began"),
              ("thru", "frames a line was squeezed through no length"),
              ("res", "drags that stopped and went on again"),
-             ("homej", "frames a held line jumped back the way it began"),
+             ("homej", "frames a held line turned round with the pointer back where the drag began"),
              ("mir", "held lines that ended a drag pointing the other way from their start, a frame having turned them round at length")]
     lines.append("Noted, not judged: " + "; ".join(
         f"{sum(d.n(f) for d in drags.values())} {what}" for f, what in noted) + ".")

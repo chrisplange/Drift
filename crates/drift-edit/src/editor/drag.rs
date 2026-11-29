@@ -59,9 +59,17 @@ const SQUEEZED_SHUT: f64 = 5e-4;
 /// by more than `TURNED_PACE` times the pointer's move, or at any pace right after a refused
 /// frame: the frame is refused (`Editor::turns_held_shape`), so the line keeps its way round
 /// until a frame lands it so. Otherwise it was squeezed through no length at the pointer's own
-/// pace, the shape going inside out, and the frame goes. (Neither where one of its lengths has
-/// no way round left, nor where it lands the way it began.)
+/// pace, the shape going inside out, and the frame goes. (Not where one of its lengths has no
+/// way round left, nor where the frame puts the whole part back where the drag found it.)
 const TURNED_PACE: f64 = 4.0;
+
+/// A held line the last frame that went left under this share of its length as the drag began,
+/// or under [`NEARLY_SHUT_MM`] if that is less, is nearly shut: right after a refused frame it
+/// is still judged by [`TURNED_PACE`], not refused at any pace (the owner's decision on #526:
+/// 1%, capped at 5 mm). A line squeezed slowly to almost nothing, then stopped by another rule
+/// at the point of no length, goes on through as on main.
+const NEARLY_SHUT: f64 = 0.01;
+const NEARLY_SHUT_MM: f64 = 5.0;
 
 /// How far, as a share of its size, a part's points may be from one turn and shift of where the
 /// last frame left them for the part to have moved whole (see `Editor::moved_rigidly`): far
@@ -1327,15 +1335,17 @@ impl Editor {
     ///   sliver to a near-full circle, and is turned too.
     /// - Right after a refused frame (`stopped`), either at any pace: the 90° bar has no pace
     ///   then, whatever refused the frame (a turn, a radius that can't follow, a solve that
-    ///   didn't finish). The frame is not one pointer's move from the last shape that went, so
+    ///   didn't finish). But a line the last frame that went left nearly shut ([`NEARLY_SHUT`]
+    ///   of its length, at most [`NEARLY_SHUT_MM`]) is still judged by pace. The frame is not one pointer's move from the last shape that went, so
     ///   its pace can't tell a line squeezed through no length from one turned round, and
     ///   either would jump the shape shown. This is what makes the stop hold: past a fold every
     ///   frame is measured against the last shape that went, and refused, until one lands the
     ///   line (or the arc) its way round again, however far the pointer goes.
-    /// - Never a line that lands the way it pointed as the drag began, whatever the last frame
-    ///   was: the drag comes home when the pointer does, if need be in one frame back to its
-    ///   starting shape, rather than hold a line the wrong way round. (Not an arc: an arc swept
-    ///   round frame by frame and flipped back in one would be `arcs-coradial`'s flip again.)
+    /// - Never a frame that puts the whole part back where the drag found it
+    ///   ([`at_its_start`](Self::at_its_start)), lines and arcs alike: the drag comes home when
+    ///   the pointer does, if need be in one frame, rather than hold a shape the wrong way round.
+    ///   Only the true starting shape: a line merely pointing its starting way again, the rest
+    ///   of the part elsewhere, is judged as any other.
     ///
     /// Not where the whole part moved as one, turned and shifted from where the last frame left
     /// it ([`moved_rigidly`](Self::moved_rigidly)), stopped or not: nothing in it turned against
@@ -1376,12 +1386,14 @@ impl Editor {
                 continue;
             };
             let (before, now) = (lb - la, pb - pa);
+            let began = a0.distance(b0);
             // (No way round left: see `SQUEEZED_SHUT`.)
-            let shut = NO_WAY_ROUND.max(SQUEEZED_SHUT * a0.distance(b0));
+            let shut = NO_WAY_ROUND.max(SQUEEZED_SHUT * began);
+            // (Nearly shut as the last frame left it: judged by pace even after a stop.)
+            let nearly = before.length() < (NEARLY_SHUT * began).min(NEARLY_SHUT_MM);
             if before.dot(now) < 0.0
-                && (b0 - a0).dot(now) <= 0.0
                 && before.length().min(now.length()) > shut
-                && (stopped || before.distance(now) > TURNED_PACE * pace)
+                && ((stopped && !nearly) || before.distance(now) > TURNED_PACE * pace)
             {
                 turned = true;
             }
@@ -1417,7 +1429,28 @@ impl Editor {
                 turned = true;
             }
         }
-        turned && !self.moved_rigidly(part, &was)
+        turned && !self.moved_rigidly(part, &was) && !self.at_its_start(part)
+    }
+
+    /// Whether this frame put every point of `part` back where the drag found it, within
+    /// [`RIGID`] of the part's size: the drag came home (the frame at no offset solves from the
+    /// start and lands there), and goes, whatever it turned round against the last frame.
+    fn at_its_start(&self, part: &DragPart) -> bool {
+        let points = &part.start.points;
+        if points.is_empty() {
+            return false;
+        }
+        let middle = points.iter().map(|&(_, p)| p).sum::<DVec2>() / points.len() as f64;
+        let size = points
+            .iter()
+            .map(|&(_, p)| p.distance(middle))
+            .fold(0.0, f64::max)
+            .max(NO_WAY_ROUND);
+        points.iter().all(|&(id, p)| {
+            self.doc
+                .point(id)
+                .is_ok_and(|q| q.distance(p) <= RIGID * size)
+        })
     }
 
     /// Whether this frame moved every point of `part` as one, turned (not mirrored) and shifted

@@ -2977,11 +2977,10 @@ fn a_lost_fill_shows_its_last_shape_after_save_and_reopen() {
     assert_eq!(after.region.area, before.region.area);
     assert_eq!(after.region.bounds, before.region.bounds);
     assert_eq!(after.curves, before.curves);
+    // The editor keeps it, not the drawing: copies, blocks and options made from the drawing
+    // carry no shape it no longer shows.
+    assert!(opened.doc.fill(id).unwrap().last.is_none());
     // Saved again unchanged: the same file.
-    assert!(matches!(
-        opened.doc_as_saved(),
-        std::borrow::Cow::Borrowed(_)
-    ));
     assert_eq!(
         drift_io::save(&opened.doc_as_saved(), &Default::default()),
         text

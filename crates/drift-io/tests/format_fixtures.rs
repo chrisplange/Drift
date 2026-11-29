@@ -300,8 +300,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(last.is_some(), version >= 47, "{}", at("last shape"));
         if let Some(last) = last {
             assert_eq!(
-                (last.outer.len(), last.holes.len(), last.curves.len()),
-                (2, 1, 1),
+                (
+                    last.outer.len(),
+                    last.holes.len(),
+                    last.curves.len(),
+                    last.parts
+                ),
+                (2, 1, 1, 2),
                 "{}",
                 at("last shape")
             );
@@ -661,6 +666,8 @@ fn fixture_drawing() -> Document {
             },
         ]],
         curves: vec![column],
+        crossed: false,
+        parts: 2,
     }));
     doc.add_fill(column_fill);
     doc.add_group(drift_core::Group {

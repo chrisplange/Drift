@@ -570,6 +570,8 @@ fn last_shape_of(shape: &FillShape) -> drift_core::LastShape {
         outer: edges(&shape.region.outer),
         holes: shape.region.holes.iter().map(edges).collect(),
         curves: shape.curves.clone(),
+        crossed: shape.crossed,
+        parts: shape.parts,
     }
 }
 
@@ -602,24 +604,24 @@ fn fill_shape_of(last: &drift_core::LastShape) -> FillShape {
         region: Region::from_loops(lp(&last.outer), last.holes.iter().map(|h| lp(h)).collect()),
         lost: false,
         curves: last.curves.clone(),
-        crossed: false,
-        parts: 0,
+        crossed: last.crossed,
+        parts: last.parts,
     }
 }
 
 impl Editor {
     /// The last shapes of the drawing's lost fills, as its file kept them (#464): they show
-    /// as they did before it was saved.
+    /// as they did before it was saved. Taken out of the drawing (kept here alone, and
+    /// written again by [`doc_as_saved`](Self::doc_as_saved)).
     pub(crate) fn seed_last_fill_shapes(&mut self) {
-        for (id, f) in self.doc.fills() {
-            if let Some(last) = &f.last {
-                self.last_fill_shapes.insert(id, fill_shape_of(last));
-            }
+        for (id, last) in self.doc.take_last_shapes() {
+            self.last_fill_shapes.insert(id, fill_shape_of(&last));
         }
     }
 
-    /// The fills whose kept [`last`](Fill::last) shape isn't what saving now should write:
-    /// a lost fill's last shape, and nothing for any other (#464).
+    /// The fills whose [`last`](Fill::last) shape isn't what saving now should write: a lost
+    /// fill's last shape (the one it shows, or for a shape's fill closed across a gap, the one
+    /// it had when last found), and nothing for any other (#464).
     pub(crate) fn last_shapes_to_save(
         &mut self,
     ) -> Vec<(FillId, Option<std::sync::Arc<drift_core::LastShape>>)> {

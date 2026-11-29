@@ -46,6 +46,20 @@ impl Document {
         Ok(())
     }
 
+    /// Take out the last shapes a file kept for its lost fills (#464): the editor that opens
+    /// the drawing keeps them itself, so copies, blocks and options made from the drawing
+    /// don't carry a shape it no longer shows. Not an edit: nothing but the saved shapes
+    /// changes (the drawing's revision stays).
+    pub fn take_last_shapes(&mut self) -> Vec<(FillId, std::sync::Arc<crate::LastShape>)> {
+        if self.fills.values().all(|f| f.last.is_none()) {
+            return Vec::new();
+        }
+        self.fills
+            .iter_mut()
+            .filter_map(|(id, f)| f.last.take().map(|l| (*id, l)))
+            .collect()
+    }
+
     pub fn set_fill(&mut self, id: FillId, fill: Fill) {
         if self.fills.get(&id).is_some_and(|f| *f != fill) {
             self.touch_key(Key::Fill(id));

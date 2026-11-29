@@ -77,7 +77,8 @@ pub(crate) struct FillRecord {
 
 /// A lost fill's last shape: each loop a list of edges, a line `[ax, ay, bx, by]` or an arc
 /// `[cx, cy, radius, start, sweep]` (angles in radians: a kept shape, read back bit for bit),
-/// and the curves that moved with it.
+/// the curves that moved with it, whether it was kept whole across curves that cross it, and
+/// how many areas it covered.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct LastRecord {
     outer: Vec<Vec<f64>>,
@@ -85,6 +86,14 @@ pub(crate) struct LastRecord {
     holes: Vec<Vec<Vec<f64>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     curves: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    crossed: bool,
+    #[serde(default, skip_serializing_if = "is_zero_parts")]
+    parts: usize,
+}
+
+fn is_zero_parts(n: &usize) -> bool {
+    *n == 0
 }
 
 #[cfg(not(feature = "demo"))]
@@ -112,6 +121,8 @@ fn last_record(doc: &Document, last: &LastShape) -> LastRecord {
             .filter(|e| doc.contains(**e))
             .map(|e| id_string(*e))
             .collect(),
+        crossed: last.crossed,
+        parts: last.parts,
     }
 }
 
@@ -153,6 +164,8 @@ fn parse_last(id: &str, r: LastRecord) -> Result<LastShape, LoadError> {
         outer: edges(r.outer)?,
         holes: r.holes.into_iter().map(edges).collect::<Result<_, _>>()?,
         curves,
+        crossed: r.crossed,
+        parts: r.parts,
     })
 }
 

@@ -1,5 +1,8 @@
 ---
 import { site } from "../site.config.mjs";
+// Drawn by website/scripts/make_logo.py from the app's own geometry: ink in currentColor,
+// the i-dot red.
+import wordmark from "../assets/wordmark.svg?raw";
 
 interface Props {
   /** On the front page the small wordmark waits until the big one has scrolled away. */
@@ -17,7 +20,7 @@ const path = Astro.url.pathname;
 ---
 
 <header class:list={["site-header", { home }]} id="site-header">
-  <a class="brand" href="/" aria-label={`${site.name} home`}>DRIFT</a>
+  <a class="brand" href="/" aria-label={`${site.name} home`}><Fragment set:html={wordmark} /></a>
   <nav aria-label="Main">
     <ul>
       {
@@ -72,17 +75,21 @@ const path = Astro.url.pathname;
   }
   .brand {
     margin-right: auto;
-    color: var(--accent);
-    font: 900 1.5rem/1 var(--display);
-    font-stretch: 80%;
-    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    color: var(--text);
     text-decoration: none;
     transition:
       opacity 0.3s,
       transform 0.3s;
   }
+  .brand :global(svg) {
+    display: block;
+    height: 30px;
+    width: auto;
+  }
   .brand:hover {
-    color: var(--accent-hover);
+    opacity: 0.8;
   }
   /* Front page: no rule and no small wordmark until the big one has gone */
   .home:not(.past) {

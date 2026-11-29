@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 88 196 98" width="392" height="196">
+<title>Drift</title>
+<rect x="40" y="110" width="12" height="76" fill="currentColor"/>
+<path d="M62 110 A38 38 0 0 1 62 186 L62 174 A26 26 0 0 0 62 122 Z" fill="currentColor"/>
+<g fill="none" stroke="currentColor" stroke-width="12">
+<path d="M122 134 V186 M122 162 Q122 140 146 140"/>
+<path d="M162 134 V186"/>
+<path d="M190 186 V132 Q190 116 208 116"/>
+<path d="M178 146 H204" stroke-width="10"/>
+<path d="M224 122 V186"/>
+<path d="M212 146 H236" stroke-width="10"/>
+</g>
+<circle cx="182" cy="96" r="8" fill="#E03A2F"/>
+</svg>

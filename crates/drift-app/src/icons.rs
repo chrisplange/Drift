@@ -475,10 +475,68 @@ pub fn logo(painter: &egui::Painter, rect: Rect) {
             to(62.0 + 32.0 * t.cos(), 148.0 + 32.0 * t.sin())
         })
         .collect();
+    painter.add(Shape::line(bowl, Stroke::new(12.0 * k, LOGO_RED)));
+}
+
+/// The logo's one accent: the part that drifted.
+const LOGO_RED: Color32 = Color32::from_rgb(0xe0, 0x3a, 0x2f);
+
+/// The wordmark's size at `height` points (it is twice as wide as it is tall).
+pub fn wordmark_size(height: f32) -> Vec2 {
+    vec2(2.0 * height, height)
+}
+
+/// Drift's wordmark in `rect`: the open D (bowl in ink) and a geometric "rift" in `ink`,
+/// the i's dot drifted up and to the right, in red. The same drawing as
+/// `apps/native/assets/drift-wordmark.svg` (units 40..236 × 88..186, from make_icon.py).
+pub fn wordmark(painter: &egui::Painter, rect: Rect, ink: Color32) {
+    let k = rect.height() / 98.0;
+    let to = |u: f32, v: f32| rect.min + k * vec2(u - 40.0, v - 88.0);
+    let quad = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> Vec<Pos2> {
+        (0..=16)
+            .map(|i| {
+                let t = i as f32 / 16.0;
+                let s = 1.0 - t;
+                to(
+                    s * s * a.0 + 2.0 * s * t * b.0 + t * t * c.0,
+                    s * s * a.1 + 2.0 * s * t * b.1 + t * t * c.1,
+                )
+            })
+            .collect()
+    };
+    let stem = Stroke::new(12.0 * k, ink);
+    let bar = Stroke::new(10.0 * k, ink);
+    // D
+    painter.rect_filled(
+        Rect::from_min_max(to(40.0, 110.0), to(52.0, 186.0)),
+        0.0,
+        ink,
+    );
+    let bowl: Vec<Pos2> = (0..=48)
+        .map(|i| {
+            let t = -FRAC_PI_2 + PI * i as f32 / 48.0;
+            to(62.0 + 32.0 * t.cos(), 148.0 + 32.0 * t.sin())
+        })
+        .collect();
+    painter.add(Shape::line(bowl, stem));
+    // r
+    painter.line_segment([to(122.0, 134.0), to(122.0, 186.0)], stem);
     painter.add(Shape::line(
-        bowl,
-        Stroke::new(12.0 * k, Color32::from_rgb(0xe0, 0x3a, 0x2f)),
+        quad((122.0, 162.0), (122.0, 140.0), (146.0, 140.0)),
+        stem,
     ));
+    // i (its dot comes last)
+    painter.line_segment([to(162.0, 134.0), to(162.0, 186.0)], stem);
+    // f
+    let mut f = vec![to(190.0, 186.0)];
+    f.extend(quad((190.0, 132.0), (190.0, 116.0), (208.0, 116.0)));
+    painter.add(Shape::line(f, stem));
+    painter.line_segment([to(178.0, 146.0), to(204.0, 146.0)], bar);
+    // t
+    painter.line_segment([to(224.0, 122.0), to(224.0, 186.0)], stem);
+    painter.line_segment([to(212.0, 146.0), to(236.0, 146.0)], bar);
+    // The i's dot, drifted up and right from (162, 118).
+    painter.circle_filled(to(182.0, 96.0), 8.0 * k, LOGO_RED);
 }
 
 /// Draw a view toggle's icon in `rect`.

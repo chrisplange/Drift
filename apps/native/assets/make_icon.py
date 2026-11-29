@@ -10,6 +10,8 @@ It writes, beside this file:
 - drift-icon.svg        the icon's master, 1024 units square
 - drift-wordmark.svg    the wordmark "Drift" in black ink, for light grounds
 - drift-wordmark-dark.svg  the same in cream ink, for dark grounds
+- drift-wordmark-hero.svg, drift-wordmark-hero-dark.svg  the same with the i-dot's trail,
+  for large uses (website header, print, splash); its hairlines vanish when small
 
 The mark is an open "D": a black stem, and a red bowl that has drifted a little away from
 it. The wordmark sets the same D (bowl in ink) before a geometric "rift" whose i-dot has
@@ -31,6 +33,7 @@ CREAM = (0xF2, 0xEF, 0xE8)  # the wordmark's ink on dark grounds
 RED = (0xE0, 0x3A, 0x2F)
 TILE = (0xF4, 0xF1, 0xEA)
 RIM = (0xD9, 0xD4, 0xC8)
+GHOST = (0x9A, 0x9A, 0x9A)  # the hero wordmark's ghost circle, on light or dark grounds
 
 # The open D, in units: a stem, and a half ring off to its right. The 10-unit gap between
 # them is the drift.
@@ -172,10 +175,19 @@ def icon_svg():
     )
 
 
-def wordmark_svg(ink):
+def wordmark_svg(ink, hero=False):
     """The wordmark, cropped to its ink. The "rift" letters are 12-unit strokes, as the
-    D's stem is; the D is filled shapes."""
+    D's stem is; the D is filled shapes. `hero` adds the dot's trail (a ghost circle where
+    it was and a dashed line to where it went): hairlines, for large uses only."""
     i = hex_(ink)
+    trail = (
+        '<circle cx="162" cy="118" r="6" fill="none" stroke="%s" stroke-width="1" '
+        'stroke-dasharray="2 2"/>\n'
+        '<path d="M166 113 L176 102" fill="none" stroke="%s" stroke-width="1" '
+        'stroke-dasharray="3 2"/>\n' % (hex_(GHOST), hex_(RED))
+        if hero
+        else ""
+    )
     letters = (
         # r
         '<path d="M122 134 V186 M122 162 Q122 140 146 140"/>\n'
@@ -196,6 +208,7 @@ def wordmark_svg(ink):
         + '<g fill="none" stroke="%s" stroke-width="12">\n' % i
         + letters
         + "</g>\n"
+        + trail
         # The i's dot, drifted up and right from (162, 118).
         + '<circle cx="182" cy="96" r="8" fill="%s"/>\n' % hex_(RED)
         + "</svg>\n"
@@ -268,4 +281,6 @@ if __name__ == "__main__":
     write("drift-icon.svg", icon_svg())
     write("drift-wordmark.svg", wordmark_svg(INK))
     write("drift-wordmark-dark.svg", wordmark_svg(CREAM))
-    print("wrote icon.png, icon.ico, icon-mac.png and the three SVG masters")
+    write("drift-wordmark-hero.svg", wordmark_svg(INK, hero=True))
+    write("drift-wordmark-hero-dark.svg", wordmark_svg(CREAM, hero=True))
+    print("wrote icon.png, icon.ico, icon-mac.png and the five SVG masters")

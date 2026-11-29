@@ -266,15 +266,14 @@ pub mod radius {
     pub const DIALOG: u8 = 10;
 }
 
-/// The type scale (points): captions and shortcuts, labels, body and controls, titles, and
-/// the start panel's and About's name. `SECTION` is a section's title, in bold.
+/// The type scale (points): captions and shortcuts, labels, body and controls, and titles.
+/// `SECTION` is a section's title, in bold. (The start panel and About show the wordmark.)
 pub mod size {
     pub const CAPTION: f32 = 11.0;
     pub const SECTION: f32 = 11.5;
     pub const LABEL: f32 = 12.0;
     pub const BODY: f32 = 12.5;
     pub const TITLE: f32 = 14.0;
-    pub const DISPLAY: f32 = 20.0;
     pub const MONO: f32 = 12.0;
 }
 

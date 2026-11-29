@@ -123,6 +123,8 @@ pub enum Switch {
     FoldTry,
     /// The try at keeping a hanging line's length (`LENGTH_TRY_*`).
     LengthTry,
+    /// A frame that turns a held line or arc round against the last frame is refused (#526).
+    TurnedFromLastFrame,
     /// The whole of `breaks_held_shape`.
     HeldShapeStop,
     /// An arc or circle the drag doesn't move never grows.
@@ -152,7 +154,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 63] = [
+    pub const ALL: [Switch; 64] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -204,6 +206,7 @@ impl Switch {
         Switch::PushedStaysPushed,
         Switch::FoldTry,
         Switch::LengthTry,
+        Switch::TurnedFromLastFrame,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
         Switch::CrushedLineStop,
@@ -272,6 +275,7 @@ impl Switch {
             Switch::PushedStaysPushed => "pushed-stays-pushed",
             Switch::FoldTry => "fold-try",
             Switch::LengthTry => "length-try",
+            Switch::TurnedFromLastFrame => "turned-from-last-frame",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",

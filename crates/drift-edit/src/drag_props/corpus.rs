@@ -989,3 +989,48 @@ fn the_corpus_opens_and_drags() {
         );
     }
 }
+
+/// #526: drags of the corpus that, on main at b92d400, turned a line end for end in one frame
+/// (a slider's 20 mm side, a flange's end, a wall face beside an opening, a linkage's arm), or
+/// swung an arc's sweep from 206.5° to 63.1° (`arcs-coradial`). Each now keeps the line and
+/// the arc the way round they were, frame against frame, stopping where it can't
+/// (`Editor::turns_held_shape`); none breaks a hard rule doing it, and each still goes most
+/// of its frames.
+#[test]
+fn drags_that_turned_a_line_round_keep_it() {
+    let all = sketches(false);
+    for (name, target, path) in [
+        ("linkage-crank-slider", "e9", "long-nw"),
+        ("linkage-crank-slider", "e14", "long-nw"),
+        ("profile-t-section", "e4", "through"),
+        ("plan-three-rooms", "e53", "long-ne"),
+        ("linkage-piston", "e8", "through"),
+        ("linkage-pantograph", "e9", "long-ne"),
+        ("real-bar-shelves", "e277", "long-sw"),
+        ("arcs-coradial", "e11", "through"),
+    ] {
+        let sketch = all.iter().find(|s| s.name == name).unwrap();
+        let doc = opened(&sketch.doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (targets, _) = targets(&doc, false);
+        let (id, _) = *targets
+            .iter()
+            .find(|(id, _)| id.to_string() == target)
+            .unwrap_or_else(|| panic!("{name}: no target {target}"));
+        let k = PATHS.iter().position(|p| *p == path).unwrap();
+        let o = sweep_one(&doc, id, k, false);
+        assert!(
+            o.reversed == 0
+                && o.sweeps == 0
+                && o.rows == 0
+                && o.stop_moved == 0
+                && !o.commit
+                && !o.outside
+                && o.refused * 2 < o.frames,
+            "{name} {target} {path}: {} with {} of {} frames refused ({:?})",
+            o.verdict(),
+            o.refused,
+            o.frames,
+            o.first
+        );
+    }
+}

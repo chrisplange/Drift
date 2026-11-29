@@ -132,6 +132,8 @@ SECTIONS = [
          "f3's move grew its arc to land (#281); radii are never grown"),
         ("crushed-line-stop", "A line the drag doesn't move isn't shortened faster than half `LINE_HOLD` = 100 times the pointer with an end flung, nor left at `COLLAPSED_LINE` = 1e-6 of its length", "`breaks_held_shape`",
          "#278's pin: the free end sliding onto the fixed one, 200 times the pointer"),
+        ("turned-from-last-frame", "A pointer's frame that turns a line the drag doesn't move end for end against the last frame (both lengths over `TURNED_SHARE` = 0.25 of its length, its ends apart by over `TURNED_PACE` = 4 times the pointer's move), or swings an arc it doesn't move over a quarter turn of sweep for a move under its radius, is refused", "`turns_held_shape`",
+         "#526: a line of set length mirrored in one frame (94 corpus drags), an arc's sweep 206.5° to 63.1°; two frames solved from the start land either side of a fold"),
         ("unlanded-radius-hold", "A drag that doesn't land doesn't change a held radius by more than `SHAPE_HOLD` = 10 times the pointer's move", "`breaks_held_shape`",
          "#278: a centre sliding out along its radius grew the round 8 to 52.6 for a drag of 0.08"),
     ]),

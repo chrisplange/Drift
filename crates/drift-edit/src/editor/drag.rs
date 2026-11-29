@@ -54,6 +54,15 @@ const NO_WAY_ROUND: f64 = drift_core::tolerance::FLATTEN_MM;
 /// that length was of a 10 mm line.
 const SQUEEZED_SHUT: f64 = 5e-4;
 
+/// A line a drag doesn't move that points the other way after a frame, against the last frame,
+/// was turned end for end (#526) where both its lengths are over `TURNED_SHARE` of its length
+/// as the drag began and its ends moved apart by more than `TURNED_PACE` times the pointer's
+/// move since: the frame is refused (`Editor::turns_held_shape`). Otherwise it was squeezed
+/// through no length at the pointer's own pace, the shape going inside out, and the frame
+/// goes. The sketch corpus's `L` check reads a frame by the same two numbers.
+const TURNED_SHARE: f64 = 0.25;
+const TURNED_PACE: f64 = 4.0;
+
 /// Solves a drag call may spend on tries at keeping a length (see `Editor::keep_lengths`),
 /// all its parts together: its own, apart from today's steps' and the fold try's. A try is one
 /// strict solve from the frame's start, split and carried like any frame; the hanging lines
@@ -601,7 +610,8 @@ impl Editor {
                 kept_wandered: 0,
             };
             ok = self.drag_from_start(&mut frame, to, part)
-                && !self.breaks_held_shape(part, to, frame.bar);
+                && !self.breaks_held_shape(part, to, frame.bar)
+                && !self.turns_held_shape(part, &now, delta);
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
                 - frame.fold_solves_left
@@ -1284,6 +1294,83 @@ impl Editor {
                     .iter()
                     .filter_map(line_state)
                     .any(|l| flung_short(&l) || crushed(&l)))
+    }
+
+    /// Whether this frame turned a shape of `part` the drag doesn't move round against the
+    /// last frame (`last`, the geometry as the frame found it), the pointer having moved by
+    /// `delta` since (#526): a held line turned end for end (pointing the other way, both its
+    /// lengths over [`TURNED_SHARE`] of its length as the drag began and its ends moved apart
+    /// by more than [`TURNED_PACE`] times the pointer's move), or a held arc's sweep changed
+    /// by more than a quarter turn while the pointer moved less than its radius. A frame
+    /// [`drag`](Self::drag) refuses, so the drag stops at the last shape that went, as it does
+    /// where a radius can't follow (the binding rule).
+    ///
+    /// The relations on such a line (level, plumb, a length set by a dimension or an Equal)
+    /// hold just as well with it mirrored through one of its ends, and each frame is solved
+    /// from the drag's start: two frames a pointer's move apart can land either side of that
+    /// fold, every relation met in both. Only the frames side by side show it. (Taking a step
+    /// that turns such a line in halves was tried: it stopped 68 fewer of the corpus's frames,
+    /// and doubled the solves of a 48-bar chain folded round.) Not judged for a move to a
+    /// typed place ([`drag_to`](Self::drag_to)), which names a place, not a way there.
+    fn turns_held_shape(&self, part: &DragPart, last: &Geometry, delta: DVec2) -> bool {
+        if self.drag_to_a_place || ablation::off(Switch::TurnedFromLastFrame) {
+            return false;
+        }
+        let was = |id: EntityId| {
+            last.points
+                .binary_search_by_key(&id, |&(p, _)| p)
+                .ok()
+                .map(|i| last.points[i].1)
+        };
+        let travel = delta.length();
+        let line_turned = part.held_lines.iter().any(|&(id, a0, b0)| {
+            let Some(EntityKind::Line { a, b }) = self.doc.get(id).map(|e| e.kind) else {
+                return false;
+            };
+            let (Ok(pa), Ok(pb), Some(la), Some(lb)) =
+                (self.doc.point(a), self.doc.point(b), was(a), was(b))
+            else {
+                return false;
+            };
+            let (before, now) = (lb - la, pb - pa);
+            let began = a0.distance(b0);
+            before.dot(now) < 0.0
+                && before.length().min(now.length()) > TURNED_SHARE * began
+                && before.distance(now) > TURNED_PACE * travel
+        });
+        if line_turned {
+            return true;
+        }
+        // (An arc's counter-clockwise sweep from its start to its end, in (0, 2π].)
+        let sweep = |c: DVec2, s: DVec2, e: DVec2| {
+            let (s, e) = (s - c, e - c);
+            let turn = s.perp_dot(e).atan2(s.dot(e));
+            if turn <= 0.0 {
+                turn + std::f64::consts::TAU
+            } else {
+                turn
+            }
+        };
+        part.held_radii.iter().any(|&(id, _)| {
+            let Some(EntityKind::Arc { center, start, end }) = self.doc.get(id).map(|e| e.kind)
+            else {
+                return false;
+            };
+            let (Ok(c), Ok(s), Ok(e)) = (
+                self.doc.point(center),
+                self.doc.point(start),
+                self.doc.point(end),
+            ) else {
+                return false;
+            };
+            let (Some(c0), Some(s0), Some(e0)) = (was(center), was(start), was(end)) else {
+                return false;
+            };
+            // (Not where the pointer moved as far as the arc's radius: a move that long may
+            // reshape it any way, and a free move of curves must go, `free_moves_go`.)
+            travel < c0.distance(s0)
+                && (sweep(c, s, e) - sweep(c0, s0, e0)).abs() > std::f64::consts::FRAC_PI_2
+        })
     }
 
     /// The parts of `parts` that go exactly where they are moved, as one move.

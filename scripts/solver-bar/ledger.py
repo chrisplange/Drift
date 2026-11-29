@@ -21,7 +21,7 @@ result = json.loads(pathlib.Path(args[0] if args else HERE / "ablation.json").re
 out = pathlib.Path(args[1] if len(args) > 1 else HERE.parents[1] / "docs" / "solver-heuristics.md")
 commit = args[2] if len(args) > 2 else result["base"]["commit"]
 base = result["base"]
-LETTERS = "RSWLTGJXCPO"
+LETTERS = "RSWLTGJXCPHO"
 
 
 def short(test):

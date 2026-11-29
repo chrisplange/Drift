@@ -4,7 +4,8 @@
 # `ok`, or a letter per check failed (crates/drift-edit/src/drag_props/corpus.rs): R rows,
 # S arc sweep flip, W way-round flip, L line turned end for end, T line turned round after a
 # stop, G held radius grew, J jump,
-# X refused frame moved geometry, C release, P out and back, O outside the part.
+# X refused frame moved geometry, C release, P out and back, H walked back home, O outside
+# the part.
 # Measured on Windows; corpus-baseline.<platform>.txt holds the rows that differ elsewhere.
 # Written by `python scripts/solver-bar/corpus.py run --update`; corpus.py fails on any
 # verdict that differs.
@@ -192,14 +193,14 @@ ellipse-riders e4p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e5p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e6p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e7c ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e2p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e3c ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e4p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e5c ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e2p ok ok ok ok ok ok W ok ok ok
+linkage-bell-crank e3c ok ok ok ok ok ok W ok ok ok
+linkage-bell-crank e4p ok ok ok ok ok ok ok W ok ok
+linkage-bell-crank e5c ok ok ok ok ok ok ok W ok ok
 linkage-bell-crank e12p ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e13c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e14p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e15c ok ok ok ok ok ok ok W ok ok
+linkage-bell-crank e15c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-belt e4c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e5p ok ok ok ok ok ok ok ok ok ok
@@ -237,7 +238,7 @@ linkage-pantograph e5c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e6p ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e7c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e8c ok ok ok ok ok ok ok ok ok ok
-linkage-pantograph e9p ok ok ok ok ok J ok J J ok
+linkage-pantograph e9p ok ok ok ok ok J ok ok J ok
 linkage-pantograph e10c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e5p ok ok ok ok ok ok ok ok ok ok
 linkage-piston e6p ok ok ok ok ok ok ok ok ok ok

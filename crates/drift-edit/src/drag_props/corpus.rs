@@ -19,12 +19,13 @@
 //! | `S` | **no arc sweep flip**: an arc the drag doesn't hold by a point swept over 90° more or less in one frame (a short arc become a near-full circle with every row still met) |
 //! | `W` | **no way-round flip**: a tangency changed side, a signed distance changed sign, or a Parallel, Perpendicular or Angle pair turned round (not by a line it is measured along that was squeezed through no length, or turned end for end and counted as `L`: that flip is the line's) |
 //! | `L` | a line the drag doesn't hold by an end turned end for end in one frame (not one squeezed through no length at the pointer's pace: see [`TURNED_SHARE`]) |
-//! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`TURNED_SHARE`] of its length as the drag began), at any pace: a stop doesn't lift as the pointer goes on past it (#526; the drag's own rule since: `mir` is the check that isn't) |
+//! | `T` | **a stop holds**: in the first frame that went after a refused one, a line the drag doesn't hold by an end points the other way from the last frame that went (both lengths over [`ROUND_SHARE`] of its length as the drag began), at any pace: a stop doesn't lift as the pointer goes on past it (#526) |
 //! | `G` | **held radii**: an arc or circle the drag doesn't move grew (more than [`HELD`] of its radius as the drag began) |
 //! | `J` | **no jump**: a point, or the radius of a circle the drag moves, moved more than [`JUMP`] (50) times as far as the pointer did since the last accepted frame |
 //! | `X` | **the stop rule**: a refused frame changed geometry (a drag that can't go on stops at the last shape that went) |
 //! | `C` | the release: the commit was refused, or left a relation off |
-//! | `P` | out and back: a path that ends where it began, its last frame accepted, left a point more than [`CREEP`] of the part's size from where it started (`back y` in the record where it was judged, `n` where the last frame or the release was refused) |
+//! | `P` | out and back: a path that ends where it began left a point more than [`CREEP`] of the part's size from where it started, its last frame accepted or not (`back y` in the record where the last frame and the release went, `n` where not) |
+//! | `H` | **home**: a drag that refused a frame, its path played again and then walked back the same way to where it began, frame by frame, doesn't end within [`CREEP`] of the part's size of its start (#526: a stop must not keep a shape the wrong way round when the pointer comes home). A drag that refused no frame comes home by itself: every frame solves from the start, and the frames back are the frames out |
 //! | `O` | geometry the dragged part isn't joined to moved |
 //!
 //! Noted, not judged: an arc the drag holds by a point sweeping over 90° in a frame (`own`:
@@ -88,6 +89,11 @@ const FRAME: f64 = 0.02;
 /// the pointer's own pace, which is the shape going inside out, not a flip.
 const TURNED_SHARE: f64 = 0.25;
 const TURNED_PACE: f64 = 4.0;
+
+/// A line counted by `T` and `mir` points the other way with both lengths over this share of
+/// its length as the drag began: the corpus's own floor, a hundredth (the drag's rule has none
+/// but a line with no way round left), so these checks don't share the rule's own exemption.
+const ROUND_SHARE: f64 = 0.01;
 
 /// The paths each target is dragged along, in the order the baseline lists them.
 pub(super) const PATHS: [&str; 10] = [
@@ -519,6 +525,11 @@ struct Outcome {
     reversed: usize,
     /// Lines turned round in the first frame that went after a stop (`T`).
     late: usize,
+    /// Lines turned end for end back the way they began (noted: a drag coming home).
+    home_jumps: usize,
+    /// For a drag that refused a frame: walked back to where it began, how far it ended from
+    /// its start, as a share of the part's size (`H`).
+    home: Option<f64>,
     /// Held lines that end the drag pointing the other way from how they began, one frame
     /// having turned them the other way round at length.
     mirrored: usize,
@@ -556,6 +567,7 @@ impl Outcome {
             (self.stop_moved > 0, 'X'),
             (self.commit, 'C'),
             (self.creep > CREEP, 'P'),
+            (self.home.is_some_and(|h| h > CREEP), 'H'),
             (self.outside, 'O'),
         ] {
             if failed {
@@ -798,9 +810,11 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
                 continue;
             }
             let began = start.points[a].distance(start.points[b]);
-            let long = was.length().min(is.length()) > TURNED_SHARE * began;
+            // (Put back the way it began, in one frame or not, a line came home: not a flip.)
+            let home = (start.points[b] - start.points[a]).dot(is) > 0.0;
+            let long = was.length().min(is.length()) > ROUND_SHARE * began;
             jumped[i] |= long;
-            if resumed && !moved && long {
+            if resumed && !moved && long && !home {
                 out.late += 1;
                 fail(
                     &mut first,
@@ -816,6 +830,9 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
                 if trace {
                     println!("  frame {n}: {line} squeezed through, {was:?} to {is:?}");
                 }
+            } else if !moved && home {
+                turned_round[i] = true;
+                out.home_jumps += 1;
             } else if !moved {
                 turned_round[i] = true;
                 out.reversed += 1;
@@ -876,7 +893,7 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
             !moved
                 && jumped.get(i).copied().unwrap_or(false)
                 && was.dot(is) < 0.0
-                && is.length() > TURNED_SHARE * was.length()
+                && is.length() > ROUND_SHARE * was.length()
         })
         .count();
     // (A commit refused with nothing to keep is no failure: nothing was accepted.)
@@ -890,7 +907,7 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
     if closed {
         out.back = Some(came_back && committed);
     }
-    if came_back && committed {
+    if closed {
         out.creep = start
             .points
             .iter()
@@ -907,14 +924,46 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
     out.end = digest(&end);
     let n = drift_solver::exits::take();
     out.exits = n.drag;
+    if out.refused > 0 {
+        out.home = Some(walked_home(base, &ids, &dragged, &path, &watch, &start) / size);
+        let _ = drift_solver::exits::take();
+    }
     out.first = first;
     out
+}
+
+/// [`sweep_with`]'s drag of `ids` along `path` played again, then walked back the same frames to
+/// where it began: how far the watched points end from `start` (`H`).
+fn walked_home(
+    base: &Document,
+    ids: &[EntityId],
+    dragged: &[Param],
+    path: &[DVec2],
+    watch: &Watch,
+    start: &State,
+) -> f64 {
+    let mut ed = Editor::new(base.clone());
+    ed.doc.begin();
+    let mut applied = DVec2::ZERO;
+    let back = path.iter().rev().skip(1).copied().chain([DVec2::ZERO]);
+    for target in path.iter().copied().chain(back) {
+        if ed.drag(ids, target - applied, dragged) {
+            applied = target;
+        }
+    }
+    let end = watch.state(&ed.doc);
+    start
+        .points
+        .iter()
+        .zip(&end.points)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f64::max)
 }
 
 /// One line of the record.
 fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> String {
     format!(
-        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} late {} mir {} \
+        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} late {} mir {} homej {} home {} \
          thru {} grew {} shrank {} jumps {} worst {:.3e} stop {} back {} creep {:.3e} solves {} \
          ex {} end {:016x}",
         if curve { "c" } else { "p" },
@@ -930,6 +979,12 @@ fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> Str
         o.reversed,
         o.late,
         o.mirrored,
+        o.home_jumps,
+        match o.home {
+            Some(h) if h > CREEP => "n",
+            Some(_) => "y",
+            None => "-",
+        },
         o.through,
         o.grew,
         o.shrank,

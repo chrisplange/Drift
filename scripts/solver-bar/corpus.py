@@ -65,6 +65,7 @@ CHECKS = [
     ("X", "stop", "a refused frame changes nothing"),
     ("C", None, "the release keeps the relations"),
     ("P", None, "out and back returns"),
+    ("H", None, "a drag walked back comes home"),
     ("O", None, "nothing outside the part moves"),
 ]
 
@@ -253,7 +254,8 @@ BASELINE_HEAD = [
     "`ok`, or a letter per check failed (crates/drift-edit/src/drag_props/corpus.rs): R rows,",
     "S arc sweep flip, W way-round flip, L line turned end for end, T line turned round after a",
     "stop, G held radius grew, J jump,",
-    "X refused frame moved geometry, C release, P out and back, O outside the part.",
+    "X refused frame moved geometry, C release, P out and back, H walked back home, O outside",
+    "the part.",
     "Measured on Windows; corpus-baseline.<platform>.txt holds the rows that differ elsewhere.",
     "Written by `python scripts/solver-bar/corpus.py run --update`; corpus.py fails on any",
     "verdict that differs.",
@@ -300,6 +302,7 @@ def summary(drags, heads):
              ("shrank", "frames a held radius was smaller than it began"),
              ("thru", "frames a line was squeezed through no length"),
              ("res", "drags that stopped and went on again"),
+             ("homej", "frames a held line jumped back the way it began"),
              ("mir", "held lines that ended a drag pointing the other way from their start, a frame having turned them round at length")]
     lines.append("Noted, not judged: " + "; ".join(
         f"{sum(d.n(f) for d in drags.values())} {what}" for f, what in noted) + ".")

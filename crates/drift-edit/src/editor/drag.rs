@@ -55,13 +55,12 @@ const NO_WAY_ROUND: f64 = drift_core::tolerance::FLATTEN_MM;
 const SQUEEZED_SHUT: f64 = 5e-4;
 
 /// A line a drag doesn't move that points the other way after a frame, against the last frame
-/// that went, was turned end for end (#526) where both its lengths are over `TURNED_SHARE` of
-/// its length as the drag began and the vector from one end to the other changed by more than
-/// `TURNED_PACE` times the pointer's move, or at any pace right after a refused frame: the
-/// frame is refused (`Editor::turns_held_shape`), so the line keeps its way round until a
-/// frame lands it so. Otherwise it was squeezed through no length at the pointer's own pace,
-/// the shape going inside out, and the frame goes.
-const TURNED_SHARE: f64 = 0.25;
+/// that went, was turned end for end (#526) where the vector from one end to the other changed
+/// by more than `TURNED_PACE` times the pointer's move, or at any pace right after a refused
+/// frame: the frame is refused (`Editor::turns_held_shape`), so the line keeps its way round
+/// until a frame lands it so. Otherwise it was squeezed through no length at the pointer's own
+/// pace, the shape going inside out, and the frame goes. (Neither where one of its lengths has
+/// no way round left, nor where it lands the way it began.)
 const TURNED_PACE: f64 = 4.0;
 
 /// How far, as a share of its size, a part's points may be from one turn and shift of where the
@@ -1317,20 +1316,26 @@ impl Editor {
     /// `pace` since (#526). Such a frame [`drag`](Self::drag) refuses: the drag stops at the
     /// last shape that went (the binding rule, as where a radius can't follow).
     ///
-    /// - A held line pointing the other way, both its lengths over [`TURNED_SHARE`] of its
-    ///   length as the drag began: turned where the vector between its ends changed by more
-    ///   than [`TURNED_PACE`] times `pace`. (Slower, it was squeezed through no length at the
-    ///   pointer's pace, the shape going inside out.)
+    /// - A held line pointing the other way: turned where the vector between its ends changed by
+    ///   more than [`TURNED_PACE`] times `pace`. (Slower, it was squeezed through no length at
+    ///   the pointer's pace, the shape going inside out.) Not where either of its lengths has no
+    ///   way round left ([`NO_WAY_ROUND`], or [`SQUEEZED_SHUT`] of its length as the drag
+    ///   began): a pace, not a share of its length, tells a squeeze from a flip.
     /// - A held arc whose sweep changed by more than a quarter turn: turned where the pointer
     ///   moved less than its radius (a longer move may reshape it any way, and a free move of
     ///   curves must go, `free_moves_go`). An arc whose end slides past its start goes from a
     ///   sliver to a near-full circle, and is turned too.
-    /// - Right after a refused frame (`stopped`, whatever refused it), either at any pace. The
-    ///   frame is not one pointer's move from the last shape that went, so its pace can't tell
-    ///   a line squeezed through no length from one turned round, and either would jump the
-    ///   shape shown. This is what makes the stop hold: past a fold every frame is measured
-    ///   against the last shape that went, and refused, until one lands the line (or the arc)
-    ///   its way round again, however far the pointer goes.
+    /// - Right after a refused frame (`stopped`), either at any pace: the 90° bar has no pace
+    ///   then, whatever refused the frame (a turn, a radius that can't follow, a solve that
+    ///   didn't finish). The frame is not one pointer's move from the last shape that went, so
+    ///   its pace can't tell a line squeezed through no length from one turned round, and
+    ///   either would jump the shape shown. This is what makes the stop hold: past a fold every
+    ///   frame is measured against the last shape that went, and refused, until one lands the
+    ///   line (or the arc) its way round again, however far the pointer goes.
+    /// - Never a line that lands the way it pointed as the drag began, whatever the last frame
+    ///   was: the drag comes home when the pointer does, if need be in one frame back to its
+    ///   starting shape, rather than hold a line the wrong way round. (Not an arc: an arc swept
+    ///   round frame by frame and flipped back in one would be `arcs-coradial`'s flip again.)
     ///
     /// Not where the whole part moved as one, turned and shifted from where the last frame left
     /// it ([`moved_rigidly`](Self::moved_rigidly)), stopped or not: nothing in it turned against
@@ -1371,9 +1376,11 @@ impl Editor {
                 continue;
             };
             let (before, now) = (lb - la, pb - pa);
-            let began = a0.distance(b0);
+            // (No way round left: see `SQUEEZED_SHUT`.)
+            let shut = NO_WAY_ROUND.max(SQUEEZED_SHUT * a0.distance(b0));
             if before.dot(now) < 0.0
-                && before.length().min(now.length()) > TURNED_SHARE * began
+                && (b0 - a0).dot(now) <= 0.0
+                && before.length().min(now.length()) > shut
                 && (stopped || before.distance(now) > TURNED_PACE * pace)
             {
                 turned = true;

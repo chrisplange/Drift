@@ -178,8 +178,9 @@ def icon_svg():
 def wordmark_svg(ink, hero=False):
     """The wordmark, cropped to its ink. The "rift" letters are 12-unit strokes, as the
     D's stem is; the D is filled shapes. `hero` adds the dot's trail (a ghost circle where
-    it was and a dashed line to where it went): hairlines, for large uses only."""
-    i = hex_(ink)
+    it was and a dashed line to where it went): hairlines, for large uses only. `ink` is an
+    RGB triple or any SVG paint, such as "currentColor"."""
+    i = ink if isinstance(ink, str) else hex_(ink)
     trail = (
         '<circle cx="162" cy="118" r="6" fill="none" stroke="%s" stroke-width="1" '
         'stroke-dasharray="2 2"/>\n'

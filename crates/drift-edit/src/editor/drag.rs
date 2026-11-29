@@ -58,10 +58,10 @@ const SQUEEZED_SHUT: f64 = 5e-4;
 /// that went, was turned end for end (#526) where both its lengths are over `TURNED_SHARE` of
 /// its length as the drag began and its ends moved apart by more than `TURNED_PACE` times the
 /// pointer's own move that frame (from where the frame before asked for, not from the last
-/// frame that went: a stop doesn't loosen as the pointer goes on past it). The frame is
-/// refused and the line kept its way round until a frame lands it so
-/// (`Editor::turns_held_shape`). Otherwise it was squeezed through no length at the pointer's
-/// own pace, the shape going inside out, and the frame goes.
+/// frame that went: a stop doesn't loosen as the pointer goes on past it), or at any pace
+/// right after a refused frame. The frame is refused and the line kept its way round until a
+/// frame lands it so (`Editor::turns_held_shape`). Otherwise it was squeezed through no length
+/// at the pointer's own pace, the shape going inside out, and the frame goes.
 const TURNED_SHARE: f64 = 0.25;
 const TURNED_PACE: f64 = 4.0;
 
@@ -630,7 +630,8 @@ impl Editor {
             ok = self.drag_from_start(&mut frame, to, part)
                 && !self.breaks_held_shape(part, to, frame.bar);
             if ok {
-                let turned = self.turns_held_shape(part, &now, pace, &kept_round);
+                let turned =
+                    self.turns_held_shape(part, &now, pace, refused.is_some(), &kept_round);
                 ok = turned.is_empty();
                 for id in turned {
                     if !kept_round.contains(&id) {
@@ -1336,15 +1337,19 @@ impl Editor {
     /// `pace` this frame (#526). Any is a frame [`drag`](Self::drag) refuses: the drag stops at
     /// the last shape that went (the binding rule, as where a radius can't follow), and the
     /// shapes it names are kept their way round (`kept`, [`DragSession::kept_round`]) until a
-    /// frame lands them so.
+    /// frame lands them so. Right after a refused frame (`stopped`), every held line and arc is
+    /// judged so, at any pace: the frame that goes next is not one pointer's move from the last
+    /// shape that went, so its pace can't tell a line squeezed through no length from one
+    /// turned round, and either would jump the shape shown.
     ///
     /// - A held line pointing the other way, both its lengths over [`TURNED_SHARE`] of its
     ///   length as the drag began: turned where its ends moved apart by more than
-    ///   [`TURNED_PACE`] times `pace`, or at any pace once it is kept. (Slower, it was squeezed
+    ///   [`TURNED_PACE`] times `pace`, or at any pace once it is kept or the drag stopped. (Slower, it was squeezed
     ///   through no length at the pointer's pace, the shape going inside out.)
     /// - A held arc whose sweep changed by more than a quarter turn: turned where the pointer
     ///   moved less than its radius this frame (a longer move may reshape it any way, and a free
-    ///   move of curves must go, `free_moves_go`), or at any pace once it is kept. An arc whose
+    ///   move of curves must go, `free_moves_go`), or at any pace once it is kept or the drag
+    ///   stopped. An arc whose
     ///   end slides past its start goes from a sliver to a near-full circle, and is turned too.
     ///
     /// Not where the whole part moved as one, turned and shifted from where the last frame left
@@ -1370,6 +1375,7 @@ impl Editor {
         part: &DragPart,
         last: &Geometry,
         pace: f64,
+        stopped: bool,
         kept: &[EntityId],
     ) -> Vec<EntityId> {
         if self.drag_to_a_place || ablation::off(Switch::TurnedFromLastFrame) {
@@ -1395,7 +1401,7 @@ impl Editor {
             let began = a0.distance(b0);
             if before.dot(now) < 0.0
                 && before.length().min(now.length()) > TURNED_SHARE * began
-                && (kept.contains(&id) || before.distance(now) > TURNED_PACE * pace)
+                && (stopped || kept.contains(&id) || before.distance(now) > TURNED_PACE * pace)
             {
                 turned.push(id);
             }
@@ -1425,7 +1431,7 @@ impl Editor {
             let (Some(c0), Some(s0), Some(e0)) = (was(center), was(start), was(end)) else {
                 continue;
             };
-            if (kept.contains(&id) || pace < c0.distance(s0))
+            if (stopped || kept.contains(&id) || pace < c0.distance(s0))
                 && (sweep(c, s, e) - sweep(c0, s0, e0)).abs() > std::f64::consts::FRAC_PI_2
             {
                 turned.push(id);

@@ -50,8 +50,8 @@ pub use document::{
 };
 pub use drafting::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, DimNote, DraftStyle, Fill, FillId,
-    FillKind, FillStyle, Hatch, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle, OrdinateAxis,
-    Shown, Standard, StyleOverride, Tolerance,
+    FillKind, FillStyle, Hatch, LastShape, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle,
+    OrdinateAxis, OutlineEdge, Shown, Standard, StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::DVec2;

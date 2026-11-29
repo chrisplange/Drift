@@ -958,20 +958,29 @@ impl Editor {
 
     /// The drawing as a file should hold it: while a block is edited in place, as if editing
     /// had finished (the block as it now stands, its copy shown, no temporary group, #322),
-    /// with the edit going on here untouched. Otherwise the drawing itself.
+    /// with the edit going on here untouched. Each lost fill keeps the last shape it shows.
+    /// Otherwise the drawing itself.
     pub fn doc_as_saved(&mut self) -> std::borrow::Cow<'_, drift_core::Document> {
         let writeback = match self.block_edit {
             Some(edit) if self.edit_group().is_some() => self.writeback(&edit),
             _ => None,
         };
-        match writeback {
-            Some(writeback) => {
-                let mut doc = self.doc.clone();
-                writeback.apply(&mut doc);
-                std::borrow::Cow::Owned(doc)
-            }
-            None => std::borrow::Cow::Borrowed(&self.doc),
+        // Each lost fill keeps its last shape in the file (#464).
+        let last = self.last_shapes_to_save();
+        if writeback.is_none() && last.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.doc);
         }
+        let mut doc = self.doc.clone();
+        for (id, last) in last {
+            if let Some(f) = doc.fill(id) {
+                let f = drift_core::Fill { last, ..f.clone() };
+                doc.set_fill(id, f);
+            }
+        }
+        if let Some(writeback) = writeback {
+            writeback.apply(&mut doc);
+        }
+        std::borrow::Cow::Owned(doc)
     }
 
     /// While a block is edited in place, an editor over the drawing as if editing had

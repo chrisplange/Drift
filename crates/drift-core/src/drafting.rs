@@ -82,6 +82,40 @@ pub struct Fill {
     /// The path (a shape drawn as one) whose inside it fills: it is found from that path's
     /// curves alone, and goes with it. None: an area among the sketch's curves.
     pub path: Option<PathId>,
+    /// The shape it last had, saved while it is lost (an edit opened its outline) so it
+    /// shows the same once the drawing is opened again (#464). Only in a drawing as read from
+    /// or written to a file: an editor takes it out on opening the drawing
+    /// ([`Document::take_last_shapes`]), keeps it itself, and writes it again when it saves.
+    pub last: Option<std::sync::Arc<LastShape>>,
+}
+
+/// A piece of a lost fill's [`LastShape`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutlineEdge {
+    Line {
+        a: DVec2,
+        b: DVec2,
+    },
+    /// From `start` sweeping `sweep` radians (negative = clockwise).
+    Arc {
+        center: DVec2,
+        radius: f64,
+        start: f64,
+        sweep: f64,
+    },
+}
+
+/// The shape a lost fill last had: its outline (counter-clockwise), the loops of its holes
+/// (clockwise), the curves that moved with it (sorted), whether it was kept whole across
+/// curves that cross it, and how many areas it covered (for a [`divided`](Fill::divided)
+/// fill; 0 otherwise).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastShape {
+    pub outer: Vec<OutlineEdge>,
+    pub holes: Vec<Vec<OutlineEdge>>,
+    pub curves: Vec<EntityId>,
+    pub crossed: bool,
+    pub parts: usize,
 }
 
 impl Fill {
@@ -99,6 +133,7 @@ impl Fill {
             order: 0,
             divided: false,
             path: None,
+            last: None,
         }
     }
 }

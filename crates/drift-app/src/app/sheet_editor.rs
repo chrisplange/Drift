@@ -481,6 +481,7 @@ impl DriftApp {
             job.wrap.max_width = w - 16.0;
             job.wrap.max_rows = 1;
             let galley = ui.painter().layout_job(job);
+            let elided = galley.elided;
             ui.painter().galley(
                 egui::pos2(
                     r.center().x - galley.size().x / 2.0,
@@ -500,18 +501,23 @@ impl DriftApp {
                     .doc
                     .sheet(sheet)
                     .is_some_and(|s| !s.viewports.is_empty());
-                response
-                    .on_hover_text("Drag to reorder; right-click for more")
-                    .context_menu(|ui| {
-                        if let Some(d) = sheet_menu(ui, at, count, views) {
-                            match d {
-                                SheetMenu::Duplicate(views) => duplicate = Some((sheet, views)),
-                                SheetMenu::Move(to) => moved = Some((sheet, to)),
-                                SheetMenu::Delete => delete = Some(sheet),
-                                SheetMenu::Output(kind) => output = Some((sheet, kind)),
-                            }
+                // A name cut short by the tab's width is given whole above the hint.
+                let hint = "Drag to reorder; right-click for more";
+                let hint = if elided {
+                    format!("{label}\n{hint}")
+                } else {
+                    hint.to_owned()
+                };
+                response.on_hover_text(hint).context_menu(|ui| {
+                    if let Some(d) = sheet_menu(ui, at, count, views) {
+                        match d {
+                            SheetMenu::Duplicate(views) => duplicate = Some((sheet, views)),
+                            SheetMenu::Move(to) => moved = Some((sheet, to)),
+                            SheetMenu::Delete => delete = Some(sheet),
+                            SheetMenu::Output(kind) => output = Some((sheet, kind)),
                         }
-                    });
+                    }
+                });
             } else {
                 let _ = response.on_hover_text("The drawing at full size");
             }

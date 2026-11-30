@@ -306,33 +306,61 @@ fn sheet_row(
             n.secondary
         },
     );
-    let painter = ui
+    // The number, then the name, each ending in "…" at the row's right edge; a row that
+    // can't show all of it names the sheet in a tooltip.
+    let painter = &ui
         .painter()
         .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)));
+    let end = rect.right() - 6.0;
     let mut x = rect.left() + TREE_INDENT + 24.0;
+    let mut elided = false;
     if !number.is_empty() {
-        let r = painter.text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+        let g = theme::one_line(
+            painter,
             number,
             egui::FontId::proportional(theme::size::LABEL),
             n.tertiary,
+            end - x,
         );
-        x = r.right() + 8.0;
+        elided |= g.elided;
+        x = paint_at_left(painter, x, rect.center().y, g) + 8.0;
     }
     let family = if shown {
         theme::bold()
     } else {
         egui::FontFamily::Proportional
     };
-    painter.text(
-        egui::pos2(x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::new(theme::size::BODY, family),
-        n.text,
-    );
-    response
+    if x < end {
+        let g = theme::one_line(
+            painter,
+            name,
+            egui::FontId::new(theme::size::BODY, family),
+            n.text,
+            end - x,
+        );
+        elided |= g.elided;
+        paint_at_left(painter, x, rect.center().y, g);
+    } else {
+        elided |= !name.is_empty();
+    }
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// Paint `galley` with its left edge at `x`, centred on `y`. Returns its right edge.
+fn paint_at_left(
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    galley: std::sync::Arc<egui::Galley>,
+) -> f32 {
+    let right = x + galley.size().x;
+    let at = egui::pos2(x, y - galley.size().y / 2.0);
+    painter.galley(at, galley, egui::Color32::PLACEHOLDER);
+    right
 }
 
 /// A view's row: under its sheet in the Sheets list (`nested`), or in the Views list. The
@@ -371,24 +399,41 @@ fn view_row(
             n.secondary
         },
     );
-    let painter = ui
+    // The name first, then the detail in what room is left, each ending in "…" at the row's
+    // right edge; a row that can't show all of it gives both in a tooltip.
+    let painter = &ui
         .painter()
         .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)));
-    let r = painter.text(
-        egui::pos2(left + 24.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+    let end = rect.right() - 6.0;
+    let x = left + 24.0;
+    let g = theme::one_line(
+        painter,
         name,
         egui::FontId::proportional(theme::size::BODY),
         n.text,
+        end - x,
     );
-    painter.text(
-        egui::pos2(r.right() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        detail,
-        egui::FontId::proportional(theme::size::LABEL),
-        n.tertiary,
-    );
-    response
+    let mut elided = g.elided;
+    let x = paint_at_left(painter, x, rect.center().y, g) + 8.0;
+    // (With less room than a short word, the detail is left to the tooltip.)
+    if end - x >= 24.0 {
+        let g = theme::one_line(
+            painter,
+            detail,
+            egui::FontId::proportional(theme::size::LABEL),
+            n.tertiary,
+            end - x,
+        );
+        elided |= g.elided;
+        paint_at_left(painter, x, rect.center().y, g);
+    } else {
+        elided |= !detail.is_empty();
+    }
+    if elided {
+        response.on_hover_text(format!("{name} \u{b7} {detail}"))
+    } else {
+        response
+    }
 }
 
 /// One of a view's actions, as its menus offer them.

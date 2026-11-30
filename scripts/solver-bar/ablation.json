@@ -3065,7 +3065,7 @@
    },
    "newly_failing": 120,
    "newly_passing": 2,
-   "moved": 56,
+   "moved": 57,
    "refusals_differ": 121,
    "cases": [
     "arcs-coradial e11p through: ok -> S",

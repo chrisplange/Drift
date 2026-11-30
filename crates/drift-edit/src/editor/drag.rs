@@ -1242,7 +1242,9 @@ impl Editor {
     /// not), or didn't land and broke a shape the drag doesn't move: changed the radius of a
     /// held arc or circle by more than [`SHAPE_HOLD`] times the offset, shortened a held line
     /// by more than half [`LINE_HOLD`] times the offset while moving an end of it more than
-    /// that times it, or left a held line at [`COLLAPSED_LINE`] of its length. A frame [`drag`](Self::drag) refuses, so the drag
+    /// that times it, or left a held line at [`COLLAPSED_LINE`] of its length; or didn't land
+    /// and flung a shape of the part, held or not ([`flings_shape`](Self::flings_shape)). A
+    /// frame [`drag`](Self::drag) refuses, so the drag
     /// stops at the last shape that went. Judged on the frame's result against the drag's start
     /// and the frame's offset from it, not step by step: how the frame's own steps were split
     /// doesn't enter.
@@ -1252,12 +1254,16 @@ impl Editor {
     /// `drift_solver::landed_within`): what a solve that lands leaves, far below any misfit
     /// that matters.
     fn breaks_held_shape(&self, part: &DragPart, offset: DVec2, bar: f64) -> bool {
-        if ablation::off(Switch::HeldShapeStop)
-            || (part.held_radii.is_empty() && part.held_lines.is_empty())
-        {
+        if ablation::off(Switch::HeldShapeStop) {
             return false;
         }
         let landed = self.landed_where_free(part, offset, bar);
+        if !landed && !ablation::off(Switch::FlungShapeStop) && self.flings_shape(part, offset) {
+            return true;
+        }
+        if part.held_radii.is_empty() && part.held_lines.is_empty() {
+            return false;
+        }
         // An arc or circle the drag doesn't move never grows, landed or not: the binding rule
         // (a drag whose radii can't follow stops at the last valid shape, and radii are never
         // grown; circles as arcs, the user's decision of 2026-11-11). Since PR 3 a solve that
@@ -1335,6 +1341,52 @@ impl Editor {
                     .iter()
                     .filter_map(line_state)
                     .any(|l| flung_short(&l) || crushed(&l)))
+    }
+
+    /// Whether `part`, moved by `offset` from where the drag found it, changed the length of a
+    /// line or the radius of an arc or circle in it by more than [`LINE_HOLD`] times the
+    /// offset: any of its curves, held or not, a line with a dragged end too, longer or
+    /// shorter. [`breaks_held_shape`](Self::breaks_held_shape) asks this only of a frame that
+    /// didn't land, which it then refuses: the drag stops at the last shape that went (the
+    /// binding rule; #362's Expected, "a small drag moves geometry about as far as the
+    /// pointer, or stops at the last valid shape").
+    ///
+    /// Where the dragged points can't reach their targets, each step of the solve measures its
+    /// least change from where the geometry is, not from the drag's start, and the geometry
+    /// the dragged points don't pin drifts along what the relations barely resist; when the
+    /// dragged points give way, nothing pulls it back. #362's seeds, one small frame from the
+    /// start: a shared corner drifted 88 up a line that grew 10 to 98 for a drag of 0.35 (any
+    /// place along it met every relation), an arc with a dragged end went from a radius of 12
+    /// to 282 for 0.39, a line with a dragged end was crushed 15 to 0 for 0.075. None of those
+    /// is held, so no other stop judged them.
+    ///
+    /// Sizes, not places: a lever's far end may move a thousand times as far as the pointer
+    /// (row 1 of `docs/solver-audit-references.md` 3.1, `a_lever_still_goes_at_any_advantage`),
+    /// and its lengths stay as they were; a fling stretches or shrinks what it throws.
+    /// Judged against the drag's start and the frame's whole offset, as every other stop
+    /// here, so it doesn't depend on the sketch's size or on how the frame's steps fell.
+    fn flings_shape(&self, part: &DragPart, offset: DVec2) -> bool {
+        let most = LINE_HOLD * offset.length();
+        let was: HashMap<EntityId, DVec2> = part.start.points.iter().copied().collect();
+        let size = |a: EntityId, b: EntityId| -> Option<(f64, f64)> {
+            let (wa, wb) = (was.get(&a)?, was.get(&b)?);
+            let (na, nb) = (self.doc.point(a).ok()?, self.doc.point(b).ok()?);
+            Some((wa.distance(*wb), na.distance(nb)))
+        };
+        part.scope.iter().any(|&id| {
+            let sizes = match self.doc.get(id).map(|e| e.kind) {
+                Some(EntityKind::Line { a, b }) => size(a, b),
+                Some(EntityKind::Arc { center, start, .. }) => size(center, start),
+                Some(EntityKind::Circle { radius, .. }) => part
+                    .start
+                    .circles
+                    .iter()
+                    .find(|&&(c, _)| c == id)
+                    .map(|&(_, was)| (was, radius)),
+                _ => None,
+            };
+            sizes.is_some_and(|(was, now)| (now - was).abs() > most)
+        })
     }
 
     /// Whether this frame turned a shape of `part` the drag doesn't move round against the last

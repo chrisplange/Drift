@@ -135,6 +135,9 @@ pub enum Switch {
     /// A drag that doesn't land doesn't change a held radius faster than `SHAPE_HOLD` times
     /// the pointer.
     UnlandedRadiusHold,
+    /// A drag that doesn't land doesn't change any line's length or arc's or circle's radius
+    /// in the part, held or not, faster than `LINE_HOLD` times the pointer (#362).
+    FlungShapeStop,
     /// An offset refused once in a drag is refused again without a solve.
     RefusedAgain,
     /// A frame's later solves are held no looser than its first (`bar_cap`).
@@ -154,7 +157,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 64] = [
+    pub const ALL: [Switch; 65] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -211,6 +214,7 @@ impl Switch {
         Switch::NeverGrow,
         Switch::CrushedLineStop,
         Switch::UnlandedRadiusHold,
+        Switch::FlungShapeStop,
         Switch::RefusedAgain,
         Switch::BarCap,
         Switch::KeptRadii,
@@ -280,6 +284,7 @@ impl Switch {
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",
             Switch::UnlandedRadiusHold => "unlanded-radius-hold",
+            Switch::FlungShapeStop => "flung-shape-stop",
             Switch::RefusedAgain => "refused-again",
             Switch::BarCap => "bar-cap",
             Switch::KeptRadii => "kept-radii",

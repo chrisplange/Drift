@@ -269,6 +269,10 @@ pub(super) struct DragSession {
     /// Whether [`Editor::turns_held_shape`] refused a frame since the last frame that went:
     /// the stop is then this rule's own, and a nearly shut line is judged by one frame's move.
     turned: bool,
+    /// Whether a frame of this drag went from the last frame's shape
+    /// ([`Editor::drag_from_last`]): where the drag is then depends on the way there, and a
+    /// move confirmed keeps it where it is (see [`Editor::drag_went_from_last`]).
+    from_last: bool,
     /// The drawing's [`make_up`](drift_core::Document::make_up) as the drag began.
     make_up: u64,
     /// Whether the last frame pushed curves along that couldn't give way any further.
@@ -436,7 +440,8 @@ struct DragFrame<'a> {
     /// than [`UNFINISHED_WORK`] over that cap (64 curves and points) is never tried with
     /// them, and a frame that can't be made costs at most that much more than it did: a
     /// frame of a part runs at most [`DRAG_SOLVES`] solves of either kind, so at most twice
-    /// that in all.
+    /// that in all; a frame that turned a pair round and is tried once more from the last
+    /// frame's shape ([`Editor::drag_from_last`], with the budgets anew) at most four times.
     fold_solves_left: u32,
     fold_unfinished_left: usize,
     /// The same two for the tries at keeping a length ([`LENGTH_TRY_SOLVES`], [`UNFINISHED_WORK`]),
@@ -483,7 +488,13 @@ impl Editor {
     /// Successive calls in one transaction, on the same geometry, are one drag. Each solves
     /// from the geometry as the drag found it, moved by the whole way so far, keeping its
     /// sizes and lengths from then: where a drag is depends only on how far it
-    /// has gone, not the way there, and out and back puts everything back.
+    /// has gone, not the way there, and out and back puts everything back. One exception
+    /// (#344): a frame whose solve from the start turns a Parallel, Perpendicular or Angle pair
+    /// round is tried once more from where the last frame left the part
+    /// ([`drag_from_last`](Self::drag_from_last)), so where such a frame lands depends on the
+    /// frames before it (a crank swung round in fine frames goes, where the same offset in one
+    /// frame stops at the start). Out and back still puts everything back: the frame at no
+    /// offset solves from the start and turns no pair.
     ///
     /// Geometry joined to nothing else that is dragged goes on its own: each part of what is
     /// dragged (with what it's joined to) moves as if it alone were dragged.
@@ -555,6 +566,8 @@ impl Editor {
         let at_begin = self.doc.revision() == self.doc.revision_at_begin();
         let refused = session.as_ref().and_then(|s| s.refused);
         let turned_before = session.as_ref().is_some_and(|s| s.turned);
+        let from_last_before = session.as_ref().is_some_and(|s| s.from_last);
+        let mut from_last_now = false;
         let (start, offset, parts, whole, lowering, joins) = match session {
             Some(s) => (s.start, s.offset, s.parts, s.whole, s.lowering, s.joins),
             None => {
@@ -677,10 +690,16 @@ impl Editor {
                     - frame.length_solves_left;
                 length_left.0 = frame.length_solves_left;
                 ok = self.drag_from_last(&mut frame, to, offset, part, &now)
-                    && !self.breaks_held_shape(part, to, frame.bar)
-                    && !self.turns_held_shape(part, &now, delta.length(), stopped)
+                    && !self.breaks_held_shape(part, to, frame.bar);
+                // (A turn `turns_held_shape` refuses here is a turn of the frame's as any is:
+                // the next frame judges its pace from it.)
+                let turns = ok && self.turns_held_shape(part, &now, delta.length(), stopped);
+                turned_now |= turns;
+                ok = ok
+                    && !turns
                     && self.turns_pair(part).is_none()
                     && self.kept_lengths(lines, &now);
+                from_last_now |= ok;
             }
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
@@ -760,6 +779,7 @@ impl Editor {
                 Some((to, self.drag_to_a_place))
             },
             turned: !ok && (turned_before || turned_now),
+            from_last: from_last_before || (ok && from_last_now),
             make_up,
             pushed,
             parts,
@@ -773,6 +793,15 @@ impl Editor {
             s.revision = revision;
         }
         ok
+    }
+
+    /// Whether a frame of the drag in progress went from the last frame's shape, not from the
+    /// drag's start ([`drag_from_last`](Self::drag_from_last), #344): the same offset applied
+    /// again from the start may land elsewhere, so a move confirmed keeps the drag's own shape.
+    pub fn drag_went_from_last(&self) -> bool {
+        self.drag_session.as_ref().is_some_and(|s| {
+            s.from_last && self.doc.in_transaction() && s.serial == self.doc.transaction_serial()
+        })
     }
 
     /// Run `f` as a move by a typed offset (a modal move's typed dX, dY or distance): its drags
@@ -1759,8 +1788,13 @@ impl Editor {
 
     /// A frame that turned a pair round ([`turns_pair`](Self::turns_pair)) tried once more
     /// from where the last frame that went left the part (`last`, at offset `went` from the
-    /// drag's start), by the pointer's move since (`to - went`), in one solve (in halves where
-    /// that fails), then settled by the pointer as any frame (#344). Solved from the drag's
+    /// drag's start), its dragged points aimed at the pointer from where that frame left them
+    /// (by the pointer's move since, `to - went`, where it landed them on it), in one solve (in
+    /// halves where that fails), or in steps as from the start where that is further than a
+    /// step, then settled by the pointer as any frame (#344). A frame thrown short of the
+    /// pointer (a crank on its own circle, flung back from 160° to 70° by its solve from the
+    /// start) is so caught up again, not left there by retries that move it only as far as the
+    /// pointer moved. Solved from the drag's
     /// start, a frame past where the pair's turn is nearer flipped than kept goes to the
     /// flipped shape (a crank turned 149° folded its rigid arm back on itself); from the last
     /// shape, the pair goes on the way round it is. The caller judges the result as it judges
@@ -1797,8 +1831,41 @@ impl Editor {
         frame.pushed = Pushed::default();
         frame.bar = 0.0;
         frame.first_bar = 0.0;
-        let delta = to - went;
-        if self.drag_frame(frame, delta, &from) {
+        // (Aimed at the pointer from where the last frame left the dragged points: the pointer's
+        // move since where that frame landed on it, and the whole way back to it where that
+        // frame left them short, in steps as from the start.)
+        let gaps: Vec<DVec2> = from
+            .points
+            .iter()
+            .filter(|&&(id, _)| frame.dragged_set.contains(&Param::X(id)))
+            .filter_map(|&(id, p)| {
+                let i = part
+                    .start
+                    .points
+                    .binary_search_by_key(&id, |&(q, _)| q)
+                    .ok()?;
+                Some(part.start.points[i].1 + to - p)
+            })
+            .collect();
+        let delta = if gaps.is_empty() {
+            to - went
+        } else {
+            gaps.iter().sum::<DVec2>() / gaps.len() as f64
+        };
+        let middle =
+            from.points.iter().map(|&(_, p)| p).sum::<DVec2>() / from.points.len().max(1) as f64;
+        let size = from
+            .points
+            .iter()
+            .map(|&(_, p)| p.distance(middle))
+            .fold(0.0, f64::max);
+        let step = (size / 4.0).max(delta.length() / 16.0);
+        let went_there = if step > 0.0 && delta.length() > step && frame.needs_solve {
+            self.drag_in_strides(frame, delta, &from, step)
+        } else {
+            self.drag_frame(frame, delta, &from)
+        };
+        if went_there {
             if !ablation::off(Switch::SettleByThePointer) {
                 self.settle_by_the_pointer(frame, to, part);
             }

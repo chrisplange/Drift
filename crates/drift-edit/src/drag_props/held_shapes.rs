@@ -1162,6 +1162,71 @@ fn a_crank_turned_right_round_goes() {
     }
 }
 
+/// The same crank with the pointer exactly on the arm's own circle, right round in fine frames
+/// (#344's review): at about 160° a solve from the drag's start throws the crank back to 70°
+/// (as on main), and the frames after it turn the pair round when solved from the start. Each
+/// is tried again from the last frame's shape, aimed at the pointer, and carries the crank on
+/// round from there: no frame is refused and the drag comes home, where trying it only by the
+/// pointer's move since left the crank stuck at 70° for the rest of the drag.
+#[test]
+fn a_crank_on_its_own_circle_goes_right_round() {
+    for ratio in [1.0f64, 10.0] {
+        for frames in [64u32, 72, 96] {
+            let d = 2.0;
+            let long = d * ratio;
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let p = ed.doc.add_point(DVec2::ZERO);
+            let q = ed.doc.add_point(DVec2::new(d, 0.0));
+            let e = ed.doc.add_point(DVec2::new(d + long, 0.0));
+            let f = ed.doc.add_point(DVec2::new(d + long, -long));
+            let arm = ed.doc.add_line(p, q).unwrap();
+            let rigid = ed.doc.add_line(q, e).unwrap();
+            ed.doc.add_line(e, f).unwrap();
+            for c in [
+                Constraint::Fix {
+                    point: p,
+                    at: DVec2::ZERO,
+                },
+                Constraint::Fix {
+                    point: f,
+                    at: DVec2::new(d + long, -long),
+                },
+                Constraint::Distance {
+                    a: p,
+                    b: q,
+                    value: d,
+                },
+                Constraint::Distance {
+                    a: q,
+                    b: e,
+                    value: long,
+                },
+                Constraint::Parallel { a: arm, b: rigid },
+            ] {
+                ed.doc.add_constraint(c).unwrap();
+            }
+            assert!(ed.commit("Sketch"));
+            ed.doc.begin();
+            let mut applied = DVec2::ZERO;
+            for k in 1..=frames {
+                let a = (360.0 * f64::from(k) / f64::from(frames)).to_radians();
+                let to = DVec2::new(a.cos(), a.sin()) * d - DVec2::new(d, 0.0);
+                assert!(
+                    ed.drag(&[q], to - applied, &Param::point(q)),
+                    "1:{ratio}, on the arm's circle in {frames}: frame {k} refused"
+                );
+                applied = to;
+            }
+            let home = ed.doc.point(q).unwrap();
+            assert!(
+                home.distance(DVec2::new(d, 0.0)) < 1e-6,
+                "1:{ratio}, on the arm's circle in {frames}: the crank ended at {home}"
+            );
+        }
+    }
+}
+
 /// The same beside the e13 arcs (#281's case, the conflict in the drag's part): the centre's
 /// drag, scaled down to a thousandth and a millionth of itself and to none, in one frame and in
 /// 64, does beside the old conflict exactly what it does without it: the same drawing with the

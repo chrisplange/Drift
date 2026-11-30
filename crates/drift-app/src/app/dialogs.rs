@@ -2,6 +2,7 @@
 
 use crate::*;
 use drift_edit::editor::{EditError, Swap};
+use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
 const WINDOWS: [&str; 12] = [
@@ -488,7 +489,21 @@ impl DriftApp {
             Swap::Add(c) => c.type_name().to_lowercase(),
             Swap::Drive(id) => name(id),
         };
-        let names: Vec<String> = prompt.candidates.iter().map(|id| name(*id)).collect();
+        let mut names: Vec<String> = prompt.candidates.iter().map(|id| name(*id)).collect();
+        // Rows that read alike (a chain of equal steps) are numbered in order; the one
+        // picked shows as hovered on the canvas.
+        let alike: Vec<usize> = names
+            .iter()
+            .map(|n| names.iter().filter(|m| *m == n).count())
+            .collect();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (n, count) in names.iter_mut().zip(alike) {
+            if count > 1 {
+                let k = seen.entry(n.clone()).or_default();
+                *k += 1;
+                *n = format!("{n} ({k} of {count})");
+            }
+        }
         let adding = matches!(prompt.adding, Swap::Add(_));
         let mut choice = None;
         let modal = egui::Modal::new(egui::Id::new("driven"))
@@ -521,11 +536,15 @@ impl DriftApp {
                              and the dimension picked here becomes a reference."
                         ));
                         ui.add_space(6.0);
-                        for (i, n) in many.iter().enumerate() {
-                            if theme::radio(ui, prompt.pick == i, n).clicked() {
-                                prompt.pick = i;
-                            }
-                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                for (i, n) in many.iter().enumerate() {
+                                    if theme::radio(ui, prompt.pick == i, n).clicked() {
+                                        prompt.pick = i;
+                                    }
+                                }
+                            });
                     }
                 }
                 theme::dialog_buttons(ui, |ui| {

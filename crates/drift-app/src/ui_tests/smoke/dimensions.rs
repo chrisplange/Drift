@@ -644,8 +644,9 @@ fn smoke_dimensions_conflicting_dimension_swaps_with_the_driver() {
     assert_eq!(ed.analysis().dof, Some(0));
 }
 
-/// A reference dimension made driving where it would over-define (the Ref toggle) offers the
-/// same swap (#244): it drives, the width becomes the reference, in one step.
+/// A reference dimension made driving where it would over-define offers the same swap
+/// (#244): by the Ref toggle in the Relations list, and by the Driven (reference) box in the
+/// inspector. It drives, the width becomes the reference, in one step.
 #[test]
 fn smoke_dimensions_a_reference_made_driving_swaps_with_the_driver() {
     use eframe::egui::accesskit::Role;
@@ -663,7 +664,22 @@ fn smoke_dimensions_a_reference_made_driving_swaps_with_the_driver() {
         )
         .unwrap();
     let depth = ed.history.undo_depth();
-    h.state_mut().make_driving(top, 0.0);
+    // The top edge's ends picked: the Relations list shows the dimensions on them. The top
+    // length's Ref is the one on (it is a reference).
+    h.state_mut().drawing.editor.selection = [ta, tb].into_iter().collect();
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let on: Vec<_> = h
+        .query_all_by_role_and_label(Role::Button, "Ref")
+        .filter(|n| {
+            use egui_kittest::kittest::NodeT;
+            n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        })
+        .collect();
+    assert_eq!(on.len(), 1, "the top length's Ref is on");
+    on[0].click();
+    h.run();
     h.run();
     assert!(h.query_by_label("Make this dimension driving?").is_some());
     assert!(
@@ -686,4 +702,23 @@ fn smoke_dimensions_a_reference_made_driving_swaps_with_the_driver() {
     assert!(ed.doc.is_driven(top));
     assert!(!ed.doc.is_driven(width));
     assert_eq!(ed.doc.expression(width), Some("spacing + 60 mm"));
+
+    // The inspector's box, with the top length picked: the same prompt.
+    h.state_mut().drawing.editor.selection.clear();
+    h.state_mut().drawing.selected_constraint = Some(top);
+    h.run();
+    h.get_by_label("Driven (reference)").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Make this dimension driving?").is_some());
+    h.get_by_role_and_label(Role::Button, "Swap").click();
+    h.run();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    assert!(!ed.doc.is_driven(top), "the top length drives");
+    assert!(ed.doc.is_driven(width), "the width reports");
+    assert_eq!(ed.analysis().dof, Some(0));
+    assert_eq!(ed.history.undo_depth(), depth + 1);
 }

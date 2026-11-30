@@ -401,6 +401,9 @@ pub(crate) enum ViewAction {
     /// Fill drawing area.
     Fill,
     Zoom,
+    /// Copy it with the geometry in its crop and its notes and dimensions (on the sheet it is
+    /// picked on, it is placed there too).
+    Duplicate,
     /// Move it, from the sheet it is picked on, to this one.
     MoveTo(SheetId),
     /// Take it off the sheet it is picked on.
@@ -419,6 +422,8 @@ pub(crate) struct ViewActions {
     /// Fit scale to frame and Fill drawing area (a view on a sheet).
     pub(crate) frame: bool,
     pub(crate) zoom: bool,
+    /// Duplicate with contents (one view picked).
+    pub(crate) duplicate: bool,
     /// The other sheets it can move to (a view on a sheet).
     pub(crate) moves: Vec<(SheetId, String)>,
     /// Remove from sheet (a view on a sheet).
@@ -469,6 +474,18 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
     {
         chose = Some(ViewAction::Zoom);
     }
+    if a.duplicate
+        && ui
+            .button("Duplicate with contents")
+            .on_hover_text(
+                "A new view of a copy of what it shows: the geometry in its crop with its \
+                 dimensions and notes, copied beside the model (and on a sheet, the sheet's \
+                 notes and dimensions through it), as one step",
+            )
+            .clicked()
+    {
+        chose = Some(ViewAction::Duplicate);
+    }
     if !a.moves.is_empty() {
         ui.menu_button("Move to sheet", |ui| {
             for (sheet, label) in &a.moves {
@@ -478,7 +495,7 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             }
         });
     }
-    let above = a.place.is_some() || a.frame || a.zoom || !a.moves.is_empty();
+    let above = a.place.is_some() || a.frame || a.zoom || a.duplicate || !a.moves.is_empty();
     if above && (a.remove || a.delete.is_some()) {
         ui.separator();
     }
@@ -1546,6 +1563,7 @@ impl DriftApp {
                     place: self.place_target(*view),
                     frame: true,
                     zoom: true,
+                    duplicate: true,
                     moves: sheets
                         .iter()
                         .filter(|(s, ..)| s != id)
@@ -1644,6 +1662,7 @@ impl DriftApp {
                 self.drawing.view.sheet_preview = true;
             }
             ViewAction::Zoom => self.zoom_to_view(view),
+            ViewAction::Duplicate => self.duplicate_view(view, on),
             ViewAction::Fit | ViewAction::Fill => {
                 if let Some(id) = on {
                     self.frame_picked_view(id, a == ViewAction::Fill);
@@ -1667,6 +1686,41 @@ impl DriftApp {
                 Some(_) => self.delete_picked_view(view),
                 None => self.request_delete_view(view),
             },
+        }
+    }
+
+    /// Duplicate a view with what it shows, as one undo step (#422): see
+    /// [`drift_edit::editor::Editor::duplicate_view`]. `on` is the sheet it is picked on: the
+    /// copy is placed there in a free spot and picked; from the model, the copy is picked and
+    /// zoomed to.
+    pub(crate) fn duplicate_view(&mut self, view: ViewId, on: Option<SheetId>) {
+        let doc = &self.drawing.editor.doc;
+        let place = on.and_then(|id| {
+            let sheet = doc.sheet(id)?;
+            let index = self.current_view(sheet);
+            if sheet.viewports.get(index)?.view != view {
+                return None;
+            }
+            let size = doc.view(view)?.paper_size();
+            let placed = doc.placed_views(sheet);
+            let at = crate::app::sheet_editor::free_spot_on_sheet(
+                sheet,
+                &placed,
+                self.fit_bounds(),
+                size,
+            )
+            .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
+            Some((id, index, at))
+        });
+        let Some(made) = self.drawing.editor.duplicate_view(view, place) else {
+            return;
+        };
+        match (place, made.index) {
+            (Some((sheet, ..)), Some(index)) => self.pick_placed_view(sheet, index, made.view),
+            _ => {
+                self.pick_view_alone(made.view);
+                self.zoom_to_view(made.view);
+            }
         }
     }
 
@@ -2258,6 +2312,7 @@ impl DriftApp {
                 ViewActions {
                     frame: true,
                     zoom: true,
+                    duplicate: true,
                     moves: self
                         .drawing
                         .editor
@@ -3050,6 +3105,7 @@ impl DriftApp {
             let actions = ViewActions {
                 place: self.place_target(*id),
                 zoom: true,
+                duplicate: true,
                 delete: Some(!self.drawing.editor.doc.sheets_showing(*id).is_empty()),
                 ..Default::default()
             };

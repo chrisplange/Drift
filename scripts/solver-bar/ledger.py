@@ -56,13 +56,19 @@ def corpus_cell(r):
     if c["missing"]:
         cell += f"; {c['missing']} drags not finished"
     cell += f"; {c['moved']} end elsewhere"
-    solves = c["cost"]["solves"] / max(1, base["cost"]["solves"])
-    refused = c["cost"]["refused"] - base["cost"]["refused"]
+    # (Against the base the switch was swept beside, where its entry says: one copied in from
+    # a run at another commit is not compared with this file's base.)
+    own = c.get("base", {})
+    base_cost = own.get("cost", base["cost"])
+    solves = c["cost"]["solves"] / max(1, base_cost["solves"])
+    refused = c["cost"]["refused"] - base_cost["refused"]
     cell += f"; solves ×{solves:.2f}"
     if refused:
         cell += f", frames refused {refused:+d}"
     if c["refusals_differ"] and not c["moved"]:
         cell += f"; {c['refusals_differ']} drags refuse other frames"
+    if own.get("commit") and own["commit"] != base["commit"]:
+        cell += f" (measured at {own['commit']})"
     return cell, bool(c["newly_failing"] or c["missing"]), (c["moved"], c["refusals_differ"])
 
 

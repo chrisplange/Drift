@@ -121,7 +121,8 @@ impl Editor {
     /// the original's viewport on it, and a spot on the paper), the new view is placed there
     /// too, looking as the original does, and the sheet's notes and dimensions tied only to
     /// the original viewport are copied onto it, tied to the copied geometry. Returns `None`
-    /// (and changes nothing) if there is no such view.
+    /// (and changes nothing) if there is no such view, or if the copy can't be solved (its
+    /// relations add conflicts; the edit is rolled back and the editor's notice says why).
     pub fn duplicate_view(
         &mut self,
         id: ViewId,
@@ -155,7 +156,9 @@ impl Editor {
         let index = on.and_then(|(sheet, index, at)| {
             self.place_duplicate(sheet, index, at, new, offset, &copied)
         });
-        self.commit("Duplicate view");
+        if !self.commit("Duplicate view") {
+            return None;
+        }
         Some(DuplicatedView {
             view: new,
             index,
@@ -437,5 +440,36 @@ mod tests {
         );
         assert!(!ca.intersects(&cb));
         assert!(p.ed.duplicate_view(ViewId(9999), None).is_none());
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_solved_is_not_made() {
+        // The rectangle's bottom also told to be 600 long: the drawing already conflicts,
+        // and the copy's relations would conflict the same way, so the edit is undone.
+        let Plan {
+            ed, view, sheet, ..
+        } = plan();
+        let mut doc = ed.doc;
+        let (a, b) = doc
+            .constraints()
+            .find_map(|(_, c)| match *c {
+                Constraint::Distance { a, b, .. } => Some((a, b)),
+                _ => None,
+            })
+            .unwrap();
+        doc.begin();
+        doc.add_constraint(Constraint::Distance { a, b, value: 600.0 })
+            .unwrap();
+        let _ = doc.commit("Conflict");
+        let mut ed = Editor::new(doc);
+        let before = ed.doc.clone();
+        assert!(
+            ed.duplicate_view(view, Some((sheet, 0, V(320.0, 150.0))))
+                .is_none()
+        );
+        assert_eq!(ed.doc.views().count(), before.views().count());
+        assert_eq!(ed.doc.iter().count(), before.iter().count());
+        assert_eq!(ed.doc.constraints().count(), before.constraints().count());
+        assert_eq!(ed.doc.sheet(sheet), before.sheet(sheet));
     }
 }

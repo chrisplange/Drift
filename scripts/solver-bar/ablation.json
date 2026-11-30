@@ -3112,6 +3112,120 @@
    ]
   }
  },
+ "pair-way-round": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 5,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 5,
+   "newly_passing": 0,
+   "moved": 58,
+   "refusals_differ": 71,
+   "cases": [
+    "linkage-bell-crank e15c long-se: ok -> W",
+    "linkage-toggle e8c long-ne: ok -> W",
+    "linkage-toggle e8c long-sw: ok -> W",
+    "linkage-toggle e10c long-sw: ok -> W",
+    "plan-free-walls e39c long-sw: ok -> W"
+   ],
+   "cost": {
+    "solves": 1651536,
+    "refused": 5092,
+    "cap": 78683
+   },
+   "shards_broke": []
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::ways_round::a_leg_dragged_past_its_corner_stops_there",
+    "drag_props::ways_round::a_pair_the_solve_turns_stops_the_drag_too",
+    "drag_props::ways_round::a_second_pair_turned_by_the_solve_stops_the_drag"
+   ]
+  }
+ },
+ "pair-kept-from-last-frame": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 1,
+   "refusals_differ": 2,
+   "cases": [],
+   "cost": {
+    "solves": 1651539,
+    "refused": 6104,
+    "cap": 78685
+   },
+   "shards_broke": []
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::held_shapes::a_crank_turned_right_round_goes"
+   ]
+  }
+ },
  "held-shape-stop": {
   "corpus": {
    "drags": 9580,

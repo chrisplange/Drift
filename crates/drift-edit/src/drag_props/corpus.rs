@@ -25,7 +25,7 @@
 //! | `X` | **the stop rule**: a refused frame changed geometry (a drag that can't go on stops at the last shape that went) |
 //! | `C` | the release: the commit was refused, or left a relation off |
 //! | `P` | out and back: a path that ends where it began left a point more than [`CREEP`] of the part's size from where it started, its last frame accepted or not (`back y` in the record where the last frame and the release went, `n` where not) |
-//! | `H` | **home**: a drag that refused a frame, its path played again and then walked back the same way to where it began, frame by frame, doesn't end within [`CREEP`] of the part's size of its start (#526: a stop must not keep a shape the wrong way round when the pointer comes home). A drag that refused no frame comes home by itself: every frame solves from the start, and the frames back are the frames out |
+//! | `H` | **home**: a drag that refused a frame, its path played again and then walked back the same way to where it began, frame by frame, doesn't end within [`CREEP`] of the part's size of its start, or, one path frame short of home, isn't within [`CREEP`] of where the first frame out left it (#526: a stop must not keep a shape the wrong way round as the pointer comes home; the last frame alone passes by the drag's own home rule). Frames refused on the way back beyond those going out are noted (`hback`). A drag that refused no frame comes home by itself: every frame solves from the start, and the frames back are the frames out |
 //! | `O` | geometry the dragged part isn't joined to moved |
 //!
 //! Noted, not judged: an arc the drag holds by a point sweeping over 90° in a frame (`own`:
@@ -527,9 +527,12 @@ struct Outcome {
     late: usize,
     /// Lines turned end for end back the way they began (noted: a drag coming home).
     home_jumps: usize,
-    /// For a drag that refused a frame: walked back to where it began, how far it ended from
-    /// its start, as a share of the part's size (`H`).
+    /// For a drag that refused a frame, walked back to where it began: how far it ended from its
+    /// start, or one path frame short of home was from the first frame out, the more, as a share
+    /// of the part's size (`H`).
     home: Option<f64>,
+    /// Frames refused walking back beyond those refused going out (noted).
+    held_back: usize,
     /// Held lines that end the drag pointing the other way from how they began, one frame
     /// having turned them the other way round at length.
     mirrored: usize,
@@ -925,7 +928,9 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
     let n = drift_solver::exits::take();
     out.exits = n.drag;
     if out.refused > 0 {
-        out.home = Some(walked_home(base, &ids, &dragged, &path, &watch, &start) / size);
+        let home = walked_home(base, &ids, &dragged, &path, &watch, &start);
+        out.home = Some(home.end.max(home.short.unwrap_or(0.0)) / size);
+        out.held_back = home.held_back;
         let _ = drift_solver::exits::take();
     }
     out.first = first;
@@ -933,7 +938,8 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
 }
 
 /// [`sweep_with`]'s drag of `ids` along `path` played again, then walked back the same frames to
-/// where it began: how far the watched points end from `start` (`H`).
+/// where it began (`H`): how far the watched points end from `start`, and how far, one path
+/// frame short of home, from where the first frame out left them.
 fn walked_home(
     base: &Document,
     ids: &[EntityId],
@@ -941,29 +947,60 @@ fn walked_home(
     path: &[DVec2],
     watch: &Watch,
     start: &State,
-) -> f64 {
+) -> Home {
+    let apart = |a: &State, b: &State| {
+        a.points
+            .iter()
+            .zip(&b.points)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0, f64::max)
+    };
     let mut ed = Editor::new(base.clone());
     ed.doc.begin();
     let mut applied = DVec2::ZERO;
-    let back = path.iter().rev().skip(1).copied().chain([DVec2::ZERO]);
-    for target in path.iter().copied().chain(back) {
-        if ed.drag(ids, target - applied, dragged) {
+    let (mut first, mut short, mut refused) = (None, None, [0usize; 2]);
+    let back = path.iter().rev().skip(1).copied();
+    let frames = path.iter().copied().chain(back);
+    let out = path.len();
+    for (n, target) in frames.chain([DVec2::ZERO]).enumerate() {
+        let went = ed.drag(ids, target - applied, dragged);
+        if went {
             applied = target;
+        } else if n < out {
+            refused[0] += 1;
+        } else {
+            refused[1] += 1;
+        }
+        // (The first frame out, and the same offset on the way back: one path frame short of
+        // home. Every frame solves from the drag's start, so the two should be one shape.)
+        if n == 0 && went {
+            first = Some(watch.state(&ed.doc));
+        } else if n + 2 == 2 * out && n > 0 {
+            short = first.as_ref().map(|f| apart(f, &watch.state(&ed.doc)));
         }
     }
-    let end = watch.state(&ed.doc);
-    start
-        .points
-        .iter()
-        .zip(&end.points)
-        .map(|(a, b)| a.distance(*b))
-        .fold(0.0, f64::max)
+    Home {
+        end: apart(start, &watch.state(&ed.doc)),
+        short,
+        held_back: refused[1].saturating_sub(refused[0]),
+    }
+}
+
+/// [`walked_home`]'s measure, in millimetres.
+struct Home {
+    /// How far the watched points end from their start, the pointer back at it.
+    end: f64,
+    /// One path frame short of home, how far the watched points are from where the first frame
+    /// out left them (none where the first frame out was refused, or the path is one frame).
+    short: Option<f64>,
+    /// Frames refused on the way back beyond those refused going out (noted).
+    held_back: usize,
 }
 
 /// One line of the record.
 fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> String {
     format!(
-        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} late {} mir {} homej {} home {} \
+        "D {sketch} {id}{} {} {} frames {} ref {} res {} rows {} sweep {} own {} way {} rev {} late {} mir {} homej {} home {} hback {} \
          thru {} grew {} shrank {} jumps {} worst {:.3e} stop {} back {} creep {:.3e} solves {} \
          ex {} end {:016x}",
         if curve { "c" } else { "p" },
@@ -985,6 +1022,7 @@ fn record(sketch: &str, id: EntityId, curve: bool, k: usize, o: &Outcome) -> Str
             Some(_) => "y",
             None => "-",
         },
+        o.held_back,
         o.through,
         o.grew,
         o.shrank,

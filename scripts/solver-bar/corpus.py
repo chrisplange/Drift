@@ -65,7 +65,7 @@ CHECKS = [
     ("X", "stop", "a refused frame changes nothing"),
     ("C", None, "the release keeps the relations"),
     ("P", None, "out and back returns"),
-    ("H", None, "a drag walked back comes home"),
+    ("H", None, "a drag walked back comes home, and is on track one frame short"),
     ("O", None, "nothing outside the part moves"),
 ]
 
@@ -303,6 +303,7 @@ def summary(drags, heads):
              ("thru", "frames a line was squeezed through no length"),
              ("res", "drags that stopped and went on again"),
              ("homej", "frames a held line turned round with the pointer back where the drag began"),
+             ("hback", "frames refused walking back beyond those refused going out"),
              ("mir", "held lines that ended a drag pointing the other way from their start, a frame having turned them round at length")]
     lines.append("Noted, not judged: " + "; ".join(
         f"{sum(d.n(f) for d in drags.values())} {what}" for f, what in noted) + ".")

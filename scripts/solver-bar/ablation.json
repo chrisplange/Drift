@@ -3121,11 +3121,13 @@
     "S": 0,
     "W": 0,
     "L": 0,
+    "T": 0,
     "G": 0,
     "J": 0,
     "X": 0,
     "C": 0,
     "P": 0,
+    "H": 0,
     "O": 0
    },
    "better": {
@@ -3133,11 +3135,13 @@
     "S": 0,
     "W": 0,
     "L": 0,
+    "T": 0,
     "G": 0,
     "J": 0,
     "X": 0,
     "C": 0,
     "P": 0,
+    "H": 0,
     "O": 0
    },
    "newly_failing": 0,
@@ -3147,7 +3151,7 @@
    "cases": [],
    "cost": {
     "solves": 1651536,
-    "refused": 3549,
+    "refused": 3515,
     "cap": 78683
    },
    "shards_broke": []
@@ -3160,24 +3164,12 @@
     "drag_props::a_pinned_part_is_never_tried_with_the_fold_steps",
     "drag_props::f3s_move_stops_rather_than_grow_its_arc",
     "drag_props::held_shapes::a_drag_never_grows_a_circle_it_doesnt_move_as_it_never_grows_an_arc",
-    "drag_props::held_shapes::a_drag_refused_whole_leaves_the_history_as_any_refused_drag",
-    "drag_props::held_shapes::a_drag_that_cant_land_doesnt_crush_a_line_it_doesnt_move",
-    "drag_props::held_shapes::a_drag_that_cant_land_doesnt_grow_a_radius_it_doesnt_move",
-    "drag_props::held_shapes::a_held_drag_undoes_and_redoes_whole",
-    "drag_props::held_shapes::a_point_fixed_any_way_is_one_the_drag_cant_move",
     "drag_props::held_shapes::a_radius_it_doesnt_move_stops_the_drag_at_any_offset",
-    "drag_props::held_shapes::a_redundant_relation_doesnt_excuse_a_broken_shape",
-    "drag_props::held_shapes::a_refused_frame_leaves_the_drag_at_the_last_that_went",
     "drag_props::held_shapes::a_round_equal_to_a_fixed_centre_round_stops_when_dragged_off_its_tangent_line",
     "drag_props::held_shapes::a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes",
-    "drag_props::held_shapes::an_offset_refused_once_is_refused_again_without_a_solve",
     "drag_props::held_shapes::an_old_conflict_elsewhere_doesnt_excuse_a_broken_shape",
     "drag_props::held_shapes::an_unsettled_radius_holds_for_a_tenth_then_settles",
-    "drag_props::held_shapes::one_part_that_grows_a_radius_stops_the_whole_drag",
     "drag_props::held_shapes::slow_radius_growth_stops_too",
-    "drag_props::held_shapes::the_pin_in_many_frames_rests_on_the_last_that_went",
-    "drag_props::seeds::c_small_drag_jumps_through_tangencies",
-    "drag_props::seeds::j_a_drag_that_cant_land_keeps_a_radius_it_doesnt_move",
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_is_refused_only_on_it"
    ]
   }
@@ -3389,9 +3381,64 @@
    "finished": true,
    "solver": [],
    "edit": [
+    "drag_props::seeds::continuity_362_seed_166",
     "drag_props::seeds::continuity_362_seed_34",
     "drag_props::seeds::continuity_362_seed_44",
     "drag_props::seeds::continuity_362_seed_69"
+   ]
+  }
+ },
+ "flung-forced-goes": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 0,
+   "refusals_differ": 0,
+   "cases": [],
+   "cost": {
+    "solves": 1651536,
+    "refused": 3553,
+    "cap": 78683
+   },
+   "shards_broke": []
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::held_shapes::a_lever_carrying_a_line_still_goes_at_any_advantage",
+    "drag_props::held_shapes::an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail"
    ]
   }
  },

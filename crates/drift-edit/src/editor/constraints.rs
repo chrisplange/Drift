@@ -916,6 +916,7 @@ impl Editor {
         }
         let keep = self.typed_kept_entity(Some(id), &current);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
+        let before = self.points_and_circles();
         self.doc.begin();
         if let Err(e) = self.doc.set_constraint(id, current.with_value(value)) {
             self.doc.rollback();
@@ -924,14 +925,7 @@ impl Editor {
         }
         self.settle_fillet(&current.with_value(value));
         let named: HashSet<EntityId> = current.entities().collect();
-        let report = self.solve_typed_size(id, &named, keep, &degenerate_before);
-        let error = if self.new_conflicts(&report) {
-            Some(EditError::Conflict)
-        } else if self.new_degeneracy(&degenerate_before) {
-            Some(EditError::Degenerate)
-        } else {
-            None
-        };
+        let error = self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
         if let Some(error) = error {
             self.doc.rollback();
             self.sync();
@@ -941,6 +935,38 @@ impl Editor {
         Ok(())
     }
 
+    /// [`solve_typed_size`](Self::solve_typed_size), and why the edit is refused, if it is:
+    /// a new conflict or a new degenerate curve; or where the sketch can follow only by
+    /// growing a round (see [`grown_held_rounds`](Self::grown_held_rounds)) or, an angle
+    /// whose turn was refused, by flinging, collapsing or flipping a side. Then it doesn't:
+    /// the edit is refused and the sketch stays as it was, as a drag stops at the last valid
+    /// shape (#522). `before`: the geometry before the transaction.
+    fn solve_typed_size_checked(
+        &mut self,
+        id: ConstraintId,
+        named: &HashSet<EntityId>,
+        keep: Option<EntityId>,
+        degenerate_before: &[EntityId],
+        before: &Geometry,
+    ) -> Option<EditError> {
+        let (report, flung) = self.solve_typed_size(id, named, keep, degenerate_before);
+        if self.new_conflicts(&report) {
+            Some(EditError::Conflict)
+        } else if self.new_degeneracy(degenerate_before) {
+            Some(EditError::Degenerate)
+        } else if !self.grown_held_rounds(before, named).is_empty() {
+            Some(EditError::Invalid(
+                "the sketch can't take that size without growing a round".into(),
+            ))
+        } else if flung {
+            Some(EditError::Invalid(
+                "the sketch can't take that angle without flinging a side".into(),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// The solve after a typed size `id` (naming `named`) was set in the open transaction:
     /// one end, `keep`, stays where it is if it can (#348); else, or then, a solve that
     /// keeps shapes (from where the kept one landed, it takes no step). Where keeping
@@ -948,14 +974,16 @@ impl Editor {
     /// [`check_new_constraints`](Self::check_new_constraints)). Where the size turns a
     /// line (an angle's), solved again with that line turning instead of stretching, and
     /// that taken where it is clearly better (see
-    /// [`solve_typed_size_turned`](Self::solve_typed_size_turned)).
+    /// [`solve_typed_size_turned`](Self::solve_typed_size_turned)). With it, whether the
+    /// turn was tried and refused and the solve that stands flung, collapsed or flipped a
+    /// side (see [`flung_a_line`](Self::flung_a_line)).
     fn solve_typed_size(
         &mut self,
         id: ConstraintId,
         named: &HashSet<EntityId>,
         keep: Option<EntityId>,
         degenerate_before: &[EntityId],
-    ) -> SolveReport {
+    ) -> (SolveReport, bool) {
         let start = self.points_and_circles();
         let mut report =
             self.solve_typed_size_keeping(id, named, keep, degenerate_before, &start, Shapes::Kept);
@@ -974,10 +1002,12 @@ impl Editor {
             && turning_on()
             && (self.stretched_a_turning_line(named, &start) || !self.keeps_its_sense(id, &start))
         {
-            report =
+            let (turned, kept_first) =
                 self.solve_typed_size_turned(id, named, keep, degenerate_before, &start, report);
+            let flung = kept_first && self.flung_a_line(&start, named, &HashSet::new());
+            return (turned, flung);
         }
-        report
+        (report, false)
     }
 
     /// The lines among `named` whose lengths a solve of a size naming them keeps: an
@@ -1066,8 +1096,9 @@ impl Editor {
     /// and taken where it lands cleanly with the named lines at their lengths, `keep`
     /// where the first solve kept it, the dimension reading its value (not met mirrored),
     /// and nothing else flung, collapsed or flipped and no radius grown; else the first
-    /// stands exactly as it landed. (Not by which moves less: that left a jump where the
-    /// two cross.) `first`: the first solve's report, its geometry in the document.
+    /// stands exactly as it landed, and true. (Not by which moves less: that left a jump
+    /// where the two cross.) `first`: the first solve's report, its geometry in the
+    /// document.
     fn solve_typed_size_turned(
         &mut self,
         id: ConstraintId,
@@ -1076,7 +1107,7 @@ impl Editor {
         degenerate_before: &[EntityId],
         start: &Geometry,
         first: SolveReport,
-    ) -> SolveReport {
+    ) -> (SolveReport, bool) {
         let landed = self.points_and_circles();
         let held: Vec<EntityId> = keep
             .map(|k| self.doc.defining_points([k]).into_iter().collect())
@@ -1123,17 +1154,18 @@ impl Editor {
                 && self.keeps_its_sense(id, start)
                 && !self.reshaped(start, named, &released);
             if better {
-                return report;
+                return (report, false);
             }
         }
         self.restore_geometry(&landed);
-        first
+        (first, true)
     }
 
     /// Turn the line angle `id` turns (the one not `keep`; its second with nothing kept)
     /// to the angle's value, the way round the angle was (see
     /// [`keeps_its_sense`](Self::keeps_its_sense)): rigidly, about the point the two lines
-    /// share, else the turning line's end `keep` holds, else its middle. Only a start for
+    /// share, else the turning line's end `keep` holds, else its end a round at the angle's
+    /// own corner meets, else its middle. Only a start for
     /// a solve: what is joined to it is put right by the solve. `turn_a`: turn the angle's
     /// first line instead (the one that turns can be held by a relation, or fixed). Points
     /// made Coincident count as one, and move together.
@@ -1181,8 +1213,33 @@ impl Editor {
             .into_iter()
             .find(|p| self.joined([*p]).iter().any(|q| *q == b0 || *q == b1));
         let shared_group = shared.map(|s| self.joined([s])).unwrap_or_default();
+        // Where the two lines share no point because a round at the angle's own corner
+        // joins them, the turning line's end that round meets: turned about it, the round
+        // stays as it is (it isn't carried: its far end is on the other named line, see
+        // `carried_rounds`) and the line still meets it there. (About the line's middle,
+        // that end moved off the round, which grew to follow: #522.)
+        let corner_round_end = || {
+            let other: HashSet<EntityId> = if line == a {
+                self.joined([b0, b1])
+            } else {
+                self.joined([a0, a1])
+            };
+            [p0, p1].into_iter().find(|p| {
+                self.joined([*p]).into_iter().any(|m| {
+                    self.doc.users_of(m).any(|arc| {
+                        matches!(
+                            self.doc.get(arc).map(|e| e.kind),
+                            Some(EntityKind::Arc { start, end, .. })
+                                if (start == m && other.contains(&end))
+                                    || (end == m && other.contains(&start))
+                        )
+                    })
+                })
+            })
+        };
         let pivot = shared
             .or_else(|| [p0, p1].into_iter().find(|p| held.contains(p)))
+            .or_else(corner_round_end)
             .and_then(at)
             .unwrap_or_else(|| (at(p0).unwrap_or_default() + at(p1).unwrap_or_default()) / 2.0);
         let rot = DVec2::from_angle(turn.to_radians());
@@ -1299,32 +1356,116 @@ impl Editor {
         named: &HashSet<EntityId>,
         released: &HashSet<EntityId>,
     ) -> bool {
+        self.flung_a_line(start, named, released) || self.grown_rounds(start).next().is_some()
+    }
+
+    /// [`reshaped`](Self::reshaped)'s lines: whether, against `start`, a line not
+    /// `released` grew or shrank past [`FLUNG`] times its length, or turned end for end
+    /// (not one in `named`).
+    fn flung_a_line(
+        &self,
+        start: &Geometry,
+        named: &HashSet<EntityId>,
+        released: &HashSet<EntityId>,
+    ) -> bool {
         let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
-        let radius_was: HashMap<EntityId, f64> = start.circles.iter().copied().collect();
-        let span = |a: EntityId, b: EntityId| -> Option<(DVec2, DVec2)> {
-            let (a0, b0) = (was.get(&a)?, was.get(&b)?);
-            let (a1, b1) = (self.doc.point(a).ok()?, self.doc.point(b).ok()?);
-            Some((*b0 - *a0, b1 - a1))
-        };
-        let grew = |before: f64, now: f64| now > before * (1.0 + 1e-6) + 1e-9;
         self.doc.iter().any(|(id, e)| match e.kind {
             EntityKind::Line { a, b } if !released.contains(&id) => {
-                span(a, b).is_some_and(|(before, now)| {
-                    let (l0, l1) = (before.length(), now.length());
-                    l0 > 0.0
-                        && (l1 > FLUNG * l0
-                            || l1 < l0 / FLUNG
-                            || (!named.contains(&id) && before.dot(now) < 0.0))
-                })
-            }
-            EntityKind::Arc { center, start, .. } => {
-                span(center, start).is_some_and(|(before, now)| grew(before.length(), now.length()))
-            }
-            EntityKind::Circle { radius, .. } => {
-                radius_was.get(&id).is_some_and(|&r0| grew(r0, radius))
+                let (Some(a0), Some(b0), Ok(a1), Ok(b1)) = (
+                    was.get(&a),
+                    was.get(&b),
+                    self.doc.point(a),
+                    self.doc.point(b),
+                ) else {
+                    return false;
+                };
+                let (before, now) = (*b0 - *a0, b1 - a1);
+                let (l0, l1) = (before.length(), now.length());
+                l0 > 0.0
+                    && (l1 > FLUNG * l0
+                        || l1 < l0 / FLUNG
+                        || (!named.contains(&id) && before.dot(now) < 0.0))
             }
             _ => false,
         })
+    }
+
+    /// The arcs and circles whose radius, against `start`, grew (past rounding: one part
+    /// in a million).
+    fn grown_rounds<'a>(&'a self, start: &'a Geometry) -> impl Iterator<Item = EntityId> + 'a {
+        let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
+        let radius_was: HashMap<EntityId, f64> = start.circles.iter().copied().collect();
+        let grew = |before: f64, now: f64| now > before * (1.0 + 1e-6) + 1e-9;
+        self.doc.iter().filter_map(move |(id, e)| {
+            let grown = match e.kind {
+                EntityKind::Arc { center, start, .. } => {
+                    match (
+                        was.get(&center),
+                        was.get(&start),
+                        self.doc.point(center),
+                        self.doc.point(start),
+                    ) {
+                        (Some(c0), Some(s0), Ok(c1), Ok(s1)) => {
+                            grew(c0.distance(*s0), c1.distance(s1))
+                        }
+                        _ => false,
+                    }
+                }
+                EntityKind::Circle { radius, .. } => {
+                    radius_was.get(&id).is_some_and(|&r0| grew(r0, radius))
+                }
+                _ => false,
+            };
+            grown.then_some(id)
+        })
+    }
+
+    /// The rounds a typed size grew against `start` that nothing lets grow: not one the
+    /// size names, nor one a dimension sizes or measures as driven (a radius Drift found
+    /// the relations already set, and left following the geometry: fillets meeting under
+    /// a measured side), nor one the relations drive (where a pin of its radius would add
+    /// nothing: a fillet between two sides the dimensions hold, an arc made Equal to a
+    /// sized one). Radii are never grown by an edit (#522).
+    fn grown_held_rounds(&self, start: &Geometry, named: &HashSet<EntityId>) -> Vec<EntityId> {
+        let grown: Vec<EntityId> = self
+            .grown_rounds(start)
+            .filter(|id| !named.contains(id))
+            .filter(|id| {
+                !self.doc.constraints_on(*id).any(|c| {
+                    matches!(
+                        self.doc.constraint(c),
+                        Some(Constraint::Radius { curve, .. }
+                            | Constraint::Diameter { curve, .. }
+                            | Constraint::FixRadius { curve, .. }) if curve == id
+                    )
+                })
+            })
+            .collect();
+        if grown.is_empty() {
+            return grown;
+        }
+        let lowering = self.lowering();
+        let analyze = |doc: &Document| drift_solver::analyze_with(doc, lowering.as_deref());
+        let base = analyze(&self.doc);
+        grown
+            .into_iter()
+            .filter(|curve| {
+                let mut probe = self.doc.clone();
+                let Some(radius) = drift_solver::radius_of(&probe, *curve) else {
+                    return true;
+                };
+                let Ok(pin) = probe.add_constraint(Constraint::FixRadius {
+                    curve: *curve,
+                    radius,
+                }) else {
+                    return true;
+                };
+                let report = analyze(&probe);
+                let driven = report.redundant.contains(&pin)
+                    || report.dependent_equations > base.dependent_equations;
+                !driven
+            })
+            .collect()
     }
 
     /// [`solve_typed_size`](Self::solve_typed_size) keeping `shapes`. `start`: the geometry
@@ -1592,6 +1733,7 @@ impl Editor {
         let c = wanted.with_value(evaluated.value);
         let keep = self.typed_kept_entity(None, &c);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
+        let before = self.points_and_circles();
         self.doc.begin();
         let id = match self.doc.add_constraint(c) {
             Ok(id) => id,
@@ -1603,14 +1745,7 @@ impl Editor {
         };
         self.settle_fillet(&c);
         let named: HashSet<EntityId> = c.entities().collect();
-        let report = self.solve_typed_size(id, &named, keep, &degenerate_before);
-        let error = if self.new_conflicts(&report) {
-            Some(EditError::Conflict)
-        } else if self.new_degeneracy(&degenerate_before) {
-            Some(EditError::Degenerate)
-        } else {
-            None
-        };
+        let error = self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
         if let Some(error) = error {
             self.doc.rollback();
             self.sync();

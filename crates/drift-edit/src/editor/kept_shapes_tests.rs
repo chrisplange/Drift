@@ -571,11 +571,11 @@ fn a_typed_angle_carries_a_line_hanging_off_the_round() {
 }
 
 /// A fillet at the angle's own corner stays as it is, and the top keeps its length: the
-/// two lines share no point then, the top turns about its middle, and the round, tangent to
-/// the top, ends on the upright. Carrying it round tilted the upright and the turn was
-/// refused: with auto-relations the top flung from 46 to 106 / 634 / 401 mm at 120 / 145 /
-/// 160° (Opus review of #520, finding 1). (Without them, 60–145° reshape on main too: a
-/// follow-up; 160° is clean.)
+/// two lines share no point then, the top turns about its end where the round meets it,
+/// and the round, tangent to the top, ends on the upright. Carrying it round tilted the
+/// upright and the turn was refused: with auto-relations the top flung from 46 to 106 / 634
+/// / 401 mm at 120 / 145 / 160° (Opus review of #520, finding 1). (Without them, 60–145°:
+/// `a_typed_angle_reshapes_no_corner_fillet_without_relations`.)
 #[test]
 fn a_typed_angle_carries_no_fillet_at_its_own_corner() {
     for (auto, degrees) in [
@@ -724,11 +724,18 @@ fn a_typed_angle_carries_a_line_hanging_where_a_side_meets_the_round() {
     }
 }
 
+/// Every point, every circle's radius, and the last undo step.
+type Held = (Vec<(EntityId, DVec2)>, Vec<(EntityId, f64)>, Option<String>);
+
 /// Where every point is and every circle's radius, to the bit: a refused edit leaves the
 /// sketch exactly as it was.
-fn held_state(ed: &Editor) -> (Vec<(EntityId, DVec2)>, Vec<(EntityId, f64)>, Option<String>) {
+fn held_state(ed: &Editor) -> Held {
     let g = ed.points_and_circles();
-    (g.points, g.circles, ed.history.undo_label().map(str::to_owned))
+    (
+        g.points,
+        g.circles,
+        ed.history.undo_label().map(str::to_owned),
+    )
 }
 
 /// The triangle with an R8 fillet at the free end whose far end, on the third side, is held
@@ -754,7 +761,11 @@ fn assert_refused_and_held(ed: &mut Editor, id: ConstraintId, value: f64, what: 
     let result = ed.set_dimension(id, value);
     assert!(result.is_err(), "{what}: went ({result:?})");
     assert!(held_state(ed) == before, "{what}: the sketch moved");
-    assert_eq!(*ed.doc.constraint(id).unwrap(), dim, "{what}: value changed");
+    assert_eq!(
+        *ed.doc.constraint(id).unwrap(),
+        dim,
+        "{what}: value changed"
+    );
 }
 
 /// The round's far end held by a Fix, the angle typed: the top can't turn with the round
@@ -833,15 +844,8 @@ fn a_typed_length_that_can_only_grow_a_held_round_is_refused() {
         };
         let was = length(&t.ed, a, b);
         let dim =
-            t.ed.add_constraints(
-                "Distance",
-                &[Constraint::Distance {
-                    a,
-                    b,
-                    value: was,
-                }],
-            )
-            .unwrap()[0];
+            t.ed.add_constraints("Distance", &[Constraint::Distance { a, b, value: was }])
+                .unwrap()[0];
         assert_refused_and_held(&mut t.ed, dim, value, &format!("{side} {was} -> {value}"));
         let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
         assert!((r - 8.0).abs() < 1e-9, "{side}: R {r}");
@@ -851,7 +855,12 @@ fn a_typed_length_that_can_only_grow_a_held_round_is_refused() {
 /// Without the Fix, the same typed lengths go, and the round keeps its radius.
 #[test]
 fn a_typed_length_beside_a_free_round_still_goes() {
-    for (side, value) in [("top", 70.0), ("top", 30.0), ("upright", 40.0), ("upright", 80.0)] {
+    for (side, value) in [
+        ("top", 70.0),
+        ("top", 30.0),
+        ("upright", 40.0),
+        ("upright", 80.0),
+    ] {
         let mut t = triangle(false);
         let arc = t.ed.fillet(t.free, 8.0).unwrap();
         let Some(EntityKind::Arc { end: near, .. }) = t.ed.doc.get(arc).map(|e| e.kind) else {
@@ -864,18 +873,45 @@ fn a_typed_length_beside_a_free_round_still_goes() {
         };
         let was = length(&t.ed, a, b);
         let dim =
-            t.ed.add_constraints(
-                "Distance",
-                &[Constraint::Distance {
-                    a,
-                    b,
-                    value: was,
-                }],
-            )
-            .unwrap()[0];
+            t.ed.add_constraints("Distance", &[Constraint::Distance { a, b, value: was }])
+                .unwrap()[0];
         t.ed.set_dimension(dim, value).unwrap();
-        assert!((length(&t.ed, a, b) - value).abs() < 1e-6, "{side} -> {value}");
+        assert!(
+            (length(&t.ed, a, b) - value).abs() < 1e-6,
+            "{side} -> {value}"
+        );
         let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
         assert!((r - 8.0).abs() < 1e-6, "{side} -> {value}: R {r}");
     }
+}
+
+/// A round the relations drive still follows a typed size: a circle made Equal to one whose
+/// radius is typed grows with it (no dimension of its own; a pin of its radius would add
+/// nothing). (Fillets a typed width drives: `modify::tests`, the plates.)
+#[test]
+fn a_round_the_relations_drive_still_follows_a_typed_size() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (c1, c2) = (
+        ed.doc.add_point(v(0.0, 0.0)),
+        ed.doc.add_point(v(40.0, 0.0)),
+    );
+    let (a, b) = (
+        ed.doc.add_circle(c1, 10.0).unwrap(),
+        ed.doc.add_circle(c2, 10.0).unwrap(),
+    );
+    ed.commit("Circles");
+    ed.add_constraints("Equal", &[Constraint::Equal { a, b }])
+        .unwrap();
+    let r = ed
+        .add_constraints(
+            "Radius",
+            &[Constraint::Radius {
+                curve: a,
+                value: 10.0,
+            }],
+        )
+        .unwrap()[0];
+    ed.set_dimension(r, 15.0).unwrap();
+    assert!((circle_radius(&ed, b) - 15.0).abs() < 1e-6);
 }

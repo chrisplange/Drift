@@ -8,9 +8,6 @@ use drift_solver::SolveReport;
 
 use super::{EditError, Editor};
 
-/// The most dimensions a swap tries, nearest first: each try is a full analysis.
-const MOST_TRIED: usize = 24;
-
 /// What a swap makes driving: a new dimension, or a driven one already on the sketch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Swap {
@@ -21,8 +18,14 @@ pub enum Swap {
 impl Editor {
     /// The driving dimensions that, made driven, let `adding` drive with the sketch still
     /// defined as much as it is: nearest first (those on the same points or curve as it, then
-    /// those sharing a point with it, then the rest of its cluster). Each is tried in a
-    /// transaction rolled back after; nothing changes.
+    /// those sharing a point with it, then the rest of its cluster). Nothing changes: every
+    /// try is in a transaction rolled back after.
+    ///
+    /// Every driving dimension in the cluster is considered, however many there are. They are
+    /// tried in groups first (made driven together) and a group is split only when it frees
+    /// `adding`: making more dimensions driven can only free it more (what the rest still
+    /// hold is a part of what fewer of them made driven left held), so a group that doesn't
+    /// free it holds nothing that would alone. Each one found is then tried alone.
     pub fn conflicting_dimensions(&mut self, adding: Swap) -> Vec<ConstraintId> {
         let new = match adding {
             Swap::Add(c) => self.measured(c),
@@ -64,14 +67,62 @@ impl Editor {
                     .is_some_and(|c| self.refused_on_walls(c).is_none())
         });
         candidates.sort_by_key(|(rank, _)| *rank);
-        candidates.truncate(MOST_TRIED);
-        let found: Vec<ConstraintId> = candidates
-            .into_iter()
-            .map(|(_, id)| id)
-            .filter(|old| self.swap_holds(adding, new, *old))
-            .collect();
+        let ids: Vec<ConstraintId> = candidates.into_iter().map(|(_, id)| id).collect();
+        let mut found = Vec::new();
+        self.find_in_way(adding, new, &ids, &mut found);
         self.sync();
         found
+    }
+
+    /// The dimensions of `group` that pass [`swap_holds`](Self::swap_holds), in order, into
+    /// `found`: a group that, made driven all at once, doesn't free `new` is skipped whole.
+    fn find_in_way(
+        &mut self,
+        adding: Swap,
+        new: Constraint,
+        group: &[ConstraintId],
+        found: &mut Vec<ConstraintId>,
+    ) {
+        match group {
+            [] => {}
+            [old] => {
+                if self.swap_holds(adding, new, *old) {
+                    found.push(*old);
+                }
+            }
+            _ => {
+                if self.frees(adding, new, group) {
+                    let (a, b) = group.split_at(group.len() / 2);
+                    self.find_in_way(adding, new, a, found);
+                    self.find_in_way(adding, new, b, found);
+                }
+            }
+        }
+    }
+
+    /// Whether making every dimension of `group` driven leaves `new` free to drive: it then
+    /// takes up a degree of freedom and repeats nothing. Tried in a transaction, rolled back.
+    fn frees(&mut self, adding: Swap, new: Constraint, group: &[ConstraintId]) -> bool {
+        let lowering = self.lowering();
+        self.doc.begin();
+        for &old in group {
+            self.doc.set_expression(old, None);
+            // One that can't be made driven never passes alone either.
+            let _ = self.doc.set_driven(old, true);
+        }
+        let mid = drift_solver::analyze_with(&self.doc, lowering.as_deref());
+        let made = match adding {
+            Swap::Add(_) => self.doc.add_constraint(new),
+            Swap::Drive(id) => self.doc.set_driven(id, false).map(|()| id),
+        };
+        let frees = made.is_ok_and(|id| {
+            let after = drift_solver::analyze_with(&self.doc, lowering.as_deref());
+            !after.redundant.contains(&id)
+                && after.dof != mid.dof
+                && after.dependent_equations <= mid.dependent_equations
+        });
+        self.doc.rollback();
+        frees
     }
 
     /// Make `adding` driving and `old` driven, as one undoable step: a new dimension is added
@@ -320,6 +371,84 @@ mod tests {
         assert!((ed.dimension_value(far).unwrap() - 120.0).abs() < 1e-6);
         assert!(ed.undo());
         assert_eq!(ed.doc, before, "one undo puts it back");
+    }
+
+    #[test]
+    fn the_dimension_in_the_way_is_found_among_many() {
+        // A 400 x 50 plate, its corner fixed, with 30 loose points (holes) each held by a
+        // horizontal and a vertical distance from the corner, all added before the width:
+        // 61 driving dimensions in one cluster, the width on the bottom edge the last.
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let [c, d, f, e] = [(0.0, 0.0), (400.0, 0.0), (400.0, 50.0), (0.0, 50.0)]
+            .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+        let bottom = ed.doc.add_line(c, d).unwrap();
+        let right = ed.doc.add_line(d, f).unwrap();
+        let top = ed.doc.add_line(e, f).unwrap();
+        let left = ed.doc.add_line(c, e).unwrap();
+        let holes: Vec<EntityId> = (0..30)
+            .map(|i| ed.doc.add_point(DVec2::new(10.0 + 12.0 * i as f64, 25.0)))
+            .collect();
+        ed.commit("Plate");
+        ed.add_constraints(
+            "Relations",
+            &[
+                C::Fix {
+                    point: c,
+                    at: DVec2::ZERO,
+                },
+                C::Horizontal { line: bottom },
+                C::Horizontal { line: top },
+                C::Vertical { line: left },
+                C::Vertical { line: right },
+            ],
+        )
+        .unwrap();
+        ed.add_dimension(
+            C::Distance {
+                a: c,
+                b: e,
+                value: 50.0,
+            },
+            None,
+        )
+        .unwrap();
+        for (i, &q) in holes.iter().enumerate() {
+            for dim in [
+                C::HorizontalDistance {
+                    a: c,
+                    b: q,
+                    value: 10.0 + 12.0 * i as f64,
+                },
+                C::VerticalDistance {
+                    a: c,
+                    b: q,
+                    value: 25.0,
+                },
+            ] {
+                ed.add_dimension(dim, None).unwrap();
+            }
+        }
+        let width = ed
+            .add_dimension(
+                C::Distance {
+                    a: c,
+                    b: d,
+                    value: 400.0,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(ed.analysis().dof, Some(0));
+        let length = C::Distance {
+            a: e,
+            b: f,
+            value: 400.0,
+        };
+        assert_eq!(ed.add_dimension(length, None), Err(EditError::Redundant));
+        let before = ed.doc.clone();
+        assert_eq!(ed.conflicting_dimensions(Swap::Add(length)), vec![width]);
+        assert_eq!(ed.doc, before, "trying them changed nothing");
     }
 
     #[test]

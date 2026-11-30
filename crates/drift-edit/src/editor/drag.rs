@@ -1365,7 +1365,9 @@ impl Editor {
     /// Forced: one more solve from the drag's start, its dragged points asked to be exactly
     /// where this frame left them (places they can reach, so nothing pulls at what they can't),
     /// lands there, meets the part's relations, and changes no size that fast: then the
-    /// frame's size change came from the pull alone, and it is a fling. Otherwise the size
+    /// frame's size change came from the pull alone, and it is a fling. So is it where that
+    /// solve doesn't go at all (it decides nothing, and the stop is the safe side). Otherwise
+    /// (it goes, and lands elsewhere, breaks a relation, or changes a size as fast) the size
     /// change is what the dragged points' own moves force, and the frame goes: a lever whose
     /// far end carries a line swings, stretching that line hundreds of times the pointer's move
     /// (row 1, `a_lever_carrying_a_line_still_goes_at_any_advantage`), and an arc whose end
@@ -1449,16 +1451,20 @@ impl Editor {
                         .max(drift_solver::landed_within(frame.bar, at))
             })
         });
-        let unforced = went
-            && near
-            && drift_solver::meets_within(
-                &self.doc,
-                frame.scope,
-                frame.relations,
-                frame.lowering.as_deref(),
-                Some(frame.touching),
-            )
-            && self.flings_shape(part, offset).is_none();
+        // (A check solve that doesn't go decides nothing, and the frame is refused as a fling:
+        // the stop is the safe side of the binding rule. #362's seed 166: an arc's centre
+        // went 114 for a drag of 0.47, and the solve from the start to where the frame left
+        // the dragged points didn't finish.)
+        let unforced = !went
+            || (near
+                && drift_solver::meets_within(
+                    &self.doc,
+                    frame.scope,
+                    frame.relations,
+                    frame.lowering.as_deref(),
+                    Some(frame.touching),
+                )
+                && self.flings_shape(part, offset).is_none());
         self.restore_geometry(&ended);
         self.index
             .update_moved(&self.doc, frame.scope.iter().copied());

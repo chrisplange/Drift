@@ -2865,3 +2865,47 @@ fn continuity_362_seed_69() {
     ))
     .unwrap();
 }
+
+/// K (fixed, #362, the review of the flung-shape stop): an arc, a line from its start to
+/// its centre's far side closed onto it, and a line tangent to it at its start, which is
+/// fixed. The arc and a line are moved 0.47 up; the frame can't land, and the arc's centre
+/// went 114. A solve from the start to where the frame left the dragged points doesn't go:
+/// nothing shows the change forced, and the frame is refused. (`small_drag_is_continuous_heavy`,
+/// seed 166; it fails on main.)
+#[test]
+fn continuity_362_seed_166() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 11,
+                radius: 0,
+                sweep: 4,
+                ccw: false,
+            },
+            Op::OnArc {
+                arc: 0,
+                at: 5,
+                angle: 0,
+                len: 0,
+            },
+            Op::Close { from: 2, to: 25 },
+            Op::Tangent {
+                arc: 0,
+                end: false,
+                forward: false,
+                len: 0,
+            },
+        ],
+        extras: extras(&[]),
+        fix: Some(20),
+        length: None,
+    };
+    let pick = Pick::Curves(14046566089788378694);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.0, 0.47205402607804614),
+    ))
+    .unwrap();
+}

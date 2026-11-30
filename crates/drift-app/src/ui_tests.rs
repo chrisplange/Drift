@@ -1243,7 +1243,7 @@ fn curve_relations_and_driven_dimensions_render() {
     assert!(refused.is_err());
     h.run();
     save_png("drift_ui_driven_prompt.png", &mut h);
-    h.get_by_role_and_label(Role::Button, "Add as driven")
+    h.get_by_role_and_label(Role::Button, "Add as reference")
         .click();
     h.run();
     h.run();

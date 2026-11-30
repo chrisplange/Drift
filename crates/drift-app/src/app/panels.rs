@@ -1989,10 +1989,14 @@ impl DriftApp {
         if let Some(id) = remove {
             self.drawing.editor.remove_constraint(id);
         }
-        if let Some((id, driven)) = toggle_driven
-            && let Err(e) = self.drawing.editor.set_driven(id, driven)
-        {
-            self.set_status(format!("Can't make it driving: it {e}"), true, now);
+        if let Some((id, driven)) = toggle_driven {
+            if driven {
+                if let Err(e) = self.drawing.editor.set_driven(id, true) {
+                    self.set_status(format!("Can't make it driven: it {e}"), true, now);
+                }
+            } else {
+                self.make_driving(id, now);
+            }
         }
         if let Some((id, text)) = apply
             && Some(&text) != self.drawing.editor.dimension_edit_text(id).as_ref()

@@ -317,6 +317,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at("last shape's arc")
             );
         }
+        // (47.1) A text set in bold and italic (#502).
+        let styled = (version, addition) >= (47, 1);
+        let label = doc.texts().next().unwrap().1;
+        assert_eq!(
+            (label.bold, label.italic),
+            (styled, styled),
+            "{}",
+            at("text's bold and italic")
+        );
         // Walls (42.1): an L, a T, an X and a curve, with their faces and two pochés, and
         // regenerating them changes nothing.
         let has_walls = (version, addition) >= (42, 1);
@@ -790,6 +799,9 @@ fn fixture_drawing() -> Document {
         .unwrap();
     let mut label = drift_core::SketchText::new("LIVING", DVec2::new(1800.0, 1200.0), 200.0);
     label.layer = furniture;
+    // (47.1) Bold and italic (#502).
+    label.bold = true;
+    label.italic = true;
     doc.add_text(label);
     doc.set_fonts(drift_core::FontSet {
         embedded: [(

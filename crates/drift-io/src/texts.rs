@@ -9,6 +9,10 @@ fn is_zero(x: &f64) -> bool {
     *x == 0.0
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn is_sans(f: &String) -> bool {
     *f == TextFont::Sans.name()
 }
@@ -27,6 +31,12 @@ pub(crate) struct TextRecord {
     angle: f64,
     #[serde(default = "sans", skip_serializing_if = "is_sans")]
     font: String,
+    /// The whole text in bold (#502).
+    #[serde(default, skip_serializing_if = "is_false")]
+    bold: bool,
+    /// The whole text slanted (#502).
+    #[serde(default, skip_serializing_if = "is_false")]
+    italic: bool,
     /// `center` or `right`; left when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     align: Option<String>,
@@ -51,6 +61,8 @@ pub(crate) fn text_record(id: TextId, t: &SketchText) -> TextRecord {
         height: t.height,
         angle: t.angle,
         font: t.font.name(),
+        bold: t.bold,
+        italic: t.italic,
         align: (t.align != TextAlign::Left).then(|| t.align.name().to_owned()),
         spacing: (t.spacing != SketchText::SPACING).then_some(t.spacing),
         wrap: t.wrap,
@@ -80,6 +92,8 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
     let mut text = SketchText::new(r.text.clone(), at, r.height);
     text.angle = r.angle;
     text.font = font;
+    text.bold = r.bold;
+    text.italic = r.italic;
     text.align = match &r.align {
         Some(a) => TextAlign::from_name(a).ok_or_else(|| bad("align"))?,
         None => TextAlign::Left,
@@ -102,4 +116,34 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
         None => None,
     };
     Ok((id, text))
+}
+
+#[cfg(all(test, not(feature = "demo")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_and_italic_are_kept_and_left_out_when_off() {
+        let mut t = SketchText::new("A", DVec2::ZERO, 3.0);
+        let plain = serde_json::to_string(&text_record(TextId(1), &t)).unwrap();
+        assert!(
+            !plain.contains("bold") && !plain.contains("italic"),
+            "{plain}"
+        );
+        t.bold = true;
+        t.italic = true;
+        let styled = serde_json::to_string(&text_record(TextId(1), &t)).unwrap();
+        assert!(styled.contains(r#""bold":true"#) && styled.contains(r#""italic":true"#));
+        let back = parse_text(serde_json::from_str(&styled).unwrap())
+            .unwrap()
+            .1;
+        assert_eq!(back, t);
+        let only_italic = parse_text(
+            serde_json::from_str(r#"{"id":"t2","text":"B","at":[0,0],"height":2,"italic":true}"#)
+                .unwrap(),
+        )
+        .unwrap()
+        .1;
+        assert!(only_italic.italic && !only_italic.bold);
+    }
 }

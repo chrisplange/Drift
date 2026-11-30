@@ -56,6 +56,29 @@ impl Editor {
         }
     }
 
+    /// [`ensure_font`](Self::ensure_font), and for `bold` text the family's bold face too:
+    /// the drawing's copy, else this computer's (none known: its letters are drawn heavier).
+    pub fn ensure_text_font(&self, font: &TextFont, bold: bool) {
+        self.ensure_font(font);
+        let TextFont::System(family) = font else {
+            return;
+        };
+        if !bold || drift_draft::outline::bold_font_known(family).is_some() {
+            return;
+        }
+        let own = self
+            .doc
+            .fonts()
+            .embedded
+            .get(family)
+            .and_then(|f| f.bold.as_ref())
+            .map(|b| (b.data.to_vec(), b.index));
+        drift_draft::outline::register_bold_font(
+            family,
+            own.or_else(|| drift_platform::fonts::load_bold(family)),
+        );
+    }
+
     /// Keep an installed family in the drawing, so it travels with the file (one undo
     /// step). `Ok(false)` if it was already there. An error says why it can't be kept; the
     /// font is still usable on this computer.
@@ -105,9 +128,11 @@ impl Editor {
             index: 0,
         };
         let mut fonts = self.doc.fonts().clone();
+        let mut as_bold = false;
         match fonts.embedded.get_mut(&family) {
             Some(existing) if face.bold && !existing_is_bold(existing) => {
-                existing.bold = Some(file)
+                existing.bold = Some(file);
+                as_bold = true;
             }
             _ => {
                 fonts.embedded.insert(
@@ -123,7 +148,11 @@ impl Editor {
         self.doc.set_fonts(fonts);
         self.commit("Add font");
         // Text already set in it is redrawn in the real thing.
-        drift_draft::outline::register_font(&family, Some((face.data.to_vec(), 0)));
+        if as_bold {
+            drift_draft::outline::register_bold_font(&family, Some((face.data.to_vec(), 0)));
+        } else {
+            drift_draft::outline::register_font(&family, Some((face.data.to_vec(), 0)));
+        }
         self.text_cache.borrow_mut().clear();
         Ok(family)
     }

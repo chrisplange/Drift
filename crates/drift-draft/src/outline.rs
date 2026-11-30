@@ -1,16 +1,19 @@
 //! Glyph outlines for sketch text: a line of text as closed contours of lines and cubic
 //! Béziers, at a cap height, from its baseline start, turned by an angle. Quadratic glyph
-//! curves (TrueType) are raised to cubics exactly.
+//! curves (TrueType) are raised to cubics exactly. Bold text is set in the font's bold face
+//! where one is known, else its regular letters are drawn heavier; italic text is slanted.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use drift_core::tolerance;
-use drift_core::{DVec2, Shape, TextFont};
+use drift_core::{DVec2, Shape, SketchText, TextFont};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
+
+use crate::page::{ITALIC_SLANT, TextStyle};
 
 /// A system font's file and the face's index in it; `None` once it is known to be missing.
 type Loaded = Option<(Arc<Vec<u8>>, u32)>;
@@ -21,16 +24,44 @@ fn registry() -> &'static RwLock<HashMap<String, Loaded>> {
     FONTS.get_or_init(Default::default)
 }
 
+/// The bold faces of system fonts made known with [`register_bold_font`], by family name.
+fn bold_registry() -> &'static RwLock<HashMap<String, Loaded>> {
+    static FONTS: OnceLock<RwLock<HashMap<String, Loaded>>> = OnceLock::new();
+    FONTS.get_or_init(Default::default)
+}
+
+/// A font file as the registry keeps it; one that doesn't read as a font counts as missing.
+fn loaded(font: Option<(Vec<u8>, u32)>) -> Loaded {
+    font.filter(|(data, index)| FontRef::from_index(data, *index).is_ok())
+        .map(|(data, index)| (Arc::new(data), index))
+}
+
 /// Make a system font's file known for outlining text (`None`: it isn't installed here, so
 /// text in it falls back to the built-in sans).
 pub fn register_font(family: &str, font: Option<(Vec<u8>, u32)>) {
-    // A file that doesn't read as a font counts as missing.
-    let font = font
-        .filter(|(data, index)| FontRef::from_index(data, *index).is_ok())
-        .map(|(data, index)| (Arc::new(data), index));
+    let font = loaded(font);
     if let Ok(mut fonts) = registry().write() {
         fonts.insert(family.to_owned(), font);
     }
+}
+
+/// Make a system font's bold face known for outlining bold text (`None`: the family has no
+/// bold face here, so its bold text is its regular letters drawn heavier).
+pub fn register_bold_font(family: &str, font: Option<(Vec<u8>, u32)>) {
+    let font = loaded(font);
+    if let Ok(mut fonts) = bold_registry().write() {
+        fonts.insert(family.to_owned(), font);
+    }
+}
+
+/// Whether a system font's bold face is known: `None` if it hasn't been looked for yet, else
+/// whether it was found.
+pub fn bold_font_known(family: &str) -> Option<bool> {
+    bold_registry()
+        .read()
+        .ok()?
+        .get(family)
+        .map(|font| font.is_some())
 }
 
 /// Whether a system font is known: `None` if it hasn't been looked for yet, else whether it
@@ -71,6 +102,119 @@ fn font_data(font: &TextFont) -> (Arc<Vec<u8>>, u32) {
             .ok()
             .and_then(|fonts| fonts.get(family).cloned().flatten())
             .unwrap_or_else(|| (built_in[0].clone(), 0)),
+    }
+}
+
+/// A face to set text in: a font file, the face's index in it, and whether its letters are
+/// to be drawn heavier (bold, in a font without a bold face here).
+struct Setting {
+    data: Arc<Vec<u8>>,
+    index: u32,
+    heavier: bool,
+}
+
+/// The face `font` is set in with `bold`: a system font's bold face where one is known (and
+/// the font itself is there), else the regular face, drawn heavier for bold.
+fn setting(font: &TextFont, bold: bool) -> Setting {
+    let bold_face = match font {
+        TextFont::System(family) if bold && font_known(family) == Some(true) => bold_registry()
+            .read()
+            .ok()
+            .and_then(|fonts| fonts.get(family).cloned().flatten()),
+        _ => None,
+    };
+    match bold_face {
+        Some((data, index)) => Setting {
+            data,
+            index,
+            heavier: false,
+        },
+        None => {
+            let (data, index) = font_data(font);
+            Setting {
+                data,
+                index,
+                heavier: bold,
+            }
+        }
+    }
+}
+
+/// How much heavier bold letters are drawn in a font without a bold face, as fractions of
+/// the em: each stroke grows this much on each side across the line, and up and down.
+const HEAVIER: DVec2 = DVec2::new(0.025, 0.015);
+
+/// Draw one glyph's contours (font units, y up) heavier by `by` on each side (FreeType's
+/// emboldening: every point, handles too, moves out along the corner it sits on), then move
+/// it up and along by the same so it still stands on the baseline at its start.
+fn embolden(contours: &mut [Vec<Shape>], by: DVec2) {
+    // The control polygon of a contour: every piece's start and handles.
+    let polygon = |contour: &[Shape]| -> Vec<DVec2> {
+        let mut points = Vec::new();
+        for piece in contour {
+            match *piece {
+                Shape::Line { a, .. } => points.push(a),
+                Shape::Bezier { p } => points.extend_from_slice(&p[..3]),
+                _ => {}
+            }
+        }
+        points
+    };
+    // Outer contours wind one way and counters the other; the glyph's total says which way
+    // is out of the ink (it lies left of travel on a counter-clockwise outline).
+    let area: f64 = contours
+        .iter()
+        .map(|c| {
+            let p = polygon(c);
+            (0..p.len())
+                .map(|i| p[i].perp_dot(p[(i + 1) % p.len()]))
+                .sum::<f64>()
+        })
+        .sum();
+    let out = if area >= 0.0 { 1.0 } else { -1.0 };
+    for contour in contours.iter_mut() {
+        if contour
+            .iter()
+            .any(|s| !matches!(s, Shape::Line { .. } | Shape::Bezier { .. }))
+        {
+            continue;
+        }
+        let points = polygon(contour);
+        let n = points.len();
+        if n < 2 {
+            continue;
+        }
+        let moved: Vec<DVec2> = (0..n)
+            .map(|i| {
+                let p = points[i];
+                let distinct = |q: &DVec2| q.distance(p) > 1e-6;
+                let prev = (1..n).map(|k| points[(i + n - k) % n]).find(distinct);
+                let next = (1..n).map(|k| points[(i + k) % n]).find(distinct);
+                let (Some(prev), Some(next)) = (prev, next) else {
+                    return p + by;
+                };
+                let (din, dout) = ((p - prev).normalize(), (next - p).normalize());
+                let normal = |d: DVec2| DVec2::new(d.y, -d.x) * out;
+                // `by` off both sides of the corner; a sharp one is cut short.
+                let shift = (normal(din) + normal(dout)) / (1.0 + din.dot(dout)).max(0.25);
+                p + shift * by + by
+            })
+            .collect();
+        let mut k = 0;
+        for piece in contour.iter_mut() {
+            match piece {
+                Shape::Line { a, b } => {
+                    *a = moved[k];
+                    *b = moved[(k + 1) % n];
+                    k += 1;
+                }
+                Shape::Bezier { p } => {
+                    *p = [moved[k], moved[k + 1], moved[k + 2], moved[(k + 3) % n]];
+                    k += 3;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -152,14 +296,39 @@ pub fn text_contours(
     at: DVec2,
     angle: f64,
 ) -> Vec<Vec<Shape>> {
-    let (data, index) = font_data(font);
-    contours_in(&data, index, text, height, at, angle, 0.0)
+    styled_text_contours(text, font, TextStyle::REGULAR, height, at, angle)
+}
+
+/// [`text_contours`] in bold, italic or both, as `style` says (its tracking aside).
+pub fn styled_text_contours(
+    text: &str,
+    font: &TextFont,
+    style: TextStyle,
+    height: f64,
+    at: DVec2,
+    angle: f64,
+) -> Vec<Vec<Shape>> {
+    let face = setting(font, style.bold);
+    let look = Look {
+        heavier: if face.heavier { HEAVIER } else { DVec2::ZERO },
+        slant: if style.italic { ITALIC_SLANT } else { 0.0 },
+    };
+    outlines(&face.data, face.index, text, height, at, angle, 0.0, look)
+}
+
+/// The style a sketch text is set in.
+pub fn sketch_style(t: &SketchText) -> TextStyle {
+    TextStyle {
+        bold: t.bold,
+        italic: t.italic,
+        tracking: 0.0,
+    }
 }
 
 /// Each character's advance in font units, and the font's cap height in the same units.
-fn advance_units(text: &str, font: &TextFont) -> (Vec<f64>, f64) {
-    let (data, index) = font_data(font);
-    let Ok(f) = FontRef::from_index(&data, index) else {
+fn advance_units(text: &str, font: &TextFont, bold: bool) -> (Vec<f64>, f64) {
+    let face = setting(font, bold);
+    let Ok(f) = FontRef::from_index(&face.data, face.index) else {
         return (vec![0.0; text.chars().count()], 1.0);
     };
     let metrics = f.metrics(Size::unscaled(), LocationRef::default());
@@ -175,6 +344,12 @@ fn advance_units(text: &str, font: &TextFont) -> (Vec<f64>, f64) {
         .map(' ')
         .and_then(|g| advances.advance_width(g))
         .map_or(0.3 * em, f64::from);
+    // Letters drawn heavier are that much wider.
+    let extra = if face.heavier {
+        2.0 * HEAVIER.x * em
+    } else {
+        0.0
+    };
     let units = text
         .chars()
         .map(|ch| {
@@ -182,6 +357,7 @@ fn advance_units(text: &str, font: &TextFont) -> (Vec<f64>, f64) {
                 .map(ch)
                 .and_then(|g| advances.advance_width(g))
                 .map_or(space, f64::from)
+                + extra
         })
         .collect();
     (units, cap)
@@ -190,13 +366,23 @@ fn advance_units(text: &str, font: &TextFont) -> (Vec<f64>, f64) {
 /// How wide `text` is in `font` with capitals `height` tall (advance widths, so a trailing
 /// space counts).
 pub fn line_width(text: &str, font: &TextFont, height: f64) -> f64 {
-    let (units, cap) = advance_units(text, font);
+    styled_line_width(text, font, false, height)
+}
+
+/// [`line_width`], in bold or not.
+pub fn styled_line_width(text: &str, font: &TextFont, bold: bool, height: f64) -> f64 {
+    let (units, cap) = advance_units(text, font, bold);
     units.iter().sum::<f64>() * height / cap
 }
 
 /// How far each character of `text` moves along the line (see [`line_width`]).
 pub fn advances(text: &str, font: &TextFont, height: f64) -> Vec<f64> {
-    let (units, cap) = advance_units(text, font);
+    styled_advances(text, font, false, height)
+}
+
+/// [`advances`], in bold or not.
+fn styled_advances(text: &str, font: &TextFont, bold: bool, height: f64) -> Vec<f64> {
+    let (units, cap) = advance_units(text, font, bold);
     units.into_iter().map(|u| u * height / cap).collect()
 }
 
@@ -206,6 +392,17 @@ pub fn advances(text: &str, font: &TextFont, height: f64) -> Vec<f64> {
 pub fn paragraph_spans(
     text: &str,
     font: &TextFont,
+    height: f64,
+    wrap: Option<f64>,
+) -> Vec<Range<usize>> {
+    styled_paragraph_spans(text, font, false, height, wrap)
+}
+
+/// [`paragraph_spans`], in bold or not.
+pub fn styled_paragraph_spans(
+    text: &str,
+    font: &TextFont,
+    bold: bool,
     height: f64,
     wrap: Option<f64>,
 ) -> Vec<Range<usize>> {
@@ -222,7 +419,8 @@ pub fn paragraph_spans(
         let (mut start, mut end, mut at) = (from, from, from);
         for word in line.split(' ') {
             let word_end = at + word.len();
-            if end > start && line_width(&text[start..word_end], font, height) > width {
+            if end > start && styled_line_width(&text[start..word_end], font, bold, height) > width
+            {
                 spans.push(start..end);
                 start = at;
             }
@@ -237,7 +435,18 @@ pub fn paragraph_spans(
 
 /// The lines a text is set in (see [`paragraph_spans`]).
 pub fn paragraph_lines(text: &str, font: &TextFont, height: f64, wrap: Option<f64>) -> Vec<String> {
-    paragraph_spans(text, font, height, wrap)
+    styled_paragraph_lines(text, font, false, height, wrap)
+}
+
+/// [`paragraph_lines`], in bold or not.
+pub fn styled_paragraph_lines(
+    text: &str,
+    font: &TextFont,
+    bold: bool,
+    height: f64,
+    wrap: Option<f64>,
+) -> Vec<String> {
+    styled_paragraph_spans(text, font, bold, height, wrap)
         .into_iter()
         .map(|span| text[span].to_owned())
         .collect()
@@ -274,35 +483,115 @@ pub struct Paragraph<'a> {
 /// How far a caret and a selection reach below and above the baseline, in cap heights.
 const CARET: (f64, f64) = (0.28, 1.14);
 
-impl Paragraph<'_> {
+impl<'a> Paragraph<'a> {
+    /// The paragraph set in `style` (bold, italic; its tracking aside).
+    pub fn styled(self, style: TextStyle) -> StyledParagraph<'a> {
+        StyledParagraph { para: self, style }
+    }
+
+    fn regular(self) -> StyledParagraph<'a> {
+        self.styled(TextStyle::REGULAR)
+    }
+
+    /// The caret before character `index` (see [`StyledParagraph::caret`]).
+    pub fn caret(&self, index: usize) -> [DVec2; 2] {
+        self.regular().caret(index)
+    }
+
+    /// The gap between characters nearest `p` (see [`StyledParagraph::index_at`]).
+    pub fn index_at(&self, p: DVec2) -> usize {
+        self.regular().index_at(p)
+    }
+
+    /// See [`StyledParagraph::line_step`].
+    pub fn line_step(&self, index: usize, by: isize) -> usize {
+        self.regular().line_step(index, by)
+    }
+
+    /// See [`StyledParagraph::line_ends`].
+    pub fn line_ends(&self, index: usize) -> (usize, usize) {
+        self.regular().line_ends(index)
+    }
+
+    /// See [`StyledParagraph::selection`].
+    pub fn selection(&self, from: usize, to: usize) -> Vec<[DVec2; 4]> {
+        self.regular().selection(from, to)
+    }
+
+    /// See [`StyledParagraph::lines`].
+    pub fn lines(&self) -> Vec<(String, DVec2)> {
+        self.regular().lines()
+    }
+
+    /// See [`StyledParagraph::contours`].
+    pub fn contours(&self) -> Vec<Vec<Shape>> {
+        self.regular().contours()
+    }
+}
+
+/// A sketch text as the paragraph it is set as, in its style.
+pub fn sketch_paragraph(t: &SketchText) -> StyledParagraph<'_> {
+    Paragraph {
+        text: &t.text,
+        font: &t.font,
+        height: t.height,
+        at: t.at,
+        angle: t.angle,
+        align: t.align,
+        spacing: t.spacing,
+        wrap: t.wrap,
+    }
+    .styled(sketch_style(t))
+}
+
+/// A [`Paragraph`] set in bold, italic or both. Bold letters are wider, so the lines, the
+/// carets and the selections follow it; italic ones lean, but carets stand upright.
+#[derive(Clone, Copy, Debug)]
+pub struct StyledParagraph<'a> {
+    pub para: Paragraph<'a>,
+    pub style: TextStyle,
+}
+
+impl StyledParagraph<'_> {
     fn spans(&self) -> Vec<Range<usize>> {
-        paragraph_spans(self.text, self.font, self.height, self.wrap)
+        styled_paragraph_spans(
+            self.para.text,
+            self.para.font,
+            self.style.bold,
+            self.para.height,
+            self.para.wrap,
+        )
+    }
+
+    fn width(&self, line: &str) -> f64 {
+        styled_line_width(line, self.para.font, self.style.bold, self.para.height)
     }
 
     /// From along the first baseline and up from it, to the drawing.
     fn out(&self, local: DVec2) -> DVec2 {
-        self.at + DVec2::from_angle(self.angle.to_radians()).rotate(local)
+        self.para.at + DVec2::from_angle(self.para.angle.to_radians()).rotate(local)
     }
 
     /// Where line `k` starts, along and up from the anchor.
     fn start(&self, k: usize, span: &Range<usize>) -> DVec2 {
-        let line = &self.text[span.clone()];
+        let line = &self.para.text[span.clone()];
         DVec2::new(
-            -self.align.factor() * line_width(line.trim_end(), self.font, self.height),
-            -(k as f64) * self.spacing * self.height,
+            -self.para.align.factor() * self.width(line.trim_end()),
+            -(k as f64) * self.para.spacing * self.para.height,
         )
     }
 
     /// The byte a character index is at.
     fn byte(&self, index: usize) -> usize {
-        self.text
+        self.para
+            .text
             .char_indices()
             .nth(index)
-            .map_or(self.text.len(), |(b, _)| b)
+            .map_or(self.para.text.len(), |(b, _)| b)
     }
 
     fn chars_before(&self, byte: usize) -> usize {
-        self.text[..byte].chars().count()
+        self.para.text[..byte].chars().count()
     }
 
     /// The line the gap before byte `at` is on.
@@ -320,20 +609,16 @@ impl Paragraph<'_> {
         let at = self.byte(index);
         let k = Self::line_of(&spans, at);
         let span = &spans[k];
-        let along = line_width(
-            &self.text[span.start..at.clamp(span.start, span.end)],
-            self.font,
-            self.height,
-        );
+        let along = self.width(&self.para.text[span.start..at.clamp(span.start, span.end)]);
         (k, self.start(k, span) + DVec2::new(along, 0.0))
     }
 
     /// The gap on line `k` nearest `x` (along from the anchor), as a character index.
     fn gap_on(&self, k: usize, span: &Range<usize>, x: f64) -> usize {
-        let line = &self.text[span.clone()];
+        let line = &self.para.text[span.clone()];
         let mut from = self.start(k, span).x;
         let mut gap = 0;
-        for advance in advances(line, self.font, self.height) {
+        for advance in styled_advances(line, self.para.font, self.style.bold, self.para.height) {
             if x < from + advance / 2.0 {
                 break;
             }
@@ -347,17 +632,19 @@ impl Paragraph<'_> {
     /// baseline to a little above the capitals.
     pub fn caret(&self, index: usize) -> [DVec2; 2] {
         let (_, base) = self.locate(index);
-        let up = DVec2::new(0.0, self.height);
+        let up = DVec2::new(0.0, self.para.height);
         [self.out(base - up * CARET.0), self.out(base + up * CARET.1)]
     }
 
     /// The gap between characters nearest `p`, as a character index.
     pub fn index_at(&self, p: DVec2) -> usize {
-        let local = DVec2::from_angle(-self.angle.to_radians()).rotate(p - self.at);
+        let local = DVec2::from_angle(-self.para.angle.to_radians()).rotate(p - self.para.at);
         let spans = self.spans();
-        let pitch = (self.spacing * self.height).abs().max(tolerance::NONE);
+        let pitch = (self.para.spacing * self.para.height)
+            .abs()
+            .max(tolerance::NONE);
         // Lines are picked by their middles: half a cap height above each baseline.
-        let k = ((self.height / 2.0 - local.y) / pitch)
+        let k = ((self.para.height / 2.0 - local.y) / pitch)
             .round()
             .clamp(0.0, (spans.len() - 1) as f64) as usize;
         self.gap_on(k, &spans[k], local.x)
@@ -370,7 +657,7 @@ impl Paragraph<'_> {
         let (k, at) = self.locate(index);
         match k.checked_add_signed(by) {
             None => 0,
-            Some(to) if to >= spans.len() => self.text.chars().count(),
+            Some(to) if to >= spans.len() => self.para.text.chars().count(),
             Some(to) => self.gap_on(to, &spans[to], at.x),
         }
     }
@@ -389,8 +676,8 @@ impl Paragraph<'_> {
         if from == to {
             return Vec::new();
         }
-        let width = |a: usize, b: usize| line_width(&self.text[a..b], self.font, self.height);
-        let (low, high) = (self.height * CARET.0, self.height * CARET.1);
+        let width = |a: usize, b: usize| self.width(&self.para.text[a..b]);
+        let (low, high) = (self.para.height * CARET.0, self.para.height * CARET.1);
         self.spans()
             .iter()
             .enumerate()
@@ -401,7 +688,7 @@ impl Paragraph<'_> {
                 let x0 = start.x + width(span.start, a);
                 let mut x1 = start.x + width(span.start, b);
                 if to > span.end {
-                    x1 += 0.3 * self.height;
+                    x1 += 0.3 * self.para.height;
                 }
                 (x1 > x0).then(|| {
                     [
@@ -422,7 +709,7 @@ impl Paragraph<'_> {
             .enumerate()
             .map(|(k, span)| {
                 (
-                    self.text[span.clone()].to_owned(),
+                    self.para.text[span.clone()].to_owned(),
                     self.out(self.start(k, span)),
                 )
             })
@@ -434,7 +721,14 @@ impl Paragraph<'_> {
         self.lines()
             .into_iter()
             .flat_map(|(line, start)| {
-                text_contours(&line, self.font, self.height, start, self.angle)
+                styled_text_contours(
+                    &line,
+                    self.para.font,
+                    self.style,
+                    self.para.height,
+                    start,
+                    self.para.angle,
+                )
             })
             .collect()
     }
@@ -497,6 +791,38 @@ pub fn contours_in(
     angle: f64,
     tracking: f64,
 ) -> Vec<Vec<Shape>> {
+    outlines(
+        data,
+        index,
+        text,
+        height,
+        at,
+        angle,
+        tracking,
+        Look::default(),
+    )
+}
+
+/// How letters are drawn beyond the face's own: heavier by so much of the em on each side,
+/// and slanted (the tangent of the lean).
+#[derive(Clone, Copy, Default)]
+struct Look {
+    heavier: DVec2,
+    slant: f64,
+}
+
+/// [`contours_in`], drawn in `look`.
+#[allow(clippy::too_many_arguments)]
+fn outlines(
+    data: &[u8],
+    index: u32,
+    text: &str,
+    height: f64,
+    at: DVec2,
+    angle: f64,
+    tracking: f64,
+    look: Look,
+) -> Vec<Vec<Shape>> {
     let text: String = text.chars().take(MAX_OUTLINE_CHARS).collect();
     let text = text.as_str();
     let Ok(f) = FontRef::from_index(data, index) else {
@@ -517,6 +843,7 @@ pub fn contours_in(
         .map(' ')
         .and_then(|g| advances.advance_width(g))
         .map_or(0.3 * em, f64::from);
+    let heavier = look.heavier * em;
     let mut pen = Pen {
         offset: 0.0,
         contours: Vec::new(),
@@ -526,18 +853,24 @@ pub fn contours_in(
     };
     for ch in text.chars() {
         let Some(gid) = charmap.map(ch) else {
-            pen.offset += space + tracking * em;
+            pen.offset += space + tracking * em + 2.0 * heavier.x;
             continue;
         };
         if let Some(glyph) = glyphs.get(gid) {
             let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+            let first = pen.contours.len();
             let _ = glyph.draw(settings, &mut pen);
             pen.finish();
+            if heavier != DVec2::ZERO {
+                embolden(&mut pen.contours[first..], heavier);
+            }
         }
-        pen.offset += advances.advance_width(gid).map_or(space, f64::from) + tracking * em;
+        pen.offset +=
+            advances.advance_width(gid).map_or(space, f64::from) + tracking * em + 2.0 * heavier.x;
     }
     let rotor = DVec2::from_angle(angle.to_radians());
-    let place = |p: DVec2| at + rotor.rotate(p * scale);
+    // Italic letters lean about the baseline.
+    let place = |p: DVec2| at + rotor.rotate(DVec2::new(p.x + look.slant * p.y, p.y) * scale);
     pen.contours
         .into_iter()
         .map(|contour| {
@@ -791,5 +1124,108 @@ mod tests {
         assert_eq!(word_range("see detail 4a.", 14), (14, 14));
         assert_eq!(word_range("a  b", 2), (2, 2));
         assert_eq!(word_range("Ø12", 99), (0, 3));
+    }
+
+    /// The ink a glyph's contours cover (non-zero: each contour's signed area, counters
+    /// taking theirs away).
+    fn ink(contours: &[Vec<Shape>]) -> f64 {
+        contour_rings(contours)
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| r[i].perp_dot(r[(i + 1) % r.len()]))
+                    .sum::<f64>()
+                    / 2.0
+            })
+            .sum::<f64>()
+            .abs()
+    }
+
+    #[test]
+    fn bold_letters_are_heavier_and_wider_and_italic_ones_lean() {
+        let style = |bold, italic| TextStyle {
+            bold,
+            italic,
+            tracking: 0.0,
+        };
+        for font in [TextFont::Sans, TextFont::Mono] {
+            let set = |s| styled_text_contours("HOB", &font, s, 10.0, DVec2::ZERO, 0.0);
+            let bounds = |c: &[Vec<Shape>]| -> drift_core::Bounds {
+                c.iter().flatten().map(Shape::bounds).collect()
+            };
+            let (plain, bold) = (set(style(false, false)), set(style(true, false)));
+            assert_eq!(plain.len(), bold.len(), "the same contours");
+            // More ink (strokes grow outwards, counters shrink), so the outside of each
+            // contour is found the right way round for TrueType and CFF windings alike.
+            assert!(
+                ink(&bold) > ink(&plain) * 1.2,
+                "{} {}",
+                ink(&bold),
+                ink(&plain)
+            );
+            // Still on the baseline, from the same start; a little taller, and wider by
+            // what its advances gained.
+            let (p, b) = (bounds(&plain), bounds(&bold));
+            assert!(
+                (b.min.y - p.min.y).abs() < 0.05 && b.min.x >= p.min.x - 1e-9,
+                "{b:?} {p:?}"
+            );
+            assert!(b.max.y > p.max.y && b.max.y < p.max.y + 1.0, "{b:?} {p:?}");
+            let grown =
+                styled_line_width("HOB", &font, true, 10.0) - line_width("HOB", &font, 10.0);
+            assert!(grown > 0.0);
+            assert!(
+                ((b.max.x - p.max.x) - grown).abs() < grown / 2.0,
+                "{grown} {b:?} {p:?}"
+            );
+
+            // Italic: the same letters leaning right about the baseline.
+            let italic = set(style(false, true));
+            let i = bounds(&italic);
+            assert!((i.min.y - p.min.y).abs() < 1e-6 && (i.max.y - p.max.y).abs() < 1e-6);
+            assert!(i.max.x > p.max.x + 1.0, "{i:?} {p:?}");
+            assert!(
+                (ink(&italic) - ink(&plain)).abs() < ink(&plain) * 1e-3,
+                "a shear keeps area"
+            );
+            // Both: heavier and leaning.
+            let both = set(style(true, true));
+            assert!(ink(&both) > ink(&plain) * 1.2 && bounds(&both).max.x > b.max.x);
+        }
+    }
+
+    #[test]
+    fn bold_paragraphs_set_their_lines_carets_and_selections_wider() {
+        use drift_core::TextAlign;
+        let font = TextFont::Sans;
+        let para = Paragraph {
+            text: "HO HO HO",
+            font: &font,
+            height: 10.0,
+            at: DVec2::ZERO,
+            angle: 0.0,
+            align: TextAlign::Left,
+            spacing: 1.5,
+            wrap: Some(line_width("HO HO", &font, 10.0) + 0.01),
+        };
+        let bold = para.styled(TextStyle::BOLD);
+        // The plain text wraps after two words; bold, they no longer fit.
+        assert_eq!(para.lines().len(), 2);
+        assert_eq!(bold.lines().len(), 3);
+        // Carets and picks go by the bold advances.
+        let w = styled_line_width("HO", &font, true, 10.0);
+        assert!(bold.caret(2)[0].distance(DVec2::new(w, -2.8)) < 1e-9);
+        assert_eq!(bold.index_at(DVec2::new(w + 0.1, 5.0)), 2);
+        assert!((bold.selection(0, 2)[0][1].x - w).abs() < 1e-9);
+        // A sketch text's paragraph is set in its style.
+        let mut t = SketchText::new("HO", DVec2::ZERO, 10.0);
+        t.bold = true;
+        t.italic = true;
+        let set = sketch_paragraph(&t);
+        assert!(set.style.bold && set.style.italic);
+        assert_eq!(
+            set.contours(),
+            styled_text_contours("HO", &font, set.style, 10.0, DVec2::ZERO, 0.0)
+        );
     }
 }

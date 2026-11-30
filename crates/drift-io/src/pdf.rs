@@ -201,19 +201,22 @@ fn item_ops(
             let dir = DVec2::from_angle(*angle);
             let origin = *at - dir * shift;
             // Sketch text is written as text in the drawing's font when that is its font and
-            // the PDF carries it; in any other font, its glyphs are filled (a PDF can only
-            // write text in a font it carries).
+            // the PDF carries it (and its bold face, for bold text); in any other font, its
+            // glyphs are filled (a PDF can only write text in a font it carries).
             if let Some(f) = sketch {
                 let carried = match (f, fonts.as_deref()) {
                     (drift_core::TextFont::System(family), Some(fonts)) => {
-                        fonts.embed && fonts.font.regular.family == *family
+                        fonts.embed
+                            && fonts.font.regular.family == *family
+                            && (!style.bold || fonts.font.bold.is_some())
                     }
                     _ => false,
                 };
                 if !carried {
-                    let contours = drift_draft::outline::text_contours(
+                    let contours = drift_draft::outline::styled_text_contours(
                         s,
                         f,
+                        *style,
                         *height,
                         origin,
                         angle.to_degrees(),

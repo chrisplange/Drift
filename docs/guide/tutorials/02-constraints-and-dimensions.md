@@ -203,14 +203,21 @@ vertical. Dimension it anyway:
 
 Drift doesn't add a dimension that would over-define the sketch. Instead it asks:
 
-![The prompt: Make this dimension driven?](../images/dims-driven-prompt.png)
+![The prompt: This dimension over-defines the sketch](../images/dims-driven-prompt.png)
 
-2. Click **Add as driven**.
+2. Click **Add as reference**.
 
 A **driven** (reference) dimension shows a measurement but doesn't constrain anything. It's
 grey with its value in parentheses, like `(100)`, and it updates as the geometry changes.
+
+The prompt's other choice, **Swap**, makes the new dimension the one that drives and turns
+the dimension in its way (here the bottom's 100) into a reference, in one undo step: type
+the new value and the reference follows it. When several dimensions are in the way, the
+prompt lists them to pick from; the picked one is highlighted on the canvas.
+
 To switch a dimension between driving and driven, pick it and use the **Driven (reference)**
-checkbox in the **Inspector**. Switching back to driving is checked like a new dimension.
+checkbox in the **Inspector**, or the **Ref** toggle in the **Relations** list. A reference
+made driving where it would over-define the sketch gets the same prompt, with **Swap**.
 
 ## When a sketch is over-defined
 

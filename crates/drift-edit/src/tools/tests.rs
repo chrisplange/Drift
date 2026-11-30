@@ -278,6 +278,132 @@ fn a_typed_grab_may_turn_a_pair_round() {
     assert!(end.distance(v(10.0, -3.0)) < 1e-6, "moved to {end}");
 }
 
+/// The same cap moved by a distance typed during a mouse drag (#344's review): let go of with
+/// the mouse it lands where the distance says, as Enter puts it, where the pointer's frame
+/// rule refused it and left the cap 1 down.
+#[test]
+fn a_typed_distance_in_a_mouse_drag_may_turn_a_pair_round() {
+    for by_enter in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let a = ed.doc.add_point(v(0.0, 0.0));
+        let b = ed.doc.add_point(v(10.0, 0.0));
+        let c = ed.doc.add_point(v(10.0, 5.0));
+        let d = ed.doc.add_point(v(15.0, 5.0));
+        let base = ed.doc.add_line(a, b).unwrap();
+        let leg = ed.doc.add_line(b, c).unwrap();
+        let cap = ed.doc.add_line(c, d).unwrap();
+        ed.commit("Setup");
+        use drift_core::Constraint;
+        ed.add_constraints(
+            "Relations",
+            &[
+                Constraint::Fix {
+                    point: a,
+                    at: v(0.0, 0.0),
+                },
+                Constraint::Fix {
+                    point: b,
+                    at: v(10.0, 0.0),
+                },
+                Constraint::Perpendicular { a: base, b: leg },
+            ],
+        )
+        .unwrap();
+        ed.selection = [cap].into();
+        let mut tool = SelectTool::default();
+        let m = Modifiers::default();
+        let from = ptr_no_merge(&ed, &tool, v(12.0, 5.0));
+        tool.handle(Input::DragStart(from, m), &mut ed);
+        let to = ptr_no_merge(&ed, &tool, v(12.0, 4.0));
+        tool.handle(Input::Drag(to), &mut ed);
+        tool.set_typed([Some(8.0), None]);
+        tool.handle(Input::Drag(to), &mut ed);
+        if by_enter {
+            tool.commit_typed(&to, &mut ed);
+        } else {
+            tool.handle(Input::DragEnd(to, m), &mut ed);
+        }
+        let end = ed.doc.point(c).unwrap();
+        assert!(
+            end.distance(v(10.0, -3.0)) < 1e-6,
+            "{}: moved to {end}",
+            if by_enter { "Enter" } else { "let go" }
+        );
+    }
+}
+
+/// A modal move of a crank's end swung round past where its solve from the start folds the
+/// rigid arm back (#344's review): the preview goes round from the last frame's shape, and the
+/// click keeps the crank where the preview showed it, not the same offset applied again from
+/// the start (which stopped at the start, or turned back).
+#[test]
+fn a_confirmed_grab_lands_where_its_preview_swung_a_crank() {
+    use drift_core::Constraint;
+    for ratio in [1.0f64, 10.0] {
+        let d = 2.0;
+        let long = d * ratio;
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let p = ed.doc.add_point(DVec2::ZERO);
+        let q = ed.doc.add_point(v(d, 0.0));
+        let e = ed.doc.add_point(v(d + long, 0.0));
+        let f = ed.doc.add_point(v(d + long, -long));
+        let arm = ed.doc.add_line(p, q).unwrap();
+        let rigid = ed.doc.add_line(q, e).unwrap();
+        ed.doc.add_line(e, f).unwrap();
+        ed.commit("Setup");
+        ed.add_constraints(
+            "Relations",
+            &[
+                Constraint::Fix {
+                    point: p,
+                    at: DVec2::ZERO,
+                },
+                Constraint::Fix {
+                    point: f,
+                    at: v(d + long, -long),
+                },
+                Constraint::Distance {
+                    a: p,
+                    b: q,
+                    value: d,
+                },
+                Constraint::Distance {
+                    a: q,
+                    b: e,
+                    value: long,
+                },
+                Constraint::Parallel { a: arm, b: rigid },
+            ],
+        )
+        .unwrap();
+        ed.selection = [q].into();
+        let mut tool = SelectTool::default();
+        grab(&mut ed, &mut tool, v(d, 0.0));
+        let frames = 64;
+        let mut at = v(d, 0.0);
+        for k in 1..=frames {
+            let a = (180.0 * f64::from(k) / f64::from(frames)).to_radians();
+            at = DVec2::new(a.cos(), a.sin()) * (d * 1.05);
+            hover(&mut ed, &mut tool, at);
+        }
+        let preview = [ed.doc.point(q).unwrap(), ed.doc.point(e).unwrap()];
+        assert!(
+            preview[0].x < 0.0,
+            "1:{ratio}: the preview went round to {}",
+            preview[0]
+        );
+        click(&mut ed, &mut tool, at);
+        assert!(!tool.is_modal());
+        let confirmed = [ed.doc.point(q).unwrap(), ed.doc.point(e).unwrap()];
+        assert!(
+            preview[0].distance(confirmed[0]) < 1e-9 && preview[1].distance(confirmed[1]) < 1e-9,
+            "1:{ratio}: previewed {preview:?}, confirmed {confirmed:?}"
+        );
+    }
+}
+
 #[test]
 fn grab_takes_axis_locks_and_typed_offsets() {
     let (mut ed, pts) = grab_fixture();

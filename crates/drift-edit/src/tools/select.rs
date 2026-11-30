@@ -184,6 +184,17 @@ impl Grab {
         (self.by_mouse.is_some() && (self.lock.is_some() || self.left_base)).then_some(t)
     }
 
+    /// The offset is a typed one ([`offset`](Self::offset) takes a typed value, not the
+    /// pointer's): its drags keep no pair's way round (#344, [`Editor::as_typed`]), whether
+    /// previewed, let go of with the mouse or confirmed.
+    fn typed_offset(&self) -> bool {
+        match self.lock {
+            Some(_) => self.typed[0].is_some(),
+            None if self.by_mouse.is_some() => self.typed_distance().is_some(),
+            None => any_typed(self.typed),
+        }
+    }
+
     /// A mouse drag followed the pointer to `delta`: once it has left the base point, which
     /// way it is heading.
     fn heading(&mut self, p: &Pointer) {
@@ -204,7 +215,14 @@ impl Grab {
         if step == DVec2::ZERO {
             return;
         }
-        if self.ids.is_empty() || ed.drag(&self.ids, step, &self.dragged()) {
+        let dragged = self.dragged();
+        let went = self.ids.is_empty()
+            || if self.typed_offset() {
+                ed.as_typed(|ed| ed.drag(&self.ids, step, &dragged))
+            } else {
+                ed.drag(&self.ids, step, &dragged)
+            };
+        if went {
             ed.move_instances(&self.instances, offset);
             ed.place_riders(&self.riders, &|p| p + offset);
             self.applied = offset;
@@ -476,6 +494,22 @@ impl SelectTool {
         let Some(grab) = self.grab.take() else { return };
         let offset = grab.offset();
         ed.region_motion = None;
+        // A move whose preview went from the last frame's shape (#344, a pair swung round
+        // whole: see `Editor::drag_went_from_last`) is kept where the preview put it, as a
+        // mouse drag is on letting go: applied again from the original geometry, the same
+        // offset may land elsewhere, or stop. (Not a typed offset: that lands where it says.)
+        if !grab.detach
+            && !grab.ids.is_empty()
+            && !grab.typed_offset()
+            && grab.applied != DVec2::ZERO
+            && ed.drag_went_from_last()
+        {
+            if let Some(seed) = &mut ed.selected_region {
+                *seed += grab.applied;
+            }
+            ed.commit("Move");
+            return;
+        }
         // A picked region moves with its outline.
         if let Some(seed) = &mut ed.selected_region {
             *seed += offset;
@@ -520,7 +554,7 @@ impl SelectTool {
             }
         };
         // A typed offset may turn a pair round (#344): see `Editor::as_typed`.
-        if any_typed(grab.typed) {
+        if grab.typed_offset() {
             ed.as_typed(apply);
         } else {
             apply(ed);

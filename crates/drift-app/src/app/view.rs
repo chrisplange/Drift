@@ -543,7 +543,10 @@ impl DriftApp {
                 .or_else(|| glyph_at(p).map(|g| g.id))
         };
 
-        self.drawing.hovered_constraint = if annotating && self.drawing.label_drag.is_none() {
+        self.drawing.hovered_constraint = if let Some(prompt) = &self.drawing.swap_prompt {
+            // The dimension a swap would make a reference shows as hovered while it is asked.
+            prompt.candidates.get(prompt.pick).copied()
+        } else if annotating && self.drawing.label_drag.is_none() {
             pos.and_then(hit)
         } else {
             None

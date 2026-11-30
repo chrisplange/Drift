@@ -554,12 +554,7 @@ impl DriftApp {
         if modal.should_close() && choice.is_none() {
             choice = Some(Choice::Cancel);
         }
-        // The dimension that would become a reference shows as hovered while the prompt is
-        // up.
         let picked = prompt.candidates.get(prompt.pick).copied();
-        if picked.is_some() {
-            self.drawing.hovered_constraint = picked;
-        }
         let Some(choice) = choice else {
             return;
         };

@@ -200,7 +200,7 @@ linkage-bell-crank e5c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e12p ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e13c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e14p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e15c ok ok ok ok ok ok ok W ok ok
+linkage-bell-crank e15c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-belt e4c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e5p ok ok ok ok ok ok ok ok ok ok
@@ -261,9 +261,9 @@ linkage-scissor e10p ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e5p ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e6c ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e7p ok ok ok ok ok ok ok ok ok ok
-linkage-toggle e8c ok ok ok ok W ok W ok ok ok
+linkage-toggle e8c ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e9p ok ok ok ok ok ok ok ok ok ok
-linkage-toggle e10c ok ok ok ok ok ok W ok ok ok
+linkage-toggle e10c ok ok ok ok ok ok ok ok ok ok
 linkage-watt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-watt e4c ok ok ok ok ok ok ok ok ok ok
 linkage-watt e5p ok ok ok ok ok ok ok ok ok ok
@@ -485,7 +485,7 @@ plan-free-walls e34c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e35p ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e37p ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e38c ok ok ok ok ok ok ok ok ok ok
-plan-free-walls e39c ok ok ok ok ok ok W ok ok ok
+plan-free-walls e39c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e40c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e41c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e42c ok ok ok ok ok ok ok ok ok ok

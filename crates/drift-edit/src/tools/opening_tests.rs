@@ -887,3 +887,73 @@ fn placing_or_deleting_an_opening_snaps_no_tee_end() {
         assert_eq!(frame_at(&ed, far), f0, "{what}: far moved");
     }
 }
+
+/// The opening's lines as (a, b), from its symbol.
+fn symbol_lines(ed: &Editor, o: OpeningId) -> Vec<(DVec2, DVec2)> {
+    ed.doc
+        .opening(o)
+        .unwrap()
+        .made
+        .curves
+        .values()
+        .filter_map(|c| match ed.doc.get(*c).unwrap().kind {
+            EntityKind::Line { a, b } => Some((ed.doc.point(a).unwrap(), ed.doc.point(b).unwrap())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A door's jambs' inner sides: lines across the wall at `x`, as long as `depth`.
+fn jamb_sides(ed: &Editor, o: OpeningId, x: f64, depth: f64) -> usize {
+    symbol_lines(ed, o)
+        .iter()
+        .filter(|(a, b)| {
+            (a.x - x).abs() < 1e-6 && (b.x - x).abs() < 1e-6 && ((a.y - b.y).abs() - depth).abs() < 1e-6
+        })
+        .count()
+}
+
+#[test]
+fn a_door_draws_its_jambs_and_they_follow_the_wall() {
+    let mut ed = editor();
+    let w = run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    let o = place(&mut ed, v(2000.0, 10.0)).expect("a door");
+    // A 900 leaf in a 970 cut (1515 to 2485): a 35 frame each side, across the wall.
+    assert_eq!(jamb_sides(&ed, o, 1550.0, T), 1);
+    assert_eq!(jamb_sides(&ed, o, 2450.0, T), 1);
+    assert_eq!(ed.opening_jamb(o), Some(((35.0, false), (T, false))));
+    // The frames' faces: along the wall from the cut to the frame's inner side.
+    let faces = symbol_lines(&ed, o)
+        .iter()
+        .filter(|(a, b)| (a.y - b.y).abs() < 1e-9 && ((a.x - b.x).abs() - 35.0).abs() < 1e-6)
+        .count();
+    assert_eq!(faces, 4);
+    // They are the opening's: generated, never solver unknowns, picked with it.
+    let generated = ed.doc.generated_entities();
+    assert!(symbol(&ed, o).iter().all(|e| generated.contains(e)));
+    let picked = ed.opening_pick_set(o);
+    assert!(ed.doc.opening(o).unwrap().made.curves.values().all(|c| picked.contains(c)));
+    // No jambs (a width of 0): the solver counts the same unknowns.
+    let dof = drift_solver::analyze(&ed.doc).dof;
+    ed.set_opening_jamb(o, false, "0").unwrap();
+    assert_eq!(jamb_sides(&ed, o, 1550.0, T), 0, "no jambs at 0");
+    assert_eq!(drift_solver::analyze(&ed.doc).dof, dof);
+    ed.set_opening_jamb(o, false, "").unwrap();
+    assert_eq!(jamb_sides(&ed, o, 1550.0, T), 1);
+    // A thicker wall: the jambs follow it.
+    ed.set_wall_thickness(&[w], "150").unwrap();
+    assert_eq!(jamb_sides(&ed, o, 1550.0, 150.0), 1);
+    assert_eq!(jamb_sides(&ed, o, 2450.0, 150.0), 1);
+    // Set in the Inspector: a deeper, narrower frame, centred on the wall. Clearing them
+    // gives the defaults back.
+    ed.set_opening_jamb(o, false, "20").unwrap();
+    ed.set_opening_jamb(o, true, "190").unwrap();
+    assert_eq!(jamb_sides(&ed, o, 1535.0, 190.0), 1);
+    assert_eq!(jamb_sides(&ed, o, 2465.0, 190.0), 1);
+    assert_eq!(ed.opening_jamb(o), Some(((20.0, true), (190.0, true))));
+    assert!(ed.set_opening_jamb(o, true, "-5").is_err());
+    ed.set_opening_jamb(o, false, "").unwrap();
+    ed.set_opening_jamb(o, true, " ").unwrap();
+    assert_eq!(ed.opening_jamb(o), Some(((35.0, false), (150.0, false))));
+    assert_eq!(jamb_sides(&ed, o, 1550.0, 150.0), 1);
+}

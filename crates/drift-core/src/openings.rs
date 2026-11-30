@@ -159,6 +159,10 @@ pub struct Opening {
     pub hand: Hand,
     /// The face it swings to (a door), or the room side (a window's stool).
     pub facing: WallFace,
+    /// A door's jamb (its frame at each side of the cut): its face width along the wall and
+    /// its depth across it (mm). None: the defaults ([`Opening::jamb_on`]).
+    pub jamb_width: Option<f64>,
+    pub jamb_depth: Option<f64>,
     /// None: the wall's layer.
     pub layer: Option<LayerId>,
     pub made: OpeningMade,
@@ -178,9 +182,28 @@ impl Opening {
             symbol: Symbol::Void,
             hand: Hand::Left,
             facing: WallFace::Left,
+            jamb_width: None,
+            jamb_depth: None,
             layer: None,
             made: OpeningMade::default(),
         }
+    }
+
+    /// A door's jamb in a cut `width` wide (as drawn: a curved wall's chord) in a wall
+    /// `thickness` thick: (face width, depth). By default the frame fills the space between
+    /// the cut and the leaf, across the whole wall; a width set is kept to half the cut, a
+    /// depth to more than nothing.
+    pub fn jamb_on(&self, width: f64, thickness: f64) -> (f64, f64) {
+        let half = (width / 2.0).max(0.0);
+        let face = self
+            .jamb_width
+            .unwrap_or((width - self.leaf.clamp(0.0, width)) / 2.0)
+            .clamp(0.0, half);
+        let depth = self
+            .jamb_depth
+            .filter(|d| *d > 0.0)
+            .unwrap_or(thickness);
+        (face, depth)
     }
 
     /// Where its two jambs are along a segment `len` long.
@@ -265,6 +288,20 @@ mod tests {
             expr: None,
         };
         assert_eq!(o.span_on(3000.0), (2000.0, 2900.0));
+    }
+
+    #[test]
+    fn a_jamb_fills_the_space_beside_the_leaf_unless_set() {
+        let mut o = Opening::new(WallId(1), 0, 970.0);
+        o.leaf = 900.0;
+        assert_eq!(o.jamb_on(970.0, 100.0), (35.0, 100.0));
+        o.jamb_width = Some(20.0);
+        o.jamb_depth = Some(140.0);
+        assert_eq!(o.jamb_on(970.0, 100.0), (20.0, 140.0));
+        // Never more than half the cut; a depth of nothing is the wall's.
+        o.jamb_width = Some(600.0);
+        o.jamb_depth = Some(0.0);
+        assert_eq!(o.jamb_on(970.0, 100.0), (485.0, 100.0));
     }
 
     #[test]

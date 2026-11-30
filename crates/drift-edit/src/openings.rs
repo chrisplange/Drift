@@ -168,7 +168,8 @@ impl Editor {
         let Symbol::Library { family, .. } = &op.symbol else {
             return Vec::new();
         };
-        hosted::symbol(family, frame.width, op.leaf, frame.thickness)
+        let jamb = op.jamb_on(frame.width, frame.thickness);
+        hosted::symbol_with_jambs(family, frame.width, op.leaf, frame.thickness, jamb)
             .into_iter()
             .filter_map(|(s, look)| Some((frame.shape(&s)?, look)))
             .collect()
@@ -763,6 +764,55 @@ impl Editor {
     /// Centre an opening on its segment.
     pub fn centre_openings(&mut self, openings: &[OpeningId]) -> bool {
         self.edit_openings(openings, "Centre opening", |o| o.at = OpeningAt::Centred)
+    }
+
+    /// A door's jamb as drawn: (face width, depth), and whether each is set or the default.
+    pub fn opening_jamb(&self, o: OpeningId) -> Option<((f64, bool), (f64, bool))> {
+        let op = self.doc.opening(o)?;
+        let frame = self.opening_frame(o)?;
+        let (w, d) = op.jamb_on(frame.width, frame.thickness);
+        Some((
+            (w, op.jamb_width.is_some()),
+            (d, op.jamb_depth.is_some_and(|d| d > 0.0)),
+        ))
+    }
+
+    /// Set a door's jamb face width (`depth` false) or depth (true) from typed text: a
+    /// length, or nothing for the default (the space beside the leaf; the wall's thickness).
+    pub fn set_opening_jamb(
+        &mut self,
+        o: OpeningId,
+        depth: bool,
+        text: &str,
+    ) -> Result<(), EditError> {
+        let value = if text.trim().is_empty() {
+            None
+        } else {
+            let v = self.evaluate_text(text, Kind::Length)?.value;
+            let ok = v.is_finite() && if depth { v > 0.0 } else { v >= 0.0 };
+            if !ok {
+                return Err(EditError::Invalid(
+                    if depth {
+                        "A jamb's depth must be a length"
+                    } else {
+                        "A jamb's width must be a length, or 0 for none"
+                    }
+                    .into(),
+                ));
+            }
+            Some(v)
+        };
+        if self.doc.opening(o).is_none() {
+            return Err(EditError::Invalid("No such opening".into()));
+        }
+        self.edit_openings(&[o], "Jamb", |op| {
+            if depth {
+                op.jamb_depth = value;
+            } else {
+                op.jamb_width = value;
+            }
+        });
+        Ok(())
     }
 
     /// Delete openings (and their symbols): their walls close up (one undo step).

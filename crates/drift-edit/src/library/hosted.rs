@@ -116,6 +116,66 @@ pub fn family(id: &str) -> Option<&'static Family> {
 pub fn symbol(id: &str, width: f64, leaf: f64, wall: f64) -> Vec<(Shape, Appearance)> {
     // (The library draws in inches.)
     let (w, l, t) = (width / INCH, leaf.clamp(0.0, width) / INCH, wall / INCH);
+    items(draw(id, w, l, t, true))
+}
+
+/// [`symbol`], and a door's jambs after it: a frame at each side of the cut, `jamb` (its face
+/// width along the wall, its depth across it, in mm) centred on the wall. The wall's own cut
+/// draws each frame's outer side where the wall is; the frame draws the rest. Only doors have
+/// jambs; a jamb of no width draws nothing.
+pub fn symbol_with_jambs(
+    id: &str,
+    width: f64,
+    leaf: f64,
+    wall: f64,
+    jamb: (f64, f64),
+) -> Vec<(Shape, Appearance)> {
+    let door = family(id).is_some_and(|f| f.kind == FamilyKind::Door);
+    let (jw, jd) = (jamb.0.clamp(0.0, width / 2.0) / INCH, jamb.1 / INCH);
+    if !door || jw <= 1e-6 || jd <= 1e-6 {
+        return symbol(id, width, leaf, wall);
+    }
+    let (w, l, t) = (width / INCH, leaf.clamp(0.0, width) / INCH, wall / INCH);
+    let (y0, y1) = ((t - jd) / 2.0, (t + jd) / 2.0);
+    // Bypass leaves' outer ends lie along the frames when they fill the space beside the
+    // leaves: the frames draw them, so no curve is drawn twice (#354).
+    let f = (w - l) / 2.0;
+    let mid = t / 2.0;
+    let frames_ends = (jw - f).abs() < 1e-6
+        && y0 <= mid - doors::INTERIOR_LEAF + 1e-6
+        && y1 >= mid + doors::INTERIOR_LEAF - 1e-6;
+    let mut s = draw(id, w, l, t, !frames_ends);
+    // An exterior door's threshold runs along the outside face: a frame as deep as the wall
+    // leaves its side there to it.
+    let threshold = id == "door.exterior" && (y1 - t).abs() < 1e-6;
+    s.pen(super::Pen::Normal);
+    for (x0, dir) in [(0.0, 1.0), (w, -1.0)] {
+        let xi = x0 + dir * jw;
+        s.line((xi, y0), (xi, y1));
+        s.line((x0, y0), (xi, y0));
+        if !threshold {
+            s.line((x0, y1), (xi, y1));
+        }
+        // Past the wall's faces, its outer side (the wall's cut draws it within them).
+        if y0 < -1e-6 {
+            s.line((x0, y0), (x0, 0.0));
+        }
+        if y1 > t + 1e-6 {
+            s.line((x0, t), (x0, y1));
+        }
+    }
+    items(s)
+}
+
+fn items(s: Sketch) -> Vec<(Shape, Appearance)> {
+    s.items
+        .into_iter()
+        .map(|i| (i.shape, i.appearance))
+        .collect()
+}
+
+/// A family's symbol in inches; `ends`: a bypass door draws its leaves' outer ends.
+fn draw(id: &str, w: f64, l: f64, t: f64, ends: bool) -> Sketch {
     // A door's leaf sits centred between its frames.
     let f = (w - l) / 2.0;
     let mut s = Sketch::new();
@@ -130,7 +190,7 @@ pub fn symbol(id: &str, width: f64, leaf: f64, wall: f64) -> Vec<(Shape, Appeara
         }
         "door.bypass" => {
             let mut b = Sketch::new();
-            doors::bypass(&mut b, l, t);
+            doors::bypass(&mut b, l, t, ends);
             s.place(&b, (f, 0.0), 0.0);
         }
         "door.bifold" => {
@@ -164,10 +224,7 @@ pub fn symbol(id: &str, width: f64, leaf: f64, wall: f64) -> Vec<(Shape, Appeara
         }
         _ => {}
     }
-    s.items
-        .into_iter()
-        .map(|i| (i.shape, i.appearance))
-        .collect()
+    s
 }
 
 fn pocket(l: f64, t: f64) -> Sketch {
@@ -206,6 +263,62 @@ mod tests {
             }
         }
         assert!(symbol("door.unknown", w, l, t).is_empty());
+    }
+
+    /// Whether two lines lie along each other for more than a hair (a curve drawn twice).
+    fn overlap(a: &Shape, b: &Shape) -> bool {
+        let (Shape::Line { a: p, b: q }, Shape::Line { a: r, b: t }) = (a, b) else {
+            return false;
+        };
+        let d = (*q - *p).normalize();
+        let off = |x: drift_core::DVec2| d.perp_dot(x - *p).abs();
+        if off(*r) > 1e-6 || off(*t) > 1e-6 {
+            return false;
+        }
+        let along = |x: drift_core::DVec2| d.dot(x - *p);
+        let (lo, hi) = (along(*r).min(along(*t)), along(*r).max(along(*t)));
+        hi.min(p.distance(*q)) - lo.max(0.0) > 1e-6
+    }
+
+    #[test]
+    fn every_door_draws_its_jambs_and_nothing_twice() {
+        let (w, l, t) = (38.0 * INCH, 36.0 * INCH, 4.5 * INCH);
+        let f = (w - l) / 2.0;
+        for fam in FAMILIES {
+            for depth in [t, t + 2.0 * INCH, t - INCH] {
+                let items = symbol_with_jambs(fam.id, w, l, t, (f, depth));
+                let plain = symbol(fam.id, w, l, t);
+                if fam.kind != FamilyKind::Door {
+                    assert_eq!(items, plain, "{}", fam.id);
+                    continue;
+                }
+                // A frame's inner side across the wall at each side, as deep as it is set.
+                for x in [f, w - f] {
+                    let sides = items
+                        .iter()
+                        .filter(|(s, _)| match s {
+                            Shape::Line { a, b } => {
+                                (a.x - x).abs() < 1e-6
+                                    && (b.x - x).abs() < 1e-6
+                                    && ((a.y - b.y).abs() - depth).abs() < 1e-6
+                            }
+                            _ => false,
+                        })
+                        .count();
+                    assert_eq!(sides, 1, "{} at {x}, {depth}", fam.id);
+                }
+                for (i, (a, _)) in items.iter().enumerate() {
+                    for (b, _) in &items[i + 1..] {
+                        assert!(!overlap(a, b), "{} ({depth}): {a:?} and {b:?}", fam.id);
+                    }
+                }
+            }
+            // No width: no jambs.
+            assert_eq!(
+                symbol_with_jambs(fam.id, w, l, t, (0.0, t)),
+                symbol(fam.id, w, l, t)
+            );
+        }
     }
 
     #[test]

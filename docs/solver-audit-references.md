@@ -170,14 +170,15 @@ back:
 | 5 | Two arcs sharing an end, radii 8 and 12, one centre fixed, the other dragged further than they reach (e13) | **Refused** past the last shape where they meet. By the solver's `unkept` report, not by `breaks_held_shape` | `a_drag_the_kept_radii_cannot_follow_still_stops` (`drag_props.rs:2876–2885`) |
 | 6 | A can't-land drag whose solve does not finish inside the cap | **Refused** (0.63 % of drag solves) | Audit, PR 3's notes |
 | 7 | A drag that can't land and either crushes a line it doesn't move to nothing, or shortens it by more than 50 times the pointer's move while flinging an end more than 100 times it | **Refused**; short of that, it goes | `held_shapes::` pin and crank tests (`held_shapes.rs:645–793`) |
-| 8 | A drag that can't land and changes the length of any line, or the radius of any arc or circle, of the part by more than 100 times the pointer's move (held or not, a line or arc with a dragged end too, longer or shorter) | **Refused** (#362, added beside row 7, which it doesn't change): the solve flung geometry the dragged point couldn't pull; a lever's far end may still go a thousand times as far, its lengths unchanged (row 1) | `drag_props::seeds::continuity_362_seed_*`; `Editor::flings_shape` |
+| 8 | A drag that can't land and changes the length of any line, or the radius of any arc or circle, of the part by more than 100 times the pointer's move (held or not, a line or arc with a dragged end too, longer or shorter), where the places its dragged points reached don't force that: a solve from the drag's start with the dragged points put exactly there lands, meets every relation, and changes no size that fast | **Refused** (#362, added beside row 7, which it doesn't change): the solve flung geometry the dragged points couldn't pull. A size change those places force goes: a lever whose far end carries a line swings at any advantage, stretching it (row 1), and an arc whose end slides on a rail grows at its own pace with the pointer off the rail. A curve crushed to nothing that fast is refused, forced or not, as row 7 holds for a held line | `drag_props::seeds::continuity_362_seed_*`; `held_shapes::a_lever_carrying_a_line_still_goes_at_any_advantage`, `held_shapes::an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail`; `Editor::flings_unforced` |
 
 So today's rule, as built: **relations give way** (rows 1 and 2); **a held radius never grows, and
 may shrink (in a frame that doesn't land, no faster than ten times the pointer)** (rows 3
 and 4); **a held line may lengthen, and may shorten at the
 geometry's own pace, but is not flung short or crushed** (row 7); **and in a frame that doesn't
 land, no line, arc or circle of the part changes size by more than a hundred times the
-pointer's move** (row 8, #362: a held line lengthens, and anything shortens, no faster).
+pointer's move unless where the dragged points went forces it, and none is crushed that
+fast** (row 8, #362).
 Rows 1 and 2 differ from row 6 only in whether the solve finishes inside its cap, which is not
 a rule anyone chose. The 2026-11-12 ruling (a round set Equal to a fixed-centre round stops when
 dragged off its tangent line) belongs with row 4; its test is

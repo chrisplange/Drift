@@ -136,8 +136,10 @@ SECTIONS = [
          "#526: a line of set length mirrored in one frame (94 corpus drags), an arc's sweep 206.5° to 63.1°; two frames solved from the start land either side of a fold. The owner's decision of 2026-11-29: the stop holds"),
         ("unlanded-radius-hold", "A drag that doesn't land doesn't change a held radius by more than `SHAPE_HOLD` = 10 times the pointer's move", "`breaks_held_shape`",
          "#278: a centre sliding out along its radius grew the round 8 to 52.6 for a drag of 0.08"),
-        ("flung-shape-stop", "A drag that doesn't land doesn't change the length of any line, or the radius of any arc or circle, of the part by more than `LINE_HOLD` = 100 times the pointer's move: held or not, a line or arc with a dragged end too, longer or shorter", "`breaks_held_shape`, `flings_shape`",
-         "#362: one small frame from the start, the solve flung what the dragged point couldn't pull (a line grown 10 to 98 for a drag of 0.35, an arc with a dragged end 12 to 282 for 0.39, a line with a dragged end crushed 15 to 0 for 0.075). A lever's far end may still go a thousand times as far: its lengths don't change"),
+        ("flung-shape-stop", "A drag that doesn't land doesn't change the length of any line, or the radius of any arc or circle, of the part by more than `LINE_HOLD` = 100 times the pointer's move (held or not, a line or arc with a dragged end too, longer or shorter), unless the places its dragged points reached force it (`flung-forced-goes`); nor crush one to nothing that fast", "`flings_unforced`, `flings_shape`",
+         "#362: one small frame from the start, the solve flung what the dragged point couldn't pull (a line grown 10 to 98 for a drag of 0.35, an arc with a dragged end 12 to 282 for 0.39, a line with a dragged end crushed 15 to 0 for 0.075)"),
+        ("flung-forced-goes", "... but a frame whose size change a solve from the start, its dragged points put exactly where the frame left them, makes too (or can't avoid: it doesn't land there, or breaks a relation) goes: the change is forced", "`flings_unforced`",
+         "The review of #362's first build: judged by sizes alone, a lever carrying a line froze past 1:140 (the line stretches with the swing), and an arc on a rail at gain 150 froze with the pointer a hair off the rail"),
     ]),
 ]
 

@@ -606,7 +606,7 @@ impl Editor {
 
     /// A label offset in the model (world mm, as drawn at the drawing scale) as it is kept:
     /// in paper mm.
-    fn paper_offset(&self, world: DVec2) -> DVec2 {
+    pub(super) fn paper_offset(&self, world: DVec2) -> DVec2 {
         let n = self.doc.draft_style().scale;
         if n.is_finite() && n > 0.0 {
             world / n

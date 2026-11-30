@@ -193,6 +193,17 @@ struct OpenedDrawing {
     status: (String, bool),
 }
 
+/// The prompt for a dimension that would over-define the sketch (#244): what would drive,
+/// and the driving dimensions that could turn driven to let it, nearest first.
+struct SwapPrompt {
+    adding: drift_edit::editor::Swap,
+    placement: Option<DVec2>,
+    /// Found once, when the prompt opened (each is a trial analysis).
+    candidates: Vec<ConstraintId>,
+    /// Which of `candidates` turns driven.
+    pick: usize,
+}
+
 /// A dimension value being edited in place on the canvas.
 struct DimensionEdit {
     id: ConstraintId,
@@ -309,6 +320,8 @@ struct Drawing {
     /// While a label is dragged: the dimension it snapped level with (a guide, world).
     dim_guide: Option<[DVec2; 2]>,
     dimension_edit: Option<DimensionEdit>,
+    /// The over-defining dimension prompt, while it is up.
+    swap_prompt: Option<SwapPrompt>,
     /// A property dimension (a wall's thickness) being typed into: its text, and whether to
     /// focus it on the next frame.
     property_edit: Option<(drift_core::PropertyDimId, String, bool)>,
@@ -514,6 +527,7 @@ impl Drawing {
             ext_drag: None,
             dim_guide: None,
             dimension_edit: None,
+            swap_prompt: None,
             property_edit: None,
             typing: None,
             inference_points: Vec::new(),

@@ -3160,7 +3160,15 @@
     "refused": 5092,
     "cap": 78683
    },
-   "shards_broke": []
+   "shards_broke": [],
+   "base": {
+    "commit": "31781ac",
+    "cost": {
+     "solves": 1652413,
+     "refused": 6091,
+     "cap": 78709
+    }
+   }
   },
   "tests": {
    "hung": [],
@@ -3207,22 +3215,32 @@
    },
    "newly_failing": 0,
    "newly_passing": 0,
-   "moved": 1,
-   "refusals_differ": 2,
+   "moved": 2,
+   "refusals_differ": 3,
    "cases": [],
    "cost": {
     "solves": 1651539,
     "refused": 6104,
     "cap": 78685
    },
-   "shards_broke": []
+   "shards_broke": [],
+   "base": {
+    "commit": "31781ac",
+    "cost": {
+     "solves": 1652413,
+     "refused": 6091,
+     "cap": 78709
+    }
+   }
   },
   "tests": {
    "hung": [],
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::held_shapes::a_crank_turned_right_round_goes"
+    "drag_props::held_shapes::a_crank_on_its_own_circle_goes_right_round",
+    "drag_props::held_shapes::a_crank_turned_right_round_goes",
+    "tools::tests::a_confirmed_grab_lands_where_its_preview_swung_a_crank"
    ]
   }
  },

@@ -760,7 +760,7 @@ impl DriftApp {
     pub(crate) fn open_dimension_editor(&mut self, id: ConstraintId, extras: bool) {
         if self.drawing.editor.doc.is_driven(id) {
             self.drawing.editor.out.notice = Some(
-                "A driven dimension follows the geometry: untick Driven in the constraint list \
+                "A driven dimension follows the geometry: turn off Ref in the constraint list \
                  to set its value"
                     .into(),
             );
@@ -959,7 +959,8 @@ impl DriftApp {
                 app.drawing.editor.set_dimension_text(edit.id, &edit.text)
             });
             match set {
-                Some(Ok(())) => {}
+                // Typed into a dimension a swap just made driving: one step with the swap.
+                Some(Ok(())) => self.drawing.editor.join_swap(edit.id),
                 Some(Err(e)) => {
                     self.set_status(format!("Can't use {}: {e}", edit.text), true, now);
                     keep = false;
@@ -980,6 +981,9 @@ impl DriftApp {
         }
         if keep {
             self.drawing.dimension_edit = Some(edit);
+        } else {
+            // A swap whose value wasn't typed stays a step of its own.
+            self.drawing.editor.out.joins_swap = None;
         }
     }
 

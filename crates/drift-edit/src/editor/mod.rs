@@ -41,6 +41,8 @@ mod scope;
 mod selection;
 pub use selection::PickedLayer;
 mod solve;
+mod swap;
+pub use swap::Swap;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

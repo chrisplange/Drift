@@ -1780,4 +1780,22 @@ mod tests {
             assert!(signed > 0.0, "{what}");
         }
     }
+
+    #[test]
+    #[ignore = "#576: curves reaching far out overflow the snap grid"]
+    fn curves_reaching_infinity_do_not_overflow_the_snap_grid() {
+        // Crossings out at (or near) infinity put their snap cells at the ends of i64; looking
+        // in the cells next to them must not overflow.
+        let big = Shape::Circle {
+            center: v(1e308, 0.0),
+            radius: 1e308,
+        };
+        let _ = regions(&[big, line(v(-1e308, 0.0), v(1e308, 0.0))]);
+        let inf = v(f64::INFINITY, 0.0);
+        let _ = regions(&[
+            line(v(0.0, 0.0), inf),
+            line(v(0.0, 0.0), v(0.0, 1.0)),
+            line(v(0.0, 1.0), inf),
+        ]);
+    }
 }

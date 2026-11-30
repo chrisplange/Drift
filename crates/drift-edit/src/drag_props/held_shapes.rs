@@ -364,6 +364,162 @@ fn a_lever_still_goes_at_any_advantage() {
     }
 }
 
+/// How a line joined to the far end of [`lever`]'s line is anchored at its other end.
+#[derive(Clone, Copy, Debug)]
+enum Tie {
+    Fixed,
+    Plumb,
+    Loose,
+}
+
+/// [`lever`] (its dragged point kept) with one more line, from the lever's far end to a point
+/// 10 below it, anchored there as `tie` says; dragged as [`lever`] is, or as a typed move. The
+/// tie stretches as the far end swings: by the swing's geometry, not the solve's choice
+/// (the review of #362's flung-shape stop: a stop that judged sizes alone froze this lever
+/// past 1:140).
+fn lever_with_tie(long: f64, tie: Tie, typed: bool) -> (bool, f64) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let pivot = ed.doc.add_point(DVec2::ZERO);
+    let end = ed.doc.add_point(DVec2::new(long, 0.0));
+    let line = ed.doc.add_line(pivot, end).unwrap();
+    let q = ed.doc.add_point(DVec2::new(2.0, 0.0));
+    let anchor = ed.doc.add_point(DVec2::new(long, -10.0));
+    ed.doc.add_line(end, anchor).unwrap();
+    let mut relations = vec![
+        Constraint::PointOnCurve {
+            point: q,
+            curve: line,
+        },
+        Constraint::Distance {
+            a: pivot,
+            b: end,
+            value: long,
+        },
+        Constraint::Distance {
+            a: pivot,
+            b: q,
+            value: 2.0,
+        },
+        Constraint::Fix {
+            point: pivot,
+            at: DVec2::ZERO,
+        },
+    ];
+    match tie {
+        Tie::Fixed => relations.push(Constraint::Fix {
+            point: anchor,
+            at: DVec2::new(long, -10.0),
+        }),
+        Tie::Plumb => {
+            let below = ed.doc.add_point(DVec2::new(long, -20.0));
+            let rail = ed.doc.add_line(anchor, below).unwrap();
+            relations.push(Constraint::Fix {
+                point: below,
+                at: DVec2::new(long, -20.0),
+            });
+            relations.push(Constraint::Vertical { line: rail });
+        }
+        Tie::Loose => {}
+    }
+    for c in relations {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    assert!(ed.commit("Sketch"));
+    ed.doc.begin();
+    let off = DVec2::splat(0.02);
+    let went = if typed {
+        ed.drag_to(&[q], off, &Param::point(q))
+    } else {
+        ed.drag(&[q], off, &Param::point(q))
+    };
+    let swung = ed.doc.point(end).unwrap().distance(DVec2::new(long, 0.0)) / off.length();
+    (went, swung)
+}
+
+/// Row 1 of 3.1 with geometry hung on the lever: a lever whose far end carries a line still
+/// goes at any advantage, live and typed, however that line's other end is held. The line
+/// stretches up to some 350 times the pointer's move at 1:1000; that is forced by the swing,
+/// so the flung-shape stop (row 8) lets it go.
+#[test]
+fn a_lever_carrying_a_line_still_goes_at_any_advantage() {
+    for advantage in [5.0, 50.0, 150.0, 300.0, 1000.0] {
+        for tie in [Tie::Fixed, Tie::Plumb, Tie::Loose] {
+            for typed in [false, true] {
+                let (went, swung) = lever_with_tie(2.0 * advantage, tie, typed);
+                assert!(went, "1:{advantage}, {tie:?}, typed {typed}");
+                assert!(
+                    swung > 0.1 * advantage.min(300.0),
+                    "1:{advantage}, {tie:?}, typed {typed}: swung {swung}×"
+                );
+            }
+        }
+    }
+}
+
+/// An arc tangent at its fixed start to a fixed line, its end on a fixed rail a little above
+/// that line: sliding the end along the rail changes the radius `gain` times as fast (radius
+/// 2250 at gain 150). Twenty frames of 0.02 along the rail go, and so do twenty with the
+/// pointer a little off it: the end slides as near the pointer as the rail allows (row 1),
+/// and the radius follows at the geometry's own pace (the review of #362's flung-shape stop:
+/// judged by size alone, the off-rail frames were all refused).
+#[test]
+fn an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail() {
+    for gain in [30.0, 150.0, 300.0] {
+        for off_rail in [0.0, 0.002, 0.02] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let h = 0.2;
+            let x = gain * h;
+            let start = ed.doc.add_point(DVec2::ZERO);
+            let back = ed.doc.add_point(DVec2::new(-10.0, 0.0));
+            let tangent = ed.doc.add_line(back, start).unwrap();
+            let r = (x * x + h * h) / (2.0 * h);
+            let centre = ed.doc.add_point(DVec2::new(0.0, r));
+            let end = ed.doc.add_point(DVec2::new(x, h));
+            let arc = ed.doc.add_arc(centre, start, end).unwrap();
+            let rail_a = ed.doc.add_point(DVec2::new(-5.0, h));
+            let rail_b = ed.doc.add_point(DVec2::new(3.0 * x, h));
+            let rail = ed.doc.add_line(rail_a, rail_b).unwrap();
+            for (p, at) in [
+                (start, DVec2::ZERO),
+                (back, DVec2::new(-10.0, 0.0)),
+                (rail_a, DVec2::new(-5.0, h)),
+                (rail_b, DVec2::new(3.0 * x, h)),
+            ] {
+                ed.doc
+                    .add_constraint(Constraint::Fix { point: p, at })
+                    .unwrap();
+            }
+            ed.doc
+                .add_constraint(Constraint::Tangent { a: tangent, b: arc })
+                .unwrap();
+            ed.doc
+                .add_constraint(Constraint::PointOnCurve {
+                    point: end,
+                    curve: rail,
+                })
+                .unwrap();
+            assert!(ed.commit("Sketch"));
+            let was = drift_solver::radius_of(&ed.doc, arc).unwrap();
+            ed.doc.begin();
+            let mut went = 0;
+            for _ in 0..20 {
+                if ed.drag(&[end], DVec2::new(0.02, off_rail), &Param::point(end)) {
+                    went += 1;
+                }
+            }
+            let now = drift_solver::radius_of(&ed.doc, arc).unwrap();
+            let slid = ed.doc.point(end).unwrap().x - x;
+            assert!(
+                went == 20 && slid > 0.3 && now - was > 0.3 * gain * 0.3,
+                "gain {gain}, {off_rail} off the rail: {went} of 20 went, end slid {slid}, \
+                 radius {was} -> {now}"
+            );
+        }
+    }
+}
+
 /// Row 1 on a long drag (#362, the review of #489): a 10 mm line from a fixed point with its
 /// length held, its free end dragged straight up by 5 to 80 mm. The end can't leave its circle,
 /// and it stays as near the pointer as the circle allows: on the line from the fixed point to

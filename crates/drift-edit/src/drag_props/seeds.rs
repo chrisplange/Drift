@@ -2724,7 +2724,9 @@ fn extras(on: &[usize]) -> Vec<bool> {
 /// frame one small step from the drag's start. Three lines from one point, the third
 /// horizontal with its far end fixed and the second parallel to it; the second's far end is
 /// dragged 0.49 up, and the shared point moved 358. (`small_drag_is_continuous_heavy`, seed
-/// 32; it passes on main since #489, and is kept as the cause's first case.)
+/// 32. It still failed after #489, by the owner's comments on #362, and passes on main at
+/// 3f7fe63, before the flung-shape stop: a change between them fixed it. It tests nothing of
+/// that stop, and is kept as the cause's first case.)
 #[test]
 fn continuity_362_seed_32() {
     let plan = Plan {

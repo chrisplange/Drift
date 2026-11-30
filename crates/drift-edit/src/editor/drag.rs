@@ -118,7 +118,8 @@ const SHAPE_HOLD: f64 = 10.0;
 /// those goes both ways up to this advantage. The escape it stops is faster still (#278: the
 /// pin's line, 200 times the pointer), and a hundredfold is what `small_drag_is_continuous`
 /// allows a small drag to move anything. A drag that can't land changes no curve's size, held
-/// or not, faster than this either (see [`Editor::flings_shape`], #362).
+/// or not, faster than this either, unless where its dragged points went forces it (see
+/// [`Editor::flings_unforced`], #362).
 const LINE_HOLD: f64 = 100.0;
 
 /// A line a drag doesn't move, shortened to this share of its length as the drag began, has
@@ -126,6 +127,11 @@ const LINE_HOLD: f64 = 100.0;
 /// `COLLAPSED_RADIUS`, F1). A drag that can't land stops short of it (see
 /// [`Editor::breaks_held_shape`]).
 const COLLAPSED_LINE: f64 = 1e-6;
+
+/// How near the places a frame's steps left its dragged points a solve from the drag's start
+/// must put them, as a share of the frame's offset, to show a size the frame flung wasn't
+/// forced (see [`Editor::flings_unforced`]).
+const FORCED_NEAR: f64 = 1e-3;
 
 /// [`DRAG_SOLVES`] and [`UNFINISHED_WORK`] as a drag reads them: themselves, but where the
 /// heuristic ledger's ablation has thrown their switch (test builds with the `ablate` feature
@@ -631,7 +637,8 @@ impl Editor {
                 kept_wandered: 0,
             };
             ok = self.drag_from_start(&mut frame, to, part)
-                && !self.breaks_held_shape(part, to, frame.bar);
+                && !self.breaks_held_shape(part, to, frame.bar)
+                && !self.flings_unforced(&mut frame, part, to);
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
             // one frame's move from the refused offset where this rule made the stop, else by
             // the pointer's move since the last frame that went: see `turns_held_shape`.)
@@ -1243,9 +1250,7 @@ impl Editor {
     /// not), or didn't land and broke a shape the drag doesn't move: changed the radius of a
     /// held arc or circle by more than [`SHAPE_HOLD`] times the offset, shortened a held line
     /// by more than half [`LINE_HOLD`] times the offset while moving an end of it more than
-    /// that times it, or left a held line at [`COLLAPSED_LINE`] of its length; or didn't land
-    /// and flung a shape of the part, held or not ([`flings_shape`](Self::flings_shape)). A
-    /// frame [`drag`](Self::drag) refuses, so the drag
+    /// that times it, or left a held line at [`COLLAPSED_LINE`] of its length. A frame [`drag`](Self::drag) refuses, so the drag
     /// stops at the last shape that went. Judged on the frame's result against the drag's start
     /// and the frame's offset from it, not step by step: how the frame's own steps were split
     /// doesn't enter.
@@ -1255,16 +1260,12 @@ impl Editor {
     /// `drift_solver::landed_within`): what a solve that lands leaves, far below any misfit
     /// that matters.
     fn breaks_held_shape(&self, part: &DragPart, offset: DVec2, bar: f64) -> bool {
-        if ablation::off(Switch::HeldShapeStop) {
+        if ablation::off(Switch::HeldShapeStop)
+            || (part.held_radii.is_empty() && part.held_lines.is_empty())
+        {
             return false;
         }
         let landed = self.landed_where_free(part, offset, bar);
-        if !landed && !ablation::off(Switch::FlungShapeStop) && self.flings_shape(part, offset) {
-            return true;
-        }
-        if part.held_radii.is_empty() && part.held_lines.is_empty() {
-            return false;
-        }
         // An arc or circle the drag doesn't move never grows, landed or not: the binding rule
         // (a drag whose radii can't follow stops at the last valid shape, and radii are never
         // grown; circles as arcs, the user's decision of 2026-11-11). Since PR 3 a solve that
@@ -1344,29 +1345,147 @@ impl Editor {
                     .any(|l| flung_short(&l) || crushed(&l)))
     }
 
-    /// Whether `part`, moved by `offset` from where the drag found it, changed the length of a
-    /// line or the radius of an arc or circle in it by more than [`LINE_HOLD`] times the
-    /// offset: any of its curves, held or not, a line with a dragged end too, longer or
-    /// shorter. [`breaks_held_shape`](Self::breaks_held_shape) asks this only of a frame that
-    /// didn't land, which it then refuses: the drag stops at the last shape that went (the
-    /// binding rule; #362's Expected, "a small drag moves geometry about as far as the
-    /// pointer, or stops at the last valid shape").
+    /// Whether this frame, which moved `part` by `offset` from where the drag found it, didn't
+    /// land and flung a shape of it: changed a curve's size faster than [`LINE_HOLD`] times the
+    /// offset ([`flings_shape`](Self::flings_shape)), where the places its dragged points
+    /// reached don't force that. Such a frame [`drag`](Self::drag) refuses: the drag stops at
+    /// the last shape that went (the binding rule; #362's Expected, "a small drag moves
+    /// geometry about as far as the pointer, or stops at the last valid shape"). Row 8 of
+    /// `docs/solver-audit-references.md` 3.1.
     ///
     /// Where the dragged points can't reach their targets, each step of the solve measures its
     /// least change from where the geometry is, not from the drag's start, and the geometry
-    /// the dragged points don't pin drifts along what the relations barely resist; when the
-    /// dragged points give way, nothing pulls it back. #362's seeds, one small frame from the
-    /// start: a shared corner drifted 88 up a line that grew 10 to 98 for a drag of 0.35 (any
-    /// place along it met every relation), an arc with a dragged end went from a radius of 12
-    /// to 282 for 0.39, a line with a dragged end was crushed 15 to 0 for 0.075. None of those
-    /// is held, so no other stop judged them.
+    /// the dragged points don't pin drifts along what the relations barely resist, pulled by
+    /// the part of the move the dragged points can't make; when they give way, nothing pulls
+    /// it back. #362's seeds, one small frame from the start: a shared corner drifted 88 up a
+    /// line that grew 10 to 98 for a drag of 0.35 (any place along it met every relation), an
+    /// arc with a dragged end went from a radius of 12 to 282 for 0.39, a line with a dragged
+    /// end was crushed 15 to 0 for 0.075. None of those is held, so no other stop judged them.
     ///
-    /// Sizes, not places: a lever's far end may move a thousand times as far as the pointer
-    /// (row 1 of `docs/solver-audit-references.md` 3.1, `a_lever_still_goes_at_any_advantage`),
-    /// and its lengths stay as they were; a fling stretches or shrinks what it throws.
-    /// Judged against the drag's start and the frame's whole offset, as every other stop
-    /// here, so it doesn't depend on the sketch's size or on how the frame's steps fell.
-    fn flings_shape(&self, part: &DragPart, offset: DVec2) -> bool {
+    /// Forced: one more solve from the drag's start, its dragged points asked to be exactly
+    /// where this frame left them (places they can reach, so nothing pulls at what they can't),
+    /// lands there, meets the part's relations, and changes no size that fast: then the
+    /// frame's size change came from the pull alone, and it is a fling. Otherwise the size
+    /// change is what the dragged points' own moves force, and the frame goes: a lever whose
+    /// far end carries a line swings, stretching that line hundreds of times the pointer's move
+    /// (row 1, `a_lever_carrying_a_line_still_goes_at_any_advantage`), and an arc whose end
+    /// slides on a rail grows at its own pace, the pointer on the rail or off it
+    /// (`an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail`). The check solve runs only
+    /// for a frame that didn't land and changed a size that fast; its geometry and budgets
+    /// are put back after.
+    ///
+    /// A curve crushed to nothing that fast ([`COLLAPSED_LINE`] of its size) is a fling
+    /// whether or not the places force it, with no check solve: as the crushed-line stop
+    /// holds for a line the drag doesn't move, landed or not ([`breaks_held_shape`]
+    /// (Self::breaks_held_shape)), here for any curve of the part, a line with a dragged end
+    /// too, in a frame that didn't land. #362's seed 69: an arc moved 0.075, and the line
+    /// tangent to it at its dragged end was crushed 15 to 0; with the arc's points put where
+    /// that frame left them, a solve from the start crushes it too.
+    ///
+    /// Not judged for a frame that landed: one that lands at a size changed that fast goes,
+    /// as before.
+    fn flings_unforced(
+        &mut self,
+        frame: &mut DragFrame<'_>,
+        part: &DragPart,
+        offset: DVec2,
+    ) -> bool {
+        if ablation::off(Switch::FlungShapeStop) || self.landed_where_free(part, offset, frame.bar)
+        {
+            return false;
+        }
+        match self.flings_shape(part, offset) {
+            None => return false,
+            Some(crushed) if crushed || ablation::off(Switch::FlungForcedGoes) => return true,
+            Some(_) => {}
+        }
+        let ended = self.geometry_of(frame.scope);
+        let kept = (
+            frame.solves_left,
+            frame.unfinished_left,
+            frame.fold_solves_left,
+            frame.fold_unfinished_left,
+            frame.wandered,
+            frame.kept_wandered,
+            frame.bar,
+            frame.first_bar,
+            frame.fold,
+        );
+        let pushed = std::mem::take(&mut frame.pushed);
+        frame.solves_left = frame_solves();
+        frame.unfinished_left = unfinished_work();
+        frame.fold_solves_left = frame_solves();
+        frame.fold_unfinished_left = unfinished_work();
+        frame.wandered = 0;
+        frame.kept_wandered = 0;
+        frame.first_bar = 0.0;
+        frame.fold = false;
+        let mut here = part.start.clone();
+        here.asked = part
+            .start
+            .points
+            .iter()
+            .filter(|&&(id, _)| frame.dragged_set.contains(&Param::X(id)))
+            .map(|&(id, p)| {
+                (
+                    id,
+                    ended
+                        .points
+                        .iter()
+                        .find(|&&(e, _)| e == id)
+                        .map_or(p, |&(_, at)| at),
+                )
+            })
+            .collect();
+        self.restore_geometry(&here);
+        // (Near: within a thousandth of the offset, or the bar if that is coarser. A solve
+        // from the start to places a frame's steps reached lands near them, not always to the
+        // bar: #362's seed 34 missed by 6e-7 for a drag of 0.39.)
+        let went = self.drag_frame_today(frame, DVec2::ZERO, &here);
+        let near = here.asked.iter().all(|(&id, &at)| {
+            self.doc.point(id).is_ok_and(|now| {
+                now.distance(at)
+                    <= (FORCED_NEAR * offset.length())
+                        .max(drift_solver::landed_within(frame.bar, at))
+            })
+        });
+        let unforced = went
+            && near
+            && drift_solver::meets_within(
+                &self.doc,
+                frame.scope,
+                frame.relations,
+                frame.lowering.as_deref(),
+                Some(frame.touching),
+            )
+            && self.flings_shape(part, offset).is_none();
+        self.restore_geometry(&ended);
+        self.index
+            .update_moved(&self.doc, frame.scope.iter().copied());
+        (
+            frame.solves_left,
+            frame.unfinished_left,
+            frame.fold_solves_left,
+            frame.fold_unfinished_left,
+            frame.wandered,
+            frame.kept_wandered,
+            frame.bar,
+            frame.first_bar,
+            frame.fold,
+        ) = kept;
+        frame.pushed = pushed;
+        unforced
+    }
+
+    /// Whether `part`, moved by `offset` from where the drag found it, changed the length of a
+    /// line or the radius of an arc or circle in it by more than [`LINE_HOLD`] times the
+    /// offset: any of its curves, held or not, a line with a dragged end too, longer or
+    /// shorter. Judged against the drag's start and the frame's whole offset, as every other
+    /// stop here, so it doesn't depend on the sketch's size or on how the frame's steps fell.
+    /// What [`flings_unforced`](Self::flings_unforced) asks first: `None` where none did,
+    /// `Some(true)` where one was crushed so, to [`COLLAPSED_LINE`] of its size, else
+    /// `Some(false)`.
+    fn flings_shape(&self, part: &DragPart, offset: DVec2) -> Option<bool> {
         let most = LINE_HOLD * offset.length();
         let was: HashMap<EntityId, DVec2> = part.start.points.iter().copied().collect();
         let size = |a: EntityId, b: EntityId| -> Option<(f64, f64)> {
@@ -1374,7 +1493,8 @@ impl Editor {
             let (na, nb) = (self.doc.point(a).ok()?, self.doc.point(b).ok()?);
             Some((wa.distance(*wb), na.distance(nb)))
         };
-        part.scope.iter().any(|&id| {
+        let mut flung = None;
+        for &id in part.scope.iter() {
             let sizes = match self.doc.get(id).map(|e| e.kind) {
                 Some(EntityKind::Line { a, b }) => size(a, b),
                 Some(EntityKind::Arc { center, start, .. }) => size(center, start),
@@ -1386,8 +1506,14 @@ impl Editor {
                     .map(|&(_, was)| (was, radius)),
                 _ => None,
             };
-            sizes.is_some_and(|(was, now)| (now - was).abs() > most)
-        })
+            if let Some((was, now)) = sizes.filter(|&(was, now)| (now - was).abs() > most) {
+                if now <= COLLAPSED_LINE * was {
+                    return Some(true);
+                }
+                flung = Some(false);
+            }
+        }
+        flung
     }
 
     /// Whether this frame turned a shape of `part` the drag doesn't move round against the last
@@ -1845,7 +1971,8 @@ impl Editor {
         // refused; `a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes`.)
         let settled = settled
             && (ablation::off(Switch::SettleKeepsHeldShapes)
-                || !self.breaks_held_shape(part, offset, frame.bar));
+                || (!self.breaks_held_shape(part, offset, frame.bar)
+                    && !self.flings_unforced(frame, part, offset)));
         if !settled {
             self.restore_geometry(&ended);
             self.index

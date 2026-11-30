@@ -24,9 +24,15 @@ struct Entry {
     envelope: AABB<[f64; 2]>,
 }
 
+/// A shape's box as the tree keeps it: finite and ordered. Bulk loading sorts entries by
+/// their centres, and a box from -inf to inf, or with NaN in it, has no order (#578); such a
+/// box is cut to a quarter of the f64 range (NaN as the whole of it), so it is still found.
 fn envelope(shape: &Shape) -> AABB<[f64; 2]> {
+    const FAR: f64 = f64::MAX / 4.0;
     let b = shape.bounds();
-    AABB::from_corners(b.min.to_array(), b.max.to_array())
+    let low = |v: f64| if v.is_nan() { -FAR } else { v.clamp(-FAR, FAR) };
+    let high = |v: f64| if v.is_nan() { FAR } else { v.clamp(-FAR, FAR) };
+    AABB::from_corners([low(b.min.x), low(b.min.y)], [high(b.max.x), high(b.max.y)])
 }
 
 impl RTreeObject for Entry {
@@ -1083,7 +1089,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "#578: shapes out to infinity panic the scene index"]
     fn shapes_out_to_infinity_or_nan_still_index() {
         // Bulk loading sorts by envelope centres: one from -inf to inf, or with NaN in it,
         // has no order. Enough entries that the tree is split.

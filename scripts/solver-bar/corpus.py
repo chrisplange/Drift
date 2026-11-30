@@ -59,11 +59,13 @@ CHECKS = [
     ("S", "sweep", "no arc sweep flip"),
     ("W", "way", "no way-round flip"),
     ("L", "rev", "no line turned end for end"),
+    ("T", "late", "no held line turned round in the frame after a stop"),
     ("G", "grew", "held radii never grow"),
     ("J", "jumps", "no jump over 50x the pointer"),
     ("X", "stop", "a refused frame changes nothing"),
     ("C", None, "the release keeps the relations"),
     ("P", None, "out and back returns"),
+    ("H", None, "a drag walked back comes home, and is on track one frame short"),
     ("O", None, "nothing outside the part moves"),
 ]
 
@@ -250,8 +252,10 @@ BASELINE_HEAD = [
     "One line per dragged point (p) or curve (c): <sketch> <target> and its verdict along each",
     "path, in order: " + " ".join(PATHS) + ".",
     "`ok`, or a letter per check failed (crates/drift-edit/src/drag_props/corpus.rs): R rows,",
-    "S arc sweep flip, W way-round flip, L line turned end for end, G held radius grew, J jump,",
-    "X refused frame moved geometry, C release, P out and back, O outside the part.",
+    "S arc sweep flip, W way-round flip, L line turned end for end, T line turned round after a",
+    "stop, G held radius grew, J jump,",
+    "X refused frame moved geometry, C release, P out and back, H walked back home, O outside",
+    "the part.",
     "Measured on Windows; corpus-baseline.<platform>.txt holds the rows that differ elsewhere.",
     "Written by `python scripts/solver-bar/corpus.py run --update`; corpus.py fails on any",
     "verdict that differs.",
@@ -297,7 +301,10 @@ def summary(drags, heads):
     noted = [("own", "frames an arc held by a dragged point swept over 90 degrees"),
              ("shrank", "frames a held radius was smaller than it began"),
              ("thru", "frames a line was squeezed through no length"),
-             ("res", "drags that stopped and went on again")]
+             ("res", "drags that stopped and went on again"),
+             ("homej", "frames a held line turned round with the pointer back where the drag began"),
+             ("hback", "frames refused walking back beyond those refused going out"),
+             ("mir", "held lines that ended a drag pointing the other way from their start, a frame having turned them round at length")]
     lines.append("Noted, not judged: " + "; ".join(
         f"{sum(d.n(f) for d in drags.values())} {what}" for f, what in noted) + ".")
     unopened = [h for h in heads if " LOAD" in h]

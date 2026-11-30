@@ -2,8 +2,10 @@
 # One line per dragged point (p) or curve (c): <sketch> <target> and its verdict along each
 # path, in order: short-e short-n short-w short-s long-ne long-nw long-sw long-se circle through.
 # `ok`, or a letter per check failed (crates/drift-edit/src/drag_props/corpus.rs): R rows,
-# S arc sweep flip, W way-round flip, L line turned end for end, G held radius grew, J jump,
-# X refused frame moved geometry, C release, P out and back, O outside the part.
+# S arc sweep flip, W way-round flip, L line turned end for end, T line turned round after a
+# stop, G held radius grew, J jump,
+# X refused frame moved geometry, C release, P out and back, H walked back home, O outside
+# the part.
 # Measured on Windows; corpus-baseline.<platform>.txt holds the rows that differ elsewhere.
 # Written by `python scripts/solver-bar/corpus.py run --update`; corpus.py fails on any
 # verdict that differs.
@@ -17,7 +19,7 @@ arcs-coradial e7c ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e8c ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e9c ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e10p ok ok ok ok ok ok ok ok ok ok
-arcs-coradial e11p ok ok ok ok ok ok ok ok ok S
+arcs-coradial e11p ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e12p ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e13c ok ok ok ok ok ok ok ok ok ok
 arcs-coradial e14p ok ok ok ok ok ok ok ok ok ok
@@ -109,7 +111,7 @@ bracket-l-holes e11c ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e12c ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e13p ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e14c ok ok ok ok ok ok ok ok ok ok
-bracket-l-holes e15p ok ok ok ok ok ok ok ok ok L
+bracket-l-holes e15p ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e16c ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e17p ok ok ok ok ok ok ok ok ok ok
 bracket-l-holes e18c ok ok ok ok ok ok ok ok ok ok
@@ -191,14 +193,14 @@ ellipse-riders e4p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e5p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e6p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e7c ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e2p ok ok ok ok ok ok WL ok ok ok
-linkage-bell-crank e3c ok ok ok ok ok ok W ok ok ok
-linkage-bell-crank e4p ok ok ok ok ok ok ok WL ok ok
-linkage-bell-crank e5c ok ok ok ok ok ok ok W ok ok
+linkage-bell-crank e2p ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e3c ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e4p ok ok ok ok ok ok ok ok ok ok
+linkage-bell-crank e5c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e12p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e13c ok ok ok ok ok ok L ok ok ok
+linkage-bell-crank e13c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e14p ok ok ok ok ok ok ok ok ok ok
-linkage-bell-crank e15c ok ok ok ok ok ok ok L ok L
+linkage-bell-crank e15c ok ok ok ok ok ok ok W ok ok
 linkage-belt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-belt e4c ok ok ok ok ok ok ok ok ok ok
 linkage-belt e5p ok ok ok ok ok ok ok ok ok ok
@@ -216,12 +218,12 @@ linkage-crank-slider e5p ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e6c ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e7p ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e8c ok ok ok ok ok ok ok ok ok ok
-linkage-crank-slider e9p ok ok ok ok ok L ok ok L L
-linkage-crank-slider e10p ok ok ok ok ok L L ok L L
-linkage-crank-slider e11p ok ok ok ok ok L L ok L L
-linkage-crank-slider e12p ok ok ok ok ok ok L ok L ok
+linkage-crank-slider e9p ok ok ok ok ok ok ok ok ok ok
+linkage-crank-slider e10p ok ok ok ok ok ok ok ok ok ok
+linkage-crank-slider e11p ok ok ok ok ok ok ok ok ok ok
+linkage-crank-slider e12p ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e13c ok ok ok ok ok ok ok ok ok ok
-linkage-crank-slider e14c ok ok ok ok ok L L ok ok L
+linkage-crank-slider e14c ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e15c ok ok ok ok ok ok ok ok ok ok
 linkage-crank-slider e16c ok ok ok ok ok ok ok ok ok ok
 linkage-four-bar e4p ok ok ok ok ok ok ok ok ok ok
@@ -236,15 +238,15 @@ linkage-pantograph e5c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e6p ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e7c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e8c ok ok ok ok ok ok ok ok ok ok
-linkage-pantograph e9p ok ok ok ok LJ LJ ok J J ok
+linkage-pantograph e9p ok ok ok ok ok J ok ok J ok
 linkage-pantograph e10c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e5p ok ok ok ok ok ok ok ok ok ok
 linkage-piston e6p ok ok ok ok ok ok ok ok ok ok
 linkage-piston e7c ok ok ok ok ok ok ok ok ok ok
-linkage-piston e8p ok ok ok ok ok ok ok ok ok L
-linkage-piston e9p ok ok ok ok ok ok L ok ok ok
-linkage-piston e10p ok ok ok ok ok L L ok ok ok
-linkage-piston e11p ok ok ok ok L ok ok L ok L
+linkage-piston e8p ok ok ok ok ok ok ok ok ok ok
+linkage-piston e9p ok ok ok ok ok ok ok ok ok ok
+linkage-piston e10p ok ok ok ok ok ok ok ok ok ok
+linkage-piston e11p ok ok ok ok ok ok ok ok ok ok
 linkage-piston e12c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e13c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e14c ok ok ok ok ok ok ok ok ok ok
@@ -260,7 +262,7 @@ linkage-toggle e5p ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e6c ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e7p ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e8c ok ok ok ok W ok W ok ok ok
-linkage-toggle e9p ok ok ok ok ok ok L ok ok ok
+linkage-toggle e9p ok ok ok ok ok ok ok ok ok ok
 linkage-toggle e10c ok ok ok ok ok ok W ok ok ok
 linkage-watt e3p ok ok ok ok ok ok ok ok ok ok
 linkage-watt e4c ok ok ok ok ok ok ok ok ok ok
@@ -409,13 +411,13 @@ plan-bedroom e38c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e1p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e2p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e3c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e4p ok ok ok ok ok ok ok ok ok L
-plan-corridor e5p ok ok ok ok ok ok ok ok ok L
+plan-corridor e4p ok ok ok ok ok ok ok ok ok ok
+plan-corridor e5p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e6c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e7p ok ok ok ok ok ok ok ok ok L
+plan-corridor e7p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e8p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e9c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e10c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e10c ok ok ok ok ok ok ok ok ok W
 plan-corridor e11c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e12p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e13p ok ok ok ok ok ok ok ok ok ok
@@ -423,10 +425,10 @@ plan-corridor e14c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e15p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e16p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e17c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e18p ok ok ok ok ok ok ok ok ok L
-plan-corridor e19p ok ok ok ok ok ok ok ok ok L
+plan-corridor e18p ok ok ok ok ok ok ok ok ok ok
+plan-corridor e19p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e20c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e21c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e21c ok ok ok ok ok ok ok ok ok W
 plan-corridor e22c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e23p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e24p ok ok ok ok ok ok ok ok ok ok
@@ -477,11 +479,11 @@ plan-free-walls e27p ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e28c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e29c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e30c ok ok ok ok ok ok ok ok ok ok
-plan-free-walls e31p ok ok ok ok ok ok L ok ok J
-plan-free-walls e33p ok ok ok ok ok ok L ok ok ok
+plan-free-walls e31p ok ok ok ok ok ok ok ok ok J
+plan-free-walls e33p ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e34c ok ok ok ok ok ok ok ok ok ok
-plan-free-walls e35p ok ok ok ok ok L ok ok ok ok
-plan-free-walls e37p ok ok ok ok ok L ok ok ok ok
+plan-free-walls e35p ok ok ok ok ok ok ok ok ok ok
+plan-free-walls e37p ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e38c ok ok ok ok ok ok ok ok ok ok
 plan-free-walls e39c ok ok ok ok ok ok W ok ok ok
 plan-free-walls e40c ok ok ok ok ok ok ok ok ok ok
@@ -574,7 +576,7 @@ plan-three-rooms e47c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e49p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e51p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e52c ok ok ok ok ok ok ok ok ok ok
-plan-three-rooms e53p ok ok ok ok L ok L ok ok ok
+plan-three-rooms e53p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e55p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e56c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e57c ok ok ok ok ok ok ok ok ok ok
@@ -584,8 +586,8 @@ plan-three-rooms e60c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e61p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e63p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e64c ok ok ok ok ok ok ok ok ok ok
-plan-three-rooms e65p ok ok ok ok ok ok ok ok L ok
-plan-three-rooms e67p ok ok ok ok ok ok ok ok L ok
+plan-three-rooms e65p ok ok ok ok ok ok ok ok ok ok
+plan-three-rooms e67p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e68c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e69c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e70c ok ok ok ok ok ok ok ok ok ok
@@ -595,7 +597,7 @@ plan-three-rooms e73p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e75p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e76c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e77p ok ok ok ok ok ok ok ok ok ok
-plan-three-rooms e79p ok ok ok ok ok L ok ok ok ok
+plan-three-rooms e79p ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e80c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e81c ok ok ok ok ok ok ok ok ok ok
 plan-three-rooms e82c ok ok ok ok ok ok ok ok ok ok
@@ -647,7 +649,7 @@ plan-two-rooms e32c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e33p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e35p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e36c ok ok ok ok ok ok ok ok ok ok
-plan-two-rooms e37p ok ok ok ok ok ok L ok ok ok
+plan-two-rooms e37p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e39p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e40c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e41c ok ok ok ok ok ok ok ok ok ok
@@ -657,7 +659,7 @@ plan-two-rooms e44c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e45p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e47p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e48c ok ok ok ok ok ok ok ok ok ok
-plan-two-rooms e49p ok ok ok ok ok L ok ok L L
+plan-two-rooms e49p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e51p ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e52c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e53c ok ok ok ok ok ok ok ok ok ok
@@ -674,14 +676,14 @@ plan-two-rooms e65c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e66c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e67c ok ok ok ok ok ok ok ok ok ok
 plan-two-rooms e68c ok ok ok ok ok ok ok ok ok ok
-profile-c-channel e1p ok ok ok ok L L ok ok L L
+profile-c-channel e1p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e2p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e3p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e4p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e5p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e6p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e7p ok ok ok ok ok ok ok ok ok ok
-profile-c-channel e8p ok ok ok ok ok ok L L L L
+profile-c-channel e8p ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e9c ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e10c ok ok ok ok ok ok ok ok ok ok
 profile-c-channel e11c ok ok ok ok ok ok ok ok ok ok
@@ -709,7 +711,7 @@ profile-dovetail e10c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e11p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e12c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e13p ok ok ok ok ok ok ok ok ok ok
-profile-dovetail e14c ok ok ok ok ok ok ok ok ok ok
+profile-dovetail e14c ok ok ok ok ok ok ok ok ok W
 profile-dovetail e15p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e16c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e17p ok ok ok ok ok ok ok ok ok ok
@@ -726,14 +728,14 @@ profile-filleted-corner e8p ok ok ok ok ok ok ok ok ok ok
 profile-filleted-corner e9c ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e1p ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e2p ok ok ok ok ok ok ok ok ok ok
-profile-i-beam e3p ok ok ok ok ok ok L L L ok
-profile-i-beam e4p ok ok ok ok ok ok L L L ok
+profile-i-beam e3p ok ok ok ok ok ok ok ok ok ok
+profile-i-beam e4p ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e5c ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e6c ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e7c ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e8c ok ok ok ok ok ok ok ok ok ok
-profile-i-beam e9p ok ok ok ok L L ok ok L ok
-profile-i-beam e10p ok ok ok ok L L ok ok L ok
+profile-i-beam e9p ok ok ok ok ok ok ok ok ok ok
+profile-i-beam e10p ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e11p ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e12p ok ok ok ok ok ok ok ok ok ok
 profile-i-beam e13c ok ok ok ok ok ok ok ok ok ok
@@ -801,9 +803,9 @@ profile-slot e9c ok ok ok ok ok ok ok ok ok ok
 profile-slot e10c ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e2p ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e3c ok ok ok ok ok ok ok ok ok ok
-profile-stepped-shaft e4p ok ok ok ok ok L ok ok L ok
-profile-stepped-shaft e5p ok ok ok ok ok ok L L L ok
-profile-stepped-shaft e6p ok ok ok ok ok ok L L L ok
+profile-stepped-shaft e4p ok ok ok ok ok ok ok ok ok ok
+profile-stepped-shaft e5p ok ok ok ok ok ok ok ok ok ok
+profile-stepped-shaft e6p ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e7p ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e8p ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e9p ok ok ok ok ok ok ok ok ok ok
@@ -818,20 +820,20 @@ profile-stepped-shaft e17c ok ok ok ok ok ok ok ok ok ok
 profile-stepped-shaft e18c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e2p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e3c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e4p ok ok ok ok ok ok ok ok ok L
-profile-t-section e5p ok ok ok ok ok ok ok ok ok L
+profile-t-section e4p ok ok ok ok ok ok ok ok ok ok
+profile-t-section e5p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e6c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e7p ok ok ok ok ok ok ok ok ok L
+profile-t-section e7p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e8c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e9p ok ok ok ok ok L L ok L L
+profile-t-section e9p ok ok ok ok ok ok ok ok T ok
 profile-t-section e10c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e11p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e12c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e13p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e14c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e15p ok ok ok ok L ok ok L L L
+profile-t-section e15p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e16c ok ok ok ok ok ok ok ok ok ok
-profile-t-section e17p ok ok ok ok ok ok ok ok ok L
+profile-t-section e17p ok ok ok ok ok ok ok ok ok ok
 profile-t-section e18c ok ok ok ok ok ok ok ok ok ok
 profile-t-section e19c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e9p ok ok ok ok ok ok ok ok ok ok
@@ -914,8 +916,8 @@ real-bar-shelves e269c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e270c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e271c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e272c ok ok ok ok ok ok ok ok ok ok
-real-bar-shelves e277c ok ok ok ok ok ok L ok L ok
-real-bar-shelves e279c ok ok ok ok ok ok L ok L ok
+real-bar-shelves e277c ok ok ok ok ok ok ok ok ok ok
+real-bar-shelves e279c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e281c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e285c ok ok ok ok ok ok ok ok ok ok
 real-bar-shelves e286c ok ok ok ok ok ok ok ok ok ok

@@ -1612,3 +1612,53 @@ fn the_arcs_drag_beside_lines_on_the_fixed_centre_is_their_drag_alone() {
         assert_eq!(beside, alone, "conflict: {conflict}");
     }
 }
+
+/// A rigid triangle pinned at one corner, swung by the corner 10 mm from the pin (its far
+/// corner 100 mm out), 135° in one frame (the Fable review of #561): its far side turns end for
+/// end at ten times the pointer's pace, but the whole triangle moved as one, turned about the
+/// pin, so nothing turned against the rest and the frame goes, as it did before #526.
+#[test]
+fn a_rigid_part_swung_fast_about_its_pin_goes() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(DVec2::ZERO);
+    let b = ed.doc.add_point(DVec2::new(10.0, 0.0));
+    let c = ed.doc.add_point(DVec2::new(0.0, 100.0));
+    ed.doc.add_line(a, b).unwrap();
+    ed.doc.add_line(b, c).unwrap();
+    ed.doc.add_line(c, a).unwrap();
+    for con in [
+        Constraint::Fix {
+            point: a,
+            at: DVec2::ZERO,
+        },
+        Constraint::Distance { a, b, value: 10.0 },
+        Constraint::Distance {
+            a: b,
+            b: c,
+            value: 10.0f64.hypot(100.0),
+        },
+        Constraint::Distance {
+            a: c,
+            b: a,
+            value: 100.0,
+        },
+    ] {
+        ed.doc.add_constraint(con).unwrap();
+    }
+    assert!(ed.commit("Sketch"));
+    ed.doc.begin();
+    let first = DVec2::new(9.99, 0.5) - DVec2::new(10.0, 0.0);
+    assert!(ed.drag(&[b], first, &Param::point(b)));
+    let swing = DVec2::new(-7.07, 7.07) - DVec2::new(9.99, 0.5);
+    assert!(
+        ed.drag(&[b], swing, &Param::point(b)),
+        "a rigid swing of 135° in one frame was refused"
+    );
+    let far = ed.doc.point(c).unwrap();
+    assert!(
+        far.distance(DVec2::new(-70.71, -70.71)) < 0.5,
+        "the far corner at {far:?}"
+    );
+    assert!(ed.commit("Move"));
+}

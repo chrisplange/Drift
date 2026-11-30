@@ -615,7 +615,6 @@ fn an_arc_through_three_points_holds_far_from_the_origin() {
 }
 
 #[test]
-#[ignore = "#573: a wall reaching far out overflows the end grid"]
 fn walls_reaching_infinity_do_not_overflow_the_end_grid() {
     // An arc of radius 1e308 round a centre 1e308 out has bounds out to infinity, which put
     // its grid cells at the ends of i64; counting the cells between them must not overflow.

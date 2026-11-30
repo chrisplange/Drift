@@ -65,8 +65,9 @@ const TURNED_PACE: f64 = 4.0;
 
 /// A held line under this share of its length as the drag began, before or after the frame, or
 /// under [`NEARLY_SHUT_MM`] if that is less, is nearly shut: right after a refused frame it is
-/// still judged by [`TURNED_PACE`] against one frame's pointer move, not refused at any pace
-/// (the owner's decisions on #526: 1%, capped at 5 mm, either length, one frame's move). A line squeezed slowly to almost nothing, then stopped by another rule
+/// still judged by [`TURNED_PACE`], not refused at any pace: against one frame's pointer move
+/// where the stop is the turn rule's own, else against the pointer's move since the last frame
+/// that went (the owner's decisions on #526: 1%, capped at 5 mm, either length). A line squeezed slowly to almost nothing, then stopped by another rule
 /// at the point of no length, goes on through as on main.
 const NEARLY_SHUT: f64 = 0.01;
 const NEARLY_SHUT_MM: f64 = 5.0;
@@ -265,6 +266,9 @@ pub(super) struct DragSession {
     /// the drag's start, so the same offset is refused the same way; a pointer held against a
     /// stop asks for it frame after frame.
     refused: Option<(DVec2, bool)>,
+    /// Whether [`Editor::turns_held_shape`] refused a frame since the last frame that went:
+    /// the stop is then this rule's own, and a nearly shut line is judged by one frame's move.
+    turned: bool,
     /// The drawing's [`make_up`](drift_core::Document::make_up) as the drag began.
     make_up: u64,
     /// Whether the last frame pushed curves along that couldn't give way any further.
@@ -535,6 +539,7 @@ impl Editor {
         // (A drag starting now starts with its transaction when nothing changed since it began.)
         let at_begin = self.doc.revision() == self.doc.revision_at_begin();
         let refused = session.as_ref().and_then(|s| s.refused);
+        let turned_before = session.as_ref().is_some_and(|s| s.turned);
         let (start, offset, parts, whole, lowering, joins) = match session {
             Some(s) => (s.start, s.offset, s.parts, s.whole, s.lowering, s.joins),
             None => {
@@ -566,6 +571,7 @@ impl Editor {
             && !self.drag_always_look
             && !ablation::off(Switch::RefusedAgain);
         let mut ok = !known;
+        let mut turned_now = false;
         let mut pushed = false;
         self.drag_solves = 0;
         self.drag_unfinished = 0;
@@ -626,9 +632,18 @@ impl Editor {
             ok = self.drag_from_start(&mut frame, to, part)
                 && !self.breaks_held_shape(part, to, frame.bar);
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
-            // one frame's move from the refused offset: see `turns_held_shape`.)
-            let stopped = refused.map(|(at, _)| to.distance(at));
-            ok = ok && !self.turns_held_shape(part, &now, delta.length(), stopped);
+            // one frame's move from the refused offset where this rule made the stop, else by
+            // the pointer's move since the last frame that went: see `turns_held_shape`.)
+            let stopped = refused.map(|(at, _)| {
+                if turned_before {
+                    to.distance(at)
+                } else {
+                    delta.length()
+                }
+            });
+            let turns = ok && self.turns_held_shape(part, &now, delta.length(), stopped);
+            turned_now |= turns;
+            ok = ok && !turns;
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
                 - frame.fold_solves_left
@@ -706,6 +721,7 @@ impl Editor {
             } else {
                 Some((to, self.drag_to_a_place))
             },
+            turned: !ok && (turned_before || turned_now),
             make_up,
             pushed,
             parts,
@@ -1323,8 +1339,8 @@ impl Editor {
 
     /// Whether this frame turned a shape of `part` the drag doesn't move round against the last
     /// frame that went (`last`, the geometry as the frame found it), the pointer having moved by
-    /// `pace` since, or, right after a refused frame, `stopped` since the offset it asked for
-    /// (#526). Such a frame [`drag`](Self::drag) refuses: the drag stops at the
+    /// `pace` since; right after a refused frame, `stopped` is the pointer's move a nearly shut
+    /// line is judged by (#526). Such a frame [`drag`](Self::drag) refuses: the drag stops at the
     /// last shape that went (the binding rule, as where a radius can't follow).
     ///
     /// - A held line pointing the other way: turned where the vector between its ends changed by
@@ -1341,10 +1357,15 @@ impl Editor {
     ///   didn't finish). The frame is not one pointer's move from the last shape that went, so
     ///   its pace can't tell a line squeezed through no length from one turned round, and
     ///   either would jump the shape shown. But a line nearly shut before or after the frame
-    ///   ([`NEARLY_SHUT`] of its length, at most [`NEARLY_SHUT_MM`]) is still judged by pace:
-    ///   one frame's move, from the offset the refused frame asked for, not the move summed
-    ///   since the last frame that went (which would let a flip through once the pointer had
-    ///   gone far enough). So a line pushed through no length can be pulled back through. This is what makes the stop hold: past a fold every
+    ///   ([`NEARLY_SHUT`] of its length, at most [`NEARLY_SHUT_MM`]) is still judged by pace,
+    ///   and which rule made the stop decides which (the owner's decision on #526). Where this
+    ///   rule refused a frame since the last frame that went, by one frame's move, from the
+    ///   offset the refused frame asked for: a turn this rule stopped can't come through later
+    ///   just because the pointer has gone far enough. Where another rule made the stop (a
+    ///   solve at the point of no length, say), by the pointer's move since the last frame that
+    ///   went, the span the line's change is measured over: a line squeezed slowly through no
+    ///   length goes on through, however finely the pointer's frames come. So a line pushed
+    ///   through no length can be pulled back through. This is what makes the stop hold: past a fold every
     ///   frame is measured against the last shape that went, and refused, until one lands the
     ///   line (or the arc) its way round again, however far the pointer goes.
     /// - Never a frame that puts the whole part back where the drag found it

@@ -233,8 +233,8 @@ fn targets(doc: &Document, private: bool) -> (Vec<(EntityId, bool)>, usize) {
 /// The pointer's way along path `k` of [`PATHS`] for a part `size` across, as offsets from
 /// where the drag began, one a frame; `toward` is from the dragged geometry to the middle of
 /// its part. And whether it ends where it began.
-fn pointer_path(k: usize, size: f64, toward: DVec2) -> (Vec<DVec2>, bool) {
-    let frame = FRAME * size;
+fn pointer_path(k: usize, size: f64, toward: DVec2, share: f64) -> (Vec<DVec2>, bool) {
+    let frame = share * size;
     let leg = |from: DVec2, to: DVec2, out: &mut Vec<DVec2>| {
         let n = (from.distance(to) / frame).ceil().max(1.0) as usize;
         out.extend((1..=n).map(|i| from.lerp(to, i as f64 / n as f64)));
@@ -255,7 +255,8 @@ fn pointer_path(k: usize, size: f64, toward: DVec2) -> (Vec<DVec2>, bool) {
         // Short, along the axes: a twentieth of the part, in ten frames.
         0..=3 => {
             let to = at(90.0 * k as f64, 0.05 * size);
-            out.extend((1..=10).map(|i| to * (f64::from(i) / 10.0)));
+            let n = (10.0 * FRAME / share).round().max(1.0) as u32;
+            out.extend((1..=n).map(|i| to * (f64::from(i) / f64::from(n))));
             (out, false)
         }
         // Long, on the diagonals: half the part.
@@ -612,6 +613,11 @@ fn sweep_one(base: &Document, id: EntityId, k: usize, trace: bool) -> Outcome {
 /// [`sweep_one`] of `ids[0]`, with the rest of `ids` dragged along in the same drag (the path
 /// sized and aimed by the first alone).
 fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outcome {
+    sweep_at(base, ids, k, FRAME, trace)
+}
+
+/// [`sweep_with`] with the pointer moving `share` of the part's size a frame, not [`FRAME`].
+fn sweep_at(base: &Document, ids: &[EntityId], k: usize, share: f64, trace: bool) -> Outcome {
     let mut out = Outcome::default();
     let mut ed = Editor::new(base.clone());
     let ids = ids.to_vec();
@@ -660,7 +666,7 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
         .filter_map(|p| ed.doc.point(p).ok())
         .collect();
     let toward = middle - extent(&grabbed).0;
-    let (path, closed) = pointer_path(k, size, toward);
+    let (path, closed) = pointer_path(k, size, toward, share);
     let start_arc_radii: Vec<f64> = watch
         .arcs
         .iter()
@@ -1235,4 +1241,71 @@ fn a_drag_of_several_parts_keeps_a_line_round_too() {
         (alone.frames, alone.refused),
         "several parts stop where one does"
     );
+}
+
+/// One of the corpus's drags, as `sketch target path`, with the pointer moving `share` of the
+/// part's size a frame.
+fn corpus_drag_at(name: &str, target: &str, path: &str, share: f64) -> Outcome {
+    let all = sketches(false);
+    let sketch = all.iter().find(|s| s.name == name).unwrap();
+    let doc = opened(&sketch.doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let (targets, _) = targets(&doc, false);
+    let (id, _) = *targets
+        .iter()
+        .find(|(id, _)| id.to_string() == target)
+        .unwrap_or_else(|| panic!("{name}: no target {target}"));
+    let k = PATHS.iter().position(|p| *p == path).unwrap();
+    sweep_at(&doc, &[id], k, share, false)
+}
+
+/// The corpus's frames are 2% of the part's size; a pointer's are far finer. At a quarter and
+/// a twentieth of that frame (#526, the owner's decision on the re-reviews at 6c59c9b):
+///
+/// - `bracket-l-holes` `e6` and `e15 long-nw` squeeze `e8` (30 mm) slowly through no length,
+///   stopped there for a while by the solve at the point of no length (not by the turn rule).
+///   The line's change since the last frame that went is judged against the pointer's move
+///   over the same span, so the drag goes on through, refusing no more frames than main (5 and
+///   25, 13 and 68). Judged against one frame's move, it was held to the end of the drag.
+/// - `ellipse-in-frame e14 long-sw` stops where the turn rule refuses `e6`/`e8` (80 mm) going
+///   129 mm the other way at a fraction of a millimetre long, and holds there to the end of the
+///   path: never goes again, so never shows the lines turned round after a hold.
+#[test]
+fn a_stop_at_finer_frames_lets_a_squeeze_through_and_holds_a_turn() {
+    for (share, e6, e15) in [(FRAME / 4.0, 5, 13), (FRAME / 20.0, 25, 68)] {
+        for (target, most) in [("e6", e6), ("e15", e15)] {
+            let o = corpus_drag_at("bracket-l-holes", target, "long-nw", share);
+            assert!(
+                o.refused <= most
+                    && o.resumes > 0
+                    && o.reversed == 0
+                    && o.late == 0
+                    && o.rows == 0
+                    && o.stop_moved == 0,
+                "bracket-l-holes {target} long-nw at {share}: {} with {} of {} frames refused \
+                 ({most} on main), {} resumes ({:?})",
+                o.verdict(),
+                o.refused,
+                o.frames,
+                o.resumes,
+                o.first
+            );
+        }
+        let o = corpus_drag_at("ellipse-in-frame", "e14", "long-sw", share);
+        assert!(
+            o.refused > 0
+                && o.resumes == 0
+                && o.reversed == 0
+                && o.late == 0
+                && o.mirrored == 0
+                && o.rows == 0
+                && o.stop_moved == 0,
+            "ellipse-in-frame e14 long-sw at {share}: {} with {} of {} frames refused, {} \
+             resumes ({:?})",
+            o.verdict(),
+            o.refused,
+            o.frames,
+            o.resumes,
+            o.first
+        );
+    }
 }

@@ -1423,8 +1423,8 @@ impl Editor {
             // (No way round left: see `SQUEEZED_SHUT`.)
             let shut = NO_WAY_ROUND.max(SQUEEZED_SHUT * began);
             let least = before.length().min(now.length());
-            // (Nearly shut before or after the frame: judged by pace even after a stop, by one
-            // frame's move from the refused offset.)
+            // (Nearly shut before or after the frame: judged by pace even after a stop, against
+            // `stopped`, the pointer's move `drag` picks by which rule made the stop.)
             let nearly = least < (NEARLY_SHUT * began).min(NEARLY_SHUT_MM);
             let fast = |pace: f64| before.distance(now) > TURNED_PACE * pace;
             let round = match stopped {

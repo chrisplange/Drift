@@ -232,7 +232,8 @@ fn targets(doc: &Document, private: bool) -> (Vec<(EntityId, bool)>, usize) {
 
 /// The pointer's way along path `k` of [`PATHS`] for a part `size` across, as offsets from
 /// where the drag began, one a frame; `toward` is from the dragged geometry to the middle of
-/// its part. And whether it ends where it began.
+/// its part. And whether it ends where it began. The pointer moves `share` of `size` a frame
+/// (a quarter of it on the short paths), but for the circle's turn, always 48 frames.
 fn pointer_path(k: usize, size: f64, toward: DVec2, share: f64) -> (Vec<DVec2>, bool) {
     let frame = share * size;
     let leg = |from: DVec2, to: DVec2, out: &mut Vec<DVec2>| {
@@ -252,7 +253,7 @@ fn pointer_path(k: usize, size: f64, toward: DVec2, share: f64) -> (Vec<DVec2>, 
     };
     let mut out = Vec::new();
     match k {
-        // Short, along the axes: a twentieth of the part, in ten frames.
+        // Short, along the axes: a twentieth of the part, in ten frames at the corpus's frame.
         0..=3 => {
             let to = at(90.0 * k as f64, 0.05 * size);
             let n = (10.0 * FRAME / share).round().max(1.0) as u32;
@@ -616,7 +617,8 @@ fn sweep_with(base: &Document, ids: &[EntityId], k: usize, trace: bool) -> Outco
     sweep_at(base, ids, k, FRAME, trace)
 }
 
-/// [`sweep_with`] with the pointer moving `share` of the part's size a frame, not [`FRAME`].
+/// [`sweep_with`] with the pointer moving `share` of the part's size a frame, not [`FRAME`]
+/// (as [`pointer_path`] lays it out: the circle's turn stays 48 frames).
 fn sweep_at(base: &Document, ids: &[EntityId], k: usize, share: f64, trace: bool) -> Outcome {
     let mut out = Outcome::default();
     let mut ed = Editor::new(base.clone());

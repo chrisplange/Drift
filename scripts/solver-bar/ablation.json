@@ -3107,6 +3107,7 @@
    "solver": [],
    "edit": [
     "drag_props::corpus::a_drag_of_several_parts_keeps_a_line_round_too",
+    "drag_props::corpus::a_stop_at_finer_frames_lets_a_squeeze_through_and_holds_a_turn",
     "drag_props::corpus::drags_that_turned_a_line_round_keep_it"
    ]
   }

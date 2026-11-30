@@ -499,3 +499,122 @@ fn smoke_dimensions_a_typed_value_eases_into_place() {
     assert!((length(&h, line) - 50.0).abs() < 1e-9);
     assert_eq!(h.state().solve_motion.started, before + 2);
 }
+
+/// A dimension that conflicts on a fully defined plate offers to swap (#244): the new one
+/// drives, the one in its way turns driven and shows what it measures, the plate stays fully
+/// defined, and one undo puts it all back.
+#[test]
+fn smoke_dimensions_conflicting_dimension_swaps_with_the_driver() {
+    use drift_core::EntityKind;
+    use eframe::egui::accesskit::Role;
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 80.0));
+    let (sides, _) = rectangle(&mut h, DVec2::new(0.0, 0.0), DVec2::new(130.0, 50.0), Fill::No);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.add_variable("spacing", "60", drift_core::Kind::Length)
+        .unwrap();
+    // The bottom and left sides, by their ends.
+    let side = |ed: &drift_edit::editor::Editor, f: &dyn Fn(DVec2, DVec2) -> bool| {
+        sides
+            .iter()
+            .find_map(|s| match ed.doc.get(*s).map(|e| e.kind) {
+                Some(EntityKind::Line { a, b })
+                    if f(ed.doc.point(a).unwrap(), ed.doc.point(b).unwrap()) =>
+                {
+                    Some((a, b))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (ba, bb) = side(ed, &|p, q| p.y.abs() < 0.5 && q.y.abs() < 0.5);
+    let (la, lb) = side(ed, &|p, q| p.x.abs() < 0.5 && q.x.abs() < 0.5);
+    let origin = if ed.doc.point(ba).unwrap().x.abs() < 0.5 {
+        ba
+    } else {
+        bb
+    };
+    ed.add_constraints(
+        "Fix",
+        &[Constraint::Fix {
+            point: origin,
+            at: DVec2::ZERO,
+        }],
+    )
+    .unwrap();
+    let width = ed
+        .add_dimension(
+            Constraint::Distance {
+                a: ba,
+                b: bb,
+                value: 130.0,
+            },
+            None,
+        )
+        .unwrap();
+    ed.set_dimension_text(width, "spacing + 60").unwrap();
+    ed.add_dimension(
+        Constraint::Distance {
+            a: la,
+            b: lb,
+            value: 50.0,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(ed.analysis().dof, Some(0), "the plate is fully defined");
+    let depth = ed.history.undo_depth();
+    let dims_before = ed.doc.constraints().filter(|(_, c)| c.is_dimension()).count();
+    h.run();
+    // D on the top edge (off its midpoint), a place above it: the length would over-define.
+    h.key_press(Key::D);
+    h.run();
+    click_world(&mut h, DVec2::new(30.0, 50.0));
+    click_world(&mut h, DVec2::new(30.0, 65.0));
+    h.run();
+    assert!(h.state().drawing.editor.out.pending_driven.is_some(), "the prompt");
+    for label in ["Swap", "Add as reference", "Cancel"] {
+        assert!(h.query_by_label(label).is_some(), "the prompt offers {label}");
+    }
+    save_png("drift_smoke_swap_prompt.png", &mut h);
+    h.get_by_role_and_label(Role::Button, "Swap").click();
+    h.run();
+    h.run();
+    type_text(&mut h, "140");
+    h.key_press(Key::Enter);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    let new: Vec<_> = ed
+        .doc
+        .constraints()
+        .filter(|(id, c)| c.is_dimension() && *id != width && !ed.doc.is_driven(*id))
+        .filter(|(_, c)| matches!(c, Constraint::HorizontalDistance { .. }))
+        .map(|(id, c)| (id, *c))
+        .collect();
+    assert_eq!(new.len(), 1, "the new length drives: {new:?}");
+    assert_eq!(new[0].1.value(), Some(140.0));
+    assert!(ed.doc.is_driven(width), "the width is driven now");
+    assert_eq!(ed.doc.expression(width), None);
+    assert!((ed.dimension_value(width).unwrap() - 140.0).abs() < 1e-6);
+    assert_eq!(ed.analysis().dof, Some(0), "still fully defined");
+    assert!(ed.analysis().conflicts.is_empty());
+    assert_eq!(ed.history.undo_depth(), depth + 1, "one step");
+    let painter = painter(&h);
+    let shown = h.state().layout_dimensions(&painter, &screen_map(&h));
+    let driven: Vec<_> = shown.iter().filter(|d| d.driven).collect();
+    assert_eq!(driven.len(), 1);
+    assert_eq!(driven[0].label.plain(), "(140)");
+    // One undo: as it was.
+    undo(&mut h);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(
+        ed.doc.constraints().filter(|(_, c)| c.is_dimension()).count(),
+        dims_before
+    );
+    assert!(!ed.doc.is_driven(width));
+    assert_eq!(ed.doc.expression(width), Some("spacing + 60 mm"));
+    assert!((ed.dimension_value(width).unwrap() - 120.0).abs() < 1e-6);
+    assert_eq!(ed.analysis().dof, Some(0));
+}

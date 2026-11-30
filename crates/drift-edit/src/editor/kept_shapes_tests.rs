@@ -617,49 +617,14 @@ fn a_typed_angle_carries_no_fillet_at_its_own_corner() {
     }
 }
 
-/// A fillet at the angle's own corner, auto-relations off, at `degrees`: the round's radius
-/// and where the free end lands.
-fn vertex_fillet_off(degrees: f64) -> (f64, DVec2) {
-    let mut t = triangle(false);
-    t.ed.prefs.auto_relations = false;
-    let arc = t.ed.fillet(t.corner, 6.0).unwrap();
-    t.ed.set_dimension(t.angle, degrees).unwrap();
-    (
-        drift_solver::radius_of(&t.ed.doc, arc).unwrap(),
-        t.ed.doc.point(t.free).unwrap(),
-    )
-}
-
-/// Guard: where a fillet at the angle's own corner (auto-relations off) still reshapes, the
-/// turning solve leaves it exactly as the first solve alone lands it, as on main (b92d400,
-/// with #518), where it was refused too: this PR makes none of it worse. Compared in the
-/// same run rather than against numbers from one platform: the first solve doesn't land
-/// here, and where it stops differs between Windows, Ubuntu and macOS (60°: the free end
-/// 0.4 mm apart). #522 is to fix it (see
-/// `a_typed_angle_reshapes_no_corner_fillet_without_relations`); then this guard goes.
+/// A fillet at the angle's own corner, auto-relations off: no fling and the round's radius
+/// unchanged (the top, 46 mm from the round to the free end, keeps its length), the angle
+/// reading its value. The turn pivoted about the top's middle (the two lines share no
+/// point), which moved the top's end where the round meets it; the turned solve grew R6 to
+/// meet it and was refused, and the first solve stood: R6 grew to 10.32 and the top and
+/// third side flung to 614 / 663 mm at 145°, and at 60° / 120° the top went 46 to 42.98 /
+/// 70.14 with R6 0.0004 bigger (#522). Now the top turns about the end the round meets.
 #[test]
-fn a_vertex_fillet_without_relations_reshapes_no_worse_than_main() {
-    use super::constraints::TURNING;
-    for degrees in [60.0, 120.0, 145.0] {
-        let (r, at) = vertex_fillet_off(degrees);
-        TURNING.with(|t| t.set(false));
-        let (r0, at0) = vertex_fillet_off(degrees);
-        TURNING.with(|t| t.set(true));
-        assert!(
-            (r - r0).abs() <= 1e-9 * r0,
-            "{degrees}°: R {r}, first solve {r0}"
-        );
-        assert!(
-            at.distance(at0) <= 1e-9 * at0.length(),
-            "{degrees}°: {at:?}, first solve {at0:?}"
-        );
-    }
-}
-
-/// What #522 wants of the same sketch: no fling and the round's radius unchanged (the top,
-/// 46 mm from the round to the free end, keeps its length), the angle reading its value.
-#[test]
-#[ignore = "#522"]
 fn a_typed_angle_reshapes_no_corner_fillet_without_relations() {
     for degrees in [60.0, 120.0, 145.0] {
         let mut t = triangle(false);
@@ -756,5 +721,161 @@ fn a_typed_angle_carries_a_line_hanging_where_a_side_meets_the_round() {
         );
         let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
         assert!((r - 8.0).abs() < 1e-6, "{degrees}°: R {r}");
+    }
+}
+
+/// Where every point is and every circle's radius, to the bit: a refused edit leaves the
+/// sketch exactly as it was.
+fn held_state(ed: &Editor) -> (Vec<(EntityId, DVec2)>, Vec<(EntityId, f64)>, Option<String>) {
+    let g = ed.points_and_circles();
+    (g.points, g.circles, ed.history.undo_label().map(str::to_owned))
+}
+
+/// The triangle with an R8 fillet at the free end whose far end, on the third side, is held
+/// by a Fix: the round, its near end (on the top) and its far end.
+fn fixed_far_round() -> (Triangle, EntityId, EntityId, EntityId) {
+    let mut t = triangle(false);
+    let arc = t.ed.fillet(t.free, 8.0).unwrap();
+    let Some(EntityKind::Arc { start, end, .. }) = t.ed.doc.get(arc).map(|e| e.kind) else {
+        panic!("no round");
+    };
+    let at = t.ed.doc.point(start).unwrap();
+    t.ed.add_constraints("Fix", &[Constraint::Fix { point: start, at }])
+        .unwrap();
+    (t, arc, end, start)
+}
+
+/// A typed size `id` set to `value` that the sketch can follow only by growing a round is
+/// refused, and the sketch stays exactly as it was, nothing added to undo: as a drag stops
+/// at the last valid shape.
+fn assert_refused_and_held(ed: &mut Editor, id: ConstraintId, value: f64, what: &str) {
+    let before = held_state(ed);
+    let dim = *ed.doc.constraint(id).unwrap();
+    let result = ed.set_dimension(id, value);
+    assert!(result.is_err(), "{what}: went ({result:?})");
+    assert!(held_state(ed) == before, "{what}: the sketch moved");
+    assert_eq!(*ed.doc.constraint(id).unwrap(), dim, "{what}: value changed");
+}
+
+/// The round's far end held by a Fix, the angle typed: the top can't turn with the round
+/// carried (its far end can't move), and turning the upright instead moves the Fix's
+/// neighbourhood no differently, so every solve lands only with the round grown (R8 became
+/// 16.07 / 20.89 / 22.31 at 120 / 145 / 160°, the top shrinking from 35 to 9.6 mm: #522).
+/// Refused, the sketch held.
+#[test]
+fn a_typed_angle_that_can_only_grow_a_held_round_is_refused() {
+    for degrees in [120.0, 145.0, 160.0] {
+        let (mut t, arc, _, _) = fixed_far_round();
+        let angle = t.angle;
+        assert_refused_and_held(&mut t.ed, angle, degrees, &format!("{degrees}°"));
+        let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
+        assert!((r - 8.0).abs() < 1e-9, "{degrees}°: R {r}");
+    }
+}
+
+/// The triangle with its free end cut by an arc that meets neither side tangentially (drawn,
+/// no relations): the round and the top's end where the arc meets it.
+fn nontangent_round() -> (Editor, EntityId, ConstraintId) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let corner = ed.doc.add_point(v(136.0, 77.0));
+    let foot = ed.doc.add_point(v(136.0, 14.0));
+    let centre = v(176.0, 66.0);
+    let near = ed.doc.add_point(v(180.0, 77.0));
+    let r = (v(180.0, 77.0) - centre).length();
+    let t = (-30.0_f64).to_radians();
+    let far = ed.doc.add_point(centre + r * v(t.cos(), t.sin()));
+    let c = ed.doc.add_point(centre);
+    let upright = ed.doc.add_line(corner, foot).unwrap();
+    let top = ed.doc.add_line(corner, near).unwrap();
+    ed.doc.add_line(far, foot).unwrap();
+    let arc = ed.doc.add_arc(c, far, near).unwrap();
+    ed.commit("Triangle");
+    let angle = ed
+        .add_constraints(
+            "Angle",
+            &[Constraint::Angle {
+                a: upright,
+                b: top,
+                degrees: 90.0,
+            }],
+        )
+        .unwrap()[0];
+    (ed, arc, angle)
+}
+
+/// A drawn arc at the free end, tangent to neither side, isn't carried round with the top
+/// (only a fillet is): the turn moves the top's end the arc meets, the turned solve grows
+/// the arc to follow and is refused, and the first solve grew it too (R14.77 became 17.99 /
+/// 22.34 / 22.79 at 120 / 145 / 160°: #522). Refused, the sketch held.
+#[test]
+fn a_typed_angle_that_can_only_grow_a_drawn_arc_is_refused() {
+    for degrees in [120.0, 145.0, 160.0] {
+        let (mut ed, arc, angle) = nontangent_round();
+        let r0 = drift_solver::radius_of(&ed.doc, arc).unwrap();
+        assert_refused_and_held(&mut ed, angle, degrees, &format!("{degrees}°"));
+        let r = drift_solver::radius_of(&ed.doc, arc).unwrap();
+        assert!(r == r0, "{degrees}°: R {r0} -> {r}");
+    }
+}
+
+/// Typed lengths share the first solve, and its hole: with the round's far end held by a
+/// Fix, the top typed 35 to 70 or 30 grew R8 to 15.54 / 8.60, and the upright typed 63 to
+/// 40 grew it to 8.33. Refused, the sketch held.
+#[test]
+fn a_typed_length_that_can_only_grow_a_held_round_is_refused() {
+    for (side, value) in [("top", 70.0), ("top", 30.0), ("upright", 40.0)] {
+        let (mut t, arc, near, _) = fixed_far_round();
+        let (a, b) = if side == "top" {
+            (t.corner, near)
+        } else {
+            (t.corner, t.foot)
+        };
+        let was = length(&t.ed, a, b);
+        let dim =
+            t.ed.add_constraints(
+                "Distance",
+                &[Constraint::Distance {
+                    a,
+                    b,
+                    value: was,
+                }],
+            )
+            .unwrap()[0];
+        assert_refused_and_held(&mut t.ed, dim, value, &format!("{side} {was} -> {value}"));
+        let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
+        assert!((r - 8.0).abs() < 1e-9, "{side}: R {r}");
+    }
+}
+
+/// Without the Fix, the same typed lengths go, and the round keeps its radius.
+#[test]
+fn a_typed_length_beside_a_free_round_still_goes() {
+    for (side, value) in [("top", 70.0), ("top", 30.0), ("upright", 40.0), ("upright", 80.0)] {
+        let mut t = triangle(false);
+        let arc = t.ed.fillet(t.free, 8.0).unwrap();
+        let Some(EntityKind::Arc { end: near, .. }) = t.ed.doc.get(arc).map(|e| e.kind) else {
+            panic!("no round");
+        };
+        let (a, b) = if side == "top" {
+            (t.corner, near)
+        } else {
+            (t.corner, t.foot)
+        };
+        let was = length(&t.ed, a, b);
+        let dim =
+            t.ed.add_constraints(
+                "Distance",
+                &[Constraint::Distance {
+                    a,
+                    b,
+                    value: was,
+                }],
+            )
+            .unwrap()[0];
+        t.ed.set_dimension(dim, value).unwrap();
+        assert!((length(&t.ed, a, b) - value).abs() < 1e-6, "{side} -> {value}");
+        let r = drift_solver::radius_of(&t.ed.doc, arc).unwrap();
+        assert!((r - 8.0).abs() < 1e-6, "{side} -> {value}: R {r}");
     }
 }

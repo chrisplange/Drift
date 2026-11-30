@@ -2709,6 +2709,8 @@ pub struct ImportReport {
 
 /// Why a curve whose coordinates overflow (or aren't numbers) is left out.
 const TOO_LARGE: &str = "curves too large to draw";
+/// Texts with no size: a height of zero, negative or not a number (or no place to stand).
+pub(crate) const TEXT_NO_SIZE: &str = "TEXT (no size)";
 
 /// The largest coordinate an imported curve may have, in mm. Stray geometry far off (1e12
 /// and more) still comes in and is reported; near f64's limit the drawing's own sums and
@@ -3886,9 +3888,18 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
         ));
     }
 
+    // A text with no size (zero, negative or not a number) can't be drawn or saved: it is
+    // skipped and counted. `false` when it was.
     let add_text = |doc: &mut Document, t: &DxfText, layer: LayerId| {
+        if !SketchText::valid_height(t.height) || !t.at.is_finite() {
+            return false;
+        }
         let mut text = SketchText::new(t.text.clone(), t.at, t.height);
-        text.angle = t.angle.rem_euclid(360.0);
+        text.angle = if t.angle.is_finite() {
+            t.angle.rem_euclid(360.0)
+        } else {
+            0.0
+        };
         text.align = t.align;
         text.spacing = t.spacing.unwrap_or(SketchText::SPACING);
         text.wrap = t.wrap;
@@ -3897,11 +3908,17 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
         text.layer = layer;
         text.appearance.color = t.color;
         doc.set_text(id, text);
+        true
     };
     for t in &import.texts {
+        if !SketchText::valid_height(t.height) || !t.at.is_finite() {
+            *report.skipped.entry(TEXT_NO_SIZE.into()).or_insert(0) += 1;
+            continue;
+        }
         let layer = layer_of(doc, &t.layer, &mut report);
-        add_text(doc, t, layer);
-        report.texts += 1;
+        if add_text(doc, t, layer) {
+            report.texts += 1;
+        }
     }
 
     // Hatches: their boundaries (shared with the drawing's own curves where they coincide),
@@ -4130,14 +4147,19 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                 wrap: t.wrap.map(|w| w * insert.scale),
                 ..t.clone()
             };
+            if !SketchText::valid_height(placed.height) || !placed.at.is_finite() {
+                *report.skipped.entry(TEXT_NO_SIZE.into()).or_insert(0) += 1;
+                continue;
+            }
             let text_layer = if t.layer == "0" {
                 layer
             } else {
                 layer_of(doc, &t.layer, &mut report)
             };
-            add_text(doc, &placed, text_layer);
-            report.texts += 1;
-            block_text = true;
+            if add_text(doc, &placed, text_layer) {
+                report.texts += 1;
+                block_text = true;
+            }
         }
     }
     patterns.finish(doc, &mut report);
@@ -4438,6 +4460,63 @@ mod tests {
         assert_eq!(f.entities.len(), 3);
         assert!(close(at(&f.entities[1].shape, 0.0), DVec2::new(10.0, 5.0)));
         assert!(close(at(&f.entities[2].shape, 1.0), DVec2::new(30.0, 5.0)));
+    }
+
+    /// Texts with no size are skipped and counted, in model space and in blocks, and the
+    /// drawing saves and opens again (#568).
+    #[test]
+    fn texts_with_no_size_are_skipped_and_counted() {
+        let text = |t: &str, height: f64| DxfText {
+            layer: "0".into(),
+            text: t.into(),
+            at: DVec2::new(1.0, 2.0),
+            height,
+            angle: 0.0,
+            color: None,
+            align: TextAlign::Left,
+            spacing: None,
+            wrap: None,
+            font: TextFont::Sans,
+        };
+        let import = DxfImport {
+            texts: vec![
+                text("zero", 0.0),
+                text("negative", -2.0),
+                text("nan", f64::NAN),
+                text("infinite", f64::INFINITY),
+                text("kept", 2.5),
+            ],
+            blocks: vec![DxfBlock {
+                name: "B".into(),
+                label: "B".into(),
+                entities: Vec::new(),
+                texts: vec![text("in block", 2.0), text("flat", 0.0)],
+                hatches: Vec::new(),
+            }],
+            inserts: vec![DxfInsert {
+                block: "B".into(),
+                layer: "0".into(),
+                at: DVec2::new(10.0, 0.0),
+                angle: 0.0,
+                scale: 1.0,
+                mirror: false,
+            }],
+            ..Default::default()
+        };
+        let mut doc = Document::new();
+        let report = add_to_document(&mut doc, &import);
+        assert_eq!(
+            report.skipped.get(TEXT_NO_SIZE),
+            Some(&5),
+            "{:?}",
+            report.skipped
+        );
+        assert_eq!(report.texts, 2);
+        let mut kept: Vec<_> = doc.texts().map(|(_, t)| t.text.clone()).collect();
+        kept.sort();
+        assert_eq!(kept, ["in block", "kept"]);
+        let saved = crate::save(&doc, &crate::Metadata::default());
+        assert!(crate::load(&saved).is_ok());
     }
 
     #[test]

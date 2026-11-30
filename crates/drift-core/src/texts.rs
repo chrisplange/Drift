@@ -147,4 +147,23 @@ impl SketchText {
             appearance: Appearance::default(),
         }
     }
+
+    /// Whether `height` can be a text's height: positive and finite.
+    pub fn valid_height(height: f64) -> bool {
+        height > 0.0 && height.is_finite()
+    }
+
+    /// Put right what a file can't hold: a height that isn't positive and finite becomes
+    /// `height`, a bad line spacing the usual one, a bad wrap width no wrap.
+    pub(crate) fn mend(&mut self, height: f64) {
+        if !Self::valid_height(self.height) {
+            self.height = height;
+        }
+        if !(self.spacing > 0.0 && self.spacing.is_finite()) {
+            self.spacing = Self::SPACING;
+        }
+        if self.wrap.is_some_and(|w| !(w > 0.0 && w.is_finite())) {
+            self.wrap = None;
+        }
+    }
 }

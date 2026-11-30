@@ -2710,3 +2710,156 @@ fn e_result_depends_on_size_flung_centre_whatever_the_round_off() {
         )
     );
 }
+
+/// A shrunk plan's `extras`: 48 flags, those at `on` set.
+fn extras(on: &[usize]) -> Vec<bool> {
+    let mut out = vec![false; 48];
+    for &i in on {
+        out[i] = true;
+    }
+    out
+}
+
+/// K (fixed, #362): a drag the dragged point can't follow flings other geometry instead, in a
+/// frame one small step from the drag's start. Three lines from one point, the third
+/// horizontal with its far end fixed and the second parallel to it; the second's far end is
+/// dragged 0.49 up, and the shared point moved 358. (`small_drag_is_continuous_heavy`, seed
+/// 32; it passes on main since #489, and is kept as the cause's first case.)
+#[test]
+fn continuity_362_seed_32() {
+    let plan = Plan {
+        ops: vec![
+            Op::Step {
+                from: 0,
+                angle: 0,
+                len: 0,
+            },
+            Op::Step {
+                from: 0,
+                angle: 12,
+                len: 1,
+            },
+            Op::Step {
+                from: 0,
+                angle: 0,
+                len: 1,
+            },
+        ],
+        extras: extras(&[2, 5]),
+        fix: Some(11),
+        length: None,
+    };
+    let offset = DVec2::new(0.0, 0.49296783970832514);
+    explained(continuous(&plan, &Pick::Point(42), offset)).unwrap();
+}
+
+/// K (fixed, #362): two arcs and a line, the line's start on the first arc and that arc's
+/// start on the line and fixed. The line and the second arc are moved 0.39 down; the frame
+/// can't land, and the first arc's centre went out 274 (its radius 12 to 282). That arc has
+/// a dragged end, so no held-shape stop judged it. (`small_drag_is_continuous_heavy`, seed 34.)
+#[test]
+fn continuity_362_seed_34() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 3,
+                radius: 1,
+                sweep: 4,
+                ccw: true,
+            },
+            Op::OnArc {
+                arc: 0,
+                at: 15,
+                angle: 18,
+                len: 0,
+            },
+            Op::Arc {
+                from: 32,
+                angle: 1,
+                radius: 1,
+                sweep: 0,
+                ccw: false,
+            },
+        ],
+        extras: extras(&[3]),
+        fix: Some(7),
+        length: None,
+    };
+    let pick = Pick::Curves(2458043547849449814);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.0, -0.3856136008032266),
+    ))
+    .unwrap();
+}
+
+/// K (fixed, #362): a vertical line and a second line along it from the same point, its far
+/// end fixed and the vertical's far end on it. The vertical's far end is dragged 0.35 across;
+/// it can't go (Vertical holds it at x = 0), and the shared point drifted 88 up the line,
+/// which grew 10 to 98. Lengthening was never judged. (`small_drag_is_continuous_heavy`,
+/// seed 44.)
+#[test]
+fn continuity_362_seed_44() {
+    let plan = Plan {
+        ops: vec![
+            Op::Step {
+                from: 0,
+                angle: 18,
+                len: 1,
+            },
+            Op::Step {
+                from: 6,
+                angle: 18,
+                len: 0,
+            },
+        ],
+        extras: extras(&[0, 3]),
+        fix: Some(44),
+        length: None,
+    };
+    let offset = DVec2::new(0.3538489864837486, 0.0);
+    explained(continuous(&plan, &Pick::Point(10), offset)).unwrap();
+}
+
+/// K (fixed, #362): an arc with a line from its start to its centre, a vertical from the
+/// centre whose end is on that line, and a line from the arc's end tangent to it; the arc's
+/// start is fixed. The arc is moved 0.075 left; the frame can't land, and a line with a
+/// dragged end was crushed 15 to 0. (`small_drag_is_continuous_heavy`, seed 69.)
+#[test]
+fn continuity_362_seed_69() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 12,
+                radius: 0,
+                sweep: 1,
+                ccw: false,
+            },
+            Op::Close { from: 11, to: 55 },
+            Op::Step {
+                from: 28,
+                angle: 6,
+                len: 1,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: false,
+                len: 0,
+            },
+        ],
+        extras: extras(&[1, 7]),
+        fix: Some(27),
+        length: None,
+    };
+    let pick = Pick::Curves(4641844928173606864);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(-0.07504944408625547, 0.0),
+    ))
+    .unwrap();
+}

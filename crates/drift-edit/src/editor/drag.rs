@@ -660,7 +660,28 @@ impl Editor {
             turned_now |= turns;
             // (A pair turned round is refused at any pace, judged from the drag's start: see
             // `turns_pair`. Not a turn of `turns_held_shape`'s, which judges the pace after.)
-            ok = ok && !turns && !self.turns_pair(part);
+            let turned_pair = if ok && !turns {
+                self.turns_pair(part).map(|p| [p.a, p.b])
+            } else {
+                None
+            };
+            ok = ok && !turns && turned_pair.is_none();
+            if let Some(lines) = turned_pair
+                && !ablation::off(Switch::PairKeptFromLastFrame)
+            {
+                // (Tried once more from where the last frame that went left the part, judged
+                // as any frame: see `drag_from_last`.)
+                self.drag_solves += 2 * frame_solves() + length_left.0
+                    - frame.solves_left
+                    - frame.fold_solves_left
+                    - frame.length_solves_left;
+                length_left.0 = frame.length_solves_left;
+                ok = self.drag_from_last(&mut frame, to, offset, part, &now)
+                    && !self.breaks_held_shape(part, to, frame.bar)
+                    && !self.turns_held_shape(part, &now, delta.length(), stopped)
+                    && self.turns_pair(part).is_none()
+                    && self.kept_lengths(lines, &now);
+            }
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
                 - frame.fold_solves_left
@@ -1533,7 +1554,8 @@ impl Editor {
     /// equation (the sine of the angle error) is met at the angle and half a turn from it, so
     /// a solve may reach the pointer by turning a line of the pair end for end, squeezed
     /// through no length, and meet every row: the binding drag rule stops the drag at the last
-    /// frame that keeps it instead.
+    /// frame that keeps it instead, unless the frame tried once more from the last frame's
+    /// shape swings the pair round whole ([`drag_from_last`](Self::drag_from_last)).
     ///
     /// Judged against the drag's start, not the last frame: a pair's turn is the same wherever
     /// the part is moved or turned to, so a move about a corner or a part turned whole is not
@@ -1547,16 +1569,16 @@ impl Editor {
     /// ([`DragPart::unpinned`]) either: there the minimum-change steps reach the pointer only
     /// by turning the pair, where a move of the whole part would keep it, and whether that
     /// drag should stop is the owner's to decide (#344).
-    fn turns_pair(&self, part: &DragPart) -> bool {
+    fn turns_pair<'p>(&self, part: &'p DragPart) -> Option<&'p HeldPair> {
         if self.drag_to_a_place
             || self.typed_move
             || part.unpinned
             || ablation::off(Switch::PairWayRound)
         {
-            return false;
+            return None;
         }
         use std::f64::consts::{FRAC_PI_2, PI, TAU};
-        part.pairs.iter().any(|pair| {
+        part.pairs.iter().find(|pair| {
             let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
                 return false;
             };
@@ -1712,6 +1734,82 @@ impl Editor {
     /// nothing relates them to what is dragged.
     pub fn drag_pushed(&self) -> bool {
         self.drag_session.as_ref().is_some_and(|s| s.pushed)
+    }
+
+    /// Whether both lines of a pair (`lines`, their ends) are as long as the last frame that
+    /// went (`last`) left them, to within [`RIGID`] of their length: the pair was swung round
+    /// whole by [`drag_from_last`](Self::drag_from_last), as a crank carries its arms round.
+    /// Where a line of it was squeezed or stretched instead (a leg dragged past its corner, a
+    /// free line pushed past its end, its far end flung ahead), the drag stops (#344).
+    fn kept_lengths(&self, lines: [(EntityId, EntityId); 2], last: &Geometry) -> bool {
+        let was = |id: EntityId| {
+            last.points
+                .binary_search_by_key(&id, |&(p, _)| p)
+                .ok()
+                .map(|i| last.points[i].1)
+        };
+        lines.into_iter().all(|(a, b)| {
+            let (Some(la), Some(lb), Some(now)) = (was(a), was(b), self.line_vector((a, b))) else {
+                return false;
+            };
+            let before = la.distance(lb);
+            (now.length() - before).abs() <= RIGID * before.max(now.length())
+        })
+    }
+
+    /// A frame that turned a pair round ([`turns_pair`](Self::turns_pair)) tried once more
+    /// from where the last frame that went left the part (`last`, at offset `went` from the
+    /// drag's start), by the pointer's move since (`to - went`), in one solve (in halves where
+    /// that fails), then settled by the pointer as any frame (#344). Solved from the drag's
+    /// start, a frame past where the pair's turn is nearer flipped than kept goes to the
+    /// flipped shape (a crank turned 149° folded its rigid arm back on itself); from the last
+    /// shape, the pair goes on the way round it is. The caller judges the result as it judges
+    /// any frame, the pair's turn too: a pair that only turns round goes nowhere, and the drag
+    /// stops at the last frame that kept it. Frames that turned no pair never come here.
+    fn drag_from_last(
+        &mut self,
+        frame: &mut DragFrame<'_>,
+        to: DVec2,
+        went: DVec2,
+        part: &DragPart,
+        last: &Geometry,
+    ) -> bool {
+        let mut from = part.start.clone();
+        from.asked.clear();
+        for (id, p) in &mut from.points {
+            if let Ok(i) = last.points.binary_search_by_key(id, |&(q, _)| q) {
+                *p = last.points[i].1;
+            }
+        }
+        for (id, r) in &mut from.circles {
+            if let Ok(i) = last.circles.binary_search_by_key(id, |&(c, _)| c) {
+                *r = last.circles[i].1;
+            }
+        }
+        self.restore_geometry(&from);
+        frame.solves_left = frame_solves();
+        frame.unfinished_left = unfinished_work();
+        frame.fold_solves_left = frame_solves();
+        frame.fold_unfinished_left = unfinished_work();
+        frame.fold = false;
+        frame.wandered = 0;
+        frame.kept_wandered = 0;
+        frame.pushed = Pushed::default();
+        frame.bar = 0.0;
+        frame.first_bar = 0.0;
+        let delta = to - went;
+        if self.drag_frame(frame, delta, &from) {
+            if !ablation::off(Switch::SettleByThePointer) {
+                self.settle_by_the_pointer(frame, to, part);
+            }
+            return true;
+        }
+        if !frame.needs_solve {
+            return false;
+        }
+        self.restore_geometry(&from);
+        frame.pushed = Pushed::default();
+        self.drag_towards(frame, DVec2::ZERO, delta, &from, 0)
     }
 
     /// Move the geometry, as the drag found it (`start`), by `offset`. A move longer than a

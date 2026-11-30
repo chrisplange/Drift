@@ -5,7 +5,8 @@
 //!   residual the sine of the angle error, zero both ways round), so a solve may reach the
 //!   pointer by turning a line of the pair end for end. A pointer's frame that turns a pair
 //!   from the way round the drag found it is refused (`Editor::turns_pair`), and the drag stops
-//!   at the last frame that kept it. One pin is still ignored (`known failure: #344`): a free
+//!   at the last frame that kept it, unless the frame tried from the last frame's shape swings
+//!   the pair round whole, its lines' lengths kept (`Editor::drag_from_last`). One pin is still ignored (`known failure: #344`): a free
 //!   line dragged in 20 frames past its start, whose frame at exactly no length flings the
 //!   start 2 mm for 1 mm of pointer, the pair still the way round it began.
 //! - **Guards** (pass on main): drags and typed moves main gets right that a fix must not

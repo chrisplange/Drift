@@ -1081,4 +1081,50 @@ mod tests {
         assert_eq!(index.select_in_rect(&part, false), vec![lone]);
         assert_eq!(index.select_in_rect(&part, true), vec![line, lone]);
     }
+
+    #[test]
+    #[ignore = "#578: shapes out to infinity panic the scene index"]
+    fn shapes_out_to_infinity_or_nan_still_index() {
+        // Bulk loading sorts by envelope centres: one from -inf to inf, or with NaN in it,
+        // has no order. Enough entries that the tree is split.
+        let (inf, nan) = (f64::INFINITY, f64::NAN);
+        let shapes: Vec<Shape> = (0..40)
+            .map(|k| {
+                let y = f64::from(k);
+                match k % 4 {
+                    0 => Shape::Line {
+                        a: v(-inf, y),
+                        b: v(inf, y),
+                    },
+                    1 => Shape::Line {
+                        a: v(nan, y),
+                        b: v(0.0, nan),
+                    },
+                    2 => Shape::Circle {
+                        center: v(1e308, y),
+                        radius: 1e308,
+                    },
+                    _ => Shape::Line {
+                        a: v(0.0, y),
+                        b: v(10.0, y),
+                    },
+                }
+            })
+            .collect();
+        let entries: Vec<Entry> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Entry {
+                id: EntityId(i as u32),
+                envelope: envelope(s),
+            })
+            .collect();
+        let tree = RTree::bulk_load(entries);
+        // The ordinary lines are still found where they are.
+        let near = AABB::from_corners([1.0, 2.5], [2.0, 3.5]);
+        assert!(
+            tree.locate_in_envelope_intersecting(near)
+                .any(|e| e.id == EntityId(3))
+        );
+    }
 }

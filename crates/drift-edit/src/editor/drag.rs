@@ -117,7 +117,8 @@ const SHAPE_HOLD: f64 = 10.0;
 /// from a fixed point shortens it `D / d` times as fast as the pointer moves), and a drag of
 /// those goes both ways up to this advantage. The escape it stops is faster still (#278: the
 /// pin's line, 200 times the pointer), and a hundredfold is what `small_drag_is_continuous`
-/// allows a small drag to move anything.
+/// allows a small drag to move anything. A drag that can't land changes no curve's size, held
+/// or not, faster than this either (see [`Editor::flings_shape`], #362).
 const LINE_HOLD: f64 = 100.0;
 
 /// A line a drag doesn't move, shortened to this share of its length as the drag began, has

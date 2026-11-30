@@ -136,6 +136,8 @@ SECTIONS = [
          "#526: a line of set length mirrored in one frame (94 corpus drags), an arc's sweep 206.5° to 63.1°; two frames solved from the start land either side of a fold. The owner's decision of 2026-11-29: the stop holds"),
         ("unlanded-radius-hold", "A drag that doesn't land doesn't change a held radius by more than `SHAPE_HOLD` = 10 times the pointer's move", "`breaks_held_shape`",
          "#278: a centre sliding out along its radius grew the round 8 to 52.6 for a drag of 0.08"),
+        ("flung-shape-stop", "A drag that doesn't land doesn't change the length of any line, or the radius of any arc or circle, of the part by more than `LINE_HOLD` = 100 times the pointer's move: held or not, a line or arc with a dragged end too, longer or shorter", "`breaks_held_shape`, `flings_shape`",
+         "#362: one small frame from the start, the solve flung what the dragged point couldn't pull (a line grown 10 to 98 for a drag of 0.35, an arc with a dragged end 12 to 282 for 0.39, a line with a dragged end crushed 15 to 0 for 0.075). A lever's far end may still go a thousand times as far: its lengths don't change"),
     ]),
 ]
 

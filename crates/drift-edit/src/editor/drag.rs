@@ -332,6 +332,21 @@ struct DragPart {
     /// Its lines that the drag doesn't move (neither end), and where each one's ends were as
     /// the drag found them (see [`Editor::breaks_held_shape`]).
     held_lines: Vec<(EntityId, DVec2, DVec2)>,
+    /// Its Parallel, Perpendicular and Angle pairs whose lines both had a way round as the
+    /// drag found them, each with the way round it found them (see [`Editor::turns_pair`]).
+    pairs: Vec<HeldPair>,
+}
+
+/// A pair of lines a Parallel, Perpendicular or Angle relation holds, as a drag found it: the
+/// ends of each line, how long each was, and the signed turn from the first line's direction
+/// to the second's (radians, in (-π, π]). The relation's equation is met either way round
+/// (#344): the drag keeps the way round it found (see [`Editor::turns_pair`]).
+#[derive(Clone)]
+struct HeldPair {
+    a: (EntityId, EntityId),
+    b: (EntityId, EntityId),
+    lengths: (f64, f64),
+    turn: f64,
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -643,7 +658,9 @@ impl Editor {
             });
             let turns = ok && self.turns_held_shape(part, &now, delta.length(), stopped);
             turned_now |= turns;
-            ok = ok && !turns;
+            // (A pair turned round is refused at any pace, judged from the drag's start: see
+            // `turns_pair`. Not a turn of `turns_held_shape`'s, which judges the pace after.)
+            ok = ok && !turns && !self.turns_pair(part);
             self.drag_solves += 2 * frame_solves() + length_left.0
                 - frame.solves_left
                 - frame.fold_solves_left
@@ -735,6 +752,18 @@ impl Editor {
             s.revision = revision;
         }
         ok
+    }
+
+    /// Run `f` as a move by a typed offset (a modal move's typed dX, dY or distance): its drags
+    /// are pointer frames in all but one thing, they keep no Parallel, Perpendicular or Angle
+    /// pair's way round (#344, see [`turns_pair`](Self::turns_pair)), since the offset typed
+    /// may put a pair the other way round outright. (A move to a typed place,
+    /// [`drag_to`](Self::drag_to), keeps none either.)
+    pub fn as_typed<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.typed_move, true);
+        let out = f(self);
+        self.typed_move = was;
+        out
     }
 
     /// [`drag`](Self::drag) to a place that was typed or worked out (a point's coordinates or
@@ -923,6 +952,7 @@ impl Editor {
                 free_dragged: Vec::new(),
                 held_radii: Vec::new(),
                 held_lines: Vec::new(),
+                pairs: Vec::new(),
             })
             .collect();
         for id in &reasons {
@@ -1108,6 +1138,7 @@ impl Editor {
             }
         }
         let mut coincident = Vec::new();
+        let mut pairs = Vec::new();
         for (_, c) in part
             .constraints
             .iter()
@@ -1120,9 +1151,30 @@ impl Editor {
                 Constraint::FixX { point, .. } => fixed.entry(point).or_default()[0] = true,
                 Constraint::FixY { point, .. } => fixed.entry(point).or_default()[1] = true,
                 Constraint::Coincident { a, b } => coincident.push((a, b)),
+                Constraint::Parallel { a, b }
+                | Constraint::Perpendicular { a, b }
+                | Constraint::Angle { a, b, .. } => pairs.push((a, b)),
                 _ => {}
             }
         }
+        part.pairs = pairs
+            .into_iter()
+            .filter_map(|(la, lb)| {
+                let ends = |line: EntityId| match self.doc.get(line).map(|e| e.kind) {
+                    Some(EntityKind::Line { a, b }) => Some((a, b)),
+                    _ => None,
+                };
+                let (a, b) = (ends(la)?, ends(lb)?);
+                let (u, v) = (self.line_vector(a)?, self.line_vector(b)?);
+                // (A line no longer than a flattened curve's error has no way round to keep.)
+                (u.length() > NO_WAY_ROUND && v.length() > NO_WAY_ROUND).then(|| HeldPair {
+                    a,
+                    b,
+                    lengths: (u.length(), v.length()),
+                    turn: u.perp_dot(v).atan2(u.dot(v)),
+                })
+            })
+            .collect();
         // (Coincident points share their coordinates: what fixes one fixes all it is joined to.)
         let mut changed = true;
         while changed {
@@ -1468,6 +1520,53 @@ impl Editor {
             }
         }
         turned && !self.moved_rigidly(part, &was) && !self.at_its_start(part)
+    }
+
+    /// The vector from a line's first end to its second, where they are.
+    fn line_vector(&self, (a, b): (EntityId, EntityId)) -> Option<DVec2> {
+        Some(self.doc.point(b).ok()? - self.doc.point(a).ok()?)
+    }
+
+    /// Whether this frame turned one of `part`'s Parallel, Perpendicular or Angle pairs
+    /// ([`DragPart::pairs`]) the other way round (#344): the signed turn from its first line
+    /// to its second more than a quarter turn from the one the drag found. The relation's
+    /// equation (the sine of the angle error) is met at the angle and half a turn from it, so
+    /// a solve may reach the pointer by turning a line of the pair end for end, squeezed
+    /// through no length, and meet every row: the binding drag rule stops the drag at the last
+    /// frame that keeps it instead.
+    ///
+    /// Judged against the drag's start, not the last frame: a pair's turn is the same wherever
+    /// the part is moved or turned to, so a move about a corner or a part turned whole is not
+    /// read as a flip, and a frame that comes home always keeps it. Dragged lines and held
+    /// ones alike. Not where a line of the pair has no way round left
+    /// ([`NO_WAY_ROUND`], [`SQUEEZED_SHUT`] of its length as the drag began).
+    ///
+    /// Not for a move to a typed place ([`Editor::drag_to`]: a nudge, typed coordinates, a
+    /// typed angle, the AI link) or by a typed offset ([`Editor::as_typed`]), which may name a place the
+    /// other way round outright. Not for a move of curves in a part nothing pins
+    /// ([`DragPart::unpinned`]) either: there the minimum-change steps reach the pointer only
+    /// by turning the pair, where a move of the whole part would keep it, and whether that
+    /// drag should stop is the owner's to decide (#344).
+    fn turns_pair(&self, part: &DragPart) -> bool {
+        if self.drag_to_a_place
+            || self.typed_move
+            || part.unpinned
+            || ablation::off(Switch::PairWayRound)
+        {
+            return false;
+        }
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        part.pairs.iter().any(|pair| {
+            let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
+                return false;
+            };
+            let open = |d: DVec2, began: f64| d.length() > NO_WAY_ROUND.max(SQUEEZED_SHUT * began);
+            if !open(u, pair.lengths.0) || !open(v, pair.lengths.1) {
+                return false;
+            }
+            let turn = u.perp_dot(v).atan2(u.dot(v));
+            ((turn - pair.turn + PI).rem_euclid(TAU) - PI).abs() > FRAC_PI_2
+        })
     }
 
     /// Whether this frame put every point of `part` back where the drag found it, within

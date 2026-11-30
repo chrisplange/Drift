@@ -125,6 +125,9 @@ pub enum Switch {
     LengthTry,
     /// A frame that turns a held line or arc round against the last frame is refused (#526).
     TurnedFromLastFrame,
+    /// A pointer's frame that turns a Parallel, Perpendicular or Angle pair the other way
+    /// round from the drag's start is refused (#344).
+    PairWayRound,
     /// The whole of `breaks_held_shape`.
     HeldShapeStop,
     /// An arc or circle the drag doesn't move never grows.
@@ -154,7 +157,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 64] = [
+    pub const ALL: [Switch; 65] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -207,6 +210,7 @@ impl Switch {
         Switch::FoldTry,
         Switch::LengthTry,
         Switch::TurnedFromLastFrame,
+        Switch::PairWayRound,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
         Switch::CrushedLineStop,
@@ -276,6 +280,7 @@ impl Switch {
             Switch::FoldTry => "fold-try",
             Switch::LengthTry => "length-try",
             Switch::TurnedFromLastFrame => "turned-from-last-frame",
+            Switch::PairWayRound => "pair-way-round",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",

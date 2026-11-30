@@ -236,6 +236,48 @@ fn grab_follows_the_pointer_and_confirms_in_one_undo_step() {
     assert_eq!(ends(&ed, pts), [v(0.0, 0.0), v(10.0, 0.0)]);
 }
 
+/// A modal move by a typed offset is a move to a typed place (#344): it may turn a Parallel,
+/// Perpendicular or Angle pair round, as a nudge may, where the pointer's drag stops at the
+/// last frame that keeps it. A cap on a leg kept square to a fixed line, moved 8 down past the
+/// corner by typing.
+#[test]
+fn a_typed_grab_may_turn_a_pair_round() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 0.0));
+    let b = ed.doc.add_point(v(10.0, 0.0));
+    let c = ed.doc.add_point(v(10.0, 5.0));
+    let d = ed.doc.add_point(v(15.0, 5.0));
+    let base = ed.doc.add_line(a, b).unwrap();
+    let leg = ed.doc.add_line(b, c).unwrap();
+    let cap = ed.doc.add_line(c, d).unwrap();
+    ed.commit("Setup");
+    use drift_core::Constraint;
+    ed.add_constraints(
+        "Relations",
+        &[
+            Constraint::Fix {
+                point: a,
+                at: v(0.0, 0.0),
+            },
+            Constraint::Fix {
+                point: b,
+                at: v(10.0, 0.0),
+            },
+            Constraint::Perpendicular { a: base, b: leg },
+        ],
+    )
+    .unwrap();
+    ed.selection = [cap].into();
+    let mut tool = SelectTool::default();
+    grab(&mut ed, &mut tool, v(12.0, 5.0));
+    tool.set_typed([Some(0.0), Some(-8.0)]);
+    let p = ptr(&ed, &tool, v(12.0, 5.0));
+    tool.commit_typed(&p, &mut ed);
+    let end = ed.doc.point(c).unwrap();
+    assert!(end.distance(v(10.0, -3.0)) < 1e-6, "moved to {end}");
+}
+
 #[test]
 fn grab_takes_axis_locks_and_typed_offsets() {
     let (mut ed, pts) = grab_fixture();

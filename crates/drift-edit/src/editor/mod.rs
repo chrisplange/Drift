@@ -161,6 +161,10 @@ pub struct Editor {
     /// The drag call in hand moves to a place that was typed or worked out, not one the
     /// pointer went to (see `Editor::drag_to`).
     pub(crate) drag_to_a_place: bool,
+    /// The drags in hand are a move by a typed offset ([`Editor::as_typed`]): they keep no
+    /// Parallel, Perpendicular or Angle pair's way round (#344), and are otherwise pointer
+    /// frames.
+    pub(crate) typed_move: bool,
     /// Whether a drag never tries a frame with the fold steps (for the tests: a drag as it
     /// was without).
     pub(crate) drag_no_fold: bool,

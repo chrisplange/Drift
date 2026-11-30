@@ -1,17 +1,20 @@
 //! #344: a drag should keep each Parallel, Perpendicular and Angle pair the way round it
 //! started, and never fling geometry doing it.
 //!
-//! - **Pins** (ignored, `known failure: #344`): what #344's fix must do. The angle equation is
-//!   undirected (its residual the sine of the angle error, zero both ways round), so a big step
-//!   that turns a line past square to its partner heads for the other root.
-//! - **Guards** (run normally, pass on main): drags and typed moves main gets right that a fix
-//!   must not break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
+//! - **Pins** (the issue's): what #344's fix does. The angle equation is undirected (its
+//!   residual the sine of the angle error, zero both ways round), so a solve may reach the
+//!   pointer by turning a line of the pair end for end. A pointer's frame that turns a pair
+//!   from the way round the drag found it is refused (`Editor::turns_pair`), and the drag stops
+//!   at the last frame that kept it. One pin is still ignored (`known failure: #344`): a free
+//!   line dragged in 20 frames past its start, whose frame at exactly no length flings the
+//!   start 2 mm for 1 mm of pointer, the pair still the way round it began.
+//! - **Guards** (pass on main): drags and typed moves main gets right that a fix must not
+//!   break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
 //!   (directed angle rows in every solve, `d30c126`) broke all seven, and refused the commit
 //!   in `drift-solver`'s `a_commit_may_turn_a_pair_round`. The second (directed rows in drags
 //!   only, with a stop rule, `0802570`) kept typed moves and nudges as main has them but broke
-//!   the five drag guards: lines flung or stretched, a linkage jumping, a sliver refused.
-//!   Keeping a way round needs the drag to follow its path from the start (the solver audit's
-//!   PR 5), not one step at a time.
+//!   the five drag guards: lines flung or stretched, a linkage jumping, a sliver refused. The
+//!   fix leaves the solve alone and judges each frame's result instead.
 //!
 //! ```text
 //! cargo test --release -p drift-edit --lib drag_props::ways_round -- --include-ignored
@@ -108,7 +111,6 @@ fn angle_pair() -> Built {
 /// A fixed line and a free line parallel to it, its length kept, dragged by its end 30 to the
 /// left (past its start, 10 away).
 #[test]
-#[ignore = "known failure: #344"]
 fn parallel_344_pair_keeps_its_way_round_on_a_big_drag() {
     keeps_its_way_round(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 1);
 }
@@ -116,7 +118,6 @@ fn parallel_344_pair_keeps_its_way_round_on_a_big_drag() {
 /// As the Parallel case, square: a free line perpendicular to a fixed one, its length kept,
 /// dragged by its end 30 down (past its start, 10 below it).
 #[test]
-#[ignore = "known failure: #344"]
 fn perpendicular_344_pair_keeps_its_way_round_on_a_big_drag() {
     keeps_its_way_round(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 1);
 }
@@ -124,7 +125,6 @@ fn perpendicular_344_pair_keeps_its_way_round_on_a_big_drag() {
 /// As the Parallel case, at 45°: a free line at a 45° Angle to a fixed one, its length kept,
 /// dragged by its end 20 left and 20 down (past its start, 10 away).
 #[test]
-#[ignore = "known failure: #344"]
 fn angle_344_pair_keeps_its_way_round_on_a_big_drag() {
     keeps_its_way_round(angle_pair(), 3, DVec2::new(-20.0, -20.0), 1);
 }
@@ -132,21 +132,18 @@ fn angle_344_pair_keeps_its_way_round_on_a_big_drag() {
 /// The Parallel drag in 40 small steps: each frame solves from the drag's start, so the way
 /// round is the one the drag began with however the pointer got there.
 #[test]
-#[ignore = "known failure: #344"]
 fn parallel_344_pair_keeps_its_way_round_in_many_steps() {
     keeps_its_way_round(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 40);
 }
 
 /// The Perpendicular drag in 40 small steps.
 #[test]
-#[ignore = "known failure: #344"]
 fn perpendicular_344_pair_keeps_its_way_round_in_many_steps() {
     keeps_its_way_round(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 40);
 }
 
 /// The Angle drag in 40 small steps.
 #[test]
-#[ignore = "known failure: #344"]
 fn angle_344_pair_keeps_its_way_round_in_many_steps() {
     keeps_its_way_round(angle_pair(), 3, DVec2::new(-20.0, -20.0), 40);
 }
@@ -157,7 +154,6 @@ fn angle_344_pair_keeps_its_way_round_in_many_steps() {
 /// corner and follows the pointer. It should stop at the corner, never past it and never off
 /// on the far side (a first attempt put the end at (10, 9.04) for a drag of 6 down).
 #[test]
-#[ignore = "known failure: #344"]
 fn a_leg_dragged_past_its_corner_stops_there() {
     let v = DVec2::new;
     let sketch = Sketch {
@@ -204,7 +200,7 @@ fn a_leg_dragged_past_its_corner_stops_there() {
 /// pointer position), so the drag should stop with the end at the start: never flung, never
 /// the other way round. With the start fixed, the same.
 #[test]
-#[ignore = "known failure: #344"]
+#[ignore = "known failure: #344 (the start flung at the zero-length frame, the pair kept)"]
 fn a_free_line_dragged_past_its_start_stops_there() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
@@ -273,7 +269,6 @@ fn a_typed_move_may_turn_a_pair_round() {
 /// attempt flung R 19 to 29 mm ahead of Q, a different place for each pointer position. The
 /// drag should stop with Q short of R.
 #[test]
-#[ignore = "known failure: #344"]
 fn a_pair_the_solve_turns_stops_the_drag_too() {
     let v = DVec2::new;
     let sketch = Sketch {
@@ -312,7 +307,6 @@ fn a_pair_the_solve_turns_stops_the_drag_too() {
 /// free, and a leg S→U of kept length square to the fixed line. Dragging U can take the leg
 /// along whole, while T→S would have to turn round or have T flung: the drag should stop.
 #[test]
-#[ignore = "known failure: #344"]
 fn a_second_pair_turned_by_the_solve_stops_the_drag() {
     let v = DVec2::new;
     let sketch = Sketch {
@@ -372,7 +366,6 @@ fn a_nudge_may_turn_a_pair_round() {
 /// its other end ends should change a little when the pointer does. Main turns the pair round
 /// and moves the end by jumps; a first attempt jumped it 6 mm for 0.25 mm of pointer.
 #[test]
-#[ignore = "known failure: #344"]
 fn a_free_line_past_its_start_moves_continuously() {
     let v = DVec2::new;
     let sketch = Sketch {

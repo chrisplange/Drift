@@ -3340,6 +3340,61 @@
    ]
   }
  },
+ "flung-shape-stop": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 0,
+   "refusals_differ": 0,
+   "cases": [],
+   "cost": {
+    "solves": 1651536,
+    "refused": 3553,
+    "cap": 78683
+   },
+   "shards_broke": []
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::seeds::continuity_362_seed_34",
+    "drag_props::seeds::continuity_362_seed_44",
+    "drag_props::seeds::continuity_362_seed_69"
+   ]
+  }
+ },
  "refused-again": {
   "corpus": {
    "drags": 9580,

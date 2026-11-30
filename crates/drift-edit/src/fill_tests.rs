@@ -697,12 +697,18 @@ fn deleting_part_of_an_outline_with_no_area_left_drops_the_fill() {
     let mut ed = Editor::new(Document::new());
     let (_, sides) = plate(&mut ed);
     let id = area_fill_at(&mut ed, v(5.0, 5.0));
+    let kept = attached(&ed);
     ed.selected_fills.clear();
     ed.selection = [sides[1]].into();
     ed.delete_selection_with(&[]);
     assert!(ed.doc.fill(id).is_none());
     assert!(ed.undo());
     assert!(close(found(&mut ed, id).0, 800.0));
+    assert_eq!(
+        attached(&ed),
+        kept,
+        "the dropped fill's stored outline after undo"
+    );
 }
 
 /// The lower half of a circle, its diameter, and a lock: a curve from the arc's end back
@@ -1421,6 +1427,7 @@ fn deleting_the_big_square_keeps_the_corner_hatch() {
     let (_, big, small) = nested_squares(&mut ed);
     let l_shape = ed.add_fill_at(v(25.0, 25.0)).unwrap();
     let corner = ed.add_fill_at(v(75.0, 75.0)).unwrap();
+    let kept = attached(&ed);
     ed.selection = big.iter().copied().collect();
     ed.selected_fills.clear();
     ed.delete_selection_with(&[]);
@@ -1453,6 +1460,7 @@ fn deleting_the_big_square_keeps_the_corner_hatch() {
     assert!(ed.undo());
     assert!(close(found(&mut ed, l_shape).0, 7500.0));
     assert!(close(found(&mut ed, corner).0, 2500.0));
+    assert_eq!(attached(&ed), kept, "the stored outlines after undo");
 }
 
 #[test]
@@ -1772,6 +1780,7 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     let other = ed.add_fill_at(v(110.0, 5.0)).unwrap();
     assert!(close(found(&mut ed, plate_fill).0, 800.0));
     assert!(close(found(&mut ed, other).0, 200.0));
+    let at_start = attached(&ed);
 
     // Drag the plate's corner (5 a frame): the plate's fill follows each frame, the other
     // is kept.
@@ -1793,6 +1802,7 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     assert!(ed.commit("Drag"));
     assert!(close(found(&mut ed, plate_fill).0, 950.0));
     assert!(close(found(&mut ed, other).0, 200.0));
+    let after_first = attached(&ed);
 
     // Drag the other outline's corner (outside the plate): only its fill changes.
     ed.doc.begin();
@@ -1807,10 +1817,21 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     );
     assert!(ed.undo());
     assert!(close(found(&mut ed, other).0, 200.0));
+    assert_eq!(
+        attached(&ed),
+        after_first,
+        "the stored outlines after the second undo"
+    );
     assert!(ed.undo());
     assert!(close(found(&mut ed, plate_fill).0, 800.0));
+    assert_eq!(
+        attached(&ed),
+        at_start,
+        "the stored outlines after the first undo"
+    );
     assert!(ed.redo());
     assert!(close(found(&mut ed, plate_fill).0, 950.0));
+    assert_eq!(attached(&ed), after_first, "the stored outlines after redo");
 }
 
 /// #201: a ring (a circle inside another, lower, not concentric) filled with the Fill tool,

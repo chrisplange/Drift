@@ -1162,10 +1162,9 @@ impl SelectTool {
                             ed.selection.extend(set);
                             ed.set_active(active_pick(ed, id));
                         }
-                        // An opening slides along its wall.
-                        if let Some(o) = ed.opening_of(id)
-                            && ed.selected_openings().len() == 1
-                            && ed.selection == ed.opening_pick_set(o)
+                        // An opening slides along its wall (picked by a click or a box: its
+                        // points and the walls' parts round it don't move themselves).
+                        if let Some(o) = ed.opening_moved_alone()
                             && let Some(op) = ed.doc.opening(o)
                             && let Some(host) = ed.opening_host(op.wall, op.seg)
                             && let Some((u0, _)) = ed.opening_span(o)
@@ -1774,6 +1773,14 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
             ed.selection = set;
             ed.selected_fills.clear();
             ed.selected_region = None;
+            // The segment clicked is the active one: its temporary dimensions show.
+            let nearest = ed
+                .wall_curves(w)
+                .into_iter()
+                .filter_map(|c| Some((c, drift_geom::distance(&ed.doc.shape(c)?, p.raw))))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(c, _)| c);
+            ed.set_active(nearest);
         }
         ed.sync_group_fills();
         return;

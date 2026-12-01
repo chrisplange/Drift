@@ -280,3 +280,92 @@ fn a_new_note_left_empty_goes_with_the_step_that_placed_it() {
     assert!(notes(&h).is_empty());
     assert_eq!(depth(&h), before);
 }
+
+/// A plain text's bold and italic, as a note's (#502): Ctrl+B and Ctrl+I while typing it, a
+/// step each, and the inspector's buttons.
+#[test]
+fn a_plain_text_is_made_bold_and_italic_while_typing_and_from_the_inspector() {
+    let Some(mut h) = harness() else { return };
+    let text = |h: &Harness<'_, DriftApp>, id| {
+        h.state()
+            .drawing
+            .editor
+            .doc
+            .text(id)
+            .cloned()
+            .expect("the text")
+    };
+    h.key_press_modifiers(EguiModifiers::SHIFT, Key::T);
+    h.run();
+    click_world(&mut h, DVec2::new(-60.0, 10.0));
+    h.run();
+    let id = h
+        .state()
+        .drawing
+        .editor
+        .editing_text
+        .expect("typing in place");
+    h.event(Event::Text("HELLO".into()));
+    h.run();
+    let before = depth(&h);
+    let plain_width = h.state().drawing.editor.text_outline(id).unwrap().bounds;
+
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::I);
+    h.run();
+    let t = text(&h, id);
+    assert!(t.bold && t.italic, "{t:?}");
+    assert_eq!(t.text, "HELLO", "the keys typed nothing");
+    assert_eq!(depth(&h), before + 2, "a step each");
+    assert_eq!(
+        h.state().drawing.editor.editing_text,
+        Some(id),
+        "still typing"
+    );
+    let bold = h.state().drawing.editor.text_outline(id).unwrap().bounds;
+    assert!(
+        bold.max.x - bold.min.x > plain_width.max.x - plain_width.min.x,
+        "bold letters are wider: {bold:?} {plain_width:?}"
+    );
+    // Typing after it is a step of its own.
+    h.event(Event::Text("!".into()));
+    h.run();
+    assert_eq!(text(&h, id).text, "HELLO!");
+    assert_eq!(depth(&h), before + 3);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    assert!(!text(&h, id).bold, "Ctrl+B again: not bold");
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.editor.editing_text, None);
+
+    // Undo steps back through them: bold again, the typing, italic, bold.
+    h.state_mut().undo();
+    h.run();
+    assert!(text(&h, id).bold);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(text(&h, id).text, "HELLO");
+    h.state_mut().undo();
+    h.run();
+    assert!(!text(&h, id).italic && text(&h, id).bold);
+    h.state_mut().undo();
+    h.run();
+    let t = text(&h, id);
+    assert!(!t.bold && !t.italic && t.text == "HELLO", "{t:?}");
+
+    // The inspector's buttons set them too.
+    h.state_mut().drawing.editor.selected_texts = [id].into();
+    h.run();
+    h.get_by_label("B").click();
+    h.run();
+    assert!(text(&h, id).bold, "the inspector's B");
+    h.get_by_label("I").click();
+    h.run();
+    assert!(text(&h, id).italic, "the inspector's I");
+    h.state_mut().undo();
+    h.run();
+    assert!(!text(&h, id).italic && text(&h, id).bold, "a step each");
+}

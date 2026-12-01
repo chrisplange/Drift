@@ -431,6 +431,10 @@ impl Editor {
                 } else {
                     self.wall_edit()
                 };
+                // Openings stay where they are while one end of their segment moves.
+                if let WallEdit::Moved(moved, _) = &edit {
+                    self.keep_openings_in_place(Some(moved));
+                }
                 let fast = match &edit {
                     WallEdit::Moved(moved, _) => {
                         drift_geom::walls::regenerate_moved_with(&mut self.doc, moved, joins)
@@ -476,6 +480,7 @@ impl Editor {
     ) -> drift_geom::walls::Report {
         self.normalize_walls();
         self.reseat_openings();
+        self.keep_openings_in_place(None);
         let report = drift_geom::walls::regenerate_with(&mut self.doc, joins);
         self.follow_openings(None);
         report

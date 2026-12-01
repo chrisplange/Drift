@@ -2242,6 +2242,47 @@ fn perf_join_marker_on_another_layers_point() {
     report("Join marker on another layer's point (200k points)", t);
 }
 
+/// #84 / #368: a large import (900 cells, 450 fills crossed by long grid lines) commits and
+/// finds its fills' areas within budget: each fill's area is looked up, not found by going
+/// through every area or every curve. The correctness half runs in the normal suite
+/// (`fill_tests::large_import_commits_with_its_fills_found`); the budget lives here because
+/// a wall-clock assert fails whenever the machine is busy.
+#[test]
+#[ignore = "perf baseline: run with --ignored --nocapture"]
+fn perf_large_import_commit_budget() {
+    let took = crate::fill_tests::large_import_committed();
+    report(
+        "large import commit + fill_shapes",
+        once(took.as_secs_f64() * 1e3),
+    );
+    // Debug-build budget.
+    assert!(
+        took < Duration::from_secs(10),
+        "committing the import took {took:?}"
+    );
+}
+
+/// #202 / #368: 1000 filled rectangles moved at once (making them all shapes) commit within
+/// budget, and so does a later edit away from them: shapes the edit didn't touch aren't
+/// found again, and nothing is found over the whole drawing per shape. The correctness half
+/// runs in the normal suite (`fill_tests::many_filled_rectangles_moved_at_once_become_shapes`).
+#[test]
+#[ignore = "perf baseline: run with --ignored --nocapture"]
+fn perf_many_filled_rectangles_commit_budget() {
+    let (moved, small) = crate::fill_tests::many_filled_rectangles_made_shapes();
+    report(
+        "1000 filled rectangles, move all",
+        once(moved.as_secs_f64() * 1e3),
+    );
+    report(
+        "1000 filled rectangles, later edit",
+        once(small.as_secs_f64() * 1e3),
+    );
+    // Debug-build budgets (it took 8 s and 3.7 s before the #202 rework).
+    assert!(moved < Duration::from_secs(4), "{moved:?}");
+    assert!(small < Duration::from_secs(2), "{small:?}");
+}
+
 /// #370: a sheet of cells with area fills (their sides run past the corners, so they make no
 /// shapes), many kept whole across the long lines crossing them, with every curve moved:
 /// how long the areas and the fills' following take after each move, how long the frame's

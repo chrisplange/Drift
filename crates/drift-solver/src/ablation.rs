@@ -133,10 +133,10 @@ pub enum Switch {
     /// A pair turned by a line of it squeezed through no length at the pointer's pace goes
     /// (#344, the owner's ruling 1).
     PairSqueezeAtPace,
-    /// A move of curves in a part nothing pins whose frame turned a pair round is moved whole
-    /// by the pointer's way instead (#344, the owner's ruling 2); thrown, such a part's pairs
+    /// A move of curves in a part nothing pins whose frame turned a pair round carries what
+    /// the dragged curves hold along whole by the pointer's way instead (#344, the owner's ruling 2); thrown, such a part's pairs
     /// are not judged at all.
-    PairFreePartMovedWhole,
+    PairFreePartCarried,
     /// The whole of `breaks_held_shape`.
     HeldShapeStop,
     /// An arc or circle the drag doesn't move never grows.
@@ -222,7 +222,7 @@ impl Switch {
         Switch::PairWayRound,
         Switch::PairKeptFromLastFrame,
         Switch::PairSqueezeAtPace,
-        Switch::PairFreePartMovedWhole,
+        Switch::PairFreePartCarried,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
         Switch::CrushedLineStop,
@@ -295,7 +295,7 @@ impl Switch {
             Switch::PairWayRound => "pair-way-round",
             Switch::PairKeptFromLastFrame => "pair-kept-from-last-frame",
             Switch::PairSqueezeAtPace => "pair-squeeze-at-pace",
-            Switch::PairFreePartMovedWhole => "pair-free-part-moved-whole",
+            Switch::PairFreePartCarried => "pair-free-part-carried",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",

@@ -301,8 +301,9 @@ fn pair_turns(built: &Built) -> Vec<f64> {
 /// pointer only by turning a pair (the owner's ruling 2 on #344: a third way that keeps the
 /// pair and still follows the pointer). The case is `free_move_is_accepted_heavy` seed 12 as
 /// shrunk with the exemption for such parts lifted and the frame refused: a Perpendicular
-/// pair turned round by a move of 14 down in 2 frames. Moved whole instead, the part follows
-/// the pointer, every pair the way round it began, and no frame is refused.
+/// pair turned round by a move of 14 down in 2 frames. With what the dragged curves hold
+/// carried along whole instead, the part follows the pointer, every pair the way round it
+/// began, and no frame is refused.
 #[test]
 fn a_free_part_moved_by_a_curve_keeps_its_pairs() {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};

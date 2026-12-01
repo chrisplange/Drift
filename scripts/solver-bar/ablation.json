@@ -3146,8 +3146,8 @@
    },
    "newly_failing": 5,
    "newly_passing": 0,
-   "moved": 6,
-   "refusals_differ": 7,
+   "moved": 3,
+   "refusals_differ": 4,
    "cases": [
     "linkage-bell-crank e15c long-se: ok -> W",
     "linkage-toggle e8c long-ne: ok -> W",
@@ -3162,10 +3162,10 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "9668534",
+    "commit": "468b732",
     "cost": {
-     "solves": 1651746,
-     "refused": 5169,
+     "solves": 1651625,
+     "refused": 5104,
      "cap": 78684
     }
    }
@@ -3175,8 +3175,12 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::ways_round::a_line_kept_equal_is_not_squeezed_round",
-    "drag_props::ways_round::a_line_kept_long_by_geometry_is_not_squeezed_round"
+    "drag_props::ways_round::a_line_kept_equal_turns_at_pace_not_flung",
+    "drag_props::ways_round::a_line_kept_long_by_geometry_turns_at_pace_not_flung",
+    "drag_props::ways_round::a_pair_follows_again_after_a_flung_turn",
+    "drag_props::ways_round::a_pair_turned_at_pace_turns_back_on_the_way_home",
+    "drag_props::ways_round::a_retry_that_squeezes_its_pair_stops",
+    "drag_props::ways_round::a_squeeze_flung_past_the_pointer_stops_the_drag"
    ]
   }
  },
@@ -3215,19 +3219,19 @@
    "newly_failing": 0,
    "newly_passing": 0,
    "moved": 2,
-   "refusals_differ": 3,
+   "refusals_differ": 2,
    "cases": [],
    "cost": {
     "solves": 1651536,
-    "refused": 5182,
+    "refused": 5112,
     "cap": 78683
    },
    "shards_broke": [],
    "base": {
-    "commit": "9668534",
+    "commit": "468b732",
     "cost": {
-     "solves": 1651746,
-     "refused": 5169,
+     "solves": 1651625,
+     "refused": 5104,
      "cap": 78684
     }
    }
@@ -3238,8 +3242,7 @@
    "solver": [],
    "edit": [
     "drag_props::held_shapes::a_crank_on_its_own_circle_goes_right_round",
-    "drag_props::held_shapes::a_crank_turned_right_round_goes",
-    "tools::tests::a_confirmed_grab_lands_where_its_preview_swung_a_crank"
+    "drag_props::held_shapes::a_crank_turned_right_round_goes"
    ]
   }
  },
@@ -3277,8 +3280,8 @@
    },
    "newly_failing": 0,
    "newly_passing": 0,
-   "moved": 52,
-   "refusals_differ": 66,
+   "moved": 55,
+   "refusals_differ": 69,
    "cases": [],
    "cost": {
     "solves": 1652413,
@@ -3287,10 +3290,10 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "9668534",
+    "commit": "468b732",
     "cost": {
-     "solves": 1651746,
-     "refused": 5169,
+     "solves": 1651625,
+     "refused": 5104,
      "cap": 78684
     }
    }
@@ -3300,9 +3303,15 @@
    "finished": true,
    "solver": [],
    "edit": [
+    "drag_props::ways_round::a_frame_back_on_the_start_shape_goes",
+    "drag_props::ways_round::a_free_line_dragged_past_its_start_goes_through_it",
     "drag_props::ways_round::a_leg_dragged_past_its_corner_follows_the_pointer",
+    "drag_props::ways_round::a_line_kept_equal_turns_at_pace_not_flung",
+    "drag_props::ways_round::a_line_kept_long_by_geometry_turns_at_pace_not_flung",
     "drag_props::ways_round::a_line_the_analysis_reads_as_kept_still_squeezes_at_pace",
+    "drag_props::ways_round::a_pair_follows_again_after_a_flung_turn",
     "drag_props::ways_round::a_pair_the_solve_squeezes_goes_with_the_pointer",
+    "drag_props::ways_round::a_pair_turned_at_pace_turns_back_on_the_way_home",
     "drag_props::ways_round::a_second_pair_squeezed_by_the_solve_goes_with_the_pointer"
    ]
   }

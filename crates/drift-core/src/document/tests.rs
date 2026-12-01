@@ -1114,3 +1114,45 @@ mod exact_kind {
         ));
     }
 }
+
+/// The document never holds a text a file can't: no size, bad spacing or wrap (#568).
+#[cfg(test)]
+mod text_height {
+    use super::*;
+    use crate::SketchText;
+
+    #[test]
+    fn a_new_text_with_no_size_takes_the_drawing_text_height() {
+        let mut doc = Document::new();
+        let usual = doc.draft_style().text_world_height();
+        for h in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+            let mut text = SketchText::new("A", DVec2::ZERO, h);
+            text.spacing = 0.0;
+            text.wrap = Some(-1.0);
+            let id = doc.add_text(text.clone());
+            let t = doc.text(id).unwrap();
+            assert_eq!(t.height, usual, "{h}");
+            assert_eq!((t.spacing, t.wrap), (SketchText::SPACING, None));
+            doc.insert_text(TextId(900), text);
+            assert_eq!(doc.text(TextId(900)).unwrap().height, usual, "{h}");
+        }
+    }
+
+    #[test]
+    fn changing_a_text_to_no_size_keeps_its_height() {
+        let mut doc = Document::new();
+        let id = doc.add_text(SketchText::new("A", DVec2::ZERO, 4.0));
+        for h in [0.0, -3.0, f64::NAN, f64::NEG_INFINITY] {
+            let mut text = doc.text(id).unwrap().clone();
+            text.height = h;
+            text.text = format!("{h}");
+            doc.set_text(id, text);
+            let t = doc.text(id).unwrap();
+            assert_eq!((t.height, t.text.as_str()), (4.0, format!("{h}").as_str()));
+        }
+        let mut text = doc.text(id).unwrap().clone();
+        text.height = 6.0;
+        doc.set_text(id, text);
+        assert_eq!(doc.text(id).unwrap().height, 6.0);
+    }
+}

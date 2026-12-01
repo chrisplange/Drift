@@ -6,6 +6,9 @@
 //! adapters (WARP on Windows, lavapipe on Linux). The adapter used is printed on the console,
 //! past the test harness's capture, so it shows in CI logs.
 //!
+//! The UI tests share a few devices made once per run rather than each making its own
+//! ([`setup`], #353).
+//!
 //! The browser demo's test (`tests/demo.rs`) includes this file too.
 
 use std::io::Write as _;
@@ -21,10 +24,44 @@ fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// What the UI tests render with: egui_kittest's own setup, which picks a software adapter
-/// first; with `DRIFT_GPU_FALLBACK=1`, only a software one.
+/// How many devices the UI tests share. Each test renders on the next one in turn; a few
+/// rather than one so tests on parallel threads don't all queue behind one another's frames.
+const DEVICES: usize = 4;
+
+/// What the UI tests render with: one of a few devices made once for the whole run
+/// ([`shared`]), or, when there's no adapter, egui_kittest's own setup (which then finds none,
+/// as before). With `DRIFT_LOG_UI_TESTS=1` it first prints the test's name past the harness's
+/// capture, so a test binary that dies mid-run still shows which UI tests had started.
+///
+/// Each test making and dropping its own device, many at once on parallel threads, crashed the
+/// whole test binary under WARP on Windows (#353): exception 0x87D (exit code 2173) from the
+/// D3D12 debug layer, or an access violation inside WARP without it.
 pub fn setup() -> egui_wgpu::WgpuSetup {
+    if env_on("DRIFT_LOG_UI_TESTS") {
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let _ = writeln!(std::io::stderr(), "UI test starting: {test}");
+    }
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    match shared() {
+        Some(devices) => {
+            let i = NEXT.fetch_add(1, Ordering::Relaxed) % devices.len();
+            egui_wgpu::WgpuSetup::Existing(devices[i].clone())
+        }
+        None => new_setup(),
+    }
+}
+
+/// egui_kittest's own setup, which picks a software adapter first; with
+/// `DRIFT_GPU_FALLBACK=1`, only a software one. Without the driver's validation layer, which
+/// debug builds turn on (wgpu's own validation still runs; `WGPU_VALIDATION=1` turns the
+/// driver's back on).
+fn new_setup() -> egui_wgpu::WgpuSetup {
     let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup {
+        let flags = &mut new.instance_descriptor.flags;
+        flags.remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION);
+        *flags = flags.with_env();
+    }
     if env_on("DRIFT_GPU_FALLBACK")
         && let egui_wgpu::WgpuSetup::CreateNew(new) = &mut setup
         && let Some(pick) = new.native_adapter_selector.clone()
@@ -41,12 +78,56 @@ pub fn setup() -> egui_wgpu::WgpuSetup {
     setup
 }
 
-/// The adapter [`setup`] picks on this machine, looked up once and printed.
+/// The devices every UI test in this run shares, made once from [`new_setup`] and kept to the
+/// end of the run: `None` when there's no adapter or it gives no device. wgpu's handles are
+/// shared between threads, and each test still gets its own egui renderer and textures.
+fn shared() -> Option<&'static [egui_wgpu::WgpuSetupExisting]> {
+    static SHARED: OnceLock<Option<Vec<egui_wgpu::WgpuSetupExisting>>> = OnceLock::new();
+    SHARED.get_or_init(make_shared).as_deref()
+}
+
+/// The shared devices. Their instance has only the picked adapter's backend: egui lists every
+/// adapter of the instance whenever a test's renderer starts, and listing GL adapters from
+/// many threads at once times out on the GL context lock ("Could not lock adapter context").
+fn make_shared() -> Option<Vec<egui_wgpu::WgpuSetupExisting>> {
+    let egui_wgpu::WgpuSetup::CreateNew(new) = new_setup() else {
+        return None;
+    };
+    let pick = new.native_adapter_selector.clone()?;
+    let choose = |backends: wgpu::Backends| {
+        let mut only = new.clone();
+        only.instance_descriptor.backends = backends;
+        let instance = pollster::block_on(egui_wgpu::WgpuSetup::CreateNew(only).new_instance());
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        let adapter = pick(&adapters, None).ok()?;
+        Some((instance, adapter))
+    };
+    let backend = choose(new.instance_descriptor.backends)?
+        .1
+        .get_info()
+        .backend;
+    let (instance, adapter) = choose(wgpu::Backends::from(backend))?;
+    (0..DEVICES)
+        .map(|_| {
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&(new.device_descriptor)(&adapter)))
+                    .ok()?;
+            Some(egui_wgpu::WgpuSetupExisting {
+                instance: instance.clone(),
+                adapter: adapter.clone(),
+                device,
+                queue,
+            })
+        })
+        .collect()
+}
+
+/// The adapter the shared devices are on, looked up once and printed.
 fn adapter() -> Option<&'static wgpu::AdapterInfo> {
     static ADAPTER: OnceLock<Option<wgpu::AdapterInfo>> = OnceLock::new();
     ADAPTER
         .get_or_init(|| {
-            let found = lookup();
+            let found = shared().map(|devices| devices[0].adapter.get_info());
             if let Some(info) = &found {
                 let _ = writeln!(
                     std::io::stderr(),
@@ -59,18 +140,6 @@ fn adapter() -> Option<&'static wgpu::AdapterInfo> {
             found
         })
         .as_ref()
-}
-
-fn lookup() -> Option<wgpu::AdapterInfo> {
-    let setup = setup();
-    let instance = pollster::block_on(setup.new_instance());
-    let egui_wgpu::WgpuSetup::CreateNew(new) = setup else {
-        return None;
-    };
-    let adapters =
-        pollster::block_on(instance.enumerate_adapters(new.instance_descriptor.backends));
-    let pick = new.native_adapter_selector?;
-    pick(&adapters, None).ok().map(|a| a.get_info())
 }
 
 /// Whether a UI test can run here: there's an adapter. Without one it skips, said once per

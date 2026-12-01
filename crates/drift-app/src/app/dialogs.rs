@@ -1,6 +1,8 @@
 //! Modal prompts and windows.
 
 use crate::*;
+use drift_edit::editor::{EditError, Swap};
+use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
 const WINDOWS: [&str; 12] = [
@@ -27,6 +29,7 @@ impl DriftApp {
         }
         self.pending.is_some()
             || self.drawing.editor.out.pending_driven.is_some()
+            || self.drawing.swap_prompt.is_some()
             || self.drawing.renaming.is_some()
             || self.drawing.confirm_delete_view.is_some()
             || self.drawing.confirm_delete_set
@@ -205,47 +208,7 @@ impl DriftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         self.picker_notice(ctx);
-        if let Some((constraint, placement)) = self.drawing.editor.out.pending_driven {
-            let mut choice = None;
-            let modal = egui::Modal::new(egui::Id::new("driven"))
-                .frame(theme::dialog_frame(&ctx.style_of(ctx.theme())))
-                .show(ctx, |ui| {
-                    ui.set_width(360.0);
-                    theme::dialog_title(ui, "Make this dimension driven?", false);
-                    ui.label(format!(
-                        "This {} would over-define the sketch. Add it as a driven (reference) \
-                     dimension that shows the measurement without constraining it?",
-                        constraint.type_name().to_lowercase()
-                    ));
-                    theme::dialog_buttons(ui, |ui| {
-                        if ui.button("Cancel").clicked() {
-                            choice = Some(false);
-                        }
-                        let dark = ui.visuals().dark_mode;
-                        if ui
-                            .add(theme::primary_button("Add as driven", dark))
-                            .clicked()
-                        {
-                            choice = Some(true);
-                        }
-                    });
-                });
-            if modal.should_close() && choice.is_none() {
-                choice = Some(false);
-            }
-            if let Some(add) = choice {
-                self.drawing.editor.out.pending_driven = None;
-                if add
-                    && let Err(e) = self
-                        .drawing
-                        .editor
-                        .add_driven_dimension(constraint, placement)
-                {
-                    self.drawing.editor.out.notice =
-                        Some(format!("{}: {e}", constraint.type_name()));
-                }
-            }
-        }
+        self.swap_prompt(ctx);
 
         if let Some(action) = self.pending {
             #[derive(PartialEq)]
@@ -423,6 +386,7 @@ impl DriftApp {
             (
                 self.pending,
                 self.drawing.editor.out.pending_driven.is_some(),
+                self.drawing.swap_prompt.as_ref().map(|p| p.pick),
             ),
             self.drawing.editor.doc.constraint_count(),
             self.drawing.selected_constraint,
@@ -449,6 +413,195 @@ impl DriftApp {
                 document.set_title(&title);
             }
             self.window_title = title;
+        }
+    }
+
+    /// A driven dimension `id` made driving would over-define the sketch: offer to swap it
+    /// with a driving dimension in its way (#244), or say why it can't be.
+    pub(crate) fn make_driving(&mut self, id: ConstraintId, now: f64) {
+        let ed = &mut self.drawing.editor;
+        match ed.set_driven(id, false) {
+            Ok(()) => {}
+            Err(EditError::Redundant | EditError::Conflict) => {
+                let candidates = ed.conflicting_dimensions(Swap::Drive(id));
+                if candidates.is_empty() {
+                    self.set_status(
+                        "Can't make it driving: it would over-define the sketch, and no \
+                         driving dimension in its way can become a reference"
+                            .to_owned(),
+                        true,
+                        now,
+                    );
+                } else {
+                    self.drawing.swap_prompt = Some(SwapPrompt {
+                        adding: Swap::Drive(id),
+                        placement: None,
+                        candidates,
+                        pick: 0,
+                    });
+                }
+            }
+            Err(e) => self.set_status(format!("Can't make it driving: it {e}"), true, now),
+        }
+    }
+
+    /// The prompt for a dimension that would over-define the sketch: swap it with the
+    /// driving dimension in its way (the new one drives, that one becomes a reference), add
+    /// it as a reference, or cancel (#244).
+    fn swap_prompt(&mut self, ctx: &egui::Context) {
+        // A dimension just refused: find what it could swap with, once.
+        if let Some((constraint, placement)) = self.drawing.editor.out.pending_driven
+            && self
+                .drawing
+                .swap_prompt
+                .as_ref()
+                .is_none_or(|p| p.adding != Swap::Add(constraint))
+        {
+            let candidates = self
+                .drawing
+                .editor
+                .conflicting_dimensions(Swap::Add(constraint));
+            self.drawing.swap_prompt = Some(SwapPrompt {
+                adding: Swap::Add(constraint),
+                placement,
+                candidates,
+                pick: 0,
+            });
+        }
+        let Some(prompt) = self.drawing.swap_prompt.as_mut() else {
+            return;
+        };
+        #[derive(PartialEq)]
+        enum Choice {
+            Swap,
+            Reference,
+            Cancel,
+        }
+        let ed = &self.drawing.editor;
+        let name = |id: ConstraintId| -> String {
+            let Some(c) = ed.doc.constraint(id) else {
+                return id.to_string();
+            };
+            let text = ed.dimension_edit_text(id).unwrap_or_default();
+            format!("{} {text}", c.type_name().to_lowercase())
+        };
+        let adding_name = match prompt.adding {
+            Swap::Add(c) => c.type_name().to_lowercase(),
+            Swap::Drive(id) => name(id),
+        };
+        let mut names: Vec<String> = prompt.candidates.iter().map(|id| name(*id)).collect();
+        // Rows that read alike (a chain of equal steps) are numbered in order; the one
+        // picked shows as hovered on the canvas.
+        let alike: Vec<usize> = names
+            .iter()
+            .map(|n| names.iter().filter(|m| *m == n).count())
+            .collect();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (n, count) in names.iter_mut().zip(alike) {
+            if count > 1 {
+                let k = seen.entry(n.clone()).or_default();
+                *k += 1;
+                *n = format!("{n} ({k} of {count})");
+            }
+        }
+        let adding = matches!(prompt.adding, Swap::Add(_));
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::new("driven"))
+            .frame(theme::dialog_frame(&ctx.style_of(ctx.theme())))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                let title = if adding {
+                    "This dimension over-defines the sketch"
+                } else {
+                    "Make this dimension driving?"
+                };
+                theme::dialog_title(ui, title, false);
+                match names.as_slice() {
+                    [] => {
+                        ui.label(format!(
+                            "This {adding_name} would over-define the sketch. Add it as a \
+                             reference (driven) dimension that shows the measurement without \
+                             constraining it?"
+                        ));
+                    }
+                    [one] => {
+                        ui.label(format!(
+                            "This {adding_name} would over-define the sketch. Swap: it drives, \
+                             and the {one} becomes a reference that shows what it measures."
+                        ));
+                    }
+                    many => {
+                        ui.label(format!(
+                            "This {adding_name} would over-define the sketch. Swap: it drives, \
+                             and the dimension picked here becomes a reference."
+                        ));
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                for (i, n) in many.iter().enumerate() {
+                                    if theme::radio(ui, prompt.pick == i, n).clicked() {
+                                        prompt.pick = i;
+                                    }
+                                }
+                            });
+                    }
+                }
+                theme::dialog_buttons(ui, |ui| {
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                    let dark = ui.visuals().dark_mode;
+                    if names.is_empty() {
+                        if adding
+                            && ui
+                                .add(theme::primary_button("Add as reference", dark))
+                                .clicked()
+                        {
+                            choice = Some(Choice::Reference);
+                        }
+                    } else {
+                        if adding && ui.button("Add as reference").clicked() {
+                            choice = Some(Choice::Reference);
+                        }
+                        if ui.add(theme::primary_button("Swap", dark)).clicked() {
+                            choice = Some(Choice::Swap);
+                        }
+                    }
+                });
+            });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(Choice::Cancel);
+        }
+        let picked = prompt.candidates.get(prompt.pick).copied();
+        let Some(choice) = choice else {
+            return;
+        };
+        let Some(SwapPrompt {
+            adding, placement, ..
+        }) = self.drawing.swap_prompt.take()
+        else {
+            return;
+        };
+        self.drawing.editor.out.pending_driven = None;
+        let ed = &mut self.drawing.editor;
+        let label = match adding {
+            Swap::Add(c) => c.type_name(),
+            Swap::Drive(_) => "Make driving",
+        };
+        let done = match (choice, adding, picked) {
+            (Choice::Swap, _, Some(old)) => ed.swap_dimension(adding, placement, old).map(|new| {
+                // Its value next, as for a dimension just placed: typed in, it undoes with
+                // the swap.
+                ed.out.pending_edit = Some(new);
+            }),
+            (Choice::Reference, Swap::Add(c), _) => {
+                ed.add_driven_dimension(c, placement).map(|_| ())
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = done {
+            ed.out.notice = Some(format!("{label}: {e}"));
         }
     }
 }

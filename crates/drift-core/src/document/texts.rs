@@ -11,9 +11,21 @@ impl Document {
         self.texts.get(&id)
     }
 
-    /// Add a text on the current layer.
+    /// The height a text takes when it was given one no file can hold.
+    fn fallback_text_height(&self) -> f64 {
+        let h = self.draft_style().text_world_height();
+        if SketchText::valid_height(h) {
+            h
+        } else {
+            DraftStyle::iso().text_world_height()
+        }
+    }
+
+    /// Add a text on the current layer. A height that isn't positive and finite becomes
+    /// the drawing's text height, so the document never holds a text its file can't.
     pub fn add_text(&mut self, mut text: SketchText) -> TextId {
         text.layer = self.current_layer;
+        text.mend(self.fallback_text_height());
         let id = TextId(self.next_drafting());
         self.touch_key(Key::Text(id));
         self.texts.insert(id, text);
@@ -21,14 +33,20 @@ impl Document {
     }
 
     /// Insert a text with a known id (loading a file).
-    pub fn insert_text(&mut self, id: TextId, text: SketchText) {
+    pub fn insert_text(&mut self, id: TextId, mut text: SketchText) {
+        text.mend(self.fallback_text_height());
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Text(id));
         self.texts.insert(id, text);
     }
 
-    pub fn set_text(&mut self, id: TextId, text: SketchText) {
-        if self.texts.get(&id).is_some_and(|t| *t != text) {
+    /// Change a text. A height that isn't positive and finite keeps the old one.
+    pub fn set_text(&mut self, id: TextId, mut text: SketchText) {
+        let Some(old) = self.texts.get(&id) else {
+            return;
+        };
+        text.mend(old.height);
+        if *old != text {
             self.touch_key(Key::Text(id));
             self.texts.insert(id, text);
         }

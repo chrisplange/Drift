@@ -1296,6 +1296,47 @@ mod tests {
         assert_eq!(import.texts.len(), 1);
     }
 
+    /// Import `svg`, add it to a drawing, save and reopen it (#568). The drawing's texts.
+    fn round_trip(svg: &str) -> (crate::dxf_import::ImportReport, Vec<drift_core::SketchText>) {
+        let art = read(svg, "art").expect("reads");
+        let import = to_import(&art, &ImportOptions::default());
+        let mut doc = drift_core::Document::new();
+        let report = crate::dxf_import::add_to_document(&mut doc, &import);
+        let saved = crate::save(&doc, &crate::Metadata::default());
+        let (back, _) = crate::load(&saved).expect("the imported drawing opens again");
+        (report, back.texts().map(|(_, t)| t.clone()).collect())
+    }
+
+    #[test]
+    fn a_text_with_no_size_is_skipped_and_the_drawing_still_opens() {
+        for (case, text) in [
+            ("zero", r#"<text x="10" y="20" font-size="0">Gone</text>"#),
+            (
+                "negative",
+                r#"<text x="10" y="20" font-size="-12">Gone</text>"#,
+            ),
+            (
+                "translate(50 50) scale(0)",
+                r#"<g transform="translate(50 50) scale(0)"><text x="10" y="20" font-size="12">Gone</text></g>"#,
+            ),
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+{text}<text x="10" y="50" font-size="12">Kept</text></svg>"#
+            );
+            let (report, texts) = round_trip(&svg);
+            assert_eq!(texts.len(), 1, "{case}");
+            assert_eq!(texts[0].text, "Kept", "{case}");
+            assert_eq!(report.texts, 1, "{case}");
+            assert_eq!(
+                report.skipped.get(crate::dxf_import::TEXT_NO_SIZE),
+                Some(&1),
+                "{case}: {:?}",
+                report.skipped
+            );
+        }
+    }
+
     #[test]
     fn inkscape_layers_units_transforms_and_uses() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"

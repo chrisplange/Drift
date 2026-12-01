@@ -410,12 +410,15 @@ fn sfnt_outline(f: &FontRef<'_>, gid: GlyphId) -> Option<Outline> {
     let units = f64::from(f.head().ok()?.units_per_em().max(1));
     let glyph = f.outline_glyphs().get(gid)?;
     let mut pen = Pen::new(units);
-    glyph
-        .draw(
+    // read-fonts can panic on a damaged glyph (#583): that glyph is missing, as one whose
+    // outline fails is.
+    drift_draft::outline::catch_glyph(|| {
+        glyph.draw(
             DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
             &mut pen,
         )
-        .ok()?;
+    })?
+    .ok()?;
     Some(pen.finish())
 }
 

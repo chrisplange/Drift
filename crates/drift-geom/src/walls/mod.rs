@@ -951,7 +951,9 @@ impl Gen<'_> {
                 cell_of(b.min - DVec2::splat(reach)),
                 cell_of(b.max + DVec2::splat(reach)),
             );
-            let cells = (hi.0 - lo.0 + 1).saturating_mul(hi.1 - lo.1 + 1);
+            // In i128: a segment out to infinity has cells at the ends of i64 (#573).
+            let span = |lo: i64, hi: i64| i128::from(hi) - i128::from(lo) + 1;
+            let cells = span(lo.0, hi.0).saturating_mul(span(lo.1, hi.1));
             let mut near_ends: Vec<usize> = Vec::new();
             if usize::try_from(cells).map_or(true, |c| c > ends.len()) {
                 near_ends.extend(0..ends.len());

@@ -306,33 +306,61 @@ fn sheet_row(
             n.secondary
         },
     );
-    let painter = ui
+    // The number, then the name, each ending in "…" at the row's right edge; a row that
+    // can't show all of it names the sheet in a tooltip.
+    let painter = &ui
         .painter()
         .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)));
+    let end = rect.right() - 6.0;
     let mut x = rect.left() + TREE_INDENT + 24.0;
+    let mut elided = false;
     if !number.is_empty() {
-        let r = painter.text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+        let g = theme::one_line(
+            painter,
             number,
             egui::FontId::proportional(theme::size::LABEL),
             n.tertiary,
+            end - x,
         );
-        x = r.right() + 8.0;
+        elided |= g.elided;
+        x = paint_at_left(painter, x, rect.center().y, g) + 8.0;
     }
     let family = if shown {
         theme::bold()
     } else {
         egui::FontFamily::Proportional
     };
-    painter.text(
-        egui::pos2(x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::new(theme::size::BODY, family),
-        n.text,
-    );
-    response
+    if x < end {
+        let g = theme::one_line(
+            painter,
+            name,
+            egui::FontId::new(theme::size::BODY, family),
+            n.text,
+            end - x,
+        );
+        elided |= g.elided;
+        paint_at_left(painter, x, rect.center().y, g);
+    } else {
+        elided |= !name.is_empty();
+    }
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// Paint `galley` with its left edge at `x`, centred on `y`. Returns its right edge.
+fn paint_at_left(
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    galley: std::sync::Arc<egui::Galley>,
+) -> f32 {
+    let right = x + galley.size().x;
+    let at = egui::pos2(x, y - galley.size().y / 2.0);
+    painter.galley(at, galley, egui::Color32::PLACEHOLDER);
+    right
 }
 
 /// A view's row: under its sheet in the Sheets list (`nested`), or in the Views list. The
@@ -371,24 +399,41 @@ fn view_row(
             n.secondary
         },
     );
-    let painter = ui
+    // The name first, then the detail in what room is left, each ending in "…" at the row's
+    // right edge; a row that can't show all of it gives both in a tooltip.
+    let painter = &ui
         .painter()
         .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)));
-    let r = painter.text(
-        egui::pos2(left + 24.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+    let end = rect.right() - 6.0;
+    let x = left + 24.0;
+    let g = theme::one_line(
+        painter,
         name,
         egui::FontId::proportional(theme::size::BODY),
         n.text,
+        end - x,
     );
-    painter.text(
-        egui::pos2(r.right() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        detail,
-        egui::FontId::proportional(theme::size::LABEL),
-        n.tertiary,
-    );
-    response
+    let mut elided = g.elided;
+    let x = paint_at_left(painter, x, rect.center().y, g) + 8.0;
+    // (With less room than a short word, the detail is left to the tooltip.)
+    if end - x >= 24.0 {
+        let g = theme::one_line(
+            painter,
+            detail,
+            egui::FontId::proportional(theme::size::LABEL),
+            n.tertiary,
+            end - x,
+        );
+        elided |= g.elided;
+        paint_at_left(painter, x, rect.center().y, g);
+    } else {
+        elided |= !detail.is_empty();
+    }
+    if elided {
+        response.on_hover_text(format!("{name} \u{b7} {detail}"))
+    } else {
+        response
+    }
 }
 
 /// One of a view's actions, as its menus offer them.
@@ -401,6 +446,9 @@ pub(crate) enum ViewAction {
     /// Fill drawing area.
     Fill,
     Zoom,
+    /// Copy it with the geometry in its crop and its notes and dimensions (on the sheet it is
+    /// picked on, it is placed there too).
+    Duplicate,
     /// Move it, from the sheet it is picked on, to this one.
     MoveTo(SheetId),
     /// Take it off the sheet it is picked on.
@@ -419,6 +467,8 @@ pub(crate) struct ViewActions {
     /// Fit scale to frame and Fill drawing area (a view on a sheet).
     pub(crate) frame: bool,
     pub(crate) zoom: bool,
+    /// Duplicate with contents (one view picked).
+    pub(crate) duplicate: bool,
     /// The other sheets it can move to (a view on a sheet).
     pub(crate) moves: Vec<(SheetId, String)>,
     /// Remove from sheet (a view on a sheet).
@@ -469,6 +519,18 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
     {
         chose = Some(ViewAction::Zoom);
     }
+    if a.duplicate
+        && ui
+            .button("Duplicate with contents")
+            .on_hover_text(
+                "A new view of a copy of what it shows: the geometry in its crop with its \
+                 dimensions and notes, copied beside the model (and on a sheet, the sheet's \
+                 notes and dimensions through it), as one step",
+            )
+            .clicked()
+    {
+        chose = Some(ViewAction::Duplicate);
+    }
     if !a.moves.is_empty() {
         ui.menu_button("Move to sheet", |ui| {
             for (sheet, label) in &a.moves {
@@ -478,7 +540,7 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             }
         });
     }
-    let above = a.place.is_some() || a.frame || a.zoom || !a.moves.is_empty();
+    let above = a.place.is_some() || a.frame || a.zoom || a.duplicate || !a.moves.is_empty();
     if above && (a.remove || a.delete.is_some()) {
         ui.separator();
     }
@@ -1546,6 +1608,7 @@ impl DriftApp {
                     place: self.place_target(*view),
                     frame: true,
                     zoom: true,
+                    duplicate: true,
                     moves: sheets
                         .iter()
                         .filter(|(s, ..)| s != id)
@@ -1644,6 +1707,7 @@ impl DriftApp {
                 self.drawing.view.sheet_preview = true;
             }
             ViewAction::Zoom => self.zoom_to_view(view),
+            ViewAction::Duplicate => self.duplicate_view(view, on),
             ViewAction::Fit | ViewAction::Fill => {
                 if let Some(id) = on {
                     self.frame_picked_view(id, a == ViewAction::Fill);
@@ -1667,6 +1731,41 @@ impl DriftApp {
                 Some(_) => self.delete_picked_view(view),
                 None => self.request_delete_view(view),
             },
+        }
+    }
+
+    /// Duplicate a view with what it shows, as one undo step (#422): see
+    /// [`drift_edit::editor::Editor::duplicate_view`]. `on` is the sheet it is picked on: the
+    /// copy is placed there in a free spot and picked; from the model, the copy is picked and
+    /// zoomed to.
+    pub(crate) fn duplicate_view(&mut self, view: ViewId, on: Option<SheetId>) {
+        let doc = &self.drawing.editor.doc;
+        let place = on.and_then(|id| {
+            let sheet = doc.sheet(id)?;
+            let index = self.current_view(sheet);
+            if sheet.viewports.get(index)?.view != view {
+                return None;
+            }
+            let size = doc.view(view)?.paper_size();
+            let placed = doc.placed_views(sheet);
+            let at = crate::app::sheet_editor::free_spot_on_sheet(
+                sheet,
+                &placed,
+                self.fit_bounds(),
+                size,
+            )
+            .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
+            Some((id, index, at))
+        });
+        let Some(made) = self.drawing.editor.duplicate_view(view, place) else {
+            return;
+        };
+        match (place, made.index) {
+            (Some((sheet, ..)), Some(index)) => self.pick_placed_view(sheet, index, made.view),
+            _ => {
+                self.pick_view_alone(made.view);
+                self.zoom_to_view(made.view);
+            }
         }
     }
 
@@ -2258,6 +2357,7 @@ impl DriftApp {
                 ViewActions {
                     frame: true,
                     zoom: true,
+                    duplicate: true,
                     moves: self
                         .drawing
                         .editor
@@ -3050,6 +3150,7 @@ impl DriftApp {
             let actions = ViewActions {
                 place: self.place_target(*id),
                 zoom: true,
+                duplicate: true,
                 delete: Some(!self.drawing.editor.doc.sheets_showing(*id).is_empty()),
                 ..Default::default()
             };

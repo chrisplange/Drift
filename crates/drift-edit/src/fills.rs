@@ -190,12 +190,116 @@ fn regions_near(
 type NearCurves = Vec<(EntityId, Shape)>;
 
 /// A crossed fill's area as [`Editor::uncrossed_region`] last found it, and what from.
+///
+/// It keeps the areas among its outline and the curves near it that don't cross it
+/// (`regions`, with the entity of each of their curve indices, and their lookup maps), as
+/// found: when all those curves move as one, or only its seed does, its area is picked again
+/// from these and moved along, not found again (#370). `offset` is how far everything has
+/// moved since they were found; the rest is as of the last look.
 pub(crate) struct UncrossedFound {
     boundary: Vec<EntityId>,
     seed: DVec2,
     outline: Vec<Shape>,
     near: NearCurves,
     shape: Option<FillShape>,
+    regions: Vec<Region>,
+    ids: Vec<EntityId>,
+    maps: Rc<AreaMaps>,
+    offset: DVec2,
+}
+
+impl UncrossedFound {
+    /// How far its outline and the curves near it (`outline`, `near`: what they are now)
+    /// have all moved as one since the last look (to rounding; zero if none did), the same
+    /// curves near it, turned or reshaped in no way. None if anything else changed.
+    fn shifted(&self, outline: &[Shape], near: &NearCurves) -> Option<DVec2> {
+        if outline.len() != self.outline.len() || near.len() != self.near.len() {
+            return None;
+        }
+        let d = anchor(outline.first()?) - anchor(self.outline.first()?);
+        let same = self
+            .outline
+            .iter()
+            .zip(outline)
+            .all(|(was, now)| moved_by(was, now, d))
+            && self
+                .near
+                .iter()
+                .zip(near)
+                .all(|((a, was), (b, now))| a == b && moved_by(was, now, d));
+        same.then_some(d)
+    }
+}
+
+/// A point a shape is placed by: where a move of it shows.
+fn anchor(shape: &Shape) -> DVec2 {
+    match *shape {
+        Shape::Point(p) => p,
+        Shape::Line { a, .. } => a,
+        Shape::Circle { center, .. }
+        | Shape::Arc { center, .. }
+        | Shape::Ellipse { center, .. } => center,
+        Shape::Bezier { p } => p[0],
+    }
+}
+
+/// Whether `now` is `was` moved by `by` (to rounding), turned or reshaped in no way.
+fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
+    let near = |a: DVec2, b: DVec2| {
+        let e = a + by - b;
+        e.x.abs().max(e.y.abs()) <= 1e-9 * (1.0 + a.x.abs().max(a.y.abs()) + by.length())
+    };
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * (1.0 + a.abs());
+    match (*was, *now) {
+        (Shape::Point(a), Shape::Point(b)) => near(a, b),
+        (Shape::Line { a, b }, Shape::Line { a: c, b: d }) => near(a, c) && near(b, d),
+        (
+            Shape::Circle { center, radius },
+            Shape::Circle {
+                center: c,
+                radius: r,
+            },
+        ) => near(center, c) && same(radius, r),
+        (
+            Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            },
+            Shape::Arc {
+                center: c,
+                radius: r,
+                start: s,
+                sweep: w,
+            },
+        ) => near(center, c) && same(radius, r) && same(start, s) && same(sweep, w),
+        (
+            Shape::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                sweep,
+            },
+            Shape::Ellipse {
+                center: c,
+                major: m,
+                minor: n,
+                start: s,
+                sweep: w,
+            },
+        ) => {
+            near(center, c)
+                && same(major.x, m.x)
+                && same(major.y, m.y)
+                && same(minor, n)
+                && same(start, s)
+                && same(sweep, w)
+        }
+        (Shape::Bezier { p }, Shape::Bezier { p: q }) => (0..4).all(|k| near(p[k], q[k])),
+        _ => false,
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -207,16 +311,21 @@ impl UncrossedFound {
             l.edges.capacity() * size_of::<drift_geom::regions::Edge>()
                 + l.sources.capacity() * size_of::<usize>()
         };
+        let region = |r: &Region| {
+            lp(&r.outer)
+                + r.holes.iter().map(lp).sum::<usize>()
+                + r.holes.capacity() * size_of::<drift_geom::regions::Loop>()
+        };
         size_of::<Self>()
             + self.boundary.capacity() * size_of::<EntityId>()
             + self.outline.capacity() * size_of::<Shape>()
             + self.near.capacity() * size_of::<(EntityId, Shape)>()
             + self.shape.as_ref().map_or(0, |s| {
-                lp(&s.region.outer)
-                    + s.region.holes.iter().map(lp).sum::<usize>()
-                    + s.region.holes.capacity() * size_of::<drift_geom::regions::Loop>()
-                    + s.curves.capacity() * size_of::<EntityId>()
+                region(&s.region) + s.curves.capacity() * size_of::<EntityId>()
             })
+            + self.regions.capacity() * size_of::<Region>()
+            + self.regions.iter().map(region).sum::<usize>()
+            + self.ids.capacity() * size_of::<EntityId>()
     }
 }
 
@@ -2524,16 +2633,52 @@ impl Editor {
         let mut memo = self.uncrossed_memo.borrow_mut();
         if let Some(found) = memo.get(&id)
             && found.boundary == fill.boundary
-            && found.seed == fill.seed
-            && found.outline == outline
-            && found.near == near
         {
-            return found.shape.clone();
+            if found.seed == fill.seed && found.outline == outline && found.near == near {
+                return found.shape.clone();
+            }
+            // Its outline and everything near it moved as one (a move of the whole drawing),
+            // or none of it moved and only its seed did: its area is the one picked among
+            // the areas found before for its seed moved back as far as everything moved
+            // since, moved along (#370: finding them again took 0.5 ms a fill on a big
+            // drawing).
+            if let Some(d) = found.shifted(&outline, &near) {
+                let offset = found.offset + d;
+                let back = Fill {
+                    seed: fill.seed - offset,
+                    ..fill.clone()
+                };
+                let areas = Areas {
+                    regions: &found.regions,
+                    ids: &found.ids,
+                    maps: found.maps.clone(),
+                };
+                let shape = areas.exact(&back).map(|r| FillShape {
+                    curves: curves_of(fill, r, &found.ids),
+                    region: if offset == DVec2::ZERO {
+                        r.clone()
+                    } else {
+                        r.moved(offset)
+                    },
+                    lost: false,
+                    crossed: true,
+                    parts: 0,
+                });
+                let found = memo.get_mut(&id).expect("looked up above");
+                found.seed = fill.seed;
+                found.outline = outline;
+                found.near = near;
+                found.shape = shape.clone();
+                found.offset = offset;
+                return shape;
+            }
         }
         self.uncrossed_found.set(self.uncrossed_found.get() + 1);
         let (regions, ids) = regions_near(&fill.boundary, &outline, &near);
         // (Its curve indices are into these curves, not the sketch's regions'.)
-        let shape = Areas::new(&regions, &ids).exact(fill).map(|r| FillShape {
+        let areas = Areas::new(&regions, &ids);
+        let maps = areas.maps.clone();
+        let shape = areas.exact(fill).map(|r| FillShape {
             curves: curves_of(fill, r, &ids),
             region: r.clone(),
             lost: false,
@@ -2548,6 +2693,10 @@ impl Editor {
                 outline,
                 near,
                 shape: shape.clone(),
+                regions,
+                ids,
+                maps,
+                offset: DVec2::ZERO,
             },
         );
         shape

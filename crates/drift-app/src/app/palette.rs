@@ -666,27 +666,52 @@ impl DriftApp {
                                     }
                                 }
                             }
-                            painter.text(
-                                egui::pos2(r.left() + 36.0, r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                &e.title,
-                                egui::FontId::proportional(13.0),
-                                fg,
-                            );
-                            // At the right: its keys as caps, and before them its group.
+                            // At the right: its keys as caps, and before them its group
+                            // (or why it can't run), in up to half the room; the title has
+                            // what is left. Each ends in "…" where it doesn't fit, and the
+                            // row then gives the whole in a tooltip.
+                            let left = r.left() + 36.0;
                             let mut right = r.right() - 8.0;
                             if !e.keys.is_empty() {
                                 theme::keycap_at(ui, egui::pos2(right, r.center().y), &e.keys);
                                 right -= theme::keycaps_width(ui, &e.keys) + 10.0;
                             }
                             let group = if e.enabled { e.group } else { e.reason };
-                            painter.text(
-                                egui::pos2(right, r.center().y),
-                                egui::Align2::RIGHT_CENTER,
+                            let g = theme::one_line(
+                                painter,
                                 group,
                                 egui::FontId::proportional(theme::size::CAPTION),
                                 n.tertiary,
+                                (right - left) / 2.0,
                             );
+                            let mut elided = g.elided;
+                            let group_width = g.size().x;
+                            painter.galley(
+                                egui::pos2(right - group_width, r.center().y - g.size().y / 2.0),
+                                g,
+                                egui::Color32::PLACEHOLDER,
+                            );
+                            let gap = if group.is_empty() { 0.0 } else { 12.0 };
+                            let t = theme::one_line(
+                                painter,
+                                &e.title,
+                                egui::FontId::proportional(13.0),
+                                fg,
+                                right - group_width - gap - left,
+                            );
+                            elided |= t.elided;
+                            painter.galley(
+                                egui::pos2(left, r.center().y - t.size().y / 2.0),
+                                t,
+                                egui::Color32::PLACEHOLDER,
+                            );
+                            let response = if elided && group.is_empty() {
+                                response.on_hover_text(&e.title)
+                            } else if elided {
+                                response.on_hover_text(format!("{}\n{group}", e.title))
+                            } else {
+                                response
+                            };
                             if response.clicked() {
                                 chosen = Some(k);
                             }

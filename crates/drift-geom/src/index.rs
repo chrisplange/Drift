@@ -24,9 +24,15 @@ struct Entry {
     envelope: AABB<[f64; 2]>,
 }
 
+/// A shape's box as the tree keeps it: finite and ordered. Bulk loading sorts entries by
+/// their centres, and a box from -inf to inf, or with NaN in it, has no order (#578); such a
+/// box is cut to a quarter of the f64 range (NaN as the whole of it), so it is still found.
 fn envelope(shape: &Shape) -> AABB<[f64; 2]> {
+    const FAR: f64 = f64::MAX / 4.0;
     let b = shape.bounds();
-    AABB::from_corners(b.min.to_array(), b.max.to_array())
+    let low = |v: f64| if v.is_nan() { -FAR } else { v.clamp(-FAR, FAR) };
+    let high = |v: f64| if v.is_nan() { FAR } else { v.clamp(-FAR, FAR) };
+    AABB::from_corners([low(b.min.x), low(b.min.y)], [high(b.max.x), high(b.max.y)])
 }
 
 impl RTreeObject for Entry {
@@ -1080,5 +1086,50 @@ mod tests {
         };
         assert_eq!(index.select_in_rect(&part, false), vec![lone]);
         assert_eq!(index.select_in_rect(&part, true), vec![line, lone]);
+    }
+
+    #[test]
+    fn shapes_out_to_infinity_or_nan_still_index() {
+        // Bulk loading sorts by envelope centres: one from -inf to inf, or with NaN in it,
+        // has no order. Enough entries that the tree is split.
+        let (inf, nan) = (f64::INFINITY, f64::NAN);
+        let shapes: Vec<Shape> = (0..40)
+            .map(|k| {
+                let y = f64::from(k);
+                match k % 4 {
+                    0 => Shape::Line {
+                        a: v(-inf, y),
+                        b: v(inf, y),
+                    },
+                    1 => Shape::Line {
+                        a: v(nan, y),
+                        b: v(0.0, nan),
+                    },
+                    2 => Shape::Circle {
+                        center: v(1e308, y),
+                        radius: 1e308,
+                    },
+                    _ => Shape::Line {
+                        a: v(0.0, y),
+                        b: v(10.0, y),
+                    },
+                }
+            })
+            .collect();
+        let entries: Vec<Entry> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Entry {
+                id: EntityId(i as u32),
+                envelope: envelope(s),
+            })
+            .collect();
+        let tree = RTree::bulk_load(entries);
+        // The ordinary lines are still found where they are.
+        let near = AABB::from_corners([1.0, 2.5], [2.0, 3.5]);
+        assert!(
+            tree.locate_in_envelope_intersecting(near)
+                .any(|e| e.id == EntityId(3))
+        );
     }
 }

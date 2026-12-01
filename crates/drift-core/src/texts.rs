@@ -120,6 +120,11 @@ pub struct SketchText {
     /// Counter-clockwise, in degrees.
     pub angle: f64,
     pub font: TextFont,
+    /// The whole text in bold: the font's bold face where it has one, else its own letters
+    /// drawn heavier.
+    pub bold: bool,
+    /// The whole text slanted (an oblique of the upright letters).
+    pub italic: bool,
     pub align: TextAlign,
     /// From one baseline to the next, in cap heights.
     pub spacing: f64,
@@ -140,6 +145,8 @@ impl SketchText {
             height,
             angle: 0.0,
             font: TextFont::Sans,
+            bold: false,
+            italic: false,
             align: TextAlign::Left,
             spacing: Self::SPACING,
             wrap: None,

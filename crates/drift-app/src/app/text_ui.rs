@@ -9,17 +9,13 @@ use crate::*;
 const LIVE_MIN_POINTS: f64 = 6.0;
 
 /// A sketch text as the paragraph it is set as.
-fn paragraph(t: &SketchText) -> drift_draft::outline::Paragraph<'_> {
-    drift_draft::outline::Paragraph {
-        text: &t.text,
-        font: &t.font,
-        height: t.height,
-        at: t.at,
-        angle: t.angle,
-        align: t.align,
-        spacing: t.spacing,
-        wrap: t.wrap,
-    }
+fn paragraph(t: &SketchText) -> drift_draft::outline::StyledParagraph<'_> {
+    drift_draft::outline::sketch_paragraph(t)
+}
+
+/// The width of a line of a text, in its font and weight.
+fn line_width(t: &SketchText, line: &str) -> f64 {
+    drift_draft::outline::styled_line_width(line.trim_end(), &t.font, t.bold, t.height)
 }
 
 /// The field a text on the canvas is typed through.
@@ -362,6 +358,24 @@ impl DriftApp {
         } else if starting && self.drawing.text_set_cursor.is_none() {
             self.drawing.text_set_cursor = Some((count, count));
         }
+        // Ctrl+B and Ctrl+I set the whole text bold or italic, as a step of its own (typing
+        // after it is another).
+        if !starting && ctx.memory(|m| m.has_focus(field)) {
+            let bold = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
+            let italic = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+            if bold || italic {
+                self.drawing.editor.update_text(id, |x| {
+                    x.bold ^= bold;
+                    x.italic ^= italic;
+                });
+                self.drawing.text_typing = None;
+                self.drawing.text_blink = now;
+            }
+        }
+        let Some(t) = self.drawing.editor.doc.text(id).cloned() else {
+            return;
+        };
+        let para = paragraph(&t);
         // Up, Down, Home and End go by the lines as they are set on the canvas, which the
         // field knows nothing of.
         if live
@@ -609,12 +623,11 @@ impl DriftApp {
             if let Some(align) = theme::segmented(ui, t.align, &options) {
                 // The text stays where it is: its anchor moves to the new side of the
                 // first line.
-                let width =
-                    drift_draft::outline::paragraph_lines(&t.text, &t.font, t.height, t.wrap)
-                        .first()
-                        .map_or(0.0, |line| {
-                            drift_draft::outline::line_width(line.trim_end(), &t.font, t.height)
-                        });
+                let width = drift_draft::outline::styled_paragraph_lines(
+                    &t.text, &t.font, t.bold, t.height, t.wrap,
+                )
+                .first()
+                .map_or(0.0, |line| line_width(&t, line));
                 let span = t.wrap.unwrap_or(width);
                 let along = DVec2::from_angle(t.angle.to_radians());
                 edited.at = t.at + along * span * (align.factor() - t.align.factor());
@@ -644,11 +657,12 @@ impl DriftApp {
                 .changed()
             {
                 // Start at the width it has now, so nothing moves until it is narrowed.
-                let widest =
-                    drift_draft::outline::paragraph_lines(&t.text, &t.font, t.height, None)
-                        .iter()
-                        .map(|l| drift_draft::outline::line_width(l.trim_end(), &t.font, t.height))
-                        .fold(t.height, f64::max);
+                let widest = drift_draft::outline::styled_paragraph_lines(
+                    &t.text, &t.font, t.bold, t.height, None,
+                )
+                .iter()
+                .map(|l| line_width(&t, l))
+                .fold(t.height, f64::max);
                 edited.wrap = wraps.then_some(widest);
             }
             if let Some(width) = t.wrap {
@@ -670,6 +684,12 @@ impl DriftApp {
         let mut picked = None;
         theme::row(ui, "Font", |ui| {
             picked = self.font_menu(ui, ("text_font", id.0), &t.font.label(), Some(&t.font));
+        });
+        theme::row(ui, "Type", |ui| {
+            ui.toggle_value(&mut edited.bold, egui::RichText::new("B").strong())
+                .on_hover_text(format!("Bold ({})", app::panels::shortcut("B", false)));
+            ui.toggle_value(&mut edited.italic, egui::RichText::new("I").italics())
+                .on_hover_text(format!("Italic ({})", app::panels::shortcut("I", false)));
         });
         match picked {
             Some(FontPick::BuiltIn(font)) => edited.font = font,

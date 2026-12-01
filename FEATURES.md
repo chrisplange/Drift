@@ -97,7 +97,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
-- Single and multi-line text, edited in place. `crates/drift-edit/src/tools/text.rs`
+- Single and multi-line text, edited in place (Ctrl+B / Ctrl+I or the Inspector: whole-text bold, italic). `crates/drift-edit/src/tools/text.rs`
 - Leaders and notes, typed straight onto the canvas or sheet (Ctrl+B / Ctrl+I: whole-note bold, italic). `crates/drift-app/src/app/note_ui.rs`
 - Centre marks. `crates/drift-edit/src/tools/annotate.rs`
 - Annotation scale with auto-scale. `crates/drift-app/src/app/scale_menu.rs`
@@ -133,6 +133,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, your own): Preferences → Keyboard. `crates/drift-app/src/keymap.rs`
 - Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; reset layout. `crates/drift-app/src/app/dock_ui.rs`
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`
+- Colour picker: preview, hex, HSL / RGB / OKLCH sliders with typed numbers, an eyedropper for anything in the window, and swatch groups (this drawing, recent, Tailwind, Material, Apple, RAL Classic, AutoCAD colour index, Drift's own palettes, the user's own groups kept in settings), always led by the unset swatch (Ink, By layer, Match stroke). `crates/drift-app/src/colour/picker.rs`
 - Preferences and drawing settings. `crates/drift-app/src/app/start_ui.rs`
 - Update check. `crates/drift-app/src/app/update_ui.rs`
 - Report a problem; show logs folder. `crates/drift-app/src/commands.rs`

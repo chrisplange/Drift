@@ -1087,7 +1087,11 @@ fn regions_in(curves: &[Shape], tol: &RegionTolerance, prior: &[Region]) -> Vec<
         .collect();
     // Each clockwise boundary is a hole in the smallest region strictly containing it (not
     // the face it bounds itself, which has the same outline). Regions are found by their
-    // bounds in a tree, and each one's outline is flattened once.
+    // bounds in a tree, and each one's outline is flattened once. "Smallest" is by the area
+    // inside the outline, fixed before any hole is taken: the area left after earlier holes
+    // made a thin ring round a shape look smaller than the shape, so a hole in the shape
+    // went to the ring (#438), and which did hung on the order the boundaries came in.
+    let outline_area: Vec<f64> = result.iter().map(|r| r.area).collect();
     let pad = tol.snap;
     let boxes = crate::BoxIndex::new(result.iter().map(|r| r.bounds));
     let mut polygons: Vec<Option<Vec<DVec2>>> = vec![None; result.len()];
@@ -1104,7 +1108,7 @@ fn regions_in(curves: &[Shape], tol: &RegionTolerance, prior: &[Region]) -> Vec<
             .into_iter()
             .filter(|&i| {
                 let r = &result[i];
-                r.area > own_area + tol.min_area
+                outline_area[i] > own_area + tol.min_area
                     // Only regions whose bounds hold this boundary's are checked closely.
                     && r.bounds.min.x <= own.min.x + pad
                     && r.bounds.min.y <= own.min.y + pad
@@ -1114,7 +1118,7 @@ fn regions_in(curves: &[Shape], tol: &RegionTolerance, prior: &[Region]) -> Vec<
             .collect();
         // The smallest first (the first of equals as listed): the first that holds it wins.
         candidates
-            .sort_unstable_by(|&i, &j| result[i].area.total_cmp(&result[j].area).then(i.cmp(&j)));
+            .sort_unstable_by(|&i, &j| outline_area[i].total_cmp(&outline_area[j]).then(i.cmp(&j)));
         let host = candidates.into_iter().find(|&i| {
             let r = &result[i];
             let poly = polygons[i].get_or_insert_with(|| r.outer.polygon(FLATTEN_MM));
@@ -1444,6 +1448,53 @@ mod tests {
         assert!(!plate.contains(v(10.0, 5.0)));
         // Clicking in the hole picks the disc.
         assert!((region_at(&r, v(10.0, 5.0)).unwrap().area - 4.0 * PI).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_small_ellipse_in_an_ellipse_in_concentric_circles_is_its_hole() {
+        // #438: concentric circles close together, an upright ellipse in the smallest and a
+        // smaller one lying down in that, all on one centre. The rings between the circles
+        // (and between the smallest circle and the upright ellipse) are smaller than the
+        // upright ellipse, so a host picked by the area left after earlier holes took the
+        // inner ellipse as a hole of a ring instead.
+        let c = v(40.0, 30.0);
+        let mut curves: Vec<Shape> = [22.0, 21.0, 20.2]
+            .into_iter()
+            .map(|radius| Shape::Circle { center: c, radius })
+            .collect();
+        for (major, minor) in [(v(0.0, 20.0), 15.0), (v(10.0, 0.0), 5.0)] {
+            curves.push(Shape::Ellipse {
+                center: c,
+                major,
+                minor,
+                start: 0.0,
+                sweep: TAU,
+            });
+        }
+        let regs = regions(&curves);
+        let ring = region_at(&regs, c + v(0.0, 15.0)).expect("the area between the ellipses");
+        assert_eq!(ring.holes.len(), 1, "{ring:?}");
+        assert!(!ring.contains(c));
+        // (Ellipses are chords, so their areas are a hair short.)
+        assert!(
+            (ring.area / (PI * (20.0 * 15.0 - 10.0 * 5.0)) - 1.0).abs() < 0.01,
+            "{}",
+            ring.area
+        );
+        // Each ring between circles keeps just the next shape in as its hole.
+        for (at, area) in [
+            (21.5, PI * (22.0f64.powi(2) - 21.0f64.powi(2))),
+            (20.6, PI * (21.0f64.powi(2) - 20.2f64.powi(2))),
+            (20.1, PI * (20.2f64.powi(2) - 20.0 * 15.0)),
+        ] {
+            let r = region_at(&regs, c + v(0.0, at)).expect("a ring");
+            assert_eq!(r.holes.len(), 1, "ring at {at}");
+            assert!(
+                (r.area / area - 1.0).abs() < 0.01,
+                "ring at {at}: {} vs {area}",
+                r.area
+            );
+        }
     }
 
     #[test]

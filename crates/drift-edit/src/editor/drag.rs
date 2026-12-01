@@ -1708,7 +1708,49 @@ impl Editor {
         // census, an arc swept past a quarter turn over 7 mm of drag, no frame jumping.)
         if !ablation::off(Switch::FlungTurnStop) && offset.length() <= part_size(&part.start) / 4.0
         {
-            out.turned = part.orientation.turned_curves(&self.doc);
+            // (An arc there for its sweep alone, which turned past a quarter turn no faster
+            // than [`SHAPE_HOLD`] times the pointer (its radius times the sweep's change, the
+            // way round its circle that went), is how far the drag turned it, not a jump: the
+            // pace a frame that doesn't land may change a held radius at, an arc's sweep being
+            // its shape as its radius is. Smooth census case 2244: an arc on a fixed centre with
+            // a dragged start swept 92° over 6 mm on a radius of 8, 2.1 times the pointer;
+            // #362's seeds 188 and 400 swept 113° and 154° at 82 and 167 times it.)
+            let sweep = |at: &dyn Fn(EntityId) -> Option<DVec2>, arc: EntityId| {
+                let Some(EntityKind::Arc { center, start, end }) =
+                    self.doc.get(arc).map(|e| e.kind)
+                else {
+                    return None;
+                };
+                let (c, a, b) = (at(center)?, at(start)?, at(end)?);
+                let (sa, sb) = (a - c, b - c);
+                let turn = sa.perp_dot(sb).atan2(sa.dot(sb));
+                Some((
+                    if turn <= 0.0 {
+                        turn + std::f64::consts::TAU
+                    } else {
+                        turn
+                    },
+                    sa.length().max(sb.length()),
+                ))
+            };
+            let then = |id: EntityId| was.get(&id).copied();
+            let now = |id: EntityId| self.doc.point(id).ok();
+            out.turned = part
+                .orientation
+                .turned_curves(&self.doc)
+                .into_iter()
+                .filter(|&id| {
+                    let (Some((before, radius)), Some((after, left))) =
+                        (sweep(&then, id), sweep(&now, id))
+                    else {
+                        return true;
+                    };
+                    let swept = (after - before).abs();
+                    left <= COLLAPSED_LINE * radius
+                        || swept <= std::f64::consts::FRAC_PI_2
+                        || radius * swept > SHAPE_HOLD * offset.length()
+                })
+                .collect();
         }
         out.sizes.sort_unstable();
         out.points.sort_unstable();

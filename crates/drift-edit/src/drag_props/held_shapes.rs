@@ -520,6 +520,77 @@ fn an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail() {
     }
 }
 
+/// [`lever`] (its dragged point kept) with an arc hung on it: centred on the pivot, from a
+/// fixed start 30° below the lever to the lever's far end. Swinging the lever sweeps the arc,
+/// as forced as the far end's swing. Dragged round the dragged point's circle a degree a frame
+/// for 150 frames: how many frames went, and the far end's angle at the end (degrees).
+fn lever_with_arc(long: f64) -> (usize, f64) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let pivot = ed.doc.add_point(DVec2::ZERO);
+    let end = ed.doc.add_point(DVec2::new(long, 0.0));
+    let line = ed.doc.add_line(pivot, end).unwrap();
+    let q = ed.doc.add_point(DVec2::new(2.0, 0.0));
+    let below = DVec2::from_angle(-30f64.to_radians()) * long;
+    let from = ed.doc.add_point(below);
+    ed.doc.add_arc(pivot, from, end).unwrap();
+    for c in [
+        Constraint::PointOnCurve {
+            point: q,
+            curve: line,
+        },
+        Constraint::Distance {
+            a: pivot,
+            b: end,
+            value: long,
+        },
+        Constraint::Distance {
+            a: pivot,
+            b: q,
+            value: 2.0,
+        },
+        Constraint::Fix {
+            point: pivot,
+            at: DVec2::ZERO,
+        },
+        Constraint::Fix {
+            point: from,
+            at: below,
+        },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    assert!(ed.commit("Sketch"));
+    ed.doc.begin();
+    let mut went = 0;
+    let at = |k: u32| DVec2::from_angle(f64::from(k).to_radians()) * 2.0;
+    for k in 1..=150 {
+        if ed.drag(&[q], at(k) - at(k - 1), &Param::point(q)) {
+            went += 1;
+        }
+    }
+    let e = ed.doc.point(end).unwrap();
+    (went, e.y.atan2(e.x).to_degrees())
+}
+
+/// Row 1 with an arc hung on the lever (the review of #362's flung stops): the arc's sweep
+/// and the far end's swing are forced by the dragged point's places, so the drag goes round
+/// at any advantage, as it did before the flung stops. The check solve that tells forced from
+/// flung goes the way the frame does, in halves where one solve fails: with one solve and no
+/// halves it didn't go, and a third of the frames were refused as flung (1:50 stopped at 90°,
+/// 1:150 at 68°).
+#[test]
+fn a_lever_with_an_arc_hung_on_it_still_swings() {
+    for long in [100.0, 300.0, 600.0] {
+        let (went, angle) = lever_with_arc(long);
+        eprintln!("lever {long}: {went} of 150 went, far end at {angle:.1}°");
+        assert!(
+            went == 150 && angle > 95.0,
+            "lever {long}: {went} of 150 went, far end at {angle:.1}°"
+        );
+    }
+}
+
 /// Row 1 on a long drag (#362, the review of #489): a 10 mm line from a fixed point with its
 /// length held, its free end dragged straight up by 5 to 80 mm. The end can't leave its circle,
 /// and it stays as near the pointer as the circle allows: on the line from the fixed point to

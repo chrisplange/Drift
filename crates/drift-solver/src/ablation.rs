@@ -147,6 +147,13 @@ pub enum Switch {
     /// A drag that doesn't land doesn't turn an arc or tangency of the part round, unless the
     /// dragged points' places force it (#362).
     FlungTurnStop,
+    /// ... and where the solve from the start stops short of the dragged points' places, one
+    /// more solve from where it stopped onto them before it is judged (#362).
+    FlungCheckSettles,
+    /// Right after a frame the flung stops refused, a frame that doesn't land doesn't throw a
+    /// point or change a size against the last shape that went faster than `LINE_HOLD` times
+    /// one frame's move, forced or not (#362).
+    FlungStaysStopped,
     /// An offset refused once in a drag is refused again without a solve.
     RefusedAgain,
     /// A frame's later solves are held no looser than its first (`bar_cap`).
@@ -166,7 +173,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 68] = [
+    pub const ALL: [Switch; 70] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -227,6 +234,8 @@ impl Switch {
         Switch::FlungForcedGoes,
         Switch::FlungPointStop,
         Switch::FlungTurnStop,
+        Switch::FlungCheckSettles,
+        Switch::FlungStaysStopped,
         Switch::RefusedAgain,
         Switch::BarCap,
         Switch::KeptRadii,
@@ -300,6 +309,8 @@ impl Switch {
             Switch::FlungForcedGoes => "flung-forced-goes",
             Switch::FlungPointStop => "flung-point-stop",
             Switch::FlungTurnStop => "flung-turn-stop",
+            Switch::FlungCheckSettles => "flung-check-settles",
+            Switch::FlungStaysStopped => "flung-stays-stopped",
             Switch::RefusedAgain => "refused-again",
             Switch::BarCap => "bar-cap",
             Switch::KeptRadii => "kept-radii",

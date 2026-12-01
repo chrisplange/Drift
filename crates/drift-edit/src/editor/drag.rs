@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind};
+use drift_core::{Constraint, ConstraintId, DVec2, Document, EntityId, EntityKind};
 use drift_solver::ablation::{self, Switch};
 use drift_solver::{Param, SolveOptions};
 
@@ -152,9 +152,10 @@ fn unfinished_work() -> usize {
     }
 }
 
-/// Whether a relation holds geometry where it is, so that the part it is in can't be moved
-/// whole. Every other relation is between the part's own geometry (or a size: a fixed
-/// radius), and moving it all along keeps it.
+/// How many more solves [`Editor::flings_unforced`]'s check makes onto the dragged points'
+/// places where its solve from the start stopped short of them.
+const CHECK_SETTLES: usize = 3;
+
 /// A drag part's size, as its farthest point from its middle where the drag found it: the same
 /// however it's turned. A quarter of it is a drag's step ([`Editor::drag_from_start`]).
 fn part_size(start: &Geometry) -> f64 {
@@ -167,6 +168,9 @@ fn part_size(start: &Geometry) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Whether a relation holds geometry where it is, so that the part it is in can't be moved
+/// whole. Every other relation is between the part's own geometry (or a size: a fixed
+/// radius), and moving it all along keeps it.
 fn pins(c: &Constraint) -> bool {
     match c {
         Constraint::Fix { .. } | Constraint::FixX { .. } | Constraint::FixY { .. } => true,
@@ -288,6 +292,9 @@ pub(super) struct DragSession {
     /// Whether [`Editor::turns_held_shape`] refused a frame since the last frame that went:
     /// the stop is then this rule's own, and a nearly shut line is judged by one frame's move.
     turned: bool,
+    /// Whether [`Editor::flings_unforced`] refused a frame since the last frame that went: the
+    /// next frame is judged against that last shape too, by one frame's move.
+    flung: bool,
     /// The drawing's [`make_up`](drift_core::Document::make_up) as the drag began.
     make_up: u64,
     /// Whether the last frame pushed curves along that couldn't give way any further.
@@ -401,6 +408,9 @@ struct Flung {
     sizes: Vec<EntityId>,
     points: Vec<EntityId>,
     turned: Vec<EntityId>,
+    /// Of the arcs among `turned`, each one's sweep as the frame left it and its radius as
+    /// the drag found it.
+    swept: Vec<(EntityId, f64, f64)>,
 }
 
 impl Flung {
@@ -408,20 +418,55 @@ impl Flung {
         self.sizes.is_empty() && self.points.is_empty() && self.turned.is_empty()
     }
 
-    /// Whether every curve this turned, `other` turned too.
-    fn turned_within(&self, other: &Flung) -> bool {
-        self.turned
-            .iter()
-            .all(|x| other.turned.binary_search(x).is_ok())
+    /// Whether every size and point this flung, `other` flung too (each list sorted).
+    fn sizes_and_points_within(&self, other: &Flung) -> bool {
+        let all = |a: &[EntityId], b: &[EntityId]| a.iter().all(|x| b.binary_search(x).is_ok());
+        all(&self.sizes, &other.sizes) && all(&self.points, &other.points)
     }
 
-    /// Whether everything this flung, `other` flung too (each list sorted).
-    fn within(&self, other: &Flung) -> bool {
-        let all = |a: &[EntityId], b: &[EntityId]| a.iter().all(|x| b.binary_search(x).is_ok());
-        all(&self.sizes, &other.sizes)
-            && all(&self.points, &other.points)
-            && all(&self.turned, &other.turned)
+    /// Whether some curve this turned, `other` (the check solve, its geometry in `doc`)
+    /// didn't: neither turned it nor, for an arc, left its sweep within `most` along its
+    /// circle of where this left it. (An arc's sweep counted as turned past a quarter turn
+    /// from the drag's start: a check that swept it as far, a hair short of that bar, avoided
+    /// nothing. A lever with an arc hung on it, its swing forced, was stopped where the arc's
+    /// sweep crossed the quarter turn: `a_lever_with_an_arc_hung_on_it_still_swings`.)
+    fn turned_beyond(&self, other: &Flung, doc: &Document, most: f64) -> bool {
+        let now = |id: EntityId| doc.point(id).ok();
+        self.turned.iter().any(|&id| {
+            other.turned.binary_search(&id).is_err()
+                && self
+                    .swept
+                    .iter()
+                    .find(|&&(arc, _, _)| arc == id)
+                    .is_none_or(|&(_, sweep, radius)| {
+                        arc_sweep(doc, id, &now)
+                            .is_none_or(|(check, _)| radius * (check - sweep).abs() > most)
+                    })
+        })
     }
+}
+
+/// An arc's sweep (0 to a full turn, the way round from its start to its end) and its radius
+/// (the longer of its ends' distances from its centre), with its points where `at` puts them.
+fn arc_sweep(
+    doc: &Document,
+    arc: EntityId,
+    at: &dyn Fn(EntityId) -> Option<DVec2>,
+) -> Option<(f64, f64)> {
+    let Some(EntityKind::Arc { center, start, end }) = doc.get(arc).map(|e| e.kind) else {
+        return None;
+    };
+    let (c, a, b) = (at(center)?, at(start)?, at(end)?);
+    let (sa, sb) = (a - c, b - c);
+    let turn = sa.perp_dot(sb).atan2(sa.dot(sb));
+    Some((
+        if turn <= 0.0 {
+            turn + std::f64::consts::TAU
+        } else {
+            turn
+        },
+        sa.length().max(sb.length()),
+    ))
 }
 
 /// What one call of [`Editor::drag`] works with for one part: the same for each step it
@@ -593,6 +638,7 @@ impl Editor {
         let at_begin = self.doc.revision() == self.doc.revision_at_begin();
         let refused = session.as_ref().and_then(|s| s.refused);
         let turned_before = session.as_ref().is_some_and(|s| s.turned);
+        let flung_before = session.as_ref().is_some_and(|s| s.flung);
         let (start, offset, parts, whole, lowering, joins) = match session {
             Some(s) => (s.start, s.offset, s.parts, s.whole, s.lowering, s.joins),
             None => {
@@ -625,6 +671,7 @@ impl Editor {
             && !ablation::off(Switch::RefusedAgain);
         let mut ok = !known;
         let mut turned_now = false;
+        let mut flung_now = false;
         let mut pushed = false;
         self.drag_solves = 0;
         self.drag_unfinished = 0;
@@ -683,8 +730,16 @@ impl Editor {
                 kept_wandered: 0,
             };
             ok = self.drag_from_start(&mut frame, to, part)
-                && !self.breaks_held_shape(part, to, frame.bar)
-                && !self.flings_unforced(&mut frame, part, to);
+                && !self.breaks_held_shape(part, to, frame.bar);
+            // (Right after a frame this rule refused, a frame that doesn't land is judged against
+            // the last shape that went too, by one frame's move from the refused offset: see
+            // `flings_unforced`.)
+            let stopped = refused
+                .filter(|_| flung_before && !ablation::off(Switch::FlungStaysStopped))
+                .map(|(at, _)| (to.distance(at), &now));
+            let flings = ok && self.flings_unforced(&mut frame, part, to, stopped);
+            flung_now |= flings;
+            ok = ok && !flings;
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
             // one frame's move from the refused offset where this rule made the stop, else by
             // the pointer's move since the last frame that went: see `turns_held_shape`.)
@@ -776,6 +831,7 @@ impl Editor {
                 Some((to, self.drag_to_a_place))
             },
             turned: !ok && (turned_before || turned_now),
+            flung: !ok && (flung_before || flung_now),
             make_up,
             pushed,
             parts,
@@ -1442,9 +1498,11 @@ impl Editor {
     /// there, throws them the same way: #362's seeds 146 and 279, which go). The dragged points
     /// themselves are never judged here: they follow as near the pointer as the relations allow
     /// (rows 1 and 2). The check solve runs only for a frame that didn't land and flung
-    /// something; its geometry and budgets are put back after; on a move longer than a step it
-    /// goes in steps from the start, as such a frame does
-    /// ([`solve_from_start_to`](Self::solve_from_start_to)). Turns are judged against the
+    /// something; its geometry, budgets and fold counts are put back after; it goes the way
+    /// the frame goes ([`solve_from_start_to`](Self::solve_from_start_to): in one solve, in
+    /// halves where that fails, in steps from the start on a move longer than a step), and
+    /// where it stops short of the places, more solves from where it stopped onto them
+    /// (`flung-check-settles`). Turns are judged against the
     /// drag's start, as every other stop here, and only in a frame no longer than a step: a
     /// longer one goes in steps, each judged for turns as it is taken, and over them an arc's
     /// sweep may go far from where it began.
@@ -1459,14 +1517,35 @@ impl Editor {
     ///
     /// Not judged for a frame that landed: one that lands at a size changed that fast, or with
     /// a point thrown, goes, as before (#362's seed 319).
+    ///
+    /// Right after a frame this rule refused (`stopped`: one frame's move, from the offset the
+    /// refused frame asked for, and the last shape that went), a frame that doesn't land is
+    /// refused too where it changes a size or throws a point it doesn't drag farther than
+    /// [`LINE_HOLD`] times that move from the last shape that went, forced or not
+    /// (`flung-stays-stopped`): a fling this rule stopped can't come through later just because
+    /// the pointer has gone far enough that it is under a hundred times the whole offset, as
+    /// the owner's decision on #526 holds a turn stopped. The drag stays at the last shape that
+    /// went until a frame lands or comes back near it (the review of round 1: seed 44, dragged
+    /// on in frames of 0.35, refused 15 frames and then threw a carried point 554 in one frame,
+    /// the shape main reaches at no more than 88 a frame; seed 69's line was crushed on the
+    /// second frame).
     fn flings_unforced(
         &mut self,
         frame: &mut DragFrame<'_>,
         part: &DragPart,
         offset: DVec2,
+        stopped: Option<(f64, &Geometry)>,
     ) -> bool {
         if self.landed_where_free(part, offset, frame.bar) {
             return false;
+        }
+        // (Stopped by this rule: judged against the last shape that went, see above.)
+        if let Some((pace, last)) = stopped
+            && !self
+                .flung_from(part, last, LINE_HOLD * pace, frame.bar)
+                .is_empty()
+        {
+            return true;
         }
         let flung = self.flung(part, offset, frame.bar);
         if flung.is_empty() {
@@ -1476,6 +1555,8 @@ impl Editor {
             return true;
         }
         let ended = self.geometry_of(frame.scope);
+        // (The drag's fold counts are the frame's own: the check's fold tries aren't counted.)
+        let folds = (self.drag_folds, self.drag_folds_kept);
         let kept = (
             frame.solves_left,
             frame.unfinished_left,
@@ -1518,17 +1599,54 @@ impl Editor {
         // from the start to places a frame's steps reached lands near them, not always to the
         // bar: #362's seed 34 missed by 6e-7 for a drag of 0.39.)
         let went = self.solve_from_start_to(frame, part, &here);
-        let near = here.asked.iter().all(|(&id, &at)| {
-            self.doc.point(id).is_ok_and(|now| {
-                now.distance(at)
-                    <= (FORCED_NEAR * offset.length())
-                        .max(drift_solver::landed_within(frame.bar, at))
+        let bar = frame.bar;
+        let near_now = |ed: &Self| {
+            here.asked.iter().all(|(&id, &at)| {
+                ed.doc.point(id).is_ok_and(|now| {
+                    now.distance(at)
+                        <= (FORCED_NEAR * offset.length()).max(drift_solver::landed_within(bar, at))
+                })
             })
-        });
+        };
+        let mut near = near_now(self);
+        // (Short of the places, more solves from where it stopped onto them (up to
+        // [`CHECK_SETTLES`], each kept where it goes and ends nearer), as a frame's steps
+        // settle by the pointer: a solve from the start can stop short with an arc's sweep held
+        // back, and the shape it stopped at reads as the turn avoided. A lever with an arc hung
+        // on it: the check stopped 0.18 short on the dragged point's circle, the arc's sweep at
+        // 115° where the frame had swept it, forced, to 120°.)
+        let miss = |ed: &Self| {
+            here.asked
+                .iter()
+                .map(|(&id, &at)| ed.doc.point(id).map_or(f64::INFINITY, |p| p.distance(at)))
+                .fold(0.0, f64::max)
+        };
+        if went && !ablation::off(Switch::FlungCheckSettles) {
+            for _ in 0..CHECK_SETTLES {
+                if near {
+                    break;
+                }
+                let stopped = self.geometry_of(frame.scope);
+                let short = miss(self);
+                let mut there = stopped.clone();
+                there.radii = part.start.radii.clone();
+                there.lengths = part.start.lengths.clone();
+                there.lines = part.start.lines.clone();
+                there.asked = here.asked.clone();
+                let pushed = frame.pushed.clone();
+                if self.drag_frame_today(frame, DVec2::ZERO, &there) && miss(self) < short {
+                    near = near_now(self);
+                } else {
+                    self.restore_geometry(&stopped);
+                    frame.pushed = pushed;
+                    break;
+                }
+            }
+        }
         // (A check solve that doesn't go decides nothing, and the frame is refused as a fling:
-        // the stop is the safe side of the binding rule. #362's seed 166: an arc's centre
-        // went 114 for a drag of 0.47, and the solve from the start to where the frame left
-        // the dragged points didn't finish.) Forced is judged one flung thing at a time: a
+        // the stop is the safe side of the binding rule. #362's seed 188: an arc turned for a
+        // drag of 0.19, and the solve from the start to where the frame left the dragged
+        // points doesn't go, in one solve or in halves.) Forced is judged one flung thing at a time: a
         // size or a point the frame flung that the check solve, landed on the same places and
         // meeting every relation, didn't fling is a fling, whatever else the places forced. A
         // turn is a fling where the check solve keeps that way round and meets every relation,
@@ -1537,7 +1655,9 @@ impl Editor {
         // that keeps the way round may stop short of them, and has shown the turn avoidable.
         // #362's seed 400: two lines tangent at an arc's end, one hung from a fixed point,
         // moved 0.19; the arc turned, and the solve to where that left the lines stops short
-        // of them with the arc as it was.
+        // of them with the arc as it was. But an arc whose sweep the check left within
+        // `SHAPE_HOLD` times the offset (along its circle) of the frame's has shown nothing
+        // avoided ([`Flung::turned_beyond`]).
         let met = went
             && drift_solver::meets_within(
                 &self.doc,
@@ -1548,8 +1668,10 @@ impl Editor {
             );
         let check = self.flung(part, offset, frame.bar);
         let unforced = !went
-            || (met && near && !flung.within(&check))
-            || (met && !ablation::off(Switch::FlungTurnStop) && !flung.turned_within(&check));
+            || (met && near && !flung.sizes_and_points_within(&check))
+            || (met
+                && !ablation::off(Switch::FlungTurnStop)
+                && flung.turned_beyond(&check, &self.doc, SHAPE_HOLD * offset.length()));
         self.restore_geometry(&ended);
         self.index
             .update_moved(&self.doc, frame.scope.iter().copied());
@@ -1565,6 +1687,7 @@ impl Editor {
             frame.fold,
         ) = kept;
         frame.pushed = pushed;
+        (self.drag_folds, self.drag_folds_kept) = folds;
         unforced
     }
 
@@ -1595,7 +1718,7 @@ impl Editor {
             .fold(0.0, f64::max);
         let step = (size / 4.0).max(whole / 16.0);
         if step <= 0.0 || whole <= step {
-            return self.drag_frame_today(frame, DVec2::ZERO, here);
+            return self.check_towards(frame, start, here, &began, (0.0, 1.0), 0);
         }
         if self.check_in_strides(frame, start, here, &began, whole, step) {
             return true;
@@ -1621,23 +1744,91 @@ impl Editor {
         frame.pushed = Pushed::default();
         let steps = (whole / step).ceil();
         for k in 1..=steps as u32 {
-            let t = f64::from(k) / steps;
-            let mut there = self.geometry_of(frame.scope);
-            there.radii = start.radii.clone();
-            there.lengths = start.lengths.clone();
-            there.lines = start.lines.clone();
-            there.asked = here
-                .asked
-                .iter()
-                .map(|(&id, &to)| {
-                    let from = began.get(&id).copied().unwrap_or(to);
-                    (id, from + (to - from) * t)
-                })
-                .collect();
-            if !self.drag_frame_today(frame, DVec2::ZERO, &there) {
+            let span = (f64::from(k - 1) / steps, f64::from(k) / steps);
+            if !self.check_towards(frame, start, here, began, span, 0) {
                 return false;
             }
         }
+        true
+    }
+
+    /// One step of [`solve_from_start_to`](Self::solve_from_start_to)'s check, as
+    /// [`drag_towards`](Self::drag_towards) takes a frame's step: from where the geometry is
+    /// (the dragged points asked at `span.0` of the way from where they `began` to where `here`
+    /// asks them) to `span.1` of it, in one solve, and in halves where that fails (up to 4
+    /// deep). A frame no longer than a step that one solve can't make goes in halves, and its
+    /// check, made in one solve only, didn't go and refused the frame as a fling: a lever with
+    /// an arc hung on it was stopped at a third of its frames, its swing forced
+    /// (`a_lever_with_an_arc_hung_on_it_still_swings`).
+    fn check_towards(
+        &mut self,
+        frame: &mut DragFrame<'_>,
+        start: &Geometry,
+        here: &Geometry,
+        began: &HashMap<EntityId, DVec2>,
+        span: (f64, f64),
+        depth: u32,
+    ) -> bool {
+        if frame.solves_left == 0 {
+            return false;
+        }
+        let mut there = self.geometry_of(frame.scope);
+        there.radii = start.radii.clone();
+        there.lengths = start.lengths.clone();
+        there.lines = start.lines.clone();
+        there.asked = here
+            .asked
+            .iter()
+            .map(|(&id, &to)| {
+                let from = began.get(&id).copied().unwrap_or(to);
+                (id, from + (to - from) * span.1)
+            })
+            .collect();
+        let pushed = frame.pushed.clone();
+        let before = std::mem::take(&mut frame.kept_wandered);
+        let went = self.drag_frame_today(frame, DVec2::ZERO, &there);
+        let wandered = frame.kept_wandered;
+        let half = (span.0 + span.1) / 2.0;
+        if !went {
+            frame.kept_wandered = before;
+            if depth >= 4 || ablation::off(Switch::HalveFailedSteps) {
+                return false;
+            }
+            self.restore_geometry(&there);
+            frame.pushed = pushed;
+            return self.check_towards(frame, start, here, began, (span.0, half), depth + 1)
+                && self.check_towards(frame, start, here, began, (half, span.1), depth + 1);
+        }
+        // (A step whose solve wandered is taken again in halves, kept where each wandered less,
+        // as `drag_towards` does.)
+        if wandered >= WANDERED
+            && depth < 4
+            && frame.unfinished_left > 0
+            && !ablation::off(Switch::HalveWanderingSteps)
+        {
+            let ended = self.geometry_of(frame.scope);
+            let pushed_whole = std::mem::replace(&mut frame.pushed, pushed);
+            self.restore_geometry(&there);
+            frame.kept_wandered = 0;
+            let mut halves = None;
+            if self.check_towards(frame, start, here, began, (span.0, half), depth + 1) {
+                let first = std::mem::take(&mut frame.kept_wandered);
+                if first < wandered
+                    && self.check_towards(frame, start, here, began, (half, span.1), depth + 1)
+                {
+                    halves = Some(first.max(frame.kept_wandered));
+                }
+            }
+            if let Some(most) = halves.filter(|&most| most < wandered) {
+                frame.kept_wandered = most.max(before);
+                return true;
+            }
+            self.restore_geometry(&ended);
+            self.index
+                .update_moved(&self.doc, frame.scope.iter().copied());
+            frame.pushed = pushed_whole;
+        }
+        frame.kept_wandered = wandered.max(before);
         true
     }
 
@@ -1658,9 +1849,20 @@ impl Editor {
     ///   the drag found it ([`DragPart::orientation`]), in a frame no longer than a step (a
     ///   quarter of the part's size), which goes as one solve.
     fn flung(&self, part: &DragPart, offset: DVec2, bar: f64) -> Flung {
-        let mut out = Flung::default();
-        let most = LINE_HOLD * offset.length();
+        let mut out = self.flung_from(part, &part.start, LINE_HOLD * offset.length(), bar);
         let was: HashMap<EntityId, DVec2> = part.start.points.iter().copied().collect();
+        self.flung_turns(part, offset, &was, &mut out);
+        out.sizes.sort_unstable();
+        out.points.sort_unstable();
+        out.turned.sort_unstable();
+        out
+    }
+
+    /// [`flung`](Self::flung)'s sizes and points, against `from` (the drag's start, or the
+    /// last shape that went), each beyond `most`.
+    fn flung_from(&self, part: &DragPart, from: &Geometry, most: f64, bar: f64) -> Flung {
+        let mut out = Flung::default();
+        let was: HashMap<EntityId, DVec2> = from.points.iter().copied().collect();
         if !ablation::off(Switch::FlungShapeStop) {
             let size = |a: EntityId, b: EntityId| -> Option<(f64, f64)> {
                 let (wa, wb) = (was.get(&a)?, was.get(&b)?);
@@ -1671,8 +1873,7 @@ impl Editor {
                 let sizes = match self.doc.get(id).map(|e| e.kind) {
                     Some(EntityKind::Line { a, b }) => size(a, b),
                     Some(EntityKind::Arc { center, start, .. }) => size(center, start),
-                    Some(EntityKind::Circle { radius, .. }) => part
-                        .start
+                    Some(EntityKind::Circle { radius, .. }) => from
                         .circles
                         .iter()
                         .find(|&&(c, _)| c == id)
@@ -1686,7 +1887,10 @@ impl Editor {
             }
         }
         if !ablation::off(Switch::FlungPointStop) {
-            for &(id, p) in &part.start.points {
+            for &(id, _) in &part.start.points {
+                let Some(&p) = was.get(&id) else {
+                    continue;
+                };
                 if part.dragged_set.contains(&Param::X(id))
                     || part.dragged_set.contains(&Param::Y(id))
                 {
@@ -1701,6 +1905,17 @@ impl Editor {
                 }
             }
         }
+        out
+    }
+
+    /// [`flung`](Self::flung)'s turns.
+    fn flung_turns(
+        &self,
+        part: &DragPart,
+        offset: DVec2,
+        was: &HashMap<EntityId, DVec2>,
+        out: &mut Flung,
+    ) {
         // (Turns only in a frame no longer than a step, which goes as one solve from the start:
         // what the way round tells is a turn in one solve, an arc's sweep jumping. A longer
         // frame goes in steps, each judged for turns as it is taken, and its arcs' sweeps may
@@ -1715,46 +1930,26 @@ impl Editor {
             // its shape as its radius is. Smooth census case 2244: an arc on a fixed centre with
             // a dragged start swept 92° over 6 mm on a radius of 8, 2.1 times the pointer;
             // #362's seeds 188 and 400 swept 113° and 154° at 82 and 167 times it.)
-            let sweep = |at: &dyn Fn(EntityId) -> Option<DVec2>, arc: EntityId| {
-                let Some(EntityKind::Arc { center, start, end }) =
-                    self.doc.get(arc).map(|e| e.kind)
-                else {
-                    return None;
-                };
-                let (c, a, b) = (at(center)?, at(start)?, at(end)?);
-                let (sa, sb) = (a - c, b - c);
-                let turn = sa.perp_dot(sb).atan2(sa.dot(sb));
-                Some((
-                    if turn <= 0.0 {
-                        turn + std::f64::consts::TAU
-                    } else {
-                        turn
-                    },
-                    sa.length().max(sb.length()),
-                ))
-            };
             let then = |id: EntityId| was.get(&id).copied();
             let now = |id: EntityId| self.doc.point(id).ok();
-            out.turned = part
-                .orientation
-                .turned_curves(&self.doc)
-                .into_iter()
-                .filter(|&id| {
-                    let (Some((before, radius)), Some((after, left))) =
-                        (sweep(&then, id), sweep(&now, id))
-                    else {
-                        return true;
-                    };
-                    let swept = (after - before).abs();
-                    left <= COLLAPSED_LINE * radius
-                        || swept <= std::f64::consts::FRAC_PI_2
-                        || radius * swept > SHAPE_HOLD * offset.length()
-                })
-                .collect();
+            for id in part.orientation.turned_curves(&self.doc) {
+                let (Some((before, radius)), Some((after, left))) = (
+                    arc_sweep(&self.doc, id, &then),
+                    arc_sweep(&self.doc, id, &now),
+                ) else {
+                    out.turned.push(id);
+                    continue;
+                };
+                let swept = (after - before).abs();
+                if left <= COLLAPSED_LINE * radius
+                    || swept <= std::f64::consts::FRAC_PI_2
+                    || radius * swept > SHAPE_HOLD * offset.length()
+                {
+                    out.turned.push(id);
+                    out.swept.push((id, after, radius));
+                }
+            }
         }
-        out.sizes.sort_unstable();
-        out.points.sort_unstable();
-        out
     }
 
     /// Whether this frame turned a shape of `part` the drag doesn't move round against the last
@@ -2207,7 +2402,7 @@ impl Editor {
         let settled = settled
             && (ablation::off(Switch::SettleKeepsHeldShapes)
                 || (!self.breaks_held_shape(part, offset, frame.bar)
-                    && !self.flings_unforced(frame, part, offset)));
+                    && !self.flings_unforced(frame, part, offset, None)));
         if !settled {
             self.restore_geometry(&ended);
             self.index

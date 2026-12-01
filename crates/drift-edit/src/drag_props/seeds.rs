@@ -2729,6 +2729,11 @@ fn extras(on: &[usize]) -> Vec<bool> {
 /// that stop, and is kept as the cause's first case.)
 #[test]
 fn continuity_362_seed_32() {
+    let (plan, pick, offset) = seed_362_32();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_32() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Step {
@@ -2752,7 +2757,7 @@ fn continuity_362_seed_32() {
         length: None,
     };
     let offset = DVec2::new(0.0, 0.49296783970832514);
-    explained(continuous(&plan, &Pick::Point(42), offset)).unwrap();
+    (plan, Pick::Point(42), offset)
 }
 
 /// K (fixed, #362): two arcs and a line, the line's start on the first arc and that arc's
@@ -2761,6 +2766,11 @@ fn continuity_362_seed_32() {
 /// a dragged end, so no held-shape stop judged it. (`small_drag_is_continuous_heavy`, seed 34.)
 #[test]
 fn continuity_362_seed_34() {
+    let (plan, pick, offset) = seed_362_34();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_34() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -2789,12 +2799,7 @@ fn continuity_362_seed_34() {
         length: None,
     };
     let pick = Pick::Curves(2458043547849449814);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(0.0, -0.3856136008032266),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(0.0, -0.3856136008032266))
 }
 
 /// K (fixed, #362): a vertical line and a second line along it from the same point, its far
@@ -2804,6 +2809,11 @@ fn continuity_362_seed_34() {
 /// seed 44.)
 #[test]
 fn continuity_362_seed_44() {
+    let (plan, pick, offset) = seed_362_44();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_44() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Step {
@@ -2822,7 +2832,7 @@ fn continuity_362_seed_44() {
         length: None,
     };
     let offset = DVec2::new(0.3538489864837486, 0.0);
-    explained(continuous(&plan, &Pick::Point(10), offset)).unwrap();
+    (plan, Pick::Point(10), offset)
 }
 
 /// K (fixed, #362): an arc with a line from its start to its centre, a vertical from the
@@ -2831,6 +2841,11 @@ fn continuity_362_seed_44() {
 /// dragged end was crushed 15 to 0. (`small_drag_is_continuous_heavy`, seed 69.)
 #[test]
 fn continuity_362_seed_69() {
+    let (plan, pick, offset) = seed_362_69();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_69() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -2858,22 +2873,27 @@ fn continuity_362_seed_69() {
         length: None,
     };
     let pick = Pick::Curves(4641844928173606864);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(-0.07504944408625547, 0.0),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(-0.07504944408625547, 0.0))
 }
 
-/// K (fixed, #362, the review of the flung-shape stop): an arc, a line from its start to
-/// its centre's far side closed onto it, and a line tangent to it at its start, which is
-/// fixed. The arc and a line are moved 0.47 up; the frame can't land, and the arc's centre
-/// went 114. A solve from the start to where the frame left the dragged points doesn't go:
-/// nothing shows the change forced, and the frame is refused. (`small_drag_is_continuous_heavy`,
+/// K (#362, the review of the flung-shape stop): an arc, a line from its start to its
+/// centre's far side closed onto it, and a line tangent to it at its start, which is fixed.
+/// The arc and a line are moved 0.47 up; the frame can't land, and the arc's centre went 114.
+/// The check solve from the start to where the frame left the dragged points, taken the way
+/// the frame is (in halves where one solve fails), lands on those places and throws the centre
+/// the same 114: by the owner's ruling of 2026-11-30 the throw is forced, and the frame goes.
+/// (It passed for a while only because the check, made in one solve with no halves, didn't go,
+/// and a check that doesn't go refuses the frame; the review of round 1 found that weaker check
+/// refused a lever with an arc hung on it, its swing forced.) (`small_drag_is_continuous_heavy`,
 /// seed 166; it fails on main.)
 #[test]
+#[ignore = "known failure: #362 (the dragged points' places force the throw, by the check solve; the owner's rulings let it go)"]
 fn continuity_362_seed_166() {
+    let (plan, pick, offset) = seed_362_166();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_166() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -2902,12 +2922,7 @@ fn continuity_362_seed_166() {
         length: None,
     };
     let pick = Pick::Curves(14046566089788378694);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(0.0, 0.47205402607804614),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(0.0, 0.47205402607804614))
 }
 
 /// K (fixed, #362, a point thrown): two arcs and five lines, with tangencies and points held
@@ -2918,6 +2933,11 @@ fn continuity_362_seed_166() {
 /// 2026-11-30). (`small_drag_is_continuous_heavy`, seed 144; it fails on main.)
 #[test]
 fn continuity_362_seed_144() {
+    let (plan, pick, offset) = seed_362_144();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_144() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -2968,13 +2988,9 @@ fn continuity_362_seed_144() {
         length: None,
     };
     let pick = Pick::Curves(15664775719147281642);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(0.0, 0.05170401563609762),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(0.0, 0.05170401563609762))
 }
+
 /// Not fixed (#362): a forced swing in a move of curves. An arc's end starts on the fixed
 /// point that a line from that end must run through, so the line has no direction; moving the
 /// arc 0.045 sets it, and the line's far end swings 23. The solve from the drag's start to
@@ -2985,6 +3001,11 @@ fn continuity_362_seed_144() {
 #[test]
 #[ignore = "known failure: #362 (a forced swing in a move of curves that doesn't land; the owner's rulings let it go)"]
 fn continuity_362_seed_146() {
+    let (plan, pick, offset) = seed_362_146();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_146() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Step {
@@ -3011,13 +3032,9 @@ fn continuity_362_seed_146() {
         length: None,
     };
     let pick = Pick::Curves(3260864430119834090);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(0.044772387973824095, 0.0),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(0.044772387973824095, 0.0))
 }
+
 /// Not fixed (#362): seed 146's form. An arc's end starts on the fixed point a line from it
 /// must run through; the arc is moved 0.17 up, and the line's far end swings 40. The solve
 /// from the start to where the frame left the arc swings it too: forced, so it goes.
@@ -3025,6 +3042,11 @@ fn continuity_362_seed_146() {
 #[test]
 #[ignore = "known failure: #362 (a forced swing in a move of curves that doesn't land; the owner's rulings let it go)"]
 fn continuity_362_seed_279() {
+    let (plan, pick, offset) = seed_362_279();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_279() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -3050,8 +3072,9 @@ fn continuity_362_seed_279() {
         length: None,
     };
     let pick = Pick::Curves(6655000140811429464);
-    explained(continuous(&plan, &pick, DVec2::new(0.0, 0.169083936043331))).unwrap();
+    (plan, pick, DVec2::new(0.0, 0.169083936043331))
 }
+
 /// K (fixed, #362, a point thrown): an arc and two lines tangent at its end, the lines equal
 /// and one's far end fixed. The other line is moved 0.13 left; the frame can't land, and the
 /// arc's start went 13.5, 105 times the pointer. A solve from the start to where the frame
@@ -3059,6 +3082,11 @@ fn continuity_362_seed_279() {
 /// (`small_drag_is_continuous_heavy`, seed 309; it fails on main.)
 #[test]
 fn continuity_362_seed_309() {
+    let (plan, pick, offset) = seed_362_309();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_309() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -3086,13 +3114,9 @@ fn continuity_362_seed_309() {
         length: None,
     };
     let pick = Pick::Curves(2874615937363523404);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(-0.1283248371303652, 0.0),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(-0.1283248371303652, 0.0))
 }
+
 /// Not fixed (#362): a frame that lands. A point is dragged 0.23; it reaches the pointer, and
 /// a free line hung from the arc's centre, tangent to the arc, is thrown round, its far end
 /// 23.8. The owner's ruling of 2026-11-30 judges a frame that doesn't land; this one lands.
@@ -3100,6 +3124,11 @@ fn continuity_362_seed_309() {
 #[test]
 #[ignore = "known failure: #362 (a point thrown in a frame that lands, which the flung stop doesn't judge)"]
 fn continuity_362_seed_319() {
+    let (plan, pick, offset) = seed_362_319();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_319() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -3131,13 +3160,13 @@ fn continuity_362_seed_319() {
         length: Some(43),
     };
     let pick = Pick::Point(54);
-    explained(continuous(
-        &plan,
-        &pick,
+    (
+        plan,
+        pick,
         DVec2::new(0.0935804501759868, 0.21198415875924587),
-    ))
-    .unwrap();
+    )
 }
+
 /// K (fixed, #362, a turn): two lines from one point, an arc on the second, a line held on
 /// that arc by its start, and a second arc, with one point fixed. A line and the second arc are
 /// moved 0.19 left; the frame can't land, and the second arc turned. The solve from the start
@@ -3145,6 +3174,11 @@ fn continuity_362_seed_319() {
 /// and the frame is refused. (`small_drag_is_continuous_heavy`, seed 188; it fails on main.)
 #[test]
 fn continuity_362_seed_188() {
+    let (plan, pick, offset) = seed_362_188();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_188() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Step {
@@ -3183,13 +3217,9 @@ fn continuity_362_seed_188() {
         length: None,
     };
     let pick = Pick::Curves(251340276225227192);
-    explained(continuous(
-        &plan,
-        &pick,
-        DVec2::new(-0.1919091102898495, 0.0),
-    ))
-    .unwrap();
+    (plan, pick, DVec2::new(-0.1919091102898495, 0.0))
 }
+
 /// K (fixed, #362, a turn): an arc and two lines tangent to it at its end; the first line ends
 /// on the fixed end of a line of set length. The second line and that line are moved 0.19; the
 /// frame can't land, and the arc turned (its sweep jumped). The solve from the start to where
@@ -3198,6 +3228,11 @@ fn continuity_362_seed_188() {
 /// (`small_drag_is_continuous_heavy`, seed 400; it fails on main.)
 #[test]
 fn continuity_362_seed_400() {
+    let (plan, pick, offset) = seed_362_400();
+    explained(continuous(&plan, &pick, offset)).unwrap();
+}
+
+fn seed_362_400() -> (Plan, Pick, DVec2) {
     let plan = Plan {
         ops: vec![
             Op::Arc {
@@ -3230,10 +3265,86 @@ fn continuity_362_seed_400() {
         length: Some(17),
     };
     let pick = Pick::Curves(14219336695330047900);
-    explained(continuous(
-        &plan,
-        &pick,
+    (
+        plan,
+        pick,
         DVec2::new(0.19135144692409448, 0.02325776951384781),
-    ))
-    .unwrap();
+    )
+}
+
+/// One of #362's pins dragged on (the review of the flung stops): `frames` frames of `step`
+/// each, one drag, the pointer going on the same way. Each frame that goes moves no point more
+/// than a hundred times one frame's move from where the last frame that went left it (to
+/// rounding), and the dragged points come back with the pointer: a fling the stop refused
+/// doesn't come through a few frames later, once the pointer has gone far enough, as one
+/// bigger jump. The frames that went, and the largest move of a frame, as a share of `step`.
+fn dragged_on(plan: &Plan, pick: &Pick, step: DVec2, frames: u32) -> Result<(u32, f64), String> {
+    let sketch = plan.sketch().ok_or("no sketch")?;
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).ok_or("not built")?;
+    let ids = pick.ids(&built);
+    let dragged: Vec<Param> = built
+        .ed
+        .doc
+        .defining_points(ids.iter().copied())
+        .into_iter()
+        .flat_map(Param::point)
+        .collect();
+    built.ed.doc.begin();
+    let (mut applied, mut went, mut most) = (DVec2::ZERO, 0, 0.0f64);
+    for k in 1..=frames {
+        let target = step * f64::from(k);
+        let before = built.positions();
+        if !built.ed.drag(&ids, target - applied, &dragged) {
+            continue;
+        }
+        applied = target;
+        went += 1;
+        for (i, (was, now)) in before.iter().zip(built.positions()).enumerate() {
+            let moved = was.distance(now);
+            most = most.max(moved / step.length());
+            if moved > 100.0 * step.length() + LANDS * was.length().max(1.0) {
+                return Err(format!(
+                    "frame {k}: point {i} moved {moved} for a frame of {}",
+                    step.length()
+                ));
+            }
+        }
+    }
+    Ok((went, most))
+}
+
+/// #362's continuity pins, by seed.
+fn pins_362() -> Vec<(u32, (Plan, Pick, DVec2))> {
+    vec![
+        (32, seed_362_32()),
+        (34, seed_362_34()),
+        (44, seed_362_44()),
+        (69, seed_362_69()),
+        (144, seed_362_144()),
+        (146, seed_362_146()),
+        (166, seed_362_166()),
+        (188, seed_362_188()),
+        (279, seed_362_279()),
+        (309, seed_362_309()),
+        (319, seed_362_319()),
+        (400, seed_362_400()),
+    ]
+}
+
+/// #362's fixed pins dragged on in frames of their own offset, 16 frames (the review of the
+/// flung stops: each refused its first frame, and the same drag, the pointer going on, took
+/// the fling a few frames later in one bigger jump, once the pointer had gone far enough that
+/// it was under a hundred times the whole offset: seed 44's carried point went 554 in one
+/// frame of 0.35, seed 69's line was crushed on the second frame). Right after a frame the
+/// flung stops refused, a frame that doesn't land is judged against the last shape that went
+/// too, by one frame's move (`flung-stays-stopped`), and the drag stays at that shape.
+#[test]
+fn continuity_362_pins_dragged_on_stay_stopped() {
+    for (name, (plan, pick, offset)) in pins_362() {
+        if ![34, 44, 69, 144, 188, 400].contains(&name) {
+            continue;
+        }
+        let went = dragged_on(&plan, &pick, offset, 16);
+        assert!(went.is_ok(), "seed {name}: {went:?}");
+    }
 }

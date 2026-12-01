@@ -223,6 +223,44 @@ impl DriftApp {
                     }
                 }
             }
+            let door = matches!(&op.symbol, Symbol::Library { family, .. }
+                if hosted::family(family).is_some_and(|f| f.kind == hosted::FamilyKind::Door));
+            if door && let Some(((jw, _), (jd, _))) = self.drawing.editor.opening_jamb(first) {
+                for (field, label, value, depth) in
+                    [(2u8, "Jamb width", jw, false), (3, "Jamb depth", jd, true)]
+                {
+                    let current = units.format_readout(value);
+                    let mut text = match &self.drawing.opening_text {
+                        Some((o, f, t)) if *o == first && *f == field => t.clone(),
+                        _ => current.clone(),
+                    };
+                    let mut commit = None;
+                    theme::row(ui, label, |ui| {
+                        let r = crate::theme::field(
+                            ui,
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(ui.available_width()),
+                        )
+                        .on_hover_text(if depth {
+                            "The frame across the wall; clear it for the wall's thickness"
+                        } else {
+                            "The frame's face beside the leaf; clear it to fill the space between the cut and the leaf, 0 for none"
+                        });
+                        if r.changed() {
+                            self.drawing.opening_text = Some((first, field, text.clone()));
+                        }
+                        if r.lost_focus() && text != current {
+                            commit = Some(text.clone());
+                        }
+                    });
+                    if let Some(t) = commit {
+                        self.drawing.opening_text = None;
+                        if let Err(e) = self.drawing.editor.set_opening_jamb(first, depth, &t) {
+                            self.drawing.editor.out.notice = Some(e.to_string());
+                        }
+                    }
+                }
+            }
             if op.height > 0.0 {
                 theme::row(ui, "Height", |ui| {
                     ui.label(units.format_readout(op.height));

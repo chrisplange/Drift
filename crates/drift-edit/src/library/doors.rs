@@ -94,9 +94,10 @@ pub fn bypass_door(width: f64, wall: f64) -> Sketch {
     s
 }
 
-/// Bypass doors' leaves, without their jambs.
-pub(super) fn bypass(s: &mut Sketch, width: f64, wall: f64) {
-    leaves(s, width, wall, true);
+/// Bypass doors' leaves, without their jambs: their outer ends drawn only if `ends` (else
+/// the frames beside them draw them).
+pub(super) fn bypass(s: &mut Sketch, width: f64, wall: f64, ends: bool) {
+    leaves(s, width, wall, ends);
 }
 
 /// Bypass doors' leaves, their outer ends drawn only if `ends` (else jambs draw them). Each

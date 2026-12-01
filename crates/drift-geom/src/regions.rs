@@ -452,7 +452,9 @@ fn snap_points(points: &[DVec2], exact: &[bool], snap: f64) -> (Vec<DVec2>, Vec<
         let (kx, ky) = key(p);
         for dx in -1..=1 {
             for dy in -1..=1 {
-                for &j in grid.get(&(kx + dx, ky + dy)).into_iter().flatten() {
+                // Saturating: a point out at infinity has its cell at the end of i64 (#576).
+                let near = (kx.saturating_add(dx), ky.saturating_add(dy));
+                for &j in grid.get(&near).into_iter().flatten() {
                     if points[j].distance(p) <= snap {
                         parent.join(i, j);
                     }
@@ -1830,5 +1832,22 @@ mod tests {
                 .sum();
             assert!(signed > 0.0, "{what}");
         }
+    }
+
+    #[test]
+    fn curves_reaching_infinity_do_not_overflow_the_snap_grid() {
+        // Crossings out at (or near) infinity put their snap cells at the ends of i64; looking
+        // in the cells next to them must not overflow.
+        let big = Shape::Circle {
+            center: v(1e308, 0.0),
+            radius: 1e308,
+        };
+        let _ = regions(&[big, line(v(-1e308, 0.0), v(1e308, 0.0))]);
+        let inf = v(f64::INFINITY, 0.0);
+        let _ = regions(&[
+            line(v(0.0, 0.0), inf),
+            line(v(0.0, 0.0), v(0.0, 1.0)),
+            line(v(0.0, 1.0), inf),
+        ]);
     }
 }

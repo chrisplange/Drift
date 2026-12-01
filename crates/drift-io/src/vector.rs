@@ -292,11 +292,18 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
         if t.text.trim().is_empty() {
             continue;
         }
+        let height = t.size * drift_draft::page::CAP_HEIGHT * k;
+        if !drift_core::SketchText::valid_height(height) || !t.at.is_finite() {
+            *out.skipped
+                .entry(crate::dxf_import::TEXT_NO_SIZE.into())
+                .or_insert(0) += 1;
+            continue;
+        }
         out.texts.push(DxfText {
             layer: t.layer.clone(),
             text: t.text.clone(),
             at: t.at * k,
-            height: t.size * drift_draft::page::CAP_HEIGHT * k,
+            height,
             angle: t.angle,
             color: t.color,
             align: t.align,

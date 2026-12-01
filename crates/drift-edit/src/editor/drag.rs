@@ -339,8 +339,6 @@ struct DragPart {
     /// Its Parallel, Perpendicular and Angle pairs whose lines both had a way round as the
     /// drag found them, each with the way round it found them (see [`Editor::turns_pair`]).
     pairs: Vec<HeldPair>,
-    /// Whether the last frame that went carried this part's held geometry whole ([`Editor::carry_related_whole`]).
-    carried_whole: std::cell::Cell<bool>,
 }
 
 /// A pair of lines a Parallel, Perpendicular or Angle relation holds, as a drag found it: the
@@ -691,23 +689,7 @@ impl Editor {
                 None
             };
             ok = ok && !turns && turned_pair.is_none();
-            // (In a part nothing pins, what the dragged curves hold is carried along whole
-            // instead, by the pointer's way, every pair kept: see `carry_related_whole`. Not
-            // tried from the last frame's shape first: where the drag is depends on its offset
-            // alone. Carried so by the last frame, it is carried so again where the frame from
-            // the start turns a line or an arc against that shape, rather than stop there.)
-            let whole_instead = part.unpinned
-                && !ablation::off(Switch::PairFreePartCarried)
-                && (turned_pair.is_some() || (turns && part.carried_whole.get()));
-            let mut whole_now = false;
-            if whole_instead {
-                whole_now = true;
-                // (The shape the drag found, moved along: every line and arc the way round it
-                // began, so not judged against the last frame by `turns_held_shape`, which
-                // would read a line an earlier frame squeezed through as turned back.)
-                self.carry_related_whole(part, to);
-                ok = !self.breaks_held_shape(part, to, frame.bar);
-            } else if let Some(lines) = turned_pair
+            if let Some(lines) = turned_pair
                 && !ablation::off(Switch::PairKeptFromLastFrame)
             {
                 // (Tried once more from where the last frame that went left the part, judged
@@ -737,9 +719,6 @@ impl Editor {
                 - frame.length_solves_left;
             length_left = (frame.length_solves_left, frame.length_unfinished_left);
             pushed |= frame.pushed.any();
-            if ok {
-                part.carried_whole.set(whole_now);
-            }
             if !ok {
                 break;
             }
@@ -1039,7 +1018,6 @@ impl Editor {
                 held_radii: Vec::new(),
                 held_lines: Vec::new(),
                 pairs: Vec::new(),
-                carried_whole: std::cell::Cell::new(false),
             })
             .collect();
         for id in &reasons {
@@ -1674,17 +1652,14 @@ impl Editor {
     ///
     /// Not for a move to a typed place ([`Editor::drag_to`]: a nudge, typed coordinates, a
     /// typed angle, the AI link) or by a typed offset ([`Editor::as_typed`]), which may name a
-    /// place the other way round outright. A move of curves in a part nothing pins
-    /// ([`DragPart::unpinned`]) is judged too: there the minimum-change steps may reach the
-    /// pointer only by turning the pair, and such a frame carries what the dragged curves hold
-    /// along whole by the pointer's way instead, not tried from the last frame's shape
-    /// ([`carry_related_whole`](Self::carry_related_whole), the owner's ruling 2 on #344). Such a part
-    /// is judged against the way round the drag found, squeezed or not, and nothing is carried
-    /// from frame to frame ([`keep_pair_turns`](Self::keep_pair_turns) passes it by), so where
-    /// it ends depends on the offset alone (`drag_is_path_independent`): with the squeeze
-    /// judged frame by frame, a squeeze that went at one pace and a frame carried whole
-    /// at another left two drags to one place in two shapes (seeds 4 and 20). Carried whole,
-    /// it follows the pointer all the same.
+    /// place the other way round outright. Not for a move of curves in a part nothing pins
+    /// ([`DragPart::unpinned`]) either (the owner's ruling 2 on #344 keeps this exemption): there
+    /// the minimum-change steps may reach the pointer only by turning the pair, and refusing the
+    /// frame, or trying it from the last frame's shape, stops a free move that must go
+    /// (`free_move_is_accepted`, seeds 4, 7, 11, 12, 15). Carrying what the dragged curves hold
+    /// along by the pointer's way instead kept every pair and every bar level, but jumped the
+    /// carried points by the whole drag so far on the frame it began, where the solve had
+    /// squeezed a line through at the pointer's pace on main: it was taken out (review of #344).
     fn turns_pair<'p>(
         &self,
         part: &'p DragPart,
@@ -1694,7 +1669,7 @@ impl Editor {
     ) -> Option<&'p HeldPair> {
         if self.drag_to_a_place
             || self.typed_move
-            || (part.unpinned && ablation::off(Switch::PairFreePartCarried))
+            || part.unpinned
             || ablation::off(Switch::PairWayRound)
             || self.at_its_start(part)
         {
@@ -1736,119 +1711,18 @@ impl Editor {
                 };
                 reversed && !flung
             };
-            // (Not in a part nothing pins: carried whole instead, see above.)
-            let off = ablation::off(Switch::PairSqueezeAtPace) || part.unpinned;
-            let squeeze = !off
+            let squeeze = !ablation::off(Switch::PairSqueezeAtPace)
                 && ((pair.squeezable[0] && squeezed(pair.a, u, pair.lengths.0))
                     || (pair.squeezable[1] && squeezed(pair.b, v, pair.lengths.1)));
             !squeeze
         })
     }
 
-    /// Move what the dragged curves of `part` hold from where the drag found it by the drag's
-    /// whole way so far (`to`), radii as they were: for a move of curves in a part nothing pins
-    /// ([`DragPart::unpinned`]) whose frame turned a pair round (#344, the owner's ruling 2),
-    /// in place of the try from the last frame's shape. What moves is the dragged points and
-    /// every point a relation links to them (a relation links all the points it names, an arc
-    /// or circle its centre and ends; a line's ends only through relations), with the free end
-    /// of a line hanging from those; the rest stays where the drag found it, as a move of
-    /// curves leaves the rest of an outline that only shares ends with them (#143), the lines
-    /// between stretched. Every relation is then either moved along whole or not moved, so
-    /// each holds as it did, every pair the way round it began, and the dragged curves land
-    /// exactly on the pointer, where the minimum-change steps would have reached the pointer
-    /// only by turning a pair (`free_move_is_accepted`). Where the drag is depends on its
-    /// offset alone, as any frame solved from the start. A part the last frame moved so is
-    /// moved so again where the frame from the start turns a line or an arc of it against
-    /// that shape ([`DragPart::carried_whole`]), rather than stop there: a free move must go.
-    fn carry_related_whole(&mut self, part: &DragPart, to: DVec2) {
-        let points_of = |id: EntityId| -> Vec<EntityId> {
-            match self.doc.get(id) {
-                Some(e) if e.kind.is_point() => vec![id],
-                Some(e) => e.kind.points().collect(),
-                None => Vec::new(),
-            }
-        };
-        let mut moved: HashSet<EntityId> = part
-            .start
-            .points
-            .iter()
-            .map(|&(id, _)| id)
-            .filter(|&id| {
-                Param::point(id)
-                    .iter()
-                    .all(|q| part.dragged_set.contains(q))
-            })
-            .collect();
-        let groups: Vec<Vec<EntityId>> = part
-            .constraints
-            .iter()
-            .filter(|&&(id, _)| !self.doc.is_driven(id))
-            .map(|(_, c)| c.entities().flat_map(points_of).collect())
-            .chain(part.scope.iter().filter_map(|&id| {
-                let kind = self.doc.get(id)?.kind;
-                (!kind.is_point() && !matches!(kind, EntityKind::Line { .. }))
-                    .then(|| kind.points().collect())
-            }))
-            .collect();
-        loop {
-            let before = moved.len();
-            for group in &groups {
-                if group.iter().any(|p| moved.contains(p)) {
-                    moved.extend(group.iter().copied());
-                }
-            }
-            if moved.len() == before {
-                break;
-            }
-        }
-        // (The free end of a line hanging from what moves: on no other curve, in no relation.)
-        let mut uses: HashMap<EntityId, usize> = HashMap::new();
-        for &id in part.scope.iter() {
-            if let Some(e) = self.doc.get(id)
-                && !e.kind.is_point()
-            {
-                for p in e.kind.points() {
-                    *uses.entry(p).or_default() += 1;
-                }
-            }
-        }
-        let named: HashSet<EntityId> = part
-            .constraints
-            .iter()
-            .flat_map(|(_, c)| c.entities())
-            .collect();
-        let hanging: Vec<EntityId> = part
-            .scope
-            .iter()
-            .filter_map(|&id| match self.doc.get(id)?.kind {
-                EntityKind::Line { a, b } => Some((a, b)),
-                _ => None,
-            })
-            .flat_map(|(a, b)| [(a, b), (b, a)])
-            .filter(|&(held, free)| {
-                moved.contains(&held)
-                    && !moved.contains(&free)
-                    && uses.get(&free) == Some(&1)
-                    && !named.contains(&free)
-            })
-            .map(|(_, free)| free)
-            .collect();
-        moved.extend(hanging);
-        let mut whole = part.start.clone();
-        whole.asked.clear();
-        for (id, p) in &mut whole.points {
-            if moved.contains(id) {
-                *p += to;
-            }
-        }
-        self.restore_geometry(&whole);
-    }
-
     /// After a frame that went: each pair of `parts` with both its lines open
     /// ([`turns_pair`](Self::turns_pair)'s test) goes on the way round the frame left it, the
     /// way round it kept, or the one a squeeze at the pointer's pace turned it to (#344).
     fn keep_pair_turns(&self, parts: &[DragPart]) {
-        // (Not a part nothing pins: judged from the drag's start alone, see `turns_pair`.)
+        // (Not a part nothing pins: never judged, see `turns_pair`.)
         for pair in parts.iter().filter(|p| !p.unpinned).flat_map(|p| &p.pairs) {
             let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
                 continue;

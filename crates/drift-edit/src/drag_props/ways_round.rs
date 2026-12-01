@@ -9,10 +9,11 @@
 //!   the pair round whole, its lines' lengths kept (`Editor::drag_from_last`). A pair turned
 //!   by a line of it squeezed through no length at the pointer's pace goes, and keeps the way
 //!   round that left it (the owner's ruling 1 of 2026-11-30, as #526 rules for single lines);
-//!   only a squeeze flung past that pace stops the drag. One pin is still ignored (`known
-//!   failure: #362`): a free line dragged in 20 frames past its start, whose frame at exactly
-//!   no length flings the start 2 mm for 1 mm of pointer; the owner's ruling 4 leaves it to
-//!   #362's point-motion fling check.
+//!   only a squeeze flung past that pace stops the drag. Two pins are ignored (`known
+//!   failure`): a free line dragged past its start, whose frame at exactly no length flings
+//!   the start 2 mm for 1 mm of pointer (the owner's ruling 4 leaves it to #362's point-motion
+//!   fling check; it predates ruling 1, see its note); and a free part whose pair the solve
+//!   turns, exempt by the owner's ruling 2 until a third way keeps it without a jump.
 //! - **Guards** (pass on main): drags and typed moves main gets right that a fix must not
 //!   break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
 //!   (directed angle rows in every solve, `d30c126`) broke all seven, and refused the commit
@@ -274,8 +275,14 @@ fn a_squeeze_flung_past_the_pointer_stops_the_drag() {
 /// attempt flung it tens of millimetres ahead of the pointer, a different place for each
 /// pointer position), so the drag should stop with the end at the start: never flung, never
 /// the other way round. With the start fixed, the same.
+///
+/// Written before the owner's ruling 1 on #344 (a pair squeezed through no length at the
+/// pointer's pace goes): a one-frame drag to dx -10.1 squeezes the line through its start at
+/// about the pointer's pace, and ruling 1 lets it go, the pair turned. With the start fixed it
+/// asks the opposite of `a_leg_dragged_past_its_corner_follows_the_pointer`. Its asserts need
+/// the owner's reading against ruling 1 once #362's fling check lands.
 #[test]
-#[ignore = "known failure: #362 (the start flung at the zero-length frame: #362's point-motion fling check, the owner's ruling 4 on #344)"]
+#[ignore = "known failure: waits on #362 and the owner (ruling 4 on #344 leaves its fling at dx -20 to #362's point-motion fling check; since ruling 1 it first fails at dx -10.1, a squeeze at the pointer's pace that turns the pair, which ruling 1 lets go and #362 won't stop)"]
 fn a_free_line_dragged_past_its_start_stops_there() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
@@ -339,7 +346,12 @@ fn pair_turns(built: &Built) -> Vec<f64> {
 /// pair turned round by a move of 14 down in 2 frames. With what the dragged curves hold
 /// carried along whole instead, the part follows the pointer, every pair the way round it
 /// began, and no frame is refused.
+///
+/// No third way is in: carrying the held geometry along (built, then taken out at review)
+/// jumped it by the whole drag so far on the frame the carry began, and the owner's ruling 2
+/// keeps the exemption for such parts until one is found.
 #[test]
+#[ignore = "known failure: #344 ruling 2 (a free part's pairs are exempt until a third way keeps them without a jump)"]
 fn a_free_part_moved_by_a_curve_keeps_its_pairs() {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
     let plan = Plan {

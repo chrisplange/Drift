@@ -63,9 +63,15 @@ impl Editor {
         let TextFont::System(family) = font else {
             return;
         };
-        if !bold || drift_draft::outline::bold_font_known(family).is_some() {
+        if !bold {
             return;
         }
+        let known = drift_draft::outline::bold_font_known(family);
+        if known == Some(true) {
+            return;
+        }
+        // The drawing's own bold face counts even when one was recorded missing earlier (by
+        // another drawing, or because this computer has none).
         let own = self
             .doc
             .fonts()
@@ -73,10 +79,14 @@ impl Editor {
             .get(family)
             .and_then(|f| f.bold.as_ref())
             .map(|b| (b.data.to_vec(), b.index));
-        drift_draft::outline::register_bold_font(
-            family,
-            own.or_else(|| drift_platform::fonts::load_bold(family)),
-        );
+        if let Some(own) = own {
+            drift_draft::outline::register_bold_font(family, Some(own));
+        } else if known.is_none() {
+            drift_draft::outline::register_bold_font(
+                family,
+                drift_platform::fonts::load_bold(family),
+            );
+        }
     }
 
     /// Keep an installed family in the drawing, so it travels with the file (one undo
@@ -225,5 +235,38 @@ impl Editor {
     pub fn drawing_font_missing(&self) -> Option<String> {
         let family = self.doc.fonts().drawing.clone()?;
         self.own_drawing_font().is_none().then_some(family)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use drift_core::{EmbeddedFont, FontFile, FontSet, TextFont};
+
+    use crate::editor::Editor;
+
+    /// A family whose bold face was earlier recorded as missing (another drawing, or a
+    /// computer without one) still gets the bold face a later drawing carries.
+    #[test]
+    fn embedded_bold_face_replaces_one_recorded_missing() {
+        let family = "Drift Test Bold 502";
+        drift_draft::outline::register_bold_font(family, None);
+        assert_eq!(drift_draft::outline::bold_font_known(family), Some(false));
+
+        let face = drift_draft::outline::builtin_font(false).to_vec();
+        let mut fonts = FontSet::default();
+        fonts.embedded.insert(
+            family.into(),
+            EmbeddedFont {
+                regular: FontFile::new(face.clone(), 0),
+                bold: Some(FontFile::new(face, 0)),
+            },
+        );
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        ed.doc.set_fonts(fonts);
+        ed.commit("Fonts");
+
+        ed.ensure_text_font(&TextFont::System(family.into()), true);
+        assert_eq!(drift_draft::outline::bold_font_known(family), Some(true));
     }
 }

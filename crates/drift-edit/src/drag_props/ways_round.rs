@@ -713,32 +713,66 @@ fn a_pair_turned_at_pace_turns_back_on_the_way_home() {
     );
 }
 
+/// The free line of the free-line pins: parallel to a fixed line, its length free, its start
+/// fixed or not, its end (point 3) 10 from its start.
+fn free_line(fixed_start: bool) -> Sketch {
+    let v = DVec2::new;
+    let mut rels = vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1)];
+    if fixed_start {
+        rels.push(Rel::Fix(2));
+    }
+    Sketch {
+        points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
+        rels,
+    }
+}
+
 /// A free line parallel to a fixed one, its length free, dragged by its end past its start
 /// goes through no length and points the other way (the owner's ruling 3 of 2026-12-01 on
 /// #344, as the industry's sketchers do for a Parallel): the drag goes at the pointer's pace,
-/// the start stays put, and the end follows the pointer past it. The start fixed or free (free,
-/// it goes level with the end, the Parallel keeping the line level). (Rewritten from
-/// `a_free_line_dragged_past_its_start_stops_there`, written before the owner's rulings, which
-/// asked the drag to stop with the end at the start.)
+/// the start stays put, and the end follows the pointer past it. The start fixed or free.
+/// (Rewritten from `a_free_line_dragged_past_its_start_stops_there`, written before the owner's
+/// rulings, which asked the drag to stop with the end at the start.)
 ///
-/// The pointer half a millimetre or less past the start is left to
-/// [`a_free_line_dragged_past_its_start_never_jumps`]: with the start fixed the end can't reach
-/// the pointer's height, and the solve flings it ahead of the pointer there (2.5 at 0.1 past),
-/// a fling #362's point-motion check is for. The drags past it here are judged by where they
-/// end, not by how far a frame moved anything.
+/// - The pointer along the line (its height unchanged), 0.1 to 30 past the start, in one, 20 or
+///   80 frames: every frame goes, nothing moves faster than the pointer, and the end ends on
+///   the pointer, the start where it was.
+/// - The pointer half a millimetre above the line, 1 to 30 past the start, in one or 20 frames:
+///   the drag ends with the end past the start, under the pointer (free, the start goes level
+///   with the end, the Parallel keeping the line level). Nearer the start, or in finer frames,
+///   the solve itself throws the end with the start fixed (see
+///   [`a_free_line_dragged_past_its_start_never_jumps`]); those drags are left to #362.
 #[test]
 fn a_free_line_dragged_past_its_start_goes_through_it() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
-        let mut rels = vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1)];
-        if fixed_start {
-            rels.push(Rel::Fix(2));
+        let sketch = free_line(fixed_start);
+        for steps in [1, 20, 80] {
+            for dx in [-10.1, -10.5, -11.0, -14.6, -20.0, -40.0] {
+                let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+                let id = built.points[3];
+                let (run, committed) = frames(&mut built, &[id], &[v(dx, 0.0)], steps);
+                let what = format!("start fixed {fixed_start}, {steps} steps, along, {dx}");
+                assert!(committed, "{what}: not committed");
+                for (k, f) in run.iter().enumerate() {
+                    assert!(
+                        f.went && f.jump <= f.pace + 1e-9,
+                        "{what}: frame {} went {} and moved a point {:.2} for {:.2} of pointer",
+                        k + 1,
+                        f.went,
+                        f.jump,
+                        f.pace
+                    );
+                }
+                let last = run.last().unwrap();
+                let (start, end) = (last.at[2], last.at[3]);
+                assert!(
+                    start.length() < 1e-9 && end.distance(v(10.0 + dx, 0.0)) < 1e-6,
+                    "{what}: the end didn't follow the pointer past the start: start {start}, end {end}"
+                );
+            }
         }
-        let sketch = Sketch {
-            points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
-            curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
-            rels,
-        };
         for steps in [1, 20] {
             for dx in [-11.0, -14.6, -20.0, -40.0] {
                 let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
@@ -746,7 +780,7 @@ fn a_free_line_dragged_past_its_start_goes_through_it() {
                 let (run, committed) = frames(&mut built, &[id], &[v(dx, 0.5)], steps);
                 let last = run.last().unwrap();
                 let (start, end) = (last.at[2], last.at[3]);
-                let what = format!("start fixed {fixed_start}, {steps} steps, {dx}");
+                let what = format!("start fixed {fixed_start}, {steps} steps, above, {dx}");
                 assert!(committed && last.went, "{what}: the last frame didn't go");
                 assert!(
                     start.x.abs() < 0.5 && (!fixed_start || start.length() < 1e-9),
@@ -761,32 +795,34 @@ fn a_free_line_dragged_past_its_start_goes_through_it() {
     }
 }
 
-/// The free line of [`a_free_line_dragged_past_its_start_goes_through_it`], the pointer from
-/// 0.1 to 30 past the start: no frame is refused, and no frame moves anything faster than the
-/// pointer (the owner's ruling 3 of 2026-12-01 on #344).
+/// The free line of [`a_free_line_dragged_past_its_start_goes_through_it`], the pointer half a
+/// millimetre above the line, from 0.1 to 30 past the start, in 20 or 80 frames: no frame that
+/// goes moves anything faster than the pointer, and the drag ends with the end past the start,
+/// under the pointer (the owner's ruling 3 of 2026-12-01 on #344). Frames may be refused.
+///
+/// With the start fixed the line can't reach the pointer's height, and the solve puts the end
+/// where the line through the pointer square to the ray from the start meets the line's own
+/// line (|p|² / pₓ from the start: its minimum-change step from the pointer), which runs away
+/// as the pointer passes over the start. A frame with the pointer 0.025 short of the start
+/// throws the dragged end 8 mm back from it, away from the pointer; the turn past the start is
+/// then judged against that shape, flung, and refused (the end left at 9.05 with the pointer
+/// at -0.5). No pair turns in the throwing frame, so no rule of #344 judges it; #362's
+/// point-motion check is to refuse it, and as built on `claude/hunt-362` it judges only the
+/// points the drag doesn't drag, so it needs to judge the dragged end as well.
 #[test]
-#[ignore = "known failure: waits on #362 (the owner's ruling 3 of 2026-12-01 on #344 leaves the jumps past the start, 2.15 times the pointer with the start free and the end flung 2.5 ahead of the pointer with it fixed, to #362's point-motion fling check)"]
+#[ignore = "known failure: waits on #362 (ruling 3 of 2026-12-01 on #344: with the start fixed the solve throws the dragged end 8 mm back from the pointer as it passes over the start, and the turn past the start is then refused against that shape; #362's point check, which as built judges only undragged points, is to refuse the throw)"]
 fn a_free_line_dragged_past_its_start_never_jumps() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
-        let mut rels = vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1)];
-        if fixed_start {
-            rels.push(Rel::Fix(2));
-        }
-        let sketch = Sketch {
-            points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
-            curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
-            rels,
-        };
-        for steps in [1, 20] {
-            for dx in [-10.1, -11.0, -14.6, -20.0, -40.0] {
+        let sketch = free_line(fixed_start);
+        for steps in [20, 80] {
+            for dx in [-10.1, -10.5, -11.0, -14.6, -20.0, -40.0] {
                 let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
                 let id = built.points[3];
                 let (run, committed) = frames(&mut built, &[id], &[v(dx, 0.5)], steps);
                 let what = format!("start fixed {fixed_start}, {steps} steps, {dx}");
                 assert!(committed, "{what}: not committed");
-                for (k, f) in run.iter().enumerate() {
-                    assert!(f.went, "{what}: frame {} was refused", k + 1);
+                for (k, f) in run.iter().enumerate().filter(|(_, f)| f.went) {
                     assert!(
                         f.jump <= f.pace + 1e-9,
                         "{what}: frame {} moved a point {:.2} for {:.2} of pointer",
@@ -795,6 +831,12 @@ fn a_free_line_dragged_past_its_start_never_jumps() {
                         f.pace
                     );
                 }
+                let last = run.last().unwrap();
+                let (start, end) = (last.at[2], last.at[3]);
+                assert!(
+                    end.x < start.x && (end.x - (10.0 + dx)).abs() < 0.5,
+                    "{what}: the end didn't follow the pointer past the start: start {start}, end {end}"
+                );
             }
         }
     }
@@ -888,9 +930,11 @@ fn a_free_part_moved_by_a_curve_goes() {
 /// The free move of [`a_free_part_moved_by_a_curve_goes`] moves nothing faster than the pointer
 /// (the owner's ruling 5 of 2026-12-01 on #344). The frame that turns the pair moves a point by
 /// a fixed amount, 23 mm whatever the frame: 1.6 times the pointer in one frame, 80 times in
-/// forty.
+/// forty. A point check that refused that frame (#362) would leave this pin failing on its
+/// `went` and break the guard, which asks for no refused frame: both halves of ruling 5 hold
+/// only if the move reaches the pointer without that turn.
 #[test]
-#[ignore = "known failure: waits on #362 (the owner's ruling 5 of 2026-12-01 on #344 asks that nothing move faster than the pointer; the frame that turns the pair moves a point 23 mm in one frame however small the frame, a fling for #362's point-motion check)"]
+#[ignore = "known failure: waits on #362 and an owner ruling (ruling 5 of 2026-12-01 on #344 asks that nothing move faster than the pointer; the frame that turns the pair moves a point 23 mm however small the frame, so #362 refusing it would break a_free_part_moved_by_a_curve_goes instead: the move must reach the pointer without that turn)"]
 fn a_free_part_moved_by_a_curve_never_jumps() {
     for steps in [1, 2, 8, 40] {
         let (mut built, ids, offset) = free_part();
@@ -909,7 +953,7 @@ fn a_free_part_moved_by_a_curve_never_jumps() {
     }
 }
 
-// Guard: a move to a typed place (the inspector's coordinates, a typed line angle, the AI
+/// Guard: a move to a typed place (the inspector's coordinates, a typed line angle, the AI
 /// link's move_point) may turn a pair round: the place typed may be the other way round
 /// outright. The leg kept square to a fixed line is turned to -90°.
 #[test]

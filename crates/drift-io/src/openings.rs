@@ -5,7 +5,8 @@
 //! An opening is written with its actual sizes (never a size table's row), where it sits
 //! (`from` and `offset`, or centred when there is no `from`), and what its symbol made, by key
 //! (`curves`: `"0": "e40"`; `points`: curve × 3 + n). A door's jamb sizes, when set
-//! (`jamb_width`, `jamb_depth`), came at 47.1; an older 42 build keeps them when it saves.
+//! (`jamb_width`, `jamb_depth`), are an addition at 47 (fixture `v47.1`): an older build
+//! passes over them and keeps them when it saves.
 
 use std::collections::{BTreeMap, HashSet};
 

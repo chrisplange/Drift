@@ -199,10 +199,7 @@ impl Opening {
             .jamb_width
             .unwrap_or((width - self.leaf.clamp(0.0, width)) / 2.0)
             .clamp(0.0, half);
-        let depth = self
-            .jamb_depth
-            .filter(|d| *d > 0.0)
-            .unwrap_or(thickness);
+        let depth = self.jamb_depth.filter(|d| *d > 0.0).unwrap_or(thickness);
         (face, depth)
     }
 

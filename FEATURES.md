@@ -80,6 +80,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Explode walls. `crates/drift-edit/src/walls.rs`
 - Doors, windows and openings in walls. `crates/drift-edit/src/tools/opening.rs`
 - Opening properties in the Inspector. `crates/drift-edit/src/openings_props.rs`
+- Door jambs: a frame at each side of the cut, drawn with the door's symbol; face width and depth set in the Inspector. `crates/drift-edit/src/library/hosted.rs`
 - Wall centrelines display. `crates/drift-app/src/app/wall_ui.rs`
 
 ## Fills and hatches

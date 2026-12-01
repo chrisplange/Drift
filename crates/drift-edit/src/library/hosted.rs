@@ -7,7 +7,7 @@
 //! (0 to its thickness). The opening is the cut in the wall; a door's leaf is drawn between
 //! its frames, centred in it.
 
-use drift_core::{Appearance, Shape};
+use drift_core::{Appearance, DVec2, Shape};
 
 use super::{INCH, Sketch, doors, windows};
 
@@ -151,20 +151,65 @@ pub fn symbol_with_jambs(
     s.pen(super::Pen::Normal);
     for (x0, dir) in [(0.0, 1.0), (w, -1.0)] {
         let xi = x0 + dir * jw;
-        s.line((xi, y0), (xi, y1));
-        s.line((x0, y0), (xi, y0));
+        uncovered(&mut s, (xi, y0), (xi, y1));
+        uncovered(&mut s, (x0, y0), (xi, y0));
         if !threshold {
-            s.line((x0, y1), (xi, y1));
+            uncovered(&mut s, (x0, y1), (xi, y1));
         }
         // Past the wall's faces, its outer side (the wall's cut draws it within them).
         if y0 < -1e-6 {
-            s.line((x0, y0), (x0, 0.0));
+            uncovered(&mut s, (x0, y0), (x0, 0.0));
         }
         if y1 > t + 1e-6 {
-            s.line((x0, t), (x0, y1));
+            uncovered(&mut s, (x0, t), (x0, y1));
         }
     }
     items(s)
+}
+
+/// A line from `a` to `b` (inches), less the parts lines already drawn lie along: a frame
+/// deeper than the wall meets an open leaf along its inner side, which the leaf draws, so no
+/// curve is drawn twice (#354).
+fn uncovered(s: &mut Sketch, a: (f64, f64), b: (f64, f64)) {
+    const TOL: f64 = 1e-6;
+    let (pa, pb) = (DVec2::new(a.0, a.1) * INCH, DVec2::new(b.0, b.1) * INCH);
+    let len = pa.distance(pb);
+    if len <= TOL {
+        return;
+    }
+    let d = (pb - pa) / len;
+    let mut covered: Vec<(f64, f64)> = s
+        .items
+        .iter()
+        .filter_map(|i| match i.shape {
+            Shape::Line { a: r, b: q }
+                if d.perp_dot(r - pa).abs() <= TOL && d.perp_dot(q - pa).abs() <= TOL =>
+            {
+                let (u, v) = (d.dot(r - pa), d.dot(q - pa));
+                Some((u.min(v), u.max(v)))
+            }
+            _ => None,
+        })
+        .collect();
+    covered.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut pieces = Vec::new();
+    let mut at = 0.0_f64;
+    for (lo, hi) in covered {
+        let end = lo.min(len);
+        if end - at > TOL {
+            pieces.push((at, end));
+        }
+        at = at.max(hi);
+    }
+    if len - at > TOL {
+        pieces.push((at, len));
+    }
+    for (u, v) in pieces {
+        s.push(Shape::Line {
+            a: pa + d * u,
+            b: pa + d * v,
+        });
+    }
 }
 
 fn items(s: Sketch) -> Vec<(Shape, Appearance)> {
@@ -292,20 +337,24 @@ mod tests {
                     assert_eq!(items, plain, "{}", fam.id);
                     continue;
                 }
-                // A frame's inner side across the wall at each side, as deep as it is set.
+                // A frame's inner side across the wall at each side, as deep as it is set:
+                // drawn whole, the frame's own line or a leaf along it (nothing is drawn
+                // twice, below, so the lengths along it add up to its depth).
+                let (y0, y1) = ((t - depth) / 2.0, (t + depth) / 2.0);
                 for x in [f, w - f] {
-                    let sides = items
+                    let along: f64 = items
                         .iter()
-                        .filter(|(s, _)| match s {
-                            Shape::Line { a, b } => {
-                                (a.x - x).abs() < 1e-6
-                                    && (b.x - x).abs() < 1e-6
-                                    && ((a.y - b.y).abs() - depth).abs() < 1e-6
+                        .filter_map(|(s, _)| match s {
+                            Shape::Line { a, b }
+                                if (a.x - x).abs() < 1e-6 && (b.x - x).abs() < 1e-6 =>
+                            {
+                                let (lo, hi) = (a.y.min(b.y).max(y0), a.y.max(b.y).min(y1));
+                                Some((hi - lo).max(0.0))
                             }
-                            _ => false,
+                            _ => None,
                         })
-                        .count();
-                    assert_eq!(sides, 1, "{} at {x}, {depth}", fam.id);
+                        .sum();
+                    assert!((along - depth).abs() < 1e-6, "{} at {x}, {depth}", fam.id);
                 }
                 for (i, (a, _)) in items.iter().enumerate() {
                     for (b, _) in &items[i + 1..] {

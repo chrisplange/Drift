@@ -244,7 +244,7 @@ impl DriftApp {
                         .on_hover_text(if depth {
                             "The frame across the wall; clear it for the wall's thickness"
                         } else {
-                            "The frame's face beside the leaf; clear it to fill the space                              between the cut and the leaf, 0 for none"
+                            "The frame's face beside the leaf; clear it to fill the space between the cut and the leaf, 0 for none"
                         });
                         if r.changed() {
                             self.drawing.opening_text = Some((first, field, text.clone()));

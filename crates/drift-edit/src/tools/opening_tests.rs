@@ -908,7 +908,9 @@ fn jamb_sides(ed: &Editor, o: OpeningId, x: f64, depth: f64) -> usize {
     symbol_lines(ed, o)
         .iter()
         .filter(|(a, b)| {
-            (a.x - x).abs() < 1e-6 && (b.x - x).abs() < 1e-6 && ((a.y - b.y).abs() - depth).abs() < 1e-6
+            (a.x - x).abs() < 1e-6
+                && (b.x - x).abs() < 1e-6
+                && ((a.y - b.y).abs() - depth).abs() < 1e-6
         })
         .count()
 }
@@ -932,7 +934,15 @@ fn a_door_draws_its_jambs_and_they_follow_the_wall() {
     let generated = ed.doc.generated_entities();
     assert!(symbol(&ed, o).iter().all(|e| generated.contains(e)));
     let picked = ed.opening_pick_set(o);
-    assert!(ed.doc.opening(o).unwrap().made.curves.values().all(|c| picked.contains(c)));
+    assert!(
+        ed.doc
+            .opening(o)
+            .unwrap()
+            .made
+            .curves
+            .values()
+            .all(|c| picked.contains(c))
+    );
     // No jambs (a width of 0): the solver counts the same unknowns.
     let dof = drift_solver::analyze(&ed.doc).dof;
     ed.set_opening_jamb(o, false, "0").unwrap();

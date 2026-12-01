@@ -158,43 +158,85 @@ fn smoke_a_long_sheet_tab_names_the_sheet_in_its_tooltip() {
     assert_eq!(labelled(&h, HINT), 1, "the short tab's tooltip is its hint");
 }
 
+/// The palette open in a window `width` wide, `query` typed. Returns the harness and the label
+/// and rect of the first row whose label starts with `query`.
+fn palette_at(width: f32, query: &str) -> (Harness<'static, DriftApp>, String, egui::Rect) {
+    let mut h = Harness::builder()
+        .with_size([width, 800.0])
+        .wgpu_setup(crate::test_gpu::setup())
+        .build_eframe(|cc| DriftApp::new(cc));
+    h.run();
+    h.event(Event::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: EguiModifiers::COMMAND,
+    });
+    h.run();
+    h.run();
+    type_text(&mut h, query);
+    h.run();
+    let (title, row) = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with(query)))
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+        .next()
+        .expect("the command's row");
+    (h, title, row)
+}
+
 /// The command palette in a narrow window: a command that can't run says why at the right of
 /// its row; with no room for all of it, the reason ends in "…" and the row's tooltip gives the
 /// command and the whole reason. In a wide window it fits, and there is no tooltip.
 #[test]
 fn smoke_a_cut_short_palette_row_says_it_all_in_a_tooltip() {
     const WHY: &str = "Pick two or more parallel dimensions";
-    for (width, tip) in [(440.0, 1), (1280.0, 0)] {
-        let Some(_) = harness() else { return };
-        let mut h = Harness::builder()
-            .with_size([width, 800.0])
-            .wgpu_setup(crate::test_gpu::setup())
-            .build_eframe(|cc| DriftApp::new(cc));
-        h.run();
-        h.event(Event::Key {
-            key: Key::K,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: EguiModifiers::COMMAND,
-        });
-        h.run();
-        h.run();
-        type_text(&mut h, "Align picked dimensions");
-        h.run();
-        let (title, row) = h
-            .query_all_by(|n| {
-                n.label()
-                    .is_some_and(|l| l.starts_with("Align picked dimensions"))
-            })
-            .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
-            .next()
-            .expect("the command's row");
-        hold(&mut h, row.center());
-        assert_eq!(
-            labelled(&h, &format!("{title}\n{WHY}")),
-            tip,
-            "at {width} wide"
-        );
-    }
+    let Some(_) = harness() else { return };
+    // Wide: the palette is 600 wide and the reason fits.
+    let (mut h, title, row) = palette_at(1280.0, "Align picked dimensions");
+    // The interface font is the system's (Segoe UI, SF, Noto or DejaVu), so how wide the reason
+    // is differs by platform; measure it in that font.
+    let why = h.ctx.fonts_mut(|f| {
+        f.layout_no_wrap(
+            WHY.to_owned(),
+            egui::FontId::proportional(crate::theme::size::CAPTION),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+    });
+    hold(&mut h, row.center());
+    assert_eq!(
+        labelled(
+            &h,
+            &format!(
+                "{title}
+{WHY}"
+            )
+        ),
+        0,
+        "no tooltip at 1280 wide (the reason is {why} wide)"
+    );
+    // Narrow: below 632 the palette is the window less 32, its rows that less 16, and the reason
+    // has half of a row less its icon (36) and right pad (8): (width - 92) / 2. Make that 16 short
+    // of the reason, or 440 if that is narrower already.
+    let narrow = (2.0 * (why - 16.0) + 92.0).min(440.0);
+    let (mut h, title, row) = palette_at(narrow, "Align picked dimensions");
+    assert!(
+        (row.width() - (narrow - 48.0)).abs() < 1.0,
+        "the row is the window less 48 (it is {} at {narrow})",
+        row.width()
+    );
+    hold(&mut h, row.center());
+    assert_eq!(
+        labelled(
+            &h,
+            &format!(
+                "{title}
+{WHY}"
+            )
+        ),
+        1,
+        "a tooltip at {narrow} wide (the reason is {why} wide)"
+    );
 }

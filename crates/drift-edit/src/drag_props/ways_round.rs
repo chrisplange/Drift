@@ -222,6 +222,82 @@ fn a_line_kept_equal_is_not_squeezed_round() {
     }
 }
 
+/// A line whose length the drawing keeps some way other than a Distance, both ends fixed or an
+/// Equal to such a line can't be squeezed through no length either (second review of #344's
+/// ruling 1). Two sketches, each a free line from a fixed start, parallel to a fixed line and
+/// dragged by its end 25 to the left, past its start:
+/// - its length Equal to a line a pair of Verticals and a Parallel hold between fixed lines;
+/// - its end on an arc about its start, the arc's ends fixed (a spoke of kept radius).
+///
+/// The pair keeps its way round in one frame, three or forty alike. (The squeeze test read only
+/// those three ways as keeping a length, so in one or three frames the line swung end for end
+/// round its start and the pair turned, where forty frames kept it.)
+#[test]
+fn a_line_kept_long_by_geometry_is_not_squeezed_round() {
+    let v = DVec2::new;
+    let equal_to_held = Sketch {
+        points: vec![
+            v(0.0, -10.0),
+            v(10.0, -10.0),
+            v(0.0, 0.0),
+            v(10.0, 0.0),
+            v(0.0, -30.0),
+            v(10.0, -30.0),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Line(2, 3),
+            Curve::Line(4, 5),
+            Curve::Line(0, 4),
+            Curve::Line(1, 5),
+        ],
+        rels: vec![
+            Rel::Fix(0),
+            Rel::Fix(1),
+            Rel::Fix(2),
+            Rel::Parallel(0, 1),
+            Rel::Equal(1, 2),
+            Rel::Parallel(0, 2),
+            Rel::Vertical(3),
+            Rel::Vertical(4),
+        ],
+    };
+    let spoke = Sketch {
+        points: vec![
+            v(0.0, -10.0),
+            v(10.0, -10.0),
+            v(0.0, 0.0),
+            v(10.0, 0.0),
+            v(0.0, -10.0),
+            v(0.0, 10.0),
+        ],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3), Curve::Arc(2, 4, 5)],
+        rels: vec![
+            Rel::Fix(0),
+            Rel::Fix(1),
+            Rel::Fix(2),
+            Rel::Fix(4),
+            Rel::Fix(5),
+            Rel::Parallel(0, 1),
+            Rel::OnCurve(3, 2),
+        ],
+    };
+    for (name, sketch) in [("equal to a held line", &equal_to_held), ("spoke", &spoke)] {
+        for steps in [1, 3, 40] {
+            let mut built = Built::new(sketch, Similarity::IDENTITY).unwrap();
+            let id = built.points[3];
+            let run = drag(&mut built, &[id], v(-25.0, 2.0), steps).unwrap();
+            let (start, end) = (run.end[2], run.end[3]);
+            assert!(run.committed, "{name}, {steps} steps: not committed");
+            assert!(
+                end.x > start.x,
+                "{name}, {steps} steps: the pair turned round: start {start}, end {end} (refused {})",
+                run.refused
+            );
+        }
+    }
+}
+
 /// Only a squeeze flung far past the pointer's pace stops the drag (the owner's ruling on
 /// #344). A lever about a fixed pivot, its short arm 1 long and its long arm 10 (two lines of
 /// kept length held in line by a Parallel), swings a free line D->C, parallel to a fixed line,

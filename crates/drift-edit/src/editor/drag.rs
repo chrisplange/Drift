@@ -357,9 +357,12 @@ struct HeldPair {
     turn: std::cell::Cell<f64>,
     /// Whether each line can be squeezed through no length at all: not where its length is kept
     /// (a Distance between its own ends, both ends fixed, or an Equal to a line kept so), so that
-    /// a turn of it is only ever a turn end for end. A length kept some other way (a triangle of
-    /// kept sides, say) is not found: such a line is judged by pace alone.
-    squeezable: [bool; 2],
+    /// a turn of it is only ever a turn end for end. A length kept some other way (on a circle
+    /// of kept radius about its other end, by a horizontal distance, Equal to such a line, a
+    /// triangle of kept sides) is found by [`Editor::length_kept`] when a frame would first be
+    /// read as squeezing it, and remembered here for the rest of the drag (`None`: not yet
+    /// asked).
+    squeezable: [std::cell::Cell<Option<bool>>; 2],
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -683,7 +686,7 @@ impl Editor {
             // (A pair turned round from the way the drag keeps is refused, but for a squeeze at
             // the pointer's pace: see `turns_pair`.)
             let turned_pair = if ok && !turns {
-                self.turns_pair(part, &now, delta.length(), stopped)
+                self.turns_pair(part, &now, delta.length(), stopped, lowering.as_ref())
                     .map(|p| [p.a, p.b])
             } else {
                 None
@@ -708,7 +711,7 @@ impl Editor {
                 ok = ok
                     && !turns
                     && self
-                        .turns_pair(part, &now, delta.length(), stopped)
+                        .turns_pair(part, &now, delta.length(), stopped, lowering.as_ref())
                         .is_none()
                     && self.kept_lengths(lines, &now);
                 from_last_now |= ok;
@@ -1285,7 +1288,10 @@ impl Editor {
                     b,
                     lengths: (u.length(), v.length()),
                     turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
-                    squeezable: [a, b].map(|l| !held_lengths.contains(&key(l))),
+                    // (`None`: not kept that way, maybe some other: see `length_kept`.)
+                    squeezable: [a, b].map(|l| {
+                        std::cell::Cell::new((held_lengths.contains(&key(l))).then_some(false))
+                    }),
                 })
             })
             .collect();
@@ -1636,10 +1642,10 @@ impl Editor {
     /// A pair turned by a line of it squeezed through no length at the pointer's pace is not
     /// turned (the owner's ruling on #344, as #526 rules for a single line: see
     /// [`turns_held_shape`](Self::turns_held_shape)): against the last frame that went (`last`),
-    /// the line points the other way (or had no way round left there), its length is not one the
-    /// drawing keeps (a Distance, both ends fixed, an Equal to a kept line: [`HeldPair::squeezable`];
-    /// such a line only ever turns end for end), and the vector between its ends changed by no more than [`TURNED_PACE`]
-    /// times the pointer's move `pace`. Right after a refused frame (`stopped`), at any pace, but
+    /// the line points the other way (or had no way round left there), the vector between its
+    /// ends changed by no more than [`TURNED_PACE`] times the pointer's move `pace`, and its
+    /// length is not one the drawing keeps, however it keeps it ([`HeldPair::squeezable`],
+    /// [`length_kept`](Self::length_kept)): such a line only ever turns end for end. Right after a refused frame (`stopped`), at any pace, but
     /// a line [`NEARLY_SHUT`] still by pace, as for a held line. Only a squeeze flung past that
     /// pace stops the drag. The pair then goes on the way round the squeeze left it
     /// ([`keep_pair_turns`](Self::keep_pair_turns)).
@@ -1666,6 +1672,7 @@ impl Editor {
         last: &Geometry,
         pace: f64,
         stopped: Option<f64>,
+        lowering: Option<&Rc<drift_solver::Lowering>>,
     ) -> Option<&'p HeldPair> {
         if self.drag_to_a_place
             || self.typed_move
@@ -1711,11 +1718,58 @@ impl Editor {
                 };
                 reversed && !flung
             };
+            // (Asked of the drawing only for a line the frame would otherwise read as squeezed,
+            // and once a drag: see `HeldPair::squeezable`.)
+            let squeezable = |i: usize, line: (EntityId, EntityId)| {
+                let known = pair.squeezable[i].get();
+                known.unwrap_or_else(|| {
+                    let can = !self.length_kept(part, line, lowering);
+                    pair.squeezable[i].set(Some(can));
+                    can
+                })
+            };
             let squeeze = !ablation::off(Switch::PairSqueezeAtPace)
-                && ((pair.squeezable[0] && squeezed(pair.a, u, pair.lengths.0))
-                    || (pair.squeezable[1] && squeezed(pair.b, v, pair.lengths.1)));
+                && ((squeezed(pair.a, u, pair.lengths.0) && squeezable(0, pair.a))
+                    || (squeezed(pair.b, v, pair.lengths.1) && squeezable(1, pair.b)));
             !squeeze
         })
+    }
+
+    /// Whether the drawing keeps the length of the line from `a` to `b` in `part` where it is
+    /// now, however it keeps it (#344): a Distance between its ends at its length would add
+    /// nothing, the part's degrees of freedom the same with it as without (the rank of the
+    /// relations' Jacobian, the solver's own analysis, on a copy of the drawing; nothing the
+    /// pointer asks is in it). Such a line only ever turns end for end, so a frame that turns a
+    /// pair by it is never a squeeze at the pointer's pace (see [`turns_pair`](Self::turns_pair)).
+    /// Asked at most once a line a drag, and only where a frame would otherwise read the line as
+    /// squeezed: a pair turned round, the line reversed at the pointer's pace.
+    fn length_kept(
+        &self,
+        part: &DragPart,
+        (a, b): (EntityId, EntityId),
+        lowering: Option<&Rc<drift_solver::Lowering>>,
+    ) -> bool {
+        let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
+            return false;
+        };
+        let options = SolveOptions {
+            analyze: true,
+            scope: Some(part.scope.clone()),
+            lowering: lowering.cloned(),
+            ..Default::default()
+        };
+        let mut doc = self.doc.clone();
+        let Some(free) = drift_solver::solve(&mut doc.clone(), &options).dof else {
+            return false;
+        };
+        let value = pa.distance(pb);
+        if doc
+            .add_constraint(Constraint::Distance { a, b, value })
+            .is_err()
+        {
+            return false;
+        }
+        drift_solver::solve(&mut doc, &options).dof == Some(free)
     }
 
     /// After a frame that went: each pair of `parts` with both its lines open

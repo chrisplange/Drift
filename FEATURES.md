@@ -65,6 +65,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Automatic relations while drawing. `crates/drift-core/src/rules.rs`
 - Status colours: free, fully defined, conflicting. `crates/drift-app/src/commands.rs`
 - The red "N conflicting" pill picks the conflicting relations; redundant ones are marked in the Relations list. `crates/drift-app/src/app/panels.rs`
+- A dimension that would over-define the sketch (new, or a reference made driving) can swap with the driving dimension in its way: the new one drives, the old one becomes a reference, one undo step; or be added as a reference. `crates/drift-edit/src/editor/swap.rs`
 - Clear relations / clear dimensions on the selection. `crates/drift-app/src/commands.rs`
 - Variables and unit-aware expressions; Parameters panel. `crates/drift-core/src/expr.rs`
 - Metric and imperial units. `crates/drift-core/src/units.rs`

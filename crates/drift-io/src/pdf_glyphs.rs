@@ -411,14 +411,14 @@ fn sfnt_outline(f: &FontRef<'_>, gid: GlyphId) -> Option<Outline> {
     let glyph = f.outline_glyphs().get(gid)?;
     let mut pen = Pen::new(units);
     // read-fonts can panic on a damaged glyph (#583): that glyph is missing, as one whose
-    // outline fails is. The panic hook still runs; the web build aborts on a panic.
-    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // outline fails is.
+    drift_draft::outline::catch_glyph(|| {
         glyph.draw(
             DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
             &mut pen,
         )
-    }));
-    drawn.ok()?.ok()?;
+    })?
+    .ok()?;
     Some(pen.finish())
 }
 

@@ -2,9 +2,11 @@
 //! Béziers, at a cap height, from its baseline start, turned by an angle. Quadratic glyph
 //! curves (TrueType) are raised to cubics exactly.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once, OnceLock, RwLock};
 
 use drift_core::tolerance;
 use drift_core::{DVec2, Shape, TextFont};
@@ -486,6 +488,64 @@ pub fn contour_rings(contours: &[Vec<Shape>]) -> Vec<Vec<DVec2>> {
         .collect()
 }
 
+thread_local! {
+    /// Inside [`catch_glyph`]: a panic is a damaged font's, caught, and not a crash.
+    static IN_GLYPH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f`, which draws a glyph of a font from outside Drift, with a panic in it caught:
+/// read-fonts can panic on a damaged glyph (#583). `None` if it panicked. The panic hook is
+/// passed over for such a panic, so the app's crash log doesn't log it (with a backtrace, on
+/// every frame the text is drawn) or report a crash at the next start. The web build aborts on
+/// a panic, so there this catches nothing.
+pub fn catch_glyph<T>(f: impl FnOnce() -> T) -> Option<T> {
+    quiet_glyph_panics();
+    let outer = IN_GLYPH.replace(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    IN_GLYPH.set(outer);
+    result.ok()
+}
+
+/// Put a panic hook over the one there (the app's crash log, installed first thing at start)
+/// that ignores panics inside [`catch_glyph`] and hands every other panic on to it.
+fn quiet_glyph_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !IN_GLYPH.try_with(Cell::get).unwrap_or(false) {
+                before(info);
+            }
+        }));
+    });
+}
+
+/// A glyph of a font file: the file's address and length, the face and the glyph id.
+type GlyphKey = (usize, usize, u32, u32);
+
+/// Glyphs whose outline panicked, left out from then on. A font file freed (its family
+/// registered again) whose address and length another one later gets would have the same
+/// glyphs left out: at worst a letter missing, never a panic.
+fn damaged() -> &'static RwLock<HashSet<GlyphKey>> {
+    static DAMAGED: OnceLock<RwLock<HashSet<GlyphKey>>> = OnceLock::new();
+    DAMAGED.get_or_init(Default::default)
+}
+
+/// Whether any glyph is in [`damaged`]: drawing text needn't look until one is.
+static ANY_DAMAGED: AtomicBool = AtomicBool::new(false);
+
+fn glyph_damaged(key: GlyphKey) -> bool {
+    ANY_DAMAGED.load(Ordering::Relaxed)
+        && damaged().read().is_ok_and(|glyphs| glyphs.contains(&key))
+}
+
+fn mark_damaged(key: GlyphKey) {
+    if let Ok(mut glyphs) = damaged().write() {
+        glyphs.insert(key);
+        ANY_DAMAGED.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The contours of `text` in a font file's face (see [`text_contours`]), with `tracking` (a
 /// fraction of the font size) added after each letter.
 pub fn contours_in(
@@ -531,16 +591,16 @@ pub fn contours_in(
         };
         if let Some(glyph) = glyphs.get(gid) {
             let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-            // read-fonts can panic on a damaged glyph (#583): that glyph is left out, as one
-            // whose outline fails is. The panic hook still runs (the app logs it); the web
-            // build aborts on a panic, so there this catches nothing.
-            let before = pen.contours.len();
-            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                glyph.draw(settings, &mut pen)
-            }));
-            if drawn.is_err() {
-                pen.contours.truncate(before);
-                pen.current.clear();
+            // A glyph whose outline panicked (#583) is left out, as one whose outline fails is,
+            // and isn't drawn again: text is outlined every frame.
+            let key = (data.as_ptr() as usize, data.len(), index, gid.to_u32());
+            if !glyph_damaged(key) {
+                let before = pen.contours.len();
+                if catch_glyph(|| glyph.draw(settings, &mut pen)).is_none() {
+                    pen.contours.truncate(before);
+                    pen.current.clear();
+                    mark_damaged(key);
+                }
             }
             pen.finish();
         }

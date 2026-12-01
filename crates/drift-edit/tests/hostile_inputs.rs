@@ -8,8 +8,8 @@
 //! `open_robustness.rs` covers reading `.drift` files on their own.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use drift_core::{DVec2, Document, TextFont};
@@ -335,18 +335,26 @@ fn odd_sketches_open_in_an_editor_and_paste_or_fail_cleanly() {
 // ---------------------------------------------------------------------------------------------
 // Fonts
 
+/// Held while a font is registered by family name and text is set in it: the registry is
+/// the process's, and the font tests here run in parallel, mostly with the built-in sans's
+/// family name, so one would otherwise set text in another's font.
+static FONT_REGISTRY: Mutex<()> = Mutex::new(());
+
 /// A font file Drift is given: read it as a face, keep it in a drawing, and set text in it.
 fn use_font(bytes: Vec<u8>) {
+    let text = "Hello, wörld 0123 ÆŒ€ ﬁ\u{FFFD}";
     let face = Face::new(Arc::new(bytes.clone()), 0);
     if let Some(face) = &face {
         let _ = face.glyphs("Hello, wörld 0123 ÆŒ€ ﬁ");
         let _ = face.width("Hello", 3.5, 0.1);
         let _ = face.extent();
+        // This face's own outlines, whatever is registered under its name.
+        let _ = drift_draft::outline::contours_in(&face.data, 0, text, 3.5, DVec2::ZERO, 30.0, 0.1);
     }
+    let _registry = FONT_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let mut editor = Editor::default();
     if let Ok(family) = editor.add_font_file(bytes) {
         let font = TextFont::System(family);
-        let text = "Hello, wörld 0123 ÆŒ€ ﬁ\u{FFFD}";
         let _ = drift_draft::outline::text_contours(text, &font, 3.5, DVec2::ZERO, 30.0);
         let _ = drift_draft::outline::line_width(text, &font, 3.5);
         let _ = drift_draft::outline::paragraph_lines(text, &font, 3.5, Some(10.0));

@@ -531,7 +531,17 @@ pub fn contours_in(
         };
         if let Some(glyph) = glyphs.get(gid) {
             let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-            let _ = glyph.draw(settings, &mut pen);
+            // read-fonts can panic on a damaged glyph (#583): that glyph is left out, as one
+            // whose outline fails is. The panic hook still runs (the app logs it); the web
+            // build aborts on a panic, so there this catches nothing.
+            let before = pen.contours.len();
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                glyph.draw(settings, &mut pen)
+            }));
+            if drawn.is_err() {
+                pen.contours.truncate(before);
+                pen.current.clear();
+            }
             pen.finish();
         }
         pen.offset += advances.advance_width(gid).map_or(space, f64::from) + tracking * em;

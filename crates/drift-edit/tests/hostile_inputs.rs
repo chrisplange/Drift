@@ -384,7 +384,6 @@ fn odd_fonts_come_in_or_fail_cleanly() {
 /// The built-in sans with six byte edits (found by `mutated_font_never_panics`): it loads,
 /// but outlining one of its glyphs panicked inside read-fonts.
 #[test]
-#[ignore = "#583: a damaged glyph panics text outlining"]
 fn a_damaged_glyph_does_not_panic_text_outlining() {
     let edits = [
         (1823046490283421517, 99, 0),

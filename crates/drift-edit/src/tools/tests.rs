@@ -5169,6 +5169,50 @@ fn polygon_is_regular_with_four_freedoms() {
     );
 }
 
+/// A slot made by the Slot tool, its length and width typed (40 and 8), its width typed
+/// again: wider and narrower alike, the ends' radii follow it (half the width). Their
+/// radii are the width's, through the tangent relations, so a typed width that grows them
+/// isn't one that grows a held round (#522's first build refused 8 to 12).
+#[test]
+fn a_slots_width_typed_again_resizes_its_ends() {
+    for mode in [SlotMode::Straight, SlotMode::Centre] {
+        for width in [12.0, 4.8] {
+            let mut ed = with_auto_relations();
+            ed.prefs.slot_mode = mode;
+            let mut tool = SlotTool::default();
+            click(&mut ed, &mut tool, v(0.0, 0.0));
+            let p = ptr(&ed, &tool, v(20.0, 0.0));
+            tool.handle(Input::Hover(p), &mut ed);
+            tool.set_typed([Some(40.0), None]);
+            tool.commit_typed(&p, &mut ed);
+            let p = ptr(&ed, &tool, v(5.0, 3.0));
+            tool.handle(Input::Hover(p), &mut ed);
+            tool.set_typed([Some(8.0), None]);
+            tool.commit_typed(&p, &mut ed);
+            let dim = ed
+                .doc
+                .constraints()
+                .find_map(|(id, c)| {
+                    matches!(c, Constraint::PointLineDistance { value, .. } if (*value - 8.0).abs() < 1e-9)
+                        .then_some(id)
+                })
+                .expect("the width");
+            ed.set_dimension(dim, width).unwrap();
+            let radii: Vec<f64> = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, EntityKind::Arc { .. }))
+                .map(|(id, _)| drift_solver::radius_of(&ed.doc, id).unwrap())
+                .collect();
+            assert_eq!(radii.len(), 2);
+            assert!(
+                radii.iter().all(|r| (r - width / 2.0).abs() < 1e-6),
+                "{mode:?} {width}: {radii:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn slots_keep_their_shape_and_freedoms() {
     // Straight: two end centres, then the width.

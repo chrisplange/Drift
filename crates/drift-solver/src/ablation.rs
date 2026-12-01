@@ -126,10 +126,17 @@ pub enum Switch {
     /// A frame that turns a held line or arc round against the last frame is refused (#526).
     TurnedFromLastFrame,
     /// A pointer's frame that turns a Parallel, Perpendicular or Angle pair the other way
-    /// round from the drag's start is refused (#344).
+    /// round from the way the drag keeps is refused (#344).
     PairWayRound,
     /// A frame that turned a pair round is tried once more from the last frame's shape (#344).
     PairKeptFromLastFrame,
+    /// A pair turned by a line of it squeezed through no length at the pointer's pace goes
+    /// (#344, the owner's ruling 1).
+    PairSqueezeAtPace,
+    /// A move of curves in a part nothing pins whose frame turned a pair round is moved whole
+    /// by the pointer's way instead (#344, the owner's ruling 2); thrown, such a part's pairs
+    /// are not judged at all.
+    PairFreePartMovedWhole,
     /// The whole of `breaks_held_shape`.
     HeldShapeStop,
     /// An arc or circle the drag doesn't move never grows.
@@ -159,7 +166,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 66] = [
+    pub const ALL: [Switch; 68] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -214,6 +221,8 @@ impl Switch {
         Switch::TurnedFromLastFrame,
         Switch::PairWayRound,
         Switch::PairKeptFromLastFrame,
+        Switch::PairSqueezeAtPace,
+        Switch::PairFreePartMovedWhole,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
         Switch::CrushedLineStop,
@@ -285,6 +294,8 @@ impl Switch {
             Switch::TurnedFromLastFrame => "turned-from-last-frame",
             Switch::PairWayRound => "pair-way-round",
             Switch::PairKeptFromLastFrame => "pair-kept-from-last-frame",
+            Switch::PairSqueezeAtPace => "pair-squeeze-at-pace",
+            Switch::PairFreePartMovedWhole => "pair-free-part-moved-whole",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",

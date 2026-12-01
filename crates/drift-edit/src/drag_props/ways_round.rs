@@ -4,11 +4,15 @@
 //! - **Pins** (the issue's): what #344's fix does. The angle equation is undirected (its
 //!   residual the sine of the angle error, zero both ways round), so a solve may reach the
 //!   pointer by turning a line of the pair end for end. A pointer's frame that turns a pair
-//!   from the way round the drag found it is refused (`Editor::turns_pair`), and the drag stops
+//!   from the way round the drag keeps is refused (`Editor::turns_pair`), and the drag stops
 //!   at the last frame that kept it, unless the frame tried from the last frame's shape swings
-//!   the pair round whole, its lines' lengths kept (`Editor::drag_from_last`). One pin is still ignored (`known failure: #344`): a free
-//!   line dragged in 20 frames past its start, whose frame at exactly no length flings the
-//!   start 2 mm for 1 mm of pointer, the pair still the way round it began.
+//!   the pair round whole, its lines' lengths kept (`Editor::drag_from_last`). A pair turned
+//!   by a line of it squeezed through no length at the pointer's pace goes, and keeps the way
+//!   round that left it (the owner's ruling 1 of 2026-11-30, as #526 rules for single lines);
+//!   only a squeeze flung past that pace stops the drag. One pin is still ignored (`known
+//!   failure: #362`): a free line dragged in 20 frames past its start, whose frame at exactly
+//!   no length flings the start 2 mm for 1 mm of pointer; the owner's ruling 4 leaves it to
+//!   #362's point-motion fling check.
 //! - **Guards** (pass on main): drags and typed moves main gets right that a fix must not
 //!   break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
 //!   (directed angle rows in every solve, `d30c126`) broke all seven, and refused the commit
@@ -149,13 +153,13 @@ fn angle_344_pair_keeps_its_way_round_in_many_steps() {
     keeps_its_way_round(angle_pair(), 3, DVec2::new(-20.0, -20.0), 40);
 }
 
-/// Where only the other way round reaches the pointer, the drag should stop at the last shape
-/// that keeps the pair (the binding drag rule). A leg square to a fixed line, its foot fixed
-/// and its length free, dragged by its end down past the corner: main flips it through the
-/// corner and follows the pointer. It should stop at the corner, never past it and never off
-/// on the far side (a first attempt put the end at (10, 9.04) for a drag of 6 down).
+/// A pair squeezed through no length at the pointer's pace goes (the owner's ruling on #344,
+/// as #526 rules for single lines): a leg square to a fixed line, its foot fixed and its length
+/// free, dragged by its end down past the corner follows the pointer through the corner, in one
+/// frame or twenty, the pair the other way round after. (The branch's first rule stopped it at
+/// the corner; a first attempt put the end at (10, 9.04) for a drag of 6 down.)
 #[test]
-fn a_leg_dragged_past_its_corner_stops_there() {
+fn a_leg_dragged_past_its_corner_follows_the_pointer() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 5.0)],
@@ -163,36 +167,71 @@ fn a_leg_dragged_past_its_corner_stops_there() {
         rels: vec![Rel::Fix(0), Rel::Fix(1), Rel::Perpendicular(0, 1)],
     };
     for steps in [1, 20] {
-        for dy in [-5.01, -6.0, -8.0, -10.0, -30.0] {
+        for dy in [-4.0, -5.01, -6.0, -8.0, -10.0, -30.0] {
             let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
             let id = built.points[2];
             let run = drag(&mut built, &[id], v(0.0, dy), steps).unwrap();
             let end = run.end[2];
-            assert!(run.committed, "{steps} steps, {dy}: not committed");
+            let want = v(10.0, 5.0 + dy);
             assert!(
-                close(end, v(10.0, end.y), 10.0) && (0.0..=5.0).contains(&end.y),
-                "{steps} steps, {dy}: the leg's end ended at {end}, not between the corner and \
-                 where it began"
+                run.committed && run.refused == 0,
+                "{steps} steps, {dy}: refused {} frames",
+                run.refused
             );
-            if steps == 20 {
-                // (Within a frame's move of the corner: the drag stops at its last frame that
-                // keeps the pair.)
-                assert!(
-                    end.y <= dy.abs() / 20.0 + 1e-9,
-                    "{steps} steps, {dy}: stopped at {end}, short of the corner"
-                );
-            }
+            assert!(
+                close(end, want, 10.0),
+                "{steps} steps, {dy}: the leg's end ended at {end}, not at the pointer {want}"
+            );
         }
     }
-    // Short of the corner, the drag follows the pointer as before.
-    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let id = built.points[2];
-    let run = drag(&mut built, &[id], v(0.0, -4.0), 1).unwrap();
-    assert!(
-        close(run.end[2], v(10.0, 1.0), 10.0),
-        "ended at {}",
-        run.end[2]
-    );
+}
+
+/// Only a squeeze flung far past the pointer's pace stops the drag (the owner's ruling on
+/// #344). A lever about a fixed pivot, its short arm 1 long and its long arm 10 (two lines of
+/// kept length held in line by a Parallel), swings a free line D->C, parallel to a fixed line,
+/// by its end C: C goes ten times the pointer's way, past D. Dragging the short arm's end
+/// along, the frame that would squeeze D->C through no length moves it many times the
+/// pointer's move: the drag stops with D->C the way round it began.
+#[test]
+fn a_squeeze_flung_past_the_pointer_stops_the_drag() {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            v(-20.0, -20.0),
+            v(20.0, -20.0),
+            v(-3.0, -10.0),
+            v(0.0, -10.0),
+            v(0.0, 0.0),
+            v(0.0, 1.0),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Line(2, 3),
+            Curve::Line(4, 5),
+            Curve::Line(4, 3),
+        ],
+        rels: vec![
+            Rel::Fix(0),
+            Rel::Fix(1),
+            Rel::Fix(4),
+            Rel::Parallel(0, 1),
+            Rel::Length(2),
+            Rel::Length(3),
+            Rel::Parallel(2, 3),
+        ],
+    };
+    for (steps, dx) in [(1, 0.5), (20, 2.0)] {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let id = built.points[5];
+        let run = drag(&mut built, &[id], v(dx, 0.0), steps).unwrap();
+        let (d, c) = (run.end[2], run.end[3]);
+        assert!(run.committed, "{steps} steps: not committed");
+        assert!(
+            c.x > d.x,
+            "{steps} steps: D->C was flung round: D at {d}, C at {c}"
+        );
+        assert!(run.refused > 0, "{steps} steps: no frame was refused");
+    }
 }
 
 /// A free line parallel to a fixed one, its length free, dragged by its end past its start.
@@ -201,7 +240,7 @@ fn a_leg_dragged_past_its_corner_stops_there() {
 /// pointer position), so the drag should stop with the end at the start: never flung, never
 /// the other way round. With the start fixed, the same.
 #[test]
-#[ignore = "known failure: #344 (the start flung at the zero-length frame, the pair kept)"]
+#[ignore = "known failure: #362 (the start flung at the zero-length frame: #362's point-motion fling check, the owner's ruling 4 on #344)"]
 fn a_free_line_dragged_past_its_start_stops_there() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
@@ -235,6 +274,89 @@ fn a_free_line_dragged_past_its_start_stops_there() {
     }
 }
 
+/// The signed turn (radians) of each Parallel, Perpendicular and Angle pair in `built`'s
+/// drawing, from its first line to its second, in the drawing's order.
+fn pair_turns(built: &Built) -> Vec<f64> {
+    let doc = &built.ed.doc;
+    let dir = |l: EntityId| match doc.get(l).map(|e| e.kind) {
+        Some(drift_core::EntityKind::Line { a, b }) => {
+            Some(doc.point(b).unwrap() - doc.point(a).unwrap())
+        }
+        _ => None,
+    };
+    doc.constraints()
+        .filter_map(|(_, c)| match *c {
+            Constraint::Parallel { a, b }
+            | Constraint::Perpendicular { a, b }
+            | Constraint::Angle { a, b, .. } => {
+                let (u, v) = (dir(a)?, dir(b)?);
+                Some(u.perp_dot(v).atan2(u.dot(v)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A move of curves in a part nothing pins, where the minimum-change solve reaches the
+/// pointer only by turning a pair (the owner's ruling 2 on #344: a third way that keeps the
+/// pair and still follows the pointer). The case is `free_move_is_accepted_heavy` seed 12 as
+/// shrunk with the exemption for such parts lifted and the frame refused: a Perpendicular
+/// pair turned round by a move of 14 down in 2 frames. Moved whole instead, the part follows
+/// the pointer, every pair the way round it began, and no frame is refused.
+#[test]
+fn a_free_part_moved_by_a_curve_keeps_its_pairs() {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let plan = Plan {
+        ops: vec![
+            Op::Step {
+                from: 0,
+                angle: 18,
+                len: 0,
+            },
+            Op::Step {
+                from: 20,
+                angle: 1,
+                len: 1,
+            },
+            Op::Step {
+                from: 0,
+                angle: 0,
+                len: 0,
+            },
+            Op::Mid {
+                line: 40,
+                angle: 6,
+                len: 2,
+            },
+        ],
+        extras: (0..48).map(|i| i == 3).collect(),
+        fix: None,
+        length: None,
+    };
+    let pick = Pick::Curves(13578023157991193122);
+    let offset = DVec2::new(0.0, -14.172826850196627);
+    let sketch = plan.sketch().unwrap();
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let before = pair_turns(&built);
+    assert!(!before.is_empty(), "the case has no pair");
+    let ids = pick.ids(&built);
+    let run = drag(&mut built, &ids, offset, 2).unwrap();
+    assert!(
+        run.committed && run.refused == 0,
+        "the free move was refused ({} of 2 frames)",
+        run.refused
+    );
+    for (i, (b, a)) in before.iter().zip(pair_turns(&built)).enumerate() {
+        let change = (a - b + PI).rem_euclid(TAU) - PI;
+        assert!(
+            change.abs() < FRAC_PI_2,
+            "pair {i} turned round: {:.1}° to {:.1}°",
+            b.to_degrees(),
+            a.to_degrees()
+        );
+    }
+}
+
 /// Guard: a move to a typed place (the inspector's coordinates, a typed line angle, the AI
 /// link's move_point) may turn a pair round: the place typed may be the other way round
 /// outright. The leg kept square to a fixed line is turned to -90°.
@@ -264,13 +386,14 @@ fn a_typed_move_may_turn_a_pair_round() {
     assert!(close(end, v(10.0, -3.0), 10.0), "the leg's end is at {end}");
 }
 
-/// A pair the solve turns, rather than the dragged points: a free line Q→R parallel to a fixed
-/// one, its length free, its start Q pulled along by a horizontal bar of kept length from P,
-/// and P dragged right past R. Nothing dragged is on Q→R. Main turns the pair round; a first
-/// attempt flung R 19 to 29 mm ahead of Q, a different place for each pointer position. The
-/// drag should stop with Q short of R.
+/// A pair the solve squeezes, rather than the dragged points: a free line Q->R parallel to a
+/// fixed one, its length free, its start Q pulled along by a horizontal bar of kept length from
+/// P, and P dragged right past R. Nothing dragged is on Q->R. Q goes at the pointer's pace, so
+/// Q->R is squeezed through no length at that pace and the drag goes on (the owner's ruling on
+/// #344): Q follows the pointer, and R stays where it was, never flung (a first attempt flung
+/// R 19 to 29 mm ahead of Q, a different place for each pointer position).
 #[test]
-fn a_pair_the_solve_turns_stops_the_drag_too() {
+fn a_pair_the_solve_squeezes_goes_with_the_pointer() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -295,20 +418,26 @@ fn a_pair_the_solve_turns_stops_the_drag_too() {
             let id = built.points[4];
             let run = drag(&mut built, &[id], v(dx, 0.5), steps).unwrap();
             let (q, r) = (run.end[2], run.end[3]);
-            assert!(run.committed, "{steps} steps, {dx}: not committed");
             assert!(
-                r.x > q.x && r.x <= 11.0,
+                run.committed && run.refused == 0,
+                "{steps} steps, {dx}: refused {} frames",
+                run.refused
+            );
+            assert!(
+                close(q, v(dx, 0.5), 10.0) && r.distance(v(10.0, 0.5)) < 1.0,
                 "{steps} steps, {dx}: Q at {q}, R at {r}"
             );
         }
     }
 }
 
-/// The same with two pairs in one part: a free line T→S parallel to a fixed one, its length
-/// free, and a leg S→U of kept length square to the fixed line. Dragging U can take the leg
-/// along whole, while T→S would have to turn round or have T flung: the drag should stop.
+/// The same with two pairs in one part: a free line T->S parallel to a fixed one, its length
+/// free, and a leg S->U of kept length square to the fixed line. Dragging U takes the leg along
+/// whole, S at the pointer's pace, so T->S is squeezed through no length at that pace and the
+/// drag goes on (the owner's ruling on #344): S follows the pointer and T stays where it was,
+/// only moved up or down to keep T->S level.
 #[test]
-fn a_second_pair_turned_by_the_solve_stops_the_drag() {
+fn a_second_pair_squeezed_by_the_solve_goes_with_the_pointer() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -333,9 +462,13 @@ fn a_second_pair_turned_by_the_solve_stops_the_drag() {
             let id = built.points[4];
             let run = drag(&mut built, &[id], off, steps).unwrap();
             let (t, s) = (run.end[2], run.end[3]);
-            assert!(run.committed, "{steps} steps, {off}: not committed");
             assert!(
-                s.x > t.x && t.x >= -1.0,
+                run.committed && run.refused == 0,
+                "{steps} steps, {off}: refused {} frames",
+                run.refused
+            );
+            assert!(
+                close(s, v(10.0, 0.0) + off, 10.0) && t.distance(v(0.0, off.y)) < 1.0,
                 "{steps} steps, {off}: T at {t}, S at {s}"
             );
         }

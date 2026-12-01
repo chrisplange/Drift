@@ -2576,6 +2576,104 @@ fn a_crossed_fill_is_not_found_again_after_an_edit_elsewhere() {
     assert_eq!(ed.uncrossed_found.get(), found + 2);
 }
 
+/// A 40 × 20 plate drawn as a PDF draws one, each side a free line run 0.5 past the corners
+/// (so its outline makes no shape and its fill stays an area fill when edited), with a round
+/// hole, an area fill, and a line drawn across it afterwards: the fill is kept whole across
+/// the line. Returns the fill and the hole.
+fn crossed_loose_plate(ed: &mut Editor) -> (FillId, EntityId) {
+    let corners = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 20.0), v(0.0, 20.0)];
+    ed.doc.begin();
+    for n in 0..4 {
+        let (a, b) = (corners[n], corners[(n + 1) % 4]);
+        let past = (b - a).normalize() * 0.5;
+        let (p, q) = (ed.doc.add_point(a - past), ed.doc.add_point(b + past));
+        ed.doc.add_line(p, q).unwrap();
+    }
+    let c = ed.doc.add_point(v(30.0, 10.0));
+    let hole = ed.doc.add_circle(c, 4.0).unwrap();
+    assert!(ed.commit("Plate"));
+    let f = area_fill_at(ed, v(10.0, 10.0));
+    ed.doc.begin();
+    let (p, q) = (
+        ed.doc.add_point(v(20.0, -10.0)),
+        ed.doc.add_point(v(20.0, 30.0)),
+    );
+    ed.doc.add_line(p, q).unwrap();
+    assert!(ed.commit("Line"));
+    let shapes = ed.fill_shapes();
+    assert!(shapes[&f].crossed, "the line crosses it");
+    assert!(close(shapes[&f].region.area, 800.0 - PI * 16.0));
+    (f, hole)
+}
+
+/// Whether two fill shapes are the same to rounding: the same curves, flags and area, in
+/// the same place.
+fn same_shape(a: &crate::fills::FillShape, b: &crate::fills::FillShape) -> bool {
+    let near = |p: DVec2, q: DVec2| p.distance(q) < 1e-6;
+    a.curves == b.curves
+        && (a.crossed, a.lost) == (b.crossed, b.lost)
+        && (a.region.area - b.region.area).abs() < 1e-6
+        && near(a.region.centroid, b.region.centroid)
+        && near(a.region.bounds.min, b.region.bounds.min)
+        && near(a.region.bounds.max, b.region.bounds.max)
+        && a.region.holes.len() == b.region.holes.len()
+}
+
+/// #370: a crossed fill isn't found again among the curves near it when everything moves as
+/// one (a move of the whole drawing took 0.5 ms a crossed fill on a big one): its area found
+/// before is moved along, and is the one a fresh look finds. Something near it left behind,
+/// and it is found again.
+#[test]
+fn a_crossed_fill_moved_with_everything_is_not_found_again() {
+    let mut ed = Editor::new(Document::new());
+    let (f, hole) = crossed_loose_plate(&mut ed);
+    let all: BTreeSet<EntityId> = ed
+        .doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    for d in [v(7.25, -2.5), v(-3.0, 11.0)] {
+        let before = ed.fill_shapes()[&f].clone();
+        let found = ed.uncrossed_found.get();
+        ed.selection = all.clone();
+        assert_eq!(ed.nudge(d), Some(true));
+        ed.settle_areas();
+        let moved = ed.fill_shapes()[&f].clone();
+        assert_eq!(
+            ed.uncrossed_found.get(),
+            found,
+            "found again after a move of all"
+        );
+        assert!(ed.doc.fill(f).unwrap().path.is_none(), "still an area fill");
+        assert!(moved.crossed && !moved.lost);
+        assert!(close(moved.region.area, before.region.area));
+        assert!(moved.region.centroid.distance(before.region.centroid + d) < 1e-9);
+        // The same as found afresh.
+        ed.forget_fill_shapes();
+        let fresh = ed.fill_shapes()[&f].clone();
+        assert!(same_shape(&moved, &fresh), "{moved:?}\nvs fresh\n{fresh:?}");
+    }
+    // Everything but the hole moved: found again, the hole where it stayed.
+    let found = ed.uncrossed_found.get();
+    let before = ed.fill_shapes()[&f].clone();
+    ed.selection = all.iter().copied().filter(|e| *e != hole).collect();
+    assert_eq!(ed.nudge(v(-1.0, 0.0)), Some(true));
+    ed.settle_areas();
+    let moved = ed.fill_shapes()[&f].clone();
+    assert_eq!(ed.uncrossed_found.get(), found + 1, "found again");
+    assert!(close(moved.region.area, before.region.area));
+    assert!(
+        moved
+            .region
+            .centroid
+            .distance(before.region.centroid + v(-1.0, 0.0))
+            > 1e-3
+    );
+    ed.forget_fill_shapes();
+    assert!(same_shape(&moved, &ed.fill_shapes()[&f]));
+}
+
 /// #198 green baseline: a wall poché's area isn't found again while dragging what isn't a
 /// wall (a drag frame on a big floor rebuilt the whole cluster's outline every frame), but
 /// is when a wall moves.

@@ -283,6 +283,9 @@ def main():
             got, broke = sweep(edit, where, args.jobs, name, args.timeout)
             entry["corpus"] = compare(base, got)
             entry["corpus"]["shards_broke"] = [str(b) for b in broke]
+            # (Each row carries its own run's base cost: the ledger reads it, so rows run at
+            # different commits and merged into one ablation.json each count from their base.)
+            entry["corpus"]["base_cost"] = cost(base)
         if args.tests:
             tests = {"hung": [], "finished": True}
             for which, exe in (("solver", solver), ("edit", edit)):

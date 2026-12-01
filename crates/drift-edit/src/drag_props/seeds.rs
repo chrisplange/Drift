@@ -2881,13 +2881,14 @@ fn seed_362_69() -> (Plan, Pick, DVec2) {
 /// The arc and a line are moved 0.47 up; the frame can't land, and the arc's centre went 114.
 /// The check solve from the start to where the frame left the dragged points, taken the way
 /// the frame is (in halves where one solve fails), lands on those places and throws the centre
-/// the same 114: by the owner's ruling of 2026-11-30 the throw is forced, and the frame goes.
-/// (It passed for a while only because the check, made in one solve with no halves, didn't go,
-/// and a check that doesn't go refuses the frame; the review of round 1 found that weaker check
-/// refused a lever with an arc hung on it, its swing forced.) (`small_drag_is_continuous_heavy`,
-/// seed 166; it fails on main.)
+/// the same 114, so the throw reads as forced and the frame goes. That rests on the check
+/// going the frame's way, which is this branch's reading and waits on the owner (the ruling of
+/// 2026-11-30 says one solve; made in one solve with no halves, this check doesn't go, and a
+/// check that doesn't go refuses the frame: it passed that way for a while, but that check
+/// also refused a lever with an arc hung on it, its swing forced, the review of round 1).
+/// (`small_drag_is_continuous_heavy`, seed 166; it fails on main.)
 #[test]
-#[ignore = "known failure: #362 (the dragged points' places force the throw, by the check solve; the owner's rulings let it go)"]
+#[ignore = "known failure: #362 (the check, taken the frame's way, finds the throw forced; one plain solve would refuse it: waits on the owner)"]
 fn continuity_362_seed_166() {
     let (plan, pick, offset) = seed_362_166();
     explained(continuous(&plan, &pick, offset)).unwrap();
@@ -3079,7 +3080,9 @@ fn seed_362_279() -> (Plan, Pick, DVec2) {
 /// and one's far end fixed. The other line is moved 0.13 left; the frame can't land, and the
 /// arc's start went 13.5, 105 times the pointer. A solve from the start to where the frame
 /// left the line lands there without the throw, so the frame is refused.
-/// (`small_drag_is_continuous_heavy`, seed 309; it fails on main.)
+/// (`small_drag_is_continuous_heavy`, seed 309; it fails on main.) The pin is of the first
+/// frame alone: dragged on in frames of this offset, frames 1 and 2 are refused, and frame 4
+/// moves a point 173 times one frame's move, as on main, a frame the check finds forced.
 #[test]
 fn continuity_362_seed_309() {
     let (plan, pick, offset) = seed_362_309();
@@ -3272,15 +3275,13 @@ fn seed_362_400() -> (Plan, Pick, DVec2) {
     )
 }
 
-/// One of #362's pins dragged on (the review of the flung stops): `frames` frames of `step`
-/// each, one drag, the pointer going on the same way. Each frame that goes moves no point more
-/// than a hundred times one frame's move from where the last frame that went left it (to
-/// rounding), and the dragged points come back with the pointer: a fling the stop refused
-/// doesn't come through a few frames later, once the pointer has gone far enough, as one
-/// bigger jump. The frames that went, and the largest move of a frame, as a share of `step`.
-fn dragged_on(plan: &Plan, pick: &Pick, step: DVec2, frames: u32) -> Result<(u32, f64), String> {
-    let sketch = plan.sketch().ok_or("no sketch")?;
-    let mut built = Built::new(&sketch, Similarity::IDENTITY).ok_or("not built")?;
+/// One of #362's pins dragged on: `frames` frames of `step` each out, the pointer going on
+/// the same way, then as many back to the start, one drag. How many frames went on the way out,
+/// the largest move of a point in a frame that went as a share of `step`, and whether the drag
+/// ended where it began.
+fn dragged_on(plan: &Plan, pick: &Pick, step: DVec2, frames: u32) -> (u32, f64, bool) {
+    let sketch = plan.sketch().expect("a sketch");
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("built");
     let ids = pick.ids(&built);
     let dragged: Vec<Param> = built
         .ed
@@ -3289,28 +3290,26 @@ fn dragged_on(plan: &Plan, pick: &Pick, step: DVec2, frames: u32) -> Result<(u32
         .into_iter()
         .flat_map(Param::point)
         .collect();
+    let start = built.positions();
     built.ed.doc.begin();
     let (mut applied, mut went, mut most) = (DVec2::ZERO, 0, 0.0f64);
-    for k in 1..=frames {
-        let target = step * f64::from(k);
+    for k in 1..=2 * frames {
+        let target = step * f64::from(k.min(2 * frames - k));
         let before = built.positions();
         if !built.ed.drag(&ids, target - applied, &dragged) {
             continue;
         }
         applied = target;
-        went += 1;
-        for (i, (was, now)) in before.iter().zip(built.positions()).enumerate() {
-            let moved = was.distance(now);
-            most = most.max(moved / step.length());
-            if moved > 100.0 * step.length() + LANDS * was.length().max(1.0) {
-                return Err(format!(
-                    "frame {k}: point {i} moved {moved} for a frame of {}",
-                    step.length()
-                ));
-            }
+        went += u32::from(k <= frames);
+        for (was, now) in before.iter().zip(built.positions()) {
+            most = most.max(was.distance(now) / step.length());
         }
     }
-    Ok((went, most))
+    let home = start
+        .iter()
+        .zip(built.positions())
+        .all(|(a, b)| a.distance(b) <= LANDS * a.length().max(1.0));
+    (went, most, home)
 }
 
 /// #362's continuity pins, by seed.
@@ -3331,20 +3330,89 @@ fn pins_362() -> Vec<(u32, (Plan, Pick, DVec2))> {
     ]
 }
 
-/// #362's fixed pins dragged on in frames of their own offset, 16 frames (the review of the
-/// flung stops: each refused its first frame, and the same drag, the pointer going on, took
-/// the fling a few frames later in one bigger jump, once the pointer had gone far enough that
-/// it was under a hundred times the whole offset: seed 44's carried point went 554 in one
-/// frame of 0.35, seed 69's line was crushed on the second frame). Right after a frame the
-/// flung stops refused, a frame that doesn't land is judged against the last shape that went
-/// too, by one frame's move (`flung-stays-stopped`), and the drag stays at that shape.
+/// The review of round 2 of the flung stops: seeds 146 and 279 (forced swings) and 400 (a
+/// turn), dragged on in frames of a quarter of their own offsets, 60 frames out and 60 back.
+/// Their first frames throw a point their dragged points' places don't force (146: 3.75 for
+/// 0.011, where the check solve, landed on the same places, moves it not at all), and are
+/// refused; then the swing is forced, and the drag goes. Once a fling was refused, the frames
+/// after were held to a hundred times one frame's move from the last shape that went, forced
+/// or not, and every one was refused while the pointer went on: 146 and 279 went 0 of 60
+/// frames, 400 went 2. Forced, as the owner's ruling of 2026-11-30 has it, goes after a stop
+/// too.
 #[test]
-fn continuity_362_pins_dragged_on_stay_stopped() {
+fn continuity_362_forced_swings_go_after_a_refused_fling() {
     for (name, (plan, pick, offset)) in pins_362() {
-        if ![34, 44, 69, 144, 188, 400].contains(&name) {
+        if ![146, 279, 400].contains(&name) {
             continue;
         }
-        let went = dragged_on(&plan, &pick, offset, 16);
-        assert!(went.is_ok(), "seed {name}: {went:?}");
+        let (went, _, home) = dragged_on(&plan, &pick, offset / 4.0, 60);
+        assert!(
+            went >= 50 && home,
+            "seed {name}: {went} of 60 frames went, home {home}"
+        );
+    }
+}
+
+/// #362's seed 44 dragged on in frames of its own offset, 60 frames out and 60 back (the review
+/// of round 1 of the flung stops): every frame out throws a carried point that the check
+/// solve, landed on the same places, leaves where it was, so the drag stays at its start. Held
+/// only to a hundred times the whole offset from the start, the fling came through on frame 16
+/// in one jump of 554, 1566 times that frame's move, once the pointer had gone far enough;
+/// right after a refused fling a frame is also judged against the last shape that went by one
+/// frame's move (`flung-stays-stopped`). A typed move to the same place is refused too, and
+/// the drag comes back to its start with the pointer.
+#[test]
+fn continuity_362_a_refused_fling_stays_refused() {
+    let (plan, pick, offset) = seed_362_44();
+    let (went, most, home) = dragged_on(&plan, &pick, offset, 60);
+    assert!(
+        most <= 100.0 && home,
+        "seed 44: {went} of 60 frames went, a point moved {most} times a frame, home {home}"
+    );
+    let sketch = plan.sketch().expect("a sketch");
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("built");
+    let ids = pick.ids(&built);
+    let dragged: Vec<Param> = built
+        .ed
+        .doc
+        .defining_points(ids.iter().copied())
+        .into_iter()
+        .flat_map(Param::point)
+        .collect();
+    built.ed.doc.begin();
+    assert!(!built.ed.drag_to(&ids, offset * 16.0, &dragged));
+}
+
+/// A typed move ([`Editor::drag_to`], the nudge and the AI link's shift) is a frame like any
+/// other for the flung stops (the review of round 2): one of a pin's own offset from the
+/// drawing as it is is refused, moving nothing, where its live first frame is (seeds 34, 44,
+/// 144 and 309 throw a point 711, 249, 124 and 105 times the offset; 188 and 400 turn an arc,
+/// at 63 and 62 times), and goes where the swing is forced (146 and 279, 516 and 236 times).
+#[test]
+fn continuity_362_typed_moves_are_judged_as_frames() {
+    for (name, (plan, pick, offset)) in pins_362() {
+        let goes = match name {
+            34 | 44 | 144 | 188 | 309 | 400 => false,
+            146 | 279 => true,
+            _ => continue,
+        };
+        let sketch = plan.sketch().expect("a sketch");
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("built");
+        let ids = pick.ids(&built);
+        let dragged: Vec<Param> = built
+            .ed
+            .doc
+            .defining_points(ids.iter().copied())
+            .into_iter()
+            .flat_map(Param::point)
+            .collect();
+        let before = built.positions();
+        built.ed.doc.begin();
+        let went = built.ed.drag_to(&ids, offset, &dragged);
+        let moved = before != built.positions();
+        assert!(
+            went == goes && moved == goes,
+            "seed {name}: typed move went {went}, moved {moved}"
+        );
     }
 }

@@ -147,12 +147,15 @@ pub enum Switch {
     /// A drag that doesn't land doesn't turn an arc or tangency of the part round, unless the
     /// dragged points' places force it (#362).
     FlungTurnStop,
-    /// ... and where the solve from the start stops short of the dragged points' places, one
-    /// more solve from where it stopped onto them before it is judged (#362).
+    /// ... and where the solve from the start stops short of the dragged points' places, up to
+    /// 3 more solves from where it stopped onto them before it is judged (#362).
     FlungCheckSettles,
+    /// ... and a size or point the check solve changed by at least half the bar the frame
+    /// flung it past is forced too, not only one it flung past the bar itself (#362).
+    FlungCheckBand,
     /// Right after a frame the flung stops refused, a frame that doesn't land doesn't throw a
     /// point or change a size against the last shape that went faster than `LINE_HOLD` times
-    /// one frame's move, forced or not (#362).
+    /// one frame's move, unless the dragged points' places force it (#362).
     FlungStaysStopped,
     /// An offset refused once in a drag is refused again without a solve.
     RefusedAgain,
@@ -173,7 +176,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 70] = [
+    pub const ALL: [Switch; 71] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -235,6 +238,7 @@ impl Switch {
         Switch::FlungPointStop,
         Switch::FlungTurnStop,
         Switch::FlungCheckSettles,
+        Switch::FlungCheckBand,
         Switch::FlungStaysStopped,
         Switch::RefusedAgain,
         Switch::BarCap,
@@ -310,6 +314,7 @@ impl Switch {
             Switch::FlungPointStop => "flung-point-stop",
             Switch::FlungTurnStop => "flung-turn-stop",
             Switch::FlungCheckSettles => "flung-check-settles",
+            Switch::FlungCheckBand => "flung-check-band",
             Switch::FlungStaysStopped => "flung-stays-stopped",
             Switch::RefusedAgain => "refused-again",
             Switch::BarCap => "bar-cap",

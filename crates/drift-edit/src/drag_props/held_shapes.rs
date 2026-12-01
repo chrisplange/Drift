@@ -378,6 +378,14 @@ enum Tie {
 /// (the review of #362's flung-shape stop: a stop that judged sizes alone froze this lever
 /// past 1:140).
 fn lever_with_tie(long: f64, tie: Tie, typed: bool) -> (bool, f64) {
+    let (went, swung) = lever_with_tie_frames(long, tie, typed, 1);
+    (went == 1, swung)
+}
+
+/// [`lever_with_tie`] dragged `frames` frames of the same move, one drag (typed moves each
+/// from where the last left it): how many went, and how far the far end swung for the last
+/// frame's offset from the start, as a share of that offset.
+fn lever_with_tie_frames(long: f64, tie: Tie, typed: bool, frames: u32) -> (u32, f64) {
     let mut ed = Editor::default();
     ed.doc.begin();
     let pivot = ed.doc.add_point(DVec2::ZERO);
@@ -428,11 +436,15 @@ fn lever_with_tie(long: f64, tie: Tie, typed: bool) -> (bool, f64) {
     assert!(ed.commit("Sketch"));
     ed.doc.begin();
     let off = DVec2::splat(0.02);
-    let went = if typed {
-        ed.drag_to(&[q], off, &Param::point(q))
-    } else {
-        ed.drag(&[q], off, &Param::point(q))
-    };
+    let mut went = 0;
+    for _ in 0..frames {
+        let ok = if typed {
+            ed.drag_to(&[q], off, &Param::point(q))
+        } else {
+            ed.drag(&[q], off, &Param::point(q))
+        };
+        went += u32::from(ok);
+    }
     let swung = ed.doc.point(end).unwrap().distance(DVec2::new(long, 0.0)) / off.length();
     (went, swung)
 }
@@ -453,6 +465,25 @@ fn a_lever_carrying_a_line_still_goes_at_any_advantage() {
                     "1:{advantage}, {tie:?}, typed {typed}: swung {swung}×"
                 );
             }
+        }
+    }
+}
+
+/// [`a_lever_carrying_a_line_still_goes_at_any_advantage`] frame after frame (the review of
+/// round 2 of the flung stops): 150 frames of the same move, one drag, every one goes. At 1:300
+/// the far end's swing stretched the line past the hundred-times bar at frame 91 a hair more
+/// than the check solve, landed only near the frame's places, stretched it; the check's stretch
+/// a hair under the bar read as the stretch avoided, and the frame and every one after it were
+/// refused. What the check flings at least half as far as the bar is forced too.
+#[test]
+fn a_lever_carrying_a_line_goes_frame_after_frame() {
+    for advantage in [50.0, 150.0, 300.0, 1000.0] {
+        for tie in [Tie::Fixed, Tie::Loose] {
+            let (went, _) = lever_with_tie_frames(2.0 * advantage, tie, false, 150);
+            assert!(
+                went == 150,
+                "1:{advantage}, {tie:?}: {went} of 150 frames went"
+            );
         }
     }
 }
@@ -583,7 +614,6 @@ fn lever_with_arc(long: f64) -> (usize, f64) {
 fn a_lever_with_an_arc_hung_on_it_still_swings() {
     for long in [100.0, 300.0, 600.0] {
         let (went, angle) = lever_with_arc(long);
-        eprintln!("lever {long}: {went} of 150 went, far end at {angle:.1}°");
         assert!(
             went == 150 && angle > 95.0,
             "lever {long}: {went} of 150 went, far end at {angle:.1}°"

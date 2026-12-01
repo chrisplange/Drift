@@ -133,6 +133,15 @@ const COLLAPSED_LINE: f64 = 1e-6;
 /// forced (see [`Editor::flings_unforced`]).
 const FORCED_NEAR: f64 = 1e-3;
 
+/// How far, as a share of the bar a frame flung a size or point past, the check solve of
+/// [`Editor::flings_unforced`] must have kept that size or point from where it began to have
+/// avoided it. Between this and the bar the check flung it nearly as far, and the fling reads
+/// as forced: the check lands its dragged points only near the frame's places, and a lever
+/// carries that miss to its far end at its advantage (a lever of 1:300 with a line hung from
+/// its far end: the frame stretched that line a hair past the bar, the check a hair short of
+/// it, and the frame was refused, its swing forced).
+const AVOIDED: f64 = 0.5;
+
 /// [`DRAG_SOLVES`] and [`UNFINISHED_WORK`] as a drag reads them: themselves, but where the
 /// heuristic ledger's ablation has thrown their switch (test builds with the `ablate` feature
 /// only; see `drift_solver::ablation`).
@@ -1486,7 +1495,8 @@ impl Editor {
     /// the way round may stop short of them; it has shown the turn avoidable). So is any of
     /// them where that solve doesn't go at all (it decides nothing, and the stop is the safe
     /// side). Each flung size, point and turn is judged on its own: what the check solve flings
-    /// too is forced, and the frame goes only if all of them are. Otherwise (it goes, and lands
+    /// too is forced (a size or point it changed at least [`AVOIDED`] times the bar from where
+    /// it began counts as flung too), and the frame goes only if all of them are. Otherwise (it goes, and lands
     /// elsewhere, breaks a relation, or flings the same) the change is what the dragged
     /// points' own moves force, and the frame goes: a lever whose
     /// far end carries a line swings, stretching that line hundreds of times the pointer's move
@@ -1520,15 +1530,17 @@ impl Editor {
     ///
     /// Right after a frame this rule refused (`stopped`: one frame's move, from the offset the
     /// refused frame asked for, and the last shape that went), a frame that doesn't land is
-    /// refused too where it changes a size or throws a point it doesn't drag farther than
-    /// [`LINE_HOLD`] times that move from the last shape that went, forced or not
-    /// (`flung-stays-stopped`): a fling this rule stopped can't come through later just because
-    /// the pointer has gone far enough that it is under a hundred times the whole offset, as
-    /// the owner's decision on #526 holds a turn stopped. The drag stays at the last shape that
-    /// went until a frame lands or comes back near it (the review of round 1: seed 44, dragged
-    /// on in frames of 0.35, refused 15 frames and then threw a carried point 554 in one frame,
-    /// the shape main reaches at no more than 88 a frame; seed 69's line was crushed on the
-    /// second frame).
+    /// judged against the last shape that went too (`flung-stays-stopped`): a size it changes
+    /// or a point it throws farther than [`LINE_HOLD`] times that move from that shape, which
+    /// the check solve, landed on the same places and meeting every relation, didn't change or
+    /// throw from it at least [`AVOIDED`] times as far, refuses the frame. A fling this rule
+    /// stopped can't come through later just because the pointer has gone far enough that it
+    /// is under a hundred times the whole offset (the review of round 1: seed 44, dragged on in
+    /// frames of 0.35, refused 15 frames and then threw a carried point 554 in one frame). What
+    /// the places force goes after a stop as before it, and where the check doesn't go or lands
+    /// elsewhere this decides nothing (the review of round 2: held forced or not, a forced
+    /// swing whose first frames were flings, seeds 146 and 279 in frames of a quarter of
+    /// theirs, never went again while the pointer went on, carried points moving with it).
     fn flings_unforced(
         &mut self,
         frame: &mut DragFrame<'_>,
@@ -1539,16 +1551,13 @@ impl Editor {
         if self.landed_where_free(part, offset, frame.bar) {
             return false;
         }
-        // (Stopped by this rule: judged against the last shape that went, see above.)
-        if let Some((pace, last)) = stopped
-            && !self
-                .flung_from(part, last, LINE_HOLD * pace, frame.bar)
-                .is_empty()
-        {
-            return true;
-        }
+        // (Stopped by this rule: judged against the last shape that went too, see above.)
+        let frame_bar = frame.bar;
+        let flung_since = stopped
+            .map(|(pace, last)| self.flung_from(part, last, LINE_HOLD * pace, frame_bar))
+            .filter(|f| !f.is_empty());
         let flung = self.flung(part, offset, frame.bar);
-        if flung.is_empty() {
+        if flung.is_empty() && flung_since.is_none() {
             return false;
         }
         if flung.crushed || ablation::off(Switch::FlungForcedGoes) {
@@ -1666,9 +1675,34 @@ impl Editor {
                 frame.lowering.as_deref(),
                 Some(frame.touching),
             );
+        // (The check's sizes and points against [`AVOIDED`] times the frame's bars: what it
+        // flung nearly as far as the frame is forced too.)
         let check = self.flung(part, offset, frame.bar);
-        let unforced = !went
-            || (met && near && !flung.sizes_and_points_within(&check))
+        let check_band = self.flung_from(
+            part,
+            &part.start,
+            AVOIDED * LINE_HOLD * offset.length(),
+            frame_bar,
+        );
+        // (Since the last shape that went, right after a stop: what the frame flung from it
+        // that the check, landed on the same places, didn't fling from it too.)
+        let check_since = stopped
+            .map(|(pace, last)| self.flung_from(part, last, AVOIDED * LINE_HOLD * pace, frame_bar))
+            .unwrap_or_default();
+        let unforced = (!went && !flung.is_empty())
+            || (met
+                && near
+                && !(if ablation::off(Switch::FlungCheckBand) {
+                    flung.sizes_and_points_within(&check)
+                } else {
+                    flung.sizes_and_points_within(&check_band)
+                }))
+            || (went
+                && met
+                && near
+                && flung_since
+                    .as_ref()
+                    .is_some_and(|f| !f.sizes_and_points_within(&check_since)))
             || (met
                 && !ablation::off(Switch::FlungTurnStop)
                 && flung.turned_beyond(&check, &self.doc, SHAPE_HOLD * offset.length()));
@@ -1905,6 +1939,8 @@ impl Editor {
                 }
             }
         }
+        out.sizes.sort_unstable();
+        out.points.sort_unstable();
         out
     }
 

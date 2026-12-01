@@ -61,7 +61,7 @@ fn a_layers_swatch_opens_the_picker_and_one_click_sets_its_colour() {
     let Some(mut h) = harness() else { return };
     let [wall, ..] = three(&mut h);
     assert_eq!(layer(&h, wall).color, None, "Ink to start");
-    // One click on the stroke swatch: the picker, with Ink first and the palette.
+    // One click on the stroke swatch: the picker, with Ink first and the swatch groups.
     let at = control(&h, "A-WALL stroke color");
     click(&mut h, at, EguiModifiers::NONE);
     assert!(
@@ -69,10 +69,14 @@ fn a_layers_swatch_opens_the_picker_and_one_click_sets_its_colour() {
         "the Ink swatch"
     );
     save_png("drift_ui_layer_colour_picker.png", &mut h);
-    h.get_by_label("#0090FF").click();
+    h.get_by_label("Swatch group").click();
+    h.run();
+    h.get_by_label("Accents").click();
+    h.run();
+    h.get_by_label("Azure #3A86FF").click();
     h.run();
     h.run();
-    assert_eq!(layer(&h, wall).color, Some(Rgb([0x00, 0x90, 0xff])));
+    assert_eq!(layer(&h, wall).color, Some(Rgb([0x3a, 0x86, 0xff])));
     assert!(
         h.query_all_by_label("Ink").next().is_none(),
         "a swatch click closes the picker"
@@ -82,13 +86,12 @@ fn a_layers_swatch_opens_the_picker_and_one_click_sets_its_colour() {
     let at = control(&h, "A-WALL fill color");
     click(&mut h, at, EguiModifiers::NONE);
     assert!(h.query_all_by_label("Match stroke").next().is_some());
-    // The colour just picked is in the drawing, among the recent picks and in the palette,
-    // and offered once: in the palette, where it always is.
-    assert_eq!(h.query_all_by_label("#0090FF").count(), 1);
-    h.get_by_label("#FFC53D").click();
+    // The group last shown is shown again, the colour just picked in it once.
+    assert_eq!(h.query_all_by_label("Azure #3A86FF").count(), 1);
+    h.get_by_label("Sunflower #FFC83D").click();
     h.run();
     h.run();
-    assert_eq!(layer(&h, wall).fill_color, Some(Rgb([0xff, 0xc5, 0x3d])));
+    assert_eq!(layer(&h, wall).fill_color, Some(Rgb([0xff, 0xc8, 0x3d])));
     // Back to Ink, from the stroke's picker.
     let at = control(&h, "A-WALL stroke color");
     click(&mut h, at, EguiModifiers::NONE);
@@ -346,10 +349,14 @@ fn rows_the_filter_hides_are_let_go_and_take_no_change() {
     assert!(!h.state().drawing.layer_list.picked.contains(&door));
     let at = control(&h, "A-WALL stroke color");
     click(&mut h, at, EguiModifiers::NONE);
-    h.get_by_label("#0090FF").click();
+    h.get_by_label("Swatch group").click();
+    h.run();
+    h.get_by_label("Accents").click();
+    h.run();
+    h.get_by_label("Azure #3A86FF").click();
     h.run();
     h.run();
-    assert_eq!(layer(&h, wall).color, Some(Rgb([0x00, 0x90, 0xff])));
+    assert_eq!(layer(&h, wall).color, Some(Rgb([0x3a, 0x86, 0xff])));
     assert_eq!(
         layer(&h, door).color,
         None,

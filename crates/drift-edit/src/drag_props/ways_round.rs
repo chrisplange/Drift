@@ -186,6 +186,41 @@ fn a_leg_dragged_past_its_corner_follows_the_pointer() {
     }
 }
 
+/// A line whose length an Equal keeps can't be squeezed through no length: a frame that turns
+/// it end for end is a flip, not a squeeze at the pointer's pace, however big the frame. A
+/// free line parallel to a fixed one, its start fixed and its length Equal to the fixed line's,
+/// dragged by its end 25 to the left (past its start, 10 away): the pair keeps its way round in
+/// one frame, three or forty, as with a Length. (Review of #344's ruling 1: the squeeze test
+/// read only a Distance as keeping a length, so in one or three frames the line swung end for
+/// end round its start and the pair turned, where forty frames kept it.)
+#[test]
+fn a_line_kept_equal_is_not_squeezed_round() {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![v(0.0, -10.0), v(10.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
+        rels: vec![
+            Rel::Fix(0),
+            Rel::Fix(1),
+            Rel::Fix(2),
+            Rel::Parallel(0, 1),
+            Rel::Equal(0, 1),
+        ],
+    };
+    for steps in [1, 3, 40] {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let id = built.points[3];
+        let run = drag(&mut built, &[id], v(-25.0, 2.0), steps).unwrap();
+        let (start, end) = (run.end[2], run.end[3]);
+        assert!(run.committed, "{steps} steps: not committed");
+        assert!(
+            end.x > start.x,
+            "{steps} steps: the pair turned round: start {start}, end {end} (refused {})",
+            run.refused
+        );
+    }
+}
+
 /// Only a squeeze flung far past the pointer's pace stops the drag (the owner's ruling on
 /// #344). A lever about a fixed pivot, its short arm 1 long and its long arm 10 (two lines of
 /// kept length held in line by a Parallel), swings a free line D->C, parallel to a fixed line,

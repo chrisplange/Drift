@@ -357,8 +357,10 @@ struct HeldPair {
     /// with both lines open left it (a frame that squeezed a line of the pair through no length
     /// at the pointer's pace turns it, see [`Editor::turns_pair`]).
     turn: std::cell::Cell<f64>,
-    /// Whether each line can be squeezed through no length at all: not where a Distance between
-    /// its own ends holds its length, so that a turn of it is only ever a turn end for end.
+    /// Whether each line can be squeezed through no length at all: not where its length is kept
+    /// (a Distance between its own ends, both ends fixed, or an Equal to a line kept so), so that
+    /// a turn of it is only ever a turn end for end. A length kept some other way (a triangle of
+    /// kept sides, say) is not found: such a line is judged by pace alone.
     squeezable: [bool; 2],
 }
 
@@ -1225,6 +1227,7 @@ impl Editor {
         let mut coincident = Vec::new();
         let mut pairs = Vec::new();
         let mut held_lengths = HashSet::new();
+        let mut equal = Vec::new();
         for (_, c) in part
             .constraints
             .iter()
@@ -1243,28 +1246,10 @@ impl Editor {
                 Constraint::Distance { a, b, value } if value > NO_WAY_ROUND => {
                     held_lengths.insert((a.min(b), a.max(b)));
                 }
+                Constraint::Equal { a, b } => equal.push((a, b)),
                 _ => {}
             }
         }
-        part.pairs = pairs
-            .into_iter()
-            .filter_map(|(la, lb)| {
-                let ends = |line: EntityId| match self.doc.get(line).map(|e| e.kind) {
-                    Some(EntityKind::Line { a, b }) => Some((a, b)),
-                    _ => None,
-                };
-                let (a, b) = (ends(la)?, ends(lb)?);
-                let (u, v) = (self.line_vector(a)?, self.line_vector(b)?);
-                // (A line no longer than a flattened curve's error has no way round to keep.)
-                (u.length() > NO_WAY_ROUND && v.length() > NO_WAY_ROUND).then(|| HeldPair {
-                    a,
-                    b,
-                    lengths: (u.length(), v.length()),
-                    turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
-                    squeezable: [a, b].map(|(p, q)| !held_lengths.contains(&(p.min(q), p.max(q)))),
-                })
-            })
-            .collect();
         // (Coincident points share their coordinates: what fixes one fixes all it is joined to.)
         let mut changed = true;
         while changed {
@@ -1282,6 +1267,50 @@ impl Editor {
                 }
             }
         }
+        let ends = |line: EntityId| match self.doc.get(line).map(|e| e.kind) {
+            Some(EntityKind::Line { a, b }) => Some((a, b)),
+            _ => None,
+        };
+        let key = |(p, q): (EntityId, EntityId)| (p.min(q), p.max(q));
+        // (Lengths kept: a Distance between a line's own ends, a line whose ends are both fixed,
+        // and a line an Equal ties to a kept one. Such a line only ever turns end for end, never
+        // squeezed through no length: see `HeldPair::squeezable`.)
+        let pinned = |p: EntityId| fixed.get(&p) == Some(&[true, true]);
+        for line in part.scope.iter().filter_map(|&id| ends(id)) {
+            if pinned(line.0) && pinned(line.1) {
+                held_lengths.insert(key(line));
+            }
+        }
+        let equal: Vec<_> = equal
+            .into_iter()
+            .filter_map(|(a, b)| Some((key(ends(a)?), key(ends(b)?))))
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &(a, b) in &equal {
+                if held_lengths.contains(&a) != held_lengths.contains(&b) {
+                    held_lengths.insert(a);
+                    held_lengths.insert(b);
+                    changed = true;
+                }
+            }
+        }
+        part.pairs = pairs
+            .into_iter()
+            .filter_map(|(la, lb)| {
+                let (a, b) = (ends(la)?, ends(lb)?);
+                let (u, v) = (self.line_vector(a)?, self.line_vector(b)?);
+                // (A line no longer than a flattened curve's error has no way round to keep.)
+                (u.length() > NO_WAY_ROUND && v.length() > NO_WAY_ROUND).then(|| HeldPair {
+                    a,
+                    b,
+                    lengths: (u.length(), v.length()),
+                    turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
+                    squeezable: [a, b].map(|l| !held_lengths.contains(&key(l))),
+                })
+            })
+            .collect();
         let mut moved: HashSet<EntityId> = HashSet::new();
         for &(id, p) in &part.start.points {
             if !part.dragged_set.contains(&Param::X(id)) {
@@ -1629,9 +1658,9 @@ impl Editor {
     /// A pair turned by a line of it squeezed through no length at the pointer's pace is not
     /// turned (the owner's ruling on #344, as #526 rules for a single line: see
     /// [`turns_held_shape`](Self::turns_held_shape)): against the last frame that went (`last`),
-    /// the line points the other way (or had no way round left there), its length is not one a
-    /// Distance between its own ends holds ([`HeldPair::squeezable`]: such a line only ever turns
-    /// end for end), and the vector between its ends changed by no more than [`TURNED_PACE`]
+    /// the line points the other way (or had no way round left there), its length is not one the
+    /// drawing keeps (a Distance, both ends fixed, an Equal to a kept line: [`HeldPair::squeezable`];
+    /// such a line only ever turns end for end), and the vector between its ends changed by no more than [`TURNED_PACE`]
     /// times the pointer's move `pace`. Right after a refused frame (`stopped`), at any pace, but
     /// a line [`NEARLY_SHUT`] still by pace, as for a held line. Only a squeeze flung past that
     /// pace stops the drag. The pair then goes on the way round the squeeze left it

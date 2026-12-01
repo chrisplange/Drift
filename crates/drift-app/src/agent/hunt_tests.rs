@@ -312,16 +312,16 @@ fn object_variants(schema: &Value, base: &Value, depth: usize) -> Vec<Value> {
     let base = base.as_object().cloned().unwrap_or_default();
     let mut bases = vec![base.clone()];
     for (name, field) in props {
-        if let Some(Value::Array(kinds)) = field.get("enum") {
-            if name == "type" || name == "kind" || name == "action" {
-                for kind in kinds {
-                    let mut full = base.clone();
-                    for (other, f) in props {
-                        full.entry(other.clone()).or_insert_with(|| sample(f));
-                    }
-                    full.insert(name.clone(), kind.clone());
-                    bases.push(full);
+        if let Some(Value::Array(kinds)) = field.get("enum")
+            && (name == "type" || name == "kind" || name == "action")
+        {
+            for kind in kinds {
+                let mut full = base.clone();
+                for (other, f) in props {
+                    full.entry(other.clone()).or_insert_with(|| sample(f));
                 }
+                full.insert(name.clone(), kind.clone());
+                bases.push(full);
             }
         }
     }

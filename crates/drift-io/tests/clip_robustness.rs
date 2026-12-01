@@ -75,8 +75,14 @@ fn point(x: u8, y: u8) -> DVec2 {
     DVec2::new(coord(x), coord(y))
 }
 
+type Coords = (u8, u8);
+type SegSpec = (u8, Coords, Coords, Coords);
+type PathSpec = (Coords, Vec<SegSpec>, bool);
+/// A named case: what is painted, and the clips it is painted through.
+type Case = (&'static str, Vec<Subpath>, Vec<Vec<Subpath>>);
+
 /// A subpath from a start, segments (a line, or a cubic when `kind` says) and a closed flag.
-fn subpath(start: (u8, u8), segs: &[(u8, (u8, u8), (u8, u8), (u8, u8))], closed: bool) -> Subpath {
+fn subpath(start: Coords, segs: &[SegSpec], closed: bool) -> Subpath {
     Subpath {
         start: point(start.0, start.1),
         segs: segs
@@ -92,10 +98,6 @@ fn subpath(start: (u8, u8), segs: &[(u8, (u8, u8), (u8, u8), (u8, u8))], closed:
         closed,
     }
 }
-
-type Coords = (u8, u8);
-type SegSpec = (u8, Coords, Coords, Coords);
-type PathSpec = (Coords, Vec<SegSpec>, bool);
 
 fn path_spec() -> impl Strategy<Value = PathSpec> {
     (
@@ -143,7 +145,7 @@ fn odd_paths_and_clips_clip_cleanly() {
         closed: true,
     };
     let (inf, nan) = (f64::INFINITY, f64::NAN);
-    let cases: Vec<(&str, Vec<Subpath>, Vec<Vec<Subpath>>)> = vec![
+    let cases: Vec<Case> = vec![
         ("nothing", vec![], vec![vec![]]),
         (
             "square in square",

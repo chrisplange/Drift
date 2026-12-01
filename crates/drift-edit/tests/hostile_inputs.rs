@@ -276,14 +276,14 @@ fn mutate_json(text: &str, edits: &[(usize, u8, u8)]) -> String {
                         map.remove(&key);
                     }
                     Some(Value::Array(items)) => {
-                        if let Ok(i) = last.parse::<usize>() {
-                            if i < items.len() {
-                                if repeat {
-                                    let item = items[i].clone();
-                                    items.insert(i, item);
-                                } else {
-                                    items.remove(i);
-                                }
+                        if let Ok(i) = last.parse::<usize>()
+                            && i < items.len()
+                        {
+                            if repeat {
+                                let item = items[i].clone();
+                                items.insert(i, item);
+                            } else {
+                                items.remove(i);
                             }
                         }
                     }
@@ -296,10 +296,10 @@ fn mutate_json(text: &str, edits: &[(usize, u8, u8)]) -> String {
                 if from.starts_with(&p) {
                     continue;
                 }
-                if let Some(other) = v.pointer(&from).cloned() {
-                    if let Some(slot) = v.pointer_mut(&p) {
-                        *slot = other;
-                    }
+                if let Some(other) = v.pointer(&from).cloned()
+                    && let Some(slot) = v.pointer_mut(&p)
+                {
+                    *slot = other;
                 }
             }
             _ => {

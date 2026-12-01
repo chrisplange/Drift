@@ -748,6 +748,9 @@ impl Editor {
                 .map(|(at, _)| (to.distance(at), &now));
             let flings = ok && self.flings_unforced(&mut frame, part, to, stopped);
             flung_now |= flings;
+            if flings {
+                self.flung_in = Some(serial);
+            }
             ok = ok && !flings;
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
             // one frame's move from the refused offset where this rule made the stop, else by
@@ -854,6 +857,15 @@ impl Editor {
             s.revision = revision;
         }
         ok
+    }
+
+    /// Whether a frame of the move in hand (this transaction) was refused as a fling the
+    /// dragged points' places didn't force (#362, [`flings_unforced`](Self::flings_unforced)).
+    /// A modal move confirmed then keeps where its preview put it, as a mouse drag does on
+    /// letting go: solved again from the start by the whole offset, the frame would be judged
+    /// against the start alone, and the fling the preview stopped could go.
+    pub fn drag_flung_in_move(&self) -> bool {
+        self.doc.in_transaction() && self.flung_in == Some(self.doc.transaction_serial())
     }
 
     /// [`drag`](Self::drag) to a place that was typed or worked out (a point's coordinates or

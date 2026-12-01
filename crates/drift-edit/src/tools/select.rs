@@ -184,6 +184,16 @@ impl Grab {
         (self.by_mouse.is_some() && (self.lock.is_some() || self.left_base)).then_some(t)
     }
 
+    /// The offset is typed (dX, dY, or a distance along the locked axis or the way a mouse
+    /// drag heads), not the pointer's.
+    fn typed_offset(&self) -> bool {
+        match self.lock {
+            Some(_) => self.typed[0].is_some(),
+            None if self.by_mouse.is_some() => self.typed_distance().is_some(),
+            None => any_typed(self.typed),
+        }
+    }
+
     /// A mouse drag followed the pointer to `delta`: once it has left the base point, which
     /// way it is heading.
     fn heading(&mut self, p: &Pointer) {
@@ -476,6 +486,24 @@ impl SelectTool {
         let Some(grab) = self.grab.take() else { return };
         let offset = grab.offset();
         ed.region_motion = None;
+        // A move whose preview refused a fling (#362, see `Editor::drag_flung_in_move`) is kept
+        // where the preview put it, as a mouse drag is on letting go: applied again from the
+        // original geometry by the whole offset, the fling the preview stopped could go. (Not
+        // a typed offset: that is solved from the start, and judged from there, as it always
+        // was.)
+        if !grab.detach && !grab.ids.is_empty() && !grab.typed_offset() && ed.drag_flung_in_move() {
+            if grab.applied == DVec2::ZERO {
+                // Stopped from its first frame: nothing moved.
+                ed.doc.rollback();
+                ed.sync();
+                return;
+            }
+            if let Some(seed) = &mut ed.selected_region {
+                *seed += grab.applied;
+            }
+            ed.commit("Move");
+            return;
+        }
         // A picked region moves with its outline.
         if let Some(seed) = &mut ed.selected_region {
             *seed += offset;

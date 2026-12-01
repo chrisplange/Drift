@@ -3419,3 +3419,45 @@ fn continuity_362_typed_moves_are_judged_as_frames() {
         );
     }
 }
+
+/// A modal move (G, confirmed by a click) keeps the verdict of its live preview (the review of
+/// round 3 of the flung stops): seed 44's point moved with G, the pointer going 16 of the pin's
+/// own offsets in 16 frames, is held at its start by the flung stops, every frame throwing a
+/// carried point the check solve leaves where it was. On the click the move was solved again
+/// from the start by the whole offset, judged against the start alone, where the throw is
+/// under a hundred times that offset, and the fling the preview stopped was committed. It is
+/// now kept where the preview put it (`Editor::drag_flung_in_move`), as a mouse drag is on
+/// letting go.
+#[test]
+fn continuity_362_a_modal_move_keeps_its_preview_on_confirm() {
+    use crate::editor::Pointer;
+    use crate::tools::{Input, Modifiers, SelectTool, Tool, ToolKey};
+    let (plan, pick, offset) = seed_362_44();
+    let sketch = plan.sketch().expect("a sketch");
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("built");
+    let ids = pick.ids(&built);
+    let before = built.positions();
+    built.ed.selection = ids.iter().copied().collect();
+    let at = built.ed.doc.point(ids[0]).expect("the picked point");
+    let mut tool = SelectTool::default();
+    let pointer = |p: DVec2| Pointer::new(p, 1e-6);
+    assert!(tool.key(ToolKey::G, Some(&pointer(at)), &mut built.ed));
+    assert!(tool.is_modal());
+    for k in 1..=16 {
+        let p = pointer(at + offset * f64::from(k));
+        tool.handle(Input::Hover(p), &mut built.ed);
+    }
+    let previewed = built.positions();
+    assert_eq!(
+        previewed, before,
+        "seed 44: the preview is held at its start"
+    );
+    let p = pointer(at + offset * 16.0);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut built.ed);
+    assert!(!tool.is_modal());
+    assert_eq!(
+        built.positions(),
+        previewed,
+        "seed 44: the confirmed move is where its preview was"
+    );
+}

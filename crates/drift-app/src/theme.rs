@@ -550,6 +550,22 @@ pub fn hairline(ui: &egui::Ui) -> Color32 {
     ui.visuals().widgets.noninteractive.bg_stroke.color
 }
 
+/// `text` on one line no wider than `width`, ending in "…" when it doesn't fit; the galley's
+/// `elided` then says so, for a tooltip that gives the whole of it. For text a painter draws
+/// in a row of its own (a name in a list), where a clip would cut a letter in half.
+pub fn one_line(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    painter.layout_job(job)
+}
+
 /// A section's title: sentence case, bold, in the secondary tone, on one line.
 fn title_galley(ui: &egui::Ui, title: &str, color: Color32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(

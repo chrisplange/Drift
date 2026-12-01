@@ -3,6 +3,11 @@
 //! unset (`None`) is shown as what it falls back to: the Ink swatch (white on the dark
 //! canvas, black on paper and in print) or a named one ("By layer", "Match stroke").
 
+mod groups;
+mod models;
+mod picker;
+mod prefs;
+
 use drift_core::Rgb;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};
 
@@ -63,29 +68,15 @@ impl Follows {
     }
 }
 
-/// A few colours always offered, after the drawing's own and the recent ones.
-const PALETTE: [[u8; 3]; 12] = [
-    [0xe5, 0x48, 0x4d],
-    [0xf7, 0x6b, 0x15],
-    [0xff, 0xc5, 0x3d],
-    [0x46, 0xa7, 0x58],
-    [0x12, 0xa5, 0x94],
-    [0x00, 0x90, 0xff],
-    [0x3e, 0x63, 0xdd],
-    [0x8e, 0x4e, 0xc6],
-    [0xd6, 0x40, 0x9f],
-    [0xa1, 0x80, 0x72],
-    [0x8b, 0x8d, 0x98],
-    [0x60, 0x64, 0x6c],
-];
-
 /// How many recent picks the picker keeps.
-const RECENT: usize = 8;
+const RECENT: usize = 11;
 /// A swatch in the picker's grid, and the gap between two.
 const CELL: f32 = 18.0;
 const CELL_GAP: f32 = 4.0;
-/// Swatches in a row of the grid.
-const PER_ROW: usize = 8;
+/// Swatches in a row of the grid (a Tailwind family's eleven shades).
+const PER_ROW: usize = 11;
+/// The picker's width: the unset swatch's column, then the grid and room for its scroll bar.
+const WIDTH: f32 = CELL + 8.0 + PER_ROW as f32 * (CELL + CELL_GAP) - CELL_GAP + 10.0;
 
 /// Where the open drawing's colours are left for the pickers each pass.
 pub(crate) fn document_colours_id() -> egui::Id {
@@ -135,10 +126,6 @@ fn document_colours(ctx: &egui::Context) -> Vec<[u8; 3]> {
     offered.colours
 }
 
-fn recent_id() -> egui::Id {
-    egui::Id::new("colour_picker_recent")
-}
-
 pub(crate) fn to_color32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0[0], c.0[1], c.0[2])
 }
@@ -156,7 +143,7 @@ pub(crate) fn ink_tip(dark: bool) -> &'static str {
     }
 }
 
-fn parse_hex(text: &str) -> Option<Rgb> {
+pub(crate) fn parse_hex(text: &str) -> Option<Rgb> {
     let t = text.trim().trim_start_matches('#');
     if !t.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -326,197 +313,8 @@ pub(crate) fn labeled_with_value(
     info
 }
 
-/// The picker opened by a click on `response` (a swatch): the unset swatch (Ink, By layer…,
-/// shown as `fallback` when that is known), the drawing's colours, recent picks, a palette,
-/// a hex field and, under More, the full colour field. A swatch click picks and closes; six
-/// hex digits pick as they are typed, three when the field is left; a drag in the colour
-/// field picks once, when the button is let go. Only the colour the picker closes on is
-/// kept among the recent ones.
-pub(crate) fn colour_popup(
-    ui: &mut egui::Ui,
-    response: &egui::Response,
-    value: Option<Rgb>,
-    unset: Unset,
-    fallback: Option<Follows>,
-    dark: bool,
-) -> Option<Option<Rgb>> {
-    let mut out = None;
-    let id = response.id.with("colour_popup");
-    let field_id = id.with("field");
-    let last_id = id.with("last");
-    egui::Popup::from_toggle_button_response(response)
-        .id(id)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(PER_ROW as f32 * (CELL + CELL_GAP) - CELL_GAP)
-        .show(|ui| {
-            ui.spacing_mut().item_spacing = vec2(CELL_GAP, 6.0);
-            let picked = |c: Option<Rgb>| value == c;
-            // The unset swatch, named.
-            ui.horizontal(|ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(CELL, CELL), egui::Sense::click());
-                paint_swatch(ui.painter(), r, None, unset, fallback, dark);
-                ring(ui, r, picked(None), resp.hovered());
-                let resp = resp.on_hover_text(unset.tip(dark));
-                let name = unset.name().to_owned();
-                resp.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::WidgetType::Button, true, picked(None), &name)
-                });
-                let label = ui
-                    .add(egui::Label::new(unset.name()).sense(egui::Sense::click()))
-                    .on_hover_text(unset.tip(dark));
-                if resp.clicked() || label.clicked() {
-                    out = Some(None);
-                    ui.close();
-                }
-            });
-            let recent: Vec<[u8; 3]> = ui
-                .ctx()
-                .data(|d| d.get_temp(recent_id()))
-                .unwrap_or_default();
-            let (document, recent) = offered_once(&document_colours(ui.ctx()), &recent);
-            for (title, colours) in [
-                ("In this drawing", document.as_slice()),
-                ("Recent", recent.as_slice()),
-                ("Colors", PALETTE.as_slice()),
-            ] {
-                if colours.is_empty() {
-                    continue;
-                }
-                ui.label(egui::RichText::new(title).small().weak());
-                for row in colours.chunks(PER_ROW) {
-                    ui.horizontal(|ui| {
-                        for &c in row {
-                            let c = Rgb(c);
-                            let (r, resp) =
-                                ui.allocate_exact_size(vec2(CELL, CELL), egui::Sense::click());
-                            paint_swatch(ui.painter(), r, Some(c), unset, None, dark);
-                            ring(ui, r, picked(Some(c)), resp.hovered());
-                            let on = picked(Some(c));
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    on,
-                                    hex(c),
-                                )
-                            });
-                            if resp.on_hover_text(hex(c)).clicked() {
-                                out = Some(Some(c));
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-            }
-            ui.separator();
-            // Hex, typed or pasted (with or without the #, three or six digits). The text is
-            // kept with the colour it was made from, and made again from the colour in use
-            // when that changes some other way (the colour field, an undo) while the field
-            // isn't being typed in.
-            let text_id = id.with("hex");
-            let edit_id = id.with("hex_field");
-            let typing = ui.memory(|m| m.has_focus(edit_id));
-            let (mut from, mut text): (Option<Rgb>, String) = ui
-                .ctx()
-                .data(|d| d.get_temp(text_id))
-                .unwrap_or_else(|| (value, value.map_or_else(String::new, hex)));
-            if from != value && !typing {
-                from = value;
-                text = value.map_or_else(String::new, hex);
-            }
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Hex").weak());
-                let r = crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut text)
-                        .id(edit_id)
-                        .hint_text("#RRGGBB")
-                        .desired_width(ui.available_width()),
-                );
-                let parsed = parse_hex(&text);
-                // Six digits as typed; three (#abc) only once the field is left, so typing
-                // #abcdef doesn't pass through #AABBCC.
-                let six = text.trim().trim_start_matches('#').len() == 6;
-                // Esc lets go of the field too, but takes back what was typed, as egui's own
-                // fields do.
-                let escaped = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let done = r.lost_focus() && out.is_none() && !escaped;
-                if let Some(c) = parsed
-                    && ((r.changed() && six) || done)
-                {
-                    if Some(c) != value {
-                        out = Some(Some(c));
-                    }
-                    from = Some(c);
-                }
-                if done || escaped {
-                    // Left as the colour it gave, or as the colour in use if it gave none.
-                    text = from.map_or_else(String::new, hex);
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    ui.close();
-                }
-            });
-            ui.ctx().data_mut(|d| d.insert_temp(text_id, (from, text)));
-            // The full colour field, behind More.
-            let more_id = id.with("more");
-            let mut more = ui.ctx().data(|d| d.get_temp(more_id)).unwrap_or(false);
-            let label = if more { "Less" } else { "More…" };
-            if ui.small_button(label).clicked() {
-                more = !more;
-            }
-            ui.ctx().data_mut(|d| d.insert_temp(more_id, more));
-            if more {
-                // A drag in the field is held here and picked once, when the button is let
-                // go: one change (one undo step), not one a frame.
-                let held: Option<Color32> = ui.ctx().data(|d| d.get_temp(field_id));
-                let mut c = held.unwrap_or_else(|| {
-                    value.map_or_else(
-                        || match (unset, fallback) {
-                            (Unset::Named(_), Some(f)) => f.shown(dark),
-                            _ => ink(dark),
-                        },
-                        to_color32,
-                    )
-                });
-                if egui::color_picker::color_picker_color32(
-                    ui,
-                    &mut c,
-                    egui::color_picker::Alpha::Opaque,
-                ) {
-                    ui.ctx().data_mut(|d| d.insert_temp(field_id, c));
-                }
-                if !ui.input(|i| i.pointer.any_down())
-                    && let Some(c) = take::<Color32>(ui.ctx(), field_id)
-                {
-                    out = Some(Some(rgb_of(c)));
-                }
-            }
-        });
-    let open = egui::Popup::is_id_open(ui.ctx(), id);
-    if !open {
-        // A colour still held from the field is picked as the picker closes.
-        if let Some(c) = take::<Color32>(ui.ctx(), field_id) {
-            out = Some(Some(rgb_of(c)));
-        }
-        // Shown afresh from the colour next time it opens.
-        ui.ctx()
-            .data_mut(|d| d.remove::<(Option<Rgb>, String)>(id.with("hex")));
-    }
-    match out {
-        Some(Some(c)) => ui.ctx().data_mut(|d| {
-            d.insert_temp(last_id, c);
-        }),
-        Some(None) => ui.ctx().data_mut(|d| d.remove::<Rgb>(last_id)),
-        None => {}
-    }
-    // The colour the picker closed on goes first among the recent ones (not each one
-    // passed through on the way).
-    if !open && let Some(c) = take::<Rgb>(ui.ctx(), last_id) {
-        remember(ui.ctx(), c);
-    }
-    out
-}
+pub(crate) use picker::colour_popup;
+pub(crate) use prefs::{load as load_prefs, save as save_prefs};
 
 fn rgb_of(c: Color32) -> Rgb {
     Rgb([c.r(), c.g(), c.b()])
@@ -531,70 +329,11 @@ fn take<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id) -> 
     })
 }
 
-/// A swatch's ring: the accent round the colour in use, a quiet one under the pointer.
-fn ring(ui: &egui::Ui, r: Rect, picked: bool, hovered: bool) {
-    let dark = ui.visuals().dark_mode;
-    if picked {
-        ui.painter().rect_stroke(
-            r.expand(2.0),
-            4,
-            Stroke::new(1.5, crate::theme::accent(dark)),
-            egui::StrokeKind::Inside,
-        );
-    } else if hovered {
-        ui.painter().rect_stroke(
-            r.expand(1.5),
-            4,
-            Stroke::new(1.0, ui.visuals().strong_text_color().gamma_multiply(0.6)),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
-/// The drawing's colours and the recent picks to show above the palette, so that each
-/// colour is offered once: the palette keeps its fixed places, the drawing's colours leave
-/// out the palette's, and the recent picks leave out both.
-fn offered_once(document: &[[u8; 3]], recent: &[[u8; 3]]) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
-    let mut seen: Vec<[u8; 3]> = PALETTE.to_vec();
-    let mut keep = |list: &[[u8; 3]]| {
-        let mut out = Vec::new();
-        for &c in list {
-            if !seen.contains(&c) {
-                seen.push(c);
-                out.push(c);
-            }
-        }
-        out
-    };
-    let document = keep(document);
-    let recent = keep(recent);
-    (document, recent)
-}
-
-/// Keep `c` first among the recent picks.
-fn remember(ctx: &egui::Context, c: Rgb) {
-    ctx.data_mut(|d| {
-        let list: &mut Vec<[u8; 3]> = d.get_temp_mut_or_default(recent_id());
-        list.retain(|x| *x != c.0);
-        list.insert(0, c.0);
-        list.truncate(RECENT);
-    });
-}
-
 #[cfg(test)]
 mod tests {
+    use super::models::Model;
+    use super::prefs::{self, GroupKey};
     use super::*;
-
-    #[test]
-    fn a_colour_is_offered_once() {
-        let blue = PALETTE[5];
-        let red = [0xd0, 0x40, 0x40];
-        let teal = [0x10, 0x80, 0x80];
-        // Blue is in the palette, red in the drawing and among the recent picks.
-        let (document, recent) = offered_once(&[blue, red], &[red, blue, teal, teal]);
-        assert_eq!(document, vec![red]);
-        assert_eq!(recent, vec![teal]);
-    }
 
     #[test]
     fn hex_takes_what_people_paste() {
@@ -630,7 +369,20 @@ mod tests {
     }
 
     fn picker(value: Option<Rgb>, fallback: Option<Follows>) -> Harness<'static, Picker> {
-        let mut h = Harness::builder().with_size([420.0, 640.0]).build_ui_state(
+        picker_in(value, fallback, Model::Rgb)
+    }
+
+    /// The picker, its sliders in `model`, with the user's picker settings as new.
+    fn picker_in(
+        value: Option<Rgb>,
+        fallback: Option<Follows>,
+        model: Model,
+    ) -> Harness<'static, Picker> {
+        prefs::with(|p| {
+            *p = prefs::Prefs::default();
+            p.model = model;
+        });
+        let mut h = Harness::builder().with_size([520.0, 720.0]).build_ui_state(
             |ui, p: &mut Picker| {
                 let unset = Unset::Named("By layer");
                 if let Some(c) =
@@ -646,6 +398,7 @@ mod tests {
                 picks: Vec::new(),
             },
         );
+        crate::theme::install_fonts(&h.ctx);
         h.run();
         h
     }
@@ -656,25 +409,32 @@ mod tests {
         h.run();
     }
 
-    fn open_more(h: &mut Harness<'static, Picker>) {
-        open(h);
-        h.get_by_label("More…").click();
+    fn click_label(h: &mut Harness<'static, Picker>, label: &str) {
+        h.get_by_label(label).click();
         h.run();
         h.run();
     }
 
-    /// The colour field's R value.
-    fn red_box(h: &Harness<'static, Picker>) -> (Pos2, f64) {
-        let r = h
+    /// A channel's number field (`short`: "R", "H", "C"…): where it is and its value.
+    fn number(h: &Harness<'static, Picker>, short: &str) -> (Pos2, f64) {
+        let n = h
             .get_all_by_role(egui::accesskit::Role::SpinButton)
-            .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-            .expect("the R value");
-        let value = r.accesskit_node().numeric_value().unwrap_or_default();
-        (r.rect().center(), value)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(short))
+            .unwrap_or_else(|| panic!("the {short} number"));
+        let value = n.accesskit_node().numeric_value().unwrap_or_default();
+        (n.rect().center(), value)
     }
 
-    fn recent(h: &Harness<'static, Picker>) -> Vec<[u8; 3]> {
-        h.ctx.data(|d| d.get_temp(recent_id())).unwrap_or_default()
+    /// A channel's slider (by its name): where its track is.
+    fn slider(h: &Harness<'static, Picker>, name: &str) -> egui::Rect {
+        h.get_all_by_role(egui::accesskit::Role::Slider)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("the {name} slider"))
+            .rect()
+    }
+
+    fn recent() -> Vec<[u8; 3]> {
+        prefs::with(|p| p.recent.clone())
     }
 
     fn press(h: &mut Harness<'static, Picker>, at: Pos2, pressed: bool) {
@@ -687,17 +447,45 @@ mod tests {
         h.run();
     }
 
+    fn close(h: &mut Harness<'static, Picker>) {
+        press(h, egui::pos2(510.0, 710.0), true);
+        press(h, egui::pos2(510.0, 710.0), false);
+        h.run();
+    }
+
+    fn type_text(h: &mut Harness<'static, Picker>, text: &str) {
+        for c in text.chars() {
+            h.event(egui::Event::Text(c.to_string()));
+            h.run();
+        }
+    }
+
+    /// Click a channel's number, type `text` over it and press Enter.
+    fn type_number(h: &mut Harness<'static, Picker>, short: &str, text: &str) {
+        let (at, _) = number(h, short);
+        press(h, at, true);
+        press(h, at, false);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        type_text(h, text);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+    }
+
     #[test]
-    fn a_drag_in_the_colour_field_is_one_pick_and_one_recent_colour() {
+    fn a_slider_drag_is_one_pick_and_one_recent_colour() {
         let mut h = picker(Some(Rgb([0x40, 0x40, 0x40])), None);
-        open_more(&mut h);
-        let (at, before) = red_box(&h);
+        open(&mut h);
+        let track = slider(&h, "Red");
+        let at = egui::pos2(track.left() + 20.0, track.center().y);
         h.hover_at(at);
         h.run();
         press(&mut h, at, true);
         for i in 1..=12 {
             h.event(egui::Event::PointerMoved(
-                at + egui::vec2(6.0 * i as f32, 0.0),
+                at + egui::vec2(8.0 * i as f32, 0.0),
             ));
             h.run();
         }
@@ -705,20 +493,77 @@ mod tests {
             h.state().picks.is_empty(),
             "nothing picked while the drag goes on"
         );
-        press(&mut h, at + egui::vec2(72.0, 0.0), false);
+        press(&mut h, at + egui::vec2(96.0, 0.0), false);
         h.run();
-        let picks = &h.state().picks;
+        let picks = h.state().picks.clone();
         assert_eq!(picks.len(), 1, "one pick for the drag: {picks:?}");
-        let (_, after) = red_box(&h);
-        assert!(
-            after > before,
-            "the drag changed the colour ({before} → {after})"
-        );
+        let c = picks[0].unwrap().0;
+        assert!(c[0] > 0x40, "the drag raised red: {c:?}");
+        assert_eq!([c[1], c[2]], [0x40, 0x40], "and left green and blue");
         // Closed: the colour it closed on is the one recent colour.
-        press(&mut h, egui::pos2(400.0, 620.0), true);
-        press(&mut h, egui::pos2(400.0, 620.0), false);
+        close(&mut h);
+        assert_eq!(recent(), vec![h.state().value.unwrap().0]);
+    }
+
+    #[test]
+    fn a_number_typed_picks_when_entered() {
+        let mut h = picker_in(Some(Rgb([0x40, 0x40, 0x40])), None, Model::Hsl);
+        open(&mut h);
+        let (at, before) = number(&h, "L");
+        assert!(
+            (before - 25.1).abs() < 0.5,
+            "#404040 is 25% light: {before}"
+        );
+        press(&mut h, at, true);
+        press(&mut h, at, false);
         h.run();
-        assert_eq!(recent(&h), vec![h.state().value.unwrap().0]);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        type_text(&mut h, "50");
+        assert!(h.state().picks.is_empty(), "nothing picked while typing");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(h.state().picks, vec![Some(Rgb([0x80, 0x80, 0x80]))]);
+        assert!((number(&h, "L").1 - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hue_is_typed_and_kept_through_grey() {
+        // A red at full saturation, its hue typed as 240: blue.
+        let mut h = picker_in(Some(Rgb([0xff, 0, 0])), None, Model::Hsl);
+        open(&mut h);
+        type_number(&mut h, "H", "240");
+        assert_eq!(h.state().value, Some(Rgb([0, 0, 0xff])));
+        // Saturation to 0 (grey) and back: the hue is still 240, not reset to red.
+        type_number(&mut h, "S", "0");
+        assert_eq!(h.state().value, Some(Rgb([0x80, 0x80, 0x80])));
+        type_number(&mut h, "S", "100");
+        assert_eq!(h.state().value, Some(Rgb([0, 0, 0xff])));
+    }
+
+    #[test]
+    fn switching_models_shows_the_same_colour_in_each() {
+        let mut h = picker_in(Some(Rgb([0xff, 0, 0])), None, Model::Rgb);
+        open(&mut h);
+        assert_eq!(number(&h, "R").1, 255.0);
+        click_label(&mut h, "HSL");
+        assert_eq!(prefs::with(|p| p.model), Model::Hsl, "kept for next time");
+        assert_eq!(number(&h, "H").1, 0.0);
+        assert_eq!(number(&h, "S").1, 100.0);
+        assert_eq!(number(&h, "L").1, 50.0);
+        click_label(&mut h, "OKLCH");
+        let l = number(&h, "L").1;
+        let c = number(&h, "C").1;
+        assert!((l - 62.8).abs() < 0.1, "{l}");
+        assert!((c - 0.258).abs() < 0.001, "{c}");
+        assert!(h.state().picks.is_empty(), "a model is a view, not a pick");
+        // Lightness typed in OKLCH changes the colour and keeps its hue.
+        type_number(&mut h, "L", "40");
+        let picked = h.state().value.unwrap();
+        let back = Model::Oklch.values_of(picked.0);
+        assert!((back[0] - 40.0).abs() < 0.6, "{back:?}");
+        assert!((back[2] - 29.2).abs() < 3.0, "the hue kept: {back:?}");
     }
 
     #[test]
@@ -727,23 +572,19 @@ mod tests {
         open(&mut h);
         h.get_by_role(egui::accesskit::Role::TextInput).click();
         h.run();
-        for c in "#abcdef".chars() {
-            h.event(egui::Event::Text(c.to_string()));
-            h.run();
-        }
+        type_text(&mut h, "#abcdef");
         assert_eq!(
             h.state().picks,
             vec![Some(Rgb([0xab, 0xcd, 0xef]))],
             "not #AABBCC on the way"
         );
+        // The sliders follow.
+        assert_eq!(number(&h, "R").1, f64::from(0xab));
         for _ in 0..7 {
             h.key_press(egui::Key::Backspace);
             h.run();
         }
-        for c in "#fff".chars() {
-            h.event(egui::Event::Text(c.to_string()));
-            h.run();
-        }
+        type_text(&mut h, "#fff");
         assert_eq!(h.state().picks.len(), 1, "three digits wait for Enter");
         h.key_press(egui::Key::Enter);
         h.run();
@@ -751,7 +592,7 @@ mod tests {
         assert_eq!(h.state().picks.last(), Some(&Some(Rgb([0xff; 3]))));
         assert_eq!(h.state().picks.len(), 2);
         // Closed on white: only it is kept among the recent colours.
-        assert_eq!(recent(&h), vec![[0xff; 3]]);
+        assert_eq!(recent(), vec![[0xff; 3]]);
     }
 
     #[test]
@@ -763,10 +604,7 @@ mod tests {
         h.run();
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.run();
-        for c in "#abc".chars() {
-            h.event(egui::Event::Text(c.to_string()));
-            h.run();
-        }
+        type_text(&mut h, "#abc");
         h.key_press(egui::Key::Escape);
         h.run();
         h.run();
@@ -812,11 +650,169 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(shown(&h), "#D04040");
-        // An undo (or the colour field) changes the colour while the picker is open.
+        // An undo changes the colour while the picker is open: hex and sliders follow.
         h.state_mut().value = Some(Rgb([0x00, 0x00, 0xff]));
         h.run();
         h.run();
         assert_eq!(shown(&h), "#0000FF");
+        assert_eq!(number(&h, "B").1, 255.0);
+    }
+
+    #[test]
+    fn the_unset_swatch_leads_every_group_and_picks_unset() {
+        let mut h = picker(Some(Rgb([0xd0, 0x40, 0x40])), Some(Follows::Ink));
+        open(&mut h);
+        for group in ["Tailwind", "AutoCAD index", "Recent"] {
+            click_label(&mut h, "Swatch group");
+            click_label(&mut h, group);
+            assert!(h.query_by_label("By layer").is_some(), "in {group}");
+        }
+        click_label(&mut h, "By layer");
+        assert_eq!(h.state().picks, vec![None]);
+    }
+
+    #[test]
+    fn a_swatch_of_a_standard_set_picks_its_colour() {
+        let mut h = picker(None, None);
+        open(&mut h);
+        click_label(&mut h, "Swatch group");
+        click_label(&mut h, "Tailwind");
+        assert_eq!(
+            prefs::with(|p| p.group.clone()),
+            GroupKey::Builtin("Tailwind".into())
+        );
+        click_label(&mut h, "slate-500 #64748B");
+        assert_eq!(h.state().picks, vec![Some(Rgb([0x64, 0x74, 0x8b]))]);
+    }
+
+    #[test]
+    fn plus_keeps_the_colour_in_a_group_of_ones_own() {
+        let mut h = picker(Some(Rgb([0x12, 0x34, 0x56])), None);
+        open(&mut h);
+        // From another group, "+" makes the first group of one's own and shows it.
+        click_label(&mut h, "Add to group");
+        assert_eq!(
+            prefs::with(|p| p.user.clone()),
+            vec![prefs::UserGroup {
+                name: prefs::FIRST_GROUP.into(),
+                colours: vec![[0x12, 0x34, 0x56]],
+            }]
+        );
+        assert!(h.query_by_label("#123456").is_some(), "shown in the group");
+        // Another colour, added to the group shown; the same one again is kept once.
+        h.state_mut().value = Some(Rgb([0xab, 0xcd, 0xef]));
+        h.run();
+        h.run();
+        click_label(&mut h, "Add to group");
+        click_label(&mut h, "Add to group");
+        assert_eq!(
+            prefs::with(|p| p.user[0].colours.clone()),
+            vec![[0x12, 0x34, 0x56], [0xab, 0xcd, 0xef]]
+        );
+        // It is kept with the user's settings.
+        let text = prefs::with(|p| p.to_text());
+        assert!(text.contains("user My colors\t#123456 #ABCDEF"), "{text}");
+        // A right-click takes one out.
+        h.get_by_label("#ABCDEF").click_secondary();
+        h.run();
+        h.run();
+        assert_eq!(
+            prefs::with(|p| p.user[0].colours.clone()),
+            vec![[0x12, 0x34, 0x56]]
+        );
+        // A click on one picks it and closes the picker.
+        click_label(&mut h, "#123456");
+        assert_eq!(h.state().value, Some(Rgb([0x12, 0x34, 0x56])));
+        assert!(h.query_by_label("Add to group").is_none());
+        // Opened again, it shows the same group.
+        open(&mut h);
+        assert!(h.query_by_label("#123456").is_some());
+    }
+
+    #[test]
+    fn a_new_group_is_named_and_can_be_renamed() {
+        let mut h = picker(Some(Rgb([1, 2, 3])), None);
+        open(&mut h);
+        click_label(&mut h, "Swatch group");
+        click_label(&mut h, "New group");
+        assert_eq!(
+            prefs::with(|p| p.group.clone()),
+            GroupKey::User("My colors".into())
+        );
+        h.get_by_label("Group name").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        type_text(&mut h, "Brand");
+        assert_eq!(
+            prefs::with(|p| p.group.clone()),
+            GroupKey::User("Brand".into())
+        );
+        assert_eq!(prefs::with(|p| p.user[0].name.clone()), "Brand");
+    }
+
+    #[test]
+    fn the_preview_takes_back_the_colour_it_opened_on() {
+        let mut h = picker(Some(Rgb([0xd0, 0x40, 0x40])), None);
+        open(&mut h);
+        assert!(
+            h.query_by_label("Back to #D04040").is_none(),
+            "nothing to go back to"
+        );
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        type_text(&mut h, "#00ff00");
+        assert_eq!(h.state().value, Some(Rgb([0, 0xff, 0])));
+        click_label(&mut h, "Back to #D04040");
+        assert_eq!(h.state().value, Some(Rgb([0xd0, 0x40, 0x40])));
+    }
+
+    #[test]
+    fn the_eyedropper_takes_the_colour_under_the_click() {
+        let mut h = picker(Some(Rgb([0, 0, 0])), None);
+        open(&mut h);
+        click_label(&mut h, "Eyedropper");
+        // The window's pixels, as the screenshot it asked for brings them: a green square
+        // at (300, 600) to (340, 640) points.
+        let ppp = h.ctx.pixels_per_point();
+        let size = h.ctx.content_rect().size() * ppp;
+        let [w, hgt] = [size.x as usize, size.y as usize];
+        let mut image = egui::ColorImage::filled([w, hgt], Color32::from_gray(0x20));
+        for y in (600.0 * ppp) as usize..(640.0 * ppp) as usize {
+            for x in (300.0 * ppp) as usize..(340.0 * ppp) as usize {
+                image.pixels[y * w + x] = Color32::from_rgb(0x22, 0xc5, 0x5e);
+            }
+        }
+        h.event(egui::Event::Screenshot {
+            viewport_id: egui::ViewportId::ROOT,
+            user_data: egui::UserData::new(picker::DropperShot),
+            image: std::sync::Arc::new(image),
+        });
+        h.run();
+        let at = egui::pos2(320.0, 620.0);
+        h.hover_at(at);
+        h.run();
+        press(&mut h, at, true);
+        press(&mut h, at, false);
+        h.run();
+        assert_eq!(h.state().picks, vec![Some(Rgb([0x22, 0xc5, 0x5e]))]);
+        assert!(
+            h.query_by_label("Eyedropper").is_some(),
+            "the picker stays open after the click outside it"
+        );
+    }
+
+    #[test]
+    fn sampling_reads_physical_pixels() {
+        let mut image = egui::ColorImage::filled([4, 4], Color32::BLACK);
+        image.pixels[2 * 4 + 3] = Color32::from_rgb(1, 2, 3);
+        assert_eq!(
+            picker::sample(&image, egui::pos2(1.5, 1.0), 2.0),
+            Some([1, 2, 3])
+        );
+        assert_eq!(picker::sample(&image, egui::pos2(9.0, 1.0), 2.0), None);
     }
 
     /// A drawing's colours, kept as the app keeps them: worked out only when a picker asks.
@@ -829,7 +825,8 @@ mod tests {
 
     #[test]
     fn an_open_picker_shows_the_drawings_colours_as_they_are_this_frame() {
-        let mut h = Harness::builder().with_size([420.0, 640.0]).build_ui_state(
+        prefs::with(|p| *p = prefs::Prefs::default());
+        let mut h = Harness::builder().with_size([520.0, 720.0]).build_ui_state(
             |ui, d: &mut Drawing| {
                 if document_colours_wanted(ui.ctx()) {
                     d.made_at = Some(d.revision);
@@ -845,6 +842,7 @@ mod tests {
                 made: Vec::new(),
             },
         );
+        crate::theme::install_fonts(&h.ctx);
         h.run();
         assert_eq!(
             h.state().made_at,
@@ -872,15 +870,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_colour_opens_the_colour_field_at_what_it_shows() {
-        let red = Color32::from_rgb(0xc8, 0x20, 0x20);
+    fn an_unset_colour_opens_the_sliders_at_what_it_shows() {
         let mut h = picker(None, Some(Follows::Colour(Rgb([0xc8, 0x20, 0x20]))));
-        open_more(&mut h);
-        let (_, r) = red_box(&h);
-        assert_eq!(
-            r,
-            f64::from(red.r()),
-            "the field starts at the fallback colour"
-        );
+        open(&mut h);
+        assert_eq!(number(&h, "R").1, f64::from(0xc8), "at the fallback colour");
     }
 }

@@ -93,10 +93,16 @@ jobs:
         run: cargo test --workspace
       # Windows: the same tests, with one retry for drift-app's alone. Its test binary sometimes
       # dies mid UI tests under the WARP software renderer, at a different test each time
-      # (#353), so no single test can be quarantined. Every other crate gets no retry.
+      # (#353), so no single test can be quarantined. Every other crate gets no retry. The cause
+      # found: every UI test making and dropping its own WARP device on parallel threads; they
+      # now share a few devices made once per run. The retry stays until Windows CI has run
+      # clean for a while. DRIFT_LOG_UI_TESTS prints each UI test's name as it starts, so a
+      # binary that still dies shows which tests were running.
       - name: cargo test --workspace (Windows, drift-app retried once for #353)
         if: runner.os == 'Windows' && steps.changes.outputs.code == 'true'
         shell: bash
+        env:
+          DRIFT_LOG_UI_TESTS: "1"
         run: |
           cargo test --workspace --exclude drift-app
           cargo test -p drift-app && exit 0

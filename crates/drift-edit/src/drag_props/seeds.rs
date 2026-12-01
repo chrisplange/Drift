@@ -2909,3 +2909,331 @@ fn continuity_362_seed_166() {
     ))
     .unwrap();
 }
+
+/// K (fixed, #362, a point thrown): two arcs and five lines, with tangencies and points held
+/// on curves, and one point fixed. Four curves are moved 0.05 up; the frame can't land, and a
+/// point it carries went 6.4, 125 times the pointer, though no size changed that fast. A solve
+/// from the drag's start to where the frame left the dragged points lands there without the
+/// throw, so the frame is refused (`Editor::flings_unforced`, the owner's ruling of
+/// 2026-11-30). (`small_drag_is_continuous_heavy`, seed 144; it fails on main.)
+#[test]
+fn continuity_362_seed_144() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 3,
+                radius: 0,
+                sweep: 2,
+                ccw: true,
+            },
+            Op::OnArc {
+                arc: 0,
+                at: 15,
+                angle: 21,
+                len: 3,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: false,
+                forward: true,
+                len: 3,
+            },
+            Op::Step {
+                from: 3,
+                angle: 2,
+                len: 0,
+            },
+            Op::Dup {
+                from: 1,
+                angle: 12,
+                len: 2,
+            },
+            Op::Arc {
+                from: 21,
+                angle: 4,
+                radius: 0,
+                sweep: 2,
+                ccw: true,
+            },
+            Op::Tangent {
+                arc: 14,
+                end: false,
+                forward: true,
+                len: 2,
+            },
+        ],
+        extras: extras(&[5, 10, 16]),
+        fix: Some(39),
+        length: None,
+    };
+    let pick = Pick::Curves(15664775719147281642);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.0, 0.05170401563609762),
+    ))
+    .unwrap();
+}
+/// Not fixed (#362): a forced swing in a move of curves. An arc's end starts on the fixed
+/// point that a line from that end must run through, so the line has no direction; moving the
+/// arc 0.045 sets it, and the line's far end swings 23. The solve from the drag's start to
+/// where the frame left the arc swings it the same way, so the swing is forced and goes, as
+/// the owner's rulings of 2026-11-19 and 11-30 say forced swings do. The property excuses a
+/// forced swing only where one dragged point lands. (`small_drag_is_continuous_heavy`, seed
+/// 146.)
+#[test]
+#[ignore = "known failure: #362 (a forced swing in a move of curves that doesn't land; the owner's rulings let it go)"]
+fn continuity_362_seed_146() {
+    let plan = Plan {
+        ops: vec![
+            Op::Step {
+                from: 0,
+                angle: 1,
+                len: 2,
+            },
+            Op::Arc {
+                from: 0,
+                angle: 15,
+                radius: 0,
+                sweep: 0,
+                ccw: false,
+            },
+            Op::OnArc {
+                arc: 0,
+                at: 3,
+                angle: 0,
+                len: 0,
+            },
+        ],
+        extras: extras(&[3]),
+        fix: Some(40),
+        length: None,
+    };
+    let pick = Pick::Curves(3260864430119834090);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.044772387973824095, 0.0),
+    ))
+    .unwrap();
+}
+/// Not fixed (#362): seed 146's form. An arc's end starts on the fixed point a line from it
+/// must run through; the arc is moved 0.17 up, and the line's far end swings 40. The solve
+/// from the start to where the frame left the arc swings it too: forced, so it goes.
+/// (`small_drag_is_continuous_heavy`, seed 279.)
+#[test]
+#[ignore = "known failure: #362 (a forced swing in a move of curves that doesn't land; the owner's rulings let it go)"]
+fn continuity_362_seed_279() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 7,
+                radius: 2,
+                sweep: 0,
+                ccw: false,
+            },
+            Op::Step {
+                from: 1,
+                angle: 19,
+                len: 2,
+            },
+            Op::Step {
+                from: 12,
+                angle: 13,
+                len: 2,
+            },
+        ],
+        extras: extras(&[4, 5]),
+        fix: Some(3),
+        length: None,
+    };
+    let pick = Pick::Curves(6655000140811429464);
+    explained(continuous(&plan, &pick, DVec2::new(0.0, 0.169083936043331))).unwrap();
+}
+/// K (fixed, #362, a point thrown): an arc and two lines tangent at its end, the lines equal
+/// and one's far end fixed. The other line is moved 0.13 left; the frame can't land, and the
+/// arc's start went 13.5, 105 times the pointer. A solve from the start to where the frame
+/// left the line lands there without the throw, so the frame is refused.
+/// (`small_drag_is_continuous_heavy`, seed 309; it fails on main.)
+#[test]
+fn continuity_362_seed_309() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 19,
+                radius: 2,
+                sweep: 2,
+                ccw: true,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: true,
+                len: 0,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: true,
+                len: 0,
+            },
+        ],
+        extras: extras(&[1]),
+        fix: Some(3),
+        length: None,
+    };
+    let pick = Pick::Curves(2874615937363523404);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(-0.1283248371303652, 0.0),
+    ))
+    .unwrap();
+}
+/// Not fixed (#362): a frame that lands. A point is dragged 0.23; it reaches the pointer, and
+/// a free line hung from the arc's centre, tangent to the arc, is thrown round, its far end
+/// 23.8. The owner's ruling of 2026-11-30 judges a frame that doesn't land; this one lands.
+/// (`small_drag_is_continuous_heavy`, seed 319.)
+#[test]
+#[ignore = "known failure: #362 (a point thrown in a frame that lands, which the flung stop doesn't judge)"]
+fn continuity_362_seed_319() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 5,
+                radius: 1,
+                sweep: 1,
+                ccw: false,
+            },
+            Op::Dup {
+                from: 43,
+                angle: 12,
+                len: 0,
+            },
+            Op::Step {
+                from: 1,
+                angle: 18,
+                len: 3,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: false,
+                len: 0,
+            },
+        ],
+        extras: extras(&[0]),
+        fix: Some(53),
+        length: Some(43),
+    };
+    let pick = Pick::Point(54);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.0935804501759868, 0.21198415875924587),
+    ))
+    .unwrap();
+}
+/// K (fixed, #362, a turn): two lines from one point, an arc on the second, a line held on
+/// that arc by its start, and a second arc, with one point fixed. A line and the second arc are
+/// moved 0.19 left; the frame can't land, and the second arc turned. The solve from the start
+/// to where the frame left the dragged points doesn't go, so nothing shows the turn forced,
+/// and the frame is refused. (`small_drag_is_continuous_heavy`, seed 188; it fails on main.)
+#[test]
+fn continuity_362_seed_188() {
+    let plan = Plan {
+        ops: vec![
+            Op::Step {
+                from: 0,
+                angle: 2,
+                len: 0,
+            },
+            Op::Step {
+                from: 0,
+                angle: 0,
+                len: 0,
+            },
+            Op::Arc {
+                from: 2,
+                angle: 14,
+                radius: 0,
+                sweep: 3,
+                ccw: true,
+            },
+            Op::OnArc {
+                arc: 0,
+                at: 14,
+                angle: 3,
+                len: 0,
+            },
+            Op::Arc {
+                from: 16,
+                angle: 0,
+                radius: 1,
+                sweep: 0,
+                ccw: false,
+            },
+        ],
+        extras: extras(&[]),
+        fix: Some(22),
+        length: None,
+    };
+    let pick = Pick::Curves(251340276225227192);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(-0.1919091102898495, 0.0),
+    ))
+    .unwrap();
+}
+/// K (fixed, #362, a turn): an arc and two lines tangent to it at its end; the first line ends
+/// on the fixed end of a line of set length. The second line and that line are moved 0.19; the
+/// frame can't land, and the arc turned (its sweep jumped). The solve from the start to where
+/// the frame left the lines keeps the arc its way round and meets every relation, stopping
+/// short of them: the turn wasn't forced, and the frame is refused.
+/// (`small_drag_is_continuous_heavy`, seed 400; it fails on main.)
+#[test]
+fn continuity_362_seed_400() {
+    let plan = Plan {
+        ops: vec![
+            Op::Arc {
+                from: 0,
+                angle: 2,
+                radius: 1,
+                sweep: 0,
+                ccw: true,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: false,
+                len: 1,
+            },
+            Op::Tangent {
+                arc: 0,
+                end: true,
+                forward: true,
+                len: 0,
+            },
+            Op::Dup {
+                from: 13,
+                angle: 0,
+                len: 0,
+            },
+        ],
+        extras: extras(&[]),
+        fix: Some(47),
+        length: Some(17),
+    };
+    let pick = Pick::Curves(14219336695330047900);
+    explained(continuous(
+        &plan,
+        &pick,
+        DVec2::new(0.19135144692409448, 0.02325776951384781),
+    ))
+    .unwrap();
+}

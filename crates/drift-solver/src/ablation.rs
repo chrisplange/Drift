@@ -141,6 +141,12 @@ pub enum Switch {
     /// ... unless a solve from the start with the dragged points put where the frame left them
     /// changes it as fast: the change is forced, and the frame goes (#362).
     FlungForcedGoes,
+    /// A drag that doesn't land doesn't throw a point of the part it doesn't drag farther than
+    /// `LINE_HOLD` times the pointer, unless the dragged points' places force it (#362).
+    FlungPointStop,
+    /// A drag that doesn't land doesn't turn an arc or tangency of the part round, unless the
+    /// dragged points' places force it (#362).
+    FlungTurnStop,
     /// An offset refused once in a drag is refused again without a solve.
     RefusedAgain,
     /// A frame's later solves are held no looser than its first (`bar_cap`).
@@ -160,7 +166,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 66] = [
+    pub const ALL: [Switch; 68] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -219,6 +225,8 @@ impl Switch {
         Switch::UnlandedRadiusHold,
         Switch::FlungShapeStop,
         Switch::FlungForcedGoes,
+        Switch::FlungPointStop,
+        Switch::FlungTurnStop,
         Switch::RefusedAgain,
         Switch::BarCap,
         Switch::KeptRadii,
@@ -290,6 +298,8 @@ impl Switch {
             Switch::UnlandedRadiusHold => "unlanded-radius-hold",
             Switch::FlungShapeStop => "flung-shape-stop",
             Switch::FlungForcedGoes => "flung-forced-goes",
+            Switch::FlungPointStop => "flung-point-stop",
+            Switch::FlungTurnStop => "flung-turn-stop",
             Switch::RefusedAgain => "refused-again",
             Switch::BarCap => "bar-cap",
             Switch::KeptRadii => "kept-radii",

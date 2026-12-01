@@ -3426,7 +3426,7 @@ fn continuity_362_typed_moves_are_judged_as_frames() {
 /// carried point the check solve leaves where it was. On the click the move was solved again
 /// from the start by the whole offset, judged against the start alone, where the throw is
 /// under a hundred times that offset, and the fling the preview stopped was committed. It is
-/// now kept where the preview put it (`Editor::drag_flung_in_move`), as a mouse drag is on
+/// now kept where the preview put it (`Editor::drag_stopped_in_move`), as a mouse drag is on
 /// letting go.
 #[test]
 fn continuity_362_a_modal_move_keeps_its_preview_on_confirm() {
@@ -3460,4 +3460,102 @@ fn continuity_362_a_modal_move_keeps_its_preview_on_confirm() {
         previewed,
         "seed 44: the confirmed move is where its preview was"
     );
+}
+
+/// A modal move of one of #362's pins: G on the picked geometry, `frames` hovers of `step`
+/// each, then a click at the last, or, with `typed`, that offset typed and confirmed. Where
+/// the geometry was after the last hover, and after the confirm.
+fn modal_move(
+    plan: &Plan,
+    pick: &Pick,
+    step: DVec2,
+    frames: u32,
+    typed: bool,
+) -> (Built, Vec<DVec2>, Vec<DVec2>) {
+    use crate::editor::Pointer;
+    use crate::tools::{Input, Modifiers, SelectTool, Tool, ToolKey};
+    let sketch = plan.sketch().expect("a sketch");
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("built");
+    let ids = pick.ids(&built);
+    built.ed.selection = ids.iter().copied().collect();
+    let at = built
+        .ed
+        .doc
+        .defining_points(ids.iter().copied())
+        .into_iter()
+        .next()
+        .and_then(|p| built.ed.doc.point(p).ok())
+        .expect("a picked point");
+    let mut tool = SelectTool::default();
+    let pointer = |p: DVec2| Pointer::new(p, 1e-6);
+    assert!(tool.key(ToolKey::G, Some(&pointer(at)), &mut built.ed));
+    for k in 1..=frames {
+        tool.handle(
+            Input::Hover(pointer(at + step * f64::from(k))),
+            &mut built.ed,
+        );
+    }
+    let previewed = built.positions();
+    let end = pointer(at + step * f64::from(frames));
+    if typed {
+        let whole = step * f64::from(frames);
+        tool.set_typed([Some(whole.x), Some(whole.y)]);
+        tool.commit_typed(&end, &mut built.ed);
+    } else {
+        tool.handle(Input::Click(end, Modifiers::default()), &mut built.ed);
+    }
+    assert!(!tool.is_modal());
+    let confirmed = built.positions();
+    (built, previewed, confirmed)
+}
+
+/// Every pointer-followed modal move of #362's pins whose preview was stopped confirms where
+/// the preview was, and undo puts it back (the review of the modal confirm fix): the gate was
+/// the flung stops alone, and a move another stop held was solved again from the start on the
+/// click. Seed 34 in 4 frames of 8 times its offset: the preview held, the click threw a point
+/// 383. Seed 144 in 4 frames of 4 times: the preview moved 10.72, the click dropped the move.
+#[test]
+fn continuity_362_a_stopped_modal_move_confirms_its_preview() {
+    for (name, (plan, pick, offset)) in pins_362() {
+        for scale in [1.0, 4.0, 8.0] {
+            for frames in [1, 4, 16] {
+                let (mut built, previewed, confirmed) =
+                    modal_move(&plan, &pick, offset * scale, frames, false);
+                let start = {
+                    let sketch = plan.sketch().expect("a sketch");
+                    Built::new(&sketch, Similarity::IDENTITY)
+                        .expect("built")
+                        .positions()
+                };
+                let stopped = previewed != start;
+                assert!(
+                    confirmed == previewed,
+                    "seed {name}, {frames} frames of {scale}x: confirmed off the preview \
+                     (preview moved: {stopped})"
+                );
+                if confirmed != start {
+                    assert!(built.ed.undo());
+                    assert_eq!(built.positions(), start, "seed {name}: undo");
+                }
+            }
+        }
+    }
+}
+
+/// A typed offset confirmed after pointer frames is a move to that typed place (the review of
+/// the modal confirm fix): seed 44's typed move of 16 of its offsets is refused, as
+/// [`Editor::drag_to`] refuses it (`continuity_362_a_refused_fling_stays_refused`). The confirm
+/// solved it as one pointer frame from the start, and then in 16 steps, and committed a point
+/// thrown 554.
+#[test]
+fn continuity_362_a_typed_modal_move_is_a_move_to_a_place() {
+    let (plan, pick, offset) = seed_362_44();
+    let start = {
+        let sketch = plan.sketch().expect("a sketch");
+        Built::new(&sketch, Similarity::IDENTITY)
+            .expect("built")
+            .positions()
+    };
+    let (_, _, confirmed) = modal_move(&plan, &pick, offset, 16, true);
+    assert_eq!(confirmed, start, "seed 44: the typed move is refused");
 }

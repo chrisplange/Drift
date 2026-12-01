@@ -748,9 +748,6 @@ impl Editor {
                 .map(|(at, _)| (to.distance(at), &now));
             let flings = ok && self.flings_unforced(&mut frame, part, to, stopped);
             flung_now |= flings;
-            if flings {
-                self.flung_in = Some(serial);
-            }
             ok = ok && !flings;
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
             // one frame's move from the refused offset where this rule made the stop, else by
@@ -824,6 +821,9 @@ impl Editor {
         // (What the follow-ups wrote after `end` was taken isn't in it: if they changed any
         // entity, the next frame looks.)
         let unmoved_since = self.doc.geometry() == geometry;
+        if !ok {
+            self.stopped_in = Some(serial);
+        }
         self.drag_session = Some(DragSession {
             serial,
             ids: ids.clone(),
@@ -859,13 +859,14 @@ impl Editor {
         ok
     }
 
-    /// Whether a frame of the move in hand (this transaction) was refused as a fling the
-    /// dragged points' places didn't force (#362, [`flings_unforced`](Self::flings_unforced)).
-    /// A modal move confirmed then keeps where its preview put it, as a mouse drag does on
-    /// letting go: solved again from the start by the whole offset, the frame would be judged
-    /// against the start alone, and the fling the preview stopped could go.
-    pub fn drag_flung_in_move(&self) -> bool {
-        self.doc.in_transaction() && self.flung_in == Some(self.doc.transaction_serial())
+    /// Whether a frame of the move in hand (this transaction) was refused: a stop of any rule,
+    /// the flung stops of #362 ([`flings_unforced`](Self::flings_unforced)) among them. A modal
+    /// move confirmed then keeps where its preview put it, as a mouse drag does on letting go
+    /// (the binding drag stop rule): solved again from the start by the whole offset, the
+    /// frame would be judged against the start alone, and a fling the preview stopped could
+    /// go, or a move the preview showed be dropped.
+    pub fn drag_stopped_in_move(&self) -> bool {
+        self.doc.in_transaction() && self.stopped_in == Some(self.doc.transaction_serial())
     }
 
     /// [`drag`](Self::drag) to a place that was typed or worked out (a point's coordinates or

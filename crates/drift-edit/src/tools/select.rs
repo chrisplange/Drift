@@ -483,15 +483,20 @@ impl SelectTool {
     /// where that one step puts them ([`Editor::land_whole_move`]): the same drawing and undo
     /// step, without rolling back and moving it all again.
     pub(super) fn confirm_grab(&mut self, ed: &mut Editor) {
-        let Some(grab) = self.grab.take() else { return };
+        let Some(mut grab) = self.grab.take() else {
+            return;
+        };
         let offset = grab.offset();
         ed.region_motion = None;
-        // A move whose preview refused a fling (#362, see `Editor::drag_flung_in_move`) is kept
+        // A move whose preview was stopped (#362, see `Editor::drag_stopped_in_move`) is kept
         // where the preview put it, as a mouse drag is on letting go: applied again from the
-        // original geometry by the whole offset, the fling the preview stopped could go. (Not
-        // a typed offset: that is solved from the start, and judged from there, as it always
-        // was.)
-        if !grab.detach && !grab.ids.is_empty() && !grab.typed_offset() && ed.drag_flung_in_move() {
+        // original geometry by the whole offset, a fling the preview stopped could go. The
+        // confirming click's own place is tried first, as one more frame. (Not a typed offset:
+        // that is a move to a typed place, below.) An area that let go of its neighbours is
+        // kept as it is too: nothing is applied again, so no new points are made.
+        if !grab.ids.is_empty() && !grab.typed_offset() && ed.drag_stopped_in_move() {
+            grab.apply(offset, ed);
+            ed.region_motion = None;
             if grab.applied == DVec2::ZERO {
                 // Stopped from its first frame: nothing moved.
                 ed.doc.rollback();
@@ -538,7 +543,20 @@ impl SelectTool {
         } else {
             grab.dragged()
         };
-        if !grab.ids.is_empty() && !ed.drag(&grab.ids, offset, &dragged) {
+        if grab.typed_offset() {
+            // A typed offset is a move to a typed place, judged as one ([`Editor::drag_to`],
+            // as a nudge is: it goes in steps itself where one solve can't). Refused, nothing
+            // moves (#362: a fling the dragged points' places don't force isn't carried
+            // through in steps).
+            if !grab.ids.is_empty() && !ed.drag_to(&grab.ids, offset, &dragged) {
+                ed.doc.rollback();
+                if let Some(seed) = &mut ed.selected_region {
+                    *seed -= offset;
+                }
+                ed.sync();
+                return;
+            }
+        } else if !grab.ids.is_empty() && !ed.drag(&grab.ids, offset, &dragged) {
             // Too far for one solve (constraints pull the rest along): go in steps.
             const STEPS: u32 = 16;
             for _ in 0..STEPS {

@@ -1573,19 +1573,21 @@ impl Editor {
         geometry: &Geometry,
     ) -> drift_solver::Orientation {
         let ended = self.geometry_of(&part.scope);
-        let mut there = Geometry::default();
-        there.points = geometry
-            .points
-            .iter()
-            .copied()
-            .filter(|(id, _)| part.scope.contains(id))
-            .collect();
-        there.circles = geometry
-            .circles
-            .iter()
-            .copied()
-            .filter(|(id, _)| part.scope.contains(id))
-            .collect();
+        let there = Geometry {
+            points: geometry
+                .points
+                .iter()
+                .copied()
+                .filter(|(id, _)| part.scope.contains(id))
+                .collect(),
+            circles: geometry
+                .circles
+                .iter()
+                .copied()
+                .filter(|(id, _)| part.scope.contains(id))
+                .collect(),
+            ..Geometry::default()
+        };
         self.restore_geometry(&there);
         let orientation = drift_solver::Orientation::among_kept(
             &self.doc,

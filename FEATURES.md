@@ -66,6 +66,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Status colours: free, fully defined, conflicting. `crates/drift-app/src/commands.rs`
 - The red "N conflicting" pill picks the conflicting relations; redundant ones are marked in the Relations list. `crates/drift-app/src/app/panels.rs`
 - A dimension that would over-define the sketch (new, or a reference made driving) can swap with the driving dimension in its way: the new one drives, the old one becomes a reference, one undo step; or be added as a reference. `crates/drift-edit/src/editor/swap.rs`
+- A typed size (angle, length or radius) never grows a round it doesn't name: where its solve would, it is solved again with that radius held, and refused with the sketch unchanged only where it can't land without flinging a side. A radius the size sets through the relations (a slot's width, Equal circles) still follows. `crates/drift-edit/src/editor/constraints.rs`
 - Clear relations / clear dimensions on the selection. `crates/drift-app/src/commands.rs`
 - Variables and unit-aware expressions; Parameters panel. `crates/drift-core/src/expr.rs`
 - Metric and imperial units. `crates/drift-core/src/units.rs`

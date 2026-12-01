@@ -155,6 +155,18 @@ fn unfinished_work() -> usize {
 /// Whether a relation holds geometry where it is, so that the part it is in can't be moved
 /// whole. Every other relation is between the part's own geometry (or a size: a fixed
 /// radius), and moving it all along keeps it.
+/// A drag part's size, as its farthest point from its middle where the drag found it: the same
+/// however it's turned. A quarter of it is a drag's step ([`Editor::drag_from_start`]).
+fn part_size(start: &Geometry) -> f64 {
+    let middle =
+        start.points.iter().map(|&(_, p)| p).sum::<DVec2>() / start.points.len().max(1) as f64;
+    start
+        .points
+        .iter()
+        .map(|&(_, p)| p.distance(middle))
+        .fold(0.0, f64::max)
+}
+
 fn pins(c: &Constraint) -> bool {
     match c {
         Constraint::Fix { .. } | Constraint::FixX { .. } | Constraint::FixY { .. } => true,
@@ -1430,10 +1442,12 @@ impl Editor {
     /// there, throws them the same way: #362's seeds 146 and 279, which go). The dragged points
     /// themselves are never judged here: they follow as near the pointer as the relations allow
     /// (rows 1 and 2). The check solve runs only for a frame that didn't land and flung
-    /// something; its geometry and budgets are put back after. Turns are judged against the
-    /// drag's start, as every other stop here: over a long drag's steps an arc's sweep
-    /// may go far from where it began, so on a move longer than a step the check goes in
-    /// steps from the start ([`solve_from_start_to`](Self::solve_from_start_to)).
+    /// something; its geometry and budgets are put back after; on a move longer than a step it
+    /// goes in steps from the start, as such a frame does
+    /// ([`solve_from_start_to`](Self::solve_from_start_to)). Turns are judged against the
+    /// drag's start, as every other stop here, and only in a frame no longer than a step: a
+    /// longer one goes in steps, each judged for turns as it is taken, and over them an arc's
+    /// sweep may go far from where it began.
     ///
     /// A curve crushed to nothing that fast ([`COLLAPSED_LINE`] of its size) is a fling
     /// whether or not the places force it, with no check solve: as the crushed-line stop
@@ -1554,32 +1568,25 @@ impl Editor {
         unforced
     }
 
-    /// [`flings_unforced`](Self::flings_unforced)'s check solve: from the drag's start
-    /// (`here`, `part`'s start with its dragged points asked to be where the frame left them)
-    /// in one solve; where that doesn't go and the dragged points' places are further from
-    /// where they began than a step (as [`drag_from_start`](Self::drag_from_start) measures it),
-    /// in steps along the straight line from their start to those places, each from where the
-    /// last left the part, as a frame that long itself goes since #489. Either way it depends
-    /// only on the drag's start and the places, not on the frames before: a long drag that
-    /// sweeps an arc round step by step, far from how it began, has its check sweep it the same
-    /// way (`a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes`).
+    /// [`flings_unforced`](Self::flings_unforced)'s check solve, from the drag's start
+    /// (`here`, `part`'s start with its dragged points asked to be where the frame left them),
+    /// the way a frame that long goes ([`drag_from_start`](Self::drag_from_start), since #489):
+    /// where the dragged points' places are no further from where they began than a step, in one
+    /// solve; further, in steps along the straight line from their start to those places, each
+    /// from where the last left the part, and in one solve where the steps don't go. Either way
+    /// it depends only on the drag's start and the places, not on the frames before. A long
+    /// drag sweeps an arc round step by step, far from how it began, and its check sweeps it
+    /// the same way (`a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes`, and slow
+    /// drags of curves in the smooth census): one solve from the start to places that far
+    /// stops short of them with the arc as it began, which would read as the turn avoided.
     fn solve_from_start_to(
         &mut self,
         frame: &mut DragFrame<'_>,
         part: &DragPart,
         here: &Geometry,
     ) -> bool {
-        if self.drag_frame_today(frame, DVec2::ZERO, here) {
-            return true;
-        }
         let start = &part.start;
-        let middle =
-            start.points.iter().map(|&(_, p)| p).sum::<DVec2>() / start.points.len().max(1) as f64;
-        let size = start
-            .points
-            .iter()
-            .map(|&(_, p)| p.distance(middle))
-            .fold(0.0, f64::max);
+        let size = part_size(start);
         let began: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
         let whole = here
             .asked
@@ -1588,8 +1595,28 @@ impl Editor {
             .fold(0.0, f64::max);
         let step = (size / 4.0).max(whole / 16.0);
         if step <= 0.0 || whole <= step {
-            return false;
+            return self.drag_frame_today(frame, DVec2::ZERO, here);
         }
+        if self.check_in_strides(frame, start, here, &began, whole, step) {
+            return true;
+        }
+        self.restore_geometry(start);
+        frame.pushed = Pushed::default();
+        self.drag_frame_today(frame, DVec2::ZERO, here)
+    }
+
+    /// [`solve_from_start_to`](Self::solve_from_start_to)'s steps: from `start` towards the
+    /// places `here` asks of its dragged points (which `began` where `start` has them, `whole`
+    /// at most apart), in steps of about `step`.
+    fn check_in_strides(
+        &mut self,
+        frame: &mut DragFrame<'_>,
+        start: &Geometry,
+        here: &Geometry,
+        began: &HashMap<EntityId, DVec2>,
+        whole: f64,
+        step: f64,
+    ) -> bool {
         self.restore_geometry(start);
         frame.pushed = Pushed::default();
         let steps = (whole / step).ceil();
@@ -1628,7 +1655,8 @@ impl Editor {
     ///   dragged points themselves aren't judged: they go towards the pointer.
     /// - Turns (`flung-turn-stop`): an arc turned inside out or collapsed, a circle crushed, a
     ///   tangency or a signed distance gone to its other side, against the part's way round as
-    ///   the drag found it ([`DragPart::orientation`]).
+    ///   the drag found it ([`DragPart::orientation`]), in a frame no longer than a step (a
+    ///   quarter of the part's size), which goes as one solve.
     fn flung(&self, part: &DragPart, offset: DVec2, bar: f64) -> Flung {
         let mut out = Flung::default();
         let most = LINE_HOLD * offset.length();
@@ -1673,7 +1701,13 @@ impl Editor {
                 }
             }
         }
-        if !ablation::off(Switch::FlungTurnStop) {
+        // (Turns only in a frame no longer than a step, which goes as one solve from the start:
+        // what the way round tells is a turn in one solve, an arc's sweep jumping. A longer
+        // frame goes in steps, each judged for turns as it is taken, and its arcs' sweeps may
+        // go far from how they began, little by little: slow drags of curves in the smooth
+        // census, an arc swept past a quarter turn over 7 mm of drag, no frame jumping.)
+        if !ablation::off(Switch::FlungTurnStop) && offset.length() <= part_size(&part.start) / 4.0
+        {
             out.turned = part.orientation.turned_curves(&self.doc);
         }
         out.sizes.sort_unstable();
@@ -1989,13 +2023,7 @@ impl Editor {
     ) -> bool {
         let start = &part.start;
         // (Its size as the farthest point from its middle: the same however it's turned.)
-        let middle =
-            start.points.iter().map(|&(_, p)| p).sum::<DVec2>() / start.points.len().max(1) as f64;
-        let size = start
-            .points
-            .iter()
-            .map(|&(_, p)| p.distance(middle))
-            .fold(0.0, f64::max);
+        let size = part_size(start);
         let whole = offset.length();
         let step = (size / 4.0).max(whole / 16.0);
         let solves =

@@ -404,6 +404,63 @@ fn a_confirmed_grab_lands_where_its_preview_swung_a_crank() {
     }
 }
 
+/// A modal move whose preview refused a frame for flinging a pair round (#344) confirms the
+/// shape the preview showed. A line from a fixed start, Parallel and Equal to a fixed line,
+/// grabbed by its end and taken 25 to the left, past its start, in forty hovers: the hovers
+/// that would swing it end for end round its start are refused as flung, and the preview
+/// holds it its way round until the turn is at the pointer's pace. Clicked there, the move
+/// applied again from the start by the whole offset judged the turn against the start, the
+/// whole offset its pace, and swung the line round on the click (`Editor::drag_refused_a_pair`).
+#[test]
+fn a_confirmed_grab_keeps_a_pair_its_preview_held() {
+    use drift_core::Constraint;
+    let mut refused_somewhere = false;
+    for stop in [10, 18, 20, 22, 23, 24, 30, 40] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let a = ed.doc.add_point(v(0.0, -10.0));
+        let b = ed.doc.add_point(v(10.0, -10.0));
+        let s = ed.doc.add_point(DVec2::ZERO);
+        let e = ed.doc.add_point(v(10.0, 0.0));
+        let fixed = ed.doc.add_line(a, b).unwrap();
+        let free = ed.doc.add_line(s, e).unwrap();
+        ed.commit("Setup");
+        let fix = |point, at| Constraint::Fix { point, at };
+        ed.add_constraints(
+            "Relations",
+            &[
+                fix(a, v(0.0, -10.0)),
+                fix(b, v(10.0, -10.0)),
+                fix(s, DVec2::ZERO),
+                Constraint::Parallel { a: fixed, b: free },
+                Constraint::Equal { a: fixed, b: free },
+            ],
+        )
+        .unwrap();
+        ed.selection = [e].into();
+        let mut tool = SelectTool::default();
+        grab(&mut ed, &mut tool, v(10.0, 0.0));
+        let mut at = v(10.0, 0.0);
+        for k in 1..=stop {
+            at = v(10.0, 0.0).lerp(v(-15.0, 2.0), f64::from(k) / 40.0);
+            hover(&mut ed, &mut tool, at);
+        }
+        refused_somewhere |= ed.drag_refused_a_pair();
+        let preview = ed.doc.point(e).unwrap();
+        click(&mut ed, &mut tool, at);
+        assert!(!tool.is_modal());
+        let confirmed = ed.doc.point(e).unwrap();
+        assert!(
+            preview.distance(confirmed) < 1e-9,
+            "stopped at hover {stop}: previewed {preview}, confirmed {confirmed}"
+        );
+    }
+    assert!(
+        refused_somewhere,
+        "no hover refused a pair: the case lost its fling"
+    );
+}
+
 #[test]
 fn grab_takes_axis_locks_and_typed_offsets() {
     let (mut ed, pts) = grab_fixture();

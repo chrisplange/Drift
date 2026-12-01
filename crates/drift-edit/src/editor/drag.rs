@@ -608,6 +608,7 @@ impl Editor {
             && !ablation::off(Switch::RefusedAgain);
         let mut ok = !known;
         let mut turned_now = false;
+        let mut pair_stopped = false;
         let mut pushed = false;
         self.drag_solves = 0;
         self.drag_unfinished = 0;
@@ -683,8 +684,10 @@ impl Editor {
             // judged by the pointer's move since the last frame that went, never held after a
             // stop: see `turns_pair`.)
             let turned_pair = if ok && !turns {
-                self.turns_pair(part, &now, delta.length())
-                    .map(|p| ([p.a, p.b], self.turned_back(p)))
+                self.turns_pair(part, &now, delta.length()).map(|p| {
+                    let back = !ablation::off(Switch::PairTurnedBack) && self.turned_back(p);
+                    ([p.a, p.b], back)
+                })
             } else {
                 None
             };
@@ -718,8 +721,12 @@ impl Editor {
             length_left = (frame.length_solves_left, frame.length_unfinished_left);
             pushed |= frame.pushed.any();
             if !ok {
+                pair_stopped = turned_pair.is_some();
                 break;
             }
+        }
+        if pair_stopped {
+            self.pair_refused_in = Some(self.doc.transaction_serial());
         }
         self.drag_length_tries.2 = LENGTH_TRY_SOLVES - length_left.0;
         if ok && !known {
@@ -815,6 +822,17 @@ impl Editor {
         self.drag_session.as_ref().is_some_and(|s| {
             s.from_last && self.doc.in_transaction() && s.serial == self.doc.transaction_serial()
         })
+    }
+
+    /// Whether a frame of the move in hand (this transaction) was refused for turning a
+    /// Parallel, Perpendicular or Angle pair round faster than the pointer
+    /// ([`turns_pair`](Self::turns_pair), or the try from the last frame's shape after it,
+    /// #344). A modal move confirmed then keeps where its preview put it, as a mouse drag does
+    /// on letting go (the binding drag stop rule): solved again from the start by the whole
+    /// offset, the frame is judged against the start, the whole offset its pace, and a turn
+    /// the preview refused as flung goes as one at the pointer's pace.
+    pub fn drag_refused_a_pair(&self) -> bool {
+        self.doc.in_transaction() && self.pair_refused_in == Some(self.doc.transaction_serial())
     }
 
     /// Run `f` as a move by a typed offset (a modal move's typed dX, dY or distance): its drags

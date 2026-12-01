@@ -167,6 +167,10 @@ pub struct Editor {
     /// Parallel, Perpendicular or Angle pair's way round (#344), and are otherwise pointer
     /// frames.
     pub(crate) typed_move: bool,
+    /// The transaction in which a pointer's drag last refused a frame for turning a Parallel,
+    /// Perpendicular or Angle pair round (#344): a modal move confirmed in it keeps its preview
+    /// (see [`Editor::drag_refused_a_pair`]).
+    pub(crate) pair_refused_in: Option<u64>,
     /// Whether a drag never tries a frame with the fold steps (for the tests: a drag as it
     /// was without).
     pub(crate) drag_no_fold: bool,

@@ -491,19 +491,31 @@ impl SelectTool {
     /// where that one step puts them ([`Editor::land_whole_move`]): the same drawing and undo
     /// step, without rolling back and moving it all again.
     pub(super) fn confirm_grab(&mut self, ed: &mut Editor) {
-        let Some(grab) = self.grab.take() else { return };
+        let Some(mut grab) = self.grab.take() else {
+            return;
+        };
         let offset = grab.offset();
         ed.region_motion = None;
         // A move whose preview went from the last frame's shape (#344, a pair swung round
-        // whole: see `Editor::drag_went_from_last`) is kept where the preview put it, as a
-        // mouse drag is on letting go: applied again from the original geometry, the same
-        // offset may land elsewhere, or stop. (Not a typed offset: that lands where it says.)
+        // whole: see `Editor::drag_went_from_last`), or refused a frame that turned a pair
+        // round (`Editor::drag_refused_a_pair`), is kept where the preview put it, as a mouse
+        // drag is on letting go: applied again from the original geometry, the same offset may
+        // land elsewhere, or stop, and a turn the preview refused as flung would go, the whole
+        // offset its pace. The confirming click's own place is tried first, as one more frame.
+        // (Not a typed offset: that lands where it says.)
         if !grab.detach
             && !grab.ids.is_empty()
             && !grab.typed_offset()
-            && grab.applied != DVec2::ZERO
-            && ed.drag_went_from_last()
+            && (ed.drag_went_from_last() || ed.drag_refused_a_pair())
         {
+            grab.apply(offset, ed);
+            ed.region_motion = None;
+            if grab.applied == DVec2::ZERO {
+                // Stopped from its first frame: nothing moved.
+                ed.doc.rollback();
+                ed.sync();
+                return;
+            }
             if let Some(seed) = &mut ed.selected_region {
                 *seed += grab.applied;
             }

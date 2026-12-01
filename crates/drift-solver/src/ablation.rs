@@ -130,6 +130,9 @@ pub enum Switch {
     PairWayRound,
     /// A frame that turned a pair round is tried once more from the last frame's shape (#344).
     PairKeptFromLastFrame,
+    /// A frame that turns a pair back the way the drag found it, after a turn at the pointer's
+    /// pace, is refused rather than tried from the last frame's shape (#344).
+    PairTurnedBack,
     /// A pair turned by a line of it squeezed through no length at the pointer's pace goes
     /// (#344, the owner's ruling 1).
     PairSqueezeAtPace,
@@ -162,7 +165,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 67] = [
+    pub const ALL: [Switch; 68] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -217,6 +220,7 @@ impl Switch {
         Switch::TurnedFromLastFrame,
         Switch::PairWayRound,
         Switch::PairKeptFromLastFrame,
+        Switch::PairTurnedBack,
         Switch::PairSqueezeAtPace,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
@@ -289,6 +293,7 @@ impl Switch {
             Switch::TurnedFromLastFrame => "turned-from-last-frame",
             Switch::PairWayRound => "pair-way-round",
             Switch::PairKeptFromLastFrame => "pair-kept-from-last-frame",
+            Switch::PairTurnedBack => "pair-turned-back",
             Switch::PairSqueezeAtPace => "pair-squeeze-at-pace",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",

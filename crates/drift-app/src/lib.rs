@@ -269,6 +269,15 @@ fn field_kind(label: &str) -> Kind {
     }
 }
 
+/// What typing into a property dimension on the canvas sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyTarget {
+    /// A stored property dimension (a wall's thickness, an offset's distance).
+    Dim(drift_core::PropertyDimId),
+    /// A picked opening's width or offset.
+    Opening(drift_core::OpeningId, drift_edit::openings::OpeningDim),
+}
+
 struct Status {
     text: String,
     error: bool,
@@ -322,9 +331,9 @@ struct Drawing {
     dimension_edit: Option<DimensionEdit>,
     /// The over-defining dimension prompt, while it is up.
     swap_prompt: Option<SwapPrompt>,
-    /// A property dimension (a wall's thickness) being typed into: its text, and whether to
-    /// focus it on the next frame.
-    property_edit: Option<(drift_core::PropertyDimId, String, bool)>,
+    /// A property dimension (a wall's thickness, a picked opening's offset) being typed
+    /// into: its text, and whether to focus it on the next frame.
+    property_edit: Option<(PropertyTarget, String, bool)>,
     typing: Option<Typing>,
     /// Points the pointer recently snapped to; new points can align with them.
     inference_points: Vec<DVec2>,

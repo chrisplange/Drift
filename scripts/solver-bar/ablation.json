@@ -3119,7 +3119,7 @@
    "worse": {
     "R": 0,
     "S": 0,
-    "W": 5,
+    "W": 13,
     "L": 0,
     "T": 0,
     "G": 0,
@@ -3144,16 +3144,24 @@
     "H": 0,
     "O": 0
    },
-   "newly_failing": 5,
+   "newly_failing": 13,
    "newly_passing": 0,
-   "moved": 58,
-   "refusals_differ": 71,
+   "moved": 12,
+   "refusals_differ": 5,
    "cases": [
     "linkage-bell-crank e15c long-se: ok -> W",
     "linkage-toggle e8c long-ne: ok -> W",
     "linkage-toggle e8c long-sw: ok -> W",
     "linkage-toggle e10c long-sw: ok -> W",
-    "plan-free-walls e39c long-sw: ok -> W"
+    "plan-corridor e10c through: ok -> W",
+    "plan-corridor e21c through: ok -> W",
+    "plan-free-walls e39c long-sw: ok -> W",
+    "profile-dovetail e14c through: ok -> W",
+    "profile-l-angle e7c long-nw: ok -> W",
+    "profile-l-angle e7c circle: ok -> W",
+    "profile-l-angle e7c through: ok -> W",
+    "profile-l-angle e9c long-se: ok -> W",
+    "profile-l-angle e9c circle: ok -> W"
    ],
    "cost": {
     "solves": 1651536,
@@ -3162,11 +3170,11 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "31781ac",
+    "commit": "3bdfb33",
     "cost": {
-     "solves": 1652413,
-     "refused": 6091,
-     "cap": 78709
+     "solves": 1651682,
+     "refused": 5115,
+     "cap": 78684
     }
    }
   },
@@ -3175,9 +3183,7 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::ways_round::a_leg_dragged_past_its_corner_stops_there",
-    "drag_props::ways_round::a_pair_the_solve_turns_stops_the_drag_too",
-    "drag_props::ways_round::a_second_pair_turned_by_the_solve_stops_the_drag"
+    "drag_props::ways_round::a_free_part_moved_by_a_curve_keeps_its_pairs"
    ]
   }
  },
@@ -3219,17 +3225,17 @@
    "refusals_differ": 3,
    "cases": [],
    "cost": {
-    "solves": 1651539,
-    "refused": 6104,
-    "cap": 78685
+    "solves": 1651536,
+    "refused": 5128,
+    "cap": 78683
    },
    "shards_broke": [],
    "base": {
-    "commit": "31781ac",
+    "commit": "3bdfb33",
     "cost": {
-     "solves": 1652413,
-     "refused": 6091,
-     "cap": 78709
+     "solves": 1651682,
+     "refused": 5115,
+     "cap": 78684
     }
    }
   },
@@ -3241,6 +3247,139 @@
     "drag_props::held_shapes::a_crank_on_its_own_circle_goes_right_round",
     "drag_props::held_shapes::a_crank_turned_right_round_goes",
     "tools::tests::a_confirmed_grab_lands_where_its_preview_swung_a_crank"
+   ]
+  }
+ },
+ "pair-squeeze-at-pace": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 52,
+   "refusals_differ": 66,
+   "cases": [],
+   "cost": {
+    "solves": 1652413,
+    "refused": 6091,
+    "cap": 78709
+   },
+   "shards_broke": [],
+   "base": {
+    "commit": "3bdfb33",
+    "cost": {
+     "solves": 1651682,
+     "refused": 5115,
+     "cap": 78684
+    }
+   }
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::ways_round::a_leg_dragged_past_its_corner_follows_the_pointer",
+    "drag_props::ways_round::a_pair_the_solve_squeezes_goes_with_the_pointer",
+    "drag_props::ways_round::a_second_pair_squeezed_by_the_solve_goes_with_the_pointer"
+   ]
+  }
+ },
+ "pair-free-part-carried": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 8,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 8,
+   "newly_passing": 0,
+   "moved": 6,
+   "refusals_differ": 0,
+   "cases": [
+    "plan-corridor e10c through: ok -> W",
+    "plan-corridor e21c through: ok -> W",
+    "profile-dovetail e14c through: ok -> W",
+    "profile-l-angle e7c long-nw: ok -> W",
+    "profile-l-angle e7c circle: ok -> W",
+    "profile-l-angle e7c through: ok -> W",
+    "profile-l-angle e9c long-se: ok -> W",
+    "profile-l-angle e9c circle: ok -> W"
+   ],
+   "cost": {
+    "solves": 1651682,
+    "refused": 5115,
+    "cap": 78684
+   },
+   "shards_broke": [],
+   "base": {
+    "commit": "3bdfb33",
+    "cost": {
+     "solves": 1651682,
+     "refused": 5115,
+     "cap": 78684
+    }
+   }
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::ways_round::a_free_part_moved_by_a_curve_keeps_its_pairs"
    ]
   }
  },

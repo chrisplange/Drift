@@ -428,8 +428,12 @@ fn a_pair_follows_again_after_a_flung_turn() {
 
 /// A frame that puts the whole part back where the drag found it goes, whatever pair it turns
 /// against the last frame that went (`Editor::at_its_start`): the drag comes back to the shape
-/// it began with rather than hold a pair the other way round. The Equal line dragged out and
-/// back ([`out_and_back`]): coming back, the frame at 10 left of the start (the pointer as far
+/// it began with rather than hold a pair the other way round. The home rule #526 gives a single
+/// line on main (`turns_held_shape` exempts the same frames), kept for pairs as ruling 2 of
+/// 2026-12-01 asks pairs to be judged as #526 judges single lines; a fling it lets through
+/// lands the very shape the drag began with, never another. (Raised with the owner on #344:
+/// ruling 2's flung turn is refused everywhere else.) The Equal line dragged out and back
+/// ([`out_and_back`]): coming back, the frame at 10 left of the start (the pointer as far
 /// past the start as the line is long) turns the line back round its start, its end 20 for 0.63
 /// of pointer, a fling by pace, onto the very shape the drag began with: it goes, and no frame
 /// back is refused. (Without it, the frames back are refused until the turn is at the pointer's

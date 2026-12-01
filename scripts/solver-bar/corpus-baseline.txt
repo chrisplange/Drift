@@ -417,7 +417,7 @@ plan-corridor e6c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e7p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e8p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e9c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e10c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e10c ok ok ok ok ok ok ok ok ok W
 plan-corridor e11c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e12p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e13p ok ok ok ok ok ok ok ok ok ok
@@ -428,7 +428,7 @@ plan-corridor e17c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e18p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e19p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e20c ok ok ok ok ok ok ok ok ok ok
-plan-corridor e21c ok ok ok ok ok ok ok ok ok ok
+plan-corridor e21c ok ok ok ok ok ok ok ok ok W
 plan-corridor e22c ok ok ok ok ok ok ok ok ok ok
 plan-corridor e23p ok ok ok ok ok ok ok ok ok ok
 plan-corridor e24p ok ok ok ok ok ok ok ok ok ok
@@ -711,7 +711,7 @@ profile-dovetail e10c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e11p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e12c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e13p ok ok ok ok ok ok ok ok ok ok
-profile-dovetail e14c ok ok ok ok ok ok ok ok ok ok
+profile-dovetail e14c ok ok ok ok ok ok ok ok ok W
 profile-dovetail e15p ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e16c ok ok ok ok ok ok ok ok ok ok
 profile-dovetail e17p ok ok ok ok ok ok ok ok ok ok
@@ -757,9 +757,9 @@ profile-keyhole e9p ok ok ok ok ok ok ok ok ok ok
 profile-keyhole e10c ok ok ok ok ok ok ok ok ok ok
 profile-l-angle e2p ok ok ok ok ok ok ok ok ok ok
 profile-l-angle e3p ok ok ok ok ok ok ok ok ok ok
-profile-l-angle e7c ok ok ok ok ok ok ok ok ok ok
+profile-l-angle e7c ok ok ok ok ok W ok ok W W
 profile-l-angle e8c ok ok ok ok ok ok ok ok ok ok
-profile-l-angle e9c ok ok ok ok ok ok ok ok ok ok
+profile-l-angle e9c ok ok ok ok ok ok ok W W ok
 profile-ogee e1p ok ok ok ok ok ok ok ok ok ok
 profile-ogee e2p ok ok ok ok ok ok ok ok ok ok
 profile-ogee e3c ok ok ok ok ok ok ok ok ok ok

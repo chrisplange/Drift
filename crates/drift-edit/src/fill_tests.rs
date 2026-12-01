@@ -2,10 +2,10 @@
 //! solver, rotate, scale, edits that replace or split outline curves, copies, undo and redo,
 //! and blocks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
-use drift_core::{Constraint, Document, EntityId, EntityKind, FillId};
+use drift_core::{Constraint, Document, EntityId, EntityKind, FillId, Path, PathId};
 use glam::DVec2;
 
 use crate::editor::Editor;
@@ -86,13 +86,43 @@ fn with_points(ed: &Editor, curves: &[EntityId]) -> BTreeSet<EntityId> {
     ed.doc.defining_points(curves.iter().copied())
 }
 
-/// Undo and redo `steps`, checking the fill is found each time with `before` and `after`
-/// areas.
-fn undo_redo(ed: &mut Editor, id: FillId, before: f64, after: f64) {
+/// What each fill is stored as attached to: its boundary curves, and the path it fills with
+/// that path's record. A fill is found again from its seed after undo, so its area can look
+/// right with a stale boundary (#290): undo checks compare these as well as the area.
+#[derive(Clone, Debug, PartialEq)]
+struct Attached {
+    boundary: Vec<EntityId>,
+    path: Option<(PathId, Option<Path>)>,
+}
+
+fn attached(ed: &Editor) -> BTreeMap<FillId, Attached> {
+    ed.doc
+        .fills()
+        .map(|(id, f)| {
+            let path = f.path.map(|p| (p, ed.doc.path(p).cloned()));
+            let boundary = f.boundary.clone();
+            (id, Attached { boundary, path })
+        })
+        .collect()
+}
+
+/// Undo and redo one step, checking the fill is found each time with `before` and `after`
+/// areas, and every fill's stored outline is back as it was before the step (`kept`, taken
+/// before the edit) and after it.
+fn undo_redo(
+    ed: &mut Editor,
+    id: FillId,
+    kept: &BTreeMap<FillId, Attached>,
+    before: f64,
+    after: f64,
+) {
+    let edited = attached(ed);
     assert!(ed.undo());
     assert!(close(found(ed, id).0, before), "after undo");
+    assert_eq!(&attached(ed), kept, "the stored outlines after undo");
     assert!(ed.redo());
     assert!(close(found(ed, id).0, after), "after redo");
+    assert_eq!(attached(ed), edited, "the stored outlines after redo");
 }
 
 const CORNER_ROUND: f64 = 25.0 - PI * 25.0 / 4.0;
@@ -104,6 +134,7 @@ fn a_fillet_or_chamfer_at_the_corner_the_fill_was_picked_in() {
         let mut ed = Editor::default();
         let (p, _) = plate(&mut ed);
         let id = ed.add_fill_at(v(1.0, 1.0)).unwrap();
+        let kept = attached(&ed);
         let cut = if chamfer {
             ed.chamfer(p[0], 5.0, 5.0).unwrap()
         } else {
@@ -114,7 +145,7 @@ fn a_fillet_or_chamfer_at_the_corner_the_fill_was_picked_in() {
         // The cut is part of its outline now.
         assert!(ed.doc.fill(id).unwrap().boundary.contains(&cut));
         assert!(seed_inside(&mut ed, id));
-        undo_redo(&mut ed, id, 800.0, expected);
+        undo_redo(&mut ed, id, &kept, 800.0, expected);
     }
 }
 
@@ -125,10 +156,11 @@ fn removing_a_fillet_keeps_the_fill() {
     let arc = ed.fillet(p[0], 5.0).unwrap();
     let id = ed.add_fill_at(v(20.0, 10.0)).unwrap();
     assert!(ed.doc.fill(id).unwrap().boundary.contains(&arc));
+    let kept = attached(&ed);
     ed.remove_corner_cut(arc).unwrap();
     assert!(ed.doc.fill(id).is_some(), "the fill went with the fillet");
     assert!(close(found(&mut ed, id).0, 800.0));
-    undo_redo(&mut ed, id, 800.0 - CORNER_ROUND, 800.0);
+    undo_redo(&mut ed, id, &kept, 800.0 - CORNER_ROUND, 800.0);
 }
 
 #[test]
@@ -160,6 +192,7 @@ fn a_point_dragged_past_the_seed_then_a_split() {
     let mut ed = Editor::default();
     let (p, sides) = plate(&mut ed);
     let id = ed.add_fill_at(v(2.0, 2.0)).unwrap();
+    let drawn = attached(&ed);
     // The corner moves in past where the fill was picked.
     assert!(ed.move_point_to(p[0], v(12.0, 10.0)));
     let area = shoelace(&ed, &p);
@@ -167,12 +200,40 @@ fn a_point_dragged_past_the_seed_then_a_split() {
     assert!(seed_inside(&mut ed, id), "the seed stays inside");
     ed.split_at(sides[1], v(40.0, 10.0)).unwrap();
     assert!(close(found(&mut ed, id).0, area));
-    // Undo both: the fill is back on the plate as drawn.
+    let split = attached(&ed);
+    assert_ne!(split, drawn, "the split side's pieces bound it");
+    // Undo both: the fill is back on the plate as drawn, and attached to the plate's sides
+    // again, not only found there from its seed (#290).
     ed.undo();
     ed.undo();
     let shape = ed.fill_shapes()[&id].clone();
     assert!(!shape.lost);
     assert!(close(shape.region.area, 800.0));
+    assert_eq!(attached(&ed), drawn);
+}
+
+/// #290: the undo checks see a stale stored outline. An undo that left the fill attached to
+/// the split side's pieces would still show the plate's area, found again from its seed;
+/// comparing what it is attached to catches it.
+#[test]
+fn a_stale_outline_after_undo_is_caught() {
+    let mut ed = Editor::default();
+    let (_, sides) = plate(&mut ed);
+    let id = ed.add_fill_at(v(20.0, 10.0)).unwrap();
+    let drawn = attached(&ed);
+    ed.split_at(sides[1], v(40.0, 10.0)).unwrap();
+    let split = ed.doc.fill(id).unwrap().clone();
+    assert!(ed.undo());
+    assert_eq!(attached(&ed), drawn);
+    // Put the split's outline back behind undo's back, as a broken undo would leave it.
+    ed.doc.set_fill(id, split);
+    ed.forget_fill_shapes();
+    // The area alone can't tell: the fill is found on the whole plate from its seed.
+    let shape = ed.fill_shapes()[&id].clone();
+    assert!(!shape.lost);
+    assert!(close(shape.region.area, 800.0));
+    // What it is attached to can.
+    assert_ne!(attached(&ed), drawn, "a stale outline went unseen");
 }
 
 #[test]
@@ -611,6 +672,7 @@ fn deleting_the_small_square_leaves_the_big_hatch_whole() {
     let (_, big, small) = nested_squares(&mut ed);
     let l_shape = ed.add_fill_at(v(25.0, 25.0)).unwrap();
     let corner = ed.add_fill_at(v(75.0, 75.0)).unwrap();
+    let kept = attached(&ed);
     ed.selected_fills.clear();
     ed.selection = small.iter().copied().collect();
     ed.delete_selection_with(&[]);
@@ -627,6 +689,7 @@ fn deleting_the_small_square_leaves_the_big_hatch_whole() {
     assert!(ed.undo());
     assert!(close(found(&mut ed, l_shape).0, 7500.0));
     assert!(close(found(&mut ed, corner).0, 2500.0));
+    assert_eq!(attached(&ed), kept);
     assert!(ed.redo());
     assert!(close(found(&mut ed, l_shape).0, 10_000.0));
 }
@@ -636,12 +699,18 @@ fn deleting_part_of_an_outline_with_no_area_left_drops_the_fill() {
     let mut ed = Editor::new(Document::new());
     let (_, sides) = plate(&mut ed);
     let id = area_fill_at(&mut ed, v(5.0, 5.0));
+    let kept = attached(&ed);
     ed.selected_fills.clear();
     ed.selection = [sides[1]].into();
     ed.delete_selection_with(&[]);
     assert!(ed.doc.fill(id).is_none());
     assert!(ed.undo());
     assert!(close(found(&mut ed, id).0, 800.0));
+    assert_eq!(
+        attached(&ed),
+        kept,
+        "the dropped fill's stored outline after undo"
+    );
 }
 
 /// The lower half of a circle, its diameter, and a lock: a curve from the arc's end back
@@ -677,6 +746,7 @@ fn a_split_that_divides_a_fills_area_flags_it_and_keeps_it_whole() {
     // areas (#101): by default it is kept whole and flagged, and the notice says so.
     let mut ed = Editor::new(Document::new());
     let (id, arc, _, _) = fill_over_half_disc_and_lock(&mut ed);
+    let kept = attached(&ed);
     ed.out.info = None;
     ed.split_at(arc, v(60.0, -80.0)).unwrap();
     let (area, _) = found(&mut ed, id);
@@ -696,6 +766,7 @@ fn a_split_that_divides_a_fills_area_flags_it_and_keeps_it_whole() {
     // Undo takes the flag back with the split.
     assert!(ed.undo());
     assert!(!ed.doc.fill(id).unwrap().divided);
+    assert_eq!(attached(&ed), kept);
     assert!(ed.redo());
     assert!(ed.doc.fill(id).unwrap().divided);
 
@@ -980,6 +1051,7 @@ fn deleting_the_wall_between_two_filled_rooms_leaves_one_fill() {
     let left = ed.add_fill_at(v(10.0, 5.0)).unwrap();
     let right = ed.add_fill_at(v(30.0, 5.0)).unwrap();
     let _ = ed.fill_shapes();
+    let kept = attached(&ed);
     ed.doc.begin();
     ed.doc.delete([wall]);
     ed.commit("Delete");
@@ -997,6 +1069,7 @@ fn deleting_the_wall_between_two_filled_rooms_leaves_one_fill() {
     assert!(ed.undo());
     assert_eq!(ed.doc.fills().count(), 2);
     assert!(close(found(&mut ed, left).0, 200.0));
+    assert_eq!(attached(&ed), kept);
 }
 
 /// A rectangle recorded as a shape (a path) with its fill: a line across it and a circle
@@ -1050,6 +1123,7 @@ fn a_paths_fill_follows_its_own_outline_alone() {
     );
     // Deleting a side opens the path: the fill takes the area what is left of it and the
     // line across still close around its seed (#201), and both come back.
+    let kept = attached(&ed);
     ed.doc.begin();
     ed.doc.delete([sides[3]]);
     ed.commit("Delete");
@@ -1066,6 +1140,7 @@ fn a_paths_fill_follows_its_own_outline_alone() {
     assert!(ed.undo());
     assert!(ed.doc.path(path).unwrap().closed);
     assert!(close(found(&mut ed, id).0, 800.0 - hole - CORNER_ROUND));
+    assert_eq!(attached(&ed), kept);
 }
 
 /// Two circles drawn as shapes with their fills, overlapping, trimmed into each other: the
@@ -1354,6 +1429,7 @@ fn deleting_the_big_square_keeps_the_corner_hatch() {
     let (_, big, small) = nested_squares(&mut ed);
     let l_shape = ed.add_fill_at(v(25.0, 25.0)).unwrap();
     let corner = ed.add_fill_at(v(75.0, 75.0)).unwrap();
+    let kept = attached(&ed);
     ed.selection = big.iter().copied().collect();
     ed.selected_fills.clear();
     ed.delete_selection_with(&[]);
@@ -1386,6 +1462,7 @@ fn deleting_the_big_square_keeps_the_corner_hatch() {
     assert!(ed.undo());
     assert!(close(found(&mut ed, l_shape).0, 7500.0));
     assert!(close(found(&mut ed, corner).0, 2500.0));
+    assert_eq!(attached(&ed), kept, "the stored outlines after undo");
 }
 
 #[test]
@@ -1475,6 +1552,7 @@ fn undoing_a_line_across_a_fill_clears_its_mark() {
     let mut ed = Editor::new(Document::new());
     plate(&mut ed);
     let id = area_fill_at(&mut ed, v(5.0, 5.0));
+    let kept = attached(&ed);
     ed.doc.begin();
     let a = ed.doc.add_point(v(10.0, -5.0));
     let b = ed.doc.add_point(v(10.0, 25.0));
@@ -1483,6 +1561,7 @@ fn undoing_a_line_across_a_fill_clears_its_mark() {
     assert!(ed.doc.fill(id).unwrap().divided);
     assert!(ed.undo());
     assert!(!ed.doc.fill(id).unwrap().divided);
+    assert_eq!(attached(&ed), kept);
     assert!(ed.redo());
     assert!(ed.doc.fill(id).unwrap().divided);
 }
@@ -1703,6 +1782,7 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     let other = ed.add_fill_at(v(110.0, 5.0)).unwrap();
     assert!(close(found(&mut ed, plate_fill).0, 800.0));
     assert!(close(found(&mut ed, other).0, 200.0));
+    let at_start = attached(&ed);
 
     // Drag the plate's corner (5 a frame): the plate's fill follows each frame, the other
     // is kept.
@@ -1724,6 +1804,7 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     assert!(ed.commit("Drag"));
     assert!(close(found(&mut ed, plate_fill).0, 950.0));
     assert!(close(found(&mut ed, other).0, 200.0));
+    let after_first = attached(&ed);
 
     // Drag the other outline's corner (outside the plate): only its fill changes.
     ed.doc.begin();
@@ -1738,10 +1819,21 @@ fn click_fills_keep_their_areas_during_a_drag_and_refind_them_after() {
     );
     assert!(ed.undo());
     assert!(close(found(&mut ed, other).0, 200.0));
+    assert_eq!(
+        attached(&ed),
+        after_first,
+        "the stored outlines after the second undo"
+    );
     assert!(ed.undo());
     assert!(close(found(&mut ed, plate_fill).0, 800.0));
+    assert_eq!(
+        attached(&ed),
+        at_start,
+        "the stored outlines after the first undo"
+    );
     assert!(ed.redo());
     assert!(close(found(&mut ed, plate_fill).0, 950.0));
+    assert_eq!(attached(&ed), after_first, "the stored outlines after redo");
 }
 
 /// #201: a ring (a circle inside another, lower, not concentric) filled with the Fill tool,
@@ -1798,6 +1890,7 @@ fn trimming_a_slot_out_of_a_filled_ring_cuts_the_fill_too() {
         for inner_first in [false, true] {
             let mut ed = Editor::new(Document::new());
             let (id, outer, inner) = filled_ring_and_two_lines(&mut ed, shapes);
+            let kept = attached(&ed);
             let trims = [(outer, v(0.0, -30.0)), (inner, v(0.0, -23.0))];
             let order = if inner_first {
                 [trims[1], trims[0]]
@@ -1820,6 +1913,7 @@ fn trimming_a_slot_out_of_a_filled_ring_cuts_the_fill_too() {
             ed.undo();
             ed.undo();
             assert!(close(found(&mut ed, id).0, RING));
+            assert_eq!(attached(&ed), kept);
             ed.redo();
             ed.redo();
             is_cut_ring(&mut ed, id);
@@ -1836,6 +1930,7 @@ fn a_hole_trimmed_open_stays_out_of_its_fill() {
     for shapes in [false, true] {
         let mut ed = Editor::new(Document::new());
         let (id, outer, inner) = filled_ring_and_two_lines(&mut ed, shapes);
+        let kept = attached(&ed);
         ed.out.info = None;
         ed.trim_at(inner, v(0.0, -23.0)).unwrap();
         is_cut_ring(&mut ed, id);
@@ -1862,6 +1957,7 @@ fn a_hole_trimmed_open_stays_out_of_its_fill() {
         ed.undo();
         assert!(close(found(&mut ed, id).0, RING));
         assert_eq!(ed.doc.fill(id).unwrap().boundary, vec![outer]);
+        assert_eq!(attached(&ed), kept);
     }
 }
 
@@ -2186,10 +2282,12 @@ fn a_cut_ring_saves_and_opens_as_it_was() {
 fn a_hole_trimmed_again_after_undo_with_no_frame_drawn() {
     let mut ed = Editor::new(Document::new());
     let (id, _, inner) = filled_ring_and_two_lines(&mut ed, true);
+    let kept = attached(&ed);
     ed.trim_at(inner, v(0.0, -23.0)).unwrap();
     is_cut_ring(&mut ed, id);
     assert!(ed.undo());
     assert!(ed.doc.fill(id).unwrap().path.is_some());
+    assert_eq!(attached(&ed), kept);
     ed.trim_at(inner, v(0.0, -23.0)).unwrap();
     assert!(ed.doc.fill(id).unwrap().path.is_none());
     is_cut_ring(&mut ed, id);
@@ -2589,6 +2687,104 @@ fn a_crossed_fill_is_not_found_again_after_an_edit_elsewhere() {
     assert!(ed.commit("Line"));
     let _ = ed.fill_shapes();
     assert_eq!(ed.uncrossed_found.get(), found + 2);
+}
+
+/// A 40 × 20 plate drawn as a PDF draws one, each side a free line run 0.5 past the corners
+/// (so its outline makes no shape and its fill stays an area fill when edited), with a round
+/// hole, an area fill, and a line drawn across it afterwards: the fill is kept whole across
+/// the line. Returns the fill and the hole.
+fn crossed_loose_plate(ed: &mut Editor) -> (FillId, EntityId) {
+    let corners = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 20.0), v(0.0, 20.0)];
+    ed.doc.begin();
+    for n in 0..4 {
+        let (a, b) = (corners[n], corners[(n + 1) % 4]);
+        let past = (b - a).normalize() * 0.5;
+        let (p, q) = (ed.doc.add_point(a - past), ed.doc.add_point(b + past));
+        ed.doc.add_line(p, q).unwrap();
+    }
+    let c = ed.doc.add_point(v(30.0, 10.0));
+    let hole = ed.doc.add_circle(c, 4.0).unwrap();
+    assert!(ed.commit("Plate"));
+    let f = area_fill_at(ed, v(10.0, 10.0));
+    ed.doc.begin();
+    let (p, q) = (
+        ed.doc.add_point(v(20.0, -10.0)),
+        ed.doc.add_point(v(20.0, 30.0)),
+    );
+    ed.doc.add_line(p, q).unwrap();
+    assert!(ed.commit("Line"));
+    let shapes = ed.fill_shapes();
+    assert!(shapes[&f].crossed, "the line crosses it");
+    assert!(close(shapes[&f].region.area, 800.0 - PI * 16.0));
+    (f, hole)
+}
+
+/// Whether two fill shapes are the same to rounding: the same curves, flags and area, in
+/// the same place.
+fn same_shape(a: &crate::fills::FillShape, b: &crate::fills::FillShape) -> bool {
+    let near = |p: DVec2, q: DVec2| p.distance(q) < 1e-6;
+    a.curves == b.curves
+        && (a.crossed, a.lost) == (b.crossed, b.lost)
+        && (a.region.area - b.region.area).abs() < 1e-6
+        && near(a.region.centroid, b.region.centroid)
+        && near(a.region.bounds.min, b.region.bounds.min)
+        && near(a.region.bounds.max, b.region.bounds.max)
+        && a.region.holes.len() == b.region.holes.len()
+}
+
+/// #370: a crossed fill isn't found again among the curves near it when everything moves as
+/// one (a move of the whole drawing took 0.5 ms a crossed fill on a big one): its area found
+/// before is moved along, and is the one a fresh look finds. Something near it left behind,
+/// and it is found again.
+#[test]
+fn a_crossed_fill_moved_with_everything_is_not_found_again() {
+    let mut ed = Editor::new(Document::new());
+    let (f, hole) = crossed_loose_plate(&mut ed);
+    let all: BTreeSet<EntityId> = ed
+        .doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    for d in [v(7.25, -2.5), v(-3.0, 11.0)] {
+        let before = ed.fill_shapes()[&f].clone();
+        let found = ed.uncrossed_found.get();
+        ed.selection = all.clone();
+        assert_eq!(ed.nudge(d), Some(true));
+        ed.settle_areas();
+        let moved = ed.fill_shapes()[&f].clone();
+        assert_eq!(
+            ed.uncrossed_found.get(),
+            found,
+            "found again after a move of all"
+        );
+        assert!(ed.doc.fill(f).unwrap().path.is_none(), "still an area fill");
+        assert!(moved.crossed && !moved.lost);
+        assert!(close(moved.region.area, before.region.area));
+        assert!(moved.region.centroid.distance(before.region.centroid + d) < 1e-9);
+        // The same as found afresh.
+        ed.forget_fill_shapes();
+        let fresh = ed.fill_shapes()[&f].clone();
+        assert!(same_shape(&moved, &fresh), "{moved:?}\nvs fresh\n{fresh:?}");
+    }
+    // Everything but the hole moved: found again, the hole where it stayed.
+    let found = ed.uncrossed_found.get();
+    let before = ed.fill_shapes()[&f].clone();
+    ed.selection = all.iter().copied().filter(|e| *e != hole).collect();
+    assert_eq!(ed.nudge(v(-1.0, 0.0)), Some(true));
+    ed.settle_areas();
+    let moved = ed.fill_shapes()[&f].clone();
+    assert_eq!(ed.uncrossed_found.get(), found + 1, "found again");
+    assert!(close(moved.region.area, before.region.area));
+    assert!(
+        moved
+            .region
+            .centroid
+            .distance(before.region.centroid + v(-1.0, 0.0))
+            > 1e-3
+    );
+    ed.forget_fill_shapes();
+    assert!(same_shape(&moved, &ed.fill_shapes()[&f]));
 }
 
 /// #198 green baseline: a wall poché's area isn't found again while dragging what isn't a

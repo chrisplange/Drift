@@ -326,6 +326,12 @@ fn perf_selection_breakdown() {
 /// fill on every `fill_every`-th room, plus a few long grid lines across the whole sheet.
 /// No relations, like any import.
 pub(crate) fn sheet_import(cells: usize, fill_every: usize) -> drift_io::dxf::DxfImport {
+    sheet_import_with(cells, fill_every, 0.0)
+}
+
+/// [`sheet_import`] with each cell's sides run `overshoot` past its corners (as a PDF draws
+/// them): its fills' outlines then make no shape, so they stay area fills when edited.
+fn sheet_import_with(cells: usize, fill_every: usize, overshoot: f64) -> drift_io::dxf::DxfImport {
     use drift_core::Shape;
     use drift_io::dxf::{DxfEntity, DxfHatch, DxfImport};
     let mut import = DxfImport::default();
@@ -342,7 +348,9 @@ pub(crate) fn sheet_import(cells: usize, fill_every: usize) -> drift_io::dxf::Dx
         let o = v((k % cols) as f64 * 30.0, (k / cols) as f64 * 30.0);
         let c = [v(0.0, 0.0), v(20.0, 0.0), v(20.0, 20.0), v(0.0, 20.0)].map(|p| o + p);
         for n in 0..4 {
-            import.entities.push(line(c[n], c[(n + 1) % 4]));
+            let (a, b) = (c[n], c[(n + 1) % 4]);
+            let past = (b - a).normalize() * overshoot;
+            import.entities.push(line(a - past, b + past));
         }
         for _ in 0..6 {
             let a = o + v(2.0 + 16.0 * rng.next(), 2.0 + 16.0 * rng.next());
@@ -2273,4 +2281,66 @@ fn perf_many_filled_rectangles_commit_budget() {
     // Debug-build budgets (it took 8 s and 3.7 s before the #202 rework).
     assert!(moved < Duration::from_secs(4), "{moved:?}");
     assert!(small < Duration::from_secs(2), "{small:?}");
+}
+
+/// #370: a sheet of cells with area fills (their sides run past the corners, so they make no
+/// shapes), many kept whole across the long lines crossing them, with every curve moved:
+/// how long the areas and the fills' following take after each move, how long the frame's
+/// fill shapes take after, and how many crossed fills had their areas found again among the
+/// curves near them (`DRIFT_CELLS` cells, 4,000 by default).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_move_everything_crossed_fills() {
+    let cells: usize = std::env::var("DRIFT_CELLS").map_or(4_000, |s| s.parse().unwrap());
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let import = sheet_import_with(cells, 2, 0.5);
+    let mut ed = Editor::new(Document::new());
+    ed.doc.begin();
+    let r = drift_io::dxf::add_to_document(&mut ed.doc, &import);
+    assert!(ed.commit_import("Import"));
+    ed.settle_areas();
+    let crossed = ed.fill_shapes().values().filter(|s| s.crossed).count();
+    println!(
+        "{} curves, {} fills ({crossed} crossed)",
+        r.curves,
+        ed.doc.fills().count()
+    );
+    let all: BTreeSet<EntityId> = ed
+        .doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    for (k, d) in [v(3.0, 0.0), v(0.0, -2.0), v(-3.0, 2.0)]
+        .into_iter()
+        .enumerate()
+    {
+        ed.selection = all.clone();
+        let t = Instant::now();
+        assert_eq!(ed.nudge(d), Some(true));
+        let edit = ms(t);
+        let n0 = ed.uncrossed_found.get();
+        let t = Instant::now();
+        ed.settle_areas();
+        let follow = ms(t);
+        let n1 = ed.uncrossed_found.get();
+        let t = Instant::now();
+        let shapes = ed.fill_shapes();
+        let after = ms(t);
+        let n2 = ed.uncrossed_found.get();
+        assert!(shapes.values().all(|s| !s.lost));
+        assert_eq!(shapes.values().filter(|s| s.crossed).count(), crossed);
+        println!(
+            "move everything #{k}: edit {edit:.0} ms, areas + follow {follow:.1} ms ({} found \
+             again), fill shapes after {after:.1} ms ({} found again)",
+            n1 - n0,
+            n2 - n1
+        );
+    }
+    let (fills, bytes) = ed.crossed_fill_memo();
+    println!(
+        "crossed-fill memo: {fills} fills, {:.2} MB",
+        bytes as f64 / 1e6
+    );
+    write_digest(&mut ed);
 }

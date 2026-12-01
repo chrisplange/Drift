@@ -979,6 +979,7 @@ impl DriftApp {
                 let actions = crate::app::sheets_ui::ViewActions {
                     frame: true,
                     zoom: true,
+                    duplicate: true,
                     moves: doc
                         .sheets()
                         .filter(|(s, _)| *s != id)

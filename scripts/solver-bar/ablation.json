@@ -3162,7 +3162,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "468b732",
+    "commit": "295297e",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3180,7 +3180,8 @@
     "drag_props::ways_round::a_pair_follows_again_after_a_flung_turn",
     "drag_props::ways_round::a_pair_turned_at_pace_turns_back_on_the_way_home",
     "drag_props::ways_round::a_retry_that_squeezes_its_pair_stops",
-    "drag_props::ways_round::a_squeeze_flung_past_the_pointer_stops_the_drag"
+    "drag_props::ways_round::a_squeeze_flung_past_the_pointer_stops_the_drag",
+    "tools::tests::a_confirmed_grab_keeps_a_pair_its_preview_held"
    ]
   }
  },
@@ -3228,7 +3229,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "468b732",
+    "commit": "295297e",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3243,6 +3244,69 @@
    "edit": [
     "drag_props::held_shapes::a_crank_on_its_own_circle_goes_right_round",
     "drag_props::held_shapes::a_crank_turned_right_round_goes"
+   ]
+  }
+ },
+ "pair-turned-back": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 1,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 1,
+   "newly_passing": 0,
+   "moved": 0,
+   "refusals_differ": 0,
+   "cases": [
+    "linkage-toggle e8c long-ne: ok -> H"
+   ],
+   "cost": {
+    "solves": 1651625,
+    "refused": 5104,
+    "cap": 78684
+   },
+   "shards_broke": [],
+   "base": {
+    "commit": "295297e",
+    "cost": {
+     "solves": 1651625,
+     "refused": 5104,
+     "cap": 78684
+    }
+   }
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::ways_round::a_pair_turned_at_pace_turns_back_on_the_way_home"
    ]
   }
  },
@@ -3290,7 +3354,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "468b732",
+    "commit": "295297e",
     "cost": {
      "solves": 1651625,
      "refused": 5104,

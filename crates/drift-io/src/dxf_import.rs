@@ -1573,13 +1573,18 @@ impl<'a> Reader<'a> {
                 if raw.kind != "TEXT" && raw.int(70).unwrap_or(0) & 1 == 1 {
                     return;
                 }
-                let (Some(text), Some(height)) = (raw.s(1), raw.f(40)) else {
+                let Some(text) = raw.s(1) else {
                     return;
                 };
                 let text = plain_text(text);
-                if text.trim().is_empty() || height <= 0.0 {
+                if text.trim().is_empty() {
                     return;
                 }
+                // A text with no size can't be drawn: it is left out, and counted.
+                let Some(height) = raw.f(40).filter(|h| *h > 0.0 && h.is_finite()) else {
+                    self.skip(TEXT_NO_SIZE);
+                    return;
+                };
                 let font = self.text_font(raw);
                 let m = local(raw.flipped());
                 let h_align = raw.int(72).unwrap_or(0);
@@ -1626,9 +1631,6 @@ impl<'a> Reader<'a> {
                 );
             }
             "MTEXT" => {
-                let Some(height) = raw.f(40).filter(|h| *h > 0.0) else {
-                    return;
-                };
                 // Long text comes in chunks: the 3s, then the 1.
                 let mut whole = String::new();
                 for (code, v) in &raw.g {
@@ -1643,6 +1645,10 @@ impl<'a> Reader<'a> {
                 if lines.iter().all(|l| l.trim().is_empty()) {
                     return;
                 }
+                let Some(height) = raw.f(40).filter(|h| *h > 0.0 && h.is_finite()) else {
+                    self.skip(TEXT_NO_SIZE);
+                    return;
+                };
                 let text = lines.join("\n");
                 let Some(at) = raw.p(10) else {
                     return;
@@ -2013,6 +2019,8 @@ impl<'a> Reader<'a> {
         let scale = up.length();
         let height = text.height * scale;
         if !(height > 0.0 && height.is_finite()) {
+            // Squashed to nothing by the copy that places it.
+            self.skip(TEXT_NO_SIZE);
             return;
         }
         if m.det() < 0.0 {
@@ -4515,6 +4523,70 @@ mod tests {
         let mut kept: Vec<_> = doc.texts().map(|(_, t)| t.text.clone()).collect();
         kept.sort();
         assert_eq!(kept, ["in block", "kept"]);
+        let saved = crate::save(&doc, &crate::Metadata::default());
+        assert!(crate::load(&saved).is_ok());
+    }
+
+    #[test]
+    fn texts_with_no_size_in_a_file_are_skipped_and_counted() {
+        // As a DXF (or a DWG, read through the same reader) gives them: a text of height 0,
+        // a paragraph of height -1, a text with no height, and a text in a block placed at
+        // scale 0. Each is left out and counted; the sized one is kept.
+        let block: &[(i32, &str)] = &[
+            (0, "TEXT"),
+            (10, "0"),
+            (20, "0"),
+            (40, "2"),
+            (1, "SQUASHED"),
+        ];
+        let file = with_blocks(
+            &[("B", block)],
+            &[
+                (0, "TEXT"),
+                (10, "0"),
+                (20, "0"),
+                (40, "0"),
+                (1, "ZERO"),
+                (0, "MTEXT"),
+                (10, "0"),
+                (20, "0"),
+                (40, "-1"),
+                (1, "NEGATIVE"),
+                (0, "TEXT"),
+                (10, "0"),
+                (20, "0"),
+                (1, "NO HEIGHT"),
+                (0, "INSERT"),
+                (2, "B"),
+                (10, "5"),
+                (20, "5"),
+                (41, "0"),
+                (42, "0"),
+                (0, "TEXT"),
+                (10, "0"),
+                (20, "0"),
+                (40, "2.5"),
+                (1, "KEPT"),
+            ],
+        );
+        let back = read(&file, 1.0).unwrap();
+        assert_eq!(
+            back.skipped.get(TEXT_NO_SIZE),
+            Some(&4),
+            "{:?}",
+            back.skipped
+        );
+        let mut doc = Document::new();
+        let report = add_to_document(&mut doc, &back);
+        assert_eq!(
+            report.skipped.get(TEXT_NO_SIZE),
+            Some(&4),
+            "{:?}",
+            report.skipped
+        );
+        assert_eq!(report.texts, 1);
+        let kept: Vec<_> = doc.texts().map(|(_, t)| t.text.clone()).collect();
+        assert_eq!(kept, ["KEPT"]);
         let saved = crate::save(&doc, &crate::Metadata::default());
         assert!(crate::load(&saved).is_ok());
     }

@@ -4,7 +4,9 @@
 //!
 //! An opening is written with its actual sizes (never a size table's row), where it sits
 //! (`from` and `offset`, or centred when there is no `from`), and what its symbol made, by key
-//! (`curves`: `"0": "e40"`; `points`: curve × 3 + n).
+//! (`curves`: `"0": "e40"`; `points`: curve × 3 + n). A door's jamb sizes, when set
+//! (`jamb_width`, `jamb_depth`), are an addition at 47 (fixture `v47.1`): an older build
+//! passes over them and keeps them when it saves.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -64,6 +66,12 @@ pub(crate) struct OpeningRecord {
     hand: String,
     #[serde(default = "left", skip_serializing_if = "is_left")]
     facing: String,
+    /// A door's jamb: its face width along the wall and depth across it (47.1). Absent: the
+    /// defaults (the space beside the leaf; the wall's thickness).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jamb_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jamb_depth: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layer: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -114,6 +122,8 @@ pub(crate) fn opening_record(doc: &Document, id: OpeningId, o: &Opening) -> Open
         },
         hand: side(o.hand == Hand::Left),
         facing: side(o.facing == WallFace::Left),
+        jamb_width: o.jamb_width,
+        jamb_depth: o.jamb_depth,
         layer: o.layer.map(|l| l.to_string()),
         curves: o
             .made
@@ -153,7 +163,9 @@ pub(crate) fn insert_all(
             && r.width > 0.0
             && r.height.is_finite()
             && r.leaf.is_none_or(f64::is_finite)
-            && r.offset.is_none_or(f64::is_finite);
+            && r.offset.is_none_or(f64::is_finite)
+            && r.jamb_width.is_none_or(|v| v.is_finite() && v >= 0.0)
+            && r.jamb_depth.is_none_or(|v| v.is_finite() && v >= 0.0);
         if !finite {
             return Err(LoadError::NonFinite(r.id));
         }
@@ -252,6 +264,8 @@ pub(crate) fn insert_all(
             },
             hand,
             facing,
+            jamb_width: r.jamb_width,
+            jamb_depth: r.jamb_depth,
             layer,
             made,
         };

@@ -613,3 +613,20 @@ fn an_arc_through_three_points_holds_far_from_the_origin() {
     // Three points in a line there are still not an arc.
     assert!(Seg::arc_through(a, far, b).is_none());
 }
+
+#[test]
+fn walls_reaching_infinity_do_not_overflow_the_end_grid() {
+    // An arc of radius 1e308 round a centre 1e308 out has bounds out to infinity, which put
+    // its grid cells at the ends of i64; counting the cells between them must not overflow.
+    // A second wall gives the grid a free end to look for.
+    let mut far = wall(1, &[v(0.0, 0.0), v(1e308, 1e308)], &[1, 2], false, 10.0);
+    far.segs = vec![Seg::Arc {
+        center: v(1e308, 0.0),
+        radius: 1e308,
+        a: v(0.0, 0.0),
+        b: v(1e308, 1e308),
+        ccw: true,
+    }];
+    let near = wall(2, &[v(50.0, 50.0), v(50.0, 200.0)], &[3, 4], false, 10.0);
+    let _ = generate(&[far, near], 0.25);
+}

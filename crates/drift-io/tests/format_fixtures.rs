@@ -362,6 +362,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 .filter(|k| k.part == drift_core::Part::Jamb)
                 .count();
             assert_eq!(jambs, 4, "{}", at("jambs"));
+            // (From 47.1 the door's jamb depth is set; its face width is the default.)
+            let jamb_depth = ((version, addition) >= (47, 1)).then_some(5.5 * 25.4);
+            assert_eq!(door.jamb_depth, jamb_depth, "{}", at("jamb depth"));
+            assert_eq!(door.jamb_width, None, "{}", at("jamb width"));
         }
         // Offsets (44.1): a rectangle offset outward with its distance shown, and a circle
         // offset inward; regenerating them changes nothing.
@@ -1046,6 +1050,8 @@ fn add_openings(doc: &mut Document, l: drift_core::WallId, curved: drift_core::W
     };
     door.hand = Hand::Right;
     door.facing = WallFace::Left;
+    // Its jamb's depth set by hand (47.1); its face width left to the default.
+    door.jamb_depth = Some(5.5 * inch);
     let d = doc.add_opening(door.clone()).unwrap();
     let mut cased = Opening::new(curved, 0, 900.0);
     cased.at = OpeningAt::From {

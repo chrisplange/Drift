@@ -20,6 +20,10 @@ pub struct Outbox {
     /// A dimension refused because it would over-define the sketch, with its label placement:
     /// the UI offers to add it as a driven (reference) dimension instead.
     pub pending_driven: Option<(Constraint, Option<DVec2>)>,
+    /// A swap just made (#244): the dimension it made driving and the history's
+    /// [`recorded`](drift_core::History::recorded) count after it, so the value then typed
+    /// into it can undo with it (see [`Editor::join_swap`](super::Editor::join_swap)).
+    pub joins_swap: Option<(ConstraintId, u64)>,
     /// A box selection just made, for the app to pick the dimensions and annotations in it
     /// (they are laid out on screen).
     pub box_pick: Option<crate::picks::BoxPick>,

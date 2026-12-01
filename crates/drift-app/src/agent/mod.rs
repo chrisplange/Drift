@@ -483,3 +483,6 @@ fn new_editor(doc: drift_core::Document) -> Editor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hunt_tests;

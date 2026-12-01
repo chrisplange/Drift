@@ -65,6 +65,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Automatic relations while drawing. `crates/drift-core/src/rules.rs`
 - Status colours: free, fully defined, conflicting. `crates/drift-app/src/commands.rs`
 - The red "N conflicting" pill picks the conflicting relations; redundant ones are marked in the Relations list. `crates/drift-app/src/app/panels.rs`
+- A dimension that would over-define the sketch (new, or a reference made driving) can swap with the driving dimension in its way: the new one drives, the old one becomes a reference, one undo step; or be added as a reference. `crates/drift-edit/src/editor/swap.rs`
 - Clear relations / clear dimensions on the selection. `crates/drift-app/src/commands.rs`
 - Variables and unit-aware expressions; Parameters panel. `crates/drift-core/src/expr.rs`
 - Metric and imperial units. `crates/drift-core/src/units.rs`
@@ -79,6 +80,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Explode walls. `crates/drift-edit/src/walls.rs`
 - Doors, windows and openings in walls. `crates/drift-edit/src/tools/opening.rs`
 - Opening properties in the Inspector. `crates/drift-edit/src/openings_props.rs`
+- Door jambs: a frame at each side of the cut, drawn with the door's symbol; face width and depth set in the Inspector. `crates/drift-edit/src/library/hosted.rs`
 - Wall centrelines display. `crates/drift-app/src/app/wall_ui.rs`
 
 ## Fills and hatches
@@ -103,7 +105,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Sheets
 - Sheets (page layouts). `crates/drift-core/src/sheets.rs`
-- Views on sheets: add by region, crop, align, delete. `crates/drift-app/src/app/views_ui.rs`
+- Views on sheets: add by region, crop, align, delete; duplicate a view with its geometry, notes and dimensions (and its sheet notes and dimensions) in one undo step. `crates/drift-app/src/app/views_ui.rs`, `crates/drift-edit/src/views.rs`
 - Sheet editor and preview. `crates/drift-app/src/app/sheet_editor.rs`
 - Leave items off sheets. `crates/drift-app/src/app/visibility_ui.rs`
 - Notes, leaders and reference dimensions on a sheet (paper space), tied to the model through a view. `crates/drift-core/src/sheet_annotations.rs`

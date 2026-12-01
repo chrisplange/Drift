@@ -207,6 +207,7 @@ fn smoke_trim_two_filled_shapes_into_one() {
         h.state().tool.hint()
     );
     let depth = h.state().drawing.editor.history.undo_depth();
+    let kept = stored_outlines(&h);
     // Across the inner square's left and right sides, then its top and bottom.
     drag(&mut h, DVec2::new(15.0, 25.0), DVec2::new(45.0, 25.0), 6);
     assert_eq!(
@@ -228,9 +229,26 @@ fn smoke_trim_two_filled_shapes_into_one() {
     assert_eq!(h.state().drawing.editor.doc.fills().count(), 1);
     assert!(h.state().drawing.editor.doc.fill(upper).is_some());
     h.state_mut().undo();
+    // Back on the outlines they were attached to, not only found there from their seeds
+    // (#290).
+    assert_eq!(stored_outlines(&h), kept);
     let ed = &mut h.state_mut().drawing.editor;
     assert!(lower.is_some_and(|f| !ed.fill_shapes()[&f].lost));
     assert!(!ed.fill_shapes()[&upper].lost);
+}
+
+/// Each fill's stored boundary and path: what undo must bring back, as the area alone is
+/// found again from the seed (#290).
+fn stored_outlines(
+    h: &Harness<'_, DriftApp>,
+) -> Vec<(FillId, Vec<EntityId>, Option<drift_core::PathId>)> {
+    h.state()
+        .drawing
+        .editor
+        .doc
+        .fills()
+        .map(|(id, f)| (id, f.boundary.clone(), f.path))
+        .collect()
 }
 
 /// A loose line, not picked.

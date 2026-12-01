@@ -225,6 +225,11 @@ pub enum LoadError {
         id: String,
         field: &'static str,
     },
+    /// A field is there but holds a value Drift can't use (a text height of zero, say).
+    InvalidField {
+        id: String,
+        field: &'static str,
+    },
     UnknownConstraint(String),
     DuplicateId(String),
     NonFinite(String),
@@ -246,6 +251,9 @@ impl std::fmt::Display for LoadError {
             LoadError::UnsupportedUnits(u) => write!(f, "unsupported units \"{u}\""),
             LoadError::BadId(id) => write!(f, "invalid entity id \"{id}\""),
             LoadError::MissingField { id, field } => write!(f, "{id} is missing \"{field}\""),
+            LoadError::InvalidField { id, field } => {
+                write!(f, "{id} has an invalid \"{field}\"")
+            }
             LoadError::UnknownConstraint(kind) => write!(f, "unknown constraint type \"{kind}\""),
             LoadError::DuplicateId(id) => write!(f, "duplicate entity id \"{id}\""),
             LoadError::NonFinite(id) => write!(f, "entity {id} has a non-finite value"),

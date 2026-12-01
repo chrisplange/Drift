@@ -171,9 +171,14 @@ impl DriftApp {
                  hold it. Untick to make it drive the geometry again",
             )
             .changed()
-            && let Err(e) = self.drawing.editor.set_driven(id, want)
         {
-            self.set_status(format!("Can't make it driving: it {e}"), true, now);
+            if want {
+                if let Err(e) = self.drawing.editor.set_driven(id, true) {
+                    self.set_status(format!("Can't make it driven: it {e}"), true, now);
+                }
+            } else {
+                self.make_driving(id, now);
+            }
         }
         // Extension lines start past geometry they would run along, unless dragged.
         if self.drawing.editor.doc.extension_starts(id) != [None, None]

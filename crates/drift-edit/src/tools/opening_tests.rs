@@ -967,3 +967,47 @@ fn a_door_draws_its_jambs_and_they_follow_the_wall() {
     assert_eq!(ed.opening_jamb(o), Some(((35.0, false), (150.0, false))));
     assert_eq!(jamb_sides(&ed, o, 1550.0, 150.0), 1);
 }
+
+#[test]
+fn a_door_in_an_arc_wall_has_frames_that_meet_its_cut() {
+    let mut ed = editor();
+    ed.prefs.wall_arc = true;
+    let mut tool = ToolKind::Wall.create();
+    click(&mut ed, tool.as_mut(), v(0.0, 0.0));
+    click(&mut ed, tool.as_mut(), v(4000.0, 0.0));
+    click(&mut ed, tool.as_mut(), v(2000.0, 1000.0));
+    tool.handle(Input::Finish, &mut ed);
+    ed.prefs.wall_arc = false;
+    let w = ed.doc.walls().next().unwrap().0;
+    let o = place(&mut ed, v(2000.0, 1000.0)).expect("a door");
+    assert_eq!(jambs(&ed, w), 2);
+    let op = ed.doc.opening(o).unwrap().clone();
+    let host = ed.opening_host(op.wall, op.seg).unwrap();
+    let (u0, u1) = op.span_on(host.seg.length());
+    let lines = symbol_lines(&ed, o);
+    let ends: Vec<DVec2> = lines.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let ((jw, _), (jd, _)) = ed.opening_jamb(o).unwrap();
+    assert!(jw > 1.0 && (jd - T).abs() < 1e-9);
+    let (l, r) = host.offsets;
+    for u in [u0, u1] {
+        // The wall's cut here is radial: from one face's corner to the other's.
+        let n = host.seg.tangent(u).perp();
+        let (p, q) = (host.seg.at(u) + n * l, host.seg.at(u) + n * r);
+        for c in [p, q] {
+            assert!(
+                ends.iter().any(|e| e.distance(c) < 1e-6),
+                "no frame corner at the cut's corner {c:?}"
+            );
+        }
+        // The frame's inner side: as deep as the wall, parallel to the cut.
+        let d = (q - p).normalize();
+        assert!(
+            lines.iter().any(|(a, b)| {
+                (a.distance(*b) - T).abs() < 1e-6
+                    && d.perp_dot(*b - *a).abs() < 1e-6
+                    && (d.perp_dot(*a - p).abs() - jw).abs() < 1e-6
+            }),
+            "no inner side parallel to the cut at {u}"
+        );
+    }
+}

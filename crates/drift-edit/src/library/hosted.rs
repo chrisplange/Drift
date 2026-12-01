@@ -123,12 +123,19 @@ pub fn symbol(id: &str, width: f64, leaf: f64, wall: f64) -> Vec<(Shape, Appeara
 /// width along the wall, its depth across it, in mm) centred on the wall. The wall's own cut
 /// draws each frame's outer side where the wall is; the frame draws the rest. Only doors have
 /// jambs; a jamb of no width draws nothing.
+///
+/// `cuts` is the way the wall's cut runs at each side (at x = 0, then at the opening's
+/// width), a unit vector in the opening's frame from the face at y = 0 to the other face:
+/// straight across (0, 1) in a straight wall, but radial in a curved one, where the frame's
+/// x axis is the chord. Each frame is drawn square to its cut, its outer side along it, so it
+/// meets the wall's cut at both faces.
 pub fn symbol_with_jambs(
     id: &str,
     width: f64,
     leaf: f64,
     wall: f64,
     jamb: (f64, f64),
+    cuts: [DVec2; 2],
 ) -> Vec<(Shape, Appearance)> {
     let door = family(id).is_some_and(|f| f.kind == FamilyKind::Door);
     let (jw, jd) = (jamb.0.clamp(0.0, width / 2.0) / INCH, jamb.1 / INCH);
@@ -137,31 +144,40 @@ pub fn symbol_with_jambs(
     }
     let (w, l, t) = (width / INCH, leaf.clamp(0.0, width) / INCH, wall / INCH);
     let (y0, y1) = ((t - jd) / 2.0, (t + jd) / 2.0);
+    let square = |d: DVec2| d.x.abs() < 1e-9 && d.y > 0.0;
+    let straight = square(cuts[0]) && square(cuts[1]);
     // Bypass leaves' outer ends lie along the frames when they fill the space beside the
     // leaves: the frames draw them, so no curve is drawn twice (#354).
     let f = (w - l) / 2.0;
     let mid = t / 2.0;
-    let frames_ends = (jw - f).abs() < 1e-6
+    let frames_ends = straight
+        && (jw - f).abs() < 1e-6
         && y0 <= mid - doors::INTERIOR_LEAF + 1e-6
         && y1 >= mid + doors::INTERIOR_LEAF - 1e-6;
     let mut s = draw(id, w, l, t, !frames_ends);
     // An exterior door's threshold runs along the outside face: a frame as deep as the wall
-    // leaves its side there to it.
+    // leaves its side there to it (in a straight wall, where the two lie along each other).
     let threshold = id == "door.exterior" && (y1 - t).abs() < 1e-6;
     s.pen(super::Pen::Normal);
-    for (x0, dir) in [(0.0, 1.0), (w, -1.0)] {
-        let xi = x0 + dir * jw;
-        uncovered(&mut s, (xi, y0), (xi, y1));
-        uncovered(&mut s, (x0, y0), (xi, y0));
-        if !threshold {
-            uncovered(&mut s, (x0, y1), (xi, y1));
+    for ((x0, dir), cut) in [(0.0, 1.0), (w, -1.0)].into_iter().zip(cuts) {
+        // A point `a` into the opening from the cut and `y` along it.
+        let d = cut.try_normalize().unwrap_or(DVec2::Y);
+        let e = DVec2::new(d.y, -d.x) * dir;
+        let at = |a: f64, y: f64| {
+            let p = DVec2::new(x0, 0.0) + e * a + d * y;
+            (p.x, p.y)
+        };
+        uncovered(&mut s, at(jw, y0), at(jw, y1));
+        uncovered(&mut s, at(0.0, y0), at(jw, y0));
+        if !(threshold && square(d)) {
+            uncovered(&mut s, at(0.0, y1), at(jw, y1));
         }
         // Past the wall's faces, its outer side (the wall's cut draws it within them).
         if y0 < -1e-6 {
-            uncovered(&mut s, (x0, y0), (x0, 0.0));
+            uncovered(&mut s, at(0.0, y0), at(0.0, 0.0));
         }
         if y1 > t + 1e-6 {
-            uncovered(&mut s, (x0, t), (x0, y1));
+            uncovered(&mut s, at(0.0, t), at(0.0, y1));
         }
     }
     items(s)
@@ -331,7 +347,7 @@ mod tests {
         let f = (w - l) / 2.0;
         for fam in FAMILIES {
             for depth in [t, t + 2.0 * INCH, t - INCH] {
-                let items = symbol_with_jambs(fam.id, w, l, t, (f, depth));
+                let items = symbol_with_jambs(fam.id, w, l, t, (f, depth), [DVec2::Y; 2]);
                 let plain = symbol(fam.id, w, l, t);
                 if fam.kind != FamilyKind::Door {
                     assert_eq!(items, plain, "{}", fam.id);
@@ -364,7 +380,7 @@ mod tests {
             }
             // No width: no jambs.
             assert_eq!(
-                symbol_with_jambs(fam.id, w, l, t, (0.0, t)),
+                symbol_with_jambs(fam.id, w, l, t, (0.0, t), [DVec2::Y; 2]),
                 symbol(fam.id, w, l, t)
             );
         }

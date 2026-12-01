@@ -169,7 +169,21 @@ impl Editor {
             return Vec::new();
         };
         let jamb = op.jamb_on(frame.width, frame.thickness);
-        hosted::symbol_with_jambs(family, frame.width, op.leaf, frame.thickness, jamb)
+        // The way the wall's cut runs at each jamb, in the frame: across a straight wall,
+        // radial in a curved one (the frame's x axis is then the chord).
+        let host = self.opening_host(op.wall, op.seg).map(|h| h.seg);
+        let cut = |x: f64| {
+            let Some(Seg::Arc { center, .. }) = host else {
+                return DVec2::Y;
+            };
+            let Some(r) = (frame.point(DVec2::new(x, 0.0)) - center).try_normalize() else {
+                return DVec2::Y;
+            };
+            let d = DVec2::new(r.dot(frame.x), r.dot(frame.y));
+            if d.y < 0.0 { -d } else { d }
+        };
+        let cuts = [cut(0.0), cut(frame.width)];
+        hosted::symbol_with_jambs(family, frame.width, op.leaf, frame.thickness, jamb, cuts)
             .into_iter()
             .filter_map(|(s, look)| Some((frame.shape(&s)?, look)))
             .collect()

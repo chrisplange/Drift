@@ -3147,7 +3147,7 @@
    "newly_failing": 5,
    "newly_passing": 0,
    "moved": 6,
-   "refusals_differ": 5,
+   "refusals_differ": 7,
    "cases": [
     "linkage-bell-crank e15c long-se: ok -> W",
     "linkage-toggle e8c long-ne: ok -> W",
@@ -3162,10 +3162,10 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "428f7a4",
+    "commit": "9668534",
     "cost": {
-     "solves": 1651682,
-     "refused": 5115,
+     "solves": 1651746,
+     "refused": 5169,
      "cap": 78684
     }
    }
@@ -3175,7 +3175,8 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::ways_round::a_line_kept_equal_is_not_squeezed_round"
+    "drag_props::ways_round::a_line_kept_equal_is_not_squeezed_round",
+    "drag_props::ways_round::a_line_kept_long_by_geometry_is_not_squeezed_round"
    ]
   }
  },
@@ -3218,15 +3219,15 @@
    "cases": [],
    "cost": {
     "solves": 1651536,
-    "refused": 5128,
+    "refused": 5182,
     "cap": 78683
    },
    "shards_broke": [],
    "base": {
-    "commit": "428f7a4",
+    "commit": "9668534",
     "cost": {
-     "solves": 1651682,
-     "refused": 5115,
+     "solves": 1651746,
+     "refused": 5169,
      "cap": 78684
     }
    }
@@ -3286,10 +3287,10 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "428f7a4",
+    "commit": "9668534",
     "cost": {
-     "solves": 1651682,
-     "refused": 5115,
+     "solves": 1651746,
+     "refused": 5169,
      "cap": 78684
     }
    }
@@ -3300,6 +3301,7 @@
    "solver": [],
    "edit": [
     "drag_props::ways_round::a_leg_dragged_past_its_corner_follows_the_pointer",
+    "drag_props::ways_round::a_line_the_analysis_reads_as_kept_still_squeezes_at_pace",
     "drag_props::ways_round::a_pair_the_solve_squeezes_goes_with_the_pointer",
     "drag_props::ways_round::a_second_pair_squeezed_by_the_solve_goes_with_the_pointer"
    ]

@@ -3178,7 +3178,7 @@
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_is_refused_only_on_it"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  },
  "never-grow": {
   "corpus": {
@@ -3392,11 +3392,10 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::seeds::continuity_362_pins_dragged_on_stay_stopped",
     "drag_props::seeds::continuity_362_seed_69"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  },
  "flung-forced-goes": {
   "corpus": {
@@ -3452,14 +3451,17 @@
    "finished": true,
    "solver": [],
    "edit": [
+    "drag_props::held_shapes::a_lever_carrying_a_line_goes_frame_after_frame",
     "drag_props::held_shapes::a_lever_carrying_a_line_still_goes_at_any_advantage",
     "drag_props::held_shapes::a_lever_still_goes_at_any_advantage",
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings",
     "drag_props::held_shapes::an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail",
-    "drag_props::held_shapes::an_unsettled_start_holds_for_its_first_hundredth_then_goes"
+    "drag_props::held_shapes::an_unsettled_start_holds_for_its_first_hundredth_then_goes",
+    "drag_props::seeds::continuity_362_forced_swings_go_after_a_refused_fling",
+    "drag_props::seeds::continuity_362_typed_moves_are_judged_as_frames"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  },
  "refused-again": {
   "corpus": {
@@ -3950,12 +3952,12 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::seeds::continuity_362_pins_dragged_on_stay_stopped",
     "drag_props::seeds::continuity_362_seed_144",
-    "drag_props::seeds::continuity_362_seed_309"
+    "drag_props::seeds::continuity_362_seed_309",
+    "drag_props::seeds::continuity_362_typed_moves_are_judged_as_frames"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  },
  "flung-turn-stop": {
   "corpus": {
@@ -4012,10 +4014,11 @@
    "solver": [],
    "edit": [
     "drag_props::seeds::continuity_362_seed_188",
-    "drag_props::seeds::continuity_362_seed_400"
+    "drag_props::seeds::continuity_362_seed_400",
+    "drag_props::seeds::continuity_362_typed_moves_are_judged_as_frames"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  },
  "flung-check-settles": {
   "corpus": {
@@ -4074,7 +4077,66 @@
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
+ },
+ "flung-check-band": {
+  "corpus": {
+   "drags": 9580,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 0,
+   "refusals_differ": 0,
+   "cases": [],
+   "cost": {
+    "solves": 1651536,
+    "refused": 5092,
+    "cap": 78683
+   },
+   "shards_broke": [],
+   "base_cost": {
+    "solves": 1651536,
+    "refused": 5092,
+    "cap": 78683
+   }
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::held_shapes::a_lever_carrying_a_line_goes_frame_after_frame"
+   ]
+  },
+  "at": "e06a05a"
  },
  "flung-stays-stopped": {
   "corpus": {
@@ -4130,9 +4192,9 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::seeds::continuity_362_pins_dragged_on_stay_stopped"
+    "drag_props::seeds::continuity_362_a_refused_fling_stays_refused"
    ]
   },
-  "at": "e199598 (crates as committed; docs and ledger scripts being edited)"
+  "at": "e06a05a"
  }
 }

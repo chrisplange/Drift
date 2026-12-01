@@ -578,13 +578,11 @@ fn moving_hatches_over_each_other_moves_only_their_own_curves() {
 }
 
 /// A large import (thousands of curves, hundreds of fills, a lot of them crossed by long
-/// grid lines) commits and finds its fills' areas in moments: each fill's area is looked up,
-/// not found by going through every area, or every curve of the drawing (#84: a big PDF
-/// took minutes).
-#[test]
-// Flaky: a wall-clock budget; fails when the machine is busy (quarantine.yml runs it).
-#[ignore = "flaky: #368"]
-fn large_import_commits_quickly() {
+/// grid lines) committed, with its fills' areas found. Returns how long the commit and the
+/// finding took; the budget for that is the ignored baseline
+/// `perf_tests::perf_large_import_commit_budget` (#84: a big PDF took minutes), since a
+/// wall-clock assert fails whenever the machine is busy (#368).
+pub(crate) fn large_import_committed() -> std::time::Duration {
     let import = crate::perf_tests::sheet_import(900, 2);
     let mut ed = Editor::new(Document::new());
     ed.doc.begin();
@@ -597,11 +595,15 @@ fn large_import_commits_quickly() {
     assert!(shapes.values().all(|s| !s.lost));
     // Fills the import made across its grid lines aren't flagged as divided.
     assert!(ed.doc.fills().all(|(_, f)| !f.divided));
+    took
+}
+
+/// A large import commits with every fill's area found and none flagged as divided. (Its
+/// time budget is the ignored baseline `perf_large_import_commit_budget`.)
+#[test]
+fn large_import_commits_with_its_fills_found() {
+    let took = large_import_committed();
     println!("large import committed in {took:?}");
-    assert!(
-        took < std::time::Duration::from_secs(10),
-        "committing the import took {took:?}"
-    );
 }
 
 /// A 100 × 100 square and, drawn on its own, a 50 × 50 square in its top right corner, so
@@ -2347,12 +2349,12 @@ fn restyling_an_old_area_fill_leaves_it_an_area_fill() {
 }
 
 /// Review of the #202 rework: a drawing of 1000 filled rectangles, all moved at once (which
-/// makes them all shapes), commits in moments, and so do later edits: shapes the edit didn't
-/// touch aren't found again, and nothing is found over the whole drawing per shape.
-#[test]
-// Flaky: a wall-clock budget; fails when the machine is busy (quarantine.yml runs it).
-#[ignore = "flaky: #368"]
-fn many_filled_rectangles_made_shapes_commit_quickly() {
+/// makes them all shapes), then a later edit away from them. Returns how long the move's
+/// commit and the later edit's commit took; their budgets (shapes the edit didn't touch
+/// aren't found again, nothing is found over the whole drawing per shape) are the ignored
+/// baseline `perf_tests::perf_many_filled_rectangles_commit_budget`, since a wall-clock
+/// assert fails whenever the machine is busy (#368).
+pub(crate) fn many_filled_rectangles_made_shapes() -> (std::time::Duration, std::time::Duration) {
     let mut doc = Document::new();
     for k in 0..1000 {
         let (x0, y0) = ((k % 40) as f64 * 50.0, (k / 40) as f64 * 50.0);
@@ -2398,10 +2400,23 @@ fn many_filled_rectangles_made_shapes_commit_quickly() {
     ed.doc.add_line(p, q).unwrap();
     assert!(ed.commit("Line"));
     let small = t.elapsed();
+    // The later edit leaves every rectangle a shape that keeps its outline.
+    assert_eq!(
+        ed.doc.fills().filter(|(_, f)| f.path.is_some()).count(),
+        1000
+    );
+    let shapes = ed.fill_shapes();
+    assert!(shapes.values().all(|s| !s.lost));
+    (moved, small)
+}
+
+/// 1000 filled rectangles moved at once all become shapes, and stay so through a later
+/// edit. (The commit-time budgets are the ignored baseline
+/// `perf_many_filled_rectangles_commit_budget`.)
+#[test]
+fn many_filled_rectangles_moved_at_once_become_shapes() {
+    let (moved, small) = many_filled_rectangles_made_shapes();
     println!("1000 rectangles: moved {moved:?}, a later edit {small:?}");
-    // (Debug build; it took 8 s and 3.7 s before.)
-    assert!(moved < std::time::Duration::from_secs(4), "{moved:?}");
-    assert!(small < std::time::Duration::from_secs(2), "{small:?}");
 }
 
 /// A drag moving fills' outlines and everything round them as one moves the fills along,

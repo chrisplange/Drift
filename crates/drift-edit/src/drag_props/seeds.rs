@@ -2998,7 +2998,10 @@ fn seed_362_144() -> (Plan, Pick, DVec2) {
 /// where the frame left the arc swings it the same way, so the swing is forced and goes, as
 /// the owner's rulings of 2026-11-19 and 11-30 say forced swings do. The property excuses a
 /// forced swing only where one dragged point lands. (`small_drag_is_continuous_heavy`, seed
-/// 146.)
+/// 146.) In frames of a quarter of this offset the first two throw the line's far end 3.75 and
+/// 12 where the solve from the start, landed on the same places, doesn't move it, and are
+/// refused; the third swings it 22.5, forced, and goes
+/// (`continuity_362_forced_swings_go_after_a_refused_fling`).
 #[test]
 #[ignore = "known failure: #362 (a forced swing in a move of curves that doesn't land; the owner's rulings let it go)"]
 fn continuity_362_seed_146() {

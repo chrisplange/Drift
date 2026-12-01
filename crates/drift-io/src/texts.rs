@@ -77,8 +77,12 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
         id: r.id.clone(),
         field,
     };
+    let invalid = |field: &'static str| LoadError::InvalidField {
+        id: r.id.clone(),
+        field,
+    };
     if !(r.height > 0.0 && r.height.is_finite()) {
-        return Err(bad("height"));
+        return Err(invalid("height"));
     }
     let at = DVec2::from_array(r.at);
     if !at.is_finite() || !r.angle.is_finite() {
@@ -100,13 +104,13 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
     };
     if let Some(spacing) = r.spacing {
         if !(spacing.is_finite() && spacing > 0.0) {
-            return Err(bad("spacing"));
+            return Err(invalid("spacing"));
         }
         text.spacing = spacing;
     }
     if let Some(wrap) = r.wrap {
         if !(wrap.is_finite() && wrap > 0.0) {
-            return Err(bad("wrap"));
+            return Err(invalid("wrap"));
         }
         text.wrap = Some(wrap);
     }
@@ -118,10 +122,11 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
     Ok((id, text))
 }
 
-#[cfg(all(test, not(feature = "demo")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "demo"))]
     #[test]
     fn bold_and_italic_are_kept_and_left_out_when_off() {
         let mut t = SketchText::new("A", DVec2::ZERO, 3.0);
@@ -145,5 +150,33 @@ mod tests {
         .unwrap()
         .1;
         assert!(only_italic.italic && !only_italic.bold);
+    }
+
+    fn record(height: f64) -> TextRecord {
+        TextRecord {
+            id: "t1".into(),
+            text: "A".into(),
+            at: [0.0, 0.0],
+            height,
+            angle: 0.0,
+            font: TextFont::Sans.name(),
+            align: None,
+            spacing: None,
+            wrap: None,
+            layer: None,
+            color: None,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    /// A height that is there but unusable is called invalid, not missing (#568).
+    #[test]
+    fn a_bad_height_is_invalid_not_missing() {
+        for h in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = parse_text(record(h)).unwrap_err();
+            assert_eq!(err.to_string(), "t1 has an invalid \"height\"", "{h}");
+        }
+        assert!(parse_text(record(2.5)).is_ok());
     }
 }

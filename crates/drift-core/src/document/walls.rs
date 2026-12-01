@@ -167,6 +167,10 @@ impl Document {
         if !(o.width > 0.0 && o.width.is_finite() && o.leaf.is_finite() && o.height.is_finite()) {
             return Err(DocumentError::InvalidValue);
         }
+        let jamb_ok = |v: Option<f64>| v.is_none_or(|v| v.is_finite() && v >= 0.0);
+        if !jamb_ok(o.jamb_width) || !jamb_ok(o.jamb_depth) {
+            return Err(DocumentError::InvalidValue);
+        }
         if let crate::OpeningAt::From { offset, .. } = o.at
             && !offset.is_finite()
         {

@@ -72,11 +72,6 @@ const TURNED_PACE: f64 = 4.0;
 const NEARLY_SHUT: f64 = 0.01;
 const NEARLY_SHUT_MM: f64 = 5.0;
 
-/// How much shorter [`Editor::length_kept`] asks a line to be, of its length, to see whether
-/// the drawing lets its length change at all (#344): a step far inside any fold of an ordinary
-/// sketch, and far outside the solver's tolerance.
-const KEPT_PROBE: f64 = 0.05;
-
 /// How far, as a share of its size, a part's points may be from one turn and shift of where the
 /// last frame left them for the part to have moved whole (see `Editor::moved_rigidly`): far
 /// above what a solve leaves kept lengths off by, far below a line turned end for end.
@@ -350,24 +345,16 @@ struct DragPart {
 /// ends of each line, how long each was, and the signed turn from the first line's direction
 /// to the second's (radians, in (-π, π]). The relation's equation is met either way round
 /// (#344): the drag keeps the way round it found (see [`Editor::turns_pair`]), or the way round
-/// a squeeze at the pointer's pace left it.
+/// a turn at the pointer's pace left it.
 #[derive(Clone)]
 struct HeldPair {
     a: (EntityId, EntityId),
     b: (EntityId, EntityId),
     lengths: (f64, f64),
     /// The way round the drag keeps: as the drag found it, then as the last frame that went
-    /// with both lines open left it (a frame that squeezed a line of the pair through no length
-    /// at the pointer's pace turns it, see [`Editor::turns_pair`]).
+    /// with both lines open left it (a frame that turned a line of the pair at the pointer's
+    /// pace turns it, see [`Editor::turns_pair`]).
     turn: std::cell::Cell<f64>,
-    /// Whether each line can be squeezed through no length at all: not where its length is kept
-    /// (a Distance between its own ends, both ends fixed, or an Equal to a line kept so), so that
-    /// a turn of it is only ever a turn end for end. A length kept some other way (on a circle
-    /// of kept radius about its other end, by a horizontal distance, Equal to such a line, a
-    /// triangle of kept sides) is found by [`Editor::length_kept`] when a frame would first be
-    /// read as squeezing it, and remembered here for the rest of the drag (`None`: not yet
-    /// asked).
-    squeezable: [std::cell::Cell<Option<bool>>; 2],
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -688,10 +675,11 @@ impl Editor {
             });
             let turns = ok && self.turns_held_shape(part, &now, delta.length(), stopped);
             turned_now |= turns;
-            // (A pair turned round from the way the drag keeps is refused, but for a squeeze at
-            // the pointer's pace: see `turns_pair`.)
+            // (A pair turned round from the way the drag keeps is refused where it was flung,
+            // judged by the pointer's move since the last frame that went, never held after a
+            // stop: see `turns_pair`.)
             let turned_pair = if ok && !turns {
-                self.turns_pair(part, &now, delta.length(), stopped, lowering.as_ref())
+                self.turns_pair(part, &now, delta.length())
                     .map(|p| [p.a, p.b])
             } else {
                 None
@@ -715,9 +703,7 @@ impl Editor {
                 turned_now |= turns;
                 ok = ok
                     && !turns
-                    && self
-                        .turns_pair(part, &now, delta.length(), stopped, lowering.as_ref())
-                        .is_none()
+                    && self.turns_pair(part, &now, delta.length()).is_none()
                     && self.kept_lengths(lines, &now);
                 from_last_now |= ok;
             }
@@ -1212,8 +1198,6 @@ impl Editor {
         }
         let mut coincident = Vec::new();
         let mut pairs = Vec::new();
-        let mut held_lengths = HashSet::new();
-        let mut equal = Vec::new();
         for (_, c) in part
             .constraints
             .iter()
@@ -1229,10 +1213,6 @@ impl Editor {
                 Constraint::Parallel { a, b }
                 | Constraint::Perpendicular { a, b }
                 | Constraint::Angle { a, b, .. } => pairs.push((a, b)),
-                Constraint::Distance { a, b, value } if value > NO_WAY_ROUND => {
-                    held_lengths.insert((a.min(b), a.max(b)));
-                }
-                Constraint::Equal { a, b } => equal.push((a, b)),
                 _ => {}
             }
         }
@@ -1257,31 +1237,6 @@ impl Editor {
             Some(EntityKind::Line { a, b }) => Some((a, b)),
             _ => None,
         };
-        let key = |(p, q): (EntityId, EntityId)| (p.min(q), p.max(q));
-        // (Lengths kept: a Distance between a line's own ends, a line whose ends are both fixed,
-        // and a line an Equal ties to a kept one. Such a line only ever turns end for end, never
-        // squeezed through no length: see `HeldPair::squeezable`.)
-        let pinned = |p: EntityId| fixed.get(&p) == Some(&[true, true]);
-        for line in part.scope.iter().filter_map(|&id| ends(id)) {
-            if pinned(line.0) && pinned(line.1) {
-                held_lengths.insert(key(line));
-            }
-        }
-        let equal: Vec<_> = equal
-            .into_iter()
-            .filter_map(|(a, b)| Some((key(ends(a)?), key(ends(b)?))))
-            .collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &(a, b) in &equal {
-                if held_lengths.contains(&a) != held_lengths.contains(&b) {
-                    held_lengths.insert(a);
-                    held_lengths.insert(b);
-                    changed = true;
-                }
-            }
-        }
         part.pairs = pairs
             .into_iter()
             .filter_map(|(la, lb)| {
@@ -1293,10 +1248,6 @@ impl Editor {
                     b,
                     lengths: (u.length(), v.length()),
                     turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
-                    // (`None`: not kept that way, maybe some other: see `length_kept`.)
-                    squeezable: [a, b].map(|l| {
-                        std::cell::Cell::new((held_lengths.contains(&key(l))).then_some(false))
-                    }),
                 })
             })
             .collect();
@@ -1636,48 +1587,47 @@ impl Editor {
     }
 
     /// Whether this frame turned one of `part`'s Parallel, Perpendicular or Angle pairs
-    /// ([`DragPart::pairs`]) the other way round (#344): the signed turn from its first line
-    /// to its second more than a quarter turn from the way round the drag keeps
-    /// ([`HeldPair::turn`]). The relation's equation (the sine of the angle error) is met at the
-    /// angle and half a turn from it, so a solve may reach the pointer by turning a line of the
-    /// pair end for end and meet every row: the binding drag rule stops the drag at the last
-    /// frame that keeps it instead, unless the frame tried once more from the last frame's
-    /// shape swings the pair round whole ([`drag_from_last`](Self::drag_from_last)).
+    /// ([`DragPart::pairs`]) the other way round faster than the pointer's pace (#344): the
+    /// signed turn from its first line to its second more than a quarter turn from the way round
+    /// the drag keeps ([`HeldPair::turn`]), and flung. The relation's equation (the sine of the
+    /// angle error) is met at the angle and half a turn from it, so a solve may reach the pointer
+    /// by turning a line of the pair end for end and meet every row: the binding drag rule
+    /// refuses such a frame, unless the frame tried once more from the last frame's shape swings
+    /// the pair round whole ([`drag_from_last`](Self::drag_from_last)).
     ///
-    /// A pair turned by a line of it squeezed through no length at the pointer's pace is not
-    /// turned (the owner's ruling on #344, as #526 rules for a single line: see
-    /// [`turns_held_shape`](Self::turns_held_shape)): against the last frame that went (`last`),
-    /// the line points the other way (or had no way round left there), the vector between its
-    /// ends changed by no more than [`TURNED_PACE`] times the pointer's move `pace`, and its
-    /// length is not one the drawing keeps, however it keeps it ([`HeldPair::squeezable`],
-    /// [`length_kept`](Self::length_kept)): such a line only ever turns end for end. Right after a refused frame (`stopped`), at any pace, but
-    /// a line [`NEARLY_SHUT`] still by pace, as for a held line. Only a squeeze flung past that
-    /// pace stops the drag. The pair then goes on the way round the squeeze left it
+    /// Judged by pace alone, frame by frame against the last frame that went (`last`), as #526
+    /// judges a single line (see [`turns_held_shape`](Self::turns_held_shape)): a pair turned by
+    /// a line of it that points the other way (or had no way round left there), the vector
+    /// between its ends changed by no more than [`TURNED_PACE`] times the pointer's move since
+    /// that frame (`pace`), was turned at the pointer's pace, and goes, whether the line was
+    /// squeezed through no length or, its length kept, turned end for end (the owner's rulings 1
+    /// and 2 of 2026-12-01). Only a turn flung past that pace is refused. Nothing holds the stop
+    /// for a pair, as #526's rule holds it for a single line: after a refused frame, the pointer's
+    /// move since the last frame that went is the pace, so the next frame that turns the pair at
+    /// that pace goes. The pair then goes on the way round the frame left it
     /// ([`keep_pair_turns`](Self::keep_pair_turns)).
     ///
     /// A pair's turn is the same wherever the part is moved or turned to, so a move about a
     /// corner or a part turned whole is not read as a flip, and a frame that puts the part back
-    /// where the drag found it ([`at_its_start`](Self::at_its_start)) always goes. Dragged
-    /// lines and held ones alike. Not where a line of the pair has no way round left
+    /// where the drag found it ([`at_its_start`](Self::at_its_start)) always goes, at any pace.
+    /// Dragged lines and held ones alike. Not where a line of the pair has no way round left
     /// ([`NO_WAY_ROUND`], [`SQUEEZED_SHUT`] of its length as the drag began).
     ///
     /// Not for a move to a typed place ([`Editor::drag_to`]: a nudge, typed coordinates, a
     /// typed angle, the AI link) or by a typed offset ([`Editor::as_typed`]), which may name a
     /// place the other way round outright. Not for a move of curves in a part nothing pins
-    /// ([`DragPart::unpinned`]) either (the owner's ruling 2 on #344 keeps this exemption): there
-    /// the minimum-change steps may reach the pointer only by turning the pair, and refusing the
-    /// frame, or trying it from the last frame's shape, stops a free move that must go
-    /// (`free_move_is_accepted`, seeds 4, 7, 11, 12, 15). Carrying what the dragged curves hold
-    /// along by the pointer's way instead kept every pair and every bar level, but jumped the
-    /// carried points by the whole drag so far on the frame it began, where the solve had
-    /// squeezed a line through at the pointer's pace on main: it was taken out (review of #344).
+    /// ([`DragPart::unpinned`]) either, a standing exemption (the owner's ruling 5 of 2026-12-01
+    /// on #344): there the minimum-change steps may reach the pointer only by turning the pair,
+    /// and such a move may turn it (`free_move_is_accepted`, seeds 4, 7, 11, 12, 15). No sketcher
+    /// was found moving the rest of a part to keep a pair's way round; carrying what the dragged
+    /// curves hold along by the pointer's way kept every pair, but jumped the carried points by
+    /// the whole drag so far on the frame it began (review of #344), and the whole-part slide
+    /// stays rejected.
     fn turns_pair<'p>(
         &self,
         part: &'p DragPart,
         last: &Geometry,
         pace: f64,
-        stopped: Option<f64>,
-        lowering: Option<&Rc<drift_solver::Lowering>>,
     ) -> Option<&'p HeldPair> {
         if self.drag_to_a_place
             || self.typed_move
@@ -1706,111 +1656,26 @@ impl Editor {
             if ((turn - pair.turn.get() + PI).rem_euclid(TAU) - PI).abs() <= FRAC_PI_2 {
                 return false;
             }
-            // (Squeezed through no length at the pointer's pace: see above.)
-            let squeezed = |(a, b): (EntityId, EntityId), now: DVec2, began: f64| {
+            // (Turned at the pointer's pace: see above.)
+            let at_pace = |(a, b): (EntityId, EntityId), now: DVec2, began: f64| {
                 let (Some(la), Some(lb)) = (was(a), was(b)) else {
                     return false;
                 };
                 let before = lb - la;
                 let reversed = before.dot(now) < 0.0 || before.length() <= shut(began);
-                let least = before.length().min(now.length());
-                let nearly = least < (NEARLY_SHUT * began).min(NEARLY_SHUT_MM);
-                let fast = |pace: f64| before.distance(now) > TURNED_PACE * pace;
-                let flung = match stopped {
-                    Some(step) if nearly => fast(step),
-                    Some(_) => true,
-                    None => fast(pace),
-                };
-                reversed && !flung
+                reversed && before.distance(now) <= TURNED_PACE * pace
             };
-            // (Asked of the drawing only for a line the frame would otherwise read as squeezed,
-            // and once a drag: see `HeldPair::squeezable`.)
-            let squeezable = |i: usize, line: (EntityId, EntityId)| {
-                let known = pair.squeezable[i].get();
-                known.unwrap_or_else(|| {
-                    let can = !self.length_kept(part, line, lowering);
-                    pair.squeezable[i].set(Some(can));
-                    can
-                })
-            };
-            let squeeze = !ablation::off(Switch::PairSqueezeAtPace)
-                && ((squeezed(pair.a, u, pair.lengths.0) && squeezable(0, pair.a))
-                    || (squeezed(pair.b, v, pair.lengths.1) && squeezable(1, pair.b)));
-            !squeeze
+            let goes = !ablation::off(Switch::PairSqueezeAtPace)
+                && (at_pace(pair.a, u, pair.lengths.0) || at_pace(pair.b, v, pair.lengths.1));
+            !goes
         })
-    }
-
-    /// Whether the drawing keeps the length of the line from `a` to `b` in `part`, however it
-    /// keeps it (#344): as the drag found the part, a Distance between the line's ends at its
-    /// length adds nothing to it (the part's degrees of freedom the same with it as without, by
-    /// the solver's own rank analysis), and the relations can't be met with the line a little
-    /// shorter ([`KEPT_PROBE`] of its length off, solved on a copy of the drawing; nothing the
-    /// pointer asks is in either). Such a line only ever turns end for end, so a frame that turns
-    /// a pair by it is never a squeeze at the pointer's pace (see [`turns_pair`](Self::turns_pair)).
-    ///
-    /// Both, since neither alone is enough: the rank analysis reads a freedom less than there is
-    /// in some drawings (an L section whose thicknesses an Equal ties, its corner read fully
-    /// defined), and a solve may fail to shorten a line for reasons of its own. Asked at most
-    /// once a line a drag, and only where a frame would otherwise read the line as squeezed: a
-    /// pair turned round, the line reversed at the pointer's pace.
-    fn length_kept(
-        &self,
-        part: &DragPart,
-        (a, b): (EntityId, EntityId),
-        lowering: Option<&Rc<drift_solver::Lowering>>,
-    ) -> bool {
-        let start = &part.start;
-        let at = |id: EntityId| {
-            start
-                .points
-                .iter()
-                .find(|&&(p, _)| p == id)
-                .map(|&(_, p)| p)
-        };
-        let (Some(pa), Some(pb)) = (at(a), at(b)) else {
-            return false;
-        };
-        let length = pa.distance(pb);
-        let options = SolveOptions {
-            analyze: true,
-            scope: Some(part.scope.clone()),
-            lowering: lowering.cloned(),
-            ..Default::default()
-        };
-        // (As the drag found the part: the shape drawn, not a pose a frame solved to.)
-        let mut doc = self.doc.clone();
-        for &(id, p) in &start.points {
-            let _ = doc.set_point(id, p);
-        }
-        for &(id, r) in &start.circles {
-            let _ = doc.set_radius(id, r);
-        }
-        let with = |value: f64, analyze: bool| {
-            let mut doc = doc.clone();
-            doc.add_constraint(Constraint::Distance { a, b, value })
-                .ok()?;
-            let options = SolveOptions {
-                analyze,
-                ..options.clone()
-            };
-            Some(drift_solver::solve(&mut doc, &options))
-        };
-        let Some(free) = drift_solver::solve(&mut doc.clone(), &options).dof else {
-            return false;
-        };
-        let Some(dependent) = with(length, true).map(|r| r.dof == Some(free)) else {
-            return false;
-        };
-        dependent
-            && with(length * (1.0 - KEPT_PROBE), false)
-                .is_some_and(|r| !r.converged || !r.conflicts.is_empty())
     }
 
     /// After a frame that went: each pair of `parts` with both its lines open
     /// ([`turns_pair`](Self::turns_pair)'s test) goes on the way round the frame left it, the
-    /// way round it kept, or the one a squeeze at the pointer's pace turned it to (#344).
+    /// way round it kept, or the one a turn at the pointer's pace turned it to (#344).
     fn keep_pair_turns(&self, parts: &[DragPart]) {
-        // (Not a part nothing pins: never judged, see `turns_pair`.)
+        // (Not a part nothing pins: never judged, a standing exemption, see `turns_pair`.)
         for pair in parts.iter().filter(|p| !p.unpinned).flat_map(|p| &p.pairs) {
             let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
                 continue;
@@ -1971,7 +1836,11 @@ impl Editor {
     /// went (`last`) left them, to within [`RIGID`] of their length: the pair was swung round
     /// whole by [`drag_from_last`](Self::drag_from_last), as a crank carries its arms round.
     /// Where a line of it was squeezed or stretched instead (a leg dragged past its corner, a
-    /// free line pushed past its end, its far end flung ahead), the drag stops (#344).
+    /// free line pushed past its end, its far end flung ahead), the drag stops (#344; ruling 3
+    /// of 2026-11-30, kept as built by the rulings of 2026-12-01): a rod's end swung along its
+    /// circle, the try squeezing the pair's line to a tenth in one frame where the try from the
+    /// start flung it round (`a_retry_that_squeezes_its_pair_stops`). A turn at the pointer's
+    /// pace never comes here: it goes from the start (see [`turns_pair`](Self::turns_pair)).
     fn kept_lengths(&self, lines: [(EntityId, EntityId); 2], last: &Geometry) -> bool {
         let was = |id: EntityId| {
             last.points
@@ -1988,7 +1857,7 @@ impl Editor {
         })
     }
 
-    /// A frame that turned a pair round ([`turns_pair`](Self::turns_pair)) tried once more
+    /// A frame that flung a pair round ([`turns_pair`](Self::turns_pair)) tried once more
     /// from where the last frame that went left the part (`last`, at offset `went` from the
     /// drag's start), its dragged points aimed at the pointer from where that frame left them
     /// (by the pointer's move since, `to - went`, where it landed them on it), in one solve (in

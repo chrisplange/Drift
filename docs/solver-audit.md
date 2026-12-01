@@ -653,6 +653,23 @@ against the one before):
   analysis reading a landing as collapsed or redundant at a special configuration), it is
   solved again exactly as before (`SolveOptions::shapes_as_before`), as #333 falls back for the
   active element.
+- **A typed size keeps held radii (#522).** A radius is only a preference in an edit's solve,
+  so a typed size could grow one where the sketch followed with it held (an angle typed beside
+  a round whose far end is fixed grew R8 to 16 / 21 / 22 mm). `Editor::hold_held_rounds` now
+  checks every typed-size solve (`solve_typed_size_turned`, and `set_size` when no dimension
+  exists yet) for rounds that grew by more than one part in a million and that nothing lets
+  grow: not named by the size, not sized by a driving Radius, Diameter or FixRadius, not made
+  by a wall, opening or offset. It solves the size again from the start with those radii
+  pinned where they were (pins for that solve alone), pinning any round the retry grows too,
+  up to `HOLD_TRIES` (3) times. A pinned solve that lands stands. Pins that conflict or add
+  nothing mean the size sets the radius through the relations (a slot's width, Equal circles,
+  an arc's own chord past its diameter): the first solve stands. A pinned solve that lands
+  only by flinging, collapsing or flipping a side (`flung_a_line`, `FLUNG` = 3× a line's
+  length), or still grows a round after the last try, is refused, with the sketch, dimension
+  and undo history unchanged. Tests: `kept_shapes_tests::a_typed_angle_beside_a_held_round_keeps_its_radius`
+  and the rest of #522's set there, and `tools::tests::a_slots_width_typed_again_resizes_its_ends`.
+  Not covered: variable and slider edits (a plain `solve_commit`, which can still grow R8 to
+  8.0008), relation adding, and a point's typed position.
 - **Paths.** Every edit's solve keeps shapes: `commit` (so every tool, MCP call, script and
   Build Geometry edit), relation adding (`add_constraints`, `add_picked_constraints`, typed
   sizes), dimension and variable edits, and the solve on opening a drawing. Drag-like solves

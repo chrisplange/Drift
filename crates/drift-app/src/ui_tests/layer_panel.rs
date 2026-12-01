@@ -349,10 +349,14 @@ fn rows_the_filter_hides_are_let_go_and_take_no_change() {
     assert!(!h.state().drawing.layer_list.picked.contains(&door));
     let at = control(&h, "A-WALL stroke color");
     click(&mut h, at, EguiModifiers::NONE);
-    h.get_by_label("#0090FF").click();
+    h.get_by_label("Swatch group").click();
+    h.run();
+    h.get_by_label("Accents").click();
+    h.run();
+    h.get_by_label("Azure #3A86FF").click();
     h.run();
     h.run();
-    assert_eq!(layer(&h, wall).color, Some(Rgb([0x00, 0x90, 0xff])));
+    assert_eq!(layer(&h, wall).color, Some(Rgb([0x3a, 0x86, 0xff])));
     assert_eq!(
         layer(&h, door).color,
         None,

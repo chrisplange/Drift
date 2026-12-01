@@ -43,18 +43,8 @@ impl Editor {
         {
             return Some(o.clone());
         }
-        self.ensure_font(&text.font);
-        let contours = drift_draft::outline::Paragraph {
-            text: &text.text,
-            font: &text.font,
-            height: text.height,
-            at: text.at,
-            angle: text.angle,
-            align: text.align,
-            spacing: text.spacing,
-            wrap: text.wrap,
-        }
-        .contours();
+        self.ensure_text_font(&text.font, text.bold);
+        let contours = drift_draft::outline::sketch_paragraph(text).contours();
         let mut bounds: Bounds = contours.iter().flatten().map(Shape::bounds).collect();
         if bounds.is_empty() {
             // Empty or blank text: a cap-height box so it can still be picked.

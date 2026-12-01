@@ -237,18 +237,9 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
         if !s.draws(t.layer, layer) || s.only.is_some_and(|o| !o.texts.contains(&id)) {
             continue;
         }
-        ed.ensure_font(&t.font);
+        ed.ensure_text_font(&t.font, t.bold);
         let pen = pen_for(LineKind::Solid, t.appearance, layer);
-        let paragraph = drift_draft::outline::Paragraph {
-            text: &t.text,
-            font: &t.font,
-            height: t.height,
-            at: t.at,
-            angle: t.angle,
-            align: t.align,
-            spacing: t.spacing,
-            wrap: t.wrap,
-        };
+        let paragraph = drift_draft::outline::sketch_paragraph(t);
         for (line, start) in paragraph.lines() {
             let line = line.trim_end().to_owned();
             if line.is_empty() {
@@ -260,7 +251,7 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
                 angle: t.angle.to_radians(),
                 align: Align::Left,
                 text: line,
-                style: Default::default(),
+                style: paragraph.style,
                 font: Some(t.font.clone()),
             };
             d.items.push(item(&layer.name, pen, prim, s.clip));
@@ -1604,12 +1595,14 @@ pub fn paint_drawing(
                 height,
                 angle,
                 text,
+                style,
                 font: Some(font),
                 ..
             } => {
-                let contours = drift_draft::outline::text_contours(
+                let contours = drift_draft::outline::styled_text_contours(
                     text,
                     font,
+                    *style,
                     *height,
                     *at,
                     angle.to_degrees(),
@@ -1754,7 +1747,7 @@ pub(crate) fn smooth_edges(p: &egui::Painter, rings: Vec<(Vec<Pos2>, bool)>, col
 
 #[cfg(test)]
 mod tests {
-    use drift_core::{Appearance, Document, Fill, Layer, SheetColours, View, Viewport};
+    use drift_core::{Appearance, Document, Fill, Layer, SheetColours, SketchText, View, Viewport};
 
     use super::*;
 
@@ -2182,5 +2175,59 @@ mod tests {
         assert!(dashes >= 3, "{svg}");
         let off = drift_io::svg::write(&sheet(false, SheetColours::Colour));
         assert!(off.matches("stroke-dasharray").count() < dashes);
+    }
+
+    /// A bold, italic sketch text (#502) exports so: its lines carry the style, SVG names
+    /// the weight and slant, DXF slants it, and PDF fills the heavier, leaning letters.
+    #[test]
+    fn bold_and_italic_texts_export_as_set() {
+        let export = |bold: bool, italic: bool| {
+            let mut doc = Document::new();
+            let mut t = SketchText::new("ROOM 101", DVec2::new(10.0, 10.0), 5.0);
+            t.bold = bold;
+            t.italic = italic;
+            doc.add_text(t);
+            let mut ed = Editor::new(doc);
+            model_drawing(&mut ed, &PatternLibrary::default(), &painter())
+        };
+        let styles = |d: &Drawing| -> Vec<drift_draft::page::TextStyle> {
+            d.items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { style, .. } => Some(*style),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (plain, styled) = (export(false, false), export(true, true));
+        assert!(styles(&plain).iter().all(|s| !s.bold && !s.italic));
+        let set = styles(&styled);
+        assert!(!set.is_empty() && set.iter().all(|s| s.bold && s.italic));
+
+        let svg = drift_io::svg::write(&styled);
+        assert!(svg.contains(r#"font-weight="700""#) && svg.contains(r#"font-style="italic""#));
+        assert!(!drift_io::svg::write(&plain).contains("font-weight"));
+
+        let dxf = drift_io::dxf::write(&styled, drift_io::dxf::DxfUnits::MM);
+        assert!(
+            dxf.contains(
+                "
+ 51
+"
+            ),
+            "an oblique angle"
+        );
+        assert!(
+            !drift_io::dxf::write(&plain, drift_io::dxf::DxfUnits::MM).contains(
+                "
+ 51
+"
+            )
+        );
+
+        // In the built-in sans, PDF fills its letters: the bold ones differ from the plain.
+        let pdf = |d: &Drawing| drift_io::pdf::write(std::slice::from_ref(d), "Plan");
+        assert_ne!(pdf(&plain), pdf(&export(true, false)));
+        assert_ne!(pdf(&plain), pdf(&export(false, true)));
     }
 }

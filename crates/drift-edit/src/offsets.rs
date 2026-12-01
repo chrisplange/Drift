@@ -81,15 +81,18 @@ impl Editor {
         ids.iter().all(|id| owners.offset(*id).is_some())
     }
 
-    /// `ids` without offsets' pieces (they follow their source).
+    /// `ids` without what is made from something else, which follows it and is never moved
+    /// itself: offsets' pieces (their source), walls' faces and corners (their centreline)
+    /// and openings' symbols (their wall). Moved, a wall's jamb corners would drag its faces
+    /// off it, which nothing then makes again.
     pub(crate) fn without_offset_pieces(&self, ids: &[EntityId]) -> Vec<EntityId> {
-        if !self.doc.has_offsets() {
+        if !self.doc.has_offsets() && !self.doc.has_walls() {
             return ids.to_vec();
         }
         let owners = self.wall_owners();
         ids.iter()
             .copied()
-            .filter(|id| owners.offset(*id).is_none())
+            .filter(|id| owners.offset(*id).is_none() && !owners.by_wall(*id))
             .collect()
     }
 

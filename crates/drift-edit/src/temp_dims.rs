@@ -3,7 +3,7 @@
 //! diameter or an arc's radius). Typing a value moves the picked curve, the other end
 //! staying put; one can be made permanent; and its far end can be moved to other geometry.
 
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, LineKind, Shape};
+use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, LineKind, Owner, Shape};
 use drift_solver::Param;
 
 use crate::editor::{EditError, Editor};
@@ -58,16 +58,23 @@ impl Editor {
         Some((a, b, self.doc.point(a).ok()?, self.doc.point(b).ok()?))
     }
 
-    /// The single curve temporary dimensions are about: one curve picked, nothing else.
+    /// The single curve temporary dimensions are about: one curve picked, nothing else; or,
+    /// with a wall picked, the segment of its centreline clicked.
     pub fn temp_dims_subject(&self) -> Option<EntityId> {
-        if self.selection.len() != 1
-            || !self.selected_instances.is_empty()
+        if !self.selected_instances.is_empty()
             || !self.selected_fills.is_empty()
             || self.picks_annotations()
             || self.selected_region.is_some()
             || !self.selected_midpoints.is_empty()
         {
             return None;
+        }
+        if self.selection.len() > 1 {
+            let active = self.active()?;
+            let Some(Owner::Centre(w)) = self.wall_owners().get(active) else {
+                return None;
+            };
+            return (self.selection == self.wall_pick_set(w)).then_some(active);
         }
         let id = *self.selection.first()?;
         self.doc.get(id).filter(|e| !e.kind.is_point())?;
@@ -148,15 +155,25 @@ impl Editor {
         let u = (pb - pa) / len;
         let n = u.perp();
         let tol = 1e-9 * (1.0 + len);
-        let visible = |e: &drift_core::Entity| {
-            e.style != LineKind::Construction && self.doc.layer(e.layer).is_none_or(|l| l.visible)
+        // From a wall's centreline, to other centrelines (construction lines, but walls'
+        // own) and lines: not to walls' faces (its own are half its thickness away) or
+        // openings' symbols.
+        let owners = self.wall_owners();
+        let centre = matches!(owners.get(line), Some(Owner::Centre(_)));
+        let visible = |id: EntityId, e: &drift_core::Entity| {
+            (e.style != LineKind::Construction
+                || centre && matches!(owners.get(id), Some(Owner::Centre(_))))
+                && self.doc.layer(e.layer).is_none_or(|l| l.visible)
+        };
+        let skip = |e: EntityId| {
+            centre && matches!(owners.get(e), Some(Owner::Wall(_) | Owner::Opening(..)))
         };
         let mut best: [Option<(EntityId, f64)>; 2] = [None; 2];
         for (other, e) in self.doc.iter() {
             let EntityKind::Line { a: oa, b: ob } = e.kind else {
                 continue;
             };
-            if other == line || [oa, ob].iter().any(|p| *p == a || *p == b) {
+            if other == line || [oa, ob].iter().any(|p| *p == a || *p == b) || skip(other) {
                 continue;
             }
             let (Ok(qa), Ok(qb)) = (self.doc.point(oa), self.doc.point(ob)) else {
@@ -167,7 +184,8 @@ impl Editor {
             }
             let s = (qa - pa).dot(n);
             let (ta, tb) = ((qa - pa).dot(u), (qb - pa).dot(u));
-            if !(ta.max(tb) > tol && ta.min(tb) < len - tol) || s.abs() <= tol || !visible(e) {
+            if !(ta.max(tb) > tol && ta.min(tb) < len - tol) || s.abs() <= tol || !visible(other, e)
+            {
                 continue;
             }
             let k = usize::from(s < 0.0);

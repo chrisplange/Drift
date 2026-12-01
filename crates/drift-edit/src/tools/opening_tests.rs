@@ -2,7 +2,9 @@
 //! width, sliding along the wall, flipping, and what happens to openings when their wall
 //! moves, splits, explodes or goes (docs/walls-design.md §6, §9.3).
 
-use drift_core::{Hand, OpeningAt, OpeningId, Owner, Part, Station, Symbol, WallFace, WallId};
+use drift_core::{
+    Constraint, Hand, OpeningAt, OpeningId, Owner, Part, SegEnd, Station, Symbol, WallFace, WallId,
+};
 use drift_geom::SnapOptions;
 
 use super::*;
@@ -207,8 +209,8 @@ fn an_opening_follows_its_wall_keeping_its_ids() {
         panic!("a jamb line");
     };
     assert!((a.y - (400.0 + T / 2.0)).abs() < 1e-6 || (a.y - (400.0 - T / 2.0)).abs() < 1e-6);
-    // Lengthen the first segment from its start: an opening measured from the start stays
-    // put along the wall.
+    // Lengthen the first segment from its start: the opening stays where it is on the
+    // page, measured from the end that didn't move.
     let (u0, _) = span(&ed, o);
     let start = ed.doc.path(ed.doc.wall(w).unwrap().centre).unwrap().curves[0];
     let EntityKind::Line { a: p0, .. } = ed.doc.get(start).unwrap().kind else {
@@ -218,12 +220,70 @@ fn an_opening_follows_its_wall_keeping_its_ids() {
     assert!(ed.drag(&[p0], v(-500.0, 0.0), &[]));
     ed.commit("Drag");
     assert!(
-        matches!(ed.doc.opening(o).unwrap().at, OpeningAt::From { .. }),
-        "measured from an end"
+        matches!(
+            ed.doc.opening(o).unwrap().at,
+            OpeningAt::From {
+                end: SegEnd::End,
+                ..
+            }
+        ),
+        "measured from the end that stayed"
     );
     let (u0b, _) = span(&ed, o);
-    assert!((u0b - u0).abs() < 1e-6, "{u0} -> {u0b}");
+    assert!((u0b - (u0 + 500.0)).abs() < 1e-6, "{u0} -> {u0b}");
     assert_eq!(ed.doc.opening(o).unwrap().made, made);
+}
+
+/// An opening a dimension measures keeps its measure from the end it is measured from when
+/// that end moves; one with none stays put.
+#[test]
+fn a_dimensioned_opening_follows_its_end_and_others_stay_put() {
+    let mut ed = editor();
+    let w = run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    // Both nearer the wall's end, so both are measured from it.
+    let near = place(&mut ed, v(2300.0, 0.0)).unwrap();
+    let far = place(&mut ed, v(3300.0, 0.0)).unwrap();
+    // A reference dimension from the far door's jamb corner to the wall's end.
+    let line = ed.doc.path(ed.doc.wall(w).unwrap().centre).unwrap().curves[0];
+    let EntityKind::Line { b: p1, .. } = ed.doc.get(line).unwrap().kind else {
+        panic!("a line");
+    };
+    let jamb = ed
+        .doc
+        .wall(w)
+        .unwrap()
+        .made
+        .points
+        .iter()
+        .find(
+            |(k, _)| matches!(k, drift_core::CornerKey::Own(e, _) if e.at == Station::Jamb(far, 1)),
+        )
+        .map(|(_, id)| *id)
+        .unwrap();
+    let value = ed
+        .doc
+        .point(jamb)
+        .unwrap()
+        .distance(ed.doc.point(p1).unwrap());
+    let c = ed
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: jamb,
+            b: p1,
+            value,
+        })
+        .unwrap();
+    ed.doc.set_driven(c, true).unwrap();
+    let (near0, _) = span(&ed, near);
+    let (far0, _) = span(&ed, far);
+    // Shorten the wall from its end by 300.
+    ed.doc.begin();
+    assert!(ed.drag(&[p1], v(-300.0, 0.0), &[]));
+    ed.commit("Drag");
+    let (near1, _) = span(&ed, near);
+    let (far1, _) = span(&ed, far);
+    assert!((near1 - near0).abs() < 1e-6, "near {near0} -> {near1}");
+    assert!((far1 - (far0 - 300.0)).abs() < 1e-6, "far {far0} -> {far1}");
 }
 
 #[test]
@@ -1009,5 +1069,144 @@ fn a_door_in_an_arc_wall_has_frames_that_meet_its_cut() {
             }),
             "no inner side parallel to the cut at {u}"
         );
+    }
+}
+
+/// A click in a room wall's poché picks the wall, and the segment clicked shows its
+/// temporary dimensions: its length, and the distance to the opposite wall's centreline
+/// (not to its own faces).
+#[test]
+fn a_wall_clicked_shows_temporary_dimensions_for_its_segment() {
+    let mut ed = editor();
+    let w = run(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(4000.0, 0.0),
+            v(4000.0, 3000.0),
+            v(0.0, 3000.0),
+            v(0.0, 0.0),
+        ],
+    );
+    let curves = ed.wall_curves(w);
+    assert!(curves.len() >= 4, "{curves:?}");
+    let mut select = ToolKind::Select.create();
+    // In the right wall's poché, between its centreline and its outer face.
+    click(&mut ed, select.as_mut(), v(4000.0 + T * 0.3, 1500.0));
+    assert_eq!(ed.selection, ed.wall_pick_set(w), "the wall is picked");
+    let right = curves
+        .iter()
+        .copied()
+        .find(|c| {
+            let Some(Shape::Line { a, b }) = ed.doc.shape(*c) else {
+                return false;
+            };
+            (a.x - 4000.0).abs() < 1e-6 && (b.x - 4000.0).abs() < 1e-6
+        })
+        .unwrap();
+    assert_eq!(ed.temp_dims_subject(), Some(right));
+    let values: Vec<f64> = ed
+        .temp_dims()
+        .iter()
+        .filter_map(|t| t.measured(&ed))
+        .filter_map(|c| c.value())
+        .collect();
+    assert!(
+        values.iter().any(|v| (v - 3000.0).abs() < 1e-6),
+        "{values:?}"
+    );
+    assert!(
+        values.iter().any(|v| (v - 4000.0).abs() < 1e-6),
+        "{values:?}"
+    );
+    assert!(
+        values.iter().all(|v| (v - T / 2.0).abs() > 1e-6),
+        "not to its own faces: {values:?}"
+    );
+}
+
+/// Moving a picked door, however it was picked (a click, or a box that takes its points and
+/// the wall's jamb corners too), never moves its wall's faces: a nudge or a drag leaves the
+/// wall as it was, and a slide moves the door along it.
+#[test]
+fn moving_a_picked_door_never_breaks_its_wall() {
+    for way in ["nudge", "drag", "slide"] {
+        let mut ed = editor();
+        let w = run(
+            &mut ed,
+            &[
+                v(0.0, 0.0),
+                v(4000.0, 0.0),
+                v(4000.0, 3000.0),
+                v(0.0, 3000.0),
+                v(0.0, 0.0),
+            ],
+        );
+        let o = place(&mut ed, v(2000.0, 0.0)).unwrap();
+        let faces = |ed: &Editor| {
+            let wall = ed.doc.wall(w).unwrap();
+            wall.made
+                .curves
+                .iter()
+                .filter(|(k, _)| k.part != Part::Jamb)
+                .filter_map(|(_, c)| ed.doc.shape(*c))
+                .map(|s| format!("{s:?}"))
+                .collect::<Vec<_>>()
+        };
+        let before = faces(&ed);
+        // As a box round the door picks it: its curves and points, and the jamb corners.
+        let owners = ed.wall_owners();
+        let jambs: Vec<EntityId> = ed
+            .doc
+            .wall(w)
+            .unwrap()
+            .made
+            .points
+            .iter()
+            .filter(|(k, _)| {
+                matches!(k, drift_core::CornerKey::Own(e, _) if matches!(e.at, Station::Jamb(..)))
+            })
+            .map(|(_, id)| *id)
+            .collect();
+        ed.selection = owners
+            .of
+            .iter()
+            .filter(|(_, ow)| matches!(ow, Owner::Opening(x, _) if *x == o))
+            .map(|(id, _)| *id)
+            .chain(jambs)
+            .collect();
+        assert_eq!(ed.opening_moved_alone(), Some(o), "{way}");
+        let (u0, _) = span(&ed, o);
+        match way {
+            "nudge" => {
+                ed.nudge(v(0.0, -800.0));
+            }
+            "drag" => {
+                let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+                ed.doc.begin();
+                ed.drag(&ids, v(0.0, -800.0), &[]);
+                ed.commit("Drag");
+            }
+            _ => {
+                assert!(ed.slide_opening_by(o, v(300.0, -800.0)));
+            }
+        }
+        if way == "slide" {
+            // Its faces stop at its new jambs, still along the wall: none dragged off it.
+            let wall = ed.doc.wall(w).unwrap();
+            for c in wall.made.curves.values() {
+                if let Some(Shape::Line { a, b }) = ed.doc.shape(*c) {
+                    assert!(
+                        (a.x - b.x).abs() < 1e-6 || (a.y - b.y).abs() < 1e-6,
+                        "{way}: a face off its wall {a:?} {b:?}"
+                    );
+                }
+            }
+        } else {
+            assert_eq!(faces(&ed), before, "{way}: the wall's faces stay");
+        }
+        let (u1, _) = span(&ed, o);
+        let moved = if way == "slide" { 300.0 } else { 0.0 };
+        assert!((u1 - u0 - moved).abs() < 1e-6, "{way}: {u0} -> {u1}");
     }
 }

@@ -16,6 +16,8 @@ use drift_edit::tools::{Overlay, ToolKind};
 mod audit;
 /// The sheets and views workflow, step by step.
 mod audit_sheets;
+/// The colour picker's eyedropper on the canvas, and the picker at large sizes.
+mod colour_picker;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
 /// Screenshots for the user guide.

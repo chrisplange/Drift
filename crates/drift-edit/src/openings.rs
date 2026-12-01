@@ -17,6 +17,14 @@ use drift_core::{
 use drift_geom::walls::{Frame, Seg};
 
 use crate::editor::{EditError, Editor};
+
+/// Which of a picked opening's canvas dimensions: its width, or its offset from the nearer
+/// corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningDim {
+    Width,
+    Offset,
+}
 use crate::library::{hosted, sizes};
 
 /// How far an opening keeps from the corners either side (mm): a jamb on a corner would make
@@ -247,6 +255,47 @@ impl Editor {
             .collect()
     }
 
+    /// The one opening a move of the selection moves: everything picked is its symbol (its
+    /// curves and points) or what walls make (which never moves itself), some of it its.
+    /// Such a move slides it along its wall.
+    pub fn opening_moved_alone(&self) -> Option<OpeningId> {
+        if !self.doc.has_openings() || self.selection.is_empty() {
+            return None;
+        }
+        let owners = self.wall_owners();
+        let mut found = None;
+        for id in &self.selection {
+            match owners.opening(*id) {
+                Some(o) if found.is_none_or(|f| f == o) => found = Some(o),
+                Some(_) => return None,
+                None if owners.by_wall(*id) => {}
+                None => return None,
+            }
+        }
+        found
+    }
+
+    /// Slide an opening along its wall by as much of `delta` as runs along it (one undo
+    /// step). Whether it moved.
+    pub fn slide_opening_by(&mut self, o: OpeningId, delta: DVec2) -> bool {
+        let Some(op) = self.doc.opening(o) else {
+            return false;
+        };
+        let (Some(host), Some((u0, u1))) =
+            (self.opening_host(op.wall, op.seg), self.opening_span(o))
+        else {
+            return false;
+        };
+        let along = delta.dot(host.seg.tangent((u0 + u1) / 2.0));
+        self.doc.begin();
+        if along.abs() <= drift_core::tolerance::NEAR || !self.slide_opening(o, u0 + along) {
+            self.doc.rollback();
+            self.sync();
+            return false;
+        }
+        self.commit("Move opening")
+    }
+
     /// The opening an entity is part of (its symbol, or a jamb of its cut).
     pub fn opening_of(&self, id: EntityId) -> Option<OpeningId> {
         if !self.doc.has_openings() {
@@ -349,6 +398,115 @@ impl Editor {
                 n => format!("{n} openings went with their walls"),
             });
         }
+    }
+
+    /// Before walls are made again after their centrelines moved: an opening whose segment
+    /// had one end moved (a wall stretched or turned about its other end) stays where it was,
+    /// measured from the end that didn't move, unless a dimension measures it (that holds it
+    /// from where it is measured). Worked out from where everything was when the edit began,
+    /// so a drag's frames don't drift. A segment moved as a whole, an opening centred or
+    /// resized in this edit, or one with no room left there keeps its own measure.
+    pub(crate) fn keep_openings_in_place(&mut self, on: Option<&BTreeSet<(WallId, u16)>>) {
+        if !self.doc.in_transaction() || !self.doc.has_openings() {
+            return;
+        }
+        let list: Vec<(OpeningId, Opening)> = self
+            .doc
+            .openings()
+            .filter(|(_, o)| on.is_none_or(|s| s.contains(&(o.wall, o.seg))))
+            .map(|(id, o)| (id, o.clone()))
+            .collect();
+        if list.is_empty() {
+            return;
+        }
+        let dimensioned = self.dimensioned_openings();
+        let tol = drift_core::tolerance::NEAR;
+        for (id, op) in list {
+            if dimensioned.contains(&id) || matches!(op.at, OpeningAt::Centred) {
+                continue;
+            }
+            let Some(wall) = self.doc.wall(op.wall) else {
+                continue;
+            };
+            let Ok((segs, points, closed)) = drift_geom::walls::regen::centreline(&self.doc, wall)
+            else {
+                continue;
+            };
+            let k = usize::from(op.seg);
+            let (Some(&Seg::Line { a, b }), Some(&pa)) = (segs.get(k), points.get(k)) else {
+                continue;
+            };
+            let Some(&pb) = points.get(k + 1).or(closed.then(|| &points[0])) else {
+                continue;
+            };
+            let was = |p: EntityId| match self.doc.entity_before_transaction(p).map(|e| e.kind) {
+                Some(drift_core::EntityKind::Point(v)) => Some(v),
+                _ => None,
+            };
+            let (Some(a0), Some(b0)) = (was(pa), was(pb)) else {
+                continue;
+            };
+            let fixed = match (a0.distance(a) > tol, b0.distance(b) > tol) {
+                (false, true) => SegEnd::Start,
+                (true, false) => SegEnd::End,
+                _ => continue,
+            };
+            // Where it was along the segment when the edit began, from the end that stays.
+            let before = self
+                .doc
+                .opening_before_transaction(id)
+                .unwrap_or(op.clone());
+            if before.wall != op.wall || before.seg != op.seg || before.width != op.width {
+                continue;
+            }
+            let len0 = a0.distance(b0);
+            let u0 = before.at.start_on(len0, before.width);
+            let offset = match fixed {
+                SegEnd::Start => u0,
+                SegEnd::End => len0 - u0 - before.width,
+            };
+            if offset < 0.0 || offset + op.width + CLEARANCE > a.distance(b) {
+                continue;
+            }
+            let mut kept = op.clone();
+            kept.at = OpeningAt::From {
+                end: fixed,
+                offset,
+                expr: None,
+            };
+            if kept != op {
+                let _ = self.doc.set_opening(id, kept);
+            }
+        }
+    }
+
+    /// Openings a dimension measures: to a point or curve of its symbol, or to a corner of
+    /// its jambs.
+    fn dimensioned_openings(&self) -> BTreeSet<OpeningId> {
+        let owners = self.wall_owners();
+        let mut jambs: HashMap<EntityId, OpeningId> = HashMap::new();
+        for (_, wall) in self.doc.walls() {
+            for (k, e) in &wall.made.points {
+                let ends: Vec<drift_core::EndKey> = match k {
+                    drift_core::CornerKey::Pair(x, y) | drift_core::CornerKey::PairB(x, y) => {
+                        vec![*x, *y]
+                    }
+                    drift_core::CornerKey::Own(x, _) | drift_core::CornerKey::Node(x) => vec![*x],
+                    _ => Vec::new(),
+                };
+                for end in ends {
+                    if let Station::Jamb(o, _) = end.at {
+                        jambs.insert(*e, o);
+                    }
+                }
+            }
+        }
+        self.doc
+            .constraints()
+            .filter(|(_, c)| c.is_dimension())
+            .flat_map(|(_, c)| c.entities().collect::<Vec<_>>())
+            .filter_map(|e| owners.opening(e).or_else(|| jambs.get(&e).copied()))
+            .collect()
     }
 
     /// Before every wall is made again (a structural edit): openings whose segment changed
@@ -910,8 +1068,8 @@ impl Editor {
 
     /// A picked opening's dimensions, as the dimension renderer draws them: its width
     /// between its jambs on the face it swings to, and its offset from the nearer corner of
-    /// that face.
-    pub fn opening_dimensions(&self, o: OpeningId) -> Vec<(Constraint, DVec2)> {
+    /// that face. Each says which it is, so typing into it sets that.
+    pub fn opening_dimensions(&self, o: OpeningId) -> Vec<(Constraint, DVec2, OpeningDim)> {
         let mut out = Vec::new();
         let (Some(op), Some(frame)) = (self.doc.opening(o), self.opening_frame(o)) else {
             return out;
@@ -964,7 +1122,7 @@ impl Editor {
         };
         let at = |p: EntityId| self.doc.point(p).ok();
         let out_by = frame.thickness * 0.5 + 12.0 * drift_core::units::MM_PER_INCH;
-        let mut push = |a: EntityId, b: EntityId| {
+        let mut push = |a: EntityId, b: EntityId, which: OpeningDim| {
             let (Some(pa), Some(pb)) = (at(a), at(b)) else {
                 return;
             };
@@ -974,10 +1132,10 @@ impl Editor {
                 value: pa.distance(pb),
             };
             if let Some(anchor) = crate::labels::dimension_anchor(&self.doc, &c) {
-                out.push((c, (pa + pb) / 2.0 - frame.y * out_by - anchor));
+                out.push((c, (pa + pb) / 2.0 - frame.y * out_by - anchor, which));
             }
         };
-        push(j0, j1);
+        push(j0, j1, OpeningDim::Width);
         let sides: Vec<(f64, EntityId, EntityId)> = [(j0, far_end(j0)), (j1, far_end(j1))]
             .into_iter()
             .filter_map(|(j, c)| {
@@ -986,9 +1144,40 @@ impl Editor {
             })
             .collect();
         if let Some(&(_, c, j)) = sides.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
-            push(c, j);
+            push(c, j, OpeningDim::Offset);
         }
         out
+    }
+
+    /// The text an opening's width or offset is typed over with: its expression, else its
+    /// length.
+    pub fn opening_dim_text(&self, o: OpeningId, which: OpeningDim) -> Option<String> {
+        let op = self.doc.opening(o)?;
+        let units = self.doc.units();
+        Some(match which {
+            OpeningDim::Width => op
+                .width_expr
+                .clone()
+                .unwrap_or_else(|| units.format_length(op.width)),
+            OpeningDim::Offset => {
+                let (a, b, start) = self.opening_offsets(o)?;
+                let (u0, u1) = self.opening_span(o)?;
+                units.format_length(if start { u0 - a } else { b - u1 })
+            }
+        })
+    }
+
+    /// Set an opening's width or offset from typed text.
+    pub fn set_opening_dim(
+        &mut self,
+        o: OpeningId,
+        which: OpeningDim,
+        text: &str,
+    ) -> Result<(), EditError> {
+        match which {
+            OpeningDim::Width => self.set_opening_width(o, text),
+            OpeningDim::Offset => self.set_opening_offset(o, text),
+        }
     }
 }
 

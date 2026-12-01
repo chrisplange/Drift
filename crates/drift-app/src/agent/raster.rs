@@ -175,15 +175,39 @@ impl Canvas {
         c: Rgb,
         halo: f32,
     ) {
-        let width = drift_draft::outline::line_width(text, font, height);
+        let style = drift_draft::page::TextStyle::REGULAR;
+        self.styled_text(text, font, style, at, height, angle, align, c, halo);
+    }
+
+    /// [`text`](Self::text) in bold, italic or both.
+    #[allow(clippy::too_many_arguments)]
+    pub fn styled_text(
+        &mut self,
+        text: &str,
+        font: &TextFont,
+        style: drift_draft::page::TextStyle,
+        at: DVec2,
+        height: f64,
+        angle: f64,
+        align: Align,
+        c: Rgb,
+        halo: f32,
+    ) {
+        let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
         let shift = match align {
             Align::Left => 0.0,
             Align::Center => width / 2.0,
             Align::Right => width,
         };
         let start = at - DVec2::from_angle(angle) * shift;
-        let contours =
-            drift_draft::outline::text_contours(text, font, height, start, angle.to_degrees());
+        let contours = drift_draft::outline::styled_text_contours(
+            text,
+            font,
+            style,
+            height,
+            start,
+            angle.to_degrees(),
+        );
         let rings = drift_draft::outline::contour_rings(&contours);
         if halo > 0.0 {
             for ring in &rings {
@@ -268,16 +292,17 @@ pub(super) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
                 angle,
                 align,
                 text,
+                style,
                 font,
-                ..
             } => {
                 let font = font.clone().unwrap_or(TextFont::Sans);
                 for (i, line) in text.lines().enumerate() {
                     let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
                         * (i as f64 * height * drift_core::SketchText::SPACING);
-                    canvas.text(
+                    canvas.styled_text(
                         line,
                         &font,
+                        *style,
                         *at + down,
                         *height,
                         *angle,

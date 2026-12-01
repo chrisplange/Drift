@@ -3203,3 +3203,37 @@ fn a_lost_fill_shows_its_last_shape_after_save_and_reopen() {
     let text = drift_io::save(&opened.doc_as_saved(), &Default::default());
     assert!(!text.contains("\"last\":"), "{text}");
 }
+
+#[test]
+fn the_area_between_nested_ellipses_in_concentric_circles_has_the_inner_one_as_a_hole() {
+    // #438: concentric circles close together, an upright ellipse on their centre in the
+    // smallest, and a smaller ellipse lying down in that. Picking between the ellipses gives
+    // just the ring, and filling it leaves the inner ellipse empty.
+    let mut ed = Editor::default();
+    let c = v(40.0, 30.0);
+    ed.doc.begin();
+    let centre = ed.doc.add_point(c);
+    for radius in [22.0, 21.0, 20.2] {
+        ed.doc.add_circle(centre, radius).unwrap();
+    }
+    for (major, minor) in [(v(0.0, 20.0), v(15.0, 0.0)), (v(10.0, 0.0), v(0.0, 5.0))] {
+        let a = ed.doc.add_point(c + major);
+        let b = ed.doc.add_point(c + minor);
+        ed.doc.add_ellipse(centre, a, b).unwrap();
+    }
+    ed.commit("Shapes");
+    let between = c + v(0.0, 15.0);
+    let want = PI * (20.0 * 15.0 - 10.0 * 5.0);
+    let picked = ed
+        .visible_region_at(between)
+        .expect("the area between the ellipses");
+    assert_eq!(picked.holes.len(), 1);
+    assert!(!picked.contains(c) && picked.contains(between));
+    assert!((picked.area / want - 1.0).abs() < 0.01, "{}", picked.area);
+    let id = ed.add_fill_at(between).unwrap();
+    let shapes = ed.fill_shapes();
+    let fill = &shapes.get(&id).expect("the fill is shown").region;
+    assert_eq!(fill.holes.len(), 1);
+    assert!(!fill.contains(c));
+    assert!((fill.area / want - 1.0).abs() < 0.01, "{}", fill.area);
+}

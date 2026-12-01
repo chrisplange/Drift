@@ -3556,6 +3556,10 @@ fn continuity_362_a_typed_modal_move_is_a_move_to_a_place() {
             .expect("built")
             .positions()
     };
-    let (_, _, confirmed) = modal_move(&plan, &pick, offset, 16, true);
+    let (built, _, confirmed) = modal_move(&plan, &pick, offset, 16, true);
     assert_eq!(confirmed, start, "seed 44: the typed move is refused");
+    assert!(
+        built.ed.out.notice.is_some(),
+        "seed 44: the refusal is said"
+    );
 }

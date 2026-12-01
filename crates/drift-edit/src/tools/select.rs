@@ -477,8 +477,11 @@ impl SelectTool {
 
     /// Confirm the move for the pointer at `target` (the modal move: G or Move, confirmed by
     /// a click, Enter or a typed value; a mouse drag's release is
-    /// [`finish_mouse_move`](Self::finish_mouse_move)). The final offset is applied again in
-    /// one step from the original geometry, so typed and snapped moves land exactly. Where
+    /// [`finish_mouse_move`](Self::finish_mouse_move)). A move whose live frames were stopped
+    /// keeps its preview, as a mouse drag does on letting go (the drag stop rule, #362). A
+    /// typed offset is a move to that place ([`Editor::drag_to`]), from the original geometry.
+    /// Otherwise the final offset is applied again in one step from the original geometry, so
+    /// snapped moves land exactly. Where
     /// every part of the move went whole all along, the open move is kept and its points set
     /// where that one step puts them ([`Editor::land_whole_move`]): the same drawing and undo
     /// step, without rolling back and moving it all again.
@@ -550,6 +553,8 @@ impl SelectTool {
             // through in steps).
             if !grab.ids.is_empty() && !ed.drag_to(&grab.ids, offset, &dragged) {
                 ed.doc.rollback();
+                // (Said as a refused nudge says it.)
+                ed.out.notice = Some("That can't move (it's held by its relations)".into());
                 if let Some(seed) = &mut ed.selected_region {
                     *seed -= offset;
                 }

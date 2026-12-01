@@ -2051,11 +2051,12 @@ impl Editor {
     /// the solves of a 48-bar chain folded round.)
     ///
     /// Not judged for a move to a typed place ([`drag_to`](Self::drag_to): the inspector, a
-    /// nudge, a dimension's value, the AI link), which names a place, not a way there. A modal
-    /// move's confirm (`confirm_grab`) moves again from the start as one pointer frame of the
-    /// whole move, then, refused, in sixteenths: judged at the whole move's pace, a confirmed
-    /// move longer than about half a held line's length may land it turned round where the live
-    /// move stopped short (as the radius rule, judged by the offset too, may).
+    /// nudge, a dimension's value, a modal move's typed offset, the AI link), which names a
+    /// place, not a way there. A modal move whose live frames this rule (or any) stopped keeps
+    /// its preview on the confirm ([`drag_stopped_in_move`](Self::drag_stopped_in_move)), so a
+    /// held line the live move stopped short of turning isn't landed turned round by moving
+    /// again from the start; one that was never stopped moves again from the start as one
+    /// pointer frame of the whole move, then, refused, in sixteenths.
     fn turns_held_shape(
         &self,
         part: &DragPart,

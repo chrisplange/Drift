@@ -879,7 +879,7 @@ pub fn line_width_in(
     font: Option<&drift_core::TextFont>,
 ) -> f64 {
     match font {
-        Some(f) => crate::outline::line_width(text, f, height),
+        Some(f) => crate::outline::styled_line_width(text, f, style.bold, height),
         None => styled_width(text, height, style),
     }
 }

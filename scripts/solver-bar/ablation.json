@@ -3119,7 +3119,7 @@
    "worse": {
     "R": 0,
     "S": 0,
-    "W": 13,
+    "W": 5,
     "L": 0,
     "T": 0,
     "G": 0,
@@ -3144,24 +3144,16 @@
     "H": 0,
     "O": 0
    },
-   "newly_failing": 13,
+   "newly_failing": 5,
    "newly_passing": 0,
-   "moved": 12,
+   "moved": 6,
    "refusals_differ": 5,
    "cases": [
     "linkage-bell-crank e15c long-se: ok -> W",
     "linkage-toggle e8c long-ne: ok -> W",
     "linkage-toggle e8c long-sw: ok -> W",
     "linkage-toggle e10c long-sw: ok -> W",
-    "plan-corridor e10c through: ok -> W",
-    "plan-corridor e21c through: ok -> W",
-    "plan-free-walls e39c long-sw: ok -> W",
-    "profile-dovetail e14c through: ok -> W",
-    "profile-l-angle e7c long-nw: ok -> W",
-    "profile-l-angle e7c circle: ok -> W",
-    "profile-l-angle e7c through: ok -> W",
-    "profile-l-angle e9c long-se: ok -> W",
-    "profile-l-angle e9c circle: ok -> W"
+    "plan-free-walls e39c long-sw: ok -> W"
    ],
    "cost": {
     "solves": 1651536,
@@ -3170,7 +3162,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "3bdfb33",
+    "commit": "428f7a4",
     "cost": {
      "solves": 1651682,
      "refused": 5115,
@@ -3183,7 +3175,7 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::ways_round::a_free_part_moved_by_a_curve_keeps_its_pairs"
+    "drag_props::ways_round::a_line_kept_equal_is_not_squeezed_round"
    ]
   }
  },
@@ -3231,7 +3223,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "3bdfb33",
+    "commit": "428f7a4",
     "cost": {
      "solves": 1651682,
      "refused": 5115,
@@ -3294,7 +3286,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "3bdfb33",
+    "commit": "428f7a4",
     "cost": {
      "solves": 1651682,
      "refused": 5115,

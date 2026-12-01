@@ -1034,6 +1034,7 @@ impl DriftApp {
         }
         if let Some(storage) = cc.storage {
             app.load_motion_pref(storage);
+            colour::load_prefs(storage);
         }
         theme::apply(&cc.egui_ctx);
         // The double-click time of the tool it starts with (see `sync_double_click`).
@@ -1460,6 +1461,7 @@ impl eframe::App for DriftApp {
         storage.set_string(KEY_DARK_LOOK, theme::dark_look().key().into());
         self.new_drawing.save(storage);
         keymap::save(storage);
+        colour::save_prefs(storage);
         self.save_motion_pref(storage);
         let recent: Vec<String> = self
             .recent

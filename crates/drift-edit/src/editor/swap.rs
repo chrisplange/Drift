@@ -172,7 +172,14 @@ impl Editor {
                 return Err(EditError::Invalid(e.to_string()));
             }
         };
-        self.check_new_constraints("Swap dimension", &[new], &mid, &degenerate_before, None)?;
+        self.check_new_constraints(
+            "Swap dimension",
+            &[new],
+            &mid,
+            &degenerate_before,
+            None,
+            false,
+        )?;
         self.out.joins_swap = Some((new, self.history.recorded()));
         Ok(new)
     }

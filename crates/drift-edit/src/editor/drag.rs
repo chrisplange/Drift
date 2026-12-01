@@ -72,6 +72,11 @@ const TURNED_PACE: f64 = 4.0;
 const NEARLY_SHUT: f64 = 0.01;
 const NEARLY_SHUT_MM: f64 = 5.0;
 
+/// How much shorter [`Editor::length_kept`] asks a line to be, of its length, to see whether
+/// the drawing lets its length change at all (#344): a step far inside any fold of an ordinary
+/// sketch, and far outside the solver's tolerance.
+const KEPT_PROBE: f64 = 0.05;
+
 /// How far, as a share of its size, a part's points may be from one turn and shift of where the
 /// last frame left them for the part to have moved whole (see `Editor::moved_rigidly`): far
 /// above what a solve leaves kept lengths off by, far below a line turned end for end.
@@ -1735,41 +1740,70 @@ impl Editor {
         })
     }
 
-    /// Whether the drawing keeps the length of the line from `a` to `b` in `part` where it is
-    /// now, however it keeps it (#344): a Distance between its ends at its length would add
-    /// nothing, the part's degrees of freedom the same with it as without (the rank of the
-    /// relations' Jacobian, the solver's own analysis, on a copy of the drawing; nothing the
-    /// pointer asks is in it). Such a line only ever turns end for end, so a frame that turns a
-    /// pair by it is never a squeeze at the pointer's pace (see [`turns_pair`](Self::turns_pair)).
-    /// Asked at most once a line a drag, and only where a frame would otherwise read the line as
-    /// squeezed: a pair turned round, the line reversed at the pointer's pace.
+    /// Whether the drawing keeps the length of the line from `a` to `b` in `part`, however it
+    /// keeps it (#344): as the drag found the part, a Distance between the line's ends at its
+    /// length adds nothing to it (the part's degrees of freedom the same with it as without, by
+    /// the solver's own rank analysis), and the relations can't be met with the line a little
+    /// shorter ([`KEPT_PROBE`] of its length off, solved on a copy of the drawing; nothing the
+    /// pointer asks is in either). Such a line only ever turns end for end, so a frame that turns
+    /// a pair by it is never a squeeze at the pointer's pace (see [`turns_pair`](Self::turns_pair)).
+    ///
+    /// Both, since neither alone is enough: the rank analysis reads a freedom less than there is
+    /// in some drawings (an L section whose thicknesses an Equal ties, its corner read fully
+    /// defined), and a solve may fail to shorten a line for reasons of its own. Asked at most
+    /// once a line a drag, and only where a frame would otherwise read the line as squeezed: a
+    /// pair turned round, the line reversed at the pointer's pace.
     fn length_kept(
         &self,
         part: &DragPart,
         (a, b): (EntityId, EntityId),
         lowering: Option<&Rc<drift_solver::Lowering>>,
     ) -> bool {
-        let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
+        let start = &part.start;
+        let at = |id: EntityId| {
+            start
+                .points
+                .iter()
+                .find(|&&(p, _)| p == id)
+                .map(|&(_, p)| p)
+        };
+        let (Some(pa), Some(pb)) = (at(a), at(b)) else {
             return false;
         };
+        let length = pa.distance(pb);
         let options = SolveOptions {
             analyze: true,
             scope: Some(part.scope.clone()),
             lowering: lowering.cloned(),
             ..Default::default()
         };
+        // (As the drag found the part: the shape drawn, not a pose a frame solved to.)
         let mut doc = self.doc.clone();
+        for &(id, p) in &start.points {
+            let _ = doc.set_point(id, p);
+        }
+        for &(id, r) in &start.circles {
+            let _ = doc.set_radius(id, r);
+        }
+        let with = |value: f64, analyze: bool| {
+            let mut doc = doc.clone();
+            doc.add_constraint(Constraint::Distance { a, b, value })
+                .ok()?;
+            let options = SolveOptions {
+                analyze,
+                ..options.clone()
+            };
+            Some(drift_solver::solve(&mut doc, &options))
+        };
         let Some(free) = drift_solver::solve(&mut doc.clone(), &options).dof else {
             return false;
         };
-        let value = pa.distance(pb);
-        if doc
-            .add_constraint(Constraint::Distance { a, b, value })
-            .is_err()
-        {
+        let Some(dependent) = with(length, true).map(|r| r.dof == Some(free)) else {
             return false;
-        }
-        drift_solver::solve(&mut doc, &options).dof == Some(free)
+        };
+        dependent
+            && with(length * (1.0 - KEPT_PROBE), false)
+                .is_some_and(|r| !r.converged || !r.conflicts.is_empty())
     }
 
     /// After a frame that went: each pair of `parts` with both its lines open

@@ -298,6 +298,63 @@ fn a_line_kept_long_by_geometry_is_not_squeezed_round() {
     }
 }
 
+/// A line whose length the drawing leaves free is still squeezed at the pointer's pace, where
+/// the solver's rank analysis would read its length as kept (second review of #344). The corpus
+/// L section with its corner fixed: its thicknesses are Equal, and the analysis reads the inner
+/// corner as fully defined (a freedom less than there is), so a Distance on the short leg's
+/// thickness adds nothing to its count. Dragging the thickness's outer corner down and left
+/// squeezes the thickness through no length at the pointer's pace: the drag goes on with the
+/// pointer, as on main, not stopped for the rest of the drag.
+#[test]
+fn a_line_the_analysis_reads_as_kept_still_squeezes_at_pace() {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            v(0.0, 0.0),
+            v(60.0, 0.0),
+            v(60.0, 8.0),
+            v(8.0, 8.0),
+            v(8.0, 80.0),
+            v(0.0, 80.0),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Line(1, 2),
+            Curve::Line(2, 3),
+            Curve::Line(3, 4),
+            Curve::Line(4, 5),
+            Curve::Line(5, 0),
+        ],
+        rels: vec![
+            Rel::Horizontal(0),
+            Rel::Vertical(1),
+            Rel::Horizontal(2),
+            Rel::Vertical(3),
+            Rel::Horizontal(4),
+            Rel::Vertical(5),
+            Rel::Perpendicular(0, 1),
+            Rel::Perpendicular(2, 3),
+            Rel::Perpendicular(3, 4),
+            Rel::Equal(1, 4),
+            Rel::Length(5),
+            Rel::Fix(0),
+        ],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let id = built.points[2];
+    let run = drag(&mut built, &[id], v(-17.5, -12.25), 10).unwrap();
+    let end = run.end[2];
+    assert!(
+        run.committed && run.refused == 0,
+        "refused {} frames, the corner at {end}",
+        run.refused
+    );
+    assert!(
+        close(end, v(42.5, -4.25), 1.0),
+        "the corner ended at {end}, not at the pointer"
+    );
+}
+
 /// Only a squeeze flung far past the pointer's pace stops the drag (the owner's ruling on
 /// #344). A lever about a fixed pivot, its short arm 1 long and its long arm 10 (two lines of
 /// kept length held in line by a Parallel), swings a free line D->C, parallel to a fixed line,

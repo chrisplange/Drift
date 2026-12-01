@@ -355,6 +355,10 @@ struct HeldPair {
     /// with both lines open left it (a frame that turned a line of the pair at the pointer's
     /// pace turns it, see [`Editor::turns_pair`]).
     turn: std::cell::Cell<f64>,
+    /// The way round the drag found it: a frame that turns the pair back to it, the drag having
+    /// turned it at the pointer's pace, is not tried again from the last frame's shape (see
+    /// [`Editor::turned_back`]).
+    began: f64,
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -680,12 +684,12 @@ impl Editor {
             // stop: see `turns_pair`.)
             let turned_pair = if ok && !turns {
                 self.turns_pair(part, &now, delta.length())
-                    .map(|p| [p.a, p.b])
+                    .map(|p| ([p.a, p.b], self.turned_back(p)))
             } else {
                 None
             };
             ok = ok && !turns && turned_pair.is_none();
-            if let Some(lines) = turned_pair
+            if let Some((lines, false)) = turned_pair
                 && !ablation::off(Switch::PairKeptFromLastFrame)
             {
                 // (Tried once more from where the last frame that went left the part, judged
@@ -1248,6 +1252,7 @@ impl Editor {
                     b,
                     lengths: (u.length(), v.length()),
                     turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
+                    began: u.perp_dot(v).atan2(u.dot(v)),
                 })
             })
             .collect();
@@ -1669,6 +1674,24 @@ impl Editor {
                 && (at_pace(pair.a, u, pair.lengths.0) || at_pace(pair.b, v, pair.lengths.1));
             !goes
         })
+    }
+
+    /// Whether `pair`, which this frame turned from the way round the drag keeps, is back the
+    /// way round the drag found it ([`HeldPair::began`]): an earlier frame turned it at the
+    /// pointer's pace, and this one, solved from the drag's start, turns it back, faster than
+    /// that pace. Such a frame is refused, not tried again from the last frame's shape
+    /// ([`drag_from_last`](Self::drag_from_last)): that try would carry the turned shape on,
+    /// the pointer coming back, all the way home, to snap back only at the frame that lands the
+    /// part where the drag found it (a toggle linkage walked back past its dead point, its link
+    /// 100 mm from its start one frame short of home). Refused, the frames back go once the turn
+    /// back is at the pointer's pace from the last shape that went, as the turn out went.
+    fn turned_back(&self, pair: &HeldPair) -> bool {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
+            return false;
+        };
+        let turn = u.perp_dot(v).atan2(u.dot(v));
+        ((turn - pair.began + PI).rem_euclid(TAU) - PI).abs() <= FRAC_PI_2
     }
 
     /// After a frame that went: each pair of `parts` with both its lines open

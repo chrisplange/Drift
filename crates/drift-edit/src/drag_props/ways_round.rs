@@ -637,6 +637,82 @@ fn a_retry_that_squeezes_its_pair_stops() {
     assert!(length > 0.04, "Q->R was squeezed to {length:.4}");
 }
 
+/// The corpus toggle clamp (`linkage-toggle`): link A from a fixed pivot to the knee, link B from
+/// the knee to a slider on a fixed level guide, both 52 long, and a handle 51.4 long at a 55°
+/// Angle to link A. Points: pivot 0, guide 1 and 2, knee 3, slider 4, handle's end 5; curves:
+/// guide 0, link A 1, link B 2, handle 3.
+fn toggle() -> Built {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            v(0.0, 0.0),
+            v(-10.0, 0.0),
+            v(160.0, 0.0),
+            v(48.0, 20.0),
+            v(96.0, 0.0),
+            v(59.019990043115484, 70.20477885079089),
+        ],
+        curves: vec![
+            Curve::Line(1, 2),
+            Curve::Line(0, 3),
+            Curve::Line(3, 4),
+            Curve::Line(3, 5),
+        ],
+        rels: vec![
+            Rel::Fix(0),
+            Rel::Fix(1),
+            Rel::Fix(2),
+            Rel::Length(1),
+            Rel::Length(2),
+            Rel::Length(3),
+            Rel::OnCurve(4, 0),
+        ],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let angle = Constraint::Angle {
+        a: built.curves[1],
+        b: built.curves[3],
+        degrees: 55.0,
+    };
+    built.ed.add_constraints("Angle", &[angle]).unwrap();
+    built
+}
+
+/// A pair the drag turned at the pointer's pace, the pointer then coming back, turns back the
+/// way it went out, not carried the turned way round all the way home (`Editor::turned_back`).
+/// The toggle clamp ([`toggle`]) with link B moved up and right, 82 by 58 in 25 frames, past
+/// the toggle's dead point, then back the same frames: going out, the frames past the dead point
+/// are refused until the knee's turn through it is at the pointer's pace, and the handle's
+/// Angle pair turns with it; coming back, the frames that would turn it back are refused until
+/// that turn is at the pointer's pace too, and the clamp is back on its first shape before the
+/// pointer is home: one frame short of home, where the first frame out left it. (The try from
+/// the last frame's shape carried the turned clamp back to one frame short of home, 100 mm
+/// from where the first frame out left it, and snapped home in the last frame.)
+#[test]
+fn a_pair_turned_at_pace_turns_back_on_the_way_home() {
+    let v = DVec2::new;
+    let mut built = toggle();
+    let link = built.curves[2];
+    let out = v(82.428075791997, 57.716760029677594);
+    let (run, committed) = frames(&mut built, &[link], &[out, DVec2::ZERO], 25);
+    let (going, coming) = run.split_at(25);
+    let apart = |a: &[DVec2], b: &[DVec2]| {
+        a.iter()
+            .zip(b)
+            .map(|(p, q)| p.distance(*q))
+            .fold(0.0, f64::max)
+    };
+    assert!(
+        going.iter().any(|f| !f.went) && going[24].went,
+        "the case lost its turn at the pointer's pace going out"
+    );
+    let short = apart(&going[0].at, &coming[23].at);
+    assert!(
+        committed && coming[23].went && short < 1e-6,
+        "one frame short of home, the clamp is {short:.1} from where the first frame out left it"
+    );
+}
+
 /// A free line parallel to a fixed one, its length free, dragged by its end past its start
 /// goes through no length and points the other way (the owner's ruling 3 of 2026-12-01 on
 /// #344, as the industry's sketchers do for a Parallel): the drag goes at the pointer's pace,

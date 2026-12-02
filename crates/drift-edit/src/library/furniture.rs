@@ -1,8 +1,16 @@
 //! Furniture in plan. Pieces that stand against a wall (beds, sofas, chairs, desks,
 //! dressers) are based at the middle of their back, on the wall, facing down into the
 //! room; tables and stools at their centre.
+//!
+//! Each family is one parametric block ([`par`](super::par)): its sizes are types of it,
+//! and a copy takes any width, depth or length. A copy's values move and size curves; they
+//! don't add or remove any, so a family whose sizes differ in what is drawn (a sofa's
+//! seats, a table's chairs, a bed's pillows and nightstands) is one block for each count.
 
-use super::{Category, Entry, Pen, Sketch, inches};
+use drift_core::blocks::AS_DRAWN;
+
+use super::par::{self, Lin, Par, Value, pt, value};
+use super::{Category, Entry, Pen, inches};
 
 /// Nightstands beside a bed: their width, depth and the gap to the bed.
 const NIGHTSTAND: (f64, f64) = (22.0, 18.0);
@@ -13,73 +21,73 @@ const HEADBOARD: f64 = 2.0;
 const CHAIR: (f64, f64) = (18.0, 21.0);
 const CHAIR_GAP: f64 = 2.0;
 
-/// A bed `width` × `length` (the mattress), with its headboard, pillows and turned-down
-/// sheet, and nightstands either side if asked.
-pub fn bed(width: f64, length: f64, nightstands: bool) -> Sketch {
-    let mut s = Sketch::new();
+/// A bed Width × Length (the mattress), with its headboard, `pillows` pillows and
+/// turned-down sheet, and nightstands either side if asked.
+fn bed(pillows: usize, nightstands: bool) -> Par {
+    let (width, length) = (value(0), value(1));
+    let mut s = Par::new();
     let (x0, x1) = (-width / 2.0, width / 2.0);
     s.rect(x0, -HEADBOARD, x1, 0.0);
     // The mattress, open at the top: the headboard's side is its edge there (#354).
     s.polyline(&[
-        (x0, -HEADBOARD),
-        (x0, -HEADBOARD - length),
-        (x1, -HEADBOARD - length),
-        (x1, -HEADBOARD),
+        pt(x0, -HEADBOARD),
+        pt(x0, -length - HEADBOARD),
+        pt(x1, -length - HEADBOARD),
+        pt(x1, -HEADBOARD),
     ]);
     s.pen(Pen::Thin);
-    let pillows = if width < 50.0 { 1 } else { 2 };
     let gap = 2.0;
     let pw = (width - 4.0 - gap * (pillows - 1) as f64) / pillows as f64;
     for k in 0..pillows {
-        let px = x0 + 2.0 + k as f64 * (pw + gap);
+        let px = x0 + 2.0 + (pw + gap) * k as f64;
         s.rounded(px, -HEADBOARD - 16.0, px + pw, -HEADBOARD - 2.0, 3.0);
     }
     // The sheet turned down, one corner folded back.
     let fold = -HEADBOARD - 22.0;
-    s.line((x0, fold), (x1, fold));
+    s.line(pt(x0, fold), pt(x1, fold));
     s.polyline(&[
-        (x1 - 14.0, fold),
-        (x1 - 8.0, fold - 10.0),
-        (x1, fold - 10.0),
+        pt(x1 - 14.0, fold),
+        pt(x1 - 8.0, fold - 10.0),
+        pt(x1, fold - 10.0),
     ]);
     if nightstands {
         let (w, d) = NIGHTSTAND;
         for side in [-1.0, 1.0] {
-            let near = side * (width / 2.0 + NIGHTSTAND_GAP);
-            let far = side * (width / 2.0 + NIGHTSTAND_GAP + w);
+            let near = (width / 2.0 + NIGHTSTAND_GAP) * side;
+            let far = (width / 2.0 + NIGHTSTAND_GAP + w) * side;
             s.pen(Pen::Normal);
             s.rect(near, -d, far, 0.0);
             s.pen(Pen::Thin);
-            s.circle(((near + far) / 2.0, -d / 2.0), 5.0);
+            s.circle(pt((near + far) / 2.0, -d / 2.0), 5.0);
         }
     }
     s
 }
 
-/// An upholstered seat — sofa, loveseat or lounge chair — `width` × `depth`, with arms,
-/// a back and `seats` cushions.
-pub fn upholstered(width: f64, depth: f64, seats: usize, arm: f64, back: f64) -> Sketch {
-    let mut s = Sketch::new();
+/// An upholstered seat (sofa, loveseat or lounge chair) Width × Depth, with arms, a back
+/// and `seats` cushions.
+fn upholstered(seats: usize, arm: f64, back: f64) -> Par {
+    let (width, depth) = (value(0), value(1));
+    let mut s = Par::new();
     let (x0, x1) = (-width / 2.0, width / 2.0);
     s.rounded(x0, -depth, x1, 0.0, 2.0);
     // Arms full depth, the back between them.
     let (a0, a1) = (x0 + arm, x1 - arm);
-    s.line((a0, 0.0), (a0, -depth + 1.0));
-    s.line((a1, 0.0), (a1, -depth + 1.0));
-    s.line((a0, -back), (a1, -back));
+    s.line(pt(a0, 0.0), pt(a0, -depth + 1.0));
+    s.line(pt(a1, 0.0), pt(a1, -depth + 1.0));
+    s.line(pt(a0, -back), pt(a1, -back));
     s.pen(Pen::Thin);
-    let seats = seats.max(1);
     let cushion = (a1 - a0) / seats as f64;
     for k in 1..seats {
         let x = a0 + cushion * k as f64;
-        s.line((x, -back), (x, -depth + 1.0));
+        s.line(pt(x, -back), pt(x, -depth + 1.0));
     }
     s
 }
 
 /// A dining chair `width` × `depth`: the seat and its back.
-pub fn dining_chair(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
+fn dining_chair(width: Lin, depth: Lin) -> Par {
+    let mut s = Par::new();
     let (x0, x1) = (-width / 2.0, width / 2.0);
     s.rect(x0, -2.5, x1, 0.0);
     // The seat, its top on the back's lower side (#354).
@@ -87,233 +95,393 @@ pub fn dining_chair(width: f64, depth: f64) -> Sketch {
     s
 }
 
-/// A swivel desk chair `width` across: a round seat and a curved back.
-pub fn desk_chair(width: f64) -> Sketch {
-    let mut s = Sketch::new();
-    let r = width / 2.0;
-    s.circle((0.0, -r), r - 2.0);
+/// The chair that stands at a table: a size of its own, whatever the table's.
+fn table_chair() -> Par {
+    dining_chair(CHAIR.0.into(), CHAIR.1.into())
+}
+
+/// A swivel desk chair Width across: a round seat and a curved back.
+fn desk_chair() -> Par {
+    let mut s = Par::new();
+    let r = value(0) / 2.0;
+    let c = pt(0.0, -r);
+    s.circle(c, r - 2.0);
     // The back: a band along the top of the seat (the seat's circle is its inner edge,
     // #354).
     let a = 35.0;
-    s.arc((0.0, -r), r, 90.0 - a, 2.0 * a);
-    let end = |deg: f64, rad: f64| {
+    s.arc(c, r, 90.0 - a, 2.0 * a);
+    let end = |deg: f64, rad: Lin| {
         let t = deg.to_radians();
-        (rad * t.cos(), -r + rad * t.sin())
+        pt(rad * t.cos(), -r + rad * t.sin())
     };
     s.line(end(90.0 - a, r - 2.0), end(90.0 - a, r));
     s.line(end(90.0 + a, r - 2.0), end(90.0 + a, r));
     s
 }
 
-/// A rectangular dining table `width` × `depth`, centred, with `per_side` chairs along
-/// each long side and one at each end if `ends`.
-pub fn dining_table(width: f64, depth: f64, per_side: usize, ends: bool) -> Sketch {
-    let mut s = Sketch::new();
+/// A rectangular dining table Width × Depth, centred, with `per_side` chairs along each
+/// long side and one at each end if `ends`.
+fn dining_table(per_side: usize, ends: bool) -> Par {
+    let (width, depth) = (value(0), value(1));
+    let mut s = Par::new();
     s.rect(-width / 2.0, -depth / 2.0, width / 2.0, depth / 2.0);
-    let chair = dining_chair(CHAIR.0, CHAIR.1);
+    let chair = table_chair();
     let out = CHAIR_GAP + CHAIR.1;
     let pitch = width / per_side as f64;
     for k in 0..per_side {
         let x = -width / 2.0 + pitch * (k as f64 + 0.5);
-        s.place(&chair, (x, depth / 2.0 + out), 0.0);
-        s.place(&chair, (x, -depth / 2.0 - out), 180.0);
+        s.place(&chair, pt(x, depth / 2.0 + out), 0.0);
+        s.place(&chair, pt(x, -depth / 2.0 - out), 180.0);
     }
     if ends {
-        s.place(&chair, (-width / 2.0 - out, 0.0), 90.0);
-        s.place(&chair, (width / 2.0 + out, 0.0), -90.0);
+        s.place(&chair, pt(-width / 2.0 - out, 0.0), 90.0);
+        s.place(&chair, pt(width / 2.0 + out, 0.0), -90.0);
     }
     s
 }
 
-/// A round table `diameter` across, centred, with `seats` chairs around it.
-pub fn round_table(diameter: f64, seats: usize) -> Sketch {
-    let mut s = Sketch::new();
-    let r = diameter / 2.0;
-    s.circle((0.0, 0.0), r);
-    let chair = dining_chair(CHAIR.0, CHAIR.1);
+/// A round table Diameter across, centred, with `seats` chairs around it.
+fn round_table(seats: usize) -> Par {
+    let mut s = Par::new();
+    let r = value(0) / 2.0;
+    s.circle(pt(0.0, 0.0), r);
+    let chair = table_chair();
     let out = r + CHAIR_GAP + CHAIR.1;
     for k in 0..seats {
         let phi = 90.0 + 360.0 * k as f64 / seats as f64;
-        let t = phi.to_radians();
-        s.place(&chair, (out * t.cos(), out * t.sin()), phi - 90.0);
+        let u = drift_core::blocks::exact_rotor(phi);
+        s.place(&chair, pt(out * u.x, out * u.y), phi - 90.0);
     }
     s
 }
 
-/// A desk `width` × `depth` with a drawer pedestal at the right.
-pub fn desk(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
+/// A desk Width × Depth with a drawer pedestal at the right.
+fn desk() -> Par {
+    let (width, depth) = (value(0), value(1));
+    let mut s = Par::new();
     s.rect(-width / 2.0, -depth, width / 2.0, 0.0);
     s.pen(Pen::Thin);
-    s.line((width / 2.0 - 16.0, 0.0), (width / 2.0 - 16.0, -depth));
+    s.line(pt(width / 2.0 - 16.0, 0.0), pt(width / 2.0 - 16.0, -depth));
     s
 }
 
-/// A case piece — dresser, nightstand, bookcase — `width` × `depth`, its top's edge drawn
-/// in from the front.
-pub fn case_piece(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
+/// A case piece (dresser, nightstand, bookcase) Width × Depth, its top's edge drawn in
+/// from the front.
+fn case_piece() -> Par {
+    let (width, depth) = (value(0), value(1));
+    let mut s = Par::new();
     s.rect(-width / 2.0, -depth, width / 2.0, 0.0);
     s.pen(Pen::Thin);
-    s.line((-width / 2.0, -depth + 1.0), (width / 2.0, -depth + 1.0));
+    s.line(
+        pt(-width / 2.0, -depth + 1.0),
+        pt(width / 2.0, -depth + 1.0),
+    );
     s
 }
 
-/// A coffee or side table `width` × `depth`, centred, its corners rounded.
-pub fn low_table(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
+/// A coffee or side table Width × Depth, centred, its corners rounded.
+fn low_table() -> Par {
+    let (width, depth) = (value(0), value(1));
+    let mut s = Par::new();
     s.rounded(-width / 2.0, -depth / 2.0, width / 2.0, depth / 2.0, 2.0);
     s
 }
 
-/// A stool `diameter` across, centred.
-pub fn stool(diameter: f64) -> Sketch {
-    let mut s = Sketch::new();
-    s.circle((0.0, 0.0), diameter / 2.0);
+/// A stool Diameter across, centred.
+fn stool() -> Par {
+    let r = value(0) / 2.0;
+    let mut s = Par::new();
+    s.circle(pt(0.0, 0.0), r);
     s.pen(Pen::Thin);
-    s.circle((0.0, 0.0), diameter / 2.0 - 2.0);
+    s.circle(pt(0.0, 0.0), r - 2.0);
     s
+}
+
+/// One size of a family.
+pub(super) struct Size {
+    /// What the library calls it within its family (`Queen`, `4 Seats 48" × 36"`).
+    pub tile: String,
+    /// What the block calls it, as a type (`Queen`, `48" × 36"`); empty for a block that
+    /// comes in one size, which is the block as drawn.
+    pub type_name: String,
+    /// The block's values for it, in inches.
+    pub values: Vec<f64>,
+    /// Its nominal size in inches.
+    pub nominal: (f64, f64),
+}
+
+impl Size {
+    pub fn new(
+        tile: impl Into<String>,
+        type_name: impl Into<String>,
+        values: &[f64],
+        nominal: (f64, f64),
+    ) -> Self {
+        Self {
+            tile: tile.into(),
+            type_name: type_name.into(),
+            values: values.to_vec(),
+            nominal,
+        }
+    }
+}
+
+/// The entries of one parametric block: `family` is how the library groups them, `block`
+/// the block's name, `names` its values and `sizes` its types (the first is the block as
+/// drawn).
+pub(super) fn family(
+    v: &mut Vec<Entry>,
+    category: Category,
+    family: &'static str,
+    block: &str,
+    par: &Par,
+    names: &[&'static str],
+    sizes: Vec<Size>,
+) {
+    let values: Vec<Value> = names
+        .iter()
+        .zip(&sizes[0].values)
+        .map(|(name, drawn)| Value {
+            name,
+            drawn: *drawn,
+        })
+        .collect();
+    let types: Vec<(String, Vec<f64>)> = sizes
+        .iter()
+        .filter(|s| !s.type_name.is_empty())
+        .map(|s| (s.type_name.clone(), s.values.clone()))
+        .collect();
+    let master = par::master(block.to_owned(), par, &values, &types);
+    for size in sizes {
+        let set = master
+            .sets
+            .iter()
+            .find(|(_, s)| !size.type_name.is_empty() && s.name == size.type_name)
+            .map_or(AS_DRAWN, |(id, _)| *id);
+        v.push(Entry::of_type(
+            category,
+            family,
+            size.tile,
+            size.nominal,
+            master.clone(),
+            set,
+        ));
+    }
 }
 
 pub fn entries() -> Vec<Entry> {
     let c = Category::Furniture;
     let mut v = Vec::new();
-    let beds = [
-        ("Twin", 39.0, 75.0),
-        ("Twin XL", 39.0, 80.0),
+    const SIZE: [&str; 2] = ["Width", "Depth"];
+    let by = |w: f64, d: f64| format!("{} × {}", inches(w), inches(d));
+
+    let singles = [("Twin", 39.0, 75.0), ("Twin XL", 39.0, 80.0)];
+    let doubles = [
         ("Full", 54.0, 75.0),
         ("Queen", 60.0, 80.0),
         ("King", 76.0, 80.0),
         ("California King", 72.0, 84.0),
     ];
-    for (name, w, l) in beds {
-        v.push(Entry::new(
-            c,
-            "Bed",
-            name,
-            (w, l + HEADBOARD),
-            bed(w, l, false),
-        ));
+    let stands = 2.0 * (NIGHTSTAND.0 + NIGHTSTAND_GAP);
+    for nightstands in [false, true] {
+        let groups: [(usize, &str, &[(&str, f64, f64)]); 2] = [
+            (1, "Bed – One Pillow", &singles),
+            (2, "Bed – Two Pillows", &doubles),
+        ];
+        for (pillows, block, sizes) in groups {
+            let block = if nightstands {
+                format!("{block} with Nightstands")
+            } else {
+                block.to_owned()
+            };
+            let sizes = sizes
+                .iter()
+                .map(|&(name, w, l)| {
+                    let (tile, wide) = if nightstands {
+                        (format!("{name} with Nightstands"), w + stands)
+                    } else {
+                        (name.to_owned(), w)
+                    };
+                    Size::new(tile, name, &[w, l], (wide, l + HEADBOARD))
+                })
+                .collect();
+            family(
+                &mut v,
+                c,
+                "Bed",
+                &block,
+                &bed(pillows, nightstands),
+                &["Width", "Length"],
+                sizes,
+            );
+        }
     }
-    for (name, w, l) in beds {
-        let stands = 2.0 * (NIGHTSTAND.0 + NIGHTSTAND_GAP);
-        v.push(Entry::new(
-            c,
-            "Bed",
-            format!("{name} with Nightstands"),
-            (w + stands, l + HEADBOARD),
-            bed(w, l, true),
-        ));
-    }
-    for (w, seats) in [(84.0, 3), (96.0, 3)] {
-        v.push(Entry::new(
-            c,
-            "Sofa",
-            inches(w),
-            (w, 36.0),
-            upholstered(w, 36.0, seats, 6.0, 9.0),
-        ));
-    }
-    v.push(Entry::new(
+
+    family(
+        &mut v,
+        c,
+        "Sofa",
+        "Sofa – 3 Seats",
+        &upholstered(3, 6.0, 9.0),
+        &SIZE,
+        [84.0, 96.0]
+            .map(|w| Size::new(inches(w), inches(w), &[w, 36.0], (w, 36.0)))
+            .into(),
+    );
+    family(
+        &mut v,
         c,
         "Loveseat",
-        inches(64.0),
-        (64.0, 36.0),
-        upholstered(64.0, 36.0, 2, 6.0, 9.0),
-    ));
-    v.push(Entry::new(
+        "Loveseat",
+        &upholstered(2, 6.0, 9.0),
+        &SIZE,
+        vec![Size::new(
+            inches(64.0),
+            inches(64.0),
+            &[64.0, 36.0],
+            (64.0, 36.0),
+        )],
+    );
+    family(
+        &mut v,
         c,
         "Chair",
-        "Dining",
-        CHAIR,
-        dining_chair(CHAIR.0, CHAIR.1),
-    ));
-    v.push(Entry::new(
+        "Chair – Dining",
+        &dining_chair(value(0), value(1)),
+        &SIZE,
+        vec![Size::new("Dining", "", &[CHAIR.0, CHAIR.1], CHAIR)],
+    );
+    family(
+        &mut v,
         c,
         "Chair",
-        "Lounge",
-        (32.0, 34.0),
-        upholstered(32.0, 34.0, 1, 5.0, 8.0),
-    ));
-    v.push(Entry::new(
+        "Chair – Lounge",
+        &upholstered(1, 5.0, 8.0),
+        &SIZE,
+        vec![Size::new("Lounge", "", &[32.0, 34.0], (32.0, 34.0))],
+    );
+    family(
+        &mut v,
         c,
         "Chair",
-        "Desk",
-        (20.0, 22.0),
-        desk_chair(24.0),
-    ));
+        "Chair – Desk",
+        &desk_chair(),
+        &["Width"],
+        vec![Size::new("Desk", "", &[24.0], (20.0, 22.0))],
+    );
     for (w, d, per_side, ends) in [
         (48.0, 36.0, 2, false),
         (72.0, 36.0, 2, true),
         (96.0, 42.0, 3, true),
     ] {
         let seats = 2 * per_side + if ends { 2 } else { 0 };
-        v.push(Entry::new(
+        family(
+            &mut v,
             c,
             "Dining Table",
-            format!("{seats} Seats {} × {}", inches(w), inches(d)),
-            (w, d),
-            dining_table(w, d, per_side, ends),
-        ));
+            &format!("Dining Table – {seats} Seats"),
+            &dining_table(per_side, ends),
+            &SIZE,
+            vec![Size::new(
+                format!("{seats} Seats {}", by(w, d)),
+                by(w, d),
+                &[w, d],
+                (w, d),
+            )],
+        );
     }
-    for (dia, seats) in [(42.0, 4), (48.0, 4), (60.0, 6)] {
-        v.push(Entry::new(
+    for (seats, diameters) in [(4, &[42.0, 48.0][..]), (6, &[60.0][..])] {
+        family(
+            &mut v,
             c,
             "Dining Table",
-            format!("{seats} Seats Round {}", inches(dia)),
-            (dia, dia),
-            round_table(dia, seats),
-        ));
+            &format!("Dining Table – Round {seats} Seats"),
+            &round_table(seats),
+            &["Diameter"],
+            diameters
+                .iter()
+                .map(|&dia| {
+                    Size::new(
+                        format!("{seats} Seats Round {}", inches(dia)),
+                        inches(dia),
+                        &[dia],
+                        (dia, dia),
+                    )
+                })
+                .collect(),
+        );
     }
-    for (w, d) in [(48.0, 24.0), (60.0, 30.0), (72.0, 30.0)] {
-        v.push(Entry::new(
-            c,
-            "Desk",
-            format!("{} × {}", inches(w), inches(d)),
-            (w, d),
-            desk(w, d),
-        ));
-    }
-    for (w, d) in [(36.0, 18.0), (60.0, 18.0), (72.0, 20.0)] {
-        v.push(Entry::new(
-            c,
-            "Dresser",
-            format!("{} × {}", inches(w), inches(d)),
-            (w, d),
-            case_piece(w, d),
-        ));
-    }
-    v.push(Entry::new(
+    family(
+        &mut v,
+        c,
+        "Desk",
+        "Desk",
+        &desk(),
+        &SIZE,
+        [(48.0, 24.0), (60.0, 30.0), (72.0, 30.0)]
+            .map(|(w, d)| Size::new(by(w, d), by(w, d), &[w, d], (w, d)))
+            .into(),
+    );
+    family(
+        &mut v,
+        c,
+        "Dresser",
+        "Dresser",
+        &case_piece(),
+        &SIZE,
+        [(36.0, 18.0), (60.0, 18.0), (72.0, 20.0)]
+            .map(|(w, d)| Size::new(by(w, d), by(w, d), &[w, d], (w, d)))
+            .into(),
+    );
+    family(
+        &mut v,
         c,
         "Nightstand",
-        inches(NIGHTSTAND.0),
-        NIGHTSTAND,
-        case_piece(NIGHTSTAND.0, NIGHTSTAND.1),
-    ));
-    for w in [30.0, 36.0] {
-        v.push(Entry::new(
-            c,
-            "Bookcase",
-            inches(w),
-            (w, 12.0),
-            case_piece(w, 12.0),
-        ));
-    }
+        "Nightstand",
+        &case_piece(),
+        &SIZE,
+        vec![Size::new(
+            inches(NIGHTSTAND.0),
+            inches(NIGHTSTAND.0),
+            &[NIGHTSTAND.0, NIGHTSTAND.1],
+            NIGHTSTAND,
+        )],
+    );
+    family(
+        &mut v,
+        c,
+        "Bookcase",
+        "Bookcase",
+        &case_piece(),
+        &SIZE,
+        [30.0, 36.0]
+            .map(|w| Size::new(inches(w), inches(w), &[w, 12.0], (w, 12.0)))
+            .into(),
+    );
     for (name, w, d) in [("Coffee", 48.0, 24.0), ("Side", 22.0, 22.0)] {
-        v.push(Entry::new(
+        family(
+            &mut v,
             c,
             "Table",
-            format!("{name} {} × {}", inches(w), inches(d)),
-            (w, d),
-            low_table(w, d),
-        ));
+            &format!("Table – {name}"),
+            &low_table(),
+            &SIZE,
+            vec![Size::new(
+                format!("{name} {}", by(w, d)),
+                by(w, d),
+                &[w, d],
+                (w, d),
+            )],
+        );
     }
-    v.push(Entry::new(
+    family(
+        &mut v,
         c,
         "Stool",
-        inches(16.0),
-        (16.0, 16.0),
-        stool(16.0),
-    ));
+        "Stool",
+        &stool(),
+        &["Diameter"],
+        vec![Size::new(inches(16.0), inches(16.0), &[16.0], (16.0, 16.0))],
+    );
     v
 }

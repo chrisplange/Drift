@@ -49,8 +49,30 @@ pub struct CopyValue {
     pub mixed: bool,
 }
 
-/// What a sketch draws a block with: each curve, and each point no curve stands on, in
-/// entity order.
+/// Whether an entity is a reference point: a construction point, which a sketch's dimensions
+/// measure from (a library block's base point, #610). It is part of the sketch, edited with
+/// it, and not one of the block's curves: copies don't show it. (Drawn points are never
+/// construction: only a block's sketch has these.)
+pub(crate) fn is_reference(doc: &Document, id: EntityId) -> bool {
+    doc.get(id)
+        .is_some_and(|e| e.kind.is_point() && e.style == drift_core::LineKind::Construction)
+}
+
+/// A sketch's reference points no curve stands on (see [`is_reference`]).
+pub(crate) fn sketch_references(doc: &Document) -> Vec<EntityId> {
+    let referenced = doc.defining_points(
+        doc.iter()
+            .filter(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id),
+    );
+    doc.iter()
+        .map(|(id, _)| id)
+        .filter(|id| !referenced.contains(id) && is_reference(doc, *id))
+        .collect()
+}
+
+/// What a sketch draws a block with: each curve, and each point no curve stands on (but for
+/// reference points, see [`is_reference`]), in entity order.
 pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
     let referenced = doc.defining_points(
         doc.iter()
@@ -59,7 +81,7 @@ pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
     );
     doc.iter()
         .map(|(id, _)| id)
-        .filter(|id| !referenced.contains(id))
+        .filter(|id| !referenced.contains(id) && !is_reference(doc, *id))
         .collect()
 }
 
@@ -466,8 +488,8 @@ impl Editor {
     /// Put a parametric block's sketch into the drawing as ordinary geometry at `at`, on
     /// `layer`, with its relations, dimensions and variables (inside the caller's
     /// transaction): what editing the block in place works on. Returns what a group of it
-    /// holds (see [`sketch_entities`]), one for one with the block's curves, and the
-    /// variables it brought. A variable the drawing already has by name is the drawing's:
+    /// holds (see [`sketch_entities`]), one for one with the block's curves, its reference
+    /// points (see [`sketch_references`]), and the variables it brought. A variable the drawing already has by name is the drawing's:
     /// when it has another value there, the block's comes in under a free name (said in
     /// a notice) and gets its name back when the edit is finished.
     pub(crate) fn add_sketch_geometry(
@@ -475,7 +497,7 @@ impl Editor {
         sketch: &Document,
         at: DVec2,
         layer: LayerId,
-    ) -> (Vec<EntityId>, EditVariables) {
+    ) -> (Vec<EntityId>, Vec<EntityId>, EditVariables) {
         let mut vars = EditVariables {
             of: BTreeMap::new(),
             existed: self.doc.variables().map(|(id, _)| id).collect(),
@@ -532,11 +554,16 @@ impl Editor {
         }
         let all: BTreeSet<EntityId> = sketch.iter().map(|(id, _)| id).collect();
         let made = self.doc.transplant(sketch, &all, at, layer);
-        let members = sketch_entities(sketch)
-            .into_iter()
-            .filter_map(|id| made.entities.get(&id).copied())
-            .collect();
-        (members, vars)
+        let brought = |ids: Vec<EntityId>| -> Vec<EntityId> {
+            ids.into_iter()
+                .filter_map(|id| made.entities.get(&id).copied())
+                .collect()
+        };
+        (
+            brought(sketch_entities(sketch)),
+            brought(sketch_references(sketch)),
+            vars,
+        )
     }
 
     /// The sketch of a block whose curves are `curves` of the drawing, drawn with its base

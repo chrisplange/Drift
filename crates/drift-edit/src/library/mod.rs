@@ -1,12 +1,16 @@
-//! The built-in block library: doors, windows, kitchen, bath, furniture, and laundry and
-//! utility items in US sizes.
+//! The built-in block library: doors, windows, kitchen, bath, furniture, lighting, and
+//! laundry and utility items in US sizes.
 //!
 //! Every block is generated from its dimensions: one function per family takes that
 //! family's sizes (`swing_door(width, wall, swing)`, `base_cabinet(width, depth)`, …) and
 //! each category lists its standard types as a table of those sizes. Nothing is entered per
-//! size, so a family can become a parametric block later with the same parameters. Names
-//! are "Family – Type" (`Door – Single Swing – 36"`, `Base Cabinet – 24"`); every type of a
-//! family shares its base point, so swapping one type for another keeps the placement.
+//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Base Cabinet – 24"`);
+//! every type of a family shares its base point, so swapping one type for another keeps the
+//! placement.
+//!
+//! Furniture and lighting families are parametric blocks (#610, [`par`]): one block for a
+//! family, its sizes the block's types, and any other size a value typed on a copy. The
+//! other categories are still one plain block for each size.
 //!
 //! Conventions (block coordinates, in inches here, millimetres in the block):
 //! - Plan view, the front facing down: a wall runs along the X axis and the room is below
@@ -20,6 +24,8 @@
 //!   - Toilets, vanities, water heaters, beds, sofas, chairs, desks and dressers: the
 //!     middle of the back, on the wall (a toilet or vanity stays on its plumbing line).
 //!   - Tables and islands, free-standing: the centre.
+//!   - Ceiling lights, fans, and floor and table lamps: the centre. Wall sconces: the
+//!     middle of the back, on the wall.
 //!   - Grab bars: the left end, on the wall.
 //! - Swings are thin lines; things above the cut plane (wall cabinets, headers) are
 //!   hidden lines; countertops have a light solid fill.
@@ -27,17 +33,22 @@
 mod bath;
 mod doors;
 mod furniture;
+#[cfg(test)]
+mod furniture_legacy;
 pub mod hosted;
 mod kitchen;
+mod lighting;
+pub mod par;
 pub mod sizes;
 mod utility;
 mod windows;
 
 use std::sync::OnceLock;
 
+use drift_core::blocks::AS_DRAWN;
 use drift_core::{
-    Appearance, Block, BlockId, BlockItem, DVec2, Fill, FillKind, Instance, LineKind, LineType,
-    LineWeight, Shape,
+    Appearance, Block, BlockId, BlockItem, Bounds, DVec2, Fill, FillKind, Instance, LineKind,
+    LineType, LineWeight, Shape,
 };
 
 /// Millimetres in an inch.
@@ -51,16 +62,18 @@ pub enum Category {
     Kitchen,
     Bath,
     Furniture,
+    Lighting,
     Utility,
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Category::Doors,
         Category::Windows,
         Category::Kitchen,
         Category::Bath,
         Category::Furniture,
+        Category::Lighting,
         Category::Utility,
     ];
 
@@ -71,6 +84,7 @@ impl Category {
             Category::Kitchen => "Kitchen",
             Category::Bath => "Bath",
             Category::Furniture => "Furniture",
+            Category::Lighting => "Lighting",
             Category::Utility => "Laundry and utility",
         }
     }
@@ -84,8 +98,14 @@ pub struct Entry {
     pub family: &'static str,
     /// The type within the family, e.g. `36"`.
     pub type_name: String,
-    /// Named "Family – Type".
+    /// What the library calls it: "Family – Type".
+    pub name: String,
+    /// The block a copy of it is a copy of. A plain block is named as the entry. A
+    /// parametric family's block is shared by the family's types (`Bed – Two Pillows` for
+    /// Full, Queen and King) and holds each as one of its sets.
     pub block: Block,
+    /// The set of `block` a copy shows: one of its named types, or [`AS_DRAWN`].
+    pub set: u32,
     /// The nominal size in inches (width along X, depth along Y), for checking the drawing.
     pub nominal: (f64, f64),
 }
@@ -99,19 +119,60 @@ impl Entry {
         sketch: Sketch,
     ) -> Self {
         let type_name = type_name.into();
-        let block = sketch.block(format!("{family} – {type_name}"));
+        let name = format!("{family} – {type_name}");
+        let block = sketch.block(name.clone());
         Self {
             category,
             family,
             type_name,
+            name,
             block,
+            set: AS_DRAWN,
             nominal,
         }
     }
 
-    /// Whether the entry matches a search: every word is in its name or category.
+    /// A type of a parametric block: `set` of `block`.
+    fn of_type(
+        category: Category,
+        family: &'static str,
+        type_name: impl Into<String>,
+        nominal: (f64, f64),
+        block: Block,
+        set: u32,
+    ) -> Self {
+        let type_name = type_name.into();
+        Self {
+            category,
+            family,
+            name: format!("{family} – {type_name}"),
+            type_name,
+            block,
+            set,
+            nominal,
+        }
+    }
+
+    /// The curves and fills a copy of the entry is drawn with.
+    pub fn drawn(&self) -> (&[BlockItem], &[Fill]) {
+        self.block.drawn(self.set)
+    }
+
+    /// The entry's extent, in block coordinates.
+    pub fn bounds(&self) -> Bounds {
+        self.block.bounds_of(self.set)
+    }
+
+    /// Whether the entry matches a search: every word is in its name, its block's name or
+    /// its category.
     pub fn matches(&self, search: &str) -> bool {
-        let hay = format!("{} {}", self.block.name, self.category.label()).to_lowercase();
+        let hay = format!(
+            "{} {} {}",
+            self.name,
+            self.block.name,
+            self.category.label()
+        )
+        .to_lowercase();
         search
             .split_whitespace()
             .all(|w| hay.contains(&w.to_lowercase()))
@@ -127,14 +188,15 @@ pub fn all() -> &'static [Entry] {
         v.extend(kitchen::entries());
         v.extend(bath::entries());
         v.extend(furniture::entries());
+        v.extend(lighting::entries());
         v.extend(utility::entries());
         v
     })
 }
 
-/// The library entry of a block name.
+/// The library entry of a name ("Family – Type").
 pub fn entry(name: &str) -> Option<&'static Entry> {
-    all().iter().find(|e| e.block.name == name)
+    all().iter().find(|e| e.name == name)
 }
 
 /// A length in inches as it's named: `36"`, `17-1/2"`, `8'`.
@@ -167,6 +229,24 @@ pub enum Pen {
     Hidden,
 }
 
+impl Pen {
+    /// How a curve drawn with the pen looks.
+    pub fn appearance(self) -> Appearance {
+        match self {
+            Pen::Normal => Appearance::default(),
+            Pen::Thin => Appearance {
+                weight: Some(LineWeight::HAIRLINE),
+                ..Appearance::default()
+            },
+            Pen::Hidden => Appearance {
+                line_type: Some(LineType::Hidden),
+                weight: Some(LineWeight::HAIRLINE),
+                ..Appearance::default()
+            },
+        }
+    }
+}
+
 /// Curves drawn in inches, kept as a block's items in millimetres.
 #[derive(Clone, Debug, Default)]
 pub struct Sketch {
@@ -191,18 +271,7 @@ impl Sketch {
     }
 
     fn push(&mut self, shape: Shape) -> &mut Self {
-        let appearance = match self.pen.unwrap_or(Pen::Normal) {
-            Pen::Normal => Appearance::default(),
-            Pen::Thin => Appearance {
-                weight: Some(LineWeight::HAIRLINE),
-                ..Appearance::default()
-            },
-            Pen::Hidden => Appearance {
-                line_type: Some(LineType::Hidden),
-                weight: Some(LineWeight::HAIRLINE),
-                ..Appearance::default()
-            },
-        };
+        let appearance = self.pen.unwrap_or(Pen::Normal).appearance();
         self.items.push(BlockItem {
             shape,
             style: LineKind::Solid,
@@ -368,56 +437,59 @@ mod tests {
     fn library_blocks_are_named_sized_and_filled() {
         let lib = all();
         assert!(lib.len() > 100, "{}", lib.len());
-        let names: BTreeSet<&str> = lib.iter().map(|e| e.block.name.as_str()).collect();
+        let names: BTreeSet<&str> = lib.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names.len(), lib.len(), "names are unique");
         for c in Category::ALL {
             assert!(lib.iter().any(|e| e.category == c), "{c:?}");
         }
         for e in lib {
-            let b = &e.block;
-            assert!(!b.items.is_empty(), "{}", b.name);
-            assert_eq!(b.name, format!("{} – {}", e.family, e.type_name));
+            let (items, fills) = e.drawn();
+            let name = &e.name;
+            assert!(!items.is_empty(), "{name}");
+            assert_eq!(*name, format!("{} – {}", e.family, e.type_name));
             assert_eq!(
-                b.name.matches(" – ").count(),
+                name.matches(" – ").count(),
                 e.family.matches(" – ").count() + 1
             );
+            // A plain block is named as its entry; a parametric one holds the entry's set.
+            if e.block.is_parametric() {
+                assert!(
+                    e.set == AS_DRAWN || e.block.sets.contains_key(&e.set),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(e.block.name, *name);
+                assert_eq!(e.set, AS_DRAWN);
+            }
             // The drawing covers its nominal size, and not much more (swings and chairs
             // reach out further, but not beyond twice the size).
-            let size = (b.bounds().max - b.bounds().min) / INCH;
+            let bb = e.bounds();
+            let size = (bb.max - bb.min) / INCH;
             let (w, d) = e.nominal;
             let (lo, hi) = (size.x.min(size.y), size.x.max(size.y));
             let (nlo, nhi) = (w.min(d), w.max(d));
             assert!(
                 hi >= nhi - 0.01 && lo >= nlo - 0.01,
-                "{}: {size:?} smaller than {:?}",
-                b.name,
+                "{name}: {size:?} smaller than {:?}",
                 e.nominal
             );
             assert!(
                 hi <= 2.0 * nhi + 30.0 && lo <= 2.0 * nhi + 30.0,
-                "{}: {size:?} much larger than {:?}",
-                b.name,
+                "{name}: {size:?} much larger than {:?}",
                 e.nominal
             );
             // The base point is on or in the drawing's box.
-            let bb = b.bounds();
             assert!(
                 bb.min.x <= 1e-6 && bb.min.y <= 1e-6 && bb.max.x >= -1e-6 && bb.max.y >= -1e-6,
-                "{}: base point outside {bb:?}",
-                b.name
+                "{name}: base point outside {bb:?}"
             );
             // Every fill finds its area among the block's curves.
-            if !b.fills.is_empty() {
-                let shapes: Vec<Shape> = b.items.iter().map(|i| i.shape).collect();
+            if !fills.is_empty() {
+                let shapes: Vec<Shape> = items.iter().map(|i| i.shape).collect();
                 let regions = drift_geom::regions::regions(&shapes);
-                for f in &b.fills {
+                for f in fills {
                     let r = drift_geom::regions::region_at(&regions, f.seed);
-                    assert!(
-                        r.is_some(),
-                        "{}: fill at {:?} finds no area",
-                        b.name,
-                        f.seed
-                    );
+                    assert!(r.is_some(), "{name}: fill at {:?} finds no area", f.seed);
                 }
             }
         }
@@ -434,8 +506,9 @@ mod tests {
         }
         for (family, entries) in by_family {
             // Swings (thin lines) reach out by the size; leave them out.
-            let top = |b: &Block| {
-                b.items
+            let top = |e: &Entry| {
+                e.drawn()
+                    .0
                     .iter()
                     .filter(|i| i.appearance.weight != Some(LineWeight::HAIRLINE))
                     .map(|i| i.shape.bounds().max.y)
@@ -443,11 +516,11 @@ mod tests {
             };
             let tops: BTreeSet<i64> = entries
                 .iter()
-                .map(|e| (top(&e.block) / INCH * 8.0).round() as i64)
+                .map(|e| (top(e) / INCH * 8.0).round() as i64)
                 .collect();
             let centred = entries
                 .iter()
-                .all(|e| e.block.bounds().center().length() / INCH < 0.5);
+                .all(|e| e.bounds().center().length() / INCH < 0.5);
             assert!(
                 tops.len() == 1 || centred,
                 "{family}: the back moves between types: {tops:?}"
@@ -463,14 +536,13 @@ mod tests {
         let mut found = Vec::new();
         for e in all() {
             let mut ed = crate::editor::Editor::new(drift_core::Document::new());
-            let block = ed.library_block(e);
-            ed.place_instance(block, drift_core::DVec2::ZERO, 0.0, false);
+            ed.place_library(e, drift_core::DVec2::ZERO, 0.0, false);
             ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
             ed.explode_selected();
-            assert!(ed.doc.instances().next().is_none(), "{}", e.block.name);
+            assert!(ed.doc.instances().next().is_none(), "{}", e.name);
             let n = ed.overlapping().len();
             if n > 0 {
-                found.push(format!("{} ({n})", e.block.name));
+                found.push(format!("{} ({n})", e.name));
             }
         }
         assert!(found.is_empty(), "overlapping curves in {found:?}");
@@ -560,14 +632,138 @@ mod tests {
         };
         for (name, old) in &before {
             let e = entry(name).unwrap_or_else(|| panic!("{name} is gone"));
-            let now: Vec<(Shape, String)> =
-                e.block.items.iter().map(|i| (i.shape, pen(i))).collect();
+            let now: Vec<(Shape, String)> = e.drawn().0.iter().map(|i| (i.shape, pen(i))).collect();
             if let Some(miss) = covered(old, &now) {
                 panic!("{name}: a curve it drew is gone: {miss}");
             }
             if let Some(miss) = covered(&now, old) {
                 panic!("{name}: draws something new: {miss}");
             }
+        }
+    }
+
+    /// Why two drawings of a block differ, pen by pen: a point along a curve of one that is
+    /// on no curve of the other with the same style and look, within `tolerance` mm.
+    fn difference(a: &[BlockItem], b: &[BlockItem], tolerance: f64) -> Option<String> {
+        let pen = |i: &BlockItem| format!("{:?}|{:?}", i.style, i.appearance);
+        let covered = |from: &[BlockItem], onto: &[BlockItem]| -> Option<String> {
+            for item in from {
+                for at in samples(&item.shape) {
+                    let near = onto
+                        .iter()
+                        .filter(|o| pen(o) == pen(item))
+                        .map(|o| drift_geom::distance(&o.shape, at))
+                        .fold(f64::INFINITY, f64::min);
+                    if near > tolerance {
+                        return Some(format!("{:?} at {at} is {near} mm off", item.shape));
+                    }
+                }
+            }
+            None
+        };
+        covered(a, b)
+            .map(|m| format!("gone: {m}"))
+            .or_else(|| covered(b, a).map(|m| format!("new: {m}")))
+    }
+
+    /// The furniture families as parametric blocks (#610) draw what the library drew when
+    /// every size was a block of its own: each size, both as the family's block keeps it
+    /// (worked out from the formulas) and as the block's sketch solves to it from the size
+    /// the block is drawn in, has the curves the old generator drew for it, pen by pen,
+    /// within 1e-6 mm. So no symbol changed shape, and a size typed on a copy lands where
+    /// the formulas say.
+    #[test]
+    fn parametric_furniture_draws_what_each_size_drew() {
+        const TOLERANCE: f64 = 1e-6;
+        let old = furniture_legacy::entries();
+        let new = all()
+            .iter()
+            .filter(|e| e.category == Category::Furniture)
+            .count();
+        assert_eq!(old.len(), new, "a size for a size");
+        for o in &old {
+            let name = &o.name;
+            let e = entry(name).unwrap_or_else(|| panic!("{name} is gone"));
+            assert_eq!(e.family, o.family, "{name}");
+            assert_eq!(e.nominal, o.nominal, "{name}");
+            let sketch = e.block.sketch.as_ref().unwrap_or_else(|| panic!("{name}"));
+            if let Some(d) = difference(&o.block.items, e.drawn().0, TOLERANCE) {
+                panic!("{name}, as the block keeps it: {d}");
+            }
+            let values = e
+                .block
+                .sets
+                .get(&e.set)
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            let solved = crate::parametric::draw_with(sketch, &values)
+                .unwrap_or_else(|err| panic!("{name} can't be solved: {err}"));
+            if let Some(d) = difference(&o.block.items, &solved, TOLERANCE) {
+                panic!("{name}, solved from the sketch: {d}");
+            }
+            // Curve for curve with what the block keeps (a fill is carried by curve).
+            assert_eq!(solved.len(), e.drawn().0.len(), "{name}");
+            for (a, b) in solved.iter().zip(e.drawn().0) {
+                let (a, b) = (a.shape.bounds(), b.shape.bounds());
+                assert!(
+                    (a.min - b.min).length() < TOLERANCE && (a.max - b.max).length() < TOLERANCE,
+                    "{name}: its curves are in another order"
+                );
+            }
+        }
+    }
+
+    /// Every parametric family's sketch is fully defined, with nothing redundant and
+    /// nothing in conflict, and each of its types has a name of its own.
+    #[test]
+    fn parametric_families_are_fully_defined() {
+        let mut seen = BTreeSet::new();
+        for e in all().iter().filter(|e| e.block.is_parametric()) {
+            if !seen.insert(e.block.name.as_str()) {
+                continue;
+            }
+            let name = &e.block.name;
+            let sketch = e.block.sketch.as_ref().expect("parametric");
+            let report = drift_solver::analyze(sketch);
+            assert!(report.converged && report.conflicts.is_empty(), "{name}");
+            assert_eq!(report.dof, Some(0), "{name}");
+            assert!(
+                report.redundant.is_empty(),
+                "{name}: {:?}",
+                report.redundant
+            );
+            assert_eq!(report.dependent_equations, 0, "{name}");
+            assert!(sketch.variables().next().is_some(), "{name} has no values");
+            let types: BTreeSet<&str> = e.block.sets.values().map(|s| s.name.as_str()).collect();
+            assert_eq!(types.len(), e.block.sets.len(), "{name}");
+            assert!(!types.contains(""), "{name}");
+            assert!(e.block.sets.values().all(|s| !s.failed), "{name}");
+        }
+        // Each type, solved from its block's sketch, is what the block keeps for it.
+        for e in all().iter().filter(|e| e.block.is_parametric()) {
+            let name = &e.name;
+            let sketch = e.block.sketch.as_ref().expect("parametric");
+            let values = e
+                .block
+                .sets
+                .get(&e.set)
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            let solved = crate::parametric::draw_with(sketch, &values)
+                .unwrap_or_else(|err| panic!("{name} can't be solved: {err}"));
+            assert_eq!(solved.len(), e.drawn().0.len(), "{name}");
+            if let Some(d) = difference(e.drawn().0, &solved, 1e-6) {
+                panic!("{name}, solved from the sketch: {d}");
+            }
+        }
+        // Furniture and lighting are all parametric; nothing else is yet.
+        for e in all() {
+            assert_eq!(
+                e.block.is_parametric(),
+                matches!(e.category, Category::Furniture | Category::Lighting),
+                "{}",
+                e.name
+            );
         }
     }
 }

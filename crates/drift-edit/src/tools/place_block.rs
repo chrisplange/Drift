@@ -17,6 +17,7 @@ impl BlockTool {
         let mut i = drift_core::Instance::new(block, at);
         i.angle = self.angle;
         i.mirror = self.mirror;
+        i.set = ed.place_set;
         Some(i)
     }
 }
@@ -40,7 +41,7 @@ impl Tool for BlockTool {
         match input {
             Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
             Input::Click(p, _) => match self.copy_at(ed, p.pos()) {
-                Some(i) => ed.place_instance(i.block, i.at, i.angle, i.mirror),
+                Some(i) => ed.place_copy(i.block, i.set, i.at, i.angle, i.mirror),
                 None => ed.out.notice = Some("Pick a block in the Blocks tab first".into()),
             },
             _ => {}
@@ -69,7 +70,8 @@ impl Tool for BlockTool {
             return Vec::new();
         };
         let mut items: Vec<SketchItem> = block
-            .items
+            .drawn(copy.set)
+            .0
             .iter()
             .filter(|item| !matches!(item.shape, Shape::Point(_)))
             .map(|item| preview(copy.apply_shape(&item.shape)))

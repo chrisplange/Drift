@@ -3439,16 +3439,25 @@ fn nudges_362(plan: &Plan, pick: &Pick, offset: DVec2, n: u32) -> Vec<bool> {
 /// hold its flings to. Where its dragged points can't reach the typed place, it ends on the
 /// shape one solve from the drag's start gives with them put where the move left them, and
 /// the flung stops refuse it only where the shape it ends on crushes a curve, or where that
-/// solve doesn't go and the move flung something or crushed a curve. Held instead to a hundred times its own
+/// solve gives no shape to end on (it doesn't go, misses the places by half the move or more,
+/// or crushes a curve or breaks a held shape) and the move flung something. Held instead to a hundred times its own
 /// length, as a pointer's frame is, a typed move went or was refused by its size: seeds 146
 /// and 279 (forced swings) were refused at a quarter of their offsets and went at one, seed 309
 /// was refused up to its offset and went at twice it, and four nudges of a quarter were
 /// refused one by one where one nudge of the whole went.
 ///
 /// The invariant pinned, for each pin: (1) typed moves of a quarter, a half, one, two and four
-/// times its offset all get the same verdict (but seed 34 at four times, whose solve from the
-/// start to where it landed doesn't go, and seed 166 at four times, whose typed solve itself
-/// doesn't go; seed 188 lands at a quarter, and isn't judged there); (2) wherever one nudge
+/// times its offset all get the same verdict, but three that where they land decides: seed 34 at
+/// four times (the solve from the start to where it landed doesn't go), seed 166 at four times
+/// (its typed solve itself doesn't go), seed 188 at a quarter (the solve from the start reaches
+/// where it landed and throws a point 144 times the move, forced, and the move goes; at a half
+/// to eight times that solve doesn't go). Outside that range seeds 32 and 44 are refused from
+/// eight times, 69 goes at a tenth, and 34 is refused from four times, the same way: by whether
+/// the solve from the start goes to where the move landed, which a size can change. (2) Seed
+/// 188 is refused at a tenth and a twentieth, where that solve stops short by nine tenths of
+/// the move: it ended there, reported as made, with its points that far from where the move had
+/// put them. (3) Seed 69, whose line is crushed to nothing, is refused at every size from a
+/// quarter to four times: a crushed curve is refused, forced or not. (4) Wherever one nudge
 /// of the offset goes, four nudges of a quarter of it each go. Not the other way: a nudge is a
 /// move of its own, from where the last one ended, and four quarters take seed 188 to places
 /// the solve from its start doesn't reach in one (it is refused whole, by the ruling on a check
@@ -3466,6 +3475,20 @@ fn continuity_362_typed_moves_are_judged_by_where_they_land() {
             verdicts.iter().all(|&(_, went)| went == verdicts[0].1),
             "seed {name}: typed moves by size went {verdicts:?}"
         );
+        if name == 69 {
+            assert!(
+                verdicts.iter().all(|&(_, went)| !went),
+                "seed 69: typed moves that crush a line went {verdicts:?}"
+            );
+        }
+        if name == 188 {
+            for s in [0.05, 0.1] {
+                assert!(
+                    !typed_362(&plan, &pick, offset * s).0,
+                    "seed 188: a typed move of {s} of its offset went"
+                );
+            }
+        }
         let whole = nudges_362(&plan, &pick, offset, 1);
         let quarters = nudges_362(&plan, &pick, offset / 4.0, 4);
         assert!(
@@ -3652,14 +3675,15 @@ fn continuity_362_a_check_a_hair_off_the_places_still_shows_a_fling() {
 
 /// What a stop held back comes through only where the places force it (the review of round 3):
 /// right after a refused frame, a frame is judged against the last shape that went by one
-/// frame's move, and what it moves from that shape beyond the bar and beyond its own move from
-/// the refused frame's shape goes only where the check solve from the drag's start makes at
-/// least half of it. Held to half the bar instead, the check let it all through. Seed 400
-/// dragged in frames of a tenth of its offset, 150 out and 150 back: on the way back, three
-/// frames are refused (290 to 292), and frame 293 moved a point 213 times a frame's move from
-/// the last shape that went; it is refused now, and frame 294 moves 115 times, less than the
-/// drag's own move there in one frame. (Forced motion still comes through in one frame, however
-/// long the stop: row 8's owner question.)
+/// frame's move, and what it moves from that shape beyond the bar goes only where the check
+/// solve from the drag's start makes at least half of it. Held to half the bar instead, the
+/// check let it all through: seed 400 dragged in frames of a tenth of its offset, 150 out and
+/// 150 back, had three frames refused on the way back (290 to 292), and frame 293 moved a point
+/// 213 times a frame's move from the last shape that went. And what the frame moved from the
+/// refused frame's shape (a jump made in that one frame) was let through with no check: seed
+/// 309 dragged on in frames of a tenth of its offset moved a point 636 times a frame's move right
+/// after a stop, in frames of two fifths 159 times, nothing forcing either. (Forced motion still
+/// comes through in one frame, however long the stop: row 8's owner question.)
 #[test]
 fn continuity_362_a_stop_lets_only_forced_motion_through() {
     let (plan, pick, offset) = seed_362_400();
@@ -3697,9 +3721,23 @@ fn continuity_362_a_stop_lets_only_forced_motion_through() {
     }
     let first = after.first().copied();
     assert!(
-        first.is_some_and(|(_, _, jump)| jump <= 150.0),
+        first.is_some_and(|(_, _, jump)| jump <= 100.0),
         "seed 400: the first frame back after a stop of three or more frames: {first:?}"
     );
+    let (plan, pick, offset) = seed_362_309();
+    for (scale, frames) in [(0.1, 160), (0.4, 40)] {
+        let run = frames_362(&plan, &pick, offset * scale, frames);
+        let worst = run
+            .windows(2)
+            .filter(|w| !w[0].went && w[1].went)
+            .map(|w| w[1].jump)
+            .fold(0.0, f64::max);
+        assert!(
+            worst <= 100.0,
+            "seed 309 in frames of {scale} of its offset: after a stop a frame moved a point \
+             {worst} times a frame's move"
+        );
+    }
 }
 
 /// A stop lifts where the start's check can't follow (the reviews of round 3): right after a
@@ -3725,22 +3763,23 @@ fn continuity_362_a_stop_lifts_where_the_start_check_cannot_follow() {
 /// start): seed 146 dragged on in frames of a tenth of its offset. Its frame 8 is refused by a
 /// hair (the check moves the point 0.495 as far as the frame did). Judged after that by a check
 /// from the last shape that went, which doesn't follow the swing the start's check makes,
-/// 1 of 150 frames went; by the check from the start, as before, at least 140 do.
+/// 1 of 150 frames went; by the check from the start, as before, 142 do.
 #[test]
 fn continuity_362_a_forced_swing_goes_after_a_stop() {
     let (plan, pick, offset) = seed_362_146();
     let (went, _, home) = dragged_on(&plan, &pick, offset * 0.1, 150);
     assert!(
-        went >= 140 && home,
+        went >= 142 && home,
         "seed 146: {went} of 150 frames went, home {home}"
     );
 }
 
-/// A typed move that flings nothing, past a hundred times its own length, has nothing to refuse,
-/// and goes where the check solve doesn't (the reviews of round 3): refused there, three of 2091 random typed moves, which had gone, were refused. A
-/// sketch of the property tests' generator, typed forty times its offset.
+/// A typed move that loses a curve of about its own length has not crushed it as a fling: it
+/// goes. Counted a crush at any length, three of 2091 random typed moves that had gone were
+/// refused (`Editor::crushed_from`'s `SHAPE_HOLD`). A sketch of the property tests'
+/// generator, typed forty times its offset.
 #[test]
-fn continuity_362_a_typed_move_that_flings_nothing_goes() {
+fn continuity_362_a_typed_move_that_takes_a_curve_its_own_length_goes() {
     let on = [1, 4, 5, 8, 9, 14, 17, 19, 26, 29, 30, 33, 34, 36, 42];
     let plan = Plan {
         ops: vec![
@@ -3796,6 +3835,75 @@ fn continuity_362_a_typed_move_that_flings_nothing_goes() {
         "went {went}, moved a point {} times the typed move",
         moved / offset.length()
     );
+}
+
+/// A typed move that flings nothing has nothing to refuse: where its check solve's shape is
+/// none to end on (here it breaks a held shape the move's own solve keeps), it keeps its own.
+/// Judged on the check's shape alone, this sketch of the property tests' generator, which
+/// goes at every size with no point moved more than four times the move, was refused at all
+/// of them.
+#[test]
+fn continuity_362_a_typed_move_keeps_its_own_shape() {
+    let step = |from, angle, len| Op::Step { from, angle, len };
+    let plan = Plan {
+        ops: vec![
+            step(57, 3, 0),
+            Op::Dup {
+                from: 48,
+                angle: 3,
+                len: 2,
+            },
+            step(50, 15, 1),
+            step(34, 16, 1),
+            Op::OnLine {
+                line: 8,
+                at: 1,
+                angle: 9,
+                len: 3,
+            },
+            Op::Arc {
+                from: 32,
+                angle: 18,
+                radius: 2,
+                sweep: 1,
+                ccw: true,
+            },
+            step(34, 21, 2),
+        ],
+        extras: extras(&[
+            1, 4, 6, 7, 12, 13, 14, 19, 25, 28, 30, 35, 37, 42, 44, 45, 47,
+        ]),
+        fix: Some(57),
+        length: None,
+    };
+    let pick = Pick::Curves(9092877808083361689);
+    let offset = DVec2::new(0.08859451651188835, -0.2717852244513281);
+    let start = typed_362(&plan, &pick, DVec2::ZERO).1;
+    for s in [0.25, 1.0, 4.0, 40.0] {
+        let (went, at) = typed_362(&plan, &pick, offset * s);
+        let moved = at
+            .iter()
+            .zip(&start)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0, f64::max)
+            / (offset.length() * s);
+        assert!(
+            went && moved <= 4.0,
+            "typed {s} times: went {went}, moved a point {moved} times the move"
+        );
+    }
+}
+
+/// How far a check missed the frame's places counts in its verdict: a check short of them by
+/// some share has not shown that share of the frame's change avoidable. Judged as if it had
+/// landed, seed 279 dragged the other way in frames of a tenth of its offset goes 137 frames
+/// of 160, held where a check stopped short; by the share, 141.
+#[test]
+fn continuity_362_a_check_short_of_the_places_counts_by_its_share() {
+    let (plan, pick, offset) = seed_362_279();
+    let run = frames_362(&plan, &pick, offset * -0.1, 160);
+    let went = run.iter().filter(|f| f.went).count();
+    assert!(went >= 140, "seed 279: {went} of 160 frames went");
 }
 
 /// A modal move (G, confirmed by a click) keeps the verdict of its live preview (the review of

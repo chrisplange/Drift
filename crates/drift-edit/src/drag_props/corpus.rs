@@ -1311,3 +1311,116 @@ fn a_stop_at_finer_frames_lets_a_squeeze_through_and_holds_a_turn() {
         );
     }
 }
+
+/// The drawing's points, in order.
+fn points_of(doc: &Document) -> Vec<DVec2> {
+    doc.iter()
+        .filter_map(|(_, e)| match e.kind {
+            EntityKind::Point(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A modal move of `target` (G, a hover a frame, confirmed at the last hover or `click` beyond
+/// the start of the move) along the way out of path `path`: the editor, whether a frame was
+/// refused, and the drawing before, previewed and confirmed.
+fn modal_move(
+    name: &str,
+    target: &str,
+    path: &str,
+    click: Option<DVec2>,
+) -> (Editor, bool, [Vec<DVec2>; 3]) {
+    use crate::editor::Pointer;
+    use crate::tools::{Input, Modifiers, SelectTool, Tool, ToolKey};
+    let all = sketches(false);
+    let sketch = all.iter().find(|s| s.name == name).unwrap();
+    let doc = opened(&sketch.doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let (targets, _) = targets(&doc, false);
+    let (id, _) = *targets
+        .iter()
+        .find(|(id, _)| id.to_string() == target)
+        .unwrap_or_else(|| panic!("{name}: no target {target}"));
+    let mut ed = Editor::new(doc);
+    let state = Watch::new(&ed.doc, &[id]).state(&ed.doc).points;
+    let middle = state.iter().sum::<DVec2>() / state.len() as f64;
+    let size = 2.0 * state.iter().map(|p| p.distance(middle)).fold(0.0, f64::max);
+    let grabbed: Vec<DVec2> = ed
+        .doc
+        .defining_points([id])
+        .into_iter()
+        .filter_map(|p| ed.doc.point(p).ok())
+        .collect();
+    let toward = middle - grabbed.iter().sum::<DVec2>() / grabbed.len() as f64;
+    let k = PATHS.iter().position(|p| *p == path).unwrap();
+    let (mut way, closed) = pointer_path(k, size, toward, FRAME);
+    if closed {
+        way.truncate(way.len() / 2);
+    }
+    let start = points_of(&ed.doc);
+    ed.selection = [id].into();
+    let at = DVec2::new(-1e4, -1e4);
+    let pointer = |offset: DVec2| Pointer::new(at + offset, 1e-6);
+    let mut tool = SelectTool::default();
+    assert!(tool.key(ToolKey::G, Some(&pointer(DVec2::ZERO)), &mut ed));
+    for offset in &way {
+        tool.handle(Input::Hover(pointer(*offset)), &mut ed);
+    }
+    let stopped = ed.drag_stopped_in_move();
+    let previewed = points_of(&ed.doc);
+    let end = click.unwrap_or(*way.last().unwrap());
+    tool.handle(Input::Click(pointer(end), Modifiers::default()), &mut ed);
+    assert!(!tool.is_modal());
+    let confirmed = points_of(&ed.doc);
+    (ed, stopped, [start, previewed, confirmed])
+}
+
+/// A modal move (G) whose preview a drag rule stopped is confirmed where the preview was, as
+/// a mouse drag is on letting go (the drag stop rule), and undone whole. The confirm moved again
+/// from the start, judged at the whole move's pace, and put a flange or a linkage the other
+/// way round that the preview had refused to turn.
+#[test]
+fn a_stopped_modal_move_confirms_its_preview() {
+    for (name, target, path) in [
+        ("linkage-crank-slider", "e9", "long-nw"),
+        ("profile-t-section", "e4", "through"),
+        ("plan-three-rooms", "e53", "long-ne"),
+        ("linkage-piston", "e8", "through"),
+        ("linkage-pantograph", "e9", "long-nw"),
+        ("profile-c-channel", "e1", "through"),
+        ("profile-dovetail", "e13", "through"),
+    ] {
+        let (mut ed, stopped, [start, previewed, confirmed]) = modal_move(name, target, path, None);
+        assert!(stopped, "{name} {target} {path}: not stopped");
+        assert_eq!(confirmed, previewed, "{name} {target} {path}");
+        if confirmed != start {
+            assert!(ed.undo());
+            assert_eq!(points_of(&ed.doc), start, "{name} {target} {path}: undo");
+        }
+    }
+}
+
+/// The confirming click's own place counts after a stop: clicked back near where the move
+/// began, the move goes there, as one drag from the start does.
+#[test]
+fn a_stopped_modal_move_still_goes_to_the_click() {
+    let click = DVec2::new(0.5, 0.25);
+    let (mut ed, stopped, [start, previewed, confirmed]) =
+        modal_move("profile-c-channel", "e1", "through", Some(click));
+    assert!(stopped && previewed != confirmed);
+    let id = *ed.selection.iter().next().unwrap();
+    assert!(ed.undo());
+    assert_eq!(points_of(&ed.doc), start);
+    let mut fresh = Editor::new(ed.doc.clone());
+    let dragged: Vec<Param> = fresh
+        .doc
+        .defining_points([id])
+        .into_iter()
+        .flat_map(Param::point)
+        .collect();
+    fresh.doc.begin();
+    assert!(fresh.drag(&[id], click, &dragged));
+    for (a, b) in points_of(&fresh.doc).iter().zip(&confirmed) {
+        assert!(a.distance(*b) < 1e-9, "{a} against {b}");
+    }
+}

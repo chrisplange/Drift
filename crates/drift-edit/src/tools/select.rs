@@ -184,6 +184,16 @@ impl Grab {
         (self.by_mouse.is_some() && (self.lock.is_some() || self.left_base)).then_some(t)
     }
 
+    /// The offset is typed (dX, dY, or a distance along the locked axis or the way a mouse
+    /// drag heads), not the pointer's.
+    fn typed_offset(&self) -> bool {
+        match self.lock {
+            Some(_) => self.typed[0].is_some(),
+            None if self.by_mouse.is_some() => self.typed_distance().is_some(),
+            None => any_typed(self.typed),
+        }
+    }
+
     /// A mouse drag followed the pointer to `delta`: once it has left the base point, which
     /// way it is heading.
     fn heading(&mut self, p: &Pointer) {
@@ -467,15 +477,38 @@ impl SelectTool {
 
     /// Confirm the move for the pointer at `target` (the modal move: G or Move, confirmed by
     /// a click, Enter or a typed value; a mouse drag's release is
-    /// [`finish_mouse_move`](Self::finish_mouse_move)). The final offset is applied again in
-    /// one step from the original geometry, so typed and snapped moves land exactly. Where
+    /// [`finish_mouse_move`](Self::finish_mouse_move)). A move that follows the pointer and
+    /// was stopped keeps its preview, as a mouse drag does on letting go. Otherwise the final
+    /// offset is applied again in one step from the original geometry, so typed and snapped
+    /// moves land exactly. Where
     /// every part of the move went whole all along, the open move is kept and its points set
     /// where that one step puts them ([`Editor::land_whole_move`]): the same drawing and undo
     /// step, without rolling back and moving it all again.
     pub(super) fn confirm_grab(&mut self, ed: &mut Editor) {
-        let Some(grab) = self.grab.take() else { return };
+        let Some(mut grab) = self.grab.take() else {
+            return;
+        };
         let offset = grab.offset();
         ed.region_motion = None;
+        // Stopped (`Editor::drag_stopped_in_move`): kept where the preview put it. The confirming
+        // click's own place is tried first, as one more frame. (Nothing is applied again, so an
+        // area that let go of its neighbours is kept as it is too. Not a typed offset: that
+        // names a place, and is moved to from the start, below.)
+        if !grab.ids.is_empty() && !grab.typed_offset() && ed.drag_stopped_in_move() {
+            grab.apply(offset, ed);
+            ed.region_motion = None;
+            if grab.applied == DVec2::ZERO {
+                // Stopped from its first frame: nothing moved.
+                ed.doc.rollback();
+                ed.sync();
+                return;
+            }
+            if let Some(seed) = &mut ed.selected_region {
+                *seed += grab.applied;
+            }
+            ed.commit("Move");
+            return;
+        }
         // A picked region moves with its outline.
         if let Some(seed) = &mut ed.selected_region {
             *seed += offset;

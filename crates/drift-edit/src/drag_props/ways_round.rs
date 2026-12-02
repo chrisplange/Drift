@@ -14,7 +14,11 @@
 //!   after it. A free line dragged past its start goes through it (ruling 3). A move of curves
 //!   in a part nothing pins may turn its pair (ruling 5: a standing exemption). Two pins are
 //!   ignored (`known failure`), each naming #362: no frame of those two drags moving anything
-//!   faster than the pointer is left to #362's point-motion fling check.
+//!   faster than the pointer is left to #362's point-motion fling check, and neither is known
+//!   to pass with #362 as built (their docs say why). The issue's six headline pins (the
+//!   `parallel_344_`, `perpendicular_344_` and `angle_344_` big-drag and many-step ones) pass
+//!   on main since #526's rules, and with `pair-way-round` thrown: they guard #344's fix
+//!   rather than show it; the pins that fail without it are the others here.
 //! - **Guards** (pass on main): drags and typed moves main gets right that a fix must not
 //!   break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
 //!   (directed angle rows in every solve, `d30c126`) broke all seven, and refused the commit
@@ -747,6 +751,17 @@ fn free_line(fixed_start: bool) -> Sketch {
 ///   with the end, the Parallel keeping the line level). Nearer the start, or in finer frames,
 ///   the solve itself throws the end with the start fixed (see
 ///   [`a_free_line_dragged_past_its_start_never_jumps`]); those drags are left to #362.
+/// - The start fixed, the pointer 2 mm above the line, 0.5 to 4.6 past the start, in one to 80
+///   frames (review of #344): the end ends past the start, never left on the side it began, the
+///   start put, and the end where the solve from the pointer puts it (|p|² / pₓ from the
+///   start, 8 mm past the pointer with it 0.5 past the start, as on main). (Free, 2 mm above,
+///   the solve moves the start on ahead of the end near the start, as on main: see
+///   [`a_free_line_dragged_past_its_start_never_jumps`].)
+///   The solve throws the end away from the pointer on the near side as the pointer comes over
+///   the start (29 mm with it 0.025 short, 2 mm above), in a frame that goes; the frame that
+///   squeezes the line back through on to the pointer's side, judged against that thrown shape,
+///   is many times the pointer's move, and refused, left the drag with the end on the wrong
+///   side, 29 mm from the pointer (`Editor::squeezed_on_to_the_pointer` lets it go).
 #[test]
 fn a_free_line_dragged_past_its_start_goes_through_it() {
     let v = DVec2::new;
@@ -796,35 +811,63 @@ fn a_free_line_dragged_past_its_start_goes_through_it() {
                 );
             }
         }
+        for steps in [1, 10, 20, 40, 80].into_iter().filter(|_| fixed_start) {
+            for dx in [-10.5, -11.0, -12.0, -14.6] {
+                let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+                let id = built.points[3];
+                let h = 2.0;
+                let (run, committed) = frames(&mut built, &[id], &[v(dx, h)], steps);
+                let last = run.last().unwrap();
+                let (start, end) = (last.at[2], last.at[3]);
+                let what = format!("start fixed {fixed_start}, {steps} steps, 2 above, {dx}");
+                assert!(committed, "{what}: not committed");
+                assert!(
+                    end.x < start.x,
+                    "{what}: the end was left on the wrong side of the start: start {start}, end {end}"
+                );
+                let want = 10.0 + dx;
+                let thrown = want + h * h / want;
+                assert!(
+                    start.length() < 1e-9 && (end.x - thrown).abs() < 0.01,
+                    "{what}: the end isn't where the solve from the pointer puts it ({thrown:.3}): start {start}, end {end}"
+                );
+            }
+        }
     }
 }
 
 /// The free line of [`a_free_line_dragged_past_its_start_goes_through_it`], the pointer half a
-/// millimetre above the line, from 0.1 to 30 past the start, in 20 or 80 frames: no frame that
-/// goes moves anything faster than the pointer, and the drag ends with the end past the start,
-/// under the pointer (the owner's ruling 3 of 2026-12-01 on #344). Frames may be refused.
+/// millimetre or 2 mm above the line, from 0.1 to 30 past the start, in 20 or 80 frames: no
+/// frame that goes moves anything faster than the pointer, and the drag ends with the end past
+/// the start, under the pointer (the owner's ruling 3 of 2026-12-01 on #344). Frames may be
+/// refused.
 ///
-/// With the start fixed the line can't reach the pointer's height, and the solve puts the end
-/// where the line through the pointer square to the ray from the start meets the line's own
-/// line (|p|² / pₓ from the start: its minimum-change step from the pointer), which runs away
-/// as the pointer passes over the start. A frame with the pointer 0.025 short of the start
-/// throws the dragged end 8 mm back from it, away from the pointer; the turn past the start is
-/// then judged against that shape, flung, and refused (the end left at 9.05 with the pointer
-/// at -0.5). No pair turns in the throwing frame, so no rule of #344 judges it; #362's
-/// point-motion check is to refuse it, and as built on `claude/hunt-362` it judges only the
-/// points the drag doesn't drag, so it needs to judge the dragged end as well.
+/// The solve itself throws a point, in frames that go and turn no pair, so no rule of #344
+/// judges them:
+/// - With the start fixed the line can't reach the pointer's height, and the solve puts the end
+///   where the line through the pointer square to the ray from the start meets the line's own
+///   line (|p|² / pₓ from the start: its minimum-change step from the pointer), which runs away
+///   as the pointer passes over the start: 8 mm past the pointer with it 0.5 past the start and
+///   2 mm above. The live pin holds the drag to that place (the side, not the pointer).
+/// - With the start free, the solve moves the start too: by a little more than the pointer in
+///   a frame near the start (0.62 for 0.53 of pointer, half a millimetre above), and, 2 mm
+///   above and 20 past, by 31 mm, leaving the line its first way round, 21 long.
+///
+/// #362's point-motion check is to refuse such frames. As built on `claude/hunt-362` it judges
+/// only the points the drag doesn't drag (the free start's throw, not the fixed start's thrown
+/// end), and whether the drag then reaches the pointer past the start is not yet known.
 #[test]
-#[ignore = "known failure: waits on #362 (ruling 3 of 2026-12-01 on #344: with the start fixed the solve throws the dragged end 8 mm back from the pointer as it passes over the start, and the turn past the start is then refused against that shape; #362's point check, which as built judges only undragged points, is to refuse the throw)"]
+#[ignore = "known failure: waits on #362 (ruling 3 of 2026-12-01 on #344: the solve throws the dragged end past the pointer with the start fixed, and the start with it free, in frames that turn no pair; #362's point check, which as built judges only undragged points, is to refuse the throws)"]
 fn a_free_line_dragged_past_its_start_never_jumps() {
     let v = DVec2::new;
     for fixed_start in [false, true] {
         let sketch = free_line(fixed_start);
-        for steps in [20, 80] {
+        for (h, steps) in [0.5, 2.0].into_iter().flat_map(|h| [(h, 20), (h, 80)]) {
             for dx in [-10.1, -10.5, -11.0, -14.6, -20.0, -40.0] {
                 let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
                 let id = built.points[3];
-                let (run, committed) = frames(&mut built, &[id], &[v(dx, 0.5)], steps);
-                let what = format!("start fixed {fixed_start}, {steps} steps, {dx}");
+                let (run, committed) = frames(&mut built, &[id], &[v(dx, h)], steps);
+                let what = format!("start fixed {fixed_start}, {h} above, {steps} steps, {dx}");
                 assert!(committed, "{what}: not committed");
                 for (k, f) in run.iter().enumerate().filter(|(_, f)| f.went) {
                     assert!(

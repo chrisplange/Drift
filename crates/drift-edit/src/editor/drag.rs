@@ -684,7 +684,7 @@ impl Editor {
             // judged by the pointer's move since the last frame that went, never held after a
             // stop: see `turns_pair`.)
             let turned_pair = if ok && !turns {
-                self.turns_pair(part, &now, delta.length()).map(|p| {
+                self.turns_pair(part, &now, delta.length(), to).map(|p| {
                     let back = !ablation::off(Switch::PairTurnedBack) && self.turned_back(p);
                     ([p.a, p.b], back)
                 })
@@ -710,7 +710,7 @@ impl Editor {
                 turned_now |= turns;
                 ok = ok
                     && !turns
-                    && self.turns_pair(part, &now, delta.length()).is_none()
+                    && self.turns_pair(part, &now, delta.length(), to).is_none()
                     && self.kept_lengths(lines, &now);
                 from_last_now |= ok;
             }
@@ -1624,7 +1624,10 @@ impl Editor {
     /// between its ends changed by no more than [`TURNED_PACE`] times the pointer's move since
     /// that frame (`pace`), was turned at the pointer's pace, and goes, whether the line was
     /// squeezed through no length or, its length kept, turned end for end (the owner's rulings 1
-    /// and 2 of 2026-12-01). Only a turn flung past that pace is refused. Nothing holds the stop
+    /// and 2 of 2026-12-01). So does a line squeezed through no length on to the pointer, its
+    /// ends going no further from where they aim than that pace
+    /// ([`squeezed_on_to_the_pointer`](Self::squeezed_on_to_the_pointer)), however far the last
+    /// frame threw them. Only a turn flung past that pace is refused. Nothing holds the stop
     /// for a pair, as #526's rule holds it for a single line: after a refused frame, the pointer's
     /// move since the last frame that went is the pace, so the next frame that turns the pair at
     /// that pace goes. The pair then goes on the way round the frame left it
@@ -1651,6 +1654,7 @@ impl Editor {
         part: &'p DragPart,
         last: &Geometry,
         pace: f64,
+        to: DVec2,
     ) -> Option<&'p HeldPair> {
         if self.drag_to_a_place
             || self.typed_move
@@ -1679,19 +1683,76 @@ impl Editor {
             if ((turn - pair.turn.get() + PI).rem_euclid(TAU) - PI).abs() <= FRAC_PI_2 {
                 return false;
             }
-            // (Turned at the pointer's pace: see above.)
+            // (Turned at the pointer's pace, or squeezed through on to it: see above.)
             let at_pace = |(a, b): (EntityId, EntityId), now: DVec2, began: f64| {
                 let (Some(la), Some(lb)) = (was(a), was(b)) else {
                     return false;
                 };
                 let before = lb - la;
                 let reversed = before.dot(now) < 0.0 || before.length() <= shut(began);
-                reversed && before.distance(now) <= TURNED_PACE * pace
+                reversed
+                    && (before.distance(now) <= TURNED_PACE * pace
+                        || self.squeezed_on_to_the_pointer(part, (a, b), (la, lb), to, pace))
             };
             let goes = !ablation::off(Switch::PairSqueezeAtPace)
                 && (at_pace(pair.a, u, pair.lengths.0) || at_pace(pair.b, v, pair.lengths.1));
             !goes
         })
+    }
+
+    /// Whether this frame squeezed the line `(a, b)` of a pair through no length on to the
+    /// pointer (#344, review of the owner's ruling 3 of 2026-12-01), from where the last frame
+    /// that went left its ends (`was`), the pointer at offset `to` from the drag's start, having
+    /// moved by `pace` since: its length changed (not kept, [`RIGID`]), the drag drags an end of
+    /// it, and neither end went further from where it aims than that frame left it by more than
+    /// [`TURNED_PACE`] times `pace`; a dragged end aims at the pointer, any other at where the
+    /// drag found it, as the solve's minimum-change steps do. Such a frame turned the pair at
+    /// the pointer's pace, however far its ends went: where a solve threw an end away in a
+    /// frame that went (a free line from a fixed start, the pointer 2 mm off its line, coming
+    /// over the start: the dragged end thrown 29 mm the other way; or the free start thrown
+    /// 9 mm on ahead of its end), the frame that squeezes the line back through to the
+    /// pointer's side only undoes that throw, and, refused against the thrown shape, left the
+    /// drag with the end on the wrong side. A squeeze that flings an end on away from where it
+    /// aims is still refused (a rod's free end swung on round its circle past the dragged end,
+    /// `a_squeeze_flung_past_the_pointer_stops_the_drag`). A line whose length is kept, turned
+    /// end for end, is never this: it is judged by pace alone (the owner's ruling 2), however
+    /// near the pointer its end lands.
+    fn squeezed_on_to_the_pointer(
+        &self,
+        part: &DragPart,
+        (a, b): (EntityId, EntityId),
+        was: (DVec2, DVec2),
+        to: DVec2,
+        pace: f64,
+    ) -> bool {
+        if ablation::off(Switch::PairSqueezedOnToThePointer) {
+            return false;
+        }
+        let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
+            return false;
+        };
+        let (before, now) = ((was.1 - was.0).length(), pa.distance(pb));
+        if (now - before).abs() <= RIGID * before.max(now) {
+            return false;
+        }
+        let mut dragged = false;
+        let follows = [(a, was.0, pa), (b, was.1, pb)]
+            .into_iter()
+            .all(|(id, then, now)| {
+                let Ok(i) = part.start.points.binary_search_by_key(&id, |&(q, _)| q) else {
+                    return false;
+                };
+                // (Where the end aims: the pointer for a dragged end, where the drag found it
+                // for any other.)
+                let aim = if part.dragged_set.contains(&Param::X(id)) {
+                    dragged = true;
+                    part.start.points[i].1 + to
+                } else {
+                    part.start.points[i].1
+                };
+                now.distance(aim) <= then.distance(aim) + TURNED_PACE * pace
+            });
+        dragged && follows
     }
 
     /// Whether `pair`, which this frame turned from the way round the drag keeps, is back the
@@ -1729,8 +1790,13 @@ impl Editor {
     }
 
     /// Whether this frame put every point of `part` back where the drag found it, within
-    /// [`RIGID`] of the part's size: the drag came home (the frame at no offset solves from the
-    /// start and lands there), and goes, whatever it turned round against the last frame.
+    /// [`RIGID`] of the part's size, and goes, whatever it turned round against the last frame.
+    /// The frame at no offset solves from the start and lands there, so the drag comes home
+    /// when the pointer does; but so does any frame whose solve from the start keeps the start
+    /// shape wherever the pointer is (a line of kept length from a fixed start, the pointer over
+    /// the start on its way back: the line swung back 20 mm in that one frame, with the pointer
+    /// still 10 mm from home, at any frame rate). Mirrors #526's home rule on main; raised with
+    /// the owner on #344.
     fn at_its_start(&self, part: &DragPart) -> bool {
         let points = &part.start.points;
         if points.is_empty() {

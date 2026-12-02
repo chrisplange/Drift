@@ -136,6 +136,9 @@ pub enum Switch {
     /// A pair turned by a line of it squeezed through no length at the pointer's pace goes
     /// (#344, the owner's ruling 1).
     PairSqueezeAtPace,
+    /// A pair turned by a line of it squeezed through no length on to the pointer, its dragged
+    /// end no further from the pointer than the last frame left it, goes (#344, review).
+    PairSqueezedOnToThePointer,
     /// The whole of `breaks_held_shape`.
     HeldShapeStop,
     /// An arc or circle the drag doesn't move never grows.
@@ -165,7 +168,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 68] = [
+    pub const ALL: [Switch; 69] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -222,6 +225,7 @@ impl Switch {
         Switch::PairKeptFromLastFrame,
         Switch::PairTurnedBack,
         Switch::PairSqueezeAtPace,
+        Switch::PairSqueezedOnToThePointer,
         Switch::HeldShapeStop,
         Switch::NeverGrow,
         Switch::CrushedLineStop,
@@ -295,6 +299,7 @@ impl Switch {
             Switch::PairKeptFromLastFrame => "pair-kept-from-last-frame",
             Switch::PairTurnedBack => "pair-turned-back",
             Switch::PairSqueezeAtPace => "pair-squeeze-at-pace",
+            Switch::PairSqueezedOnToThePointer => "pair-squeezed-on-to-the-pointer",
             Switch::HeldShapeStop => "held-shape-stop",
             Switch::NeverGrow => "never-grow",
             Switch::CrushedLineStop => "crushed-line-stop",

@@ -1634,20 +1634,22 @@ impl Editor {
     /// point it moves farther from that shape than [`LINE_HOLD`] times that move plus what it
     /// changed it from the refused frame's shape (its own move, which the drag makes there
     /// stopped or not), taking it farther from where the drag found it than that shape had it,
-    /// is held-back motion coming through. It refuses the frame unless forced from that shape
-    /// (`flung-since-from-last`): a check solve from the last shape that went onto the frame's
-    /// places goes, meets every relation, and moves it at least [`AVOIDED`] as far the same
-    /// way. Held to half the bar rather than to the frame's own move, the check read such frames
-    /// as forced, and a stop let the motion it held through in one frame (the review of round
-    /// 3: seed 400 in frames of a tenth, on the way back, refused three frames and then moved a
-    /// point 213 times a frame's move, where the check moved it a hundredth as far;
-    /// `continuity_362_a_stop_banks_no_motion`).
-    /// A check from that shape that doesn't go refuses the frame too, as the first check does
-    /// (a frame flung only from the last shape that went used to go); taken from the drag's
-    /// start, a check that can't follow where the frames turned an arc refused every frame
-    /// after a stop, and the drag stayed stopped for good (seed 188 in frames of a quarter of
-    /// its offset went 1 frame of 60;
-    /// `continuity_362_a_stop_lifts_where_the_held_shape_reaches_the_places`). A crush counts after a
+    /// is held-back motion coming through. It refuses the frame unless forced: the check solve
+    /// from the drag's start, as forced is defined, goes, meets every relation, and moves it at
+    /// least [`AVOIDED`] as far from that shape the same way. Held to half the bar rather than
+    /// to the frame's own move, the check read such frames as forced, and a stop let the motion
+    /// it held through in one frame (the review of round 3: seed 400 in frames of a tenth, on
+    /// the way back, refused three frames and then moved a point 213 times a frame's move, where
+    /// the check moved it a hundredth as far; `continuity_362_a_stop_lets_only_forced_motion_through`). What
+    /// the start's check does force comes through in one frame however long the stop before it:
+    /// the check from the last shape that went (tried, and dropped) let the same motion
+    /// through, and held for good drags the start's check lets go (seed 146 in frames of a
+    /// tenth of its offset: 1 frame of 150; `continuity_362_a_forced_swing_goes_after_a_stop`).
+    /// A check that doesn't go decides nothing here, though the first check, where it doesn't
+    /// go, refuses: this one is asked only of a frame that flung nothing from the drag's
+    /// start, and refusing held for good the drags the start's check can't follow (seed 188 in
+    /// frames of half its offset: 0 of 32, where 15 go;
+    /// `continuity_362_a_stop_lifts_where_the_start_check_cannot_follow`). A crush counts after a
     /// stop as before it (`continuity_362_a_crush_is_refused_after_a_stop_too`: seed 69 in
     /// frames of a quarter crushed its line on frame 8, after 7 refused). Motion back towards
     /// where the drag found it isn't held back: the frame that brings the drag home lands and
@@ -1655,18 +1657,20 @@ impl Editor {
     /// frame. A fling this rule stopped can't come through later just because the pointer has
     /// gone far enough that it is under a hundred times the whole offset (the review of round
     /// 1: seed 44, dragged on in frames of 0.35, refused 15 frames and then threw a carried
-    /// point 554 in one frame). What the places force from the shape the drag is held at goes
-    /// after a stop as before it (the review of round 2: seeds 146 and 279 in frames of a
-    /// quarter of theirs refused their first frames as flings, then never went again while the
-    /// pointer went on; held at the start, the check from there forces the swing).
+    /// point 554 in one frame). What the places force goes after a stop as before it (the
+    /// review of round 2: seeds 146 and 279 in frames of a quarter of theirs refused their
+    /// first frames as flings, then never went again while the pointer went on).
     ///
     /// A typed move ([`drag_to`](Self::drag_to): `typed`) has no pointer and no pace: it is
     /// judged by where its dragged points land, from the drag's start (the review of round 3,
     /// `continuity_362_typed_moves_are_judged_by_where_they_land`). One that doesn't land ends
     /// on the check's shape, the solve from the start to the places it reached, which flings
-    /// only what those places force; it is refused where that solve doesn't go, or crushes a
-    /// curve to nothing (`typed-lands-from-start`). Held to a hundred times its own length, as
-    /// a pointer's frame is, a typed move went or was refused by its size (seeds 146 and 279
+    /// only what those places force; it is refused where that solve doesn't go, or where the
+    /// shape it ends on crushes a curve to nothing (`typed-lands-from-start`). A solve that
+    /// doesn't go refuses only a move that flung something (past a hundred times its own
+    /// length) or crushed a curve: one that did neither keeps the typed solve's shape, as before
+    /// (`continuity_362_a_typed_move_that_flings_nothing_goes`). Held to a hundred times
+    /// its own length, as a pointer's frame is, a typed move went or was refused by its size (seeds 146 and 279
     /// were refused at a quarter of their offsets and went at one; four nudges of a quarter
     /// were refused where one of the whole went).
     fn flings_unforced(
@@ -1765,24 +1769,30 @@ impl Editor {
         // (A typed move's shape: the check's, where that goes and meets every relation.)
         let mut landing = None;
         if !flung.is_empty() || typed {
-            let check = self.check_from(frame, part, &part.start, &places, offset);
+            let check = self.check_from(frame, part, &places, offset);
             if !check.went {
                 // (A check solve that doesn't go decides nothing, and the frame is refused as a
                 // fling: the stop is the safe side of the binding rule. #362's seed 188: an arc
                 // turned for a drag of 0.19, and the solve from the start to where the frame
                 // left the dragged points doesn't go, in one solve or in halves. A typed move
-                // whose solve from the start to where it landed doesn't go is refused too.)
-                unforced = true;
+                // is refused so too where it flung something, or crushed a curve; one that did
+                // neither has nothing to refuse, and keeps its own solve's shape.)
+                self.restore_geometry(&ended);
+                unforced = !typed || any || self.crushed_from(part, offset);
             } else if typed {
                 // (A typed move that doesn't land ends on the check's shape: where one solve
                 // from the start puts its dragged points at the places it reached. Whatever the
                 // typed solve flung on the way, the move has no pace to judge it by; that shape
                 // throws only what those places force. Refused where it crushes a curve to
                 // nothing, as row 8 refuses a crushed curve forced or not.)
+                // (Where the check breaks a relation its changes are what the places force, and
+                // the move ends on the typed solve's own shape, judged for crushes the same.)
                 if check.met {
-                    unforced = self.crushed_from(part, &part.start);
                     landing = Some(self.geometry_of(frame.scope));
+                } else {
+                    self.restore_geometry(&ended);
                 }
+                unforced = self.crushed_from(part, offset);
             } else {
                 // (Forced is judged one flung thing at a time: a size or a point the frame
                 // flung that the check solve, meeting every relation, didn't change at least
@@ -1820,25 +1830,16 @@ impl Editor {
             }
         }
         // (Since the last shape that went, right after a stop: what the frame flung from it,
-        // judged by a check solve from that shape onto the same places. One from the drag's
-        // start goes where the frame went, and would let the stopped fling through as one
-        // bigger jump.)
+        // forced where the same check, from the drag's start, makes those moves too. A check
+        // that doesn't go decides nothing here, and the frame goes: it flung nothing from the
+        // start, and refusing it would hold the drag for good wherever the start's check can't
+        // follow: see above.)
         if let (false, Some(since), Some((pace, last, _))) = (unforced, &flung_since, &stopped) {
-            let from = if ablation::off(Switch::FlungSinceFromLast) {
-                &part.start
-            } else {
-                last
-            };
-            let check = self.check_from(frame, part, from, &places, offset);
-            unforced = !check.went
-                || (check.met
-                    && !self.forced_by_check(
-                        since,
-                        last,
-                        &ended,
-                        check.miss,
-                        reach(last).max(*pace),
-                    ));
+            let check = self.check_from(frame, part, &places, offset);
+            // (One that doesn't go lets this frame through: see above.)
+            unforced = check.went
+                && check.met
+                && !self.forced_by_check(since, last, &ended, check.miss, reach(last).max(*pace));
         }
         match landing.filter(|_| !unforced) {
             Some(shape) => self.restore_geometry(&shape),
@@ -1862,9 +1863,8 @@ impl Editor {
         unforced
     }
 
-    /// One check solve of [`flings_unforced`](Self::flings_unforced): from `from` (the drag's
-    /// start, or the last shape that went, the part's sizes and lengths kept as the drag
-    /// found them), its dragged points asked to be exactly at `places` (where the frame left
+    /// One check solve of [`flings_unforced`](Self::flings_unforced): from the drag's start,
+    /// its dragged points asked to be exactly at `places` (where the frame left
     /// them), the way a frame goes ([`solve_from_to`](Self::solve_from_to)), with fresh
     /// budgets; where it stops short of the places, more solves from where it stopped onto
     /// them (`flung-check-settles`). Leaves the part where the check put it.
@@ -1872,7 +1872,6 @@ impl Editor {
         &mut self,
         frame: &mut DragFrame<'_>,
         part: &DragPart,
-        from: &Geometry,
         places: &HashMap<EntityId, DVec2>,
         offset: DVec2,
     ) -> Check {
@@ -1885,7 +1884,7 @@ impl Editor {
         frame.first_bar = 0.0;
         frame.fold = false;
         frame.pushed = Pushed::default();
-        let mut here = from.clone();
+        let mut here = part.start.clone();
         here.radii = part.start.radii.clone();
         here.lengths = part.start.lengths.clone();
         here.lines = part.start.lines.clone();
@@ -1969,12 +1968,11 @@ impl Editor {
     /// Whether the check solve (the part as it is now) forced each size and point `flung`
     /// lists, which the frame (`ended`) changed from `from`: changed it at least [`AVOIDED`]
     /// as far as the frame did, the same way (a point along the frame's throw, a size the same
-    /// sign), allowing [`LINE_HOLD`] times `miss` more, where the check missed the frame's
-    /// places by `miss`: a check that stopped that far short stands for a shape whose dragged
-    /// points are that far off, and a lever at the bar's own advantage carries that to its far
-    /// end. So a check that misses by a hair is judged as one that lands (no edge at
-    /// [`FORCED_NEAR`]), and one that misses by more than the throw over [`LINE_HOLD`] shows
-    /// nothing avoided. A lever of 1:300 with a line hung from its far end: the frame
+    /// sign), counting the share `miss / reach` of the frame's change as made too, where the
+    /// check missed the frame's places by `miss` and the frame moved the dragged points by
+    /// `reach`. So a check that misses by a hair is judged as one that lands (no edge at
+    /// [`FORCED_NEAR`]), and one that misses by half the dragged points' move shows nothing
+    /// avoided. A lever of 1:300 with a line hung from its far end: the frame
     /// stretched that line a hair past the bar, the check a hair short of it, the same way;
     /// forced (`held_shapes::a_lever_carrying_a_line_goes_frame_after_frame`). A frame that
     /// threw a point 3000 times the offset is not forced by a check that moved it 50 times,
@@ -2044,9 +2042,14 @@ impl Editor {
         }
     }
 
-    /// Whether a curve of `part` is now crushed to nothing: at [`COLLAPSED_LINE`] of its size
-    /// in `from`.
-    fn crushed_from(&self, part: &DragPart, from: &Geometry) -> bool {
+    /// Whether a typed move by `offset` has a curve of `part` crushed to nothing now, at
+    /// [`COLLAPSED_LINE`] of its size as the drag found it, its size lost more than
+    /// [`SHAPE_HOLD`] times the move's length. Not a hundredfold, as a pointer's frame is held
+    /// to: a typed move has no pace, and seed 69's line, 15 long, crushed by a move of a tenth
+    /// of a unit, is crushed as much by one of three tenths. Nor at any length: a curve a move
+    /// of its own size takes to nothing is moved by it.
+    fn crushed_from(&self, part: &DragPart, offset: DVec2) -> bool {
+        let from = &part.start;
         let was: HashMap<EntityId, DVec2> = from.points.iter().copied().collect();
         let now = |id: EntityId| self.doc.point(id).ok();
         part.scope.iter().any(|&id| {
@@ -2054,7 +2057,11 @@ impl Editor {
                 self.size_in(id, &|p| was.get(&p).copied(), Some(&from.circles)),
                 self.size_in(id, &now, None),
             ) {
-                (Some(was), Some(now)) => was > 0.0 && now <= COLLAPSED_LINE * was,
+                (Some(was), Some(now)) => {
+                    was > 0.0
+                        && now <= COLLAPSED_LINE * was
+                        && was - now > SHAPE_HOLD * offset.length()
+                }
                 _ => false,
             }
         })

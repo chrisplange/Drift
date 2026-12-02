@@ -151,17 +151,13 @@ pub enum Switch {
     /// 3 more solves from where it stopped onto them before it is judged (#362).
     FlungCheckSettles,
     /// ... and a size or point the check solve changed at least half as far as the frame did,
-    /// the same way, is forced too (a check that missed the places by `m` allowed `LINE_HOLD`
-    /// times `m` more), not only one the check flung past the bar itself (#362).
+    /// the same way, is forced too (a check that missed the places counted as that share of
+    /// the change), not only one the check flung past the bar itself (#362).
     FlungCheckBand,
     /// Right after a frame the flung stops refused, a frame that doesn't land doesn't throw a
     /// point or change a size against the last shape that went faster than `LINE_HOLD` times
     /// one frame's move, nor crush a curve so, unless the dragged points' places force it (#362).
     FlungStaysStopped,
-    /// ... forced judged from that shape: a check solve from the last shape that went onto the
-    /// frame's places, not the one from the drag's start (which goes where the frame went, and
-    /// let a stopped fling through banked into one frame) (#362).
-    FlungSinceFromLast,
     /// A typed move that doesn't land ends where a solve from the drag's start puts its
     /// dragged points at the places it reached, not where the typed solve flung the rest (#362).
     TypedLandsFromStart,
@@ -184,7 +180,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 73] = [
+    pub const ALL: [Switch; 72] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -248,7 +244,6 @@ impl Switch {
         Switch::FlungCheckSettles,
         Switch::FlungCheckBand,
         Switch::FlungStaysStopped,
-        Switch::FlungSinceFromLast,
         Switch::TypedLandsFromStart,
         Switch::RefusedAgain,
         Switch::BarCap,
@@ -326,7 +321,6 @@ impl Switch {
             Switch::FlungCheckSettles => "flung-check-settles",
             Switch::FlungCheckBand => "flung-check-band",
             Switch::FlungStaysStopped => "flung-stays-stopped",
-            Switch::FlungSinceFromLast => "flung-since-from-last",
             Switch::TypedLandsFromStart => "typed-lands-from-start",
             Switch::RefusedAgain => "refused-again",
             Switch::BarCap => "bar-cap",

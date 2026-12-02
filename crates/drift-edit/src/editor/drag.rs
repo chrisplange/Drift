@@ -359,6 +359,10 @@ struct HeldPair {
     /// turned it at the pointer's pace, is not tried again from the last frame's shape (see
     /// [`Editor::turned_back`]).
     began: f64,
+    /// Whether the last frame that went threw an end of either line faster than the pointer
+    /// (further than the pointer moved): its shape is then no pace to judge a squeeze
+    /// back through on to the pointer by (see [`Editor::squeezed_on_to_the_pointer`]).
+    thrown: std::cell::Cell<bool>,
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -730,7 +734,7 @@ impl Editor {
         }
         self.drag_length_tries.2 = LENGTH_TRY_SOLVES - length_left.0;
         if ok && !known {
-            self.keep_pair_turns(&parts);
+            self.keep_pair_turns(&parts, &now, delta.length());
         }
         let pushed = ok && pushed;
         if !ok && !known {
@@ -1271,6 +1275,7 @@ impl Editor {
                     lengths: (u.length(), v.length()),
                     turn: std::cell::Cell::new(u.perp_dot(v).atan2(u.dot(v))),
                     began: u.perp_dot(v).atan2(u.dot(v)),
+                    thrown: std::cell::Cell::new(false),
                 })
             })
             .collect();
@@ -1692,7 +1697,8 @@ impl Editor {
                 let reversed = before.dot(now) < 0.0 || before.length() <= shut(began);
                 reversed
                     && (before.distance(now) <= TURNED_PACE * pace
-                        || self.squeezed_on_to_the_pointer(part, (a, b), (la, lb), to, pace))
+                        || (pair.thrown.get()
+                            && self.squeezed_on_to_the_pointer(part, (a, b), (la, lb), to, pace)))
             };
             let goes = !ablation::off(Switch::PairSqueezeAtPace)
                 && (at_pace(pair.a, u, pair.lengths.0) || at_pace(pair.b, v, pair.lengths.1));
@@ -1701,24 +1707,26 @@ impl Editor {
     }
 
     /// Whether this frame squeezed the line `(a, b)` of a pair through no length on to the
-    /// pointer (#344, review of the owner's ruling 3 of 2026-12-01), from where the last frame
-    /// that went left its ends (`was`), the pointer at offset `to` from the drag's start, having
-    /// moved by `pace` since: its length changed (not kept, [`RIGID`]) but didn't grow by more
-    /// than [`TURNED_PACE`] times `pace` (a line stretched out the other way is flung, as a
-    /// wall face's centreline lagging the pointer and then swung 2300 mm past its start in a
-    /// 120 mm frame, corpus plan-free-walls), the drag drags an end of it, and neither end went further from where it aims than that frame left it by more than
-    /// [`TURNED_PACE`] times `pace`; a dragged end aims at the pointer, any other at where the
-    /// drag found it, as the solve's minimum-change steps do. Such a frame turned the pair at
-    /// the pointer's pace, however far its ends went: where a solve threw an end away in a
-    /// frame that went (a free line from a fixed start, the pointer 2 mm off its line, coming
-    /// over the start: the dragged end thrown 29 mm the other way; or the free start thrown
-    /// 9 mm on ahead of its end), the frame that squeezes the line back through to the
-    /// pointer's side only undoes that throw, and, refused against the thrown shape, left the
-    /// drag with the end on the wrong side. A squeeze that flings an end on away from where it
-    /// aims is still refused (a rod's free end swung on round its circle past the dragged end,
-    /// `a_squeeze_flung_past_the_pointer_stops_the_drag`). A line whose length is kept, turned
-    /// end for end, is never this: it is judged by pace alone (the owner's ruling 2), however
-    /// near the pointer its end lands.
+    /// pointer from a shape the last frame that went threw (#344, review of the owner's ruling
+    /// 3 of 2026-12-01). The caller asks only where that frame threw an end of the pair's lines
+    /// further than the pointer moved ([`HeldPair::thrown`]). `was` is where that frame left the
+    /// line's ends, `to` the pointer's offset from the drag's start, `pace` its move since: the
+    /// line's length changed (not kept, [`RIGID`]), the drag drags an end of it, and neither end
+    /// went further from where it aims than that frame left it by more than [`TURNED_PACE`]
+    /// times `pace`; a dragged end aims at the pointer, any other at where the drag found it,
+    /// as the solve's minimum-change steps do.
+    ///
+    /// Such a frame only undoes the throw: a free line from a fixed start, the pointer 2 mm off
+    /// its line coming over the start, its end thrown 29 mm the other way by the solve; or the
+    /// free start thrown 9 mm on ahead of its end. Refused against the thrown shape, the drag
+    /// ended with the end on the wrong side of the start, far from the pointer. Where nothing
+    /// was thrown the frame is judged by pace alone: a wall's centreline lagging the pointer
+    /// and then swung 2300 mm past its start in a 120 mm frame (corpus `plan-free-walls`), an
+    /// L profile's thickness line flipped 14.6 mm in a 2.2 mm frame, are flings. A squeeze that
+    /// flings an end on away from where it aims is refused too (a rod's free end swung on round
+    /// its circle past the dragged end, `a_squeeze_flung_past_the_pointer_stops_the_drag`), and a
+    /// line whose length is kept, turned end for end, is never this: it is judged by pace alone
+    /// (the owner's ruling 2), however near the pointer its end lands.
     fn squeezed_on_to_the_pointer(
         &self,
         part: &DragPart,
@@ -1734,9 +1742,7 @@ impl Editor {
             return false;
         };
         let (before, now) = ((was.1 - was.0).length(), pa.distance(pb));
-        // (Its length changed, and the frame didn't stretch it out the other way by more than
-        // the pointer's pace: a squeeze, not a fling.)
-        if (now - before).abs() <= RIGID * before.max(now) || now > before + TURNED_PACE * pace {
+        if (now - before).abs() <= RIGID * before.max(now) {
             return false;
         }
         let mut dragged = false;
@@ -1780,9 +1786,28 @@ impl Editor {
     /// After a frame that went: each pair of `parts` with both its lines open
     /// ([`turns_pair`](Self::turns_pair)'s test) goes on the way round the frame left it, the
     /// way round it kept, or the one a turn at the pointer's pace turned it to (#344).
-    fn keep_pair_turns(&self, parts: &[DragPart]) {
+    ///
+    /// Each pair also notes whether the frame threw an end of either line faster than the
+    /// pointer, against the last frame that went (`last`, the pointer having moved `pace`
+    /// since): [`HeldPair::thrown`].
+    fn keep_pair_turns(&self, parts: &[DragPart], last: &Geometry, pace: f64) {
+        let was = |id: EntityId| {
+            last.points
+                .binary_search_by_key(&id, |&(p, _)| p)
+                .ok()
+                .map(|i| last.points[i].1)
+        };
         // (Not a part nothing pins: never judged, a standing exemption, see `turns_pair`.)
         for pair in parts.iter().filter(|p| !p.unpinned).flat_map(|p| &p.pairs) {
+            let thrown = [pair.a.0, pair.a.1, pair.b.0, pair.b.1]
+                .into_iter()
+                .any(|id| {
+                    let (Some(then), Ok(now)) = (was(id), self.doc.point(id)) else {
+                        return false;
+                    };
+                    then.distance(now) > pace
+                });
+            pair.thrown.set(thrown);
             let (Some(u), Some(v)) = (self.line_vector(pair.a), self.line_vector(pair.b)) else {
                 continue;
             };

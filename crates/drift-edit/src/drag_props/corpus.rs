@@ -1311,3 +1311,22 @@ fn a_stop_at_finer_frames_lets_a_squeeze_through_and_holds_a_turn() {
         );
     }
 }
+
+/// `plan-free-walls e39c long-sw` (review of #344): a wall's centreline, its far end dragged
+/// with the wall, lags the pointer and then, solved from the drag's start, swings that end
+/// 2300 mm past its start in a 120 mm frame, the walls' Parallel turned round (`W`, as on main).
+/// The frame is refused: the last frame that went threw nothing faster than the pointer, so it
+/// is judged by pace alone (`Editor::squeezed_on_to_the_pointer` is only for a squeeze back
+/// from a thrown shape; asked here, it let the swing go).
+#[test]
+fn a_wall_lagging_the_pointer_is_not_swung_round() {
+    let o = corpus_drag_at("plan-free-walls", "e39", "long-sw", FRAME);
+    assert!(
+        o.ways == 0 && o.refused > 0 && o.rows == 0 && !o.commit,
+        "plan-free-walls e39 long-sw: {} with {} of {} frames refused ({:?})",
+        o.verdict(),
+        o.refused,
+        o.frames,
+        o.first
+    );
+}

@@ -1637,12 +1637,17 @@ impl Editor {
     /// is held-back motion coming through. It refuses the frame unless forced from that shape
     /// (`flung-since-from-last`): a check solve from the last shape that went onto the frame's
     /// places goes, meets every relation, and moves it at least [`AVOIDED`] as far the same
-    /// way. A check from the drag's start goes where the frame went, so it read every such
-    /// frame as forced, and a stop deferred the motion it held into one bigger frame (the
-    /// review of round 3: seed 400 in frames of a tenth, on the way back, refused three frames
-    /// and then moved a point 213 times a frame's move; `continuity_362_a_stop_banks_no_motion`).
+    /// way. Held to half the bar rather than to the frame's own move, the check read such frames
+    /// as forced, and a stop let the motion it held through in one frame (the review of round
+    /// 3: seed 400 in frames of a tenth, on the way back, refused three frames and then moved a
+    /// point 213 times a frame's move, where the check moved it a hundredth as far;
+    /// `continuity_362_a_stop_banks_no_motion`).
     /// A check from that shape that doesn't go refuses the frame too, as the first check does
-    /// (a frame flung only from the last shape that went used to go). A crush counts after a
+    /// (a frame flung only from the last shape that went used to go); taken from the drag's
+    /// start, a check that can't follow where the frames turned an arc refused every frame
+    /// after a stop, and the drag stayed stopped for good (seed 188 in frames of a quarter of
+    /// its offset went 1 frame of 60;
+    /// `continuity_362_a_stop_lifts_where_the_held_shape_reaches_the_places`). A crush counts after a
     /// stop as before it (`continuity_362_a_crush_is_refused_after_a_stop_too`: seed 69 in
     /// frames of a quarter crushed its line on frame 8, after 7 refused). Motion back towards
     /// where the drag found it isn't held back: the frame that brings the drag home lands and

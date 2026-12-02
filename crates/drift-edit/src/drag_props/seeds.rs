@@ -3362,8 +3362,10 @@ fn continuity_362_forced_swings_go_after_a_refused_fling() {
 /// only to a hundred times the whole offset from the start, the fling came through on frame 16
 /// in one jump of 554, 1566 times that frame's move, once the pointer had gone far enough;
 /// right after a refused fling a frame is also judged against the last shape that went by one
-/// frame's move (`flung-stays-stopped`). A typed move to the same place is refused too, and
-/// the drag comes back to its start with the pointer.
+/// frame's move (`flung-stays-stopped`). The drag comes back to its start with the pointer. A
+/// typed move to the same place is refused too: its own solve doesn't go (a typed move is
+/// judged by where it lands, not as a frame:
+/// `continuity_362_typed_moves_are_judged_by_where_they_land`).
 #[test]
 fn continuity_362_a_refused_fling_stays_refused() {
     let (plan, pick, offset) = seed_362_44();
@@ -3691,6 +3693,24 @@ fn continuity_362_a_stop_banks_no_motion() {
     assert!(
         first.is_some_and(|(_, _, jump)| jump <= 150.0),
         "seed 400: the first frame back after a stop of three or more frames: {first:?}"
+    );
+}
+
+/// A stop lifts where a solve from the shape the drag is held at reaches the frame's places
+/// and makes its moves (the review of round 3): right after a stop, what a frame moves from the
+/// last shape that went is forced only where a check solve from that shape makes the move too,
+/// and a check that doesn't go refuses the frame. Taken from the drag's start instead, the check
+/// can't follow where the frames have turned an arc (seed 188, whose solve from the start to a
+/// frame's places doesn't go), so every frame after a stop was refused, and the drag stayed
+/// stopped for good: dragged in frames of a quarter of its offset, 1 frame of 60 went. From the
+/// held shape the check goes, and 27 do, as before the stop was judged so.
+#[test]
+fn continuity_362_a_stop_lifts_where_the_held_shape_reaches_the_places() {
+    let (plan, pick, offset) = seed_362_188();
+    let (went, _, home) = dragged_on(&plan, &pick, offset / 4.0, 60);
+    assert!(
+        went >= 25 && home,
+        "seed 188: {went} of 60 frames went, home {home}"
     );
 }
 

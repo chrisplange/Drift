@@ -7,14 +7,10 @@ use drift_edit::library::{self, Category};
 
 use super::*;
 
-/// The picked copy's type, by name (None: values of its own).
-fn shown_type(h: &Harness<'_, DriftApp>) -> Option<String> {
-    let t = h.state().drawing.editor.copy_types()?;
-    let current = t.current?;
-    t.types
-        .iter()
-        .find(|(id, _)| *id == current)
-        .map(|(_, n)| n.clone())
+/// The picked copy's type by name, and whether the copy changes it with values of its own.
+fn shown_type(h: &Harness<'_, DriftApp>) -> Option<(String, bool)> {
+    let t = h.state().drawing.editor.copy_type()?;
+    t.id.is_some().then_some((t.name, t.own))
 }
 
 #[test]
@@ -71,7 +67,7 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     h.state_mut().show_panel(Panel::Inspector);
     h.run();
     h.run();
-    assert_eq!(shown_type(&h).as_deref(), Some("Queen"));
+    assert_eq!(shown_type(&h), Some(("Queen".into(), false)));
     let row = h.get_by_label("Type").rect();
     let combo = h
         .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox))
@@ -86,7 +82,7 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     h.run();
     h.get_by_label("King").click();
     h.run();
-    assert_eq!(shown_type(&h).as_deref(), Some("King"));
+    assert_eq!(shown_type(&h), Some(("King".into(), false)));
     assert_eq!(
         h.state().drawing.editor.history.undo_label(),
         Some("Change type")
@@ -96,7 +92,7 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
         (b.max.x - b.min.x) / library::INCH
     };
     assert!((width(&h) - 76.0).abs() < 1e-6, "{}", width(&h));
-    // A width of its own: the copy is of no type (the row says Custom).
+    // A width of its own: the copy is still a king, changed.
     let ed = &mut h.state_mut().drawing.editor;
     let var = ed
         .copy_values()
@@ -106,7 +102,7 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     ed.set_copy_value(var.variable, "70 in").unwrap();
     h.run();
     h.run();
-    assert_eq!(shown_type(&h), None);
+    assert_eq!(shown_type(&h), Some(("King".into(), true)));
     assert!((width(&h) - 70.0).abs() < 1e-6, "{}", width(&h));
     save_png("drift_ui_library_types.png", &mut h);
 }

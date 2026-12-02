@@ -319,7 +319,7 @@ impl DriftApp {
                                 1 => "1 copy".to_owned(),
                                 n => format!("{n} copies"),
                             };
-                            let copies = match block.types().count() {
+                            let copies = match block.types().len() {
                                 0 => copies,
                                 1 => format!("{copies} · 1 type"),
                                 t => format!("{copies} · {t} types"),
@@ -844,28 +844,41 @@ impl DriftApp {
         if values.is_empty() {
             return;
         }
-        // A block with types: a copy is of a type, or has values of its own ("custom").
-        // Without types, any value that isn't the block's is the copy's own.
-        let types = self.drawing.editor.copy_types();
-        let of_type = types.as_ref().is_some_and(|t| t.current.is_some());
-        let own = match &types {
-            Some(t) => t.current.is_none() && !t.shows_as_drawn,
-            None => values.iter().any(|v| v.own || v.mixed),
+        let own = values.iter().any(|v| v.own || v.mixed);
+        // The type the copies are of, when they are all of one, and whether they change it.
+        let ty = self
+            .drawing
+            .editor
+            .copy_type()
+            .filter(|t| !t.mixed && t.id.is_some());
+        let heading = match (&ty, own) {
+            (Some(t), true) => format!("Values · {} · changed", t.name),
+            (Some(t), false) => format!("Values · {}", t.name),
+            (None, true) => "Values · custom".to_owned(),
+            (None, false) => "Values".to_owned(),
         };
-        let custom = own && !types.as_ref().is_some_and(|t| t.mixed);
-        theme::section(ui, if custom { "Values · custom" } else { "Values" });
+        theme::section(ui, &heading);
         let now = ui.input(|i| i.time);
+        // The Type row: the block's types, and which the copies are of.
+        let copy_type = self.drawing.editor.copy_type();
+        let types: Vec<(u32, String)> = self
+            .drawing
+            .editor
+            .picked_parametric_block()
+            .and_then(|b| self.drawing.editor.doc.block(b))
+            .map(|b| {
+                b.types()
+                    .into_iter()
+                    .map(|(id, t)| (id, t.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut pick = None;
-        if let Some(t) = &types {
-            let shown = match t.current {
-                Some(c) => t
-                    .types
-                    .iter()
-                    .find(|(id, _)| *id == c)
-                    .map_or("", |(_, name)| name.as_str()),
-                None if t.mixed => "Varies",
-                None if t.shows_as_drawn => "As drawn",
-                None => "Custom",
+        if let Some(t) = copy_type.as_ref().filter(|_| !types.is_empty()) {
+            let shown = match t.id {
+                _ if t.mixed => "Varies",
+                Some(_) => t.name.as_str(),
+                None => "No type",
             };
             theme::row(ui, "Type", |ui| {
                 egui::ComboBox::from_id_salt("copy_type")
@@ -874,20 +887,25 @@ impl DriftApp {
                     .width(ui.available_width())
                     .truncate()
                     .show_ui(ui, |ui| {
-                        if t.as_drawn && ui.selectable_label(t.shows_as_drawn, "As drawn").clicked()
-                        {
-                            pick = Some(drift_core::blocks::AS_DRAWN);
-                        }
-                        for (id, name) in &t.types {
-                            if ui.selectable_label(t.current == Some(*id), name).clicked() {
-                                pick = Some(*id);
+                        for (id, name) in &types {
+                            let on = !t.mixed && t.id == Some(*id);
+                            if ui.selectable_label(on, name).clicked() {
+                                pick = Some(Some(*id));
                             }
+                        }
+                        ui.separator();
+                        if ui
+                            .selectable_label(!t.mixed && t.id.is_none(), "No type")
+                            .on_hover_text("The block as it is drawn")
+                            .clicked()
+                        {
+                            pick = Some(None);
                         }
                     })
                     .response
                     .on_hover_text(
-                        "The block's sizes. Pick one, or type values below for a size of \
-                         this copy's own",
+                        "The block's types. Pick one, or type values below to change this \
+                         copy alone",
                     );
             });
         }
@@ -908,11 +926,9 @@ impl DriftApp {
                         .desired_width(ui.available_width())
                         .hint_text(if v.mixed { "Varies" } else { "" }),
                 )
-                .on_hover_text(if of_type {
-                    "The type's value. Type another and press Enter to give this copy its own"
-                } else if v.own {
-                    "This copy's own value. Reset, or type the block's value, to follow the \
-                     block again"
+                .on_hover_text(if v.own {
+                    "This copy's own value. Reset, or type its type's value (the block's, \
+                     with no type), to follow that again"
                 } else {
                     "The block's value. Type another and press Enter to give this copy its own"
                 });
@@ -950,8 +966,8 @@ impl DriftApp {
         {
             self.set_status(format!("Can't set {name}: {e}"), true, now);
         }
-        if let Some(set) = pick
-            && let Err(e) = self.drawing.editor.set_copy_type(set)
+        if let Some(ty) = pick
+            && let Err(e) = self.drawing.editor.set_copy_type(ty)
         {
             self.set_status(format!("Can't change the type: {e}"), true, now);
         }

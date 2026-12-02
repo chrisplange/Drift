@@ -692,23 +692,24 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
     let mut sets = BTreeMap::new();
     for (k, (type_name, type_values)) in types.iter().enumerate() {
         assert_eq!(type_values.len(), values.len(), "{name} – {type_name}");
-        let own: BTreeMap<VariableId, String> = variables
+        // A type says every value, so the block as drawn edited later doesn't change it.
+        let says: BTreeMap<VariableId, String> = variables
             .iter()
             .zip(type_values)
-            .zip(&drawn)
-            .filter(|((_, v), d)| v != d)
-            .map(|((id, v), _)| (*id, inches_text(*v)))
+            .map(|(id, v)| (*id, inches_text(*v)))
             .collect();
         let set = ValueSet {
             name: type_name.clone(),
-            items: if own.is_empty() {
+            base: None,
+            order: k as u32,
+            items: if *type_values == drawn {
                 items.clone()
             } else {
                 par.items(type_values)
             },
-            values: own,
+            values: says,
             fills: Vec::new(),
-            failed: false,
+            failed: None,
         };
         sets.insert(k as u32 + 1, set);
     }
@@ -812,7 +813,8 @@ mod tests {
         );
         // The type drawn with the block's own values is the block; the other is solved to
         // what the formulas give.
-        assert!(block.sets[&1].values.is_empty());
+        assert_eq!(block.sets[&1].values.len(), 2);
+        assert!(block.sets[&1].is_type() && block.sets[&1].base.is_none());
         assert_eq!(block.sets[&1].items, block.items);
         let solved = crate::parametric::draw_with(sketch, &block.sets[&2].values).unwrap();
         for (a, b) in solved.iter().zip(&block.sets[&2].items) {

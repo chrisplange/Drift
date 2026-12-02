@@ -1492,3 +1492,64 @@ fn the_blocks_tool_reports_and_sets_values() {
     assert_eq!(made["variables"]["W"], "600 mm", "{made}");
     assert_eq!(made["relations"], 3, "{made}");
 }
+
+/// #607: types over the AI link: saved from a copy, given to others, kept under a copy's
+/// own values.
+#[test]
+fn the_blocks_tool_saves_and_sets_types() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!("{TABLE}place t2 table at 2000,0 with W = 900"),
+    );
+    let (block, first, t2) = (id(&v, "table"), id(&v, "table.copy"), id(&v, "t2"));
+    let saved = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_type", "copies": [t2], "name": "Wide" }),
+    );
+    assert_eq!(saved["copies"][0]["type"], "Wide", "{saved}");
+    assert_eq!(saved["copies"][0]["values"]["W"]["own"], false, "{saved}");
+    assert_eq!(saved["types"][0]["values"]["W"], "900 mm", "{saved}");
+
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_type", "copies": [first], "type": "Wide" }),
+    );
+    assert_eq!(set["copies"][0]["type"], "Wide", "{set}");
+    assert_eq!(copy_size(&s, &first), (900.0, 400.0));
+    // Its own value on top: still Wide.
+    let own = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [first], "values": { "W": 700 } }),
+    );
+    assert_eq!(own["copies"][0]["type"], "Wide", "{own}");
+    assert_eq!(own["copies"][0]["values"]["W"]["own"], true, "{own}");
+    assert_eq!(copy_size(&s, &first), (700.0, 400.0));
+
+    let placed = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": block, "at": [4000, 0], "type": "Wide" }),
+    );
+    let t3 = placed["copy"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(placed["copy"]["type"], "Wide", "{placed}");
+    assert_eq!(copy_size(&s, &t3), (900.0, 400.0));
+    let none = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_type", "copies": [t3], "type": null }),
+    );
+    assert!(none["copies"][0].get("type").is_none(), "{none}");
+    assert_eq!(copy_size(&s, &t3), (600.0, 400.0));
+
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "set_type", "copies": [t3], "type": "Huge" }),
+    );
+    assert!(out.is_error, "{}", out.json);
+    let text = out.json["error"].as_str().unwrap_or_default().to_owned();
+    assert!(text.contains("Huge") && text.contains("Wide"), "{text}");
+}

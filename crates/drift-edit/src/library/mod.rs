@@ -737,7 +737,7 @@ mod tests {
             let types: BTreeSet<&str> = e.block.sets.values().map(|s| s.name.as_str()).collect();
             assert_eq!(types.len(), e.block.sets.len(), "{name}");
             assert!(!types.contains(""), "{name}");
-            assert!(e.block.sets.values().all(|s| !s.failed), "{name}");
+            assert!(e.block.sets.values().all(|s| s.failed.is_none()), "{name}");
         }
         // Each type, solved from its block's sketch, is what the block keeps for it.
         for e in all().iter().filter(|e| e.block.is_parametric()) {
@@ -773,12 +773,8 @@ mod tests {
 
     /// The type the editor's one picked copy shows, by name.
     fn shown_type(ed: &crate::editor::Editor) -> Option<String> {
-        let t = ed.copy_types()?;
-        let current = t.current?;
-        t.types
-            .iter()
-            .find(|(id, _)| *id == current)
-            .map(|(_, n)| n.clone())
+        let t = ed.copy_type()?;
+        (t.id.is_some() && !t.mixed).then_some(t.name)
     }
 
     /// Placing two sizes of a family places two copies of one block, each showing its
@@ -807,22 +803,28 @@ mod tests {
         assert!((width(&ed, copies[1].0) - 76.0).abs() < 1e-6);
         // The king (picked, as the one just placed) lists the block's types and shows its
         // own.
-        let types = ed.copy_types().expect("the block has types");
-        let names: Vec<&str> = types.types.iter().map(|(_, n)| n.as_str()).collect();
+        let types: Vec<(u32, String)> = ed
+            .doc
+            .block(block)
+            .unwrap()
+            .types()
+            .into_iter()
+            .map(|(id, t)| (id, t.name.clone()))
+            .collect();
+        let names: Vec<&str> = types.iter().map(|(_, n)| n.as_str()).collect();
         assert_eq!(names, ["Full", "Queen", "King", "California King"]);
-        assert!(!types.as_drawn, "the block as drawn is its first type");
         assert_eq!(shown_type(&ed).as_deref(), Some("King"));
         // Switched to another type: one step, and only this copy.
         let steps = ed.history.undo_label().map(str::to_owned);
-        let cal = types.types[3].0;
-        ed.set_copy_type(cal).unwrap();
+        let cal = types[3].0;
+        ed.set_copy_type(Some(cal)).unwrap();
         assert_eq!(shown_type(&ed).as_deref(), Some("California King"));
         assert!((width(&ed, copies[1].0) - 72.0).abs() < 1e-6);
         assert!((width(&ed, copies[0].0) - 60.0).abs() < 1e-6);
         ed.undo();
         assert_eq!(ed.history.undo_label().map(str::to_owned), steps);
         assert_eq!(shown_type(&ed).as_deref(), Some("King"));
-        // A width of its own: custom, and the block's types are all still there.
+        // A width of its own: still a king, changed, and the block's types are all there.
         let var = ed
             .copy_values()
             .into_iter()
@@ -830,22 +832,26 @@ mod tests {
             .expect("Width");
         ed.set_copy_value(var.variable, "70 in").unwrap();
         assert!((width(&ed, copies[1].0) - 70.0).abs() < 1e-6);
-        let types = ed.copy_types().unwrap();
-        assert!(types.current.is_none() && !types.mixed && !types.shows_as_drawn);
-        assert_eq!(types.types.len(), 4);
+        let t = ed.copy_type().unwrap();
+        assert!(t.own && !t.mixed);
+        assert_eq!(t.name, "King");
+        assert_eq!(ed.doc.block(block).unwrap().types().len(), 4);
         // The base point stays the middle of the back, whatever the width.
         let b = ed.instance_bounds(copies[1].0);
         assert!((b.center().x - 5000.0).abs() < 1e-6 && b.max.y.abs() < 1e-6);
-        // The queen's width (as the block writes it, in the drawing's units) typed in:
-        // these are the queen's values, so the copy is a queen.
-        let queens =
-            ed.doc.block(block).unwrap().sets[&copies[0].1.set].values[&var.variable].clone();
-        ed.set_copy_value(var.variable, &queens).unwrap();
-        assert_eq!(shown_type(&ed).as_deref(), Some("Queen"));
-        assert_eq!(ed.doc.instance(copies[1].0).unwrap().set, copies[0].1.set);
-        // A value the sketch can't take is refused and changes nothing.
-        assert!(ed.set_copy_value(var.variable, "0 in").is_err());
-        assert_eq!(shown_type(&ed).as_deref(), Some("Queen"));
+        // The king's own width (as the block writes it, in the drawing's units) typed
+        // back: the copy follows its type again.
+        let kings =
+            ed.doc.block(block).unwrap().sets[&copies[1].1.set].values[&var.variable].clone();
+        ed.set_copy_value(var.variable, &kings).unwrap();
+        let t = ed.copy_type().unwrap();
+        assert!(!t.own && t.name == "King");
+        assert_eq!(ed.doc.instance(copies[1].0).unwrap().set, copies[1].1.set);
+        assert!((width(&ed, copies[1].0) - 76.0).abs() < 1e-6);
+        // No type: the block as it is drawn (a full).
+        ed.set_copy_type(None).unwrap();
+        assert_eq!(shown_type(&ed), None);
+        assert!((width(&ed, copies[1].0) - 54.0).abs() < 1e-6);
     }
 
     /// A library block edited in place and finished with nothing done is the block it was:
@@ -889,7 +895,7 @@ mod tests {
             );
             assert_eq!(after.sets.len(), before.sets.len(), "{name}");
             for (id, set) in &after.sets {
-                assert!(!set.failed, "{name}: {}", set.name);
+                assert!(set.failed.is_none(), "{name}: {}", set.name);
                 assert_eq!(set.name, before.sets[id].name);
                 if let Some(d) = difference(&before.sets[id].items, &set.items, 1e-6) {
                     panic!("{name}, {}: {d}", set.name);

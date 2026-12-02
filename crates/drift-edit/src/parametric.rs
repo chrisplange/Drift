@@ -33,6 +33,18 @@ pub(crate) struct EditVariables {
     pub renamed: BTreeMap<VariableId, String>,
 }
 
+/// The type the picked copies of a parametric block are of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyType {
+    /// The type ([`None`]: none, the block as drawn). The first copy's when they differ.
+    pub id: Option<u32>,
+    pub name: String,
+    /// The picked copies aren't all of the same type.
+    pub mixed: bool,
+    /// A picked copy has values of its own on top of its type's.
+    pub own: bool,
+}
+
 /// A variable of a parametric block, as the picked copies have it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyValue {
@@ -43,7 +55,7 @@ pub struct CopyValue {
     pub expr: String,
     /// Its value, for showing: `None` when it can't be worked out.
     pub value: Option<f64>,
-    /// Set on a copy: not the block's own.
+    /// Set on a copy: not its type's (or, with no type, the block's own).
     pub own: bool,
     /// The picked copies don't all have the same.
     pub mixed: bool,
@@ -69,22 +81,6 @@ pub(crate) fn sketch_references(doc: &Document) -> Vec<EntityId> {
         .map(|(id, _)| id)
         .filter(|id| !referenced.contains(id) && is_reference(doc, *id))
         .collect()
-}
-
-/// The types of the picked copies' block, and which of them the copies show.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CopyTypes {
-    /// The block's types (its named sets), in order.
-    pub types: Vec<(u32, String)>,
-    /// The type every picked copy shows; None when they show values of their own that no
-    /// type has, or differ.
-    pub current: Option<u32>,
-    /// The picked copies don't all show the same.
-    pub mixed: bool,
-    /// The block as drawn is none of its types: it is listed beside them.
-    pub as_drawn: bool,
-    /// Every picked copy shows the block as drawn.
-    pub shows_as_drawn: bool,
 }
 
 /// What a sketch draws a block with: each curve, and each point no curve stands on (but for
@@ -217,50 +213,118 @@ pub fn carry_fills(from: &[BlockItem], fills: &[Fill], to: &[BlockItem]) -> Vec<
         .collect()
 }
 
+/// The sketch's variables that are plain values, not formulas of other variables: what a
+/// type says a value for, so that changing the block as drawn doesn't change the type.
+pub(crate) fn plain_variables(sketch: &Document) -> BTreeMap<VariableId, String> {
+    let eval = params::evaluate(sketch);
+    sketch
+        .variables()
+        .filter(|(_, v)| {
+            params::evaluate_text(sketch, &eval, &v.expr, v.kind)
+                .is_ok_and(|e| e.references.is_empty())
+        })
+        .map(|(id, v)| (id, v.expr.clone()))
+        .collect()
+}
+
+/// A block (`items` and `fills` as drawn) with `values` for its sketch's variables: its
+/// curves and fills. As drawn when none of them differs from the sketch's own.
+fn bake(
+    sketch: &Document,
+    items: &[BlockItem],
+    fills: &[Fill],
+    values: &BTreeMap<VariableId, String>,
+) -> Result<(Vec<BlockItem>, Vec<Fill>), EditError> {
+    let differ: BTreeMap<VariableId, String> = values
+        .iter()
+        .filter(|(v, e)| sketch.variable(**v).is_some_and(|var| var.expr != **e))
+        .map(|(v, e)| (*v, e.clone()))
+        .collect();
+    if differ.is_empty() {
+        return Ok((items.to_vec(), fills.to_vec()));
+    }
+    let drawn = draw_with(sketch, &differ)?;
+    Ok((carry_fills(items, fills, &drawn), drawn)).map(|(fills, items)| (items, fills))
+}
+
+/// `set` with `values`, drawn with `effective` (its type's values and its own): its curves
+/// again, or the last that could be drawn and why these can't.
+fn redrawn(
+    set: &ValueSet,
+    values: BTreeMap<VariableId, String>,
+    effective: &BTreeMap<VariableId, String>,
+    sketch: &Document,
+    items: &[BlockItem],
+    fills: &[Fill],
+) -> ValueSet {
+    match bake(sketch, items, fills, effective) {
+        Ok((items, fills)) => ValueSet {
+            values,
+            items,
+            fills,
+            failed: None,
+            ..set.clone()
+        },
+        Err(e) => ValueSet {
+            values,
+            failed: Some(e.to_string()),
+            ..set.clone()
+        },
+    }
+}
+
 /// A block's sets drawn again from its sketch as it now is (`items` and `fills`: the block
-/// as drawn). A set whose values the sketch can't take keeps its last curves, marked
-/// failed; a value of a variable that is gone, or that is now the block's own, is dropped.
+/// as drawn). A type keeps its values (less those of variables that are gone) and takes
+/// the sketch's value of each plain variable it has none for. A copy's own values keep to
+/// their type, less those that are now the type's. A set the sketch can't take keeps its
+/// last curves, with why.
 pub(crate) fn rebake_sets(
     old: &BTreeMap<u32, ValueSet>,
     sketch: &Document,
     items: &[BlockItem],
     fills: &[Fill],
 ) -> BTreeMap<u32, ValueSet> {
-    old.iter()
-        .map(|(id, set)| {
-            let values: BTreeMap<VariableId, String> = set
-                .values
-                .iter()
-                .filter(|(v, e)| sketch.variable(**v).is_some_and(|var| var.expr != **e))
-                .map(|(v, e)| (*v, e.clone()))
-                .collect();
-            let set = if values.is_empty() {
-                ValueSet {
-                    name: set.name.clone(),
-                    values,
-                    items: items.to_vec(),
-                    fills: fills.to_vec(),
-                    failed: false,
-                }
-            } else {
-                match draw_with(sketch, &values) {
-                    Ok(drawn) => ValueSet {
-                        name: set.name.clone(),
-                        fills: carry_fills(items, fills, &drawn),
-                        items: drawn,
-                        values,
-                        failed: false,
-                    },
-                    Err(_) => ValueSet {
-                        values,
-                        failed: true,
-                        ..set.clone()
-                    },
-                }
-            };
-            (*id, set)
-        })
-        .collect()
+    let plain = plain_variables(sketch);
+    let mut out = BTreeMap::new();
+    for (id, set) in old.iter().filter(|(_, s)| s.is_type()) {
+        let mut values: BTreeMap<VariableId, String> = set
+            .values
+            .iter()
+            .filter(|(v, _)| sketch.variable(**v).is_some())
+            .map(|(v, e)| (*v, e.clone()))
+            .collect();
+        for (v, e) in &plain {
+            values.entry(*v).or_insert_with(|| e.clone());
+        }
+        let set = ValueSet {
+            base: None,
+            ..set.clone()
+        };
+        let effective = values.clone();
+        out.insert(*id, redrawn(&set, values, &effective, sketch, items, fills));
+    }
+    for (id, set) in old.iter().filter(|(_, s)| !s.is_type()) {
+        let base = set.base.filter(|b| out.contains_key(b));
+        let mut effective: BTreeMap<VariableId, String> =
+            base.map(|b| out[&b].values.clone()).unwrap_or_default();
+        let values: BTreeMap<VariableId, String> = set
+            .values
+            .iter()
+            .filter(|(v, e)| {
+                sketch
+                    .variable(**v)
+                    .is_some_and(|var| effective.get(*v).unwrap_or(&var.expr) != *e)
+            })
+            .map(|(v, e)| (*v, e.clone()))
+            .collect();
+        effective.extend(values.iter().map(|(v, e)| (*v, e.clone())));
+        let set = ValueSet {
+            base,
+            ..set.clone()
+        };
+        out.insert(*id, redrawn(&set, values, &effective, sketch, items, fills));
+    }
+    out
 }
 
 /// A sketch moved by `by` (a block's base point moved): the same curves, relations,
@@ -293,6 +357,80 @@ pub(crate) fn shift_parametric(block: &mut Block, by: DVec2) {
     if let Some(sketch) = &block.sketch {
         block.sketch = Some(shifted_sketch(sketch, by).into());
     }
+}
+
+/// Typed `text` as a value of `variable` of a block's sketch: the variable, and the text to
+/// keep (with its unit).
+fn value_text(
+    sketch: &Document,
+    variable: VariableId,
+    text: &str,
+) -> Result<(Variable, String), EditError> {
+    let var = sketch
+        .variable(variable)
+        .cloned()
+        .ok_or_else(|| EditError::Invalid(format!("{variable} no longer exists")))?;
+    let text = text.trim();
+    let text = text.strip_prefix('=').unwrap_or(text);
+    let evaluated = params::evaluate_text(sketch, &params::evaluate(sketch), text, var.kind)
+        .map_err(|e| EditError::Invalid(e.0))?;
+    if evaluated.references.contains(&var.name) {
+        return Err(EditError::Invalid(format!(
+            "`{}` can't use itself",
+            var.name
+        )));
+    }
+    Ok((var, evaluated.text))
+}
+
+/// `ty` is a type of `block`.
+fn is_type(block: &Block, ty: u32) -> Result<(), EditError> {
+    if block.sets.get(&ty).is_some_and(ValueSet::is_type) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid("that type is gone".into()))
+    }
+}
+
+/// `name` as a type's name in `block` (`but`: the type being renamed): not empty, and no
+/// other type's.
+fn type_name(block: &Block, name: &str, but: Option<u32>) -> Result<String, EditError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(EditError::Invalid("a type needs a name".into()));
+    }
+    if block.type_named(name).is_some_and(|t| Some(t) != but) {
+        return Err(EditError::Invalid(format!(
+            "{} already has a type called {name}",
+            block.name
+        )));
+    }
+    Ok(name.to_owned())
+}
+
+/// Add a type called `name` with `values` to `block`, drawn from `sketch`.
+fn new_type(
+    block: &mut Block,
+    sketch: &Document,
+    name: &str,
+    values: BTreeMap<VariableId, String>,
+) -> Result<u32, EditError> {
+    let name = type_name(block, name, None)?;
+    let (items, fills) = bake(sketch, &block.items, &block.fills, &values)?;
+    let ty = block.free_set_id();
+    block.sets.insert(
+        ty,
+        ValueSet {
+            name,
+            base: None,
+            order: block.next_type_order(),
+            values,
+            items,
+            fills,
+            failed: None,
+        },
+    );
+    Ok(ty)
 }
 
 impl Editor {
@@ -331,67 +469,257 @@ impl Editor {
             .filter_map(|id| self.doc.instance(*id))
             .map(|i| i.set)
             .collect();
-        let own = |set: u32, v: VariableId| block.sets.get(&set).and_then(|s| s.values.get(&v));
+        let values: Vec<BTreeMap<VariableId, String>> =
+            sets.iter().map(|s| block.values_of(*s)).collect();
+        let own = |v: VariableId| {
+            sets.first()
+                .and_then(|s| block.sets.get(s))
+                .is_some_and(|s| !s.is_type() && s.values.contains_key(&v))
+        };
         // The first copy's values, worked out with the sketch's other variables.
         let mut shown = sketch.sketch_copy();
-        if let Some(set) = sets.first().and_then(|s| block.sets.get(s)) {
-            for (v, e) in &set.values {
-                let _ = shown.set_variable_expr(*v, e);
-            }
+        for (v, e) in values.first().into_iter().flatten() {
+            let _ = shown.set_variable_expr(*v, e);
         }
         let eval = params::evaluate(&shown);
         sketch
             .variables()
             .map(|(id, v)| {
-                let first = sets.first().and_then(|s| own(*s, id));
+                let first = values.first().and_then(|x| x.get(&id));
                 CopyValue {
                     variable: id,
                     name: v.name.clone(),
                     kind: v.kind,
                     expr: first.cloned().unwrap_or_else(|| v.expr.clone()),
                     value: eval.value(&shown, id).and_then(Result::ok),
-                    own: first.is_some(),
-                    mixed: sets.iter().any(|s| own(*s, id) != first),
+                    own: own(id),
+                    mixed: values
+                        .iter()
+                        .any(|x| x.get(&id).unwrap_or(&v.expr) != first.unwrap_or(&v.expr)),
                 }
             })
             .collect()
     }
 
-    /// The types of the picked copies' block (see [`CopyTypes`]); None when it has none.
-    pub fn copy_types(&self) -> Option<CopyTypes> {
+    /// The type the picked copies are of (none picked of one parametric block: `None`).
+    pub fn copy_type(&self) -> Option<CopyType> {
         let block = self.doc.block(self.picked_parametric_block()?)?;
-        let types: Vec<(u32, String)> = block.types().map(|(id, s)| (id, s.name.clone())).collect();
-        if types.is_empty() {
-            return None;
-        }
         let sets: Vec<u32> = self
             .selected_instances
             .iter()
             .filter_map(|id| self.doc.instance(*id))
             .map(|i| i.set)
             .collect();
-        let mut shown = sets.iter().map(|set| (*set, block.type_of(*set)));
-        let (first_set, first) = shown.next()?;
-        // (Copies with values of their own are the same only when they show the same set.)
-        let mixed = shown.any(|(set, of)| of != first || (of.is_none() && set != first_set));
-        Some(CopyTypes {
-            types,
-            current: first.filter(|_| !mixed),
-            mixed,
-            as_drawn: block.type_of(AS_DRAWN).is_none(),
-            shows_as_drawn: sets.iter().all(|set| *set == AS_DRAWN),
+        let id = block.type_of(*sets.first()?);
+        Some(CopyType {
+            id,
+            name: id.map_or_else(String::new, |t| block.sets[&t].name.clone()),
+            mixed: sets.iter().any(|s| block.type_of(*s) != id),
+            own: sets.iter().any(|s| block.has_own_values(*s)),
         })
     }
 
-    /// The picked copies of a parametric block show one of its types (`set`: a named set,
-    /// or [`AS_DRAWN`]), in place of whatever values they had. One undo step.
-    pub fn set_copy_type(&mut self, set: u32) -> Result<(), EditError> {
+    /// How many copies are of type `ty` of `block`, and how many of those have values of
+    /// their own on top of it (which a change to the type leaves as they are).
+    pub fn type_usage(&self, block: BlockId, ty: u32) -> (usize, usize) {
+        let Some(b) = self.doc.block(block) else {
+            return (0, 0);
+        };
+        let of: Vec<u32> = self
+            .doc
+            .instances()
+            .filter(|(_, i)| i.block == block && b.type_of(i.set) == Some(ty))
+            .map(|(_, i)| i.set)
+            .collect();
+        (
+            of.len(),
+            of.iter().filter(|s| b.has_own_values(**s)).count(),
+        )
+    }
+
+    /// Whether any picked copy shows values its block's sketch could no longer take when it
+    /// was last edited.
+    pub fn copy_values_failed(&self) -> bool {
+        self.copy_values_failure().is_some()
+    }
+
+    /// Why a picked copy's values can't be drawn any more (it keeps the shape it had).
+    pub fn copy_values_failure(&self) -> Option<String> {
+        self.selected_instances
+            .iter()
+            .filter_map(|id| self.doc.instance(*id))
+            .find_map(|i| self.doc.block(i.block)?.sets.get(&i.set)?.failed.clone())
+    }
+
+    /// Give the picked copies of a parametric block their own value of one of its variables
+    /// (typed text: a value or an expression of the block's other variables). A copy keeps
+    /// its type: the value is a change to it, and typing what the type has takes the change
+    /// away again. One undo step; refused, with nothing changed, when the block can't be
+    /// drawn with it.
+    pub fn set_copy_value(&mut self, variable: VariableId, text: &str) -> Result<(), EditError> {
+        let gone = || EditError::Invalid("pick copies of one parametric block".into());
+        let id = self.picked_parametric_block().ok_or_else(gone)?;
+        let (mut block, sketch) = self.parametric(id)?;
+        let (var, text) = value_text(&sketch, variable, text)?;
+        let copies: Vec<(InstanceId, Instance)> = self
+            .selected_instances
+            .iter()
+            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
+            .collect();
+        let mut changed = Vec::new();
+        for (copy, i) in copies {
+            let base = block.type_of(i.set);
+            let mut own = block
+                .sets
+                .get(&i.set)
+                .filter(|s| !s.is_type())
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            let under = base
+                .and_then(|b| block.sets[&b].values.get(&variable))
+                .unwrap_or(&var.expr);
+            if text == *under {
+                own.remove(&variable);
+            } else {
+                own.insert(variable, text.clone());
+            }
+            let set = self.set_for(&mut block, &sketch, base, own)?;
+            changed.push((copy, Instance { set, ..i }));
+        }
+        self.write_copy_sets(id, block, changed, &format!("Change {}", var.name));
+        Ok(())
+    }
+
+    /// The picked copies lose their own values: each shows its type (or, with none, the
+    /// block as drawn) again. One undo step.
+    pub fn reset_copy_values(&mut self) {
+        let Some(id) = self.picked_parametric_block() else {
+            return;
+        };
+        let Some(block) = self.doc.block(id).cloned() else {
+            return;
+        };
+        let changed: Vec<(InstanceId, Instance)> = self
+            .selected_instances
+            .iter()
+            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
+            .filter_map(|(c, i)| {
+                let set = block.type_of(i.set).unwrap_or(AS_DRAWN);
+                (set != i.set).then_some((c, Instance { set, ..i }))
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.write_copy_sets(id, block, changed, "Reset values");
+        }
+    }
+
+    /// A parametric block and its sketch.
+    fn parametric(
+        &self,
+        block: BlockId,
+    ) -> Result<(Block, drift_core::Shared<Document>), EditError> {
+        let gone = || EditError::Invalid("that isn't a parametric block".into());
+        let b = self.doc.block(block).cloned().ok_or_else(gone)?;
+        let sketch = b.sketch.clone().ok_or_else(gone)?;
+        Ok((b, sketch))
+    }
+
+    /// The set a copy of type `base` with `own` changes shows: its type's (or the block as
+    /// drawn) for none, one a copy already shows, or one made now (drawn from the sketch).
+    /// Never a type other than `base`: values that happen to be another type's don't make
+    /// the copy one of that type.
+    fn set_for(
+        &self,
+        block: &mut Block,
+        sketch: &Document,
+        base: Option<u32>,
+        own: BTreeMap<VariableId, String>,
+    ) -> Result<u32, EditError> {
+        if own.is_empty() {
+            return Ok(base.unwrap_or(AS_DRAWN));
+        }
+        let known = block.own_set_with(base, &own);
+        if let Some(set) = known
+            && block.sets[&set].failed.is_none()
+        {
+            return Ok(set);
+        }
+        let mut effective = base
+            .map(|b| block.sets[&b].values.clone())
+            .unwrap_or_default();
+        effective.extend(own.iter().map(|(v, e)| (*v, e.clone())));
+        let (items, fills) = bake(sketch, &block.items, &block.fills, &effective)?;
+        let set = known.unwrap_or(block.free_set_id());
+        block.sets.insert(
+            set,
+            ValueSet {
+                name: String::new(),
+                base,
+                order: 0,
+                values: own,
+                items,
+                fills,
+                failed: None,
+            },
+        );
+        Ok(set)
+    }
+
+    /// A new type of `block` called `name`: the block as drawn, but for `values` (typed
+    /// text for some of its variables). It says a value for every plain variable, so the
+    /// block as drawn can change without it. One undo step; refused when the name is taken
+    /// or the block can't be drawn with the values.
+    pub fn add_type(
+        &mut self,
+        block: BlockId,
+        name: &str,
+        values: &BTreeMap<VariableId, String>,
+    ) -> Result<u32, EditError> {
+        let (mut b, sketch) = self.parametric(block)?;
+        let mut all = plain_variables(&sketch);
+        for (v, text) in values {
+            all.insert(*v, value_text(&sketch, *v, text)?.1);
+        }
+        let ty = new_type(&mut b, &sketch, name, all)?;
+        self.doc.begin();
+        self.doc.set_block(block, b);
+        self.commit("Add type");
+        Ok(ty)
+    }
+
+    /// The first picked copy's values as a new type called `name`, which every picked copy
+    /// is then of (with no values of its own). One undo step.
+    pub fn save_copy_as_type(&mut self, name: &str) -> Result<u32, EditError> {
+        let gone = || EditError::Invalid("pick copies of one parametric block".into());
+        let id = self.picked_parametric_block().ok_or_else(gone)?;
+        let (mut block, sketch) = self.parametric(id)?;
+        let copies: Vec<(InstanceId, Instance)> = self
+            .selected_instances
+            .iter()
+            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
+            .collect();
+        let (_, first) = copies.first().ok_or_else(gone)?;
+        let mut all = plain_variables(&sketch);
+        all.extend(block.values_of(first.set));
+        let ty = new_type(&mut block, &sketch, name, all)?;
+        let changed = copies
+            .into_iter()
+            .map(|(c, i)| (c, Instance { set: ty, ..i }))
+            .collect();
+        self.write_copy_sets(id, block, changed, "Save as type");
+        Ok(ty)
+    }
+
+    /// The picked copies become of type `ty` of their block (`None`: of no type, the block
+    /// as drawn), without values of their own. One undo step.
+    pub fn set_copy_type(&mut self, ty: Option<u32>) -> Result<(), EditError> {
         let gone = || EditError::Invalid("pick copies of one parametric block".into());
         let id = self.picked_parametric_block().ok_or_else(gone)?;
         let block = self.doc.block(id).cloned().ok_or_else(gone)?;
-        if set != AS_DRAWN && !block.sets.get(&set).is_some_and(|s| !s.name.is_empty()) {
-            return Err(EditError::Invalid("the block has no such type".into()));
+        if let Some(t) = ty {
+            is_type(&block, t)?;
         }
+        let set = ty.unwrap_or(AS_DRAWN);
         let changed: Vec<(InstanceId, Instance)> = self
             .selected_instances
             .iter()
@@ -405,121 +733,154 @@ impl Editor {
         Ok(())
     }
 
-    /// Whether any picked copy shows values its block's sketch could no longer take when it
-    /// was last edited.
-    pub fn copy_values_failed(&self) -> bool {
-        self.selected_instances
-            .iter()
-            .filter_map(|id| self.doc.instance(*id))
-            .any(|i| {
-                self.doc
-                    .block(i.block)
-                    .and_then(|b| b.sets.get(&i.set))
-                    .is_some_and(|s| s.failed)
-            })
-    }
-
-    /// Give the picked copies of a parametric block their own value of one of its variables
-    /// (typed text: a value or an expression of the block's other variables), or the
-    /// block's own again when `text` is what the block has. One undo step; refused, with
-    /// nothing changed, when the block can't be drawn with it.
-    pub fn set_copy_value(&mut self, variable: VariableId, text: &str) -> Result<(), EditError> {
-        let gone = || EditError::Invalid("pick copies of one parametric block".into());
-        let id = self.picked_parametric_block().ok_or_else(gone)?;
-        let mut block = self.doc.block(id).cloned().ok_or_else(gone)?;
-        let sketch = block.sketch.clone().ok_or_else(gone)?;
-        let var = sketch
-            .variable(variable)
-            .cloned()
-            .ok_or_else(|| EditError::Invalid(format!("{variable} no longer exists")))?;
-        let text = text.trim();
-        let text = text.strip_prefix('=').unwrap_or(text);
-        let evaluated = params::evaluate_text(&sketch, &params::evaluate(&sketch), text, var.kind)
-            .map_err(|e| EditError::Invalid(e.0))?;
-        if evaluated.references.contains(&var.name) {
-            return Err(EditError::Invalid(format!(
-                "`{}` can't use itself",
-                var.name
-            )));
+    /// Rename a type (one undo step; refused when the name is taken).
+    pub fn rename_type(&mut self, block: BlockId, ty: u32, name: &str) -> Result<(), EditError> {
+        let (mut b, _) = self.parametric(block)?;
+        is_type(&b, ty)?;
+        let name = type_name(&b, name, Some(ty))?;
+        if let Some(set) = b.sets.get_mut(&ty) {
+            set.name = name;
         }
-        let copies: Vec<(InstanceId, Instance)> = self
-            .selected_instances
-            .iter()
-            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
-            .collect();
-        let mut changed = Vec::new();
-        for (copy, i) in copies {
-            let mut values = block
-                .sets
-                .get(&i.set)
-                .map(|s| s.values.clone())
-                .unwrap_or_default();
-            if evaluated.text == var.expr {
-                values.remove(&variable);
-            } else {
-                values.insert(variable, evaluated.text.clone());
-            }
-            let set = self.set_for(&mut block, &sketch, values)?;
-            changed.push((copy, Instance { set, ..i }));
-        }
-        self.write_copy_sets(id, block, changed, &format!("Change {}", var.name));
+        self.doc.begin();
+        self.doc.set_block(block, b);
+        self.commit("Rename type");
         Ok(())
     }
 
-    /// The picked copies show their block as drawn again (one undo step).
-    pub fn reset_copy_values(&mut self) {
-        let Some(id) = self.picked_parametric_block() else {
-            return;
-        };
-        let Some(block) = self.doc.block(id).cloned() else {
-            return;
-        };
-        let changed: Vec<(InstanceId, Instance)> = self
-            .selected_instances
-            .iter()
-            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
-            .filter(|(_, i)| i.set != AS_DRAWN)
-            .map(|(c, i)| (c, Instance { set: AS_DRAWN, ..i }))
-            .collect();
-        if !changed.is_empty() {
-            self.write_copy_sets(id, block, changed, "Reset values");
+    /// Change values of a type (typed text for some of its variables): every copy of the
+    /// type follows, and those with values of their own keep them on top. One undo step;
+    /// refused, with nothing changed, when the block can't be drawn with the type's values.
+    /// Returns how many copies' own values can't be drawn on top of it any more (they keep
+    /// the shape they had, and say why).
+    pub fn set_type_values(
+        &mut self,
+        block: BlockId,
+        ty: u32,
+        values: &BTreeMap<VariableId, String>,
+    ) -> Result<usize, EditError> {
+        let (mut b, sketch) = self.parametric(block)?;
+        is_type(&b, ty)?;
+        let mut all = b.sets[&ty].values.clone();
+        for (v, text) in values {
+            all.insert(*v, value_text(&sketch, *v, text)?.1);
         }
-    }
-
-    /// The set of `block` holding `values`: one it has, or one made now (drawn from the
-    /// sketch); [`AS_DRAWN`] for no values.
-    fn set_for(
-        &self,
-        block: &mut Block,
-        sketch: &Document,
-        values: BTreeMap<VariableId, String>,
-    ) -> Result<u32, EditError> {
-        if values.is_empty() {
-            return Ok(AS_DRAWN);
-        }
-        if let Some(set) = block.set_with(&values)
-            && !block.sets[&set].failed
-        {
-            return Ok(set);
-        }
-        let items = draw_with(sketch, &values)?;
-        let fills = carry_fills(&block.items, &block.fills, &items);
-        let set = block.set_with(&values).unwrap_or(block.free_set_id());
-        let name = block
-            .sets
-            .get(&set)
-            .map_or_else(String::new, |s| s.name.clone());
-        block.sets.insert(
-            set,
+        let (items, fills) = bake(&sketch, &b.items, &b.fills, &all)?;
+        let old = b.sets[&ty].clone();
+        b.sets.insert(
+            ty,
             ValueSet {
-                name,
-                values,
+                values: all.clone(),
                 items,
                 fills,
-                failed: false,
+                failed: None,
+                ..old
             },
         );
-        Ok(set)
+        // The copies' own values on top of it: drawn again (less any the type now has).
+        let own: Vec<u32> = b
+            .sets
+            .iter()
+            .filter(|(id, s)| !s.is_type() && b.type_of(**id) == Some(ty))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut failed = 0;
+        for id in own {
+            let set = b.sets[&id].clone();
+            let kept: BTreeMap<VariableId, String> = set
+                .values
+                .iter()
+                .filter(|(v, e)| all.get(*v) != Some(*e))
+                .map(|(v, e)| (*v, e.clone()))
+                .collect();
+            let mut effective = all.clone();
+            effective.extend(kept.iter().map(|(v, e)| (*v, e.clone())));
+            let again = redrawn(&set, kept, &effective, &sketch, &b.items, &b.fills);
+            failed += usize::from(again.failed.is_some());
+            b.sets.insert(id, again);
+        }
+        self.doc.begin();
+        self.doc.set_block(block, b);
+        self.commit("Edit type");
+        Ok(failed)
+    }
+
+    /// Delete a type. Its copies become of type `replacement` (`None`: of no type, the
+    /// block as drawn); those with values of their own keep the shape they have, as changes
+    /// to that. One undo step.
+    pub fn delete_type(
+        &mut self,
+        block: BlockId,
+        ty: u32,
+        replacement: Option<u32>,
+    ) -> Result<(), EditError> {
+        let (mut b, sketch) = self.parametric(block)?;
+        is_type(&b, ty)?;
+        if let Some(r) = replacement {
+            is_type(&b, r)?;
+            if r == ty {
+                return Err(EditError::Invalid("a type can't take its own place".into()));
+            }
+        }
+        let under = replacement
+            .map(|r| b.sets[&r].values.clone())
+            .unwrap_or_default();
+        let own: Vec<u32> = b
+            .sets
+            .iter()
+            .filter(|(id, s)| !s.is_type() && b.type_of(**id) == Some(ty))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in own {
+            // What the copy is drawn with now, as changes to what it will be of.
+            let now = b.values_of(id);
+            let value = |from: &BTreeMap<VariableId, String>, v: VariableId| {
+                from.get(&v)
+                    .cloned()
+                    .or_else(|| sketch.variable(v).map(|x| x.expr.clone()))
+            };
+            let values: BTreeMap<VariableId, String> = now
+                .keys()
+                .chain(under.keys())
+                .filter_map(|v| {
+                    let mine = value(&now, *v)?;
+                    (Some(&mine) != value(&under, *v).as_ref()).then_some((*v, mine))
+                })
+                .collect();
+            if let Some(set) = b.sets.get_mut(&id) {
+                set.base = replacement;
+                set.values = values;
+            }
+        }
+        b.sets.remove(&ty);
+        let to = replacement.unwrap_or(AS_DRAWN);
+        let changed: Vec<(InstanceId, Instance)> = self
+            .doc
+            .instances()
+            .filter(|(_, i)| i.block == block && i.set == ty)
+            .map(|(c, i)| (c, Instance { set: to, ..*i }))
+            .collect();
+        self.write_copy_sets(block, b, changed, "Delete type");
+        Ok(())
+    }
+
+    /// Move a type to place `to` (from 0) in its block's list of types. One undo step.
+    pub fn move_type(&mut self, block: BlockId, ty: u32, to: usize) -> Result<(), EditError> {
+        let (mut b, _) = self.parametric(block)?;
+        is_type(&b, ty)?;
+        let mut order: Vec<u32> = b.types().into_iter().map(|(id, _)| id).collect();
+        order.retain(|id| *id != ty);
+        order.insert(to.min(order.len()), ty);
+        for (k, id) in order.into_iter().enumerate() {
+            if let Some(set) = b.sets.get_mut(&id) {
+                set.order = k as u32;
+            }
+        }
+        if self.doc.block(block) != Some(&b) {
+            self.doc.begin();
+            self.doc.set_block(block, b);
+            self.commit("Reorder types");
+        }
+        Ok(())
     }
 
     /// Write copies' new sets and their block, dropping the block's unnamed sets no copy
@@ -821,7 +1182,7 @@ mod tests {
         let sets = rebake_sets(&old, &sketch, &items, &[]);
         assert!((extent(&sets[&1].items) - DVec2::new(900.0, 400.0)).length() < 1e-6);
         assert!(sets[&2].values.is_empty() && sets[&2].items == items);
-        assert!(sets[&3].failed && sets[&3].items.len() == 1);
+        assert!(sets[&3].failed.is_some() && sets[&3].items.len() == 1);
     }
 
     #[test]

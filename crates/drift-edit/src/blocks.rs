@@ -1102,7 +1102,7 @@ impl Editor {
                     &block.items,
                     &block.fills,
                 );
-                failed = block.sets.values().filter(|s| s.failed).count();
+                failed = block.sets.values().filter(|s| s.failed.is_some()).count();
                 let existed =
                     |v: &drift_core::VariableId| vars.is_some_and(|x| x.existed.contains(v));
                 variables = used
@@ -1386,8 +1386,8 @@ impl Editor {
             .doc
             .block(id)
             .zip(name)
-            .and_then(|(b, name)| b.sets.iter().find(|(_, s)| s.name == name))
-            .map_or(drift_core::blocks::AS_DRAWN, |(set, _)| *set);
+            .and_then(|(b, name)| b.type_named(name))
+            .unwrap_or(drift_core::blocks::AS_DRAWN);
         (id, set)
     }
 
@@ -1505,6 +1505,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::collections::BTreeSet;
 
     use super::*;
@@ -1864,6 +1865,209 @@ mod tests {
         ed.undo();
         assert!(ed.doc.variable_named("Width").is_none());
         assert!(ed.doc.expressions().next().is_none());
+    }
+
+    /// Two tables (the second 900 wide by its own value) and two types of their block, Wide
+    /// (900) and Narrow (450): the editor, the copies, the variable, the types.
+    #[allow(clippy::type_complexity)]
+    fn typed_tables() -> (
+        Editor,
+        (InstanceId, InstanceId),
+        drift_core::VariableId,
+        BlockId,
+        (u32, u32),
+    ) {
+        let (mut ed, first, second, width) = two_tables();
+        let block = ed.doc.instance(first).unwrap().block;
+        let wide = ed
+            .add_type(block, "Wide", &[(width, "900".to_owned())].into())
+            .unwrap();
+        let narrow = ed
+            .add_type(block, "Narrow", &[(width, "450".to_owned())].into())
+            .unwrap();
+        (ed, (first, second), width, block, (wide, narrow))
+    }
+
+    fn set_of(ed: &Editor, copy: InstanceId) -> u32 {
+        ed.doc.instance(copy).unwrap().set
+    }
+
+    /// #607: a copy is of a type, and stays of it with values of its own on top. Values
+    /// that happen to be another type's don't make it one of that type.
+    #[test]
+    fn a_copy_of_a_type_keeps_it_under_its_own_values() {
+        let (mut ed, (first, second), width, block, (wide, narrow)) = typed_tables();
+        // The second copy's own 900 is not the type Wide: nothing snapped.
+        ed.selected_instances = [second].into();
+        let t = ed.copy_type().unwrap();
+        assert_eq!((t.id, t.own), (None, true));
+        assert_ne!(set_of(&ed, second), wide);
+
+        ed.selected_instances = [first].into();
+        ed.set_copy_type(Some(wide)).unwrap();
+        assert_eq!(set_of(&ed, first), wide);
+        assert!(near(size(&ed, first), 900.0, 400.0));
+        let t = ed.copy_type().unwrap();
+        assert_eq!((t.id, t.name.as_str(), t.own), (Some(wide), "Wide", false));
+        assert!(!ed.copy_values()[0].own, "the type's value, not the copy's");
+
+        // Narrow's width typed on it: still Wide, with a change.
+        ed.set_copy_value(width, "450").unwrap();
+        assert!(near(size(&ed, first), 450.0, 400.0));
+        let t = ed.copy_type().unwrap();
+        assert_eq!((t.id, t.own), (Some(wide), true));
+        assert_ne!(set_of(&ed, first), narrow);
+        assert!(ed.copy_values()[0].own);
+        assert_eq!(ed.type_usage(block, wide), (1, 1));
+        assert_eq!(ed.type_usage(block, narrow), (0, 0));
+
+        // The type's own value typed again takes the change away; so does Reset values.
+        ed.set_copy_value(width, "900 mm").unwrap();
+        assert_eq!(set_of(&ed, first), wide);
+        ed.set_copy_value(width, "700").unwrap();
+        ed.reset_copy_values();
+        assert_eq!(set_of(&ed, first), wide);
+        assert!(near(size(&ed, first), 900.0, 400.0));
+        // No type: the block as drawn.
+        ed.set_copy_type(None).unwrap();
+        assert!(near(size(&ed, first), 600.0, 400.0));
+        ed.undo();
+        assert_eq!(set_of(&ed, first), wide);
+    }
+
+    /// #607: changing a type changes its copies, and those with values of their own keep
+    /// them; changing the block as drawn changes no type.
+    #[test]
+    fn a_type_changes_its_copies_and_not_with_the_block() {
+        let (mut ed, (first, second), width, block, (wide, narrow)) = typed_tables();
+        ed.place_instance(block, DVec2::new(9000.0, 0.0), 0.0, false);
+        let third = *ed.selected_instances.iter().next().unwrap();
+        ed.selected_instances = [first, third].into();
+        ed.set_copy_type(Some(wide)).unwrap();
+        ed.selected_instances = [third].into();
+        ed.set_copy_value(width, "750").unwrap();
+
+        let failed = ed
+            .set_type_values(block, wide, &[(width, "1000".to_owned())].into())
+            .unwrap();
+        assert_eq!(failed, 0);
+        assert!(near(size(&ed, first), 1000.0, 400.0));
+        assert!(near(size(&ed, third), 750.0, 400.0), "its own value stays");
+        assert!(near(size(&ed, second), 900.0, 400.0), "not of that type");
+        ed.undo();
+        assert!(near(size(&ed, first), 900.0, 400.0));
+        ed.redo();
+        // A value the block can't be drawn with is refused; nothing changes.
+        let before = ed.doc.block(block).unwrap().clone();
+        assert!(
+            ed.set_type_values(block, wide, &[(width, "0".to_owned())].into())
+                .is_err()
+        );
+        assert_eq!(ed.doc.block(block).unwrap(), &before);
+
+        // The block as drawn becomes 300 wide: no type follows, a copy of no type does.
+        ed.selected_instances = [second].into();
+        ed.set_copy_type(None).unwrap();
+        ed.edit_block(second);
+        let w = ed.doc.variable_named("Width").unwrap();
+        ed.set_variable(w, "300").unwrap();
+        ed.finish_block_edit();
+        assert!(near(size(&ed, second), 300.0, 400.0));
+        assert!(near(size(&ed, first), 1000.0, 400.0));
+        assert!(near(size(&ed, third), 750.0, 400.0));
+        let b = ed.doc.block(block).unwrap();
+        assert_eq!(b.sets[&narrow].values[&width], "450 mm");
+        assert!(b.sets.values().all(|s| s.failed.is_none()));
+        assert_eq!(b.type_of(set_of(&ed, third)), Some(wide));
+    }
+
+    /// #607: types are named once, listed in an order that can change, saved from a copy,
+    /// and deleted with another taking their place.
+    #[test]
+    fn types_are_named_ordered_saved_and_deleted() {
+        let (mut ed, (first, second), width, block, (wide, narrow)) = typed_tables();
+        let names = |ed: &Editor| -> Vec<String> {
+            ed.doc
+                .block(block)
+                .unwrap()
+                .types()
+                .into_iter()
+                .map(|(_, t)| t.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&ed), ["Wide", "Narrow"]);
+        assert!(ed.add_type(block, "Wide", &BTreeMap::new()).is_err());
+        assert!(ed.add_type(block, "  ", &BTreeMap::new()).is_err());
+        assert!(ed.rename_type(block, narrow, "Wide").is_err());
+        ed.rename_type(block, narrow, "Slim").unwrap();
+        ed.move_type(block, narrow, 0).unwrap();
+        assert_eq!(names(&ed), ["Slim", "Wide"]);
+
+        // The second copy's own 900: saved as a type it is then of.
+        ed.selected_instances = [second].into();
+        let custom = ed.save_copy_as_type("Custom").unwrap();
+        assert_eq!(names(&ed), ["Slim", "Wide", "Custom"]);
+        assert_eq!(set_of(&ed, second), custom);
+        assert!(near(size(&ed, second), 900.0, 400.0));
+        assert!(
+            ed.doc
+                .block(block)
+                .unwrap()
+                .sets
+                .values()
+                .all(|s| s.is_type()),
+            "the copy's own values went with it"
+        );
+
+        // Wide is deleted with Slim in its place: its copies are Slim; one with its own
+        // width keeps its shape, as a change to Slim.
+        ed.place_instance(block, DVec2::new(9000.0, 0.0), 0.0, false);
+        let third = *ed.selected_instances.iter().next().unwrap();
+        ed.selected_instances = [first, third].into();
+        ed.set_copy_type(Some(wide)).unwrap();
+        ed.selected_instances = [third].into();
+        ed.set_copy_value(width, "750").unwrap();
+        assert!(ed.delete_type(block, wide, Some(wide)).is_err());
+        ed.delete_type(block, wide, Some(narrow)).unwrap();
+        assert_eq!(names(&ed), ["Slim", "Custom"]);
+        assert_eq!(set_of(&ed, first), narrow);
+        assert!(near(size(&ed, first), 450.0, 400.0));
+        assert!(near(size(&ed, third), 750.0, 400.0));
+        let b = ed.doc.block(block).unwrap();
+        assert_eq!(b.type_of(set_of(&ed, third)), Some(narrow));
+        ed.undo();
+        assert_eq!(names(&ed), ["Slim", "Wide", "Custom"]);
+        assert_eq!(set_of(&ed, first), wide);
+        // With nothing in its place: the block as drawn.
+        ed.delete_type(block, wide, None).unwrap();
+        assert_eq!(set_of(&ed, first), drift_core::blocks::AS_DRAWN);
+        assert!(near(size(&ed, first), 600.0, 400.0));
+        assert!(near(size(&ed, third), 750.0, 400.0));
+    }
+
+    /// #607: a pasted copy brings its block with its types, and its own values as changes
+    /// to the type it is of; pasted again, it finds them there.
+    #[test]
+    fn a_pasted_copy_brings_its_type() {
+        let (mut ed, (first, _), width, _, (wide, _)) = typed_tables();
+        ed.selected_instances = [first].into();
+        ed.set_copy_type(Some(wide)).unwrap();
+        ed.set_copy_value(width, "750").unwrap();
+        ed.selection.clear();
+        let text = ed.copy_selection().expect("something picked");
+        let mut other = Editor::new(Document::new());
+        other.paste(&text, None).unwrap();
+        other.paste(&text, None).unwrap();
+        let (_, block) = other.doc.blocks().next().unwrap();
+        let types: Vec<&str> = block.types().iter().map(|(_, t)| t.name.as_str()).collect();
+        assert_eq!(types, ["Wide", "Narrow"], "the block's types, once");
+        let shown: BTreeSet<u32> = other.doc.instances().map(|(_, i)| i.set).collect();
+        assert_eq!(shown.len(), 1, "and the copy's own values, once");
+        for (id, i) in other.doc.instances() {
+            assert_eq!(block.type_of(i.set), block.type_named("Wide"));
+            assert!(block.has_own_values(i.set));
+            assert!(near(size(&other, id), 750.0, 400.0));
+        }
     }
 
     /// The dimension of the drawing that follows the variable called `name`.

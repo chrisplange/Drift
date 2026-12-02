@@ -478,7 +478,7 @@ impl SelectTool {
     /// Confirm the move for the pointer at `target` (the modal move: G or Move, confirmed by
     /// a click, Enter or a typed value; a mouse drag's release is
     /// [`finish_mouse_move`](Self::finish_mouse_move)). A move that follows the pointer and
-    /// was stopped keeps its preview, as a mouse drag does on letting go. Otherwise the final
+    /// is stopped, live or at the confirming place, keeps its preview, as a mouse drag does on letting go. Otherwise the final
     /// offset is applied again in one step from the original geometry, so typed and snapped
     /// moves land exactly. Where
     /// every part of the move went whole all along, the open move is kept and its points set
@@ -490,24 +490,30 @@ impl SelectTool {
         };
         let offset = grab.offset();
         ed.region_motion = None;
-        // Stopped (`Editor::drag_stopped_in_move`): kept where the preview put it. The confirming
-        // click's own place is tried first, as one more frame. (Nothing is applied again, so an
-        // area that let go of its neighbours is kept as it is too. Not a typed offset: that
-        // names a place, and is moved to from the start, below.)
-        if !grab.ids.is_empty() && !grab.typed_offset() && ed.drag_stopped_in_move() {
+        // Following the pointer, the confirming place is one more frame (it is the last hover's,
+        // unless the pointer moved on since). Stopped, then or before
+        // (`Editor::drag_stopped_in_move`), the move is kept where the preview put it. (Nothing
+        // is applied again, so an area that let go of its neighbours is kept as it is too. Not a
+        // typed offset: that names a place, and is moved to from the start, below.)
+        if !grab.ids.is_empty() && !grab.typed_offset() {
             grab.apply(offset, ed);
             ed.region_motion = None;
-            if grab.applied == DVec2::ZERO {
-                // Stopped from its first frame: nothing moved.
-                ed.doc.rollback();
-                ed.sync();
+            if ed.drag_stopped_in_move() {
+                if grab.applied == DVec2::ZERO {
+                    // Back where it began, or stopped from its first frame: nothing moved.
+                    ed.doc.rollback();
+                    if offset != DVec2::ZERO {
+                        ed.out.notice = Some("That can't move (it's held by its relations)".into());
+                    }
+                    ed.sync();
+                    return;
+                }
+                if let Some(seed) = &mut ed.selected_region {
+                    *seed += grab.applied;
+                }
+                ed.commit("Move");
                 return;
             }
-            if let Some(seed) = &mut ed.selected_region {
-                *seed += grab.applied;
-            }
-            ed.commit("Move");
-            return;
         }
         // A picked region moves with its outline.
         if let Some(seed) = &mut ed.selected_region {
@@ -1599,8 +1605,22 @@ impl SelectTool {
             (ToolKey::X | ToolKey::Y, Some(grab)) if !grab.picking_base => {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
                 grab.lock = (grab.lock != Some(axis)).then_some(axis);
-                let offset = grab.offset();
-                grab.apply(offset, ed);
+                let to = grab.offset();
+                if grab.by_mouse.is_none() && !grab.typed_offset() && ed.drag_stopped_in_move() {
+                    // Stopped on another way: from the start along the new one, as far as it
+                    // goes, so that what the stop kept off the axis isn't kept with the lock.
+                    grab.apply(DVec2::ZERO, ed);
+                    const STEPS: u32 = 16;
+                    for k in 1..=STEPS {
+                        let at = to * (f64::from(k) / f64::from(STEPS));
+                        grab.apply(at, ed);
+                        if grab.applied != at {
+                            break;
+                        }
+                    }
+                } else {
+                    grab.apply(to, ed);
+                }
                 true
             }
             // (A mouse drag keeps the base it was grabbed by.)

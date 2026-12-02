@@ -1400,8 +1400,8 @@ impl Editor {
     /// Not judged for a move to a typed place ([`drag_to`](Self::drag_to): the inspector, a
     /// nudge, a dimension's value, the AI link), which names a place, not a way there. A modal
     /// move whose live frames any rule stopped keeps its preview on the confirm
-    /// ([`drag_stopped_in_move`](Self::drag_stopped_in_move)). One with a typed offset moves
-    /// again from the start as one pointer frame of the whole move, then, refused, in
+    /// ([`drag_stopped_in_move`](Self::drag_stopped_in_move)). One never stopped, or with a typed
+    /// offset, moves again from the start as one pointer frame of the whole move, then, refused, in
     /// sixteenths: judged at the whole move's pace, it may land a held line turned round where
     /// the live move stopped short (as the radius rule, judged by the offset too, may).
     fn turns_held_shape(

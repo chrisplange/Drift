@@ -731,20 +731,27 @@ pub fn localized(block: &Block, units: Units) -> Block {
         return block;
     };
     let mut doc = sketch.sketch_copy();
-    let literal = |doc: &Document, id: VariableId| -> Option<String> {
+    let literal_in = |units: Units, doc: &Document, id: VariableId| -> Option<String> {
         let kind = doc.variable(id)?.kind;
         let value = drift_core::params::evaluate(doc).value(doc, id)?.ok()?;
         // (76 in is 1930.3999999999999 mm in binary: written as the 1930.4 it is.)
         let value = (value * 1e6).round() / 1e6;
         Some(units.literal(kind, value))
     };
+    let literal = |doc: &Document, id: VariableId| literal_in(units, doc, id);
     for set in block.sets.values_mut() {
         let mut with = doc.clone();
         for (id, expr) in &set.values {
             let _ = with.set_variable_expr(*id, expr);
         }
+        // (A metric size says millimetres in any drawing: 1400 mm, not 55.118 in.)
+        let written = if is_metric_name(&set.name) {
+            Units::metric()
+        } else {
+            units
+        };
         for (id, expr) in &mut set.values {
-            if let Some(text) = literal(&with, *id) {
+            if let Some(text) = literal_in(written, &with, *id) {
                 *expr = text;
             }
         }
@@ -757,7 +764,28 @@ pub fn localized(block: &Block, units: Units) -> Block {
     }
     doc.set_units(units);
     block.sketch = Some(doc.into());
+    // The types in the drawing's own units come first (metric sizes in a metric drawing),
+    // each run in the order it had.
+    let metric = units.length.is_metric();
+    let mut types: Vec<(bool, u32, u32)> = block
+        .sets
+        .iter()
+        .filter(|(_, s)| s.is_type())
+        .map(|(id, s)| (is_metric_name(&s.name) != metric, s.order, *id))
+        .collect();
+    types.sort();
+    for (order, (_, _, id)) in types.into_iter().enumerate() {
+        if let Some(set) = block.sets.get_mut(&id) {
+            set.order = order as u32;
+        }
+    }
     block
+}
+
+/// Whether a type is one of the library's metric sizes, by its name (`160 × 200 cm`,
+/// `150 mm`).
+fn is_metric_name(name: &str) -> bool {
+    name.ends_with(" cm") || name.ends_with(" mm")
 }
 
 #[cfg(test)]

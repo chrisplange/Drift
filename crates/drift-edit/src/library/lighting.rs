@@ -126,10 +126,17 @@ pub fn entries() -> Vec<Entry> {
     let c = Category::Lighting;
     let mut v = Vec::new();
     const DIAMETER: [&str; 1] = ["Diameter"];
-    let round = |sizes: &[f64]| -> Vec<Size> {
+    // (Fixtures are sized in millimetres where they are metric.)
+    let mm = |v: f64| format!("{v} mm");
+    let round = |sizes: &[f64], metric: &[f64]| -> Vec<Size> {
         sizes
             .iter()
             .map(|&d| Size::new(inches(d), inches(d), &[d], (d, d)))
+            .chain(
+                metric
+                    .iter()
+                    .map(|&d| Size::metric(mm(d), mm(d), &[d], (d, d))),
+            )
             .collect()
     };
     family(
@@ -139,7 +146,7 @@ pub fn entries() -> Vec<Entry> {
         "Recessed Downlight",
         &downlight(),
         &DIAMETER,
-        round(&[4.0, 6.0]),
+        round(&[4.0, 6.0], &[100.0, 150.0]),
     );
     family(
         &mut v,
@@ -148,7 +155,7 @@ pub fn entries() -> Vec<Entry> {
         "Ceiling Light",
         &ceiling_light(),
         &DIAMETER,
-        round(&[12.0, 16.0]),
+        round(&[12.0, 16.0], &[300.0, 400.0]),
     );
     family(
         &mut v,
@@ -157,7 +164,7 @@ pub fn entries() -> Vec<Entry> {
         "Pendant",
         &pendant(),
         &DIAMETER,
-        round(&[12.0, 18.0, 24.0]),
+        round(&[12.0, 18.0, 24.0], &[300.0, 450.0, 600.0]),
     );
     family(
         &mut v,
@@ -168,7 +175,9 @@ pub fn entries() -> Vec<Entry> {
         &["Width"],
         [6.0, 12.0]
             .map(|w| Size::new(inches(w), inches(w), &[w], (w, w / 2.0)))
-            .into(),
+            .into_iter()
+            .chain([150.0, 300.0].map(|w| Size::metric(mm(w), mm(w), &[w], (w, w / 2.0))))
+            .collect(),
     );
     family(
         &mut v,
@@ -179,7 +188,12 @@ pub fn entries() -> Vec<Entry> {
         &["Length", "Width"],
         [24.0, 48.0, 96.0]
             .map(|l| Size::new(inches(l), inches(l), &[l, 4.0], (l, 4.0)))
-            .into(),
+            .into_iter()
+            .chain(
+                [600.0, 1200.0, 2400.0]
+                    .map(|l| Size::metric(mm(l), mm(l), &[l, 100.0], (l, 100.0))),
+            )
+            .collect(),
     );
     family(
         &mut v,
@@ -190,7 +204,13 @@ pub fn entries() -> Vec<Entry> {
         &["Length"],
         [48.0, 96.0]
             .map(|l| Size::new(format!("3 Heads {}", inches(l)), inches(l), &[l], (l, 4.5)))
-            .into(),
+            .into_iter()
+            .chain(
+                [1200.0, 2400.0].map(|l| {
+                    Size::metric(format!("3 Heads {}", mm(l)), mm(l), &[l], (l, 4.5 * 25.4))
+                }),
+            )
+            .collect(),
     );
     family(
         &mut v,
@@ -199,7 +219,7 @@ pub fn entries() -> Vec<Entry> {
         "Ceiling Fan with Light",
         &fan(4),
         &DIAMETER,
-        round(&[42.0, 52.0, 60.0]),
+        round(&[42.0, 52.0, 60.0], &[1070.0, 1320.0, 1520.0]),
     );
     family(
         &mut v,
@@ -208,7 +228,7 @@ pub fn entries() -> Vec<Entry> {
         "Floor Lamp",
         &floor_lamp(),
         &DIAMETER,
-        round(&[16.0, 20.0]),
+        round(&[16.0, 20.0], &[400.0, 500.0]),
     );
     family(
         &mut v,
@@ -217,7 +237,7 @@ pub fn entries() -> Vec<Entry> {
         "Table Lamp",
         &table_lamp(),
         &DIAMETER,
-        round(&[12.0, 16.0]),
+        round(&[12.0, 16.0], &[300.0, 400.0]),
     );
     v
 }

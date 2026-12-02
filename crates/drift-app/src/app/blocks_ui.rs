@@ -527,11 +527,14 @@ impl DriftApp {
                     ui.selectable_value(&mut self.library_category, Some(c), label(Some(c)));
                 }
             });
+        let metric = self.drawing.editor.doc.units().length.is_metric();
         let entries: Vec<&library::Entry> = library::all()
             .iter()
             .filter(|e| {
                 if search.is_empty() {
+                    // A family that comes in metric and US sizes shows the drawing's.
                     self.library_category.is_none_or(|c| e.category == c)
+                        && e.metric.is_none_or(|m| m == metric)
                 } else {
                     e.matches(search)
                 }
@@ -549,7 +552,11 @@ impl DriftApp {
             theme::hint(
                 ui,
                 &if search.is_empty() {
-                    format!("{} blocks · imperial sizes", entries.len())
+                    format!(
+                        "{} blocks · {} sizes",
+                        entries.len(),
+                        if metric { "metric" } else { "imperial" }
+                    )
                 } else {
                     format!("{} found in all categories", entries.len())
                 },

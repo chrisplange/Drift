@@ -10,7 +10,7 @@
 use drift_core::blocks::AS_DRAWN;
 
 use super::par::{self, Lin, Par, Value, pt, value};
-use super::{Category, Entry, Pen, inches};
+use super::{Category, Entry, Pen, inches, metric, metric_by};
 
 /// Nightstands beside a bed: their width, depth and the gap to the bed.
 const NIGHTSTAND: (f64, f64) = (22.0, 18.0);
@@ -23,6 +23,9 @@ const CHAIR_GAP: f64 = 2.0;
 
 /// A bed size: its name, and the mattress's width and length.
 type BedSize = (&'static str, f64, f64);
+/// Beds of one pillow count: the pillows, the block's name, its US sizes, and its metric
+/// sizes (width and length in millimetres).
+type BedGroup<'a> = (usize, &'a str, &'a [BedSize], &'a [(f64, f64)]);
 
 /// A bed Width × Length (the mattress), with its headboard, `pillows` pillows and
 /// turned-down sheet, and nightstands either side if asked.
@@ -211,6 +214,8 @@ pub(super) struct Size {
     pub values: Vec<f64>,
     /// Its nominal size in inches.
     pub nominal: (f64, f64),
+    /// One of the family's metric sizes (see [`Entry::metric`]).
+    pub metric: bool,
 }
 
 impl Size {
@@ -225,6 +230,24 @@ impl Size {
             type_name: type_name.into(),
             values: values.to_vec(),
             nominal,
+            metric: false,
+        }
+    }
+
+    /// A metric size: its values and nominal size in millimetres.
+    pub fn metric(
+        tile: impl Into<String>,
+        type_name: impl Into<String>,
+        values: &[f64],
+        nominal: (f64, f64),
+    ) -> Self {
+        const MM: f64 = 25.4;
+        Self {
+            tile: tile.into(),
+            type_name: type_name.into(),
+            values: values.iter().map(|v| v / MM).collect(),
+            nominal: (nominal.0 / MM, nominal.1 / MM),
+            metric: true,
         }
     }
 }
@@ -255,6 +278,8 @@ pub(super) fn family(
         .map(|s| (s.type_name.clone(), s.values.clone()))
         .collect();
     let master = par::master(block.to_owned(), par, &values, &types);
+    // (A family with metric sizes: each of its sizes is for metric or for US drawings.)
+    let both = sizes.iter().any(|s| s.metric);
     for size in sizes {
         let set = master
             .sets
@@ -268,6 +293,7 @@ pub(super) fn family(
             size.nominal,
             master.clone(),
             set,
+            both.then_some(size.metric),
         ));
     }
 }
@@ -285,13 +311,21 @@ pub fn entries() -> Vec<Entry> {
         ("King", 76.0, 80.0),
         ("California King", 72.0, 84.0),
     ];
+    // (European sizes, in millimetres.)
+    let metric_singles = [(900.0, 2000.0)];
+    let metric_doubles = [
+        (1400.0, 2000.0),
+        (1600.0, 2000.0),
+        (1800.0, 2000.0),
+        (2000.0, 2000.0),
+    ];
     let stands = 2.0 * (NIGHTSTAND.0 + NIGHTSTAND_GAP);
     for nightstands in [false, true] {
-        let groups: [(usize, &str, &[BedSize]); 2] = [
-            (1, "Bed – One Pillow", &singles),
-            (2, "Bed – Two Pillows", &doubles),
+        let groups: [BedGroup; 2] = [
+            (1, "Bed – One Pillow", &singles, &metric_singles),
+            (2, "Bed – Two Pillows", &doubles, &metric_doubles),
         ];
-        for (pillows, block, sizes) in groups {
+        for (pillows, block, sizes, metric_sizes) in groups {
             let block = if nightstands {
                 format!("{block} with Nightstands")
             } else {
@@ -307,6 +341,16 @@ pub fn entries() -> Vec<Entry> {
                     };
                     Size::new(tile, name, &[w, l], (wide, l + HEADBOARD))
                 })
+                .chain(metric_sizes.iter().map(|&(w, l)| {
+                    const MM: f64 = 25.4;
+                    let name = metric_by(w, l);
+                    let (tile, wide) = if nightstands {
+                        (format!("{name} with Nightstands"), w + stands * MM)
+                    } else {
+                        (name.clone(), w)
+                    };
+                    Size::metric(tile, name, &[w, l], (wide, l + HEADBOARD * MM))
+                }))
                 .collect();
             family(
                 &mut v,
@@ -329,7 +373,12 @@ pub fn entries() -> Vec<Entry> {
         &SIZE,
         [84.0, 96.0]
             .map(|w| Size::new(inches(w), inches(w), &[w, 36.0], (w, 36.0)))
-            .into(),
+            .into_iter()
+            .chain(
+                [2100.0, 2400.0]
+                    .map(|w| Size::metric(metric(w), metric(w), &[w, 900.0], (w, 900.0))),
+            )
+            .collect(),
     );
     family(
         &mut v,
@@ -338,12 +387,15 @@ pub fn entries() -> Vec<Entry> {
         "Loveseat",
         &upholstered(2, 6.0, 9.0),
         &SIZE,
-        vec![Size::new(
-            inches(64.0),
-            inches(64.0),
-            &[64.0, 36.0],
-            (64.0, 36.0),
-        )],
+        vec![
+            Size::new(inches(64.0), inches(64.0), &[64.0, 36.0], (64.0, 36.0)),
+            Size::metric(
+                metric(1600.0),
+                metric(1600.0),
+                &[1600.0, 900.0],
+                (1600.0, 900.0),
+            ),
+        ],
     );
     family(
         &mut v,
@@ -372,10 +424,10 @@ pub fn entries() -> Vec<Entry> {
         &["Width"],
         vec![Size::new("Desk", "", &[24.0], (20.0, 22.0))],
     );
-    for (w, d, per_side, ends) in [
-        (48.0, 36.0, 2, false),
-        (72.0, 36.0, 2, true),
-        (96.0, 42.0, 3, true),
+    for (w, d, mw, md, per_side, ends) in [
+        (48.0, 36.0, 1200.0, 800.0, 2, false),
+        (72.0, 36.0, 1800.0, 900.0, 2, true),
+        (96.0, 42.0, 2400.0, 1000.0, 3, true),
     ] {
         let seats = 2 * per_side + if ends { 2 } else { 0 };
         family(
@@ -385,15 +437,26 @@ pub fn entries() -> Vec<Entry> {
             &format!("Dining Table – {seats} Seats"),
             &dining_table(per_side, ends),
             &SIZE,
-            vec![Size::new(
-                format!("{seats} Seats {}", by(w, d)),
-                by(w, d),
-                &[w, d],
-                (w, d),
-            )],
+            vec![
+                Size::new(
+                    format!("{seats} Seats {}", by(w, d)),
+                    by(w, d),
+                    &[w, d],
+                    (w, d),
+                ),
+                Size::metric(
+                    format!("{seats} Seats {}", metric_by(mw, md)),
+                    metric_by(mw, md),
+                    &[mw, md],
+                    (mw, md),
+                ),
+            ],
         );
     }
-    for (seats, diameters) in [(4, &[42.0, 48.0][..]), (6, &[60.0][..])] {
+    for (seats, diameters, metric_diameters) in [
+        (4, &[42.0, 48.0][..], &[1000.0, 1200.0][..]),
+        (6, &[60.0][..], &[1500.0][..]),
+    ] {
         family(
             &mut v,
             c,
@@ -411,6 +474,14 @@ pub fn entries() -> Vec<Entry> {
                         (dia, dia),
                     )
                 })
+                .chain(metric_diameters.iter().map(|&dia| {
+                    Size::metric(
+                        format!("{seats} Seats Round {}", metric(dia)),
+                        metric(dia),
+                        &[dia],
+                        (dia, dia),
+                    )
+                }))
                 .collect(),
         );
     }
@@ -423,7 +494,12 @@ pub fn entries() -> Vec<Entry> {
         &SIZE,
         [(48.0, 24.0), (60.0, 30.0), (72.0, 30.0)]
             .map(|(w, d)| Size::new(by(w, d), by(w, d), &[w, d], (w, d)))
-            .into(),
+            .into_iter()
+            .chain(
+                [(1200.0, 600.0), (1400.0, 700.0), (1600.0, 800.0)]
+                    .map(|(w, d)| Size::metric(metric_by(w, d), metric_by(w, d), &[w, d], (w, d))),
+            )
+            .collect(),
     );
     family(
         &mut v,
@@ -434,7 +510,12 @@ pub fn entries() -> Vec<Entry> {
         &SIZE,
         [(36.0, 18.0), (60.0, 18.0), (72.0, 20.0)]
             .map(|(w, d)| Size::new(by(w, d), by(w, d), &[w, d], (w, d)))
-            .into(),
+            .into_iter()
+            .chain(
+                [(800.0, 450.0), (1200.0, 450.0), (1600.0, 500.0)]
+                    .map(|(w, d)| Size::metric(metric_by(w, d), metric_by(w, d), &[w, d], (w, d))),
+            )
+            .collect(),
     );
     family(
         &mut v,
@@ -443,12 +524,20 @@ pub fn entries() -> Vec<Entry> {
         "Nightstand",
         &case_piece(),
         &SIZE,
-        vec![Size::new(
-            inches(NIGHTSTAND.0),
-            inches(NIGHTSTAND.0),
-            &[NIGHTSTAND.0, NIGHTSTAND.1],
-            NIGHTSTAND,
-        )],
+        vec![
+            Size::new(
+                inches(NIGHTSTAND.0),
+                inches(NIGHTSTAND.0),
+                &[NIGHTSTAND.0, NIGHTSTAND.1],
+                NIGHTSTAND,
+            ),
+            Size::metric(
+                metric(450.0),
+                metric(450.0),
+                &[450.0, 400.0],
+                (450.0, 400.0),
+            ),
+        ],
     );
     family(
         &mut v,
@@ -459,9 +548,17 @@ pub fn entries() -> Vec<Entry> {
         &SIZE,
         [30.0, 36.0]
             .map(|w| Size::new(inches(w), inches(w), &[w, 12.0], (w, 12.0)))
-            .into(),
+            .into_iter()
+            .chain(
+                [800.0, 1000.0]
+                    .map(|w| Size::metric(metric(w), metric(w), &[w, 300.0], (w, 300.0))),
+            )
+            .collect(),
     );
-    for (name, w, d) in [("Coffee", 48.0, 24.0), ("Side", 22.0, 22.0)] {
+    for (name, w, d, mw, md) in [
+        ("Coffee", 48.0, 24.0, 1200.0, 600.0),
+        ("Side", 22.0, 22.0, 500.0, 500.0),
+    ] {
         family(
             &mut v,
             c,
@@ -469,12 +566,15 @@ pub fn entries() -> Vec<Entry> {
             &format!("Table – {name}"),
             &low_table(),
             &SIZE,
-            vec![Size::new(
-                format!("{name} {}", by(w, d)),
-                by(w, d),
-                &[w, d],
-                (w, d),
-            )],
+            vec![
+                Size::new(format!("{name} {}", by(w, d)), by(w, d), &[w, d], (w, d)),
+                Size::metric(
+                    format!("{name} {}", metric_by(mw, md)),
+                    metric_by(mw, md),
+                    &[mw, md],
+                    (mw, md),
+                ),
+            ],
         );
     }
     family(
@@ -484,7 +584,10 @@ pub fn entries() -> Vec<Entry> {
         "Stool",
         &stool(),
         &["Diameter"],
-        vec![Size::new(inches(16.0), inches(16.0), &[16.0], (16.0, 16.0))],
+        vec![
+            Size::new(inches(16.0), inches(16.0), &[16.0], (16.0, 16.0)),
+            Size::metric(metric(400.0), metric(400.0), &[400.0], (400.0, 400.0)),
+        ],
     );
     v
 }

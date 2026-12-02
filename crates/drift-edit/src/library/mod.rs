@@ -108,6 +108,10 @@ pub struct Entry {
     pub set: u32,
     /// The nominal size in inches (width along X, depth along Y), for checking the drawing.
     pub nominal: (f64, f64),
+    /// For a family that comes in both: whether this is one of its metric sizes (a real
+    /// metric size, not a US one converted) or one of its US sizes. `None`: the one size
+    /// there is, for any drawing.
+    pub metric: Option<bool>,
 }
 
 impl Entry {
@@ -129,6 +133,7 @@ impl Entry {
             block,
             set: AS_DRAWN,
             nominal,
+            metric: None,
         }
     }
 
@@ -140,6 +145,7 @@ impl Entry {
         nominal: (f64, f64),
         block: Block,
         set: u32,
+        metric: Option<bool>,
     ) -> Self {
         let type_name = type_name.into();
         Self {
@@ -150,6 +156,7 @@ impl Entry {
             block,
             set,
             nominal,
+            metric,
         }
     }
 
@@ -200,6 +207,31 @@ pub fn entry(name: &str) -> Option<&'static Entry> {
 }
 
 /// A length in inches as it's named: `36"`, `17-1/2"`, `8'`.
+/// A length in millimetres as a metric size is named: whole centimetres where it is (`160`),
+/// else millimetres are said (`75 mm`). See [`metric`] and [`metric_by`].
+fn metric_number(mm: f64) -> (String, bool) {
+    let cm = mm / 10.0;
+    if (cm - cm.round()).abs() < 1e-9 && cm >= 30.0 {
+        (format!("{}", cm.round()), true)
+    } else {
+        (format!("{}", mm.round()), false)
+    }
+}
+
+/// A metric size's name: `210 cm`, `150 mm`.
+pub fn metric(mm: f64) -> String {
+    let (n, cm) = metric_number(mm);
+    format!("{n} {}", if cm { "cm" } else { "mm" })
+}
+
+/// A metric size's name, two ways: `160 × 200 cm`.
+pub fn metric_by(w: f64, d: f64) -> String {
+    match (metric_number(w), metric_number(d)) {
+        ((a, true), (b, true)) => format!("{a} × {b} cm"),
+        _ => format!("{} × {} mm", w.round(), d.round()),
+    }
+}
+
 pub fn inches(v: f64) -> String {
     let whole = v.trunc();
     let frac = ((v - whole) * 8.0).round() as i64;
@@ -678,7 +710,7 @@ mod tests {
         let old = furniture_legacy::entries();
         let new = all()
             .iter()
-            .filter(|e| e.category == Category::Furniture)
+            .filter(|e| e.category == Category::Furniture && e.metric != Some(true))
             .count();
         assert_eq!(old.len(), new, "a size for a size");
         for o in &old {
@@ -812,11 +844,24 @@ mod tests {
             .map(|(id, t)| (id, t.name.clone()))
             .collect();
         let names: Vec<&str> = types.iter().map(|(_, n)| n.as_str()).collect();
-        assert_eq!(names, ["Full", "Queen", "King", "California King"]);
+        // (A metric drawing: its metric sizes first, then the US ones.)
+        assert_eq!(
+            names,
+            [
+                "140 × 200 cm",
+                "160 × 200 cm",
+                "180 × 200 cm",
+                "200 × 200 cm",
+                "Full",
+                "Queen",
+                "King",
+                "California King"
+            ]
+        );
         assert_eq!(shown_type(&ed).as_deref(), Some("King"));
         // Switched to another type: one step, and only this copy.
         let steps = ed.history.undo_label().map(str::to_owned);
-        let cal = types[3].0;
+        let cal = types[7].0;
         ed.set_copy_type(Some(cal)).unwrap();
         assert_eq!(shown_type(&ed).as_deref(), Some("California King"));
         assert!((width(&ed, copies[1].0) - 72.0).abs() < 1e-6);
@@ -835,7 +880,7 @@ mod tests {
         let t = ed.copy_type().unwrap();
         assert!(t.own && !t.mixed);
         assert_eq!(t.name, "King");
-        assert_eq!(ed.doc.block(block).unwrap().types().len(), 4);
+        assert_eq!(ed.doc.block(block).unwrap().types().len(), 8);
         // The base point stays the middle of the back, whatever the width.
         let b = ed.instance_bounds(copies[1].0);
         assert!((b.center().x - 5000.0).abs() < 1e-6 && b.max.y.abs() < 1e-6);
@@ -1029,10 +1074,28 @@ mod tests {
         // (The second queen is picked, as the one just placed.)
         let rows = ed.type_rows();
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Full", "Queen", "King", "California King", ""]);
-        assert!(rows[4].id.is_none());
-        let current: Vec<bool> = rows.iter().map(|r| r.current).collect();
-        assert_eq!(current, [false, true, false, false, false]);
+        assert_eq!(
+            names,
+            [
+                "140 × 200 cm",
+                "160 × 200 cm",
+                "180 × 200 cm",
+                "200 × 200 cm",
+                "Full",
+                "Queen",
+                "King",
+                "California King",
+                ""
+            ]
+        );
+        assert!(rows[8].id.is_none());
+        let current: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.current)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(current, ["Queen"]);
+        let rows = &rows[4..];
         assert_eq!((rows[1].copies, rows[1].own), (2, 0));
         assert!(rows[1].values.iter().all(|v| !v.differs));
         // A king differs from a queen in width alone; a California king in both.
@@ -1084,5 +1147,53 @@ mod tests {
         // A copy with no values of its own has nothing to update its type from.
         ed.reset_copy_values();
         assert!(ed.update_type_from_copy().is_err());
+    }
+
+    /// Every family with types has real metric sizes beside its US ones: named in cm or
+    /// mm, round in millimetres, placed at that size, and listed first in a metric drawing
+    /// (last in an imperial one).
+    #[test]
+    fn families_have_metric_sizes_as_types() {
+        let typed: Vec<&Entry> = all()
+            .iter()
+            .filter(|e| e.block.is_parametric() && e.set != AS_DRAWN)
+            .collect();
+        assert!(typed.iter().all(|e| e.metric.is_some()));
+        for e in typed.iter().filter(|e| e.metric == Some(true)) {
+            let set = &e.block.sets[&e.set];
+            assert!(
+                set.name.ends_with(" cm") || set.name.ends_with(" mm"),
+                "{}",
+                e.name
+            );
+            let mut ed = editor();
+            let block = ed.place_library(e, DVec2::ZERO, 0.0, false);
+            // Every value is a whole number of millimetres, written so.
+            let copy = ed.doc.instances().next().map(|(_, i)| *i).unwrap();
+            for text in ed.doc.block(block).unwrap().sets[&copy.set].values.values() {
+                let mm: f64 = text
+                    .strip_suffix(" mm")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{}: {text}", e.name));
+                assert!((mm - mm.round()).abs() < 1e-9, "{}: {text}", e.name);
+            }
+            // The first type listed in a metric drawing is a metric one.
+            let first = ed.doc.block(block).unwrap().types()[0].1.name.clone();
+            assert!(
+                first.ends_with(" cm") || first.ends_with(" mm"),
+                "{}",
+                e.name
+            );
+        }
+        // A 160 × 200 bed is 1600 mm wide; in an imperial drawing its US sizes come first.
+        let e = entry("Bed – 160 × 200 cm").expect("the metric queen");
+        let mut ed = editor();
+        ed.place_library(e, DVec2::ZERO, 0.0, false);
+        let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+        let b = ed.instance_bounds(copy);
+        assert!((b.max.x - b.min.x - 1600.0).abs() < 1e-6);
+        let imperial = par::localized(&e.block, drift_core::Units::architectural());
+        assert_eq!(imperial.types()[0].1.name, "Full");
+        assert_eq!(imperial.types()[4].1.name, "140 × 200 cm");
     }
 }

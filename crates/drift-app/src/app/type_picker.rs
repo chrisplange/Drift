@@ -21,6 +21,9 @@ const ROW: f32 = 48.0;
 const THUMB: f32 = 40.0;
 /// How many rows show before the list scrolls.
 const ROWS_SHOWN: f32 = 6.5;
+/// The room the popover takes around its rows: its heading and search field above, and
+/// the most that is asked under them.
+const CHROME: f32 = 200.0;
 /// The chip's height on the canvas.
 const CHIP: f32 = 26.0;
 
@@ -219,10 +222,24 @@ impl DriftApp {
         let dark = ctx.theme() == egui::Theme::Dark;
         let n = theme::neutrals(dark);
         let style = ctx.style_of(ctx.theme());
+        // Where it goes and how much of the list shows, worked out here (egui would only
+        // know its size a frame late): under where it was opened when at least three rows
+        // fit there, else moved up; never off the window's right edge.
+        let screen = ctx.content_rect().shrink(8.0);
+        let wanted = ROW * ROWS_SHOWN.min(rows.len() as f32);
+        let mut at = p.at;
+        at.x = at.x.min(screen.right() - WIDTH - 18.0).max(screen.left());
+        let room = screen.bottom() - at.y - CHROME;
+        let list_height = if room >= wanted.min(ROW * 3.0) {
+            wanted.min(room)
+        } else {
+            at.y = (screen.bottom() - CHROME - wanted).max(screen.top());
+            wanted.min(screen.bottom() - at.y - CHROME)
+        };
         let area = egui::Area::new(egui::Id::new("type_picker"))
             .order(egui::Order::Foreground)
-            .fixed_pos(p.at)
-            .constrain(true)
+            .fixed_pos(at)
+            .constrain(false)
             .show(ctx, |ui| {
                 egui::Frame::popup(&style)
                     .fill(n.raised)
@@ -250,7 +267,7 @@ impl DriftApp {
                         }
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
-                            .max_height(ROW * ROWS_SHOWN)
+                            .max_height(list_height)
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 if shown.is_empty() {
@@ -275,7 +292,11 @@ impl DriftApp {
                                     let lit = listing && k == p.cursor;
                                     theme::paint_row(ui, rect, lit, false);
                                     if lit && (down_or_up(ui) || p.fresh) {
-                                        ui.scroll_to_rect(rect, None);
+                                        ui.scroll_to_rect_animation(
+                                            rect,
+                                            None,
+                                            egui::style::ScrollAnimation::none(),
+                                        );
                                     }
                                     let painter = ui.painter().with_clip_rect(rect);
                                     let thumb = egui::Rect::from_center_size(
@@ -426,7 +447,13 @@ impl DriftApp {
                                             row.own
                                         )
                                     };
-                                    if response.on_hover_text(used).clicked() && listing {
+                                    // (Only where the row shows: not where it is
+                                    // scrolled under what is below the list.)
+                                    let on_row =
+                                        ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| {
+                                            rect.intersect(ui.clip_rect()).contains(at)
+                                        });
+                                    if response.on_hover_text(used).clicked() && listing && on_row {
                                         act = Some(Action::Pick(row.id));
                                     }
                                 }

@@ -16,6 +16,12 @@ fn shown_type(h: &Harness<'_, DriftApp>) -> Option<(String, bool)> {
 #[test]
 fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     let Some(mut h) = harness() else { return };
+    // (An imperial drawing: the panel shows the families' US sizes.)
+    h.state_mut()
+        .drawing
+        .editor
+        .doc
+        .set_units(drift_core::Units::architectural());
     h.state_mut().show_panel(Panel::Blocks);
     h.state_mut().library_category = Some(Category::Furniture);
     h.run();
@@ -173,7 +179,7 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
             .map(|(_, t)| t.name.clone())
             .collect()
     };
-    assert_eq!(types(&h).len(), 5);
+    assert_eq!(types(&h).len(), 9);
     // Renamed from its row's menu.
     h.get_by_label("Narrow King").click();
     h.run();
@@ -201,12 +207,12 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     h.get_by_label("Delete…").click();
     h.run();
     h.run();
-    assert_eq!(types(&h).len(), 5, "a type in use isn't deleted unasked");
+    assert_eq!(types(&h).len(), 9, "a type in use isn't deleted unasked");
     save_png("drift_ui_type_picker_delete.png", &mut h);
     h.get_by_label("Delete type").click();
     h.run();
     h.run();
-    assert_eq!(types(&h).len(), 4);
+    assert_eq!(types(&h).len(), 8);
     assert!(!types(&h).contains(&"Slim".to_owned()));
     // Its copy became what the picker offered: the block's first other type.
     assert_eq!(shown_type(&h), Some(("Full".into(), false)));

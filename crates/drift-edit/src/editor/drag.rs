@@ -1703,8 +1703,10 @@ impl Editor {
     /// Whether this frame squeezed the line `(a, b)` of a pair through no length on to the
     /// pointer (#344, review of the owner's ruling 3 of 2026-12-01), from where the last frame
     /// that went left its ends (`was`), the pointer at offset `to` from the drag's start, having
-    /// moved by `pace` since: its length changed (not kept, [`RIGID`]), the drag drags an end of
-    /// it, and neither end went further from where it aims than that frame left it by more than
+    /// moved by `pace` since: its length changed (not kept, [`RIGID`]) but didn't grow by more
+    /// than [`TURNED_PACE`] times `pace` (a line stretched out the other way is flung, as a
+    /// wall face's centreline lagging the pointer and then swung 2300 mm past its start in a
+    /// 120 mm frame, corpus plan-free-walls), the drag drags an end of it, and neither end went further from where it aims than that frame left it by more than
     /// [`TURNED_PACE`] times `pace`; a dragged end aims at the pointer, any other at where the
     /// drag found it, as the solve's minimum-change steps do. Such a frame turned the pair at
     /// the pointer's pace, however far its ends went: where a solve threw an end away in a
@@ -1732,7 +1734,9 @@ impl Editor {
             return false;
         };
         let (before, now) = ((was.1 - was.0).length(), pa.distance(pb));
-        if (now - before).abs() <= RIGID * before.max(now) {
+        // (Its length changed, and the frame didn't stretch it out the other way by more than
+        // the pointer's pace: a squeeze, not a fling.)
+        if (now - before).abs() <= RIGID * before.max(now) || now > before + TURNED_PACE * pace {
             return false;
         }
         let mut dragged = false;

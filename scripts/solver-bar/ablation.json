@@ -3162,7 +3162,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "dee99a9",
+    "commit": "19f091c",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3230,7 +3230,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "dee99a9",
+    "commit": "19f091c",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3294,7 +3294,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "dee99a9",
+    "commit": "19f091c",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3355,7 +3355,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "dee99a9",
+    "commit": "19f091c",
     "cost": {
      "solves": 1651625,
      "refused": 5104,
@@ -3377,7 +3377,8 @@
     "drag_props::ways_round::a_pair_follows_again_after_a_flung_turn",
     "drag_props::ways_round::a_pair_the_solve_squeezes_goes_with_the_pointer",
     "drag_props::ways_round::a_pair_turned_at_pace_turns_back_on_the_way_home",
-    "drag_props::ways_round::a_second_pair_squeezed_by_the_solve_goes_with_the_pointer"
+    "drag_props::ways_round::a_second_pair_squeezed_by_the_solve_goes_with_the_pointer",
+    "drag_props::ways_round::an_end_on_the_pointer_throws_nothing"
    ]
   }
  },
@@ -3425,7 +3426,7 @@
    },
    "shards_broke": [],
    "base": {
-    "commit": "dee99a9",
+    "commit": "19f091c",
     "cost": {
      "solves": 1651625,
      "refused": 5104,

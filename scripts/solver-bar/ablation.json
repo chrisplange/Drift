@@ -3178,7 +3178,7 @@
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_is_refused_only_on_it"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "never-grow": {
   "corpus": {
@@ -3397,7 +3397,7 @@
     "drag_props::seeds::continuity_362_seed_69"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-forced-goes": {
   "corpus": {
@@ -3459,6 +3459,7 @@
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings",
     "drag_props::held_shapes::an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail",
     "drag_props::held_shapes::an_unsettled_start_holds_for_its_first_hundredth_then_goes",
+    "drag_props::seeds::continuity_362_a_check_short_of_the_places_counts_by_its_share",
     "drag_props::seeds::continuity_362_a_forced_swing_goes_after_a_stop",
     "drag_props::seeds::continuity_362_a_stop_lifts_where_the_start_check_cannot_follow",
     "drag_props::seeds::continuity_362_forced_swings_go_after_a_refused_fling",
@@ -3466,7 +3467,7 @@
     "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-point-stop": {
   "corpus": {
@@ -3522,11 +3523,12 @@
    "finished": true,
    "solver": [],
    "edit": [
+    "drag_props::seeds::continuity_362_a_stop_lets_only_forced_motion_through",
     "drag_props::seeds::continuity_362_seed_144",
     "drag_props::seeds::continuity_362_seed_309"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-turn-stop": {
   "corpus": {
@@ -3589,7 +3591,7 @@
     "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-check-settles": {
   "corpus": {
@@ -3648,7 +3650,7 @@
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-check-band": {
   "corpus": {
@@ -3709,7 +3711,7 @@
     "drag_props::seeds::continuity_362_forced_is_judged_against_the_frames_own_fling"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "flung-stays-stopped": {
   "corpus": {
@@ -3771,7 +3773,7 @@
     "drag_props::seeds::continuity_362_a_stop_lets_only_forced_motion_through"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "typed-lands-from-start": {
   "corpus": {
@@ -3831,7 +3833,7 @@
     "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "ec828ad"
+  "at": "e50e786"
  },
  "refused-again": {
   "corpus": {

@@ -127,6 +127,30 @@ impl Block {
             .map(|(id, _)| *id)
     }
 
+    /// The block's types: its named sets, in order.
+    pub fn types(&self) -> impl Iterator<Item = (u32, &ValueSet)> {
+        self.sets
+            .iter()
+            .filter(|(_, s)| !s.name.is_empty())
+            .map(|(id, s)| (*id, s))
+    }
+
+    /// The type a copy showing `set` is of: that set when it is named, else a named set
+    /// with the same values (the block as drawn has none). None for values of the copy's
+    /// own that no type has.
+    pub fn type_of(&self, set: u32) -> Option<u32> {
+        let shown = self.sets.get(&set);
+        if shown.is_some_and(|s| !s.name.is_empty()) {
+            return Some(set);
+        }
+        self.types()
+            .find(|(_, t)| match shown {
+                Some(s) => t.values == s.values,
+                None => t.values.is_empty(),
+            })
+            .map(|(id, _)| id)
+    }
+
     /// An id no set has.
     pub fn free_set_id(&self) -> u32 {
         self.sets.keys().next_back().map_or(1, |k| k + 1)

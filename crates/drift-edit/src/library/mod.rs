@@ -766,4 +766,242 @@ mod tests {
             );
         }
     }
+
+    fn editor() -> crate::editor::Editor {
+        crate::editor::Editor::new(drift_core::Document::new())
+    }
+
+    /// The type the editor's one picked copy shows, by name.
+    fn shown_type(ed: &crate::editor::Editor) -> Option<String> {
+        let t = ed.copy_types()?;
+        let current = t.current?;
+        t.types
+            .iter()
+            .find(|(id, _)| *id == current)
+            .map(|(_, n)| n.clone())
+    }
+
+    /// Placing two sizes of a family places two copies of one block, each showing its
+    /// type; a copy's type is switched in one undo step; a value typed on a copy makes it
+    /// custom, and the type's own values typed back make it that type again.
+    #[test]
+    fn a_library_size_is_a_type_of_its_familys_block() {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let king = entry("Bed – King").expect("king");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        assert_eq!(
+            ed.place_library(king, DVec2::new(5000.0, 0.0), 0.0, false),
+            block
+        );
+        assert_eq!(ed.doc.blocks().count(), 1);
+        assert_eq!(ed.doc.block(block).unwrap().name, "Bed – Two Pillows");
+        let copies: Vec<_> = ed.doc.instances().map(|(id, i)| (id, *i)).collect();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[0].1.set, copies[1].1.set);
+        let width = |ed: &crate::editor::Editor, copy| {
+            let b = ed.instance_bounds(copy);
+            (b.max.x - b.min.x) / INCH
+        };
+        assert!((width(&ed, copies[0].0) - 60.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1].0) - 76.0).abs() < 1e-6);
+        // The king (picked, as the one just placed) lists the block's types and shows its
+        // own.
+        let types = ed.copy_types().expect("the block has types");
+        let names: Vec<&str> = types.types.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["Full", "Queen", "King", "California King"]);
+        assert!(!types.as_drawn, "the block as drawn is its first type");
+        assert_eq!(shown_type(&ed).as_deref(), Some("King"));
+        // Switched to another type: one step, and only this copy.
+        let steps = ed.history.undo_label().map(str::to_owned);
+        let cal = types.types[3].0;
+        ed.set_copy_type(cal).unwrap();
+        assert_eq!(shown_type(&ed).as_deref(), Some("California King"));
+        assert!((width(&ed, copies[1].0) - 72.0).abs() < 1e-6);
+        assert!((width(&ed, copies[0].0) - 60.0).abs() < 1e-6);
+        ed.undo();
+        assert_eq!(ed.history.undo_label().map(str::to_owned), steps);
+        assert_eq!(shown_type(&ed).as_deref(), Some("King"));
+        // A width of its own: custom, and the block's types are all still there.
+        let var = ed
+            .copy_values()
+            .into_iter()
+            .find(|v| v.name == "Width")
+            .expect("Width");
+        ed.set_copy_value(var.variable, "70 in").unwrap();
+        assert!((width(&ed, copies[1].0) - 70.0).abs() < 1e-6);
+        let types = ed.copy_types().unwrap();
+        assert!(types.current.is_none() && !types.mixed && !types.shows_as_drawn);
+        assert_eq!(types.types.len(), 4);
+        // The base point stays the middle of the back, whatever the width.
+        let b = ed.instance_bounds(copies[1].0);
+        assert!((b.center().x - 5000.0).abs() < 1e-6 && b.max.y.abs() < 1e-6);
+        // The queen's width (as the block writes it, in the drawing's units) typed in:
+        // these are the queen's values, so the copy is a queen.
+        let queens =
+            ed.doc.block(block).unwrap().sets[&copies[0].1.set].values[&var.variable].clone();
+        ed.set_copy_value(var.variable, &queens).unwrap();
+        assert_eq!(shown_type(&ed).as_deref(), Some("Queen"));
+        assert_eq!(ed.doc.instance(copies[1].0).unwrap().set, copies[0].1.set);
+        // A value the sketch can't take is refused and changes nothing.
+        assert!(ed.set_copy_value(var.variable, "0 in").is_err());
+        assert_eq!(shown_type(&ed).as_deref(), Some("Queen"));
+    }
+
+    /// A library block edited in place and finished with nothing done is the block it was:
+    /// its sketch (base point reference and all) still fully defined, every type as it
+    /// was, and the reference never one of its curves.
+    #[test]
+    fn a_library_block_survives_edit_block() {
+        for name in [
+            "Bed – Queen",
+            "Dining Table – 6 Seats Round 60\"",
+            "Wall Sconce – 6\"",
+        ] {
+            let mut ed = editor();
+            let e = entry(name).expect(name);
+            let block = ed.place_library(e, DVec2::new(300.0, 200.0), 0.0, false);
+            let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+            let before = ed.doc.block(block).cloned().unwrap();
+            ed.edit_block(copy);
+            assert!(ed.block_edit.is_some(), "{name}: {:?}", ed.out.notice);
+            ed.finish_block_edit();
+            assert!(ed.block_edit.is_none(), "{name}");
+            let after = ed.doc.block(block).cloned().unwrap();
+            let sketch = after
+                .sketch
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: plain"));
+            let report = drift_solver::analyze(sketch);
+            assert_eq!(report.dof, Some(0), "{name}");
+            assert!(report.conflicts.is_empty(), "{name}");
+            assert_eq!(after.items.len(), before.items.len(), "{name}");
+            assert!(
+                after
+                    .items
+                    .iter()
+                    .all(|i| !matches!(i.shape, Shape::Point(_))),
+                "{name}: the base point reference is drawn"
+            );
+            assert!(
+                difference(&before.items, &after.items, 1e-6).is_none(),
+                "{name}"
+            );
+            assert_eq!(after.sets.len(), before.sets.len(), "{name}");
+            for (id, set) in &after.sets {
+                assert!(!set.failed, "{name}: {}", set.name);
+                assert_eq!(set.name, before.sets[id].name);
+                if let Some(d) = difference(&before.sets[id].items, &set.items, 1e-6) {
+                    panic!("{name}, {}: {d}", set.name);
+                }
+            }
+            // The copy still shows its type.
+            ed.selected_instances = [copy].into();
+            let was = e.block.sets.get(&e.set).map(|s| s.name.clone());
+            assert_eq!(shown_type(&ed), was, "{name}");
+        }
+    }
+
+    /// A drawing with library blocks saved and opened again has the same blocks: sketch,
+    /// types and the copies' types.
+    #[test]
+    fn library_blocks_are_saved_with_their_types() {
+        let mut ed = editor();
+        ed.place_library(entry("Bed – King").unwrap(), DVec2::ZERO, 0.0, false);
+        ed.place_library(
+            entry("Table Lamp – 16\"").unwrap(),
+            DVec2::new(3000.0, 0.0),
+            0.0,
+            false,
+        );
+        let text = drift_io::save(&ed.doc, &Default::default());
+        let (loaded, _) = drift_io::load(&text).expect("loads");
+        let blocks = |doc: &drift_core::Document| -> Vec<Block> {
+            doc.blocks().map(|(_, b)| b.clone()).collect()
+        };
+        let (was, now) = (blocks(&ed.doc), blocks(&loaded));
+        assert_eq!(was.len(), 2);
+        assert_eq!(now.len(), 2);
+        for (a, b) in was.iter().zip(&now) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.items, b.items, "{}", a.name);
+            assert_eq!(a.sets, b.sets, "{}", a.name);
+            let sketch = b.sketch.as_ref().expect("the sketch is saved");
+            assert_eq!(drift_solver::analyze(sketch).dof, Some(0), "{}", a.name);
+            assert_eq!(
+                crate::parametric::sketch_items(sketch).len(),
+                b.items.len(),
+                "{}",
+                a.name
+            );
+        }
+        let sets = |doc: &drift_core::Document| -> Vec<u32> {
+            doc.instances().map(|(_, i)| i.set).collect()
+        };
+        assert_eq!(sets(&ed.doc), sets(&loaded));
+    }
+
+    /// A drawing from before the families were parametric keeps its blocks: a plain
+    /// `Bed – Queen` stays as it is beside the family's block, and a plain block that has
+    /// the name a family's block now has (`Chair – Desk`) is the one placed.
+    #[test]
+    fn a_drawings_old_plain_blocks_are_kept() {
+        let old: Vec<Entry> = furniture_legacy::entries();
+        let plain = |name: &str| -> Block {
+            old.iter()
+                .find(|e| e.name == name)
+                .map(|e| e.block.clone())
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        let mut ed = editor();
+        ed.doc.begin();
+        let queen = ed.doc.add_block(plain("Bed – Queen"));
+        let chair = ed.doc.add_block(plain("Chair – Desk"));
+        ed.commit("An old drawing's blocks");
+        ed.place_instance(queen, DVec2::ZERO, 0.0, false);
+        let kept = ed.doc.block(queen).cloned();
+        // The library's queen is a type of the family's block, added beside the old one.
+        let family = ed.place_library(entry("Bed – Queen").unwrap(), DVec2::X * 4000.0, 0.0, false);
+        assert_ne!(family, queen);
+        assert_eq!(ed.doc.block(queen).cloned(), kept);
+        assert!(!ed.doc.block(queen).unwrap().is_parametric());
+        // The library's desk chair has the old block's name: the drawing's own is placed.
+        let (id, set) = ed.library_type(entry("Chair – Desk").unwrap());
+        assert_eq!((id, set), (chair, AS_DRAWN));
+        assert!(!ed.doc.block(chair).unwrap().is_parametric());
+    }
+
+    /// The Place block tool's copies show the type picked for it.
+    #[test]
+    fn the_place_tool_places_the_picked_type() {
+        let mut ed = editor();
+        let (block, set) = ed.library_type(entry("Linear Light – 96\"").unwrap());
+        assert_ne!(set, AS_DRAWN);
+        ed.place_block = Some(block);
+        ed.place_set = set;
+        ed.place_copy(block, ed.place_set, DVec2::ZERO, 0.0, false);
+        let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+        let b = ed.instance_bounds(copy);
+        assert!(((b.max.x - b.min.x) / INCH - 96.0).abs() < 1e-6);
+        // A set the block doesn't have: the block as drawn.
+        ed.place_copy(block, 999, DVec2::new(0.0, 500.0), 0.0, false);
+        assert!(ed.doc.instances().any(|(_, i)| i.set == AS_DRAWN));
+    }
+
+    /// How long the library takes to build (it is built once, when the Blocks panel first
+    /// shows it): `cargo test --release -p drift-edit --lib perf_library -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_library_build() {
+        let t = std::time::Instant::now();
+        let mut n = furniture::entries().len();
+        let furniture = t.elapsed();
+        let t = std::time::Instant::now();
+        n += lighting::entries().len();
+        eprintln!(
+            "library build: furniture {furniture:?}, lighting {:?} ({n} types)",
+            t.elapsed()
+        );
+    }
 }

@@ -117,6 +117,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Make block from a group. `crates/drift-edit/src/blocks.rs`
 - Place block copies. `crates/drift-edit/src/tools/place_block.rs`
 - Parametric blocks: a block keeps the relations, dimensions and variables it was drawn with (Make block, and Finish editing through a copy that isn't turned, mirrored or scaled); a copy takes values of its own in the Inspector (Values), solved apart from the drawing and kept in the block; Reset values; Make unique. `crates/drift-edit/src/parametric.rs`, `crates/drift-app/src/app/blocks_ui.rs`
+- Types of a parametric block (its named sets of values): the Blocks panel lists them under the block, and one clicked places copies that show it; the Inspector's Type row shows a picked copy's type and switches it (one undo step), or says Custom for values of the copy's own. `crates/drift-edit/src/parametric.rs`, `crates/drift-app/src/app/blocks_ui.rs`
+- Built-in block library (Blocks panel): doors, windows, kitchen, bath, furniture, lighting, laundry and utility, in US sizes. Furniture and lighting families are parametric blocks: one block for a family, each standard size a type of it, any other size a value typed on a copy (written in the drawing's units when the block is added). Lighting: recessed downlight, ceiling light, pendant, wall sconce, linear light, track, ceiling fan with light, floor lamp, table lamp. `crates/drift-edit/src/library/`, `crates/drift-edit/src/library/par.rs`
 - Type a new name into a dimension to make its value a variable. `crates/drift-edit/src/editor/constraints.rs`
 - Parametric blocks over the AI link and in Drift script: `blocks` make reports what a block kept (`parametric`, `variables`), place takes `values`, `set_values` and `reset_values` change copies, and copies list their values; in script, `place c1 table at 0,0 with W = 900 mm`, `values c1 W = 900 mm` and `values c1 reset`. `crates/drift-app/src/agent/blocks.rs`, `crates/drift-app/src/agent/script/`
 - Explode block copies to groups. `crates/drift-app/src/app/blocks_ui.rs`
@@ -159,8 +161,11 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - A drawing variable with the same name and another value is not the block's: the block's is `Name_2` while it is edited.
   - A value is refused when the block can't be solved with it, a curve collapses or the shape turns over; flips the solver doesn't report (#344) are not caught.
   - The AI link and Drift script set copies' values but don't edit a block's own sketch (Edit block is in Drift only).
-  - The built-in library's blocks are still one plain block for each size.
-- Named sizes (a table of value sets), min / max / step on a block's values, and checking every set: not built (#607 slices 2 and 3).
+  - So a library family whose sizes differ in what is drawn is one block for each count: beds by pillows and nightstands, sofa and loveseat by seats, dining tables by chairs, a track by its heads (#610).
+  - The library's doors, windows, kitchen, bath, and laundry and utility blocks are still one plain block for each size. A drawing made before furniture became parametric keeps its plain furniture blocks; nothing turns them into types.
+  - A block's types can be picked, not made: there is no table to add, name, rename or remove types, or to paste them from a spreadsheet (#607 slice 2). The library's blocks come with theirs.
+  - The AI link and Drift script don't list or pick types by name (they set values).
+- Min / max / step on a block's values, and checking every type: not built (#607 slice 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).
 - Non-PDF-compatible `.ai` files.
 - Web build (`apps/web`) is a build target, not a shipped product. (unverified)

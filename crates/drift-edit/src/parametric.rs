@@ -71,6 +71,22 @@ pub(crate) fn sketch_references(doc: &Document) -> Vec<EntityId> {
         .collect()
 }
 
+/// The types of the picked copies' block, and which of them the copies show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyTypes {
+    /// The block's types (its named sets), in order.
+    pub types: Vec<(u32, String)>,
+    /// The type every picked copy shows; None when they show values of their own that no
+    /// type has, or differ.
+    pub current: Option<u32>,
+    /// The picked copies don't all show the same.
+    pub mixed: bool,
+    /// The block as drawn is none of its types: it is listed beside them.
+    pub as_drawn: bool,
+    /// Every picked copy shows the block as drawn.
+    pub shows_as_drawn: bool,
+}
+
 /// What a sketch draws a block with: each curve, and each point no curve stands on (but for
 /// reference points, see [`is_reference`]), in entity order.
 pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
@@ -339,6 +355,54 @@ impl Editor {
                 }
             })
             .collect()
+    }
+
+    /// The types of the picked copies' block (see [`CopyTypes`]); None when it has none.
+    pub fn copy_types(&self) -> Option<CopyTypes> {
+        let block = self.doc.block(self.picked_parametric_block()?)?;
+        let types: Vec<(u32, String)> = block.types().map(|(id, s)| (id, s.name.clone())).collect();
+        if types.is_empty() {
+            return None;
+        }
+        let sets: Vec<u32> = self
+            .selected_instances
+            .iter()
+            .filter_map(|id| self.doc.instance(*id))
+            .map(|i| i.set)
+            .collect();
+        let mut shown = sets.iter().map(|set| (*set, block.type_of(*set)));
+        let (first_set, first) = shown.next()?;
+        // (Copies with values of their own are the same only when they show the same set.)
+        let mixed = shown.any(|(set, of)| of != first || (of.is_none() && set != first_set));
+        Some(CopyTypes {
+            types,
+            current: first.filter(|_| !mixed),
+            mixed,
+            as_drawn: block.type_of(AS_DRAWN).is_none(),
+            shows_as_drawn: sets.iter().all(|set| *set == AS_DRAWN),
+        })
+    }
+
+    /// The picked copies of a parametric block show one of its types (`set`: a named set,
+    /// or [`AS_DRAWN`]), in place of whatever values they had. One undo step.
+    pub fn set_copy_type(&mut self, set: u32) -> Result<(), EditError> {
+        let gone = || EditError::Invalid("pick copies of one parametric block".into());
+        let id = self.picked_parametric_block().ok_or_else(gone)?;
+        let block = self.doc.block(id).cloned().ok_or_else(gone)?;
+        if set != AS_DRAWN && !block.sets.get(&set).is_some_and(|s| !s.name.is_empty()) {
+            return Err(EditError::Invalid("the block has no such type".into()));
+        }
+        let changed: Vec<(InstanceId, Instance)> = self
+            .selected_instances
+            .iter()
+            .filter_map(|c| Some((*c, *self.doc.instance(*c)?)))
+            .filter(|(_, i)| i.set != set)
+            .map(|(c, i)| (c, Instance { set, ..i }))
+            .collect();
+        if !changed.is_empty() {
+            self.write_copy_sets(id, block, changed, "Change type");
+        }
+        Ok(())
     }
 
     /// Whether any picked copy shows values its block's sketch could no longer take when it

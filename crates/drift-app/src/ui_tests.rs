@@ -44,6 +44,8 @@ mod layer_on_pick;
 mod layer_panel;
 /// Alt-click a layer's lock or snap to set the other layers.
 mod layer_toggles;
+/// The library's parametric families: sizes as types (#610).
+mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
@@ -4752,12 +4754,11 @@ fn furniture_blocks_place_edit_and_export() {
     h.run();
     click_world(&mut h, DVec2::new(105.0, 70.0));
     let queen = drift_edit::library::entry("Bed – Queen").unwrap();
-    let bed = h.state_mut().drawing.editor.library_block(queen);
     // Clear of the chairs (the example is small; a bed isn't).
     h.state_mut()
         .drawing
         .editor
-        .place_instance(bed, DVec2::new(5000.0, 0.0), 0.0, false);
+        .place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
     h.state_mut().drawing.editor.selected_instances.clear();
     assert_eq!(h.state().drawing.editor.doc.instances().count(), 3);
     let turned = h
@@ -8597,7 +8598,7 @@ fn library_contact_sheets() {
             let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
             while i < entries.len() {
                 let e = entries[i];
-                let b = e.block.bounds();
+                let b = e.bounds();
                 let size = b.max - b.min;
                 if x > 0.0 && x + size.x > width {
                     x = 0.0;
@@ -8607,12 +8608,11 @@ fn library_contact_sheets() {
                 if -y + size.y > height && y < 0.0 {
                     break;
                 }
-                let id = h.state_mut().drawing.editor.library_block(e);
                 let at = DVec2::new(x, y - size.y) - b.min;
                 h.state_mut()
                     .drawing
                     .editor
-                    .place_instance(id, at, 0.0, false);
+                    .place_library(e, at, 0.0, false);
                 x += size.x + 18.0 * INCH;
                 row = row.max(size.y);
                 i += 1;

@@ -21,6 +21,9 @@ const HEADBOARD: f64 = 2.0;
 const CHAIR: (f64, f64) = (18.0, 21.0);
 const CHAIR_GAP: f64 = 2.0;
 
+/// A bed size: its name, and the mattress's width and length.
+type BedSize = (&'static str, f64, f64);
+
 /// A bed Width × Length (the mattress), with its headboard, `pillows` pillows and
 /// turned-down sheet, and nightstands either side if asked.
 fn bed(pillows: usize, nightstands: bool) -> Par {
@@ -284,7 +287,7 @@ pub fn entries() -> Vec<Entry> {
     ];
     let stands = 2.0 * (NIGHTSTAND.0 + NIGHTSTAND_GAP);
     for nightstands in [false, true] {
-        let groups: [(usize, &str, &[(&str, f64, f64)]); 2] = [
+        let groups: [(usize, &str, &[BedSize]); 2] = [
             (1, "Bed – One Pillow", &singles),
             (2, "Bed – Two Pillows", &doubles),
         ];

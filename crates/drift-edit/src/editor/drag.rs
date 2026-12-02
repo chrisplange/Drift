@@ -361,8 +361,9 @@ struct HeldPair {
     began: f64,
     /// Whether the last frame that went threw an end of either line faster than the pointer
     /// (further than the pointer moved, by more than [`RIGID`] of that move: an end on the
-    /// pointer moves the pointer's move give or take the last bit): its shape is then no pace to judge a squeeze
-    /// back through on to the pointer by (see [`Editor::squeezed_on_to_the_pointer`]).
+    /// pointer moves the pointer's move give or take the last bit): its shape is then no pace
+    /// to judge a squeeze back through on to the pointer by (see
+    /// [`Editor::squeezed_on_to_the_pointer`]).
     thrown: std::cell::Cell<bool>,
 }
 
@@ -691,13 +692,13 @@ impl Editor {
             let turned_pair = if ok && !turns {
                 self.turns_pair(part, &now, delta.length(), to).map(|p| {
                     let back = !ablation::off(Switch::PairTurnedBack) && self.turned_back(p);
-                    (p, back)
+                    ([p.a, p.b], back)
                 })
             } else {
                 None
             };
             ok = ok && !turns && turned_pair.is_none();
-            if let Some((pair, false)) = turned_pair
+            if let Some((lines, false)) = turned_pair
                 && !ablation::off(Switch::PairKeptFromLastFrame)
             {
                 // (Tried once more from where the last frame that went left the part, judged
@@ -716,8 +717,7 @@ impl Editor {
                 ok = ok
                     && !turns
                     && self.turns_pair(part, &now, delta.length(), to).is_none()
-                    && (self.kept_lengths([pair.a, pair.b], &now)
-                        || self.retried_at_pace(pair, &now, delta.length()));
+                    && self.kept_lengths(lines, &now);
                 from_last_now |= ok;
             }
             self.drag_solves += 2 * frame_solves() + length_left.0
@@ -1635,7 +1635,8 @@ impl Editor {
     /// after a frame that threw it, its ends landing no further from where they aim than that
     /// frame left them, give or take that pace
     /// ([`squeezed_on_to_the_pointer`](Self::squeezed_on_to_the_pointer)), at any pace: a
-    /// mirror-image throw, beyond the rulings. Every other turn flung past that pace is refused. Nothing holds the stop
+    /// mirror-image throw, beyond the rulings. Every other turn flung past that pace is
+    /// refused. Nothing holds the stop
     /// for a pair, as #526's rule holds it for a single line: after a refused frame, the pointer's
     /// move since the last frame that went is the pace, so the next frame that turns the pair at
     /// that pace goes. The pair then goes on the way round the frame left it
@@ -2023,44 +2024,6 @@ impl Editor {
             let before = la.distance(lb);
             (now.length() - before).abs() <= RIGID * before.max(now.length())
         })
-    }
-
-    /// Whether the frame tried once more from the last frame's shape
-    /// ([`drag_from_last`](Self::drag_from_last)) moved `pair` at the pointer's pace (#344,
-    /// review of the owner's rulings 2 and 3 of 2026-12-01): against the last frame that went
-    /// (`last`), no end of either line moved, and the vector between neither line's ends
-    /// changed, by more than [`TURNED_PACE`] times the pointer's move since (`pace`). Such a try
-    /// goes though a line's length changed ([`kept_lengths`](Self::kept_lengths)), turned or
-    /// not: a free line, its start free, dragged by its end over its start 1 mm off its line.
-    /// The try from the start throws the start 7 to 18 mm the other way for a millimetre of
-    /// pointer or less (refused as flung, where main lets it go), and the try from the last
-    /// shape squeezes the line on to the pointer, through no length or short of it, the start
-    /// put. A try that squeezes the pair faster than that (a rod's end swung along its circle,
-    /// its line squeezed from 0.047 to 0.004 for 0.0045 of pointer,
-    /// `a_retry_that_squeezes_its_pair_stops`) still stops.
-    fn retried_at_pace(&self, pair: &HeldPair, last: &Geometry, pace: f64) -> bool {
-        if ablation::off(Switch::PairRetryAtPace) {
-            return false;
-        }
-        let was = |id: EntityId| {
-            last.points
-                .binary_search_by_key(&id, |&(p, _)| p)
-                .ok()
-                .map(|i| last.points[i].1)
-        };
-        let bound = TURNED_PACE * pace;
-        let ends = [pair.a.0, pair.a.1, pair.b.0, pair.b.1];
-        let steady = ends.into_iter().all(|id| {
-            matches!((was(id), self.doc.point(id)), (Some(then), Ok(now)) if then.distance(now) <= bound)
-        });
-        steady
-            && [pair.a, pair.b].into_iter().all(|(a, b)| {
-                let (Some(la), Some(lb), Some(now)) = (was(a), was(b), self.line_vector((a, b)))
-                else {
-                    return false;
-                };
-                (lb - la).distance(now) <= bound
-            })
     }
 
     /// A frame that flung a pair round ([`turns_pair`](Self::turns_pair)) tried once more

@@ -3178,7 +3178,7 @@
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_is_refused_only_on_it"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "never-grow": {
   "corpus": {
@@ -3397,7 +3397,7 @@
     "drag_props::seeds::continuity_362_seed_69"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-forced-goes": {
   "corpus": {
@@ -3459,13 +3459,14 @@
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings",
     "drag_props::held_shapes::an_arc_its_end_on_a_rail_follows_a_pointer_off_the_rail",
     "drag_props::held_shapes::an_unsettled_start_holds_for_its_first_hundredth_then_goes",
-    "drag_props::seeds::continuity_362_a_stop_lifts_where_the_held_shape_reaches_the_places",
+    "drag_props::seeds::continuity_362_a_forced_swing_goes_after_a_stop",
+    "drag_props::seeds::continuity_362_a_stop_lifts_where_the_start_check_cannot_follow",
     "drag_props::seeds::continuity_362_forced_swings_go_after_a_refused_fling",
     "drag_props::seeds::continuity_362_typed_moves_are_judged_by_where_they_land",
     "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-point-stop": {
   "corpus": {
@@ -3525,7 +3526,7 @@
     "drag_props::seeds::continuity_362_seed_309"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-turn-stop": {
   "corpus": {
@@ -3581,12 +3582,14 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::seeds::continuity_362_a_stop_banks_no_motion",
+    "drag_props::seeds::continuity_362_a_stop_lets_only_forced_motion_through",
     "drag_props::seeds::continuity_362_seed_188",
-    "drag_props::seeds::continuity_362_seed_400"
+    "drag_props::seeds::continuity_362_seed_400",
+    "drag_props::seeds::continuity_362_typed_moves_are_judged_by_where_they_land",
+    "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-check-settles": {
   "corpus": {
@@ -3645,7 +3648,7 @@
     "drag_props::held_shapes::a_lever_with_an_arc_hung_on_it_still_swings"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-check-band": {
   "corpus": {
@@ -3706,7 +3709,7 @@
     "drag_props::seeds::continuity_362_forced_is_judged_against_the_frames_own_fling"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "flung-stays-stopped": {
   "corpus": {
@@ -3765,69 +3768,10 @@
     "drag_props::seeds::continuity_362_a_crush_is_refused_after_a_stop_too",
     "drag_props::seeds::continuity_362_a_modal_move_keeps_its_preview_on_confirm",
     "drag_props::seeds::continuity_362_a_refused_fling_stays_refused",
-    "drag_props::seeds::continuity_362_a_stop_banks_no_motion"
+    "drag_props::seeds::continuity_362_a_stop_lets_only_forced_motion_through"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
- },
- "flung-since-from-last": {
-  "corpus": {
-   "drags": 9580,
-   "missing": 0,
-   "worse": {
-    "R": 0,
-    "S": 0,
-    "W": 0,
-    "L": 0,
-    "T": 0,
-    "G": 0,
-    "J": 0,
-    "X": 0,
-    "C": 0,
-    "P": 0,
-    "H": 0,
-    "O": 0
-   },
-   "better": {
-    "R": 0,
-    "S": 0,
-    "W": 0,
-    "L": 0,
-    "T": 0,
-    "G": 0,
-    "J": 0,
-    "X": 0,
-    "C": 0,
-    "P": 0,
-    "H": 0,
-    "O": 0
-   },
-   "newly_failing": 0,
-   "newly_passing": 0,
-   "moved": 0,
-   "refusals_differ": 0,
-   "cases": [],
-   "cost": {
-    "solves": 1651536,
-    "refused": 5092,
-    "cap": 78683
-   },
-   "shards_broke": [],
-   "base_cost": {
-    "solves": 1651536,
-    "refused": 5092,
-    "cap": 78683
-   }
-  },
-  "tests": {
-   "hung": [],
-   "finished": true,
-   "solver": [],
-   "edit": [
-    "drag_props::seeds::continuity_362_a_stop_lifts_where_the_held_shape_reaches_the_places"
-   ]
-  },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "typed-lands-from-start": {
   "corpus": {
@@ -3887,7 +3831,7 @@
     "drag_props::seeds::continuity_362_typed_moves_commit_no_unforced_fling"
    ]
   },
-  "at": "e590ad8 (tests); 246e369 (corpus: the same drag code)"
+  "at": "ec828ad"
  },
  "refused-again": {
   "corpus": {

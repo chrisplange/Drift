@@ -1606,9 +1606,11 @@ impl SelectTool {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
                 grab.lock = (grab.lock != Some(axis)).then_some(axis);
                 let to = grab.offset();
-                if grab.by_mouse.is_none() && !grab.typed_offset() && ed.drag_stopped_in_move() {
-                    // Stopped on another way: from the start along the new one, as far as it
-                    // goes, so that what the stop kept off the axis isn't kept with the lock.
+                grab.apply(to, ed);
+                if grab.applied != to && grab.by_mouse.is_none() {
+                    // Refused (stopped on another way): from the start along the new one, as far
+                    // as it goes, so that what the stop left off the axis isn't kept with the
+                    // lock.
                     grab.apply(DVec2::ZERO, ed);
                     const STEPS: u32 = 16;
                     for k in 1..=STEPS {
@@ -1618,8 +1620,6 @@ impl SelectTool {
                             break;
                         }
                     }
-                } else {
-                    grab.apply(to, ed);
                 }
                 true
             }

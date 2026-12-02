@@ -1573,3 +1573,119 @@ fn an_axis_lock_after_a_stop_keeps_to_the_axis() {
         assert!(moved > 0.0, "{name} {target}: went nowhere");
     }
 }
+
+/// The way along the axis is walked, as hovers would go, and stops where one is refused; a
+/// mouse drag's lock isn't (it stays where its frames left it, as it always did).
+#[test]
+fn an_axis_lock_after_a_stop_goes_as_hovers_do() {
+    use crate::tools::{Input, Modifiers, Tool, ToolKey};
+    let mut walked = 0;
+    for (name, target, path, key, axis) in LOCKS {
+        let mut m = Modal::begin(name, target, path);
+        m.go();
+        let to = m.end() * axis;
+        let mut direct = Modal::begin(name, target, path);
+        direct.hover(to);
+        let mut slow = Modal::begin(name, target, path);
+        for k in 1..=16 {
+            slow.hover(to * (f64::from(k) / 16.0));
+            if slow.ed.drag_stopped_in_move() {
+                break;
+            }
+        }
+        walked += u32::from(slow.points() != direct.points());
+        m.key(key);
+        for (a, b) in m.points().iter().zip(slow.points()) {
+            assert!(a.distance(b) < 1e-6, "{name} {target}: {a} against {b}");
+        }
+    }
+    assert!(walked > 0, "no case here needs the steps");
+
+    // By the mouse.
+    let mut m = Modal::begin("bracket-lug", "e8", "long-sw");
+    m.tool = Default::default();
+    m.ed.doc.rollback();
+    m.ed.sync();
+    let p = m.ed.doc.point(m.id).unwrap_or_else(|_| {
+        let ends: Vec<DVec2> =
+            m.ed.doc
+                .defining_points([m.id])
+                .into_iter()
+                .filter_map(|p| m.ed.doc.point(p).ok())
+                .collect();
+        ends.iter().sum::<DVec2>() / ends.len() as f64
+    });
+    let pointer = |at: DVec2| crate::editor::Pointer::new(at, 1e-3);
+    m.tool.handle(
+        Input::DragStart(pointer(p), Modifiers::default()),
+        &mut m.ed,
+    );
+    for offset in m.way.clone() {
+        m.tool.handle(Input::Drag(pointer(p + offset)), &mut m.ed);
+    }
+    assert!(m.ed.drag_stopped_in_move());
+    let held = m.points();
+    assert_ne!(held, m.start);
+    let at = pointer(p + m.end());
+    assert!(m.tool.key(ToolKey::Y, Some(&at), &mut m.ed));
+    assert_eq!(m.points(), held, "a mouse drag's lock walked");
+}
+
+/// Stopped, then clicked back at the start: nothing moved, as asked, so nothing is said.
+#[test]
+fn a_stopped_modal_move_put_back_says_nothing() {
+    let mut m = Modal::begin("profile-c-channel", "e1", "through");
+    m.go();
+    assert!(m.ed.drag_stopped_in_move());
+    m.click(DVec2::ZERO);
+    assert_eq!(m.points(), m.start);
+    assert!(m.ed.out.notice.is_none() && !m.ed.undo());
+}
+
+/// X or Y pressed after a stop that has cleared (the preview is at the pointer): toggled on and
+/// off, it ends where it was.
+#[test]
+fn an_axis_lock_toggled_after_a_recovered_stop_loses_nothing() {
+    use crate::tools::ToolKey;
+    let mut m = Modal::begin("bracket-l-holes", "e5", "long-nw");
+    m.go();
+    assert!(m.ed.drag_stopped_in_move());
+    let before = m.points();
+    m.key(ToolKey::X);
+    m.key(ToolKey::X);
+    for (a, b) in m.points().iter().zip(&before) {
+        assert!(a.distance(*b) < 1e-6, "{a} against {b}");
+    }
+}
+
+/// Stopped moves with a lock pressed at the end of their way: the key and its axis.
+const LOCKS: [(&str, &str, &str, crate::tools::ToolKey, DVec2); 4] = [
+    (
+        "bracket-lug",
+        "e8",
+        "long-sw",
+        crate::tools::ToolKey::Y,
+        DVec2::Y,
+    ),
+    (
+        "bracket-lug",
+        "e10",
+        "long-sw",
+        crate::tools::ToolKey::Y,
+        DVec2::Y,
+    ),
+    (
+        "profile-stepped-shaft",
+        "e14",
+        "long-sw",
+        crate::tools::ToolKey::X,
+        DVec2::X,
+    ),
+    (
+        "bracket-gusset",
+        "e4",
+        "through",
+        crate::tools::ToolKey::Y,
+        DVec2::Y,
+    ),
+];

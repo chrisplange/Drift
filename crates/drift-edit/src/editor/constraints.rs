@@ -742,6 +742,25 @@ impl Editor {
                 "a driven dimension follows the geometry; make it driving to set it".into(),
             ));
         }
+        // A name no variable has names what the dimension measures: a new variable holding
+        // its value, which the dimension follows from here on (#607).
+        if let Some(name) = self.new_variable_name(text, dimension_kind(&c))
+            && self.offset_family(id).len() <= 1
+            && let Some(value) = c.value()
+        {
+            let kind = dimension_kind(&c);
+            let expr = self.doc.units().literal(kind, value);
+            return self.parameter_edit(&format!("Name {name}"), |doc| {
+                doc.add_variable(drift_core::Variable {
+                    name: name.clone(),
+                    expr,
+                    kind,
+                })
+                .map_err(|e| EditError::Invalid(e.to_string()))?;
+                doc.set_expression(id, Some(name.clone()));
+                Ok(())
+            });
+        }
         let evaluated = self.evaluate_text(text, dimension_kind(&c))?;
         // An offset's distance: all its sides take the new value (or expression).
         let family = self.offset_family(id);
@@ -775,6 +794,17 @@ impl Editor {
             doc.set_expression(id, Some(evaluated.text));
             Ok(())
         })
+    }
+
+    /// `text` as the name of a new variable: a valid name that no variable has and that
+    /// means nothing else typed as a value of `kind` (not a constant or a unit).
+    fn new_variable_name(&self, text: &str, kind: Kind) -> Option<String> {
+        let name = text.trim();
+        let name = name.strip_prefix('=').unwrap_or(name).trim();
+        (drift_core::expr::valid_name(name).is_ok()
+            && self.doc.variable_named(name).is_none()
+            && self.evaluate_text(name, kind).is_err())
+        .then(|| name.to_owned())
     }
 
     /// The distance dimensions of the offset whose side `line` is (see [`Editor::offset`]),

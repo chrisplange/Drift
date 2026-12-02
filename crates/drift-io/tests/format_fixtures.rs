@@ -779,6 +779,7 @@ fn fixture_drawing() -> Document {
         items,
         fills: vec![seat_fill],
         profile: false,
+        ..Default::default()
     });
     for at in [(1000.0, 1000.0), (1600.0, 1000.0)] {
         doc.add_instance(drift_core::Instance::new(chair, DVec2::from(at)))

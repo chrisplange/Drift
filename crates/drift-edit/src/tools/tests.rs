@@ -6254,6 +6254,7 @@ fn copies_of_blocks_offer_snap_points() {
                 appearance: Default::default(),
             },
         ],
+        ..Default::default()
     });
     ed.doc
         .add_instance(Instance {
@@ -6263,6 +6264,7 @@ fn copies_of_blocks_offer_snap_points() {
             scale: 1.0,
             mirror: false,
             layer: Default::default(),
+            set: drift_core::blocks::AS_DRAWN,
         })
         .unwrap();
     ed.commit("Setup");

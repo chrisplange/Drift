@@ -23,7 +23,7 @@ impl Editor {
 
     /// Re-evaluate variables and push linked dimension values into the constraints (inside a
     /// transaction). Fails on any evaluation error.
-    pub(super) fn apply_parameters(&mut self) -> Result<(), EditError> {
+    pub(crate) fn apply_parameters(&mut self) -> Result<(), EditError> {
         let eval = params::evaluate(&self.doc);
         if let Some(e) = eval.first_error(&self.doc) {
             return Err(EditError::Invalid(e));

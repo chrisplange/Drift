@@ -26,6 +26,7 @@ mod offsets_tests;
 pub mod openings;
 #[cfg(test)]
 mod openings_props;
+pub mod parametric;
 #[cfg(test)]
 mod perf_big;
 #[cfg(test)]

@@ -345,6 +345,7 @@ impl Sketch {
             items: self.items,
             fills: self.fills,
             profile: false,
+            ..Default::default()
         }
     }
 }

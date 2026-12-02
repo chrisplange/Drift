@@ -143,8 +143,11 @@ pub const EXTENSION: &str = "drift";
 /// 46 = adds `radial_gap` (the gap between two concentric circles or arcs: the difference of
 /// their radii); 47 = adds a fill's `last` (the shape a lost fill last had, so it shows the
 /// same once opened again: #464). An addition (an older build passes over it and keeps it),
-/// so `reader` stays 46.
-pub const FORMAT_VERSION: u32 = 47;
+/// so `reader` stays 46; 48 = a block can be parametric (#607): its `sketch` (a Drift file of
+/// its own: how it was drawn, with relations, dimensions and variables) and `sets` (the block
+/// drawn with other values of the sketch's variables), and a copy's `set` (the one it shows).
+/// Breaking for a file that has such a block, and only for it: see [`PARAMETRIC_READER`].
+pub const FORMAT_VERSION: u32 = 48;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -161,6 +164,23 @@ pub const FORMAT_VERSION: u32 = 47;
 /// the file instead; 46 = `radial_gap` dimensions (a 45 reader refuses a relation type it
 /// doesn't know).
 pub const READER_VERSION: u32 = 46;
+/// The oldest version that reads a file holding a parametric block (#607). An older build
+/// would pass over a block's `sketch` and `sets` and keep them, but it edits the block's
+/// curves without them: the sketch kept would no longer be the block drawn, and every copy
+/// with values of its own would show the block as drawn. An addition that can't survive an
+/// older build's edits is breaking, so those files ask for this reader. Every other file
+/// still asks for [`READER_VERSION`].
+pub const PARAMETRIC_READER: u32 = 48;
+
+/// The `reader` a file of `doc` asks for.
+#[cfg(not(feature = "demo"))]
+fn reader_for(doc: &Document) -> u32 {
+    if doc.blocks().any(|(_, b)| b.is_parametric()) {
+        PARAMETRIC_READER
+    } else {
+        READER_VERSION
+    }
+}
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -1543,7 +1563,7 @@ fn file_out_as_read<'a>(
     FileOut {
         format: FORMAT_TAG,
         version: FORMAT_VERSION,
-        reader: READER_VERSION,
+        reader: reader_for(doc),
         meta,
         display: (doc.units() != Units::default()).then(|| DisplayRecord::from_units(doc.units())),
         patterns: Some(doc.custom_patterns()).filter(|p| !p.is_empty()),
@@ -2110,7 +2130,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     for b in file.blocks {
         let id_text = b.id.clone();
-        let (id, block) = blocks::parse_block(b)?;
+        let (id, block, said) = blocks::parse_block(b)?;
+        notes_out.extend(said);
         if doc.block(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
         }
@@ -2930,6 +2951,7 @@ mod tests {
             }],
             fills: Vec::new(),
             profile: false,
+            ..Default::default()
         });
         doc.add_instance(drift_core::Instance::new(block, DVec2::new(1.0, 2.0)))
             .unwrap();
@@ -2999,6 +3021,7 @@ mod tests {
             items: Vec::new(),
             fills: vec![fill, area],
             profile: false,
+            ..Default::default()
         });
         let text = save(&doc, &Metadata::default());
         assert_eq!(text.matches(r#""path":"shape""#).count(), 1, "{text}");
@@ -3841,6 +3864,7 @@ mod tests {
                     },
                 },
             ],
+            ..Default::default()
         });
         let mut placed = drift_core::Instance::new(chair, DVec2::new(500.0, 250.0));
         placed.angle = 37.5;

@@ -116,6 +116,12 @@ impl Document {
         }
     }
 
+    /// The curves and fills a copy is drawn with, in block coordinates: its block's, with
+    /// the values the copy shows.
+    pub fn drawn_block(&self, i: &Instance) -> Option<(&[BlockItem], &[crate::Fill])> {
+        Some(self.blocks.get(&i.block)?.drawn(i.set))
+    }
+
     /// A copy's curves in the world, with their style and look.
     pub fn instance_items(&self, id: InstanceId) -> Vec<BlockItem> {
         let (Some(i), Some(b)) = (
@@ -126,7 +132,8 @@ impl Document {
         ) else {
             return Vec::new();
         };
-        b.items
+        b.drawn(i.set)
+            .0
             .iter()
             .map(|item| BlockItem {
                 shape: i.apply_shape(&item.shape),

@@ -329,6 +329,7 @@ mod tests {
             items: Vec::new(),
             fills: Vec::new(),
             profile: false,
+            ..Default::default()
         });
         let copy = ed
             .doc

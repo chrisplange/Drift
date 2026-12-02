@@ -17,6 +17,11 @@ pub struct BlockEdit {
     pub block: BlockId,
     pub instance: InstanceId,
     pub group: GroupId,
+    /// The block is drawn upright where the copy is (not turned, mirrored or scaled as the
+    /// copy is), so that what is drawn level is level in the block: relations and dimensions
+    /// among its curves are then kept in the block when editing finishes (#607). So for a
+    /// parametric block, and for any block edited through a copy that is itself upright.
+    pub upright: bool,
 }
 
 /// What F2 renames.
@@ -49,6 +54,11 @@ struct Writeback {
     filled: Vec<FillId>,
     delete: Vec<EntityId>,
     group: GroupId,
+    /// Variables that were the block's alone (it brought them, or they were made while it
+    /// was edited): they go with its geometry, unless something else still uses them.
+    variables: Vec<drift_core::VariableId>,
+    /// Sets of values the block can no longer be drawn with.
+    failed: usize,
 }
 
 impl Writeback {
@@ -60,6 +70,19 @@ impl Writeback {
         // (Offsets, walls and openings go with what they're made of.)
         doc.delete(self.delete);
         doc.remove_group(self.group);
+        drop_unused_variables(doc, &self.variables);
+    }
+}
+
+/// Remove those of `variables` that nothing in the drawing uses (one that another of them
+/// uses goes once that one has gone).
+fn drop_unused_variables(doc: &mut drift_core::Document, variables: &[drift_core::VariableId]) {
+    for _ in 0..variables.len() {
+        for v in variables {
+            if doc.variable(*v).is_some() && doc.users_of_variable(*v).is_empty() {
+                let _ = doc.remove_variable(*v);
+            }
+        }
     }
 }
 
@@ -365,13 +388,26 @@ impl Editor {
         let same_layer = ids
             .iter()
             .all(|id| self.doc.get(*id).is_some_and(|e| e.layer == layer));
-        let (fills, filled) = self.capture_fills(&ids.iter().copied().collect(), &place);
+        let curves: BTreeSet<EntityId> = ids.iter().copied().collect();
+        let (fills, filled) = self.capture_fills(&curves, &place);
+        // The relations and dimensions among the curves go into the block with them, and the
+        // variables those use (#607): the block can then be drawn with other values.
+        let (items, sketch, variables) = match self.sketch_of(&curves, base, None) {
+            Some((sketch, used)) => (
+                crate::parametric::sketch_items(&sketch),
+                Some(sketch.into()),
+                used.into_iter().collect(),
+            ),
+            None => (items, None, Vec::new()),
+        };
         self.doc.begin();
         let block = self.doc.add_block(Block {
             name,
             items,
             fills,
             profile: false,
+            sketch,
+            ..Default::default()
         });
         for f in filled {
             self.doc.remove_fill(f);
@@ -379,6 +415,8 @@ impl Editor {
         self.doc.delete(ids);
         // (The walls go with their centrelines.)
         self.doc.delete(centrelines);
+        // (A variable only the block's dimensions used is the block's now.)
+        drop_unused_variables(&mut self.doc, &variables);
         let id = self
             .doc
             .add_instance(Instance::new(block, base))
@@ -509,6 +547,7 @@ impl Editor {
             *fill = shift.apply_fill(fill);
             fill.layer = layer;
         }
+        crate::parametric::shift_parametric(&mut block, -q);
         let copies: Vec<(InstanceId, Instance)> = self
             .doc
             .instances()
@@ -529,7 +568,7 @@ impl Editor {
     /// it).
     pub fn block_centre(&self, instance: InstanceId) -> Option<DVec2> {
         let copy = self.doc.instance(instance)?;
-        let b = self.doc.block(copy.block)?.bounds();
+        let b = self.doc.block(copy.block)?.bounds_of(copy.set);
         (!b.is_empty()).then(|| copy.apply(b.center()))
     }
 
@@ -655,15 +694,27 @@ impl Editor {
         };
         let fills = self
             .doc
-            .block(copy.block)
-            .map(|b| b.fills.clone())
+            .drawn_block(&copy)
+            .map(|(_, fills)| fills.to_vec())
             .unwrap_or_default();
+        self.add_fills_of(&copy, &fills, items, made_from);
+    }
+
+    /// Fill what a block's `fills` fill, placed as `copy`, now that its curves (`items`, in
+    /// the world) are entities (`made_from[k]` is the entity the `k`th became).
+    fn add_fills_of(
+        &mut self,
+        copy: &Instance,
+        fills: &[Fill],
+        items: &[BlockItem],
+        made_from: &[Option<EntityId>],
+    ) {
         if fills.is_empty() {
             return;
         }
         let shapes: Vec<Shape> = items.iter().map(|item| item.shape).collect();
         let regions = drift_geom::regions::regions(&shapes);
-        for f in &fills {
+        for f in fills {
             let mut fill = copy.apply_fill(f);
             let Some(region) = drift_geom::regions::region_at(&regions, fill.seed) else {
                 continue;
@@ -808,12 +859,46 @@ impl Editor {
         let Some(block) = self.doc.instance(instance).map(|i| i.block) else {
             return;
         };
-        let name = self
+        let Some(copy) = self.doc.instance(instance).copied() else {
+            return;
+        };
+        let (name, sketch) = self
             .doc
             .block(block)
-            .map_or_else(String::new, |b| b.name.clone());
+            .map_or_else(Default::default, |b| (b.name.clone(), b.sketch.clone()));
+        let upright = sketch.is_some() || Self::is_upright(&copy);
         self.doc.begin();
-        let created = self.add_copy_geometry(instance);
+        let mut vars = crate::parametric::EditVariables {
+            existed: self.doc.variables().map(|(id, _)| id).collect(),
+            ..Default::default()
+        };
+        let created = match &sketch {
+            // A parametric block: its sketch, upright where the copy is, as it was drawn
+            // (whatever values the copy shows).
+            Some(sketch) => {
+                let frame = Self::upright_frame(&copy);
+                let (members, brought) = self.add_sketch_geometry(sketch, frame.at, frame.layer);
+                vars = brought;
+                if let Some(b) = self.doc.block(block) {
+                    let fills = b.fills.clone();
+                    let items: Vec<BlockItem> = b
+                        .items
+                        .iter()
+                        .map(|item| BlockItem {
+                            shape: frame.apply_shape(&item.shape),
+                            ..*item
+                        })
+                        .collect();
+                    let made_from: Vec<Option<EntityId>> =
+                        members.iter().copied().map(Some).collect();
+                    self.add_fills_of(&frame, &fills, &items, &made_from);
+                }
+                // (The drawing's own value of a variable, where it has one.)
+                let _ = self.apply_parameters();
+                members
+            }
+            None => self.add_copy_geometry(instance),
+        };
         // Named as the block: the canvas tag says "Editing" (#354).
         let group = self.doc.add_group(drift_core::Group {
             name,
@@ -826,9 +911,11 @@ impl Editor {
                     block,
                     instance,
                     group,
+                    upright,
                 };
                 self.block_edit = Some(edit);
                 self.block_edits.insert(group, edit);
+                self.block_edit_vars.insert(group, vars);
                 self.open_group = Some(group);
                 self.selected_instances.clear();
                 self.selection.clear();
@@ -863,9 +950,37 @@ impl Editor {
         )
     }
 
+    /// Whether a copy places its block as drawn but for where: not turned, mirrored or
+    /// scaled.
+    fn is_upright(copy: &Instance) -> bool {
+        copy.angle == 0.0 && copy.scale == 1.0 && !copy.mirror
+    }
+
+    /// `copy`, upright: where it is, as its block was drawn.
+    fn upright_frame(copy: &Instance) -> Instance {
+        Instance {
+            angle: 0.0,
+            scale: 1.0,
+            mirror: false,
+            set: drift_core::blocks::AS_DRAWN,
+            ..*copy
+        }
+    }
+
+    /// How the block being edited sits on the drawing: as its copy places it, or upright
+    /// where the copy is (see [`BlockEdit::upright`]).
+    fn edit_frame(&self, edit: &BlockEdit) -> Option<Instance> {
+        let copy = self.doc.instance(edit.instance)?;
+        Some(if edit.upright {
+            Self::upright_frame(copy)
+        } else {
+            *copy
+        })
+    }
+
     /// The curves of a block being edited in place, as they are now, in block coordinates.
     fn edited_items(&self, edit: &BlockEdit) -> Option<Vec<BlockItem>> {
-        let copy = self.doc.instance(edit.instance)?;
+        let copy = self.edit_frame(edit)?;
         Some(
             self.edit_curves(edit)?
                 .iter()
@@ -904,7 +1019,7 @@ impl Editor {
     fn writeback(&mut self, edit: &BlockEdit) -> Option<Writeback> {
         let (Some(group), Some(copy), Some(mut block), Some(items), Some(curves)) = (
             self.doc.group(edit.group).cloned(),
-            self.doc.instance(edit.instance).copied(),
+            self.edit_frame(edit),
             self.doc.block(edit.block).cloned(),
             self.edited_items(edit),
             self.edit_curves(edit),
@@ -914,12 +1029,56 @@ impl Editor {
         block.items = items;
         let (fills, filled) = self.capture_fills(&curves, &copy);
         block.fills = fills;
+        // What says how the shape behaves stays in the block: its curves with the relations
+        // and dimensions among them, and the variables those use (#607).
+        let vars = self.block_edit_vars.get(&edit.group);
+        let sketch = edit
+            .upright
+            .then(|| self.sketch_of(&curves, copy.at, vars))
+            .flatten();
+        let mut variables: Vec<drift_core::VariableId>;
+        let mut failed = 0;
+        match sketch {
+            Some((sketch, used)) => {
+                // (Curve for curve with the sketch, as each set of values is drawn.)
+                block.items = crate::parametric::sketch_items(&sketch);
+                block.sets = crate::parametric::rebake_sets(
+                    &block.sets,
+                    &sketch,
+                    &block.items,
+                    &block.fills,
+                );
+                failed = block.sets.values().filter(|s| s.failed).count();
+                let existed =
+                    |v: &drift_core::VariableId| vars.is_some_and(|x| x.existed.contains(v));
+                variables = used
+                    .into_iter()
+                    .chain(vars.into_iter().flat_map(|x| x.of.keys().copied()))
+                    .filter(|v| !existed(v))
+                    .collect();
+                variables.sort_unstable();
+                variables.dedup();
+                block.sketch = Some(sketch.into());
+            }
+            None => {
+                // Plain curves: every copy shows them.
+                variables = vars
+                    .into_iter()
+                    .flat_map(|x| x.of.keys().copied())
+                    .filter(|v| !vars.is_some_and(|x| x.existed.contains(v)))
+                    .collect();
+                block.sketch = None;
+                block.sets.clear();
+            }
+        }
         Some(Writeback {
             id: edit.block,
             block,
             filled,
             delete: group.members.into_iter().chain(curves).collect(),
             group: edit.group,
+            variables,
+            failed,
         })
     }
 
@@ -941,14 +1100,32 @@ impl Editor {
                 + doc.annotations().count()
         };
         let before = drafting(&self.doc);
+        let kept = writeback
+            .block
+            .sketch
+            .as_ref()
+            .map_or(0, |s| s.constraint_count());
+        let failed = writeback.failed;
         self.doc.begin();
         writeback.apply(&mut self.doc);
-        let left_out = before.saturating_sub(drafting(&self.doc));
+        let left_out = before
+            .saturating_sub(drafting(&self.doc))
+            .saturating_sub(kept);
         self.commit("Finish editing block");
-        if left_out > 0 {
+        if failed > 0 {
             self.out.inform(format!(
-                "Block finished. Relations, dimensions and notes don't go into a block: \
-                 {left_out} left out"
+                "Block finished. It can't be drawn with the values of {failed} of its sets \
+                 any more: copies showing them keep the shape they had"
+            ));
+        } else if left_out > 0 && !edit.upright {
+            self.out.inform(format!(
+                "Block finished. A block keeps relations and dimensions when it is edited \
+                 through a copy that isn't turned, mirrored or scaled: {left_out} left out"
+            ));
+        } else if left_out > 0 {
+            self.out.inform(format!(
+                "Block finished. Notes, and relations to things outside it, don't go into a \
+                 block: {left_out} left out"
             ));
         }
         self.selection.clear();
@@ -1011,6 +1188,10 @@ impl Editor {
         self.doc.begin();
         for id in copies {
             if let Some(mut i) = self.doc.instance(id).copied() {
+                if i.block != block {
+                    // (A set of values is of the block it was made for.)
+                    i.set = drift_core::blocks::AS_DRAWN;
+                }
                 i.block = block;
                 let _ = self.doc.set_instance(id, i);
             }
@@ -1313,6 +1494,186 @@ mod tests {
             .collect();
         ed.commit("Square");
         lines
+    }
+
+    /// A table: a rectangle held level and square, 600 by 400, its width a dimension named
+    /// `Width`. Its lines.
+    fn table(ed: &mut Editor) -> BTreeSet<EntityId> {
+        use drift_core::Constraint;
+        ed.doc.begin();
+        let p = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)]
+            .map(|(x, y)| ed.doc.add_point(DVec2::new(x + 1000.0, y + 1000.0)));
+        let lines: Vec<EntityId> = (0..4)
+            .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+            .collect();
+        ed.commit("Table");
+        ed.add_constraints(
+            "Level",
+            &[
+                Constraint::Horizontal { line: lines[0] },
+                Constraint::Vertical { line: lines[1] },
+                Constraint::Horizontal { line: lines[2] },
+                Constraint::Vertical { line: lines[3] },
+            ],
+        )
+        .unwrap();
+        let width = ed
+            .add_dimension(
+                Constraint::Distance {
+                    a: p[0],
+                    b: p[1],
+                    value: 600.0,
+                },
+                None,
+            )
+            .unwrap();
+        ed.add_dimension(
+            Constraint::Distance {
+                a: p[1],
+                b: p[2],
+                value: 400.0,
+            },
+            None,
+        )
+        .unwrap();
+        // Typing a name no variable has names the dimension's value.
+        ed.set_dimension_text(width, "Width").unwrap();
+        lines.into_iter().collect()
+    }
+
+    fn size(ed: &Editor, copy: InstanceId) -> DVec2 {
+        let b = ed.instance_bounds(copy);
+        b.max - b.min
+    }
+
+    fn near(a: DVec2, x: f64, y: f64) -> bool {
+        (a - DVec2::new(x, y)).length() < 1e-6
+    }
+
+    /// #607: a block keeps the relations, dimensions and named values it was drawn with; a
+    /// copy takes values of its own, and editing the block draws every copy again.
+    #[test]
+    fn a_block_keeps_its_relations_and_its_copies_take_values() {
+        let mut ed = Editor::new(Document::new());
+        let lines = table(&mut ed);
+        let named = ed
+            .doc
+            .variable_named("Width")
+            .expect("the dimension's name");
+        assert_eq!(ed.doc.variable(named).unwrap().expr, "600 mm");
+        ed.selection = lines;
+        let first = ed.make_block("Table").unwrap();
+        let block = ed.doc.instance(first).unwrap().block;
+        assert!(ed.doc.block(block).unwrap().is_parametric());
+        assert_eq!(ed.doc.block(block).unwrap().items.len(), 4);
+        assert!(ed.doc.variable_named("Width").is_none(), "the block's now");
+        assert_eq!(ed.doc.constraint_count(), 0);
+        ed.place_instance(block, DVec2::new(5000.0, 0.0), 0.0, false);
+        let second = *ed.selected_instances.iter().next().unwrap();
+        ed.place_instance(block, DVec2::new(9000.0, 0.0), 90.0, false);
+        let third = *ed.selected_instances.iter().next().unwrap();
+
+        // One copy's own width: the others keep the block's.
+        ed.selected_instances = [second].into();
+        let values = ed.copy_values();
+        assert_eq!(values.len(), 1);
+        assert_eq!((values[0].name.as_str(), values[0].own), ("Width", false));
+        let width = values[0].variable;
+        ed.set_copy_value(width, "900").unwrap();
+        assert!(near(size(&ed, second), 900.0, 400.0));
+        assert!(near(size(&ed, first), 600.0, 400.0));
+        assert!(near(size(&ed, third), 400.0, 600.0), "turned a quarter");
+        let shown = ed.copy_values();
+        assert_eq!((shown[0].expr.as_str(), shown[0].own), ("900 mm", true));
+        assert_eq!(shown[0].value, Some(900.0));
+        // A second copy with the same value shows the same set.
+        ed.selected_instances = [third].into();
+        ed.set_copy_value(width, "900 mm").unwrap();
+        assert!(near(size(&ed, third), 400.0, 900.0));
+        assert_eq!(
+            ed.doc.instance(third).unwrap().set,
+            ed.doc.instance(second).unwrap().set
+        );
+        assert_eq!(ed.doc.block(block).unwrap().sets.len(), 1);
+        // A value the block can't be drawn with is refused, and nothing changes.
+        assert!(ed.set_copy_value(width, "0").is_err());
+        assert!(near(size(&ed, third), 400.0, 900.0));
+        // One step each way.
+        ed.undo();
+        assert!(near(size(&ed, third), 400.0, 600.0));
+        ed.redo();
+        assert!(near(size(&ed, third), 400.0, 900.0));
+
+        // Editing the block (through the turned copy: upright where it is) has its relations
+        // and its variable back; finishing draws every copy again, each with its values.
+        ed.edit_block(third);
+        let w = ed.doc.variable_named("Width").expect("back while editing");
+        assert_eq!(ed.doc.constraint_count(), 6);
+        ed.set_variable(w, "700").unwrap();
+        ed.finish_block_edit();
+        assert!(ed.doc.variable_named("Width").is_none());
+        assert_eq!(ed.doc.constraint_count(), 0);
+        assert!(near(size(&ed, first), 700.0, 400.0));
+        assert!(near(size(&ed, second), 900.0, 400.0));
+        assert!(near(size(&ed, third), 400.0, 900.0));
+        // The variable is the one the copies' values name.
+        ed.selected_instances = [second, third].into();
+        let shown = ed.copy_values();
+        assert_eq!(shown[0].variable, width);
+        assert!(shown[0].own && !shown[0].mixed);
+        // Back to the block as drawn: the set no copy shows goes.
+        ed.reset_copy_values();
+        assert!(near(size(&ed, second), 700.0, 400.0));
+        assert!(ed.doc.block(block).unwrap().sets.is_empty());
+    }
+
+    /// #607: a set of values the edited block can no longer be drawn with keeps the shape
+    /// it had, and says so.
+    #[test]
+    fn a_copy_keeps_its_shape_when_the_block_cant_take_its_values_any_more() {
+        let mut ed = Editor::new(Document::new());
+        ed.selection = table(&mut ed);
+        let first = ed.make_block("Table").unwrap();
+        let block = ed.doc.instance(first).unwrap().block;
+        ed.place_instance(block, DVec2::new(5000.0, 0.0), 0.0, false);
+        let second = *ed.selected_instances.iter().next().unwrap();
+        let width = ed.copy_values()[0].variable;
+        ed.set_copy_value(width, "900").unwrap();
+        // The width becomes a third of a new variable the copy's value says nothing about,
+        // and the old variable goes: the copy's value names nothing, so it is the block's.
+        ed.edit_block(first);
+        let w = ed.doc.variable_named("Width").unwrap();
+        ed.set_variable(w, "300").unwrap();
+        ed.finish_block_edit();
+        assert!(near(size(&ed, first), 300.0, 400.0));
+        assert!(near(size(&ed, second), 900.0, 400.0));
+        assert!(!ed.copy_values_failed());
+    }
+
+    /// A plain block (nothing relates its curves) is as it always was, and a block edited
+    /// through a turned copy keeps no relations (they would not be level in the block).
+    #[test]
+    fn a_block_without_relations_stays_plain() {
+        let (mut ed, lines) = square();
+        ed.selection = lines;
+        let copy = ed.make_block("Tile").unwrap();
+        let block = ed.doc.instance(copy).unwrap().block;
+        assert!(!ed.doc.block(block).unwrap().is_parametric());
+        assert!(ed.picked_parametric_block().is_none());
+        assert!(ed.copy_values().is_empty());
+        ed.place_instance(block, DVec2::new(3000.0, 0.0), 30.0, false);
+        let turned = *ed.selected_instances.iter().next().unwrap();
+        ed.edit_block(turned);
+        let line = ed
+            .doc
+            .iter()
+            .find(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id)
+            .unwrap();
+        let _ = ed.add_constraints("Level", &[drift_core::Constraint::Horizontal { line }]);
+        ed.finish_block_edit();
+        assert!(!ed.doc.block(block).unwrap().is_parametric());
+        assert_eq!(ed.doc.block(block).unwrap().items.len(), 4);
     }
 
     #[test]

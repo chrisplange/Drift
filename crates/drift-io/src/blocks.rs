@@ -3,9 +3,11 @@
 
 #[cfg(not(feature = "demo"))]
 use drift_core::LayerId;
+use std::collections::BTreeMap;
+
 use drift_core::{
     Appearance, Block, BlockId, BlockItem, DVec2, Instance, InstanceId, LineKind, LineType,
-    LineWeight, Rgb, Shape,
+    LineWeight, Rgb, Shape, ValueSet, VariableId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +76,30 @@ pub(crate) struct BlockRecord {
     /// Written to the Blender profiles file.
     #[serde(default, skip_serializing_if = "is_false")]
     profile: bool,
+    /// How a parametric block was drawn: a Drift file of its own (its curves as entities in
+    /// block coordinates, with their relations, dimensions and variables).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sketch: Option<serde_json::Value>,
+    /// The block drawn with other values of its sketch's variables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sets: Vec<SetRecord>,
+}
+
+/// A parametric block with values of its own (see `drift_core::ValueSet`).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SetRecord {
+    id: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    /// Variable id (in the block's sketch) → expression.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    values: BTreeMap<String, String>,
+    items: Vec<ItemRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fills: Vec<crate::drafting::FillRecord>,
+    /// The sketch couldn't take the values when the block was last edited.
+    #[serde(default, skip_serializing_if = "is_false")]
+    failed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -89,12 +115,14 @@ pub(crate) struct InstanceRecord {
     mirror: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layer: Option<String>,
+    /// The block's set of values the copy shows (none: the block as drawn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<u32>,
 }
 
 #[cfg(not(feature = "demo"))]
-pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
-    let items = b
-        .items
+fn item_records(items: &[BlockItem]) -> Vec<ItemRecord> {
+    items
         .iter()
         .map(|item| {
             let shape = match item.shape {
@@ -144,33 +172,59 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 linetype: a.line_type.map(|t| t.name().to_owned()),
             }
         })
-        .collect();
+        .collect()
+}
+
+#[cfg(not(feature = "demo"))]
+pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
+    let fill_records = |fills: &[drift_core::Fill]| {
+        fills
+            .iter()
+            .map(crate::drafting::block_fill_record)
+            .collect()
+    };
     BlockRecord {
         id: id.to_string(),
         name: b.name.clone(),
-        items,
-        fills: b
-            .fills
-            .iter()
-            .map(crate::drafting::block_fill_record)
-            .collect(),
+        items: item_records(&b.items),
+        fills: fill_records(&b.fills),
         profile: b.profile,
+        sketch: b.sketch.as_ref().map(|sketch| {
+            serde_json::to_value(crate::file_out(sketch, &crate::Metadata::default()))
+                .expect("a sketch serializes")
+        }),
+        sets: b
+            .sets
+            .iter()
+            .map(|(id, set)| SetRecord {
+                id: *id,
+                name: set.name.clone(),
+                values: set
+                    .values
+                    .iter()
+                    .map(|(var, e)| (var.to_string(), e.clone()))
+                    .collect(),
+                items: item_records(&set.items),
+                fills: fill_records(&set.fills),
+                failed: set.failed,
+            })
+            .collect(),
     }
 }
 
-pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block), LoadError> {
+fn parse_items(records: &[ItemRecord], id: &str) -> Result<Vec<BlockItem>, LoadError> {
     let bad = |field| LoadError::MissingField {
-        id: r.id.clone(),
+        id: id.to_owned(),
         field,
     };
     let finite = |v: [f64; 2]| {
         let p = DVec2::from_array(v);
         p.is_finite()
             .then_some(p)
-            .ok_or(LoadError::NonFinite(r.id.clone()))
+            .ok_or(LoadError::NonFinite(id.to_owned()))
     };
     let mut items = Vec::new();
-    for item in &r.items {
+    for item in records {
         let shape = match item.shape {
             ItemShape::Point { at } => Shape::Point(finite(at)?),
             ItemShape::Line { a, b } => Shape::Line {
@@ -233,11 +287,57 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block), LoadError>
             appearance,
         });
     }
-    let fills = r
-        .fills
-        .into_iter()
-        .map(|f| crate::drafting::parse_block_fill(f, &r.id))
-        .collect::<Result<Vec<_>, _>>()?;
+    Ok(items)
+}
+
+/// A block from its record, and what reading its sketch had to say.
+pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>), LoadError> {
+    let parse_fills = |fills: Vec<crate::drafting::FillRecord>| {
+        fills
+            .into_iter()
+            .map(|f| crate::drafting::parse_block_fill(f, &r.id))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let items = parse_items(&r.items, &r.id)?;
+    let fills = parse_fills(r.fills)?;
+    let mut notes = Vec::new();
+    let mut sketch = None;
+    if let Some(value) = r.sketch {
+        let (doc, _, said) = crate::load_value(value)?;
+        notes.extend(
+            said.into_iter()
+                .map(|n| format!("{n}, in block {}", r.name)),
+        );
+        sketch = Some(doc.sketch_copy());
+    }
+    let mut sets = BTreeMap::new();
+    // (Sets are of a sketch: without one there is nothing to draw them from again.)
+    for set in r.sets {
+        let Some(sketch) = &sketch else {
+            break;
+        };
+        if set.id == drift_core::blocks::AS_DRAWN {
+            continue;
+        }
+        let mut values = BTreeMap::new();
+        for (var, e) in set.values {
+            let var = VariableId(parse_prefixed(&var, 'v')?);
+            // (A value of a variable the sketch no longer has is passed over.)
+            if sketch.variable(var).is_some() {
+                values.insert(var, e);
+            }
+        }
+        sets.insert(
+            set.id,
+            ValueSet {
+                name: set.name,
+                values,
+                items: parse_items(&set.items, &r.id)?,
+                fills: parse_fills(set.fills)?,
+                failed: set.failed,
+            },
+        );
+    }
     Ok((
         BlockId(parse_prefixed(&r.id, 'b')?),
         Block {
@@ -245,7 +345,10 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block), LoadError>
             items,
             fills,
             profile: r.profile,
+            sketch: sketch.map(Into::into),
+            sets,
         },
+        notes,
     ))
 }
 
@@ -259,6 +362,7 @@ pub(crate) fn instance_record(id: InstanceId, i: &Instance) -> InstanceRecord {
         scale: (i.scale != 1.0).then_some(i.scale),
         mirror: i.mirror,
         layer: (i.layer != LayerId::DEFAULT).then(|| i.layer.to_string()),
+        set: (i.set != drift_core::blocks::AS_DRAWN).then_some(i.set),
     }
 }
 
@@ -273,5 +377,6 @@ pub(crate) fn parse_instance(r: InstanceRecord) -> Result<(InstanceId, Instance)
     if let Some(l) = &r.layer {
         i.layer = parse_layer_id(l)?;
     }
+    i.set = r.set.unwrap_or(drift_core::blocks::AS_DRAWN);
     Ok((InstanceId(parse_prefixed(&r.id, 'i')?), i))
 }

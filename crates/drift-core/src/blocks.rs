@@ -5,12 +5,23 @@
 //! aren't solved: they're drawn, picked and snapped through their transform, and editing the
 //! block updates every copy. A block can also hold fills and hatches of areas its curves
 //! enclose.
+//!
+//! A block can keep how it was drawn: its `sketch`, a drawing of its own (in block
+//! coordinates) with the relations, dimensions and variables that say how the shape behaves.
+//! Such a block can be drawn with other values of those variables: each [`ValueSet`] holds
+//! one set of values and the block solved with them, and a copy names the set it shows. The
+//! sketch is solved when a set is made or the block is edited, never with the drawing: to
+//! the drawing a copy is rigid whatever its values (#607).
+
+use std::collections::BTreeMap;
 
 use glam::DVec2;
 
+use crate::document::{Document, VariableId};
 use crate::drafting::{Fill, FillKind};
 use crate::layers::{Appearance, LayerId};
 use crate::shape::{LineKind, Shape};
+use crate::shared::Shared;
 
 /// Stable identifier of a block definition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,6 +55,25 @@ pub struct BlockItem {
     pub appearance: Appearance,
 }
 
+/// The set a copy shows when it has no values of its own: the block as it was drawn.
+pub const AS_DRAWN: u32 = 0;
+
+/// A parametric block drawn with values of its own for some of its sketch's variables.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueSet {
+    /// What the set is called ("" for values typed on a copy).
+    pub name: String,
+    /// The sketch's variables that differ from the block as drawn, and their expressions.
+    pub values: BTreeMap<VariableId, String>,
+    /// The block's curves and fills with these values (as [`Block::items`] and
+    /// [`Block::fills`] are, curve for curve).
+    pub items: Vec<BlockItem>,
+    pub fills: Vec<Fill>,
+    /// The sketch couldn't take these values when the block was last edited: the curves are
+    /// the last that could be drawn.
+    pub failed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub name: String,
@@ -54,9 +84,54 @@ pub struct Block {
     pub fills: Vec<Fill>,
     /// Written to the drawing's Blender profiles file on save, to sweep or lathe there.
     pub profile: bool,
+    /// How the block was drawn, for a parametric block: its curves as entities in block
+    /// coordinates, with their relations, dimensions and variables (and nothing else of a
+    /// drawing). `items` is this sketch's curves, in entity order.
+    pub sketch: Option<Shared<Document>>,
+    /// The block with other values of its sketch's variables, by id (never
+    /// [`AS_DRAWN`]). Only a block with a sketch has any.
+    pub sets: BTreeMap<u32, ValueSet>,
 }
 
 impl Block {
+    /// Whether the block keeps relations and dimensions, so its copies can take values.
+    pub fn is_parametric(&self) -> bool {
+        self.sketch.is_some()
+    }
+
+    /// The curves and fills a copy showing `set` is drawn with: the set's, or the block's
+    /// own for [`AS_DRAWN`] and for a set that is gone.
+    pub fn drawn(&self, set: u32) -> (&[BlockItem], &[Fill]) {
+        match self.sets.get(&set) {
+            Some(s) => (&s.items, &s.fills),
+            None => (&self.items, &self.fills),
+        }
+    }
+
+    /// The extent of the block drawn with `set`, in its own coordinates.
+    pub fn bounds_of(&self, set: u32) -> crate::Bounds {
+        let mut b = crate::Bounds::EMPTY;
+        for item in self.drawn(set).0 {
+            let s = item.shape.bounds();
+            b.include(s.min);
+            b.include(s.max);
+        }
+        b
+    }
+
+    /// The set holding exactly `values`, if there is one.
+    pub fn set_with(&self, values: &BTreeMap<VariableId, String>) -> Option<u32> {
+        self.sets
+            .iter()
+            .find(|(_, s)| s.values == *values)
+            .map(|(id, _)| *id)
+    }
+
+    /// An id no set has.
+    pub fn free_set_id(&self) -> u32 {
+        self.sets.keys().next_back().map_or(1, |k| k + 1)
+    }
+
     /// The block's extent in its own coordinates.
     pub fn bounds(&self) -> crate::Bounds {
         let mut b = crate::Bounds::EMPTY;
@@ -242,6 +317,9 @@ pub struct Instance {
     /// Mirrored across the block's vertical axis (before rotating).
     pub mirror: bool,
     pub layer: LayerId,
+    /// The [`ValueSet`] of a parametric block the copy shows ([`AS_DRAWN`] for the block as
+    /// it was drawn).
+    pub set: u32,
 }
 
 impl Instance {
@@ -253,6 +331,7 @@ impl Instance {
             scale: 1.0,
             mirror: false,
             layer: LayerId::DEFAULT,
+            set: AS_DRAWN,
         }
     }
 
@@ -506,8 +585,6 @@ mod tests {
         let mut history = History::default();
         let chair = Block {
             name: "Chair".into(),
-            fills: Vec::new(),
-            profile: false,
             items: vec![BlockItem {
                 shape: Shape::Line {
                     a: DVec2::new(-200.0, 0.0),
@@ -516,6 +593,7 @@ mod tests {
                 style: LineKind::Solid,
                 appearance: Appearance::default(),
             }],
+            ..Default::default()
         };
         doc.begin();
         let b = doc.add_block(chair);

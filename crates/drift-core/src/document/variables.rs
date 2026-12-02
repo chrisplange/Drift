@@ -336,7 +336,8 @@ impl Document {
         Ok(())
     }
 
-    /// What uses variable `id`: names of other variables and ids of dimensions.
+    /// What uses variable `id`: names of other variables, and ids of dimensions, walls,
+    /// openings and offsets.
     pub fn users_of_variable(&self, id: VariableId) -> Vec<String> {
         let Some(name) = self.variables.get(&id).map(|v| v.name.as_str()) else {
             return Vec::new();
@@ -370,6 +371,12 @@ impl Document {
                         || matches!(&o.at, crate::OpeningAt::From { expr: Some(e), .. } if uses(e))
                 })
                 .map(|(o, _)| format!("opening {o}")),
+        );
+        users.extend(
+            self.offsets
+                .iter()
+                .filter(|(_, o)| o.distance_expr.as_deref().is_some_and(uses))
+                .map(|(o, _)| format!("offset {o}")),
         );
         users
     }

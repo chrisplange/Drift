@@ -2000,7 +2000,7 @@ impl DriftApp {
         }
         if let Some((id, text)) = apply
             && Some(&text) != self.drawing.editor.dimension_edit_text(id).as_ref()
-            && let Err(e) = self.drawing.editor.set_dimension_text(id, &text)
+            && let Err(e) = self.drawing.editor.type_dimension_text(id, &text)
         {
             self.set_status(format!("Can't use {text}: {e}"), true, now);
         }

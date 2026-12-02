@@ -742,25 +742,6 @@ impl Editor {
                 "a driven dimension follows the geometry; make it driving to set it".into(),
             ));
         }
-        // A name no variable has names what the dimension measures: a new variable holding
-        // its value, which the dimension follows from here on (#607).
-        if let Some(name) = self.new_variable_name(text, dimension_kind(&c))
-            && self.offset_family(id).len() <= 1
-            && let Some(value) = c.value()
-        {
-            let kind = dimension_kind(&c);
-            let expr = self.doc.units().literal(kind, value);
-            return self.parameter_edit(&format!("Name {name}"), |doc| {
-                doc.add_variable(drift_core::Variable {
-                    name: name.clone(),
-                    expr,
-                    kind,
-                })
-                .map_err(|e| EditError::Invalid(e.to_string()))?;
-                doc.set_expression(id, Some(name.clone()));
-                Ok(())
-            });
-        }
         let evaluated = self.evaluate_text(text, dimension_kind(&c))?;
         // An offset's distance: all its sides take the new value (or expression).
         let family = self.offset_family(id);
@@ -794,6 +775,42 @@ impl Editor {
             doc.set_expression(id, Some(evaluated.text));
             Ok(())
         })
+    }
+
+    /// What typing `text` into a dimension does: [`set_dimension_text`](Self::set_dimension_text),
+    /// but that a name no variable has names what the dimension measures (#607): a new
+    /// variable holding its value, which the dimension follows from here on. So a dimension
+    /// becomes a named value by typing the name where its number is. (Only typing does:
+    /// a script or an AI client naming a variable that isn't there is told so.)
+    pub fn type_dimension_text(&mut self, id: ConstraintId, text: &str) -> Result<(), EditError> {
+        let Some(c) = self.doc.constraint(id).copied() else {
+            return Err(EditError::Invalid(format!("{id} no longer exists")));
+        };
+        let kind = dimension_kind(&c);
+        if !self.doc.is_driven(id)
+            && self.offset_family(id).len() <= 1
+            && let Some(name) = self.new_variable_name(text, kind)
+            && let Some(value) = c.value()
+        {
+            let expr = self.doc.units().literal(kind, value);
+            let named = self.parameter_edit(&format!("Name {name}"), |doc| {
+                doc.add_variable(drift_core::Variable {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                    kind,
+                })
+                .map_err(|e| EditError::Invalid(e.to_string()))?;
+                doc.set_expression(id, Some(name.clone()));
+                Ok(())
+            });
+            if named.is_ok() {
+                self.out.inform(format!(
+                    "{name} is now a variable ({expr}): this dimension follows it"
+                ));
+            }
+            return named;
+        }
+        self.set_dimension_text(id, text)
     }
 
     /// `text` as the name of a new variable: a valid name that no variable has and that

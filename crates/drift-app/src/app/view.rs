@@ -994,7 +994,7 @@ impl DriftApp {
             && Some(&edit.text) != self.drawing.editor.dimension_edit_text(edit.id).as_ref()
         {
             let set = self.guarded("while setting the dimension", |app| {
-                app.drawing.editor.set_dimension_text(edit.id, &edit.text)
+                app.drawing.editor.type_dimension_text(edit.id, &edit.text)
             });
             match set {
                 // Typed into a dimension a swap just made driving: one step with the swap.

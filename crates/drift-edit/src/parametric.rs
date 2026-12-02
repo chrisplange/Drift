@@ -27,6 +27,10 @@ pub(crate) struct EditVariables {
     pub of: BTreeMap<VariableId, VariableId>,
     /// The drawing's variables from before the edit began: they stay when it finishes.
     pub existed: BTreeSet<VariableId>,
+    /// The block's variables that came in under another name, by their id in the sketch,
+    /// with the name they have in the block: the drawing had a variable of that name with a
+    /// value of its own. They get their names back when the edit is finished.
+    pub renamed: BTreeMap<VariableId, String>,
 }
 
 /// A variable of a parametric block, as the picked copies have it.
@@ -464,7 +468,8 @@ impl Editor {
     /// transaction): what editing the block in place works on. Returns what a group of it
     /// holds (see [`sketch_entities`]), one for one with the block's curves, and the
     /// variables it brought. A variable the drawing already has by name is the drawing's:
-    /// the block takes its value (said in a notice when it differs).
+    /// when it has another value there, the block's comes in under a free name (said in
+    /// a notice) and gets its name back when the edit is finished.
     pub(crate) fn add_sketch_geometry(
         &mut self,
         sketch: &Document,
@@ -474,14 +479,41 @@ impl Editor {
         let mut vars = EditVariables {
             of: BTreeMap::new(),
             existed: self.doc.variables().map(|(id, _)| id).collect(),
+            renamed: BTreeMap::new(),
         };
+        // A name the drawing has for something else (another value): the block's variable
+        // comes in under a free name, so neither changes the other. Editing a block and
+        // finishing with nothing done leaves it exactly as it was.
+        let mut sketch = sketch.clone();
+        let sketch = &mut sketch;
         let mut taken = Vec::new();
+        let ids: Vec<VariableId> = sketch.variables().map(|(id, _)| id).collect();
+        for sid in ids {
+            let Some(v) = sketch.variable(sid).cloned() else {
+                continue;
+            };
+            let clashes = self
+                .doc
+                .variable_named(&v.name)
+                .and_then(|mine| self.doc.variable(mine))
+                .is_some_and(|m| m.expr != v.expr || m.kind != v.kind);
+            if !clashes {
+                continue;
+            }
+            let free = (2..).map(|n| format!("{}_{n}", v.name)).find(|n| {
+                self.doc.variable_named(n).is_none() && sketch.variable_named(n).is_none()
+            });
+            if let Some(free) = free
+                && sketch.rename_variable(sid, &free).is_ok()
+            {
+                taken.push(format!("{} (the block's is {free} here)", v.name));
+                vars.renamed.insert(sid, v.name);
+            }
+        }
+        let sketch = &*sketch;
         for (sid, v) in sketch.variables() {
             match self.doc.variable_named(&v.name) {
                 Some(mine) => {
-                    if self.doc.variable(mine).is_some_and(|m| m.expr != v.expr) {
-                        taken.push(v.name.clone());
-                    }
                     vars.of.insert(mine, sid);
                 }
                 None => {
@@ -493,8 +525,8 @@ impl Editor {
         }
         if !taken.is_empty() {
             self.out.inform(format!(
-                "The drawing has its own {}: the block takes the drawing's value while it is \
-                 edited",
+                "The drawing has its own {}: the block keeps its own value, under that name \
+                 while it is edited",
                 taken.join(", ")
             ));
         }
@@ -539,12 +571,24 @@ impl Editor {
                 let _ = sketch.insert_variable(id, var);
             }
         }
+        // (Never under an id the sketch had before, in use now or not: a copy's value for a
+        // variable that is gone must not become a value for a new one.)
+        let mut free = vars
+            .and_then(|vars| vars.of.values().map(|v| v.0).max())
+            .map_or(1, |top| top + 1);
         for v in used.iter().filter(|v| known(v).is_none()) {
             if let Some(var) = variable(v) {
-                let _ = sketch.add_variable(var);
+                let _ = sketch.insert_variable(VariableId(free), var);
+                free += 1;
             }
         }
         sketch.transplant(&self.doc, curves, -at, LayerId::DEFAULT);
+        // A variable that came in under another name has its own again.
+        for (id, name) in vars.into_iter().flat_map(|vars| &vars.renamed) {
+            if sketch.variable(*id).is_some() {
+                let _ = sketch.rename_variable(*id, name);
+            }
+        }
         Some((sketch, used))
     }
 }

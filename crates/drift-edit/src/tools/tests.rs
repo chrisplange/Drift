@@ -4725,7 +4725,8 @@ fn finish_tells_what_a_block_leaves_out() {
     ed.out.notice = None;
     ed.finish_block_edit();
     assert_eq!(ed.out.notice, None);
-    // A dimension on the rectangle's bottom: one left out.
+    // A dimension on the rectangle's bottom goes into the block (#607: the copy isn't
+    // turned, so the block keeps how it was drawn): nothing is left out.
     ed.edit_block(copy);
     let bottom = member_line(&ed, v(0.0, 0.0), v(20.0, 0.0));
     let EntityKind::Line { a, b } = ed.doc.get(bottom).unwrap().kind else {
@@ -4733,7 +4734,29 @@ fn finish_tells_what_a_block_leaves_out() {
     };
     ed.add_dimension(drift_core::Constraint::Distance { a, b, value: 20.0 }, None)
         .unwrap();
-    ed.out.notice = None;
+    ed.out.info = None;
+    ed.finish_block_edit();
+    assert_eq!(ed.out.info, None);
+    let block = ed.doc.instance(copy).unwrap().block;
+    let sketch = ed.doc.block(block).unwrap().sketch.clone().expect("kept");
+    assert_eq!(sketch.constraint_count(), 1);
+    // A dimension from the block to the loose line outside it: that one is left out.
+    ed.edit_block(copy);
+    let bottom = member_line(&ed, v(0.0, 0.0), v(20.0, 0.0));
+    let EntityKind::Line { a, .. } = ed.doc.get(bottom).unwrap().kind else {
+        unreachable!()
+    };
+    let gap = ed.doc.point(a).unwrap().distance(ed.doc.point(la).unwrap());
+    ed.add_dimension(
+        drift_core::Constraint::Distance {
+            a,
+            b: la,
+            value: gap,
+        },
+        None,
+    )
+    .unwrap();
+    ed.out.info = None;
     ed.finish_block_edit();
     assert!(
         ed.out
@@ -4743,6 +4766,8 @@ fn finish_tells_what_a_block_leaves_out() {
         "{:?}",
         ed.out.info
     );
+    let sketch = ed.doc.block(block).unwrap().sketch.clone().expect("kept");
+    assert_eq!(sketch.constraint_count(), 1);
     assert!(
         ed.doc.constraint(outside).is_some(),
         "the outside dimension stays"

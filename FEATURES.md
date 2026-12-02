@@ -116,6 +116,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Blocks, groups, layers
 - Make block from a group. `crates/drift-edit/src/blocks.rs`
 - Place block copies. `crates/drift-edit/src/tools/place_block.rs`
+- Parametric blocks: a block keeps the relations, dimensions and variables it was drawn with (Make block, and Finish editing through a copy that isn't turned, mirrored or scaled); a copy takes values of its own in the Inspector (Values), solved apart from the drawing and kept in the block; Reset values; Make unique. `crates/drift-edit/src/parametric.rs`, `crates/drift-app/src/app/blocks_ui.rs`
+- Type a new name into a dimension to make its value a variable. `crates/drift-edit/src/editor/constraints.rs`
 - Explode block copies to groups. `crates/drift-app/src/app/blocks_ui.rs`
 - Group, ungroup, rename. `crates/drift-app/src/app/groups_ui.rs`
 - Layers panel. `crates/drift-core/src/layers.rs`
@@ -149,7 +151,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)
 
 ## Not features (don't claim)
-- Blocks in Drift script: the `blocks` tool makes, places and explodes them, the script has no words for them (#456).
+- Parametric blocks through the AI link or Drift script: the tools make and place them, but have no words for a copy's values (#607).
+- Named sizes (a table of value sets), min / max / step on a block's values, and checking every set: not built (#607 slices 2 and 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).
 - Non-PDF-compatible `.ai` files.
 - Web build (`apps/web`) is a build target, not a shipped product. (unverified)

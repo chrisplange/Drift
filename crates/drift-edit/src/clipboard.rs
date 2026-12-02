@@ -362,6 +362,12 @@ pub fn copy_into(
                 }),
             };
             let Some(block) = block else { continue };
+            // The values the copy shows are a set of its own block's: in a block the other
+            // drawing already had under that name, the same set if it is the same block
+            // (brought along when it lacks it), and otherwise the block as drawn.
+            if i.set != drift_core::blocks::AS_DRAWN {
+                i.set = carried_set(src, dst, i.block, block, i.set);
+            }
             i.block = block;
         }
         i.at += offset;
@@ -589,6 +595,32 @@ impl Editor {
             + made.texts.len()
             + made.annotations.len())
     }
+}
+
+/// The set of `to` (a block of `dst`) that shows what `set` of `from` (a block of `src`)
+/// shows: one with the same values, added to `to` when it has the same sketch and no such
+/// set. The block as drawn when the two blocks aren't drawn the same way.
+fn carried_set(src: &Document, dst: &mut Document, from: BlockId, to: BlockId, set: u32) -> u32 {
+    let as_drawn = drift_core::blocks::AS_DRAWN;
+    let (Some(source), Some(target)) = (src.block(from), dst.block(to)) else {
+        return as_drawn;
+    };
+    let Some(wanted) = source.sets.get(&set) else {
+        return as_drawn;
+    };
+    // (The sketches say whether the two are drawn the same way: a block's curves are
+    // drawn from its sketch, and as text their angles aren't exactly what they were.)
+    if source.sketch.is_none() || source.sketch != target.sketch {
+        return as_drawn;
+    }
+    if let Some(known) = target.set_with(&wanted.values) {
+        return known;
+    }
+    let mut target = target.clone();
+    let id = target.free_set_id();
+    target.sets.insert(id, wanted.clone());
+    dst.set_block(to, target);
+    id
 }
 
 #[cfg(test)]

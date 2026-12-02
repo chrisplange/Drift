@@ -138,6 +138,12 @@ type DragScope = (
 /// own ([`Editor::drag`]).
 pub(crate) type DragParts = std::rc::Rc<Vec<std::rc::Rc<std::collections::HashSet<EntityId>>>>;
 
+/// The curves of a block as drawn with one set of values, and the areas among them.
+pub(crate) type BlockAreas = (
+    Vec<drift_core::BlockItem>,
+    std::rc::Rc<Vec<drift_geom::regions::Region>>,
+);
+
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
@@ -331,13 +337,7 @@ pub struct Editor {
     pub(crate) copy_fills: Option<(u64, std::rc::Rc<Vec<crate::fills::CopyFill>>)>,
     /// The areas among each block's curves, with the curves they were found among (kept
     /// across revisions: a block's curves rarely change).
-    pub(crate) block_areas: std::collections::HashMap<
-        (drift_core::BlockId, u32),
-        (
-            Vec<drift_core::BlockItem>,
-            std::rc::Rc<Vec<drift_geom::regions::Region>>,
-        ),
-    >,
+    pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
     pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
     /// Each fill's last region, kept for when its boundary is lost.

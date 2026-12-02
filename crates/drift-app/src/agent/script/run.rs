@@ -185,10 +185,19 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             out.push(block);
             out.extend(pos(at));
         }
-        Stmt::Explode { copy, .. } => out.push(copy),
+        Stmt::Explode { copy, .. } | Stmt::Values { copy, .. } => out.push(copy),
         Stmt::Let { .. } | Stmt::Layer { .. } | Stmt::On(_) => {}
     }
     out
+}
+
+/// `Width = 900 mm, Depth = 450`.
+fn values_text(values: &[(String, Expr)]) -> String {
+    values
+        .iter()
+        .map(|(name, e)| format!("{name} = {}", e.text))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn pos_text(p: &Pos) -> String {
@@ -468,13 +477,23 @@ pub(super) fn meant(st: &Stmt) -> String {
             angle,
             mirror,
             scale,
+            values,
         } => format!(
-            "a copy {name} of block {block} with its base point at {}{}{}{}",
+            "a copy {name} of block {block} with its base point at {}{}{}{}{}",
             pos_text(at),
             opt(angle, "turned"),
             if *mirror { ", mirrored" } else { "" },
             opt(scale, "scale"),
+            if values.is_empty() {
+                String::new()
+            } else {
+                format!(", drawn with {}", values_text(values))
+            },
         ),
+        Stmt::Values { copy, values } if values.is_empty() => {
+            format!("draw {copy} with its block's own values again")
+        }
+        Stmt::Values { copy, values } => format!("draw {copy} with {}", values_text(values)),
         Stmt::Explode { copy, to_group } => format!(
             "explode {copy} into {}",
             if *to_group {
@@ -484,6 +503,23 @@ pub(super) fn meant(st: &Stmt) -> String {
             }
         ),
     }
+}
+
+/// A copy's values for the `blocks` tool: a plain number as a number (the tool reads it by
+/// the variable's kind), anything else as written (it is the block's variables it may name,
+/// not the drawing's).
+fn values_arg(values: &[(String, Expr)]) -> Value {
+    Value::Object(
+        values
+            .iter()
+            .map(|(name, e)| {
+                (
+                    name.clone(),
+                    e.plain().map_or_else(|| json!(e.text), |x| json!(x)),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// The foot of `p` on the line through `a` and `b`.
@@ -1337,6 +1373,7 @@ impl<'s> Runner<'s> {
                 angle,
                 mirror,
                 scale,
+                values,
             } => {
                 let block_id = match self.objs.get(&block.root) {
                     Some(Obj::Block { id, .. }) => id.clone(),
@@ -1354,12 +1391,37 @@ impl<'s> Runner<'s> {
                 if let Some(sc) = scale {
                     args["scale"] = json!(self.eval(sc, VKind::Number)?);
                 }
+                if !values.is_empty() {
+                    args["values"] = values_arg(values);
+                    args["plain_lengths_mm"] = json!(self.unit().mm_per_unit());
+                }
                 let v = self.exec("blocks", args)?;
                 let copy = v["copy"]["id"]
                     .as_str()
                     .ok_or("the copy could not be placed")?
                     .to_owned();
                 self.define(name, ln, Obj::Copy(copy));
+            }
+            Stmt::Values { copy, values } => {
+                let id = match (self.objs.get(&copy.root), copy.parts.as_slice()) {
+                    (Some(Obj::Copy(id)), []) => id.clone(),
+                    (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => {
+                        c.clone().ok_or_else(|| format!("{copy} was exploded"))?
+                    }
+                    (Some(_), _) => return Err(format!("`{copy}` isn't a block copy")),
+                    (None, _) => copy.root.clone(),
+                };
+                let args = if values.is_empty() {
+                    json!({ "op": "reset_values", "copies": [id] })
+                } else {
+                    json!({
+                        "op": "set_values",
+                        "copies": [id],
+                        "values": values_arg(values),
+                        "plain_lengths_mm": self.unit().mm_per_unit(),
+                    })
+                };
+                self.exec("blocks", args)?;
             }
             Stmt::Explode { copy, to_group } => {
                 let (id, name) = match (self.objs.get(&copy.root), copy.parts.as_slice()) {

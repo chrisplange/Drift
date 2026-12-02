@@ -118,6 +118,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Place block copies. `crates/drift-edit/src/tools/place_block.rs`
 - Parametric blocks: a block keeps the relations, dimensions and variables it was drawn with (Make block, and Finish editing through a copy that isn't turned, mirrored or scaled); a copy takes values of its own in the Inspector (Values), solved apart from the drawing and kept in the block; Reset values; Make unique. `crates/drift-edit/src/parametric.rs`, `crates/drift-app/src/app/blocks_ui.rs`
 - Type a new name into a dimension to make its value a variable. `crates/drift-edit/src/editor/constraints.rs`
+- Parametric blocks over the AI link and in Drift script: `blocks` make reports what a block kept (`parametric`, `variables`), place takes `values`, `set_values` and `reset_values` change copies, and copies list their values; in script, `place c1 table at 0,0 with W = 900 mm`, `values c1 W = 900 mm` and `values c1 reset`. `crates/drift-app/src/agent/blocks.rs`, `crates/drift-app/src/agent/script/`
 - Explode block copies to groups. `crates/drift-app/src/app/blocks_ui.rs`
 - Group, ungroup, rename. `crates/drift-app/src/app/groups_ui.rs`
 - Layers panel. `crates/drift-core/src/layers.rs`
@@ -151,7 +152,14 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)
 
 ## Not features (don't claim)
-- Parametric blocks through the AI link or Drift script: the tools make and place them, but have no words for a copy's values (#607).
+- Parametric blocks, limits (#607):
+  - A copy's values change sizes and positions only: they can't add or remove curves (a two-seat and a three-seat sofa are two blocks).
+  - Edit block opens the block as drawn, not with the picked copy's values.
+  - A block keeps relations only when edited through a copy that isn't turned, mirrored or scaled; through another copy it is edited as plain curves and Finish says what was left out. Its base point can't be moved during an edit through a turned copy.
+  - A drawing variable with the same name and another value is not the block's: the block's is `Name_2` while it is edited.
+  - A value is refused when the block can't be solved with it, a curve collapses or the shape turns over; flips the solver doesn't report (#344) are not caught.
+  - The AI link and Drift script set copies' values but don't edit a block's own sketch (Edit block is in Drift only).
+  - The built-in library's blocks are still one plain block for each size.
 - Named sizes (a table of value sets), min / max / step on a block's values, and checking every set: not built (#607 slices 2 and 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).
 - Non-PDF-compatible `.ai` files.

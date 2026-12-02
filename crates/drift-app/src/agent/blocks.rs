@@ -1,6 +1,7 @@
-//! Blocks: make one from curves, place copies of it, explode copies, and turn a group into
-//! a block or a copy into a group. Each calls what Drift's own commands call (Make block,
-//! the Block tool, Explode, Explode to group, Make block from group).
+//! Blocks: make one from curves, place copies of it, give copies of a parametric block
+//! values of their own, explode copies, and turn a group into a block or a copy into a
+//! group. Each calls what Drift's own commands call (Make block, the Block tool, the
+//! Inspector's Values, Explode, Explode to group, Make block from group).
 
 use std::collections::BTreeSet;
 
@@ -16,6 +17,8 @@ pub(super) fn label(a: &Value) -> &'static str {
     match a.get("op").and_then(Value::as_str) {
         Some("make") => "make block",
         Some("place") => "place block",
+        Some("set_values") => "set block values",
+        Some("reset_values") => "reset block values",
         Some("explode") => "explode block",
         Some("from_group") => "block from group",
         _ => "blocks",
@@ -32,10 +35,12 @@ pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
     match op {
         "make" => make(s, a),
         "place" => place(s, a),
+        "set_values" => set_values(s, a),
+        "reset_values" => reset_values(s, a),
         "explode" => explode(s, a),
         "from_group" => from_group(s, a),
         other => Err(format!(
-            "unknown op `{other}` (make, place, explode or from_group)"
+            "unknown op `{other}` (make, place, set_values, reset_values, explode or from_group)"
         )),
     }
 }
@@ -49,6 +54,50 @@ pub(super) fn describe_copy(ed: &Editor, id: InstanceId) -> Value {
     let b = ed.instance_bounds(id);
     let bounds =
         (!b.is_empty()).then(|| json!([num(b.min.x), num(b.min.y), num(b.max.x), num(b.max.y)]));
+    let mut copy = describe_placed(ed, id, i, bounds);
+    // A parametric block's copy: what it is drawn with.
+    if let Some(values) = copy_values(doc, i) {
+        copy["values"] = values;
+        let failed = doc
+            .block(i.block)
+            .and_then(|b| b.sets.get(&i.set))
+            .is_some_and(|s| s.failed);
+        if failed {
+            copy["values_failed"] = json!(
+                "the block can't be drawn with these values since it was last edited: the copy \
+                 keeps the shape it had"
+            );
+        }
+    }
+    copy
+}
+
+/// The variables of a parametric block as `copy` has them: each one's value as written, and
+/// whether it is the copy's own (not the block's). None for a plain block.
+fn copy_values(doc: &drift_core::Document, copy: &drift_core::Instance) -> Option<Value> {
+    let block = doc.block(copy.block)?;
+    let sketch = block.sketch.as_ref()?;
+    let own = block.sets.get(&copy.set);
+    let values: serde_json::Map<String, Value> = sketch
+        .variables()
+        .map(|(id, v)| {
+            let mine = own.and_then(|s| s.values.get(&id));
+            (
+                v.name.clone(),
+                json!({ "value": mine.unwrap_or(&v.expr), "own": mine.is_some() }),
+            )
+        })
+        .collect();
+    Some(Value::Object(values))
+}
+
+fn describe_placed(
+    ed: &Editor,
+    id: InstanceId,
+    i: &drift_core::Instance,
+    bounds: Option<Value>,
+) -> Value {
+    let doc = &ed.doc;
     json!({
         "id": id.to_string(),
         "block": i.block.to_string(),
@@ -72,13 +121,25 @@ fn made(ed: &mut Editor, copy: InstanceId) -> Res {
             .unwrap_or("the block could not be made".into()));
     };
     let block = ed.doc.block(i.block).ok_or("the block could not be made")?;
-    Ok(json!({
+    let mut made = json!({
         "block": i.block.to_string(),
         "name": block.name,
         "curves": block.items.len(),
         "fills": block.fills.len(),
+        "parametric": block.is_parametric(),
         "copy": describe_copy(ed, copy),
-    }))
+    });
+    // What the block kept of how it was drawn: its copies can be given other values.
+    if let Some(sketch) = &block.sketch {
+        made["relations"] = json!(sketch.constraint_count());
+        made["variables"] = Value::Object(
+            sketch
+                .variables()
+                .map(|(_, v)| (v.name.clone(), json!(v.expr)))
+                .collect(),
+        );
+    }
+    Ok(made)
 }
 
 fn locked_layer(ed: &Editor, copy: InstanceId) -> bool {
@@ -155,7 +216,109 @@ fn place(s: &mut Session, a: &Value) -> Res {
             .map_err(|e| e.to_string())?;
         ed.commit("Edit block copy");
     }
+    if a.get("values").is_some() {
+        give_values(ed, [copy].into(), a)?;
+    }
     Ok(json!({ "copy": describe_copy(ed, copy) }))
+}
+
+/// The copies `a.copies` names (of one block, none on a locked layer).
+fn copies_at(s: &Session, a: &Value) -> Result<BTreeSet<InstanceId>, String> {
+    let doc = &s.editor.doc;
+    let copies: BTreeSet<InstanceId> = args::array(a, "copies")?
+        .iter()
+        .map(|v| args::instance(doc, v).map_err(|e| format!("`copies`: {e}")))
+        .collect::<Result<_, _>>()?;
+    if copies.is_empty() {
+        return Err("`copies` is empty".into());
+    }
+    if let Some(id) = copies.iter().find(|id| locked_layer(&s.editor, **id)) {
+        return Err(format!("{id} is on a locked layer"));
+    }
+    Ok(copies)
+}
+
+/// `a.values` ({variable name: value}) as `copies`' own values, as typing them into the
+/// Inspector's Values sets them. A number is in millimetres for a length (times
+/// `plain_lengths_mm`, which Drift script passes: its plain numbers are in the drawing's
+/// unit), degrees for an angle; text is a Drift expression with units.
+fn give_values(ed: &mut Editor, copies: BTreeSet<InstanceId>, a: &Value) -> Result<(), String> {
+    const SHAPE: &str = "`values` is an object of the block's variables and their values, like \
+                         {\"Width\": \"900 mm\"}";
+    let values = a.get("values").and_then(Value::as_object).ok_or(SHAPE)?;
+    if values.is_empty() {
+        return Err(SHAPE.into());
+    }
+    let unit = args::opt_f64(a, "plain_lengths_mm")?.unwrap_or(1.0);
+    // Drift sets the values of the copies that are picked.
+    ed.selection.clear();
+    ed.selected_instances = copies;
+    if ed.picked_parametric_block().is_none() {
+        return Err(
+            "values need copies of one parametric block: a block made of curves with relations \
+             or dimensions among them (`make` says whether a block is `parametric`)"
+                .into(),
+        );
+    }
+    for (name, value) in values {
+        let known = ed.copy_values();
+        let Some(var) = known.iter().find(|v| v.name == *name) else {
+            let names: Vec<&str> = known.iter().map(|v| v.name.as_str()).collect();
+            if names.is_empty() {
+                return Err(
+                    "the block has no variables: it keeps its relations, but none of its                      dimensions follows a variable (give one a variable, then make the block)"
+                        .into(),
+                );
+            }
+            return Err(format!(
+                "the block has no variable `{name}` (it has: {})",
+                names.join(", ")
+            ));
+        };
+        let text = match value {
+            Value::Number(n) => {
+                let x = n.as_f64().filter(|x| x.is_finite()).ok_or(SHAPE)?;
+                let x = if var.kind == drift_core::Kind::Length {
+                    x * unit
+                } else {
+                    x
+                };
+                ed.doc.units().literal(var.kind, x)
+            }
+            Value::String(t) => t.clone(),
+            _ => return Err(format!("`{name}` is a number or text, like \"900 mm\"")),
+        };
+        let variable = var.variable;
+        ed.set_copy_value(variable, &text)
+            .map_err(|e| format!("{name} = {text}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The Inspector's Values: copies of a parametric block drawn with values of their own.
+fn set_values(s: &mut Session, a: &Value) -> Res {
+    let copies = copies_at(s, a)?;
+    if a.get("values").is_none() {
+        return Err("`values` is required".into());
+    }
+    let ed = &mut s.editor;
+    give_values(ed, copies.clone(), a)?;
+    let copies: Vec<Value> = copies.iter().map(|c| describe_copy(ed, *c)).collect();
+    Ok(json!({ "copies": copies }))
+}
+
+/// Reset values: the copies show their block as it is drawn again.
+fn reset_values(s: &mut Session, a: &Value) -> Res {
+    let copies = copies_at(s, a)?;
+    let ed = &mut s.editor;
+    ed.selection.clear();
+    ed.selected_instances = copies.clone();
+    if ed.picked_parametric_block().is_none() {
+        return Err("`copies` are not copies of one parametric block".into());
+    }
+    ed.reset_copy_values();
+    let copies: Vec<Value> = copies.iter().map(|c| describe_copy(ed, *c)).collect();
+    Ok(json!({ "copies": copies }))
 }
 
 /// Explode (or Explode to group): copies become ordinary curves again.

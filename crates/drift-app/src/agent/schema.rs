@@ -405,14 +405,16 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         ToolSpec {
             name: "blocks",
             description: "Blocks: a part drawn once and placed many times. ops: \
-make {ids, name?, base?}: the curves `ids` (with the fills they enclose) become a block, and one copy of it takes their place; `base` is the block's base point ([x, y], default the middle of the curves), the point a copy is placed by. The curves' relations and dimensions go: a block's curves are rigid. Returns the block (b..) and its copy (i..). \
-place {block, at, angle?, mirror?, scale?, layer?}: put a copy of `block` (id or name) with its base point at `at`, turned `angle` degrees counter-clockwise, mirrored left to right (before turning), `scale` times its size (default 1); it goes on the current layer unless `layer` is given. \
+make {ids, name?, base?}: the curves `ids` (with the fills they enclose) become a block, and one copy of it takes their place; `base` is the block's base point ([x, y], default the middle of the curves), the point a copy is placed by. Curves with relations or dimensions among them make a parametric block (`parametric`: true): it keeps them, with the variables their formulas use (`variables`), and those leave the drawing; its copies can then be drawn with other values. To make a size a value copies can change, give its dimension a variable first (set_variables, then add_dimensions with the variable's name as the value). Curves with nothing relating them make a plain block. Either way a copy is rigid on the drawing. Returns the block (b..) and its copy (i..). \
+place {block, at, angle?, mirror?, scale?, layer?}: put a copy of `block` (id or name) with its base point at `at`, turned `angle` degrees counter-clockwise, mirrored left to right (before turning), `scale` times its size (default 1); it goes on the current layer unless `layer` is given. `values` draws a parametric block's copy with values of its own, as set_values does. \
+set_values {copies, values}: draw copies (i..) of one parametric block with their own values for its variables: `values` is {name: value}, a value a number (mm, or degrees for an angle) or text with units (\"900 mm\", \"3'6\\\"\"); variables left out keep what the copy has. Only those copies change; the block and its other copies don't. A value the block can't be drawn with (its relations can't hold, a curve collapses or the shape flips) is refused and nothing changes. \
+reset_values {copies}: the copies show their block as it is drawn again. \
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
-drawing_info lists the blocks and groups, list_entities the copies. Copies are not solved and take no relations or dimensions; delete removes one by its id.",
+drawing_info lists the blocks and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["make", "place", "explode", "from_group"] },
+                    "op": { "type": "string", "enum": ["make", "place", "set_values", "reset_values", "explode", "from_group"] },
                     "ids": ids("make: the curves to make a block of"),
                     "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken" },
                     "base": coord(),
@@ -422,7 +424,8 @@ drawing_info lists the blocks and groups, list_entities the copies. Copies are n
                     "mirror": { "type": "boolean", "description": "place: mirrored left to right, before turning (default false)" },
                     "scale": { "type": "number", "description": "place: times the block's size (default 1)" },
                     "layer": layer,
-                    "copies": ids("explode: block copy ids (\"i5\")"),
+                    "values": { "type": "object", "description": "place, set_values: a parametric block's variables and the values this copy is drawn with, like {\"Width\": \"900 mm\", \"Depth\": 450}", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
+                    "copies": ids("set_values, reset_values, explode: block copy ids (\"i5\")"),
                     "to_group": { "type": "boolean", "description": "explode: make each copy a group named after its block (default false)" },
                     "group": id("from_group: group id (\"g2\") or name")
                 }),

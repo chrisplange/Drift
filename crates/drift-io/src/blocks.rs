@@ -97,9 +97,19 @@ pub(crate) struct SetRecord {
     items: Vec<ItemRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fills: Vec<crate::drafting::FillRecord>,
-    /// The sketch couldn't take the values when the block was last edited.
-    #[serde(default, skip_serializing_if = "is_false")]
-    failed: bool,
+    /// A copy's own values: the id of the type they change (none: the block as drawn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<u32>,
+    /// A type's place in the block's list of types.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    order: u32,
+    /// Why the sketch couldn't take the values when it or they last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -206,7 +216,9 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                     .collect(),
                 items: item_records(&set.items),
                 fills: fill_records(&set.fills),
-                failed: set.failed,
+                base: set.base,
+                order: set.order,
+                failed: set.failed.clone(),
             })
             .collect(),
     }
@@ -330,13 +342,25 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
         sets.insert(
             set.id,
             ValueSet {
+                // (A type has no base: it is one.)
+                base: set.base.filter(|_| set.name.is_empty()),
                 name: set.name,
+                order: set.order,
                 values,
                 items: parse_items(&set.items, &r.id)?,
                 fills: parse_fills(set.fills)?,
                 failed: set.failed,
             },
         );
+    }
+    // Own values of a type the block doesn't have are changes to the block as drawn.
+    let types: Vec<u32> = sets
+        .iter()
+        .filter(|(_, s)| s.is_type())
+        .map(|(id, _)| *id)
+        .collect();
+    for set in sets.values_mut() {
+        set.base = set.base.filter(|b| types.contains(b));
     }
     Ok((
         BlockId(parse_prefixed(&r.id, 'b')?),

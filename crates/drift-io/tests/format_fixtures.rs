@@ -255,6 +255,21 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             );
             let (set, wide) = table.sets.iter().next().expect("a set of values");
             assert_eq!(wide.name, "Wide", "{}", at("set name"));
+            assert!(wide.is_type(), "{}", at("type"));
+            // A copy's own values, as changes to that type, and why they can't be drawn.
+            let (own_id, own) = table
+                .sets
+                .iter()
+                .find(|(_, s)| !s.is_type())
+                .expect("a copy's own values");
+            assert_eq!(own.base, Some(*set), "{}", at("own values' type"));
+            assert_eq!(table.type_of(*own_id), Some(*set));
+            assert_eq!(
+                own.failed.as_deref(),
+                Some("the sketch can't take these values")
+            );
+            assert_eq!(table.types().len(), 2, "{}", at("types"));
+            assert_eq!(table.types()[0].1.name, "Narrow", "{}", at("types' order"));
             assert_eq!(wide.values.get(&width).map(String::as_str), Some("900 mm"));
             assert_eq!(wide.items.len(), table.items.len(), "{}", at("set curves"));
             assert_ne!(wide.items, table.items, "{}", at("set curves"));
@@ -634,15 +649,39 @@ fn parametric_table() -> (drift_core::Block, u32) {
         name: "Table".into(),
         items: drawn(600.0),
         sketch: Some(sketch.sketch_copy().into()),
-        sets: [(
-            1,
-            drift_core::ValueSet {
-                name: "Wide".into(),
-                values: [(width, "900 mm".to_owned())].into(),
-                items: drawn(900.0),
-                ..Default::default()
-            },
-        )]
+        sets: [
+            (
+                1,
+                drift_core::ValueSet {
+                    name: "Wide".into(),
+                    order: 1,
+                    values: [(width, "900 mm".to_owned())].into(),
+                    items: drawn(900.0),
+                    ..Default::default()
+                },
+            ),
+            // A type listed before it, though made after.
+            (
+                2,
+                drift_core::ValueSet {
+                    name: "Narrow".into(),
+                    values: [(width, "480 mm".to_owned())].into(),
+                    items: drawn(480.0),
+                    ..Default::default()
+                },
+            ),
+            // A copy's own values: changes to Wide, which couldn't be drawn when last tried.
+            (
+                3,
+                drift_core::ValueSet {
+                    base: Some(1),
+                    values: [(width, "1 mm".to_owned())].into(),
+                    items: drawn(900.0),
+                    failed: Some("the sketch can't take these values".into()),
+                    ..Default::default()
+                },
+            ),
+        ]
         .into(),
         ..Default::default()
     };

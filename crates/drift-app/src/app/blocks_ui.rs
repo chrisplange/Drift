@@ -772,7 +772,19 @@ impl DriftApp {
             return;
         }
         let own = values.iter().any(|v| v.own || v.mixed);
-        theme::section(ui, if own { "Values · custom" } else { "Values" });
+        // The type the copies are of, when they are all of one, and whether they change it.
+        let ty = self
+            .drawing
+            .editor
+            .copy_type()
+            .filter(|t| !t.mixed && t.id.is_some());
+        let heading = match (&ty, own) {
+            (Some(t), true) => format!("Values · {} · changed", t.name),
+            (Some(t), false) => format!("Values · {}", t.name),
+            (None, true) => "Values · custom".to_owned(),
+            (None, false) => "Values".to_owned(),
+        };
+        theme::section(ui, &heading);
         let now = ui.input(|i| i.time);
         let mut set = None;
         for v in &values {
@@ -792,8 +804,8 @@ impl DriftApp {
                         .hint_text(if v.mixed { "Varies" } else { "" }),
                 )
                 .on_hover_text(if v.own {
-                    "This copy's own value. Reset, or type the block's value, to follow the \
-                     block again"
+                    "This copy's own value. Reset, or type its type's value (the block's, \
+                     with no type), to follow that again"
                 } else {
                     "The block's value. Type another and press Enter to give this copy its own"
                 });

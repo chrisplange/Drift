@@ -58,20 +58,38 @@ pub struct BlockItem {
 /// The set a copy shows when it has no values of its own: the block as it was drawn.
 pub const AS_DRAWN: u32 = 0;
 
-/// A parametric block drawn with values of its own for some of its sketch's variables.
+/// A parametric block drawn with other values of its sketch's variables. Either a **type**
+/// (it has a name: "Queen"), which says what every value is and is listed for copies to
+/// pick; or one copy's **own values** (no name), which are the changes that copy makes to
+/// its type (or to the block as drawn).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ValueSet {
-    /// What the set is called ("" for values typed on a copy).
+    /// A type's name ("" for a copy's own values).
     pub name: String,
-    /// The sketch's variables that differ from the block as drawn, and their expressions.
+    /// Own values only: the type they change ([`None`]: the block as drawn). A copy with
+    /// own values is still of that type.
+    pub base: Option<u32>,
+    /// A type's place in the block's list of types (ties by id).
+    pub order: u32,
+    /// The sketch's variables and their expressions. A type's: each variable it sets, which
+    /// is every one that is a plain value in the sketch (so editing the block as drawn
+    /// doesn't change the type); one that follows a formula in the sketch only when the
+    /// type says otherwise. Own values': those that differ from `base`.
     pub values: BTreeMap<VariableId, String>,
     /// The block's curves and fills with these values (as [`Block::items`] and
     /// [`Block::fills`] are, curve for curve).
     pub items: Vec<BlockItem>,
     pub fills: Vec<Fill>,
-    /// The sketch couldn't take these values when the block was last edited: the curves are
-    /// the last that could be drawn.
-    pub failed: bool,
+    /// Why the sketch couldn't take these values when it or they last changed: the curves
+    /// are the last that could be drawn.
+    pub failed: Option<String>,
+}
+
+impl ValueSet {
+    /// Whether this is a type (named, listed), not one copy's own values.
+    pub fn is_type(&self) -> bool {
+        !self.name.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,12 +137,79 @@ impl Block {
         b
     }
 
-    /// The set holding exactly `values`, if there is one.
-    pub fn set_with(&self, values: &BTreeMap<VariableId, String>) -> Option<u32> {
+    /// The block's types, in their order.
+    pub fn types(&self) -> Vec<(u32, &ValueSet)> {
+        let mut types: Vec<(u32, &ValueSet)> = self
+            .sets
+            .iter()
+            .filter(|(_, s)| s.is_type())
+            .map(|(id, s)| (*id, s))
+            .collect();
+        types.sort_by_key(|(id, s)| (s.order, *id));
+        types
+    }
+
+    /// The type called `name`.
+    pub fn type_named(&self, name: &str) -> Option<u32> {
         self.sets
             .iter()
-            .find(|(_, s)| s.values == *values)
+            .find(|(_, s)| s.is_type() && s.name == name)
             .map(|(id, _)| *id)
+    }
+
+    /// The type a copy showing `set` is of: `set` itself when it is a type, the type its
+    /// own values change, or none (the block as drawn).
+    pub fn type_of(&self, set: u32) -> Option<u32> {
+        let s = self.sets.get(&set)?;
+        if s.is_type() {
+            return Some(set);
+        }
+        s.base
+            .filter(|b| self.sets.get(b).is_some_and(ValueSet::is_type))
+    }
+
+    /// Whether a copy showing `set` has values of its own (on top of its type's).
+    pub fn has_own_values(&self, set: u32) -> bool {
+        self.sets
+            .get(&set)
+            .is_some_and(|s| !s.is_type() && !s.values.is_empty())
+    }
+
+    /// Every value a copy showing `set` is drawn with that the set or its type says (the
+    /// sketch says the rest): the type's, with the copy's own over them.
+    pub fn values_of(&self, set: u32) -> BTreeMap<VariableId, String> {
+        let Some(s) = self.sets.get(&set) else {
+            return BTreeMap::new();
+        };
+        let mut values = match self.type_of(set) {
+            Some(t) if t != set => self.sets[&t].values.clone(),
+            _ => BTreeMap::new(),
+        };
+        values.extend(s.values.iter().map(|(v, e)| (*v, e.clone())));
+        values
+    }
+
+    /// The own values (never a type) that change `base` by exactly `values`, if a copy
+    /// already has them. Two copies with the same changes to the same type show one set.
+    pub fn own_set_with(
+        &self,
+        base: Option<u32>,
+        values: &BTreeMap<VariableId, String>,
+    ) -> Option<u32> {
+        self.sets
+            .iter()
+            .find(|(id, s)| !s.is_type() && self.type_of(**id) == base && s.values == *values)
+            .map(|(id, _)| *id)
+    }
+
+    /// The order a new type goes in at: after every other.
+    pub fn next_type_order(&self) -> u32 {
+        self.sets
+            .values()
+            .filter(|s| s.is_type())
+            .map(|s| s.order + 1)
+            .max()
+            .unwrap_or(0)
     }
 
     /// An id no set has.
@@ -317,8 +402,8 @@ pub struct Instance {
     /// Mirrored across the block's vertical axis (before rotating).
     pub mirror: bool,
     pub layer: LayerId,
-    /// The [`ValueSet`] of a parametric block the copy shows ([`AS_DRAWN`] for the block as
-    /// it was drawn).
+    /// The [`ValueSet`] of a parametric block the copy shows: a type, or its own values
+    /// ([`AS_DRAWN`] for the block as it was drawn).
     pub set: u32,
 }
 

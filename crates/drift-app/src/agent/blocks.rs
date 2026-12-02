@@ -19,6 +19,8 @@ pub(super) fn label(a: &Value) -> &'static str {
         Some("place") => "place block",
         Some("set_values") => "set block values",
         Some("reset_values") => "reset block values",
+        Some("set_type") => "set block type",
+        Some("save_type") => "save block type",
         Some("explode") => "explode block",
         Some("from_group") => "block from group",
         _ => "blocks",
@@ -37,10 +39,12 @@ pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
         "place" => place(s, a),
         "set_values" => set_values(s, a),
         "reset_values" => reset_values(s, a),
+        "set_type" => set_type(s, a),
+        "save_type" => save_type(s, a),
         "explode" => explode(s, a),
         "from_group" => from_group(s, a),
         other => Err(format!(
-            "unknown op `{other}` (make, place, set_values, reset_values, explode or from_group)"
+            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode or from_group)"
         )),
     }
 }
@@ -58,33 +62,40 @@ pub(super) fn describe_copy(ed: &Editor, id: InstanceId) -> Value {
     // A parametric block's copy: what it is drawn with.
     if let Some(values) = copy_values(doc, i) {
         copy["values"] = values;
-        let failed = doc
-            .block(i.block)
+        let block = doc.block(i.block);
+        if let Some(ty) = block.and_then(|b| Some(&b.sets.get(&b.type_of(i.set)?)?.name)) {
+            copy["type"] = json!(ty);
+        }
+        if let Some(why) = block
             .and_then(|b| b.sets.get(&i.set))
-            .is_some_and(|s| s.failed);
-        if failed {
-            copy["values_failed"] = json!(
-                "the block can't be drawn with these values since it was last edited: the copy \
-                 keeps the shape it had"
-            );
+            .and_then(|s| s.failed.as_ref())
+        {
+            copy["values_failed"] = json!(format!(
+                "the block can't be drawn with these values since it or its type was last \
+                 edited ({why}): the copy keeps the shape it had"
+            ));
         }
     }
     copy
 }
 
 /// The variables of a parametric block as `copy` has them: each one's value as written, and
-/// whether it is the copy's own (not the block's). None for a plain block.
+/// whether it is the copy's own (not its type's or, with no type, the block's). None for a
+/// plain block.
 fn copy_values(doc: &drift_core::Document, copy: &drift_core::Instance) -> Option<Value> {
     let block = doc.block(copy.block)?;
     let sketch = block.sketch.as_ref()?;
-    let own = block.sets.get(&copy.set);
+    let drawn_with = block.values_of(copy.set);
+    let own = block.sets.get(&copy.set).filter(|s| !s.is_type());
     let values: serde_json::Map<String, Value> = sketch
         .variables()
         .map(|(id, v)| {
-            let mine = own.and_then(|s| s.values.get(&id));
             (
                 v.name.clone(),
-                json!({ "value": mine.unwrap_or(&v.expr), "own": mine.is_some() }),
+                json!({
+                    "value": drawn_with.get(&id).unwrap_or(&v.expr),
+                    "own": own.is_some_and(|s| s.values.contains_key(&id)),
+                }),
             )
         })
         .collect();
@@ -132,6 +143,7 @@ fn made(ed: &mut Editor, copy: InstanceId) -> Res {
     // What the block kept of how it was drawn: its copies can be given other values.
     if let Some(sketch) = &block.sketch {
         made["relations"] = json!(sketch.constraint_count());
+        made["types"] = block_types(block);
         made["variables"] = Value::Object(
             sketch
                 .variables()
@@ -216,6 +228,9 @@ fn place(s: &mut Session, a: &Value) -> Res {
             .map_err(|e| e.to_string())?;
         ed.commit("Edit block copy");
     }
+    if a.get("type").is_some() {
+        give_type(ed, [copy].into(), a)?;
+    }
     if a.get("values").is_some() {
         give_values(ed, [copy].into(), a)?;
     }
@@ -293,6 +308,86 @@ fn give_values(ed: &mut Editor, copies: BTreeSet<InstanceId>, a: &Value) -> Resu
             .map_err(|e| format!("{name} = {text}: {e}"))?;
     }
     Ok(())
+}
+
+/// `a.type` (a type's name, or null for none) as the type `copies` are of.
+fn give_type(ed: &mut Editor, copies: BTreeSet<InstanceId>, a: &Value) -> Result<(), String> {
+    ed.selection.clear();
+    ed.selected_instances = copies;
+    let block = ed
+        .picked_parametric_block()
+        .and_then(|b| ed.doc.block(b))
+        .ok_or("a type is of a parametric block: these aren't copies of one")?;
+    let ty = match a.get("type") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(block.type_named(name).ok_or_else(|| {
+            let names: Vec<&str> = block.types().iter().map(|(_, t)| t.name.as_str()).collect();
+            if names.is_empty() {
+                format!("{} has no types (save_type makes one)", block.name)
+            } else {
+                format!(
+                    "{} has no type `{name}` (it has: {})",
+                    block.name,
+                    names.join(", ")
+                )
+            }
+        })?),
+        Some(_) => return Err("`type` is a type's name, or null for none".into()),
+    };
+    ed.set_copy_type(ty).map_err(|e| e.to_string())
+}
+
+/// The copies become of a type of their block (without values of their own), or of none.
+fn set_type(s: &mut Session, a: &Value) -> Res {
+    let copies = copies_at(s, a)?;
+    if a.get("type").is_none() {
+        return Err("`type` is required: a type's name, or null for none".into());
+    }
+    let ed = &mut s.editor;
+    give_type(ed, copies.clone(), a)?;
+    let copies: Vec<Value> = copies.iter().map(|c| describe_copy(ed, *c)).collect();
+    Ok(json!({ "copies": copies }))
+}
+
+/// The first copy's values become a type called `name`, which the copies are then of.
+fn save_type(s: &mut Session, a: &Value) -> Res {
+    let copies = copies_at(s, a)?;
+    let name = args::str_(a, "name")?;
+    let ed = &mut s.editor;
+    ed.selection.clear();
+    ed.selected_instances = copies.clone();
+    ed.save_copy_as_type(name).map_err(|e| e.to_string())?;
+    let types = ed
+        .picked_parametric_block()
+        .and_then(|b| ed.doc.block(b))
+        .map(block_types);
+    let copies: Vec<Value> = copies.iter().map(|c| describe_copy(ed, *c)).collect();
+    Ok(json!({ "copies": copies, "types": types }))
+}
+
+/// A block's types, in order: each one's name and what it says each variable is.
+fn block_types(block: &drift_core::Block) -> Value {
+    let name_of = |v: &drift_core::VariableId| {
+        block
+            .sketch
+            .as_ref()
+            .and_then(|s| s.variable(*v))
+            .map(|x| x.name.clone())
+    };
+    json!(
+        block
+            .types()
+            .iter()
+            .map(|(_, t)| {
+                let values: serde_json::Map<String, Value> = t
+                    .values
+                    .iter()
+                    .filter_map(|(v, e)| Some((name_of(v)?, json!(e))))
+                    .collect();
+                json!({ "name": t.name, "values": values })
+            })
+            .collect::<Vec<_>>()
+    )
 }
 
 /// The Inspector's Values: copies of a parametric block drawn with values of their own.

@@ -33,6 +33,10 @@ impl DriftApp {
         if ctx.text_edit_focused() || self.text_was_focused {
             return;
         }
+        // The type picker has the keys while it is open (arrows, Enter, Esc).
+        if self.type_picker_open() {
+            return;
+        }
         // An open popup (a colour picker, a layer's line menu, a combo box or menu) closes
         // on Esc later in the frame without taking the key: that Esc only closes it, and
         // must not also clear the selection or cancel the tool.

@@ -1010,4 +1010,79 @@ mod tests {
             t.elapsed()
         );
     }
+
+    /// What the type picker lists and does: a row for each type and one for no type, with
+    /// what each would change on the copy; a ghost of the copy as another type; own values
+    /// that are another type's offered, never taken; one value reverted; and the copy's
+    /// type updated from the copy, which every copy of the type follows.
+    #[test]
+    fn the_type_picker_lists_previews_and_updates_types() {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        ed.place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
+        let copies: Vec<_> = ed.doc.instances().map(|(id, _)| id).collect();
+        let width = |ed: &crate::editor::Editor, copy| {
+            let b = ed.instance_bounds(copy);
+            (b.max.x - b.min.x) / INCH
+        };
+        // (The second queen is picked, as the one just placed.)
+        let rows = ed.type_rows();
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Full", "Queen", "King", "California King", ""]);
+        assert!(rows[4].id.is_none());
+        let current: Vec<bool> = rows.iter().map(|r| r.current).collect();
+        assert_eq!(current, [false, true, false, false, false]);
+        assert_eq!((rows[1].copies, rows[1].own), (2, 0));
+        assert!(rows[1].values.iter().all(|v| !v.differs));
+        // A king differs from a queen in width alone; a California king in both.
+        let differs = |r: &crate::parametric::TypeRow| -> Vec<String> {
+            r.values
+                .iter()
+                .filter(|v| v.differs)
+                .map(|v| v.name.clone())
+                .collect()
+        };
+        assert_eq!(differs(&rows[2]), ["Width"]);
+        assert_eq!(differs(&rows[3]), ["Width", "Length"]);
+        // The ghost: the picked copy's curves as a king, and nothing for its own type.
+        let king = rows[2].id;
+        let ghost = ed.type_preview(king);
+        assert_eq!(ghost.len(), ed.doc.block(block).unwrap().items.len());
+        assert!(ed.type_preview(rows[1].id).is_empty());
+        assert_eq!(
+            ed.history.undo_label(),
+            Some("Place block"),
+            "a ghost changes nothing"
+        );
+        // The king's width typed on the queen: still a queen, with the king offered.
+        let var = ed
+            .copy_values()
+            .into_iter()
+            .find(|v| v.name == "Width")
+            .expect("Width");
+        assert_eq!(ed.copy_matches_type(), None);
+        ed.set_copy_value(var.variable, "76 in").unwrap();
+        assert_eq!(ed.copy_type().unwrap().name, "Queen");
+        assert_eq!(ed.copy_matches_type(), king);
+        // One value reverted: the copy follows its type again.
+        ed.revert_copy_value(var.variable).unwrap();
+        assert!(!ed.copy_type().unwrap().own);
+        assert!((width(&ed, copies[1]) - 60.0).abs() < 1e-6);
+        // The type updated from the copy: one step, and the other queen follows.
+        ed.set_copy_value(var.variable, "62 in").unwrap();
+        assert!(ed.update_type_from_copy().is_ok());
+        assert_eq!(ed.history.undo_label(), Some("Update type"));
+        let t = ed.copy_type().unwrap();
+        assert!(t.name == "Queen" && !t.own);
+        assert!((width(&ed, copies[0]) - 62.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1]) - 62.0).abs() < 1e-6);
+        ed.undo();
+        assert!((width(&ed, copies[0]) - 60.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1]) - 62.0).abs() < 1e-6);
+        assert!(ed.copy_type().unwrap().own);
+        // A copy with no values of its own has nothing to update its type from.
+        ed.reset_copy_values();
+        assert!(ed.update_type_from_copy().is_err());
+    }
 }

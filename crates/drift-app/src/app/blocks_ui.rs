@@ -27,6 +27,18 @@ fn paint_block(
     items: &[drift_core::BlockItem],
     color: egui::Color32,
 ) {
+    paint_block_fit(painter, rect, items, color, None);
+}
+
+/// A block's curves in `rect`, at the scale that fits something `extent` across (its own
+/// extent, with none): outlines side by side at one scale show their sizes.
+pub(crate) fn paint_block_fit(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    items: &[drift_core::BlockItem],
+    color: egui::Color32,
+    extent: Option<f64>,
+) {
     let mut b = drift_core::Bounds::EMPTY;
     for item in items {
         let s = item.shape.bounds();
@@ -36,7 +48,9 @@ fn paint_block(
     if b.is_empty() {
         return;
     }
-    let extent = (b.max - b.min).max_element().max(1e-9);
+    let extent = extent
+        .unwrap_or_else(|| (b.max - b.min).max_element())
+        .max(1e-9);
     let scale = rect.width().min(rect.height()) as f64 / extent;
     let c = b.center();
     let to = |p: DVec2| {
@@ -852,63 +866,38 @@ impl DriftApp {
             .copy_type()
             .filter(|t| !t.mixed && t.id.is_some());
         let heading = match (&ty, own) {
-            (Some(t), true) => format!("Values · {} · changed", t.name),
-            (Some(t), false) => format!("Values · {}", t.name),
+            (Some(_), _) => "Values".to_owned(),
             (None, true) => "Values · custom".to_owned(),
             (None, false) => "Values".to_owned(),
         };
         theme::section(ui, &heading);
         let now = ui.input(|i| i.time);
-        // The Type row: the block's types, and which the copies are of.
-        let copy_type = self.drawing.editor.copy_type();
-        let types: Vec<(u32, String)> = self
-            .drawing
-            .editor
-            .picked_parametric_block()
-            .and_then(|b| self.drawing.editor.doc.block(b))
-            .map(|b| {
-                b.types()
-                    .into_iter()
-                    .map(|(id, t)| (id, t.name.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut pick = None;
-        if let Some(t) = copy_type.as_ref().filter(|_| !types.is_empty()) {
-            let shown = match t.id {
-                _ if t.mixed => "Varies",
-                Some(_) => t.name.as_str(),
-                None => "No type",
-            };
+        // The Type row: the copies' type, and the way into the type picker.
+        if let Some(caption) = self.type_caption() {
+            let mut open = None;
             theme::row(ui, "Type", |ui| {
-                egui::ComboBox::from_id_salt("copy_type")
-                    .icon(crate::theme::combo_icon)
-                    .selected_text(shown)
-                    .width(ui.available_width())
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for (id, name) in &types {
-                            let on = !t.mixed && t.id == Some(*id);
-                            if ui.selectable_label(on, name).clicked() {
-                                pick = Some(Some(*id));
-                            }
-                        }
-                        ui.separator();
-                        if ui
-                            .selectable_label(!t.mixed && t.id.is_none(), "No type")
-                            .on_hover_text("The block as it is drawn")
-                            .clicked()
-                        {
-                            pick = Some(None);
-                        }
-                    })
-                    .response
+                let button = ui
+                    .add_sized(
+                        [ui.available_width(), ui.spacing().interact_size.y],
+                        egui::Button::new(caption).truncate(),
+                    )
                     .on_hover_text(
-                        "The block's types. Pick one, or type values below to change this \
-                         copy alone",
+                        "The copy's type. Pick another of the block's types, or save these \
+                         values as one",
                     );
+                if button.clicked() {
+                    open = Some(button.rect.left_bottom() + egui::vec2(0.0, 4.0));
+                }
             });
+            if let Some(at) = open {
+                if self.type_picker_open() {
+                    self.drawing.type_picker = None;
+                } else {
+                    self.open_type_picker(at);
+                }
+            }
         }
+        let mut revert = None;
         let mut set = None;
         for v in &values {
             let kept = egui::Id::new(("copy_value_typed", v.variable.0));
@@ -944,6 +933,38 @@ impl DriftApp {
                 {
                     set = Some((v.variable, typed.clone(), v.name.clone()));
                 }
+                // The copy's own value: back to its type's.
+                if v.own {
+                    let spot = egui::Rect::from_center_size(
+                        egui::pos2(field.rect.right() - 12.0, field.rect.center().y),
+                        egui::Vec2::splat(18.0),
+                    );
+                    let back = ui
+                        .interact(
+                            spot,
+                            ui.id().with(("revert_value", v.variable.0)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text("The copy's own value: back to its type's");
+                    let name = v.name.clone();
+                    back.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!("Revert {name}"),
+                        )
+                    });
+                    let n = theme::neutrals(ui.visuals().dark_mode);
+                    crate::icons::glyph(
+                        ui.painter(),
+                        spot.shrink(3.0),
+                        crate::icons::Glyph::Reset,
+                        if back.hovered() { n.text } else { n.secondary },
+                    );
+                    if back.clicked() {
+                        revert = Some((v.variable, v.name.clone()));
+                    }
+                }
             });
         }
         if self.drawing.editor.copy_values_failed() {
@@ -966,10 +987,10 @@ impl DriftApp {
         {
             self.set_status(format!("Can't set {name}: {e}"), true, now);
         }
-        if let Some(ty) = pick
-            && let Err(e) = self.drawing.editor.set_copy_type(ty)
+        if let Some((variable, name)) = revert
+            && let Err(e) = self.drawing.editor.revert_copy_value(variable)
         {
-            self.set_status(format!("Can't change the type: {e}"), true, now);
+            self.set_status(format!("Can't revert {name}: {e}"), true, now);
         }
     }
 

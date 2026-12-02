@@ -734,6 +734,8 @@ pub fn localized(block: &Block, units: Units) -> Block {
     let literal = |doc: &Document, id: VariableId| -> Option<String> {
         let kind = doc.variable(id)?.kind;
         let value = drift_core::params::evaluate(doc).value(doc, id)?.ok()?;
+        // (76 in is 1930.3999999999999 mm in binary: written as the 1930.4 it is.)
+        let value = (value * 1e6).round() / 1e6;
         Some(units.literal(kind, value))
     };
     for set in block.sets.values_mut() {

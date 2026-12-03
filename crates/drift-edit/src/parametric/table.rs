@@ -150,7 +150,7 @@ impl Editor {
                             set.values
                                 .get(v)
                                 .or_else(|| plain.get(v))
-                                .cloned()
+                                .map(|e| drift_core::units::tidy_expression(e))
                                 .unwrap_or_default()
                         })
                         .collect(),

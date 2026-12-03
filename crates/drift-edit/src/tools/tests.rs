@@ -7271,7 +7271,7 @@ fn boxes_pick_text_and_hand_annotations_to_the_app() {
     assert!(ed.selection.contains(&line));
     assert_eq!(ed.selected_texts, [text].into());
     let b = ed.out.box_pick.take().expect("the box, for the app");
-    assert!(!b.crossing && !b.add);
+    assert!(!b.crossing && b.mode == crate::picks::BoxMode::Replace);
     // A window round only part of the text doesn't take it; a crossing box does.
     let o = ed.text_outline(text).unwrap().bounds;
     let mid = (o.min + o.max) * 0.5;

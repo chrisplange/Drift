@@ -222,12 +222,13 @@ impl DriftApp {
                     *name = var.name.clone();
                 }
                 ui.label(egui::RichText::new("=").weak());
+                let shown = drift_core::units::tidy_expression(&var.expr);
                 let expr = self
                     .drawing
                     .params
                     .expr_text
                     .entry(*id)
-                    .or_insert_with(|| var.expr.clone());
+                    .or_insert_with(|| shown.clone());
                 value_left = ui.cursor().left();
                 let room = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
                 let r = crate::theme::field(
@@ -240,13 +241,13 @@ impl DriftApp {
                     let text = std::mem::take(expr);
                     self.drawing.params.expr_text.remove(id);
                     if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && text.trim() != var.expr
+                        && text.trim() != shown
                         && let Err(e) = self.drawing.editor.set_variable(*id, &text)
                     {
                         status = Some(format!("Can't set {}: {e}", var.name));
                     }
                 } else if !r.has_focus() {
-                    *expr = var.expr.clone();
+                    *expr = shown;
                 }
                 if crate::theme::delete_button(ui, "Delete variable", "Delete variable").clicked() {
                     remove = Some(*id);
@@ -332,21 +333,30 @@ impl DriftApp {
             Some((v, lo, hi)) if v == id => (lo, hi),
             _ => slider_range(kind, value),
         };
-        let mut v = value;
+        // In the drawing's unit, so it stops at round numbers of what is shown.
+        let unit = match kind {
+            Kind::Length => self.drawing.editor.doc.units().length.mm_per_unit(),
+            _ => 1.0,
+        };
+        let mut v = value / unit;
         let width = ui.spacing().slider_width;
         ui.spacing_mut().slider_width = ui.available_width();
         let r = crate::theme::slider_bare(
             ui,
-            egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Always),
+            egui::Slider::new(&mut v, lo / unit..=hi / unit).clamping(egui::SliderClamping::Always),
         );
         ui.spacing_mut().slider_width = width;
-        let at = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+        let at = if hi > lo {
+            (v * unit - lo) / (hi - lo)
+        } else {
+            0.0
+        };
         crate::theme::paint_slider(ui, &r, at as f32);
         if r.drag_started() {
             self.drawing.params.slider_range = Some((id, lo, hi));
         }
-        if r.changed() && v != value {
-            self.drawing.editor.scrub_variable(id, v);
+        if r.changed() && v != value / unit {
+            self.drawing.editor.scrub_variable(id, v * unit);
         }
         if !r.dragged() && self.drawing.editor.is_scrubbing() {
             self.drawing.editor.end_scrub();

@@ -2116,7 +2116,7 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Click / drag",
                 "Select, or box-select (right: window, left: crossing); Shift adds (the last \
-                 picked is active), Ctrl toggles",
+                 picked is active), Ctrl toggles (a whole box too)",
             ),
             (
                 "Tab",

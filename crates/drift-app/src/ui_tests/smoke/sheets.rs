@@ -355,6 +355,43 @@ fn smoke_sheet_several_views_move_together() {
     let from = egui::pos2(a.x - 60.0, a.y - 60.0).max(rect.min + egui::vec2(4.0, 4.0));
     drag_steps(&mut h, from, b + egui::vec2(60.0, 60.0), 4, None);
     assert_eq!(picked(&h), [1, 2].into(), "the box");
+    // #614: with Ctrl, a box over B (and not A) lets it go, then picks it again; Shift only
+    // adds; a plain one replaces.
+    let mid = f32::midpoint(a.x, b.x);
+    let round_b = [egui::pos2(mid, b.y - 60.0), b + egui::vec2(60.0, 60.0)];
+    let mut boxed = |m: EguiModifiers, from: Pos2, to: Pos2| {
+        h.event(Event::ModifiersChanged(m));
+        drag_steps(&mut h, from, to, 4, None);
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+        h.run();
+        picked(&h)
+    };
+    let [lo, hi] = round_b;
+    assert_eq!(boxed(EguiModifiers::COMMAND, lo, hi), [1].into());
+    assert_eq!(boxed(EguiModifiers::COMMAND, lo, hi), [1, 2].into());
+    assert_eq!(boxed(EguiModifiers::SHIFT, lo, hi), [1, 2].into());
+    assert_eq!(boxed(EguiModifiers::NONE, lo, hi), [2].into());
+    assert_eq!(
+        boxed(EguiModifiers::COMMAND, from, hi),
+        [1].into(),
+        "B let go, A picked"
+    );
+    assert_eq!(
+        boxed(EguiModifiers::COMMAND, from, hi),
+        [2].into(),
+        "and back"
+    );
+    // A crossing box (from above B to its middle) touches the view that fills the paper
+    // too: it and B swap, and swap back.
+    let above = egui::pos2(hi.x, lo.y);
+    let into = egui::pos2(mid, b.y);
+    assert_eq!(boxed(EguiModifiers::COMMAND, above, into), [0].into());
+    assert_eq!(boxed(EguiModifiers::COMMAND, above, into), [2].into());
+    assert_eq!(
+        boxed(EguiModifiers::COMMAND, lo, hi),
+        [].into(),
+        "none left"
+    );
     h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
     h.run();
     assert_eq!(picked(&h), [0, 1, 2].into(), "Select all");

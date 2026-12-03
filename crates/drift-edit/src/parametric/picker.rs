@@ -3,6 +3,7 @@
 //! the picker's own commands on top of the type model's.
 
 use drift_core::SketchItem;
+use drift_core::units::tidy_expression;
 
 use super::*;
 
@@ -116,8 +117,8 @@ impl Editor {
                         Some(TypeValue {
                             variable: *v,
                             name: sketch.variable(*v)?.name.clone(),
-                            text: text.clone(),
-                            now: was.clone(),
+                            text: tidy_expression(text),
+                            now: tidy_expression(was),
                             differs: !same(
                                 all_numbers.get(v).copied().flatten(),
                                 now_numbers.get(v).copied().flatten(),

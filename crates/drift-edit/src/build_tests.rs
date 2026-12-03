@@ -323,6 +323,41 @@ fn face_poche_and_centreline_clicks_pick_the_same() {
     }
 }
 
+/// #614: a Ctrl box that lets go of the clicked segment's wall forgets the segment for good; one
+/// over another wall, and a Shift box, keep it.
+#[test]
+fn a_ctrl_box_that_unpicks_the_wall_forgets_its_segment() {
+    let boxed = |ed: &mut Editor, from: DVec2, to: DVec2, mods: Modifiers| {
+        let mut tool = ToolKind::Select.create();
+        let (from, to) = (Pointer::new(from, 5.0), Pointer::new(to, 5.0));
+        tool.handle(Input::DragStart(from, mods), ed);
+        tool.handle(Input::Drag(to), ed);
+        tool.handle(Input::DragEnd(to, mods), ed);
+        ed.sync();
+    };
+    // Crossing, from outside over part of the L's second segment.
+    let (from, to) = (v(4600.0, 2600.0), v(3700.0, 2200.0));
+    for at in [FACE, POCHE, CENTRE] {
+        let (mut ed, l, ..) = l_and_t();
+        click(&mut ed, at, PLAIN);
+        assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}");
+        boxed(&mut ed, EMPTY, EMPTY + v(500.0, 500.0), CTRL);
+        assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}: a box elsewhere");
+        boxed(&mut ed, from, to, SHIFT);
+        assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}: Shift keeps it");
+        boxed(&mut ed, from, to, CTRL);
+        assert!(!ed.selected_walls().contains(&l), "{at}");
+        assert_eq!(ed.picked_seg(), None, "{at}");
+        boxed(&mut ed, from, to, CTRL);
+        assert!(ed.selected_walls().contains(&l), "{at}: picked again");
+        assert_eq!(ed.picked_seg(), None, "{at}: with no segment");
+        // A plain box forgets it too.
+        click(&mut ed, at, PLAIN);
+        boxed(&mut ed, from, to, PLAIN);
+        assert_eq!(ed.picked_seg(), None, "{at}");
+    }
+}
+
 #[test]
 fn an_end_picks_its_segment() {
     let (mut ed, l, ..) = l_and_t();
@@ -510,6 +545,15 @@ fn a_wall_or_opening_partly_on_a_locked_layer_picks_and_unpicks() {
         click(&mut ed, at, CTRL);
         assert!(ed.selection.is_empty(), "{at}");
         assert_eq!(ed.picked_seg(), None, "{at}");
+        // A Ctrl box lets it go as well (#614).
+        click(&mut ed, at, PLAIN);
+        let (from, to) = (v(4600.0, 2600.0), v(3700.0, 2200.0));
+        let (from, to) = (Pointer::new(from, 5.0), Pointer::new(to, 5.0));
+        let mut tool = ToolKind::Select.create();
+        tool.handle(Input::DragStart(from, CTRL), &mut ed);
+        tool.handle(Input::DragEnd(to, CTRL), &mut ed);
+        ed.sync();
+        assert!(ed.selection.is_empty(), "{at}: {:?}", ed.selection);
     }
     let at = a.lerp(b, 0.3);
     click(&mut ed, at, PLAIN);

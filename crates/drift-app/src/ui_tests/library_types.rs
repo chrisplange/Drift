@@ -1,6 +1,6 @@
 //! The library's parametric families in the app (#610): a size's tile places a copy of the
-//! family's block showing that type, the Blocks panel lists the block's types, and the
-//! Inspector shows a copy's type and switches it.
+//! family's block showing that type, Space steps through the block's types while placing,
+//! and the Inspector shows a copy's type and switches it.
 
 use drift_core::blocks::AS_DRAWN;
 use drift_edit::library::{self, Category};
@@ -47,30 +47,21 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
         .collect();
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].1.set, queen);
-    // The block's row in the panel lists its types; one of them picked places that type.
+    // Still placing queens. Space steps to the block's next type, round through no type to
+    // the first again.
     h.run();
-    for name in ["Full", "Queen", "King", "California King"] {
-        assert!(
-            h.query_by_label(&format!("Bed – Two Pillows – {name}"))
-                .is_some(),
-            "{name} isn't listed"
-        );
-    }
-    h.get_by_label("Bed – Two Pillows – King").click();
-    h.run();
-    let ed = &h.state().drawing.editor;
-    assert_eq!(ed.place_block, Some(block));
-    assert_eq!(bed.sets[&ed.place_set].name, "King");
-    save_png("drift_ui_library_types_panel.png", &mut h);
-    // Space steps to the block's next type, round through no type to the first again.
+    assert_eq!(h.state().drawing.editor.place_block, Some(block));
     let placing = |h: &Harness<'_, DriftApp>| -> Option<String> {
         let ed = &h.state().drawing.editor;
         let b = ed.doc.block(ed.place_block?)?;
         b.sets.get(&ed.place_set).map(|s| s.name.clone())
     };
-    h.key_press(Key::Space);
-    h.run();
-    assert_eq!(placing(&h).as_deref(), Some("California King"));
+    assert_eq!(placing(&h).as_deref(), Some("Queen"));
+    for name in ["King", "California King"] {
+        h.key_press(Key::Space);
+        h.run();
+        assert_eq!(placing(&h).as_deref(), Some(name));
+    }
     // (Past the metric sizes, which come after the drawing's own.)
     for _ in 0..4 {
         h.key_press(Key::Space);
@@ -84,13 +75,6 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     h.run();
     assert_eq!(placing(&h).as_deref(), Some("Full"));
     assert_eq!(h.state().tool.kind(), ToolKind::Block);
-    // The block's own row places the type it was last placed as.
-    h.key_press(Key::Escape);
-    h.run();
-    h.get_by_label("Bed – Two Pillows").click();
-    h.run();
-    assert_eq!(h.state().tool.kind(), ToolKind::Block);
-    assert_eq!(placing(&h).as_deref(), Some("Full"));
     h.key_press(Key::Escape);
     h.run();
     // The copy, picked: the Inspector's Type field shows Queen, and opens the picker.
@@ -242,4 +226,38 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     // Its copy became what the picker offered: the block's first other type.
     assert_eq!(shown_type(&h), Some(("Full".into(), false)));
     assert!((width(&h) - 54.0).abs() < 1e-6, "{}", width(&h));
+}
+
+/// A right-click while placing a block ends the placement, as Esc does: nothing is placed,
+/// and the Select tool is in hand.
+#[test]
+fn a_right_click_ends_placing_a_block() {
+    let Some(mut h) = harness() else { return };
+    let queen = library::all()
+        .iter()
+        .find(|e| e.name == "Bed – Queen")
+        .expect("a queen bed");
+    let (block, set) = h.state_mut().drawing.editor.library_type(queen);
+    h.state_mut().start_placing_type(block, set);
+    h.run();
+    click_world(&mut h, DVec2::ZERO);
+    assert_eq!(h.state().tool.kind(), ToolKind::Block);
+    assert_eq!(h.state().drawing.editor.doc.instances().count(), 1);
+    let at = screen(&h, DVec2::new(40.0, 30.0));
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: EguiModifiers::NONE,
+        });
+        h.run();
+    }
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert_eq!(h.state().drawing.editor.doc.instances().count(), 1);
+    // (And no menu opened for it.)
+    assert!(!egui::Popup::is_any_open(&h.ctx));
 }

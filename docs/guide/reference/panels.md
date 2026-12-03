@@ -188,14 +188,13 @@ alignment). Its actions (**Fit scale to frame**, **Fill drawing area**, **Move t
 
 - **New block** (a name and **Make**), when something is picked. **Make** then asks for
   the base point: click a snap point, or press Enter for the middle.
-- A search field, over the drawing's blocks and the whole library.
-- **In the drawing:** the drawing's blocks, a thumbnail of each and how many copies are
-  placed. Click a block to place copies; right-click it to rename it, select its copies,
-  set its base point, mark it as a **Blender profile**, or delete it. **Purge unused**
-  deletes the blocks with no copies.
+- A search field, over the whole library.
 - **Library:** a category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
   **Laundry and utility**, or all of them), its families and their sizes as tiles. Click a
   tile to add that block (once) and place copies; a tile already in the drawing is
   outlined. **Add all** adds every block shown without placing them.
+
+A block's name, base point, **Blender profile** mark and **Select all copies** are in the
+**Inspector**, with a copy of it picked.
 
 See [Blocks](../tutorials/07-blocks.md).

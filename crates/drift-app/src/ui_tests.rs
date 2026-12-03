@@ -4052,37 +4052,6 @@ fn f2_renames_the_picked_blocks_copies() {
 }
 
 #[test]
-fn a_blocks_menu_stays_open_while_its_name_is_typed() {
-    let Some(mut h) = harness() else { return };
-    let block = table_block(&mut h);
-    // Nothing picked, so the only name field is the menu's.
-    h.state_mut().drawing.editor.selected_instances.clear();
-    h.state_mut().show_panel(Panel::Blocks);
-    h.run();
-    // Right-click the block's row, then click into the menu's Name field (#130).
-    h.get_by_label("Table").click_secondary();
-    h.run();
-    let field = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
-        n.role() == egui::accesskit::Role::TextInput && n.value().as_deref() == Some("Table")
-    };
-    h.get_by(field).click();
-    h.run();
-    assert!(
-        h.query_by_label("Delete block and copies").is_some(),
-        "the menu stays open"
-    );
-    h.get_by(field).type_text(" 2");
-    h.run();
-    h.key_press(Key::Enter);
-    h.run();
-    h.run();
-    assert_eq!(
-        h.state().drawing.editor.doc.block(block).unwrap().name,
-        "Table 2"
-    );
-}
-
-#[test]
 fn a_blocks_base_point_is_picked_when_made_and_set_later() {
     let Some(mut h) = harness() else { return };
     // A 400 square, picked.
@@ -4254,13 +4223,6 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
         Some("Mark as Blender profile")
     );
     save_png("drift_ui_blender_profile_inspector.png", &mut h);
-    // The Blocks panel says so.
-    h.state_mut().show_panel(Panel::Blocks);
-    h.run();
-    assert!(
-        h.query_by_label_contains("1 copy · Blender profile")
-            .is_some()
-    );
     // In block coordinates, in metres, whatever the copy's placement.
     let text = h.state().profiles_text().expect("a profile");
     let file = drift_io::profiles::parse(&text).unwrap();

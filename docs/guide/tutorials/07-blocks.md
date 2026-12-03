@@ -32,11 +32,10 @@ in the office). One turns into the other, see [Groups and blocks](#groups-and-bl
 Open the **Blocks** panel (the cube icon, at the end of the panel tabs). Under **Library**,
 pick a category: **Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**, or **Laundry
 and utility**. Each family (**Door – Single Swing**, **Base Cabinet**, **Bed**…) shows its
-standard US sizes as tiles. The search field at the top searches every category, and the
-drawing's own blocks: try `queen` or `36 door`.
+standard US sizes as tiles. The search field at the top searches every category: try `queen` or
+`36 door`.
 
-Nothing is added to the drawing until you use it, so the list of the drawing's blocks
-stays short. **Add all** adds every block shown without placing them.
+Nothing is added to the drawing until you use it. **Add all** adds every block shown without placing them.
 
 The blocks are drawn to real sizes and clearances in plan, legible at 1/4" = 1'-0".
 Swings, glass and bedding are thin lines; wall cabinets and door heads are hidden lines;
@@ -49,15 +48,11 @@ countertops and vanity tops have a light fill.
    pointer, snapping by its base point.
 2. Click the middle of the top wall to place it. The tool keeps going, so you can place
    more.
-3. Search `desk`, and click **Desk – 48" × 24"** (a tile, or the row once it's in the
-   drawing). Before you click to place it against the right wall, press R to turn it 90°.
+3. Search `desk`, and click the **Desk – 48" × 24"** tile. Before you click to place it against the right wall, press R to turn it 90°.
    Press R again for each further quarter turn, and X to mirror it.
 4. Place a **Chair – Desk** at the desk, a **Dresser**, a **Door – Single Swing – 32"** and a
    **Window – Double Hung – 36"** the same way.
-5. Press Esc to finish.
-
-The panel lists how many copies of each block are placed. **Purge unused** deletes the
-blocks that have none (Ctrl+Z brings them back).
+5. Press Esc, or right-click, to finish.
 
 ### Base points
 
@@ -125,7 +120,7 @@ copy.
 ### Set base point
 
 To change a block's base point later, pick a copy and click **Set base point** in the
-**Inspector** (or right-click the block in the **Blocks** panel). The copy's current base
+**Inspector**. The copy's current base
 point shows as a small cross. Click the new one, on any snap point of the copy: an end, a
 corner, a middle or a centre. Enter puts it in the middle of the block.
 
@@ -154,8 +149,8 @@ Relations, dimensions and notes don't go into a block; Drift says how many were 
 Undo and Redo step back into the edit. Saving (and autosave), printing and export while you
 edit treat the block as finished, and you keep editing.
 
-Right-click a block in the **Blocks** panel to rename it (or pick a copy and press F2), select its copies or delete it.
-Deleting a block deletes its copies.
+To rename a block, pick a copy and press F2 (or type in the **Inspector**'s **Name**
+field). **Select all copies** in the **Inspector** picks every copy of it.
 
 ## Groups and blocks
 

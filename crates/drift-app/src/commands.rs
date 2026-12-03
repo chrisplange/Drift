@@ -2138,8 +2138,8 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Right-click",
-                "In a drawing tool, finish (as Enter does); in Select, the canvas menu; in a \
-                 move or rotate, cancel",
+                "In a drawing tool, finish (as Enter does); while placing a block, end the \
+                 placement; in Select, the canvas menu; in a move or rotate, cancel",
             ),
         ],
     ),

@@ -406,9 +406,6 @@ struct Drawing {
     renaming: Option<app::rename_ui::Renaming>,
     /// The type picker of the picked copies' block, while open.
     type_picker: Option<app::type_picker::TypePicker>,
-    /// The type each block was last placed as: what its own row in the Blocks panel
-    /// places again.
-    last_types: std::collections::HashMap<drift_core::BlockId, u32>,
     /// The types table of a parametric block, while its window is open.
     types_table: Option<app::types_table::TypesTable>,
     /// The report of the last import, until it is closed.
@@ -582,7 +579,6 @@ impl Drawing {
             renaming: None,
             type_picker: None,
             types_table: None,
-            last_types: Default::default(),
             import_report: None,
             sketch_check: None,
             temp_dims: Default::default(),

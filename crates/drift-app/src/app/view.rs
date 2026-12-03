@@ -1314,6 +1314,9 @@ impl DriftApp {
             if self.tool.is_modal() {
                 // Right-click cancels a grab, as in Blender.
                 self.tool_cancel();
+            } else if self.tool.kind() == ToolKind::Block {
+                // Placing a block has nothing to finish: a right-click ends it, as Esc does.
+                self.set_tool(ToolKind::Select);
             } else {
                 self.with_tool(|tool, ed| tool.secondary_click(ed));
             }

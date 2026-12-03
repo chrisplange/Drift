@@ -10,16 +10,6 @@ const PROFILE_HINT: &str = "Saving writes the block's curves, from its base poin
     profiles file beside the drawing, for the Drift Profiles add-on to sweep or lathe in \
     Blender. Blender updates each time you save";
 
-/// A block's thumbnail: its curves fitted into `size`.
-fn thumbnail(ui: &mut egui::Ui, items: &[drift_core::BlockItem], size: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let visuals = ui.visuals();
-    ui.painter()
-        .rect_filled(rect, theme::radius::CONTROL, visuals.extreme_bg_color);
-    paint_block(ui.painter(), rect.shrink(5.0), items, visuals.text_color());
-    response
-}
-
 /// A block's curves fitted into `rect`.
 fn paint_block(
     painter: &egui::Painter,
@@ -130,24 +120,10 @@ fn library_tile(
 }
 
 impl DriftApp {
-    /// Pick a block to place: the Place block tool, with that block, as the type it was
-    /// last placed as (while the block still has it; else as drawn).
-    pub(crate) fn start_placing(&mut self, block: BlockId) {
-        let last = self.drawing.last_types.get(&block).copied();
-        let set = last
-            .filter(|set| {
-                let b = self.drawing.editor.doc.block(block);
-                b.is_some_and(|b| b.sets.get(set).is_some_and(drift_core::ValueSet::is_type))
-            })
-            .unwrap_or(drift_core::blocks::AS_DRAWN);
-        self.start_placing_type(block, set);
-    }
-
-    /// Space in the Place block tool stepped to the block's next type: it is remembered,
-    /// and said.
+    /// Space in the Place block tool stepped to the block's next type: it is said.
     pub(crate) fn placing_type_stepped(&mut self, now: f64) {
         let ed = &self.drawing.editor;
-        let Some((id, block)) = ed.place_block.and_then(|b| Some((b, ed.doc.block(b)?))) else {
+        let Some(block) = ed.place_block.and_then(|b| ed.doc.block(b)) else {
             return;
         };
         let set = ed.place_set;
@@ -157,7 +133,6 @@ impl DriftApp {
             .map_or("No type", |s| s.name.as_str())
             .to_owned();
         let said = format!("{} · {name} (Space: next type)", block.name);
-        self.drawing.last_types.insert(id, set);
         self.set_status(said, false, now);
     }
 
@@ -165,7 +140,6 @@ impl DriftApp {
     pub(crate) fn start_placing_type(&mut self, block: BlockId, set: u32) {
         self.drawing.editor.place_block = Some(block);
         self.drawing.editor.place_set = set;
-        self.drawing.last_types.insert(block, set);
         self.set_tool(ToolKind::Block);
     }
 
@@ -221,21 +195,6 @@ impl DriftApp {
         );
     }
 
-    /// A copy of `block` to pick its base point on: a picked one, else the first.
-    fn copy_of(&self, block: BlockId) -> Option<drift_core::InstanceId> {
-        let copies = || {
-            self.drawing
-                .editor
-                .doc
-                .instances()
-                .filter(move |(_, i)| i.block == block)
-                .map(|(id, _)| id)
-        };
-        copies()
-            .find(|id| self.drawing.editor.selected_instances.contains(id))
-            .or_else(|| copies().next())
-    }
-
     /// The Blocks tab.
     pub(crate) fn blocks_panel(&mut self, ui: &mut egui::Ui) {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -252,7 +211,6 @@ impl DriftApp {
             .blocks()
             .map(|(id, b)| (id, b.clone()))
             .collect();
-        let counts = self.drawing.editor.copy_counts();
         if !self.drawing.editor.selection.is_empty() {
             theme::section(ui, "New block");
             ui.horizontal(|ui| {
@@ -277,272 +235,8 @@ impl DriftApp {
         }
         ui.add_space(4.0);
         let width = ui.available_width();
-        theme::search_field(
-            ui,
-            &mut self.block_search,
-            "Search blocks and the library",
-            width,
-        );
+        theme::search_field(ui, &mut self.block_search, "Search the library", width);
         let search = self.block_search.trim().to_owned();
-        let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
-        let shown: Vec<&(BlockId, drift_core::Block)> = blocks
-            .iter()
-            .filter(|(_, b)| {
-                let name = b.name.to_lowercase();
-                words.iter().all(|w| name.contains(w.as_str()))
-            })
-            .collect();
-        let unused = blocks
-            .iter()
-            .filter(|(id, _)| counts.get(id).copied().unwrap_or(0) == 0)
-            .count();
-        theme::section(
-            ui,
-            &if shown.len() == blocks.len() {
-                format!("In the drawing · {}", blocks.len())
-            } else {
-                format!("In the drawing · {} of {}", shown.len(), blocks.len())
-            },
-        );
-        if blocks.is_empty() {
-            ui.label(
-                egui::RichText::new(
-                    "A block is drawn once and placed many times: edit it and every copy \
-                     updates. Select geometry and make one, or pick one from the library \
-                     below.",
-                )
-                .weak(),
-            );
-        }
-        let mut place = None;
-        let mut place_type = None;
-        let mut types = None;
-        let mut delete = None;
-        let mut rename = None;
-        let mut base_point = None;
-        let mut profile = None;
-        for (id, block) in shown {
-            let placed =
-                self.tool.kind() == ToolKind::Block && self.drawing.editor.place_block == Some(*id);
-            // (One of its types being placed is marked on that type's row, under it.)
-            let placing = placed
-                .then(|| block.type_of(self.drawing.editor.place_set))
-                .flatten();
-            let picked = placed && placing.is_none();
-            // (Filled in once it is known whether the pointer is on the row.)
-            let backdrop = ui.painter().add(egui::Shape::Noop);
-            let row = egui::Frame::new()
-                .inner_margin(egui::Margin::same(4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let thumb = thumbnail(ui, &block.items, 40.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add_space(3.0);
-                            let mut name = egui::RichText::new(&block.name);
-                            if picked {
-                                name = name.family(theme::bold());
-                            }
-                            if ui
-                                .add(
-                                    egui::Label::new(name)
-                                        .sense(egui::Sense::click())
-                                        .truncate(),
-                                )
-                                .clicked()
-                            {
-                                place = Some(*id);
-                            }
-                            let n = counts.get(id).copied().unwrap_or(0);
-                            let copies = match n {
-                                0 => "Not placed".to_owned(),
-                                1 => "1 copy".to_owned(),
-                                n => format!("{n} copies"),
-                            };
-                            let copies = match block.types().len() {
-                                0 => copies,
-                                1 => format!("{copies} · 1 type"),
-                                t => format!("{copies} · {t} types"),
-                            };
-                            ui.label(
-                                egui::RichText::new(if block.profile {
-                                    format!("{copies} · Blender profile")
-                                } else {
-                                    copies
-                                })
-                                .size(theme::size::CAPTION)
-                                .color(ui.visuals().weak_text_color()),
-                            );
-                        });
-                        if thumb.clicked() {
-                            place = Some(*id);
-                        }
-                    });
-                });
-            let response = row.response.interact(egui::Sense::click());
-            if let Some(fill) = theme::row_fill(ui.visuals().dark_mode, picked, response.hovered())
-            {
-                ui.painter().set(
-                    backdrop,
-                    egui::epaint::RectShape::filled(response.rect, theme::radius::CONTROL, fill),
-                );
-            }
-            let response = response.on_hover_text("Click to place copies (I)");
-            if response.clicked() {
-                place = Some(*id);
-            }
-            // Stays open while the name is typed: closes on a click outside, or an action.
-            egui::Popup::context_menu(&response)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    if ui.button("Place copies").clicked() {
-                        place = Some(*id);
-                        ui.close();
-                    }
-                    if ui.button("Select all copies").clicked() {
-                        self.drawing.editor.select_copies(*id);
-                        ui.close();
-                    }
-                    if block.is_parametric() && ui.button("Edit types…").clicked() {
-                        types = Some(*id);
-                        ui.close();
-                    }
-                    let copy = self.copy_of(*id);
-                    if ui
-                        .add_enabled(copy.is_some(), egui::Button::new("Set base point"))
-                        .on_hover_text("Click a new base point on a copy; every copy stays put")
-                        .on_disabled_hover_text("Place a copy first, to pick the point on")
-                        .clicked()
-                        && let Some(copy) = copy
-                    {
-                        base_point = Some(copy);
-                        ui.close();
-                    }
-                    let mut is_profile = block.profile;
-                    if crate::theme::checkbox(ui, &mut is_profile, "Blender profile")
-                        .on_hover_text(PROFILE_HINT)
-                        .changed()
-                    {
-                        profile = Some((*id, is_profile));
-                    }
-                    // What's typed is kept between frames until the field loses focus.
-                    let typed = egui::Id::new(("block_name_typed", *id));
-                    let mut name = ui
-                        .data(|d| d.get_temp::<String>(typed))
-                        .unwrap_or_else(|| block.name.clone());
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        let field = theme::field(ui, egui::TextEdit::singleline(&mut name));
-                        if field.changed() {
-                            ui.data_mut(|d| d.insert_temp(typed, name.clone()));
-                        }
-                        if field.lost_focus() {
-                            ui.data_mut(|d| d.remove::<String>(typed));
-                            if name.trim() != block.name {
-                                rename = Some((*id, name.trim().to_owned()));
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui
-                        .button(
-                            egui::RichText::new("Delete block and copies")
-                                .color(crate::theme::error_color(ui.visuals().dark_mode)),
-                        )
-                        .clicked()
-                    {
-                        delete = Some(*id);
-                        ui.close();
-                    }
-                });
-            // The block's types, under it: click one to place copies that show it.
-            for (set, t) in block.types() {
-                let on = placing == Some(set);
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 20.0),
-                    egui::Sense::click(),
-                );
-                let label = format!("{} – {}", block.name, t.name);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
-                });
-                theme::paint_row(ui, rect, on, response.hovered());
-                let font = if on {
-                    egui::FontId::new(theme::size::CAPTION, theme::bold())
-                } else {
-                    egui::FontId::proportional(theme::size::CAPTION)
-                };
-                let ink = if on || response.hovered() {
-                    ui.visuals().text_color()
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                // (Under the block's name: past its thumbnail.)
-                ui.painter().text(
-                    egui::pos2(rect.left() + 52.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    &t.name,
-                    font,
-                    ink,
-                );
-                if response
-                    .on_hover_text("Click to place copies of this type")
-                    .clicked()
-                {
-                    place_type = Some((*id, set));
-                }
-            }
-        }
-        if unused > 0
-            && ui
-                .button("Purge unused")
-                .on_hover_text(format!(
-                    "Delete the {unused} block{} with no copies in the drawing",
-                    if unused == 1 { "" } else { "s" }
-                ))
-                .clicked()
-        {
-            let n = self.drawing.editor.purge_unused_blocks();
-            self.set_status(
-                format!("Purged {n} unused block{}", if n == 1 { "" } else { "s" }),
-                false,
-                now,
-            );
-        }
-        if let Some(id) = place {
-            self.start_placing(id);
-        }
-        if let Some(id) = types {
-            self.open_types_table(id, None);
-        }
-        if let Some((id, set)) = place_type {
-            self.start_placing_type(id, set);
-        }
-        if let Some(copy) = base_point {
-            self.start_set_base_point(copy);
-        }
-        if let Some((id, on)) = profile {
-            self.drawing.editor.set_block_profile(id, on);
-        }
-        if let Some((id, name)) = rename
-            && let Err(e) = self
-                .drawing
-                .editor
-                .rename(drift_edit::blocks::RenameTarget::Block(id), &name)
-        {
-            self.drawing.editor.out.notice = Some(e);
-        }
-        if let Some(id) = delete {
-            self.drawing.editor.doc.begin();
-            self.drawing.editor.doc.remove_block(id);
-            self.drawing.editor.commit("Delete block");
-            self.drawing.editor.selected_instances.clear();
-            if self.drawing.editor.place_block == Some(id) {
-                self.drawing.editor.place_block = None;
-            }
-        }
         self.library_section(ui, &search, now);
     }
 

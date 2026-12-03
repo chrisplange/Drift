@@ -6,7 +6,7 @@ What Drift does: [FEATURES.md](FEATURES.md). Plan (only §1–3 current): [PLAN.
 ## Start every task
 - `git fetch origin`, then work in a fresh worktree branched from `origin/main` (worktrees
   live on `E:\Drift\worktrees`). A checkout can be stale; never plan from it.
-- One issue per session. The issue's "Done when" is the finish line.
+- A session may take several issues when the overall scope allows. Each issue's "Done when" is its finish line.
 
 ## Build and test (from CONTRIBUTING.md)
 ```

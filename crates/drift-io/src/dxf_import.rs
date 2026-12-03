@@ -4050,6 +4050,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                             weight: e.weight,
                             line_type: e.line_type,
                         },
+                        under: false,
                     })
                     .collect();
                 // Its hatches fill the area of its curves around their seeds: their
@@ -4095,6 +4096,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                                     drift_core::LineKind::Solid
                                 },
                                 appearance: drift_core::Appearance::default(),
+                                under: false,
                             });
                         }
                     }

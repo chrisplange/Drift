@@ -2572,7 +2572,7 @@ impl Editor {
             let regions = match known {
                 Some(regions) => regions,
                 None => {
-                    let shapes: Vec<Shape> = items.iter().map(|item| item.shape).collect();
+                    let shapes = drift_core::BlockItem::outlines(items);
                     let regions = Rc::new(drift_geom::regions::regions(&shapes));
                     areas.insert(key, (items.to_vec(), regions.clone()));
                     regions
@@ -2916,7 +2916,7 @@ impl Editor {
             self.doc.begin();
             let id = self.doc.add_fill(fill);
             let label = match self.prefs.fill_style.kind {
-                FillKind::Solid => "Fill",
+                FillKind::Solid | FillKind::Paper => "Fill",
                 FillKind::Hatch(_) => "Hatch",
             };
             self.commit(label);
@@ -3524,6 +3524,16 @@ fn default_fill_color(dark: bool) -> Rgb {
     }
 }
 
+/// What a paper fill is drawn in on the canvas: its background (the app checks these
+/// against the renderer's).
+pub fn paper_color(dark: bool) -> Rgb {
+    if dark {
+        Rgb([0x18, 0x18, 0x1a])
+    } else {
+        Rgb([0xfb, 0xfb, 0xfa])
+    }
+}
+
 /// The default hatch line colour (the theme's line colour).
 fn default_line_color(dark: bool) -> Rgb {
     if dark {
@@ -3687,6 +3697,7 @@ fn fill_group(
         });
     };
     match &fill.kind {
+        FillKind::Paper => tint(paper_color(dark), 1.0, &mut group),
         FillKind::Solid => {
             tint(
                 own.unwrap_or(default_fill_color(dark)),

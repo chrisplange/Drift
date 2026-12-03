@@ -636,6 +636,7 @@ fn parametric_table() -> (drift_core::Block, u32) {
         let c = corners(w).map(DVec2::from);
         (0..4)
             .map(|k| drift_core::BlockItem {
+                under: false,
                 shape: drift_core::Shape::Line {
                     a: c[k],
                     b: c[(k + 1) % 4],
@@ -918,6 +919,7 @@ fn fixture_drawing() -> Document {
     let seat = [(0.0, 0.0), (450.0, 0.0), (450.0, 450.0), (0.0, 450.0)].map(DVec2::from);
     let items = (0..4)
         .map(|i| drift_core::BlockItem {
+            under: false,
             shape: drift_core::Shape::Line {
                 a: seat[i],
                 b: seat[(i + 1) % 4],

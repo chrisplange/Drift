@@ -370,6 +370,7 @@ impl Editor {
         Some(TaggedItem {
             entity: Some(id),
             layer: entity.layer,
+            under: None,
             item,
         })
     }
@@ -421,6 +422,7 @@ impl Editor {
                 .with_emphasis(emphasis);
             out.push(TaggedItem {
                 entity: None,
+                under: item.under.then_some(id),
                 layer: i.layer,
                 item: sketch,
             });
@@ -483,6 +485,8 @@ impl ItemLook {
 pub struct TaggedItem {
     pub entity: Option<EntityId>,
     pub layer: drift_core::LayerId,
+    /// A curve of this copy that draws under its block's fills.
+    pub under: Option<drift_core::InstanceId>,
     pub item: SketchItem,
 }
 

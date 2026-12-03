@@ -2937,6 +2937,7 @@ mod tests {
         let block = doc.add_block(drift_core::Block {
             name: "Mark".into(),
             items: vec![drift_core::BlockItem {
+                under: false,
                 shape: drift_core::Shape::Line {
                     a: DVec2::ZERO,
                     b: DVec2::new(5.0, 0.0),
@@ -3838,6 +3839,7 @@ mod tests {
             )],
             items: vec![
                 drift_core::BlockItem {
+                    under: false,
                     shape: drift_core::Shape::Line {
                         a: DVec2::new(-200.0, 0.0),
                         b: DVec2::new(200.0, 0.0),
@@ -3846,6 +3848,7 @@ mod tests {
                     appearance: Appearance::default(),
                 },
                 drift_core::BlockItem {
+                    under: false,
                     shape: drift_core::Shape::Arc {
                         center: DVec2::ZERO,
                         radius: 200.0,

@@ -17,7 +17,8 @@ const NIGHTSTAND: (f64, f64) = (22.0, 18.0);
 const NIGHTSTAND_GAP: f64 = 2.0;
 /// The headboard's depth.
 const HEADBOARD: f64 = 2.0;
-/// A dining chair: its width and depth. At a table its front is flush with the edge.
+/// A dining chair: its width and depth. At a table its front is flush with the edge, or
+/// tucked under it by the table's overhang.
 const CHAIR: (f64, f64) = (20.0, 22.0);
 
 /// A bed size: its name, and the mattress's width and length.
@@ -185,38 +186,42 @@ fn desk_chair() -> Par {
 }
 
 /// A rectangular dining table Width × Depth, centred, with `per_side` chairs along each
-/// long side and one at each end if `ends`.
+/// long side and one at each end if `ends`, each tucked Overhang under the top, which hides
+/// what is beneath it.
 fn dining_table(per_side: usize, ends: bool) -> Par {
-    let (width, depth) = (value(0), value(1));
+    let (width, depth, overhang) = (value(0), value(1), value(2));
     let mut s = Par::new();
     s.rect(-width / 2.0, -depth / 2.0, width / 2.0, depth / 2.0);
+    s.paper(pt(0.0, 0.0));
     let chair = table_chair();
-    // (A chair's base is its back, its depth out from the edge its front touches.)
-    let out = CHAIR.1;
+    // (A chair's base is its back, its depth out from where its front is.)
+    let out = -overhang + CHAIR.1;
     let pitch = width / per_side as f64;
     for k in 0..per_side {
         let x = -width / 2.0 + pitch * (k as f64 + 0.5);
-        s.place(&chair, pt(x, depth / 2.0 + out), 0.0);
-        s.place(&chair, pt(x, -depth / 2.0 - out), 180.0);
+        s.place_under(&chair, pt(x, depth / 2.0 + out), 0.0);
+        s.place_under(&chair, pt(x, -depth / 2.0 - out), 180.0);
     }
     if ends {
-        s.place(&chair, pt(-width / 2.0 - out, 0.0), 90.0);
-        s.place(&chair, pt(width / 2.0 + out, 0.0), -90.0);
+        s.place_under(&chair, pt(-width / 2.0 - out, 0.0), 90.0);
+        s.place_under(&chair, pt(width / 2.0 + out, 0.0), -90.0);
     }
     s
 }
 
-/// A round table Diameter across, centred, with `seats` chairs around it.
+/// A round table Diameter across, centred, with `seats` chairs around it, each tucked
+/// Overhang under the top, which hides what is beneath it.
 fn round_table(seats: usize) -> Par {
     let mut s = Par::new();
-    let r = value(0) / 2.0;
+    let (r, overhang) = (value(0) / 2.0, value(1));
     s.circle(pt(0.0, 0.0), r);
+    s.paper(pt(0.0, 0.0));
     let chair = table_chair();
-    let out = r + CHAIR.1;
+    let out = r - overhang + CHAIR.1;
     for k in 0..seats {
         let phi = 90.0 + 360.0 * k as f64 / seats as f64;
         let u = drift_core::blocks::exact_rotor(phi);
-        s.place(&chair, pt(out * u.x, out * u.y), phi - 90.0);
+        s.place_under(&chair, pt(out * u.x, out * u.y), phi - 90.0);
     }
     s
 }
@@ -501,14 +506,14 @@ pub fn entries() -> Vec<Entry> {
             "Dining Table",
             &format!("Dining Table – {block}"),
             &dining_table(per_side, ends),
-            &SIZE,
+            &["Width", "Depth", "Overhang"],
             sizes
                 .iter()
                 .map(|&(w, d)| {
                     Size::new(
                         format!("{seats} Seats {}", by(w, d)),
                         by(w, d),
-                        &[w, d],
+                        &[w, d, 0.0],
                         (w, d),
                     )
                 })
@@ -527,14 +532,14 @@ pub fn entries() -> Vec<Entry> {
             "Dining Table",
             &format!("Dining Table – Round {seats} Top"),
             &round_table(seats),
-            &["Diameter"],
+            &["Diameter", "Overhang"],
             diameters
                 .iter()
                 .map(|&dia| {
                     Size::new(
                         format!("{seats} Seats Round {}", inches(dia)),
                         inches(dia),
-                        &[dia],
+                        &[dia, 0.0],
                         (dia, dia),
                     )
                 })

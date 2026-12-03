@@ -102,7 +102,7 @@ impl Record {
             std::mem::size_of_val(f.boundary.as_slice())
                 + match &f.kind {
                     crate::FillKind::Hatch(h) => h.pattern.len(),
-                    crate::FillKind::Solid => 0,
+                    crate::FillKind::Solid | crate::FillKind::Paper => 0,
                 }
         }
         let lists = match self {

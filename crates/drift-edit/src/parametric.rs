@@ -107,6 +107,7 @@ pub fn sketch_items(doc: &Document) -> Vec<BlockItem> {
                 shape: doc.shape(id)?,
                 style: e.style,
                 appearance: e.appearance,
+                under: false,
             })
         })
         .collect()
@@ -181,10 +182,8 @@ pub fn carry_fills(from: &[BlockItem], fills: &[Fill], to: &[BlockItem]) -> Vec<
     if fills.is_empty() || from.len() != to.len() {
         return fills.to_vec();
     }
-    let regions_of = |items: &[BlockItem]| {
-        let shapes: Vec<Shape> = items.iter().map(|i| i.shape).collect();
-        drift_geom::regions::regions(&shapes)
-    };
+    let regions_of =
+        |items: &[BlockItem]| drift_geom::regions::regions(&BlockItem::outlines(items));
     let outline = |r: &drift_geom::regions::Region| {
         let mut curves = r.outer.curves();
         curves.sort_unstable();
@@ -243,8 +242,13 @@ fn bake(
     if differ.is_empty() {
         return Ok((items.to_vec(), fills.to_vec()));
     }
-    let drawn = draw_with(sketch, &differ)?;
-    Ok((carry_fills(items, fills, &drawn), drawn)).map(|(fills, items)| (items, fills))
+    let mut drawn = draw_with(sketch, &differ)?;
+    // (What lies under the block's fills is the block's to say, not its sketch's.)
+    for (now, was) in drawn.iter_mut().zip(items) {
+        now.under = was.under;
+    }
+    let fills = carry_fills(items, fills, &drawn);
+    Ok((drawn, fills))
 }
 
 /// `set` with `values`, drawn with `effective` (its type's values and its own): its curves

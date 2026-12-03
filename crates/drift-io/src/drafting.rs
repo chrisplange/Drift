@@ -59,6 +59,10 @@ pub(crate) struct FillRecord {
     color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opacity: Option<f64>,
+    /// A solid fill in the paper's own colour, hiding what is beneath it (an addition at
+    /// 48: fixture v48.1). An older build shows a solid fill in the layer's colour.
+    #[serde(default, skip_serializing_if = "is_false")]
+    paper: bool,
     /// Hatch line weight in mm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     weight: Option<f64>,
@@ -217,6 +221,7 @@ fn style_record(f: &Fill) -> FillRecord {
         layer: (f.layer != LayerId::DEFAULT).then(|| f.layer.to_string()),
         color: f.color.map(Rgb::hex),
         opacity: None,
+        paper: false,
         weight: f.weight.map(LineWeight::mm),
         order: f.order,
         divided: f.divided,
@@ -224,6 +229,7 @@ fn style_record(f: &Fill) -> FillRecord {
         last: None,
     };
     match &f.kind {
+        FillKind::Paper => r.paper = true,
         FillKind::Solid => {
             r.opacity = (f.opacity != default.opacity).then_some(f.opacity);
         }
@@ -267,6 +273,7 @@ fn parse_fill_body(r: FillRecord) -> Result<Fill, LoadError> {
         return Err(LoadError::NonFinite(r.id));
     }
     let kind = match r.kind.as_str() {
+        "solid" if r.paper => FillKind::Paper,
         "solid" => FillKind::Solid,
         "hatch" => FillKind::Hatch(Hatch {
             pattern: r.pattern.clone().ok_or(LoadError::MissingField {

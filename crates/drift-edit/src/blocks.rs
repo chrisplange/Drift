@@ -398,6 +398,7 @@ impl Editor {
                     shape: place.invert_shape(&shape),
                     style: e.style,
                     appearance: e.appearance,
+                    under: false,
                 })
             })
             .collect();
@@ -407,14 +408,21 @@ impl Editor {
             .all(|id| self.doc.get(*id).is_some_and(|e| e.layer == layer));
         let curves: BTreeSet<EntityId> = ids.iter().copied().collect();
         let (fills, filled) = self.capture_fills(&curves, &place);
+        let mut items = items;
+        for (item, under) in items.iter_mut().zip(self.under_flags(&ids, &filled)) {
+            item.under = under;
+        }
         // The relations and dimensions among the curves go into the block with them, and the
         // variables those use (#607): the block can then be drawn with other values.
         let (items, sketch, variables) = match self.sketch_of(&curves, base, None) {
-            Some((sketch, used)) => (
-                crate::parametric::sketch_items(&sketch),
-                Some(sketch.into()),
-                used.into_iter().collect(),
-            ),
+            Some((sketch, used)) => {
+                // (Curve for curve with the picked ones.)
+                let mut drawn = crate::parametric::sketch_items(&sketch);
+                for (item, was) in drawn.iter_mut().zip(&items) {
+                    item.under = was.under;
+                }
+                (drawn, Some(sketch.into()), used.into_iter().collect())
+            }
             None => (items, None, Vec::new()),
         };
         self.doc.begin();
@@ -759,8 +767,28 @@ impl Editor {
         if fills.is_empty() {
             return;
         }
-        let shapes: Vec<Shape> = items.iter().map(|item| item.shape).collect();
+        let shapes = BlockItem::outlines(items);
         let regions = drift_geom::regions::regions(&shapes);
+        // Curves drawn under the block's fills stack the same way on the layer: over the
+        // fills already there, with the block's fills over them.
+        let beneath: Vec<EntityId> = items
+            .iter()
+            .zip(made_from)
+            .filter(|(item, _)| item.under)
+            .filter_map(|(_, made)| *made)
+            .collect();
+        let under_at = (!beneath.is_empty()).then(|| {
+            self.doc
+                .fills()
+                .filter(|(_, f)| f.layer == copy.layer)
+                .map(|(_, f)| f.order)
+                .fold(0, i32::max)
+        });
+        if let Some(at) = under_at {
+            for id in beneath {
+                let _ = self.doc.set_order(id, Some(at));
+            }
+        }
         for f in fills {
             let mut fill = copy.apply_fill(f);
             let Some(region) = drift_geom::regions::region_at(&regions, fill.seed) else {
@@ -805,6 +833,9 @@ impl Editor {
             // On the copy's layer, over what is there.
             if let Some(mut added) = self.doc.fill(fid).cloned() {
                 added.layer = copy.layer;
+                if let Some(at) = under_at {
+                    added.order = at.saturating_add(1);
+                }
                 self.doc.set_fill(fid, added);
             }
         }
@@ -836,6 +867,20 @@ impl Editor {
             ids.push(id);
         }
         (fills, ids)
+    }
+
+    /// Which of `curves` stack beneath one of `fills` on their layer (and outline none of
+    /// them): what a block made of them draws [`under`](BlockItem::under) its fills.
+    fn under_flags(&self, curves: &[EntityId], fills: &[FillId]) -> Vec<bool> {
+        let fills: Vec<&Fill> = fills.iter().filter_map(|f| self.doc.fill(*f)).collect();
+        curves
+            .iter()
+            .map(|id| {
+                let order = self.doc.get(*id).and_then(|e| e.order);
+                order.is_some_and(|o| fills.iter().any(|f| f.order > o))
+                    && !fills.iter().any(|f| f.boundary.contains(id))
+            })
+            .collect()
     }
 
     /// Replace the picked copies with ordinary geometry (picked afterwards).
@@ -1045,6 +1090,7 @@ impl Editor {
                         shape: copy.invert_shape(&shape),
                         style: e.style,
                         appearance: e.appearance,
+                        under: false,
                     })
                 })
                 .collect(),
@@ -1083,6 +1129,15 @@ impl Editor {
         block.items = items;
         let (fills, filled) = self.capture_fills(&curves, &copy);
         block.fills = fills;
+        let drawn: Vec<EntityId> = curves
+            .iter()
+            .copied()
+            .filter(|id| !crate::parametric::is_reference(&self.doc, *id))
+            .collect();
+        let under = self.under_flags(&drawn, &filled);
+        for (item, under) in block.items.iter_mut().zip(&under) {
+            item.under = *under;
+        }
         // What says how the shape behaves stays in the block: its curves with the relations
         // and dimensions among them, and the variables those use (#607).
         let vars = self.block_edit_vars.get(&edit.group);
@@ -1096,6 +1151,9 @@ impl Editor {
             Some((sketch, used)) => {
                 // (Curve for curve with the sketch, as each set of values is drawn.)
                 block.items = crate::parametric::sketch_items(&sketch);
+                for (item, under) in block.items.iter_mut().zip(under) {
+                    item.under = under;
+                }
                 block.sets = crate::parametric::rebake_sets(
                     &block.sets,
                     &sketch,

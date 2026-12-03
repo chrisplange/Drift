@@ -166,6 +166,7 @@ fn drawing() -> Drawing {
             region: holed,
             pattern: None,
             opacity: 0.5,
+            paper: false,
         })),
     );
     // ANSI31 at scale 2, turned 15°, over a rectangle.
@@ -185,6 +186,7 @@ fn drawing() -> Drawing {
                 },
             )),
             opacity: 1.0,
+            paper: false,
         })),
     );
     // A block, copied once mirrored and turned.

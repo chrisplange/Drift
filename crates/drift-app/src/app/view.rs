@@ -1558,6 +1558,11 @@ impl DriftApp {
         let top = self.drawing.sketch_items.top();
         items.extend_from_slice(&self.drawing.sketch_items.lists()[top]);
         items.extend(lit);
+        // Without a stack, but with curves tucked under copies' fills (their list before
+        // the top one): drawn as groups, to put those between the sketch's fills and the
+        // copies'.
+        let tucked = !stacked && top > 0;
+        let mut tucked_fills = <[drift_edit::fills::FillGraphics; 2]>::default();
         if let Some(stack) = &stack {
             let mut fill_groups: std::collections::HashMap<
                 drift_edit::stack::FillRef,
@@ -1597,6 +1602,12 @@ impl DriftApp {
         } else {
             images.extend(pictures.into_iter().map(|(_, image)| image));
             items.extend(text.into_iter().map(|t| t.item));
+            if tucked {
+                for g in std::mem::take(&mut fills.groups) {
+                    let copy = matches!(g.fill, drift_edit::stack::FillRef::Copy(..));
+                    tucked_fills[usize::from(copy)].groups.push(g);
+                }
+            }
         }
         // Bézier handles around picked curves, and their curvature combs.
         let handle_grey = if ui.visuals().dark_mode {
@@ -1673,18 +1684,56 @@ impl DriftApp {
         let under: Vec<&[drift_core::SketchItem]> = underlays
             .iter()
             .map(|run| run.as_slice())
-            .chain([hatch_lines.as_slice()])
+            .chain((!tucked).then_some(hatch_lines.as_slice()))
             .collect();
-        let callback = self.painter.callback(
-            rect,
-            ppp,
+        // Tucked: the sketch's fills (with the pictures, underlays and their hatch lines),
+        // the curves under copies' fills, then those fills and their hatch lines.
+        let [sketch, copies] = tucked_fills.map(|f| (f.meshes(), f.lines()));
+        let mut tucked_groups = Vec::new();
+        if tucked {
+            let group = drift_render::DrawGroup::default;
+            tucked_groups.push(drift_render::DrawGroup {
+                fills: &sketch.0,
+                images: &images,
+                ..group()
+            });
+            for run in under
+                .iter()
+                .copied()
+                .chain([sketch.1.as_slice(), &lists[0]])
+            {
+                tucked_groups.push(drift_render::DrawGroup {
+                    items: run,
+                    ..group()
+                });
+            }
+            tucked_groups.push(drift_render::DrawGroup {
+                fills: &copies.0,
+                items: &copies.1,
+                ..group()
+            });
+        }
+        let content = if tucked {
+            crate::canvas::CanvasContent {
+                under: &[],
+                items: &items,
+                fills: &[],
+                images: &[],
+                groups: &tucked_groups,
+            }
+        } else {
             crate::canvas::CanvasContent {
                 under: &under,
                 items: &items,
                 fills: &meshes,
                 images: &images,
                 groups: &group_refs,
-            },
+            }
+        };
+        let callback = self.painter.callback(
+            rect,
+            ppp,
+            content,
             &self.drawing.view.camera,
             crate::canvas::CanvasOptions {
                 dark_mode: ui.visuals().dark_mode,

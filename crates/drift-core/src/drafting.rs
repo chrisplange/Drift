@@ -54,6 +54,9 @@ impl Hatch {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FillKind {
     Solid,
+    /// Opaque, in the colour of what is drawn on (the canvas's background, white paper):
+    /// it hides what is beneath it. Its colour and opacity aren't used.
+    Paper,
     Hatch(Hatch),
 }
 

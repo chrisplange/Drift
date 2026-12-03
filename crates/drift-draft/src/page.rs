@@ -158,6 +158,8 @@ pub struct HatchPrim {
     pub pattern: Option<(crate::Pattern, crate::Placement)>,
     /// A solid fill's opacity (0–1).
     pub opacity: f64,
+    /// An opaque patch in the paper's colour, hiding what is beneath it.
+    pub paper: bool,
 }
 
 /// A hatch drawn as a light solid fill (too dense to draw, or its pattern unknown) is this
@@ -194,7 +196,7 @@ impl HatchPrim {
                     .map(|lp| lp.polygon(tol))
                     .collect(),
                 triangles,
-                mask: false,
+                mask: self.paper,
             }
         };
         let Some((pattern, placement)) = &self.pattern else {
@@ -263,6 +265,7 @@ impl HatchPrim {
             region: self.region.placed(&copy),
             pattern,
             opacity: self.opacity,
+            paper: self.paper,
         }
     }
 }
@@ -979,6 +982,7 @@ mod tests {
                 },
             )),
             opacity: 1.0,
+            paper: false,
         });
         assert_eq!(dense.len(), 1);
         assert!(matches!(dense[0].prim, Prim::Fill { .. }));
@@ -988,6 +992,7 @@ mod tests {
             region: square,
             pattern: None,
             opacity: 0.5,
+            paper: false,
         });
         assert_eq!(half[0].pen.color, Rgb([128, 128, 128]));
     }

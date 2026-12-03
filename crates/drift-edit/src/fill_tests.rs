@@ -375,7 +375,7 @@ fn mirrored_and_patterned_copies_bring_their_fills() {
     // The hatch is mirrored too: its lines run the mirrored way.
     let angle = |ed: &Editor, id: FillId| match &ed.doc.fill(id).unwrap().kind {
         drift_core::FillKind::Hatch(h) => h.angle,
-        drift_core::FillKind::Solid => f64::NAN,
+        drift_core::FillKind::Solid | drift_core::FillKind::Paper => f64::NAN,
     };
     assert!(close(angle(&ed, copy), 180.0), "{}", angle(&ed, copy));
     ed.undo();

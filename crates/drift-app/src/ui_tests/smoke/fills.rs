@@ -866,7 +866,7 @@ fn smoke_fills_hatch_menu_switches_several_fills_and_solid() {
             .map(
                 |id| match &h.state().drawing.editor.doc.fill(*id).unwrap().kind {
                     drift_core::FillKind::Hatch(x) => Some((x.pattern.clone(), x.scale, x.angle)),
-                    drift_core::FillKind::Solid => None,
+                    drift_core::FillKind::Solid | drift_core::FillKind::Paper => None,
                 },
             )
             .collect()
@@ -920,7 +920,7 @@ fn smoke_fills_pattern_browser_picks_searches_and_remembers() {
     let pattern =
         |h: &Harness<'_, DriftApp>| match &h.state().drawing.editor.doc.fill(fill).unwrap().kind {
             FillKind::Hatch(hatch) => (hatch.pattern.clone(), hatch.model),
-            FillKind::Solid => panic!("a hatch"),
+            FillKind::Solid | FillKind::Paper => panic!("a hatch"),
         };
     let inside = DVec2::new(600.0, 400.0);
     click_world(&mut h, inside);

@@ -103,6 +103,7 @@ fn every_cad_weight_survives_save_and_open() {
             .into_iter()
             .enumerate()
             .map(|(i, w)| BlockItem {
+                under: false,
                 shape: Shape::Line {
                     a: DVec2::new(0.0, i as f64),
                     b: DVec2::new(10.0, i as f64),

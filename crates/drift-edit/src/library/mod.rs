@@ -521,7 +521,7 @@ mod tests {
             );
             // Every fill finds its area among the block's curves.
             if !fills.is_empty() {
-                let shapes = BlockItem::outlines(&items);
+                let shapes = BlockItem::outlines(items);
                 let regions = drift_geom::regions::regions(&shapes);
                 for f in fills {
                     let r = drift_geom::regions::region_at(&regions, f.seed);

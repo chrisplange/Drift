@@ -416,6 +416,9 @@ pub struct Editor {
     pub show_centrelines: bool,
     /// Who owns which entity among the walls, by document revision.
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
+    /// The parts of every wall and opening, by document revision (see
+    /// [`Editor::build_at`]).
+    pub(crate) build_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::build::Builds>)>>,
     /// Relations on walls' faces as the solver sees them, by document revision.
     pub(crate) lowering_cache: std::cell::RefCell<LoweringCache>,
 }

@@ -7,6 +7,7 @@
 use drift_core::{FillId, InstanceId, TextId, WallId};
 
 use super::*;
+use crate::build::BuildObject;
 use crate::editor::PickFilter;
 use crate::pick_cycle::{Spot, cycle_status};
 
@@ -230,8 +231,8 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
     }
     // ([`fill_at`](Editor::fill_at) keeps to the open group's.)
     let f = ed.fill_at(p.raw)?;
-    Some(match ed.wall_in_fill_at(f, p.raw) {
-        Some(w) => Pick::Wall(w, f),
+    Some(match ed.build_in_fill(f, p.raw) {
+        Some(hit) => Pick::Wall(hit.wall(), f),
         None => Pick::Fill(f),
     })
 }
@@ -273,8 +274,8 @@ pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
     }
     if filter.fills() {
         for f in ed.fills_at(p.raw) {
-            picks.push(match ed.wall_in_fill_at(f, p.raw) {
-                Some(w) => Pick::Wall(w, f),
+            picks.push(match ed.build_in_fill(f, p.raw) {
+                Some(hit) => Pick::Wall(hit.wall(), f),
                 None => Pick::Fill(f),
             });
         }
@@ -295,8 +296,7 @@ pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
 /// gathering a big group's members for each).
 #[derive(PartialEq)]
 enum Picks {
-    Opening(drift_core::OpeningId),
-    Wall(WallId),
+    Build(BuildObject),
     Offset(drift_core::OffsetId),
     Group(drift_core::GroupId),
     One(EntityId),
@@ -307,7 +307,7 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
     // (A line's midpoint stands for the line: picked alone near its middle, as before.)
     let id = match pick {
         Pick::Geometry(Target::Entity(id) | Target::Midpoint(id)) => id,
-        Pick::Wall(w, _) => return Picks::Wall(w),
+        Pick::Wall(w, _) => return Picks::Build(BuildObject::Wall(w)),
         // (A grouped shape's fill picks the group, as its edges do.)
         Pick::Fill(f) => {
             return match ed.fill_group(f) {
@@ -317,14 +317,8 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
         }
         other => return Picks::Other(other),
     };
-    if let Some(o) = ed.opening_of(id) {
-        return Picks::Opening(o);
-    }
-    if ed.doc.has_walls()
-        && ed.wall_owners().by_wall(id)
-        && let Some(w) = ed.wall_of(id)
-    {
-        return Picks::Wall(w);
+    if let Some(hit) = ed.build_at(id).filter(|h| h.generated()) {
+        return Picks::Build(hit.object());
     }
     if let Some(x) = ed.offset_of(id) {
         return Picks::Offset(x);

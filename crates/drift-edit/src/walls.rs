@@ -117,12 +117,16 @@ impl Editor {
 
     /// The walls picked: those whose centreline curves are all in the selection.
     pub fn selected_walls(&self) -> BTreeSet<WallId> {
+        self.walls_among(&self.selection)
+    }
+
+    /// The walls all of whose centreline curves are among `ids`.
+    pub(crate) fn walls_among(&self, ids: &BTreeSet<EntityId>) -> BTreeSet<WallId> {
         if !self.doc.has_walls() {
             return BTreeSet::new();
         }
         let owners = self.wall_owners();
-        let candidates: BTreeSet<WallId> = self
-            .selection
+        let candidates: BTreeSet<WallId> = ids
             .iter()
             .filter_map(|id| match owners.get(*id) {
                 Some(Owner::Centre(w)) => Some(w),
@@ -133,7 +137,7 @@ impl Editor {
             .into_iter()
             .filter(|w| {
                 let curves = self.wall_curves(*w);
-                !curves.is_empty() && curves.iter().all(|c| self.selection.contains(c))
+                !curves.is_empty() && curves.iter().all(|c| ids.contains(c))
             })
             .collect()
     }
@@ -157,11 +161,15 @@ impl Editor {
         out
     }
 
-    /// The wall whose centreline is nearest `p` among those whose poché holds it (a click
-    /// inside a merged poché, at a node, picks the nearest wall).
-    pub fn wall_in_fill_at(&mut self, fill: drift_core::FillId, p: DVec2) -> Option<WallId> {
+    /// The walls whose poché `fill` is (none if it isn't a poché).
+    pub(crate) fn walls_of_fill(&self, fill: drift_core::FillId) -> BTreeSet<WallId> {
+        if !self.doc.has_walls() {
+            return BTreeSet::new();
+        }
         let owners = self.wall_owners();
-        owners.fills.get(&fill)?;
+        if !owners.fills.contains_key(&fill) {
+            return BTreeSet::new();
+        }
         let outline: BTreeSet<EntityId> = self
             .doc
             .fill(fill)
@@ -179,18 +187,6 @@ impl Editor {
             }
         }
         walls
-            .into_iter()
-            .map(|w| {
-                let d = self
-                    .wall_curves(w)
-                    .iter()
-                    .filter_map(|c| self.doc.shape(*c))
-                    .map(|s| drift_geom::distance(&s, p))
-                    .fold(f64::INFINITY, f64::min);
-                (d, w)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|(_, w)| w)
     }
 
     /// Centreline curves and points not shown: those of walls neither picked nor hovered,

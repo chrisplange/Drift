@@ -1,0 +1,575 @@
+//! Several things picked on a sheet at once: its notes and dimensions, together and with its
+//! views. Moving them, deleting them, and copying the notes and dimensions (Copy, Paste and
+//! Shift+D).
+
+use std::collections::BTreeSet;
+
+use drift_core::{Bounds, DVec2, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId};
+use drift_edit::sheet_copies::{SheetCopies, moved_whole};
+use eframe::egui::{self, PointerButton};
+
+use crate::annotations::{AnnotationColors, AnnotationState};
+use crate::app::sheet_editor::SheetPick;
+use crate::app::sheets_ui::{ViewGrip, contain_set, dragged_view};
+use crate::sheet_notes::{self, SheetLayout, SheetShape};
+use crate::*;
+
+type Views = Option<(SheetId, BTreeSet<usize>)>;
+
+/// What the Inspector shows of a sheet's pick: the kind, the view, the annotation, the views.
+type PickKey = (SheetPick, usize, Option<SheetAnnotationId>, Views);
+
+/// Annotations picked besides the one thing the Inspector shows, with what that was when
+/// they were picked: once it is something else they no longer count.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AnnoSet {
+    sheet: SheetId,
+    with: PickKey,
+    ids: BTreeSet<SheetAnnotationId>,
+}
+
+/// An annotation moving with others, as it was when the move began.
+#[derive(Clone, Debug)]
+pub(crate) struct AnnoMove {
+    id: SheetAnnotationId,
+    was: SheetAnnotation,
+    /// A dimension's label offset then (paper mm), placed or not.
+    label: Option<DVec2>,
+}
+
+/// Copies held by the pointer until a click puts them down. They aren't in the drawing yet.
+#[derive(Clone, Debug)]
+pub(crate) struct SheetGrab {
+    sheet: SheetId,
+    copies: SheetCopies,
+    /// The paper point that goes to the pointer.
+    from: DVec2,
+    label: &'static str,
+}
+
+/// Where a dimension's label is now (paper mm from its anchor): placed, or where an unplaced
+/// one goes.
+pub(crate) fn label_now(
+    doc: &drift_core::Document,
+    a: &SheetAnnotation,
+    layout: Option<&SheetLayout>,
+) -> Option<DVec2> {
+    match (a, layout) {
+        (SheetAnnotation::Dimension { label: Some(l), .. }, _) => Some(*l),
+        (SheetAnnotation::Dimension { .. }, Some(l)) => match &l.shape {
+            SheetShape::Dimension(d) => {
+                Some(l.space.default_offset(doc, &d.constraint) / l.space.world_per_paper)
+            }
+            SheetShape::Note(_) => None,
+        },
+        _ => None,
+    }
+}
+
+impl DriftApp {
+    /// Every annotation picked on the sheet shown.
+    pub(crate) fn picked_sheet_annotations(&self) -> BTreeSet<SheetAnnotationId> {
+        let mut out: BTreeSet<_> = self
+            .picked_sheet_annotation()
+            .map(|(_, id)| id)
+            .into_iter()
+            .collect();
+        if let Some(set) = &self.drawing.view.anno_set
+            && Some(set.sheet) == self.current_sheet()
+            && set.with == self.sheet_pick_key()
+        {
+            let doc = &self.drawing.editor.doc;
+            out.extend(
+                set.ids
+                    .iter()
+                    .filter(|id| doc.sheet_annotation(set.sheet, **id).is_some()),
+            );
+        }
+        out
+    }
+
+    fn sheet_pick_key(&self) -> PickKey {
+        let v = &self.drawing.view;
+        (
+            v.sheet_pick,
+            v.sheet_view,
+            v.sheet_annotation,
+            v.view_set.clone(),
+        )
+    }
+
+    /// Pick exactly `ids`, with the views picked (if any are).
+    pub(crate) fn pick_sheet_annotations(&mut self, ids: BTreeSet<SheetAnnotationId>) {
+        if self.drawing.view.sheet_pick != SheetPick::View {
+            let keep = self
+                .drawing
+                .view
+                .sheet_annotation
+                .filter(|id| ids.contains(id))
+                .or(ids.first().copied());
+            self.pick_sheet_annotation(keep);
+        }
+        let Some(sheet) = self.current_sheet() else {
+            return;
+        };
+        self.drawing.view.anno_set = (!ids.is_empty()).then(|| AnnoSet {
+            sheet,
+            with: self.sheet_pick_key(),
+            ids,
+        });
+    }
+
+    /// Shift or Ctrl/⌘+click: in or out of what is picked.
+    pub(crate) fn toggle_sheet_annotation(&mut self, id: SheetAnnotationId) {
+        let mut ids = self.picked_sheet_annotations();
+        if !ids.remove(&id) {
+            ids.insert(id);
+        }
+        self.pick_sheet_annotations(ids);
+    }
+
+    /// The views picked on `sheet`, as they are.
+    pub(crate) fn picked_placed(&self, sheet: &Sheet) -> Vec<(usize, PlacedView)> {
+        let views = self.drawing.editor.doc.placed_views(sheet);
+        self.picked_views(sheet)
+            .into_iter()
+            .filter_map(|i| Some((i, views.get(i)?.clone())))
+            .collect()
+    }
+
+    /// The annotations that move as a move of `views` (and what is picked) begins: the picked
+    /// ones, and notes whose leaders all point through `views` (they belong to those views,
+    /// as in Onshape; any other note stays, as in Revit). A dimension whose own view is among
+    /// `views` follows it already, so it is left out.
+    pub(crate) fn annotations_to_move(
+        &self,
+        sheet: &Sheet,
+        layouts: &[SheetLayout],
+        views: &[usize],
+    ) -> Vec<AnnoMove> {
+        let doc = &self.drawing.editor.doc;
+        let moves = |port| sheet.port(port).is_some_and(|(i, _)| views.contains(&i));
+        let mut ids = self.picked_sheet_annotations();
+        ids.extend(sheet.annotations.iter().filter_map(|(id, a)| {
+            match a {
+                SheetAnnotation::Note { leaders, .. } => (!leaders.is_empty()
+                    && leaders.iter().all(|l| l.port.is_some_and(moves)))
+                .then_some(*id),
+                SheetAnnotation::Dimension { .. } => None,
+            }
+        }));
+        ids.into_iter()
+            .filter_map(|id| {
+                let was = sheet.annotations.get(&id)?.clone();
+                if let SheetAnnotation::Dimension { port, .. } = &was
+                    && sheet.port(*port).is_some_and(|(i, _)| views.contains(&i))
+                {
+                    return None;
+                }
+                let label = label_now(doc, &was, layouts.iter().find(|l| l.id == id));
+                Some(AnnoMove { id, was, label })
+            })
+            .collect()
+    }
+
+    /// Put annotations and views `by` (paper mm) from where they were, in the open step.
+    pub(crate) fn place_moved(
+        &mut self,
+        sheet: SheetId,
+        annos: &[AnnoMove],
+        views: &[(usize, PlacedView)],
+        by: DVec2,
+    ) {
+        let doc = &mut self.drawing.editor.doc;
+        for (i, was) in views {
+            doc.set_placed_view(sheet, *i, &dragged_view(was, ViewGrip::Move, by));
+        }
+        for m in annos {
+            // (Refused only past the furthest a paper number may be: it stays.)
+            let _ = doc.set_sheet_annotation(sheet, m.id, moved_whole(&m.was, by, m.label));
+        }
+    }
+
+    /// `by` so far as `views` stay inside the sheet's border.
+    pub(crate) fn contained_move(sheet: &Sheet, views: &[(usize, PlacedView)], by: DVec2) -> DVec2 {
+        if views.is_empty() {
+            return by;
+        }
+        let frames: Bounds = views.iter().map(|(_, v)| v.frame.bounds()).collect();
+        contain_set(frames, sheet, by)
+    }
+
+    /// Delete the picked annotations, and take the views picked with them off the sheet: one
+    /// step. False if no annotation is picked.
+    pub(crate) fn delete_picked_on_sheet(&mut self) -> bool {
+        let ids = self.picked_sheet_annotations();
+        let Some(id) = self.current_sheet().filter(|_| !ids.is_empty()) else {
+            return false;
+        };
+        let Some(sheet) = self.drawing.editor.doc.sheet(id) else {
+            return false;
+        };
+        let views = self.picked_views(sheet);
+        if ids.len() == 1 && views.is_empty() {
+            // A picked leader goes on its own; its note stays.
+            if self.delete_picked_sheet_leader() {
+                return true;
+            }
+            return self.delete_picked_sheet_annotation();
+        }
+        self.remove_from_sheet(id, &ids, &views, "Delete from sheet");
+        true
+    }
+
+    /// Take annotations and views off `id` in one step, and unpick them.
+    fn remove_from_sheet(
+        &mut self,
+        id: SheetId,
+        ids: &BTreeSet<SheetAnnotationId>,
+        views: &BTreeSet<usize>,
+        label: &str,
+    ) {
+        let ed = &mut self.drawing.editor;
+        ed.doc.begin();
+        for a in ids {
+            ed.doc.remove_sheet_annotation(id, *a);
+        }
+        if let Some(mut s) = ed.doc.sheet(id).cloned()
+            && !views.is_empty()
+        {
+            for i in views.iter().rev() {
+                s.viewports.remove(*i);
+            }
+            ed.doc.set_sheet(id, s);
+        }
+        ed.commit(label);
+        let v = &mut self.drawing.view;
+        v.anno_set = None;
+        v.sheet_annotation = None;
+        if !views.is_empty() {
+            v.view_set = None;
+            v.sheet_view = 0;
+        }
+        if !views.is_empty() || v.sheet_pick == SheetPick::Annotation {
+            v.sheet_pick = SheetPick::Paper;
+        }
+    }
+
+    // ----- Copies ----------------------------------------------------------------------------
+
+    /// The annotations of `sheet` laid out where they show.
+    pub(crate) fn sheet_layouts(&self, ctx: &egui::Context, sheet: &Sheet) -> Vec<SheetLayout> {
+        let rect = self.drawing.view.canvas_rect;
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
+        sheet_notes::layout_sheet_annotations(
+            &painter,
+            &self.drawing.editor.doc,
+            sheet,
+            &self.paper_map(rect),
+        )
+    }
+
+    fn sheet_copies(&self, ctx: &egui::Context) -> Option<SheetCopies> {
+        let ids = self.picked_sheet_annotations();
+        let id = self.current_sheet().filter(|_| !ids.is_empty())?;
+        let doc = &self.drawing.editor.doc;
+        let sheet = doc.sheet(id)?;
+        let layouts = self.sheet_layouts(ctx, sheet);
+        let items = ids.iter().filter_map(|a| {
+            let mut x = sheet.annotations.get(a)?.clone();
+            let now = label_now(doc, &x, layouts.iter().find(|l| l.id == *a));
+            if let SheetAnnotation::Dimension { label, .. } = &mut x {
+                *label = now;
+            }
+            Some(x)
+        });
+        self.drawing.editor.copy_sheet_annotations(id, items)
+    }
+
+    /// Copy (or cut) the picked notes and dimensions of the sheet shown. Their ties are to
+    /// this drawing, so they stay in it; the system clipboard gets the notes' words.
+    pub(crate) fn copy_on_sheet(&mut self, ctx: &egui::Context, cut: bool) {
+        let now = ctx.input(|i| i.time);
+        let Some((copies, id)) = self.sheet_copies(ctx).zip(self.current_sheet()) else {
+            let text = "Pick notes or dimensions on the sheet to copy";
+            self.set_status(text.into(), false, now);
+            return;
+        };
+        let ids = self.picked_sheet_annotations();
+        let words: Vec<String> = ids
+            .iter()
+            .filter_map(
+                |a| match self.drawing.editor.doc.sheet_annotation(id, *a)? {
+                    SheetAnnotation::Note { text, .. } if !text.trim().is_empty() => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                },
+            )
+            .collect();
+        // (Never empty: the system gives no Paste for an empty clipboard.)
+        let text = if words.is_empty() {
+            "Drift sheet dimension".to_owned()
+        } else {
+            words.join("\n")
+        };
+        #[cfg(not(feature = "demo"))]
+        ctx.copy_text(text.clone());
+        let n = copies.len();
+        self.drawing.view.sheet_clipboard = Some((copies, text));
+        if cut {
+            // (Views picked with them stay.)
+            self.remove_from_sheet(id, &ids, &BTreeSet::new(), "Cut from sheet");
+        }
+        let verb = if cut { "Cut" } else { "Copied" };
+        let s = if n == 1 { "" } else { "s" };
+        self.set_status(format!("{verb} {n} sheet annotation{s}"), false, now);
+    }
+
+    /// Paste what was copied on a sheet: held by the pointer until a click puts it down, or
+    /// at once, where it was copied from (`in_place`). `text` is what the system clipboard
+    /// holds, when that is known: if something else was copied since, nothing is pasted.
+    pub(crate) fn paste_on_sheet(
+        &mut self,
+        ctx: &egui::Context,
+        text: Option<&str>,
+        in_place: bool,
+    ) {
+        let now = ctx.input(|i| i.time);
+        let plain = |s: &str| s.replace("\r\n", "\n");
+        let held = self.drawing.view.sheet_clipboard.clone();
+        let Some((copies, _)) = held.filter(|(_, held)| {
+            cfg!(feature = "demo") || text.is_none_or(|t| plain(t) == plain(held))
+        }) else {
+            let text = "Nothing copied from a sheet to paste";
+            self.set_status(text.into(), false, now);
+            return;
+        };
+        self.abort_operation();
+        if self.tool.kind() != ToolKind::Select {
+            self.set_tool(ToolKind::Select);
+        }
+        if in_place {
+            self.put_sheet_copies(&copies, DVec2::ZERO, "Paste", now);
+        } else {
+            self.start_sheet_grab(ctx, copies, "Paste", None);
+        }
+    }
+
+    /// Shift+D on a sheet: the picked notes and dimensions again, held by the pointer.
+    pub(crate) fn duplicate_on_sheet(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some(copies) = self.sheet_copies(ctx) else {
+            let text = "Pick notes or dimensions on the sheet to duplicate";
+            self.set_status(text.into(), false, now);
+            return;
+        };
+        self.abort_operation();
+        if self.tool.kind() != ToolKind::Select {
+            self.set_tool(ToolKind::Select);
+        }
+        let at = self.paper_pointer(ctx);
+        self.start_sheet_grab(ctx, copies, "Duplicate", at);
+    }
+
+    /// The pointer on the paper, while it is over the canvas.
+    fn paper_pointer(&self, ctx: &egui::Context) -> Option<DVec2> {
+        let rect = self.drawing.view.canvas_rect;
+        let at = ctx.pointer_latest_pos().filter(|p| rect.contains(*p))?;
+        Some(self.paper_map(rect).to_world(at))
+    }
+
+    /// Hold `copies` on the pointer, `from` (or their middle) at it.
+    fn start_sheet_grab(
+        &mut self,
+        ctx: &egui::Context,
+        copies: SheetCopies,
+        label: &'static str,
+        from: Option<DVec2>,
+    ) {
+        let Some(sheet) = self.current_sheet() else {
+            return;
+        };
+        let Some(fitted) =
+            self.drawing
+                .editor
+                .fit_sheet_copies(&copies, sheet, DVec2::ZERO, self.sheet_reach())
+        else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if fitted.items.is_empty() {
+            let text = "Not pasted: this sheet doesn't show what these dimensions measure";
+            self.set_status(text.into(), true, now);
+            return;
+        }
+        let rect = self.drawing.view.canvas_rect;
+        let map = self.paper_map(rect);
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
+        let from = from.unwrap_or_else(|| {
+            let doc = &self.drawing.editor.doc;
+            let b: Bounds = fitted
+                .items
+                .iter()
+                .filter_map(|a| {
+                    let id = SheetAnnotationId(0);
+                    sheet_notes::layout_sheet_annotation(&painter, doc, &fitted.sheet, &map, id, a)?
+                        .text_rect()
+                })
+                .map(|r| {
+                    let at = map.to_world(r.center());
+                    Bounds { min: at, max: at }
+                })
+                .collect();
+            if b.is_empty() {
+                map.camera.center
+            } else {
+                (b.min + b.max) * 0.5
+            }
+        });
+        self.drawing.view.sheet_grab = Some(SheetGrab {
+            sheet,
+            copies,
+            from,
+            label,
+        });
+        let text = format!("{label}: click to place · Esc cancels");
+        self.set_status(text, false, now);
+    }
+
+    /// Put copies on the sheet shown, and pick them.
+    fn put_sheet_copies(&mut self, copies: &SheetCopies, by: DVec2, label: &str, now: f64) {
+        let Some(sheet) = self.current_sheet() else {
+            return;
+        };
+        let reach = self.sheet_reach();
+        match self
+            .drawing
+            .editor
+            .add_sheet_copies(sheet, copies, by, reach, label)
+        {
+            Ok(made) => {
+                let (n, left) = (made.len(), copies.len() - made.len());
+                let mut text = match n {
+                    0 => "Nothing placed".to_owned(),
+                    1 => "1 sheet annotation placed".to_owned(),
+                    n => format!("{n} sheet annotations placed"),
+                };
+                if left > 0 {
+                    text.push_str(&format!(
+                        " · {left} left out (this sheet doesn't show what they measure)"
+                    ));
+                }
+                if n > 0 {
+                    self.pick_sheet_annotation(None);
+                    self.pick_sheet_annotations(made.into_iter().collect());
+                }
+                self.set_status(text, false, now);
+            }
+            Err(e) => self.set_status(format!("Can't place that: {e}"), true, now),
+        }
+    }
+
+    /// While copies are held: a click puts them down, a right-click lets them go. True while
+    /// they are held, so the pointer does nothing else.
+    pub(crate) fn sheet_grab_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        id: SheetId,
+    ) -> bool {
+        let Some(grab) = self.drawing.view.sheet_grab.clone() else {
+            return false;
+        };
+        let down = response.clicked_by(PointerButton::Primary)
+            || response.drag_stopped_by(PointerButton::Primary);
+        if grab.sheet != id || response.clicked_by(PointerButton::Secondary) {
+            self.drawing.view.sheet_grab = None;
+        } else if down && let Some(pos) = response.interact_pointer_pos() {
+            self.drawing.view.sheet_grab = None;
+            let by = self.paper_map(rect).to_world(pos) - grab.from;
+            let now = ui.input(|i| i.time);
+            self.put_sheet_copies(&grab.copies, by, grab.label, now);
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        true
+    }
+
+    /// Copy, cut, paste and duplicate on a sheet, by their keys.
+    pub(crate) fn sheet_edit_keys(&mut self, ctx: &egui::Context) {
+        let (mut copy, mut cut, mut paste) = (false, false, None);
+        let shift = ctx.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Cut => cut = true,
+                    egui::Event::Paste(text) => paste = Some(text.clone()),
+                    _ => {}
+                }
+            }
+            i.modifiers.shift
+        });
+        if copy || cut {
+            self.copy_on_sheet(ctx, cut);
+        }
+        if let Some(text) = paste {
+            self.paste_on_sheet(ctx, Some(&text), shift);
+        }
+        if ctx.input(|i| crate::keymap::pressed_released(i, "edit.duplicate").0) {
+            self.duplicate_on_sheet(ctx);
+        }
+    }
+
+    /// The held copies, where a click would put them.
+    pub(crate) fn paint_sheet_grab(&self, painter: &egui::Painter, rect: egui::Rect, dark: bool) {
+        let Some(grab) = &self.drawing.view.sheet_grab else {
+            return;
+        };
+        let Some(at) = self.paper_pointer(painter.ctx()) else {
+            return;
+        };
+        let ed = &self.drawing.editor;
+        let by = at - grab.from;
+        let Some(fitted) = ed.fit_sheet_copies(&grab.copies, grab.sheet, by, self.sheet_reach())
+        else {
+            return;
+        };
+        let map = self.paper_map(rect);
+        let colors = AnnotationColors::new(dark);
+        for a in &fitted.items {
+            let id = SheetAnnotationId(0);
+            if let Some(l) =
+                sheet_notes::layout_sheet_annotation(painter, &ed.doc, &fitted.sheet, &map, id, a)
+            {
+                l.paint(painter, AnnotationState::Preview, &colors);
+            }
+        }
+    }
+
+    /// The Inspector with several annotations picked.
+    pub(crate) fn sheet_annotations_inspector(&mut self, ui: &mut egui::Ui, n: usize, on: &str) {
+        crate::app::panels::title(
+            ui,
+            None,
+            &format!("{n} sheet annotations"),
+            &format!("On {on}"),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Drag one to move them all. Shift-click one to leave it out, or a view to \
+                 move it with them.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(16.0);
+        if theme::danger_button(ui, "Delete")
+            .on_hover_text("Delete them from this sheet (Delete)")
+            .clicked()
+        {
+            self.delete_picked_on_sheet();
+        }
+        ui.add_space(10.0);
+    }
+}

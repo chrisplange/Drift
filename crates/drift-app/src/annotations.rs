@@ -1086,6 +1086,9 @@ pub struct DimLayout {
     pub shape: DimShape,
     /// A driven (reference) dimension: drawn grey, its value in parentheses.
     pub driven: bool,
+    /// The ends cut off at a view's frame on a sheet (see [`crate::dim_crop`]): a break mark
+    /// there, and no arrow or extension line. A radius's are its leader's start and tip.
+    pub cut: [bool; 2],
     pub style: DimStyle,
 }
 
@@ -2021,8 +2024,32 @@ fn finish_layout(
         angle,
         shape,
         driven,
+        cut: [false; 2],
         style,
     }
+}
+
+/// A dimension line's end: its arrow, or a break mark where a view's frame cuts it off.
+fn end_mark(pen: &dyn Pen, cut: bool, at: Pos2, direction: Vec2, color: Color32, style: &DimStyle) {
+    if cut {
+        break_mark(pen, at, direction, color, style);
+    } else {
+        arrow(pen, at, direction, color, style);
+    }
+}
+
+/// A short zigzag across a line at `at`: it goes on, out of sight.
+fn break_mark(pen: &dyn Pen, at: Pos2, direction: Vec2, color: Color32, style: &DimStyle) {
+    let u = dir(pos2(0.0, 0.0), direction.to_pos2());
+    let n = vec2(-u.y, u.x);
+    let s = style.arrow_len.max(1.0);
+    let points = [
+        at - n * s,
+        at - n * (s * 0.2) + u * (s * 0.4),
+        at + n * (s * 0.2) - u * (s * 0.4),
+        at + n * s,
+    ];
+    pen.line(&points, Stroke::new(1.0, color));
 }
 
 /// The angle an arrowhead's two sides make with each other: a tight 22.5°.
@@ -2096,14 +2123,11 @@ pub fn paint_dimension(
             } else if along > len {
                 pen.line(&[d[1], foot], stroke);
             }
-            if len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick {
-                arrow(pen, d[0], -u, color, style);
-                arrow(pen, d[1], u, color, style);
-            } else {
-                // Too tight: arrows point inward from outside.
-                arrow(pen, d[0], u, color, style);
-                arrow(pen, d[1], -u, color, style);
-            }
+            // Too tight: arrows point inward from outside.
+            let roomy = len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
+            let out = if roomy { u } else { -u };
+            end_mark(pen, dim.cut[0], d[0], -out, color, style);
+            end_mark(pen, dim.cut[1], d[1], out, color, style);
         }
         DimShape::Radius { center, tip, from } => {
             pen.line(&[*from, *tip], stroke);
@@ -2112,7 +2136,10 @@ pub fn paint_dimension(
             }
             // The arrow points along the leader: inward from an outside label, outward from
             // the centre when the label is inside.
-            arrow(pen, *tip, *tip - *from, color, style);
+            end_mark(pen, dim.cut[1], *tip, *tip - *from, color, style);
+            if dim.cut[0] {
+                break_mark(pen, *from, *tip - *from, color, style);
+            }
         }
         DimShape::Diameter { ends } => {
             pen.line(&[ends[0], ends[1]], stroke);
@@ -2124,8 +2151,8 @@ pub fn paint_dimension(
             } else if along > len {
                 pen.line(&[ends[1], dim.text_pos], stroke);
             }
-            arrow(pen, ends[0], -u, color, style);
-            arrow(pen, ends[1], u, color, style);
+            end_mark(pen, dim.cut[0], ends[0], -u, color, style);
+            end_mark(pen, dim.cut[1], ends[1], u, color, style);
         }
         DimShape::Angular {
             extensions,

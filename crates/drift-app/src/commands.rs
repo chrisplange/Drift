@@ -89,6 +89,10 @@ pub(crate) enum Command {
     Explode,
     BlockFromGroup,
     ExplodeToGroup,
+    /// The type picker, for the picked copies of a parametric block.
+    ChangeType,
+    /// The types table of the picked copies' parametric block.
+    EditTypes,
     /// Walls along the picked curves.
     WallsFromCurves,
     /// Walls found among the picked lines (pairs of faces).
@@ -329,6 +333,8 @@ pub(crate) enum When {
     Grouped,
     ConvertibleGroup,
     Copies,
+    /// Copies of one parametric block picked (and nothing else).
+    TypedCopies,
     Clipboard,
     CanUndo,
     CanRedo,
@@ -377,6 +383,7 @@ impl When {
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
+            When::TypedCopies => ed.picked_parametric_block().is_some(),
             When::Clipboard => app.clipboard.is_some(),
             When::CanUndo => ed.history.can_undo(),
             When::CanRedo => ed.history.can_redo(),
@@ -427,6 +434,7 @@ impl When {
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
+            When::TypedCopies => "Pick copies of one parametric block",
             When::Clipboard => "Nothing copied yet",
             When::CanUndo => "Nothing to undo",
             When::CanRedo => "Nothing to redo",
@@ -1238,6 +1246,26 @@ fn table() -> Vec<Spec> {
         )
         .menu("Explode to group")
         .when(When::Copies),
+        Spec::new(
+            "edit.change_type",
+            C::Edit,
+            K::ChangeType,
+            "Change type…",
+            "Pick another of the block's types for the picked copies",
+        )
+        .keys(const { &[alt(Key::T)] })
+        .when(When::TypedCopies)
+        .aliases(&["TYPE"]),
+        Spec::new(
+            "edit.edit_types",
+            C::Edit,
+            K::EditTypes,
+            "Edit types…",
+            "The types of the picked copies' block, as a table",
+        )
+        .keys(const { &[shift_alt(Key::T)] })
+        .when(When::TypedCopies)
+        .aliases(&["TYPES"]),
         Spec::new(
             "edit.select_all",
             C::Edit,

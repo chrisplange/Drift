@@ -3,7 +3,8 @@
 //!
 //! A cell is typed over and applied with Enter (Esc leaves it): a name renames the type, a
 //! value changes it, and every copy of the type follows. While a row is being edited the
-//! window says how many copies that applies to, and the canvas outlines them. Rows copied
+//! window says how many copies that applies to, and the canvas outlines them. A row is
+//! dragged by its grip to another place in the list (or stepped with its arrows). Rows copied
 //! from a spreadsheet are pasted in (Ctrl+V, or the Paste rows button): a row named like a
 //! type here updates it, any other is a new type, all in one undo step. The table copies out
 //! the same way. A row's menu picks every copy of the type, makes them of another type, or
@@ -19,7 +20,9 @@ use crate::*;
 const NAME: f32 = 170.0;
 const VALUE: f32 = 104.0;
 /// The widths of a row's move buttons and of its count of copies.
-const MOVE: f32 = 46.0;
+const MOVE: f32 = 64.0;
+/// The width of a row's grip.
+const GRIP: f32 = 14.0;
 const COPIES: f32 = 96.0;
 /// The most of the table that shows before it scrolls.
 const SHOWN: egui::Vec2 = egui::vec2(820.0, 330.0);
@@ -50,6 +53,8 @@ pub(crate) struct TypesTable {
     note: Option<String>,
     /// The type whose copies the canvas outlines: the row being edited or asked about.
     lit: Option<u32>,
+    /// The type whose row is being dragged to another place in the list.
+    dragging: Option<u32>,
     /// A cell had the keyboard last frame (rows pasted then go to the table, not into it).
     cell_focused: bool,
     /// The Paste rows button asked the system for the clipboard.
@@ -187,6 +192,7 @@ impl DriftApp {
             error: None,
             note: None,
             lit: None,
+            dragging: None,
             cell_focused: false,
             awaiting_paste: false,
         });
@@ -282,14 +288,48 @@ impl DriftApp {
                             }
                             heading(ui, "Copies", COPIES);
                         });
+                        let mut rects: Vec<(u32, egui::Rect)> = Vec::new();
                         for (k, row) in table.rows.iter().enumerate() {
-                            ui.horizontal(|ui| {
+                            let line = ui.horizontal(|ui| {
                                 if let Some(a) =
                                     self.types_table_row(ui, &mut t, &table, k, row, &mut focused)
                                 {
                                     act = Some(a);
                                 }
                             });
+                            rects.push((row.id, line.response.rect));
+                        }
+                        // A row dragged by its grip: a line shows where it would go, and
+                        // letting go puts it there.
+                        if let Some(ty) = t.dragging {
+                            let others: Vec<egui::Rect> = rects
+                                .iter()
+                                .filter(|(id, _)| *id != ty)
+                                .map(|(_, r)| *r)
+                                .collect();
+                            let pointer = ui.input(|i| i.pointer.latest_pos());
+                            let to = pointer.map_or(0, |at| {
+                                others.iter().filter(|r| r.center().y < at.y).count()
+                            });
+                            let y = match (others.get(to), others.last()) {
+                                (Some(r), _) => r.top() - 2.0,
+                                (None, Some(r)) => r.bottom() + 2.0,
+                                (None, None) => 0.0,
+                            };
+                            if let Some(first) = others.first() {
+                                ui.painter().hline(
+                                    first.x_range(),
+                                    y,
+                                    egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                                );
+                            }
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            if !ui.input(|i| i.pointer.primary_down()) {
+                                t.dragging = None;
+                                if pointer.is_some() {
+                                    act = Some(Act::Move(ty, to));
+                                }
+                            }
                         }
                         if table.rows.is_empty() {
                             theme::hint(ui, "No types yet: add one, or paste rows.");
@@ -572,6 +612,32 @@ impl DriftApp {
             |ui| {
                 ui.set_min_width(MOVE);
                 ui.spacing_mut().item_spacing.x = 2.0;
+                let (grip, drag) = ui
+                    .allocate_exact_size(egui::vec2(GRIP, theme::ROW_HEIGHT), egui::Sense::drag());
+                let drag = drag
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag to another place in the list of types");
+                drag.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Other,
+                        true,
+                        format!("Drag {} to reorder", row.name),
+                    )
+                });
+                let ink = if drag.hovered() || t.dragging == Some(row.id) {
+                    n.text
+                } else {
+                    n.tertiary
+                };
+                for dx in [-2.5, 2.5] {
+                    for dy in [-5.0, 0.0, 5.0] {
+                        ui.painter()
+                            .circle_filled(grip.center() + egui::vec2(dx, dy), 1.2, ink);
+                    }
+                }
+                if drag.drag_started() {
+                    t.dragging = Some(row.id);
+                }
                 let up = ui
                     .add_enabled(k > 0, egui::Button::new("↑").small())
                     .on_hover_text("Move up in the list of types");

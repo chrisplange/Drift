@@ -108,6 +108,41 @@ fn a_blocks_types_are_edited_pasted_and_replaced_in_the_table() {
     h.run();
     h.run();
     assert_eq!(at(&h, "King"), king - 1);
+    // Dragged by its grip: King goes to the top of the list.
+    let from = h.get_by_label("Drag King to reorder").rect().center();
+    let top = h
+        .get_by_label(&format!("Drag {} to reorder", type_names(&h, block)[0]))
+        .rect();
+    let to = egui::pos2(from.x, top.top() + 2.0);
+    h.event(Event::PointerMoved(from));
+    h.run();
+    h.event(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.run();
+    h.event(Event::PointerMoved(egui::pos2(
+        from.x,
+        (from.y + to.y) / 2.0,
+    )));
+    h.run();
+    h.event(Event::PointerMoved(to));
+    h.run();
+    h.event(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.run();
+    h.run();
+    assert_eq!(at(&h, "King"), 0);
+    assert_eq!(
+        h.state().drawing.editor.history.undo_label(),
+        Some("Reorder types")
+    );
     // Rows pasted from a spreadsheet: one updates a type, one is new; one undo step.
     h.event(Event::Paste(
         "Type\tWidth\r\nQueen EU\t1650 mm\r\nGuest\t1000 mm\r\n".into(),

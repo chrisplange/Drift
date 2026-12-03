@@ -1309,7 +1309,8 @@ B	1 m"
         assert!(ed.update_type_from_copy().is_err());
     }
 
-    /// Every family with types has real metric sizes beside its US ones: named in cm or
+    /// Every family with sizes to choose from has real metric sizes beside its US ones (a
+    /// chair comes in one size, a type named in inches, and has none): named in cm or
     /// mm, round in millimetres, placed at that size, and listed first in a metric drawing
     /// (last in an imperial one).
     #[test]
@@ -1318,7 +1319,11 @@ B	1 m"
             .iter()
             .filter(|e| e.block.is_parametric() && e.set != AS_DRAWN)
             .collect();
-        assert!(typed.iter().all(|e| e.metric.is_some()));
+        assert!(
+            typed
+                .iter()
+                .all(|e| e.metric.is_some() || e.name.starts_with("Chair – "))
+        );
         for e in typed.iter().filter(|e| e.metric == Some(true)) {
             let set = &e.block.sets[&e.set];
             assert!(

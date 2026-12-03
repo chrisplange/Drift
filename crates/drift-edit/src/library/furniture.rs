@@ -404,7 +404,12 @@ pub fn entries() -> Vec<Entry> {
         "Chair – Dining",
         &dining_chair(value(0), value(1)),
         &SIZE,
-        vec![Size::new("Dining", "", &[CHAIR.0, CHAIR.1], CHAIR)],
+        vec![Size::new(
+            "Dining",
+            by(CHAIR.0, CHAIR.1),
+            &[CHAIR.0, CHAIR.1],
+            CHAIR,
+        )],
     );
     family(
         &mut v,
@@ -413,7 +418,12 @@ pub fn entries() -> Vec<Entry> {
         "Chair – Lounge",
         &upholstered(1, 5.0, 8.0),
         &SIZE,
-        vec![Size::new("Lounge", "", &[32.0, 34.0], (32.0, 34.0))],
+        vec![Size::new(
+            "Lounge",
+            by(32.0, 34.0),
+            &[32.0, 34.0],
+            (32.0, 34.0),
+        )],
     );
     family(
         &mut v,
@@ -422,7 +432,7 @@ pub fn entries() -> Vec<Entry> {
         "Chair – Desk",
         &desk_chair(),
         &["Width"],
-        vec![Size::new("Desk", "", &[24.0], (20.0, 22.0))],
+        vec![Size::new("Desk", inches(24.0), &[24.0], (20.0, 22.0))],
     );
     for (w, d, mw, md, per_side, ends) in [
         (48.0, 36.0, 1200.0, 800.0, 2, false),

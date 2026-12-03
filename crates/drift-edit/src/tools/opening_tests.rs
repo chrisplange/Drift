@@ -1104,7 +1104,7 @@ fn a_wall_clicked_shows_temporary_dimensions_for_its_segment() {
             (a.x - 4000.0).abs() < 1e-6 && (b.x - 4000.0).abs() < 1e-6
         })
         .unwrap();
-    assert_eq!(ed.temp_dims_subject(), Some(right));
+    assert_eq!(ed.temp_dims_subject().map(|s| s.curve), Some(right));
     let values: Vec<f64> = ed
         .temp_dims()
         .iter()

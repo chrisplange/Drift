@@ -1,11 +1,11 @@
-//! Temporary dimensions on the canvas (as in Revit): drawn dashed by the picked curve. Click
-//! the value to type a new one (the picked curve moves to suit), the lock beside it to make
+//! Temporary dimensions on the canvas (as in Revit): drawn dashed by the picked curve or wall
+//! segment. Click the value to type a new one (what's picked moves to suit), the lock beside it to make
 //! it a real dimension, and drag the square at its far end onto other geometry to measure to
 //! that instead.
 
 use crate::annotations::{AnnotationColors, AnnotationState, DimLayout, Pen};
 use crate::*;
-use drift_edit::temp_dims::TempDim;
+use drift_edit::temp_dims::{TempDim, TempSubject};
 
 /// How far beside the picked line its length shows (points).
 const LENGTH_OUT_PT: f64 = 26.0;
@@ -20,11 +20,11 @@ pub(crate) enum TempPart {
     End,
 }
 
-/// The temporary dimensions shown: kept while the same curve stays picked, so a far end
+/// The temporary dimensions shown: kept while the same curve or segment stays picked, so a far end
 /// moved onto other geometry stays there.
 #[derive(Default)]
 pub(crate) struct TempDims {
-    pub(crate) subject: Option<drift_core::EntityId>,
+    pub(crate) subject: Option<TempSubject>,
     pub(crate) dims: Vec<TempDim>,
     /// The one whose value is being typed: its index, the text, and whether to focus it.
     pub(crate) edit: Option<(usize, String, bool)>,
@@ -41,7 +41,8 @@ pub(crate) struct TempLayout {
     dim: DimLayout,
     /// Its label's offset from its anchor (world), for making it permanent where it shows.
     placement: Option<DVec2>,
-    lock: egui::Rect,
+    /// None where it can't be made permanent.
+    lock: Option<egui::Rect>,
     end: Option<egui::Pos2>,
 }
 
@@ -52,7 +53,7 @@ impl TempLayout {
         let end = self
             .end
             .map(|p| egui::Rect::from_center_size(p, egui::Vec2::splat(HANDLE_PT + 6.0)));
-        [Some(self.dim.text_rect.expand(4.0)), Some(self.lock), end]
+        [Some(self.dim.text_rect.expand(4.0)), self.lock, end]
             .into_iter()
             .flatten()
     }
@@ -130,7 +131,7 @@ fn paint_lock(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
 
 impl DriftApp {
     /// Lay out the temporary dimensions for this frame, refreshing them when what's picked
-    /// changes. None unless the preference is on and one curve is picked with the select
+    /// changes. None unless the preference is on and one curve or wall is picked with the select
     /// tool at rest.
     pub(crate) fn layout_temp_dims(
         &mut self,
@@ -175,10 +176,12 @@ impl DriftApp {
             else {
                 continue;
             };
-            let lock = egui::Rect::from_center_size(
-                dim.text_rect.right_center() + egui::vec2(10.0, 0.0),
-                egui::vec2(10.0, 12.0),
-            );
+            let lock = t.can_keep().then(|| {
+                egui::Rect::from_center_size(
+                    dim.text_rect.right_center() + egui::vec2(10.0, 0.0),
+                    egui::vec2(10.0, 12.0),
+                )
+            });
             let end = t
                 .reference_point(&self.drawing.editor)
                 .map(|p| map.to_screen(p));
@@ -229,7 +232,9 @@ impl DriftApp {
             } else {
                 colors.normal
             };
-            paint_lock(painter, l.lock, lock);
+            if let Some(rect) = l.lock {
+                paint_lock(painter, rect, lock);
+            }
             if let Some(end) = l.end {
                 let color = if hover == Some((l.index, TempPart::End))
                     || self.drawing.temp_dims.drag == Some(l.index)
@@ -277,7 +282,10 @@ impl DriftApp {
                 .iter()
                 .find(|l| l.dim.text_rect.expand(annotations::TEXT_REACH).contains(p))
         };
-        let lock_at = |p: egui::Pos2| layouts.iter().find(|l| l.lock.expand(3.0).contains(p));
+        let lock_at = |p: egui::Pos2| {
+            let at = |l: &&TempLayout| l.lock.is_some_and(|r| r.expand(3.0).contains(p));
+            layouts.iter().find(at)
+        };
         let end_at = |p: egui::Pos2| {
             layouts
                 .iter()
@@ -343,8 +351,8 @@ impl DriftApp {
             match part {
                 TempPart::Lock => self.keep_temp_dim(index, l.placement, now),
                 TempPart::Value | TempPart::End => {
-                    if let Some(value) = l.dim.constraint.value() {
-                        let text = self.drawing.editor.doc.units().format_length(value);
+                    let t = self.drawing.temp_dims.dims.get(index);
+                    if let Some(text) = t.and_then(|t| self.drawing.editor.temp_dim_text(t)) {
                         self.drawing.temp_dims.edit = Some((index, text, true));
                     }
                 }
@@ -361,7 +369,10 @@ impl DriftApp {
         };
         match self.drawing.editor.make_temp_dim_permanent(&t, placement) {
             Ok((_, driven)) => {
-                self.drawing.temp_dims.dims.remove(index);
+                // (A thickness hides itself while its dimension shows, so undo brings it back.)
+                if !t.is_thickness() {
+                    self.drawing.temp_dims.dims.remove(index);
+                }
                 self.drawing.temp_dims.edit = None;
                 let text = if driven {
                     "Added as a driven (reference) dimension: the sketch already holds this"
@@ -374,7 +385,7 @@ impl DriftApp {
         }
     }
 
-    /// The value editor of a temporary dimension: Enter moves the picked curve to suit.
+    /// The value editor of a temporary dimension: Enter moves what's picked to suit.
     pub(crate) fn temp_dim_editor(
         &mut self,
         ctx: &egui::Context,
@@ -426,15 +437,10 @@ impl DriftApp {
         });
         if !focus && enter {
             let t = self.drawing.temp_dims.dims.get(index).copied();
-            let result = self
-                .drawing
-                .editor
-                .evaluate_text(&text, drift_core::Kind::Length)
-                .map_err(|e| e.to_string())
-                .and_then(|v| match t {
-                    Some(t) => self.drawing.editor.set_temp_dim(&t, v.value),
-                    None => Ok(()),
-                });
+            let result = match t {
+                Some(t) => self.drawing.editor.type_temp_dim(&t, &text),
+                None => Ok(()),
+            };
             if let Err(e) = result {
                 self.set_status(format!("Can't use {text}: {e}"), true, now);
             }

@@ -145,6 +145,10 @@ Click a wall (a face, its fill or its centreline). The **Inspector** shows:
 
 ![A room of walls picked by its fill, with a wall teed onto it and a door: the wall's Inspector](../images/walls.png)
 
+On the canvas, [temporary dimensions](05-temporary-dimensions.md) show the length of the
+segment you clicked, its distance to the walls beside it, and the thickness: click a value
+to type a new one.
+
 Dragging a picked wall's centreline points moves its corners (and the walls joined there).
 Drag a free end into another wall and it joins as you go; drag it out and it lets go.
 Fillet a centreline corner to round the wall. Trim, Extend, Split, Fillet and Chamfer refuse a

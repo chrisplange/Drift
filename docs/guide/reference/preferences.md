@@ -57,7 +57,7 @@ zooms). The middle mouse button drags the view either way.
 
 | Setting | What it does |
 |---|---|
-| **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle or arc is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
+| **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle, arc or wall is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
 
 ## When I select an object
 

@@ -76,6 +76,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Walls and openings
 - Wall tool with thickness. `crates/drift-edit/src/tools/wall.rs`
+- Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness. `crates/drift-edit/src/temp_dims.rs`
 - Wall joins: join / unjoin with corner cleanup. `crates/drift-geom/src/walls/mod.rs`
 - Walls from lines or curves. `crates/drift-edit/src/walls_from_lines.rs`
 - Explode walls. `crates/drift-edit/src/walls.rs`

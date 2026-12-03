@@ -58,6 +58,8 @@ mod text;
 mod three_point_arc;
 mod underlay;
 pub mod view;
+
+pub(crate) use annotate::leader_target;
 mod wall;
 #[cfg(test)]
 mod wall_tests;
@@ -637,6 +639,12 @@ pub trait Tool {
     /// at so far, for the sheet to preview its leaders.
     fn sheet_targets(&self) -> Vec<crate::sheet_annotations::SheetTarget> {
         Vec::new()
+    }
+
+    /// While a sheet is shown: the curve of a block's copy under the pointer that a click
+    /// would point a leader at (model geometry is [`Editor::hovered`] instead).
+    fn sheet_hover_shape(&self) -> Option<Shape> {
+        None
     }
 }
 

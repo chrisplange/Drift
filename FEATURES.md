@@ -112,6 +112,9 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Sheet editor and preview. `crates/drift-app/src/app/sheet_editor.rs`
 - Leave items off sheets. `crates/drift-app/src/app/visibility_ui.rs`
 - Notes, leaders and reference dimensions on a sheet (paper space), tied to the model through a view. `crates/drift-core/src/sheet_annotations.rs`
+- Sheet notes and dimensions picked together and with views (Shift/Ctrl-click, box, Select all): moved, nudged, deleted, copied, cut, pasted (Ctrl+V to the pointer, Ctrl+Shift+V in place, other sheets too) and duplicated (Shift+D). A note whose leaders all point into moved views goes with them. Nothing is pasted into another drawing. `crates/drift-app/src/app/sheet_select.rs`, `crates/drift-edit/src/sheet_copies.rs`
+- A sheet note's leaders: add (a "+" beside the text, Add leader), re-attach (drag the end, Re-attach) to geometry in any view, a block copy's curves or the paper, shape, and delete one; pasted into another view they point at what is there. A leader on a block copy keeps its spot in the model, not the copy. `crates/drift-app/src/app/sheet_leaders.rs`, `crates/drift-edit/src/sheet_leaders.rs`
+- A sheet dimension whose measured end a view crops away stops at the view's frame with a break mark; angles aren't cut. `crates/drift-app/src/dim_crop.rs`
 - Move or copy the model's notes and dimensions onto a sheet. `crates/drift-edit/src/sheet_annotations.rs`
 - Page frame. `crates/drift-draft/src/page.rs`
 
@@ -169,7 +172,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - The AI link and Drift script set copies' values but don't edit a block's own sketch (Edit block is in Drift only).
   - So a library family whose sizes differ in what is drawn is one block for each count: beds by pillows and nightstands, sofa and loveseat by seats, dining tables by chairs, a track by its heads (#610).
   - The library's doors, windows, kitchen, bath, and laundry and utility blocks are still one plain block for each size. A drawing made before furniture became parametric keeps its plain furniture blocks; nothing turns them into types.
-  - The library's chairs come in one size each (a named type, in inches); its doors, windows, kitchen, bath, and laundry and utility blocks have no metric sizes of their own in the panel's furniture sense (doors and windows follow the drawing's size set).
+  - Restaurant dining tables come in US sizes only, 30″ deep (24 to 96 wide), squares of 36 and 42, rounds of 24 to 60, their 20 × 22 chairs flush with the edge; the dining chair is one plain 20 × 22 block, and the lounge and desk chairs come in one size each (a named type, in inches); its doors, windows, kitchen, bath, and laundry and utility blocks have no metric sizes of their own in the panel's furniture sense (doors and windows follow the drawing's size set).
 - With no list of the drawing's blocks in the Blocks panel: no way in the app to place a block of your own that has no copy to duplicate, to delete a block with its copies in one step, or to purge blocks with no copies.
 - Min / max / step on a block's values, and a table of a block's types with every one checked: not built (#607 slices 2 and 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).

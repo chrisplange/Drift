@@ -45,6 +45,8 @@ pub(crate) mod session;
 pub(crate) mod shape_ui;
 pub(crate) mod sheet_annot_ui;
 pub(crate) mod sheet_editor;
+pub(crate) mod sheet_leaders;
+pub(crate) mod sheet_select;
 pub(crate) mod sheets_ui;
 pub(crate) mod snap_pie;
 pub(crate) mod start_ui;

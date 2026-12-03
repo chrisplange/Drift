@@ -42,6 +42,14 @@ impl SheetLayout {
         }
     }
 
+    /// Where its text is.
+    pub fn text_rect(&self) -> Option<egui::Rect> {
+        match &self.shape {
+            SheetShape::Note(n) => n.text.as_ref().map(|t| t.rect),
+            SheetShape::Dimension(d) => Some(d.text_rect),
+        }
+    }
+
     /// Paint it with `pen` (the screen's painter, or a recorder).
     pub fn paint(&self, pen: &dyn Pen, state: AnnotationState, colors: &AnnotationColors) {
         match &self.shape {
@@ -179,7 +187,23 @@ pub fn layout_sheet_dimension(
     let placement = label.map(|l| space.label_world(l));
     let layout =
         annotations::layout_dimension_own(painter, doc, None, &c, placement, &space, Some(own))?;
-    Some((space.dim_to_screen(layout), space))
+    let layout = space.dim_to_screen(layout);
+    let b = view.frame.bounds();
+    let frame = egui::Rect::from_two_pos(paper.to_screen(b.min), paper.to_screen(b.max));
+    // An angle has no line to cut: it is left out with both its lines out of the frame.
+    if let Constraint::Angle { a, b, .. } = c {
+        let map = port_map(paper, view);
+        let seen = |id| match doc.shape(id) {
+            Some(drift_core::Shape::Line { a, b }) => {
+                crate::dim_crop::inside(map.to_screen(a), map.to_screen(b), frame).is_some()
+            }
+            _ => true,
+        };
+        if !seen(a) && !seen(b) {
+            return None;
+        }
+    }
+    Some((crate::dim_crop::crop(layout, frame)?, space))
 }
 
 /// One annotation of `sheet` laid out on `paper` (`None` for one that can't be drawn: its
@@ -280,20 +304,7 @@ pub fn layout_sheet_annotations(
         .collect()
 }
 
-/// The viewport of `sheet` under paper point `at`: the topmost whose frame holds it, as
-/// `(index, view)`.
-pub fn port_at(doc: &Document, sheet: &Sheet, at: DVec2) -> Option<(usize, PlacedView)> {
-    sheet
-        .viewports
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(i, p)| Some((i, PlacedView::new(p.view, doc.view(p.view)?, p))))
-        .find(|(_, v)| {
-            let b = v.frame.bounds();
-            at.cmpge(b.min).all() && at.cmple(b.max).all()
-        })
-}
+pub use drift_edit::sheet_leaders::port_at;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -597,6 +608,57 @@ pub(crate) mod tests {
             };
             assert!(l.hit(dim.text_rect.center()), "{:?}", dim.label);
         }
+    }
+
+    #[test]
+    fn a_dimension_is_cut_at_the_views_frame() {
+        let mut p = plan();
+        p.dimension();
+        let crop = |p: &mut Plan, min: DVec2, max: DVec2| {
+            let mut v = p.ed.doc.view(p.view).unwrap().clone();
+            let fresh = View::new("Plan", Bounds { min, max }, 10.0);
+            (v.center, v.size) = (fresh.center, fresh.size);
+            p.ed.doc.set_view(p.view, v);
+        };
+        let reach = |d: &Drawing| {
+            d.items
+                .iter()
+                .filter(|i| i.layer == "ANNOTATIONS")
+                .flat_map(|i| match &i.prim {
+                    Prim::Line(a, b) => vec![*a, *b],
+                    Prim::Polyline { points, .. } => points.clone(),
+                    Prim::Fill { rings, .. } => rings.concat(),
+                    _ => Vec::new(),
+                })
+                .fold((f64::MAX, f64::MIN), |(lo, hi), q| {
+                    (lo.min(q.x), hi.max(q.x))
+                })
+        };
+        // All in the frame: from end to end, (150..250) on the paper.
+        let d = p.page(p.sheet);
+        let (lo, hi) = reach(&d);
+        assert!(lo < 150.5 && hi > 249.5, "{lo} {hi}");
+        // Cropped to the line's left 300 mm (frame 180 to 220 on the paper, the line's start
+        // at 190): it stops at the frame, its value the true one, its label in the frame.
+        crop(&mut p, V(-100.0, -200.0), V(300.0, 200.0));
+        let d = p.page(p.sheet);
+        let (lo, hi) = reach(&d);
+        assert!(lo > 185.0 && hi < 223.0, "cut at the frame: {lo} {hi}");
+        let t = texts(&d);
+        assert_eq!(t.len(), 1);
+        assert!(t[0].0.contains("1000") || t[0].0.contains("1,000"), "{t:?}");
+        assert!((180.0..220.0).contains(&t[0].1.x), "{t:?}");
+        // Its middle only: both ends are cut.
+        crop(&mut p, V(300.0, -200.0), V(700.0, 200.0));
+        let (lo, hi) = reach(&p.page(p.sheet));
+        assert!(lo > 177.0 && hi < 223.0, "{lo} {hi}");
+        // Nothing of it in the frame: not drawn.
+        crop(&mut p, V(2000.0, -200.0), V(2400.0, 200.0));
+        assert!(texts(&p.page(p.sheet)).is_empty());
+        // Placed outside the frame, of ends inside it: whole.
+        crop(&mut p, V(-100.0, -50.0), V(1100.0, 50.0));
+        let (lo, hi) = reach(&p.page(p.sheet));
+        assert!(lo < 150.5 && hi > 249.5, "{lo} {hi}");
     }
 
     #[test]

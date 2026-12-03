@@ -15,6 +15,7 @@ mod colour;
 mod commands;
 #[cfg(test)]
 mod corpus_build;
+mod dim_crop;
 mod dock;
 #[cfg(test)]
 mod edit_session_tests;
@@ -485,6 +486,17 @@ struct CanvasView {
     sheet_anno_hover: Option<drift_core::SheetAnnotationId>,
     /// A sheet annotation being dragged.
     sheet_anno_drag: Option<app::sheet_annot_ui::AnnoDrag>,
+    /// Annotations picked on the sheet with that one, or with its views.
+    anno_set: Option<app::sheet_select::AnnoSet>,
+    /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
+    /// put on the system clipboard for it).
+    sheet_grab: Option<app::sheet_select::SheetGrab>,
+    sheet_clipboard: Option<(drift_edit::sheet_copies::SheetCopies, String)>,
+    /// The picked sheet note's picked leader, a grip of it being dragged, and the leader the
+    /// next click points.
+    sheet_leader: Option<(drift_core::SheetAnnotationId, usize)>,
+    sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
+    sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -621,6 +633,12 @@ impl CanvasView {
             sheet_annotation: None,
             sheet_anno_hover: None,
             sheet_anno_drag: None,
+            anno_set: None,
+            sheet_grab: None,
+            sheet_clipboard: None,
+            sheet_leader: None,
+            sheet_leader_drag: None,
+            sheet_leader_aim: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,

@@ -67,7 +67,7 @@ const STALE: &str = "the view changed since it was picked: pick again";
 impl Editor {
     /// A step that only changes a sheet: `f` between `begin` and `commit`, rolled back (and
     /// said why) if it fails.
-    fn sheet_step<R>(
+    pub(crate) fn sheet_step<R>(
         &mut self,
         label: &str,
         f: impl FnOnce(&mut Self) -> Result<R, drift_core::DocumentError>,

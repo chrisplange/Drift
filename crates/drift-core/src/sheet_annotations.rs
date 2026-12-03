@@ -81,7 +81,8 @@ pub const PAPER_REACH: f64 = 100_000.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetAnnotation {
     /// Text at `at` (its middle, paper mm), from any number of leaders. The text stays where
-    /// it was put whatever its leaders' tips do.
+    /// it was put when its leaders' tips move; moving a view on the sheet takes along a note
+    /// whose leaders all point through it.
     Note {
         text: String,
         at: DVec2,

@@ -61,6 +61,18 @@ pub struct NoteTool {
     /// clicked in (`targets` stays empty there).
     sheet_targets: Vec<crate::sheet_annotations::SheetTarget>,
     hover: Option<DVec2>,
+    /// On a sheet: the curve of a block's copy under the pointer.
+    over_block: Option<Shape>,
+}
+
+/// What a leader clicked at `p` through the viewport the pointer is over points at.
+fn sheet_leader_spot(
+    ed: &Editor,
+    on: &crate::sheet_annotations::OnSheet,
+    p: &Pointer,
+) -> Option<(drift_core::Anchor, Shape)> {
+    let view = ed.doc.view(on.viewport?.view)?;
+    ed.leader_spot(p, &view.hidden_layers)
 }
 
 impl NoteTool {
@@ -85,7 +97,7 @@ impl NoteTool {
             let to = if p.alt {
                 Some(drift_core::Anchor::Free(p.raw))
             } else {
-                leader_target(ed, p)
+                sheet_leader_spot(ed, &on, p).map(|(to, _)| to)
             };
             if let Some(to) = to {
                 self.sheet_targets.push(SheetTarget {
@@ -124,8 +136,27 @@ impl Tool for NoteTool {
         self.sheet_targets.clone()
     }
 
+    fn sheet_hover_shape(&self) -> Option<Shape> {
+        self.over_block
+    }
+
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         match input {
+            Input::Hover(p) if ed.on_sheet.is_some() => {
+                self.hover = Some(p.pos());
+                // What a click would point a leader at.
+                let through = ed.on_sheet.is_some_and(|on| on.viewport.is_some());
+                let leads = through && !p.alt && (self.sheet_targets.is_empty() || p.shift);
+                let spot = ed
+                    .on_sheet
+                    .filter(|_| leads)
+                    .and_then(|on| sheet_leader_spot(ed, &on, &p));
+                ed.hovered_midpoint = None;
+                ed.hovered = spot.and_then(|(to, _)| to.entity());
+                self.over_block = spot
+                    .filter(|(to, _)| to.entity().is_none())
+                    .map(|(_, shape)| shape);
+            }
             Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
             Input::Click(p, mods) if ed.on_sheet.is_some() => {
                 if let Some(on) = ed.on_sheet {
@@ -184,7 +215,7 @@ impl Tool for NoteTool {
 
 /// What a leader clicked at `p` points to: a point under the pointer, else the spot on the
 /// line or curve under it (whatever the automatic relations setting), else nothing.
-fn leader_target(ed: &Editor, p: &Pointer) -> Option<drift_core::Anchor> {
+pub(crate) fn leader_target(ed: &Editor, p: &Pointer) -> Option<drift_core::Anchor> {
     if let Some(point) = p.snapped_point() {
         return Some(drift_core::Anchor::Point(point));
     }

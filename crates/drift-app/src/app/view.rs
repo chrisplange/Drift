@@ -1,6 +1,7 @@
 //! The canvas: pointer input, camera, and painting geometry and overlays.
 
 use crate::*;
+use drift_edit::picks::BoxMode;
 
 /// How near a press counts as on an extension line's grip (points).
 const EXTENSION_GRIP_REACH: f32 = 6.0;
@@ -383,7 +384,7 @@ impl DriftApp {
         let Some(b) = self.drawing.editor.out.box_pick.take() else {
             return;
         };
-        if !b.add {
+        if b.mode == BoxMode::Replace {
             // (The tool cleared the editor's picks.)
             self.drawing.selected_constraint = None;
             self.drawing.selected_leader = None;
@@ -392,6 +393,7 @@ impl DriftApp {
             return;
         }
         let r = egui::Rect::from_two_pos(map.to_screen(b.rect.min), map.to_screen(b.rect.max));
+        let mut seen = std::collections::HashSet::new();
         let found: Vec<drift_core::AnnotationRef> = dims
             .iter()
             .filter(|d| crate::picks::dimension_in_box(d, r, b.crossing))
@@ -402,12 +404,17 @@ impl DriftApp {
                     .filter(|l| crate::picks::note_in_box(l, r, b.crossing))
                     .map(|l| drift_core::AnnotationRef::Annotation(l.id)),
             )
+            .filter(|f| seen.insert(*f))
             .collect();
-        for f in found {
+        // (What was picked before the box: letting one go can make another the primary.)
+        let (picked, rest): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|f| self.annotation_picked(*f));
+        if b.mode == BoxMode::Toggle {
+            self.unpick_annotations(&picked);
+        }
+        for f in rest {
             // The first becomes the primary pick, as with Shift+click.
-            if !self.annotation_picked(f) {
-                self.toggle_annotation_pick(f);
-            }
+            self.toggle_annotation_pick(f);
         }
     }
 

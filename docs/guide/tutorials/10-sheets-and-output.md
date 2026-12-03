@@ -175,7 +175,8 @@ On the sheet:
   the model.
 - **Pick several views** with Shift-click or Ctrl-click (each click adds a view or takes it
   out), a box dragged on the paper (left to right: views wholly inside it; right to left:
-  views it touches), or Ctrl+A for every view on the sheet. Drag any one of them and they
+  views it touches; Shift adds them, Ctrl toggles them), or Ctrl+A for every view
+  on the sheet. Drag any one of them and they
   all move, keeping their places relative to each other, in one undo step. The arrow keys
   nudge the picked views a millimetre (ten with Shift). Delete takes them off the sheet;
   the **Inspector** lists them, with **Remove from sheet** and **Delete views…**. Handles

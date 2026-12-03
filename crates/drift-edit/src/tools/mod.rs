@@ -23,6 +23,8 @@ mod circle;
 pub mod corners;
 #[cfg(test)]
 mod cross_layer_tests;
+#[cfg(test)]
+mod ctrl_box_tests;
 mod curve_ops;
 mod dimension;
 mod ellipse;

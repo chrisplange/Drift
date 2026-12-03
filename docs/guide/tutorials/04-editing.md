@@ -84,6 +84,10 @@ A box picks text, dimensions and annotations as well as geometry, as in AutoCAD:
 ![A window round a room picks its sides, its dimension, the note and the text](../images/select-mixed.png)
 
 Shift+click adds a dimension, note or text to what is picked; Shift+drag adds a whole box.
+Ctrl+drag toggles what's in the box: picked things are let go, the rest are picked, and
+nothing else changes. What is picked as a whole goes as a whole, even where it reaches outside
+the box: a wall, an opening, a group, an offset, and a filled shape (its fill and every side;
+Shift adds just the sides in the box and the fill).
 With a mix picked, the **Inspector** sums it up ("4 lines · 1 dimension · 1 note · 1 text")
 and shows where the annotations appear. What you do then acts on all of it:
 

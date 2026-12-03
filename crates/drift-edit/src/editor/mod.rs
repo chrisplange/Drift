@@ -509,12 +509,7 @@ impl Editor {
         let index = &self.index;
         // Hidden or locked geometry can't stay selected, nor a point the index leaves out
         // because only curves on hidden layers use it (#359: Delete would take them along).
-        let keep = |id: &EntityId| {
-            doc.get(*id)
-                .is_some_and(|e| !e.kind.is_point() || index.shape(*id).is_some())
-                && doc.is_visible(*id)
-                && !doc.layer_of(*id).locked
-        };
+        let keep = |id: &EntityId| can_stay_picked(doc, index, *id);
         self.selection.retain(keep);
         if self.active.is_some_and(|id| !self.selection.contains(&id)) {
             self.active = None;
@@ -534,8 +529,22 @@ impl Editor {
         self.drop_stale_seg();
     }
 
+    /// Whether `id` stays picked (as of the last [`sync`](Self::sync)).
+    pub(crate) fn can_stay_picked(&self, id: EntityId) -> bool {
+        can_stay_picked(&self.doc, &self.index, id)
+    }
+
     /// The degrees-of-freedom analysis of the document as of the last [`sync`](Self::sync).
     pub fn analysis(&self) -> &SolveReport {
         self.analysis_cache.report()
     }
+}
+
+/// Whether an entity can stay picked: it is shown and not locked, and not a point the index
+/// leaves out.
+fn can_stay_picked(doc: &Document, index: &SceneIndex, id: EntityId) -> bool {
+    doc.get(id)
+        .is_some_and(|e| !e.kind.is_point() || index.shape(id).is_some())
+        && doc.is_visible(id)
+        && !doc.layer_of(id).locked
 }

@@ -5,6 +5,7 @@ use super::picking::{
 };
 use super::*;
 use crate::build::BuildHit;
+use crate::picks::{BoxMode, toggle_each};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SelectDrag {
@@ -1483,10 +1484,11 @@ impl SelectTool {
                             .filter(|id| ed.pickable(*id, &hidden) && !ed.end_unseen(&ends, *id))
                             .collect()
                     };
-                    let add = mods.shift || mods.command;
+                    let mode = BoxMode::of(mods);
+                    let toggle = mode == BoxMode::Toggle;
                     // A box picks no active element (none was picked last).
                     ed.set_active(None);
-                    if !add {
+                    if mode == BoxMode::Replace {
                         ed.set_picked_seg(None);
                         ed.selection.clear();
                         ed.selected_instances.clear();
@@ -1497,27 +1499,39 @@ impl SelectTool {
                         ed.annotation_picks.clear();
                     }
                     let mut any = !found.is_empty();
-                    ed.selection.extend(found);
-                    ed.expand_groups();
                     // (Inside a group or block open for editing, only what's in it: no copies
                     // or texts, its own fills.)
                     let scoped = ed.edit_scope().is_some();
                     if filter.blocks() && !scoped {
                         let copies = ed.instances_in(&rect, crossing);
                         any |= !copies.is_empty();
-                        ed.selected_instances.extend(copies);
+                        if toggle {
+                            toggle_each(&mut ed.selected_instances, copies);
+                        } else {
+                            ed.selected_instances.extend(copies);
+                        }
                     }
+                    let mut fills = Vec::new();
                     if filter.fills() {
-                        let fills = ed.fills_in(&rect, crossing);
-                        let fills: Vec<_> =
-                            fills.into_iter().filter(|f| ed.fill_in_scope(*f)).collect();
+                        fills = ed.fills_in(&rect, crossing);
+                        fills.retain(|f| ed.fill_in_scope(*f));
                         any |= !fills.is_empty();
+                    }
+                    if toggle {
+                        ed.toggle_in_box(found, fills);
+                    } else {
+                        ed.selection.extend(found);
+                        ed.expand_groups();
                         ed.selected_fills.extend(fills);
                     }
                     if filter.texts() && !scoped {
                         let texts = ed.texts_in(&rect, crossing);
                         any |= !texts.is_empty();
-                        ed.selected_texts.extend(texts);
+                        if toggle {
+                            toggle_each(&mut ed.selected_texts, texts);
+                        } else {
+                            ed.selected_texts.extend(texts);
+                        }
                     }
                     if !any && !filter.is_all() {
                         filtered_out_box(ed, rect, crossing);
@@ -1526,7 +1540,7 @@ impl SelectTool {
                     ed.out.box_pick = Some(crate::picks::BoxPick {
                         rect,
                         crossing,
-                        add,
+                        mode,
                     });
                 }
                 Some(SelectDrag::Radius { .. }) => {

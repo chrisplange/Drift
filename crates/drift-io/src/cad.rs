@@ -18,7 +18,7 @@ use std::f64::consts::{PI, TAU};
 
 use acadrust::entities::{
     BoundaryPath, BoundaryPathFlags, Hatch, HatchPattern, HatchPatternLine, HatchPatternType,
-    Insert, PolylineEdge, TextHorizontalAlignment,
+    Insert, PolylineEdge, TextHorizontalAlignment, Wipeout,
 };
 use acadrust::tables::LineTypeElement;
 use acadrust::{
@@ -444,6 +444,25 @@ impl CadWriter {
                 }
                 EntityType::Hatch(Box::new(hatch))
             }
+            Prim::Hatch(h) if h.paper && h.region.holes.is_empty() => {
+                // A WIPEOUT: the background's colour, whatever the program's is (a white
+                // hatch would hide white lines on a dark screen). It has no holes.
+                let mut ring: Vec<Vector2> = h
+                    .region
+                    .outer
+                    .polygon(drift_core::tolerance::FLATTEN_MM)
+                    .into_iter()
+                    .map(v2)
+                    .collect();
+                let Some(first) = ring.first().copied() else {
+                    return;
+                };
+                ring.push(first);
+                if ring.len() < 4 {
+                    return;
+                }
+                EntityType::Wipeout(Wipeout::polygonal(&ring, 0.0))
+            }
             Prim::Hatch(h) => {
                 // A HATCH pattern holds straight lines only: a pattern with a tile (curves)
                 // goes out as the lines and arcs it is drawn with.
@@ -525,7 +544,10 @@ impl CadWriter {
                 return;
             }
         };
-        let stroke = !matches!(item.prim, Prim::Fill { .. } | Prim::Text { .. });
+        let stroke = !matches!(
+            item.prim,
+            Prim::Fill { .. } | Prim::Hatch(_) | Prim::Text { .. }
+        );
         self.add(entity, item, owner, stroke);
     }
 

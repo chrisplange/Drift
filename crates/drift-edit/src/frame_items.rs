@@ -72,6 +72,11 @@ fn blank() -> SketchItem {
     item
 }
 
+/// How many lists come before the top one (see [`ItemsCache::lists`]).
+fn group_count(ed: &Editor, stack: Option<&Stack>) -> usize {
+    stack.map_or_else(|| usize::from(!ed.tucked().is_empty()), |s| s.groups.len())
+}
+
 impl ItemsCache {
     /// Bring the lists up to date for this frame, patch in what hovering changes, and return
     /// the lit-up items (drawn over everything). The lists are then [`lists`](Self::lists)
@@ -95,7 +100,7 @@ impl ItemsCache {
             "the lists' hidden set is the look's"
         );
         let stack_at = stack.map(|s| std::ptr::from_ref(s) as usize);
-        let groups = stack.map_or(0, |s| s.groups.len());
+        let groups = group_count(ed, stack);
         let editing = ed.block_edit.map(|e| e.instance);
         // All but the revision and the stack as the lists were made for.
         let same_but_revision = |k: &Key| {
@@ -227,13 +232,20 @@ impl ItemsCache {
             && let Some((places, order)) = self.copy_slots.get(&copy)
         {
             let look = now.get_or_insert_with(|| ed.item_look(status_colors, dark, false));
+            // (At rest every item of a copy not picked is in its place, in order.)
             for (k, t) in ed.instance_tagged(look, copy).into_iter().enumerate() {
-                lit_now.push(((1, *order, k), t.item));
-            }
-            for &(list, index) in places {
-                let slot = &mut self.lists[list][index];
-                self.patched.push(((list, index), *slot));
-                *slot = blank();
+                // Under its block's fills it is lit where it is, hidden as it was.
+                let in_place = if t.under.is_some() {
+                    t.item
+                } else {
+                    lit_now.push(((1, *order, k), t.item));
+                    blank()
+                };
+                if let Some(&(list, index)) = places.get(k) {
+                    let slot = &mut self.lists[list][index];
+                    self.patched.push(((list, index), *slot));
+                    *slot = in_place;
+                }
             }
         }
         for (k, t) in ed.lit_copy_geometry().into_iter().enumerate() {
@@ -255,7 +267,8 @@ impl ItemsCache {
         lit
     }
 
-    /// The lists: one per stack group, then the top list.
+    /// The lists: one per stack group, then the top list. Without a stack, the top list,
+    /// after one of the curves under copies' fills if any copy has some.
     pub fn lists(&self) -> &[Vec<SketchItem>] {
         &self.lists
     }
@@ -291,7 +304,7 @@ impl ItemsCache {
         stack: Option<&Stack>,
         changed: &[EntityId],
     ) -> bool {
-        let groups = stack.map_or(0, |s| s.groups.len());
+        let groups = group_count(ed, stack);
         let mut ids: BTreeSet<EntityId> = changed.iter().copied().collect();
         for &id in changed {
             ids.extend(ed.index.users_of(id));
@@ -340,17 +353,19 @@ impl ItemsCache {
     }
 
     fn build(&mut self, ed: &Editor, rest: &crate::editor::ItemLook, stack: Option<&Stack>) {
-        let groups = stack.map_or(0, |s| s.groups.len());
+        let groups = group_count(ed, stack);
         self.lists = vec![Vec::new(); groups + 1];
         self.slots.clear();
         self.copy_slots.clear();
         self.lit.clear();
         let top = groups;
         let list_of = |t: &TaggedItem| {
-            stack
-                .and_then(|s| s.group_of(t.entity, t.layer))
-                .filter(|k| *k < groups)
-                .unwrap_or(top)
+            let k = match (t.under, stack) {
+                (Some(copy), Some(s)) => s.under.get(&copy).copied(),
+                (Some(_), None) => Some(0),
+                (None, s) => s.and_then(|s| s.group_of(t.entity, t.layer)),
+            };
+            k.filter(|k| *k < groups).unwrap_or(top)
         };
         let mut layer_of = None;
         let entities = ed.in_draw_order();
@@ -375,7 +390,7 @@ impl ItemsCache {
         for (order, (copy, _)) in ed.doc.instances().enumerate() {
             let mut places = Vec::new();
             for (k, t) in ed.instance_tagged(rest, copy).into_iter().enumerate() {
-                if t.item.emphasis == Emphasis::Normal {
+                if t.item.emphasis == Emphasis::Normal || t.under.is_some() {
                     let list = list_of(&t);
                     places.push((list, self.lists[list].len()));
                     self.lists[list].push(t.item);
@@ -448,6 +463,7 @@ mod tests {
         let block = doc.add_block(Block {
             name: "Desk".into(),
             items: vec![BlockItem {
+                under: false,
                 shape: Shape::Line {
                     a: DVec2::ZERO,
                     b: DVec2::new(40.0, 10.0),

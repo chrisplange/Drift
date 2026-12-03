@@ -122,7 +122,7 @@ fn hatches(doc: &Document) -> Vec<Hatch> {
     doc.fills()
         .filter_map(|(_, f)| match &f.kind {
             FillKind::Hatch(h) => Some(h.clone()),
-            FillKind::Solid => None,
+            FillKind::Solid | FillKind::Paper => None,
         })
         .collect()
 }
@@ -536,7 +536,7 @@ fn hatches_inside_blocks_are_the_blocks_fills() {
         .iter()
         .find_map(|f| match &f.kind {
             FillKind::Hatch(h) => Some((f.seed, h.clone())),
-            FillKind::Solid => None,
+            FillKind::Solid | FillKind::Paper => None,
         })
         .unwrap();
     // In the block's own coordinates (inches → mm): inside the top, outside the leg mark.

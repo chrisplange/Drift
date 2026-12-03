@@ -158,6 +158,7 @@ impl Editor {
                     item = item.as_vertex();
                 }
                 Some(TaggedItem {
+                    under: None,
                     entity: Some(id),
                     layer: e.layer,
                     item,
@@ -284,6 +285,7 @@ mod tests {
 
     fn item(shape: Shape) -> BlockItem {
         BlockItem {
+            under: false,
             shape,
             style: drift_core::LineKind::Solid,
             appearance: Default::default(),

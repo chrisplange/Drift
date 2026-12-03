@@ -64,6 +64,9 @@ pub(crate) struct ItemRecord {
     weight: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     linetype: Option<String>,
+    /// Drawn beneath the block's fills (an addition at 48: fixture v48.1).
+    #[serde(default, skip_serializing_if = "is_false")]
+    under: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -219,6 +222,7 @@ fn item_records(items: &[BlockItem]) -> Vec<ItemRecord> {
                 color: a.color.map(Rgb::hex),
                 weight: a.weight.map(LineWeight::mm),
                 linetype: a.line_type.map(|t| t.name().to_owned()),
+                under: item.under,
             }
         })
         .collect()
@@ -337,6 +341,7 @@ fn parse_items(records: &[ItemRecord], id: &str) -> Result<Vec<BlockItem>, LoadE
             shape,
             style: LineKind::from(item.style),
             appearance,
+            under: item.under,
         });
     }
     Ok(items)

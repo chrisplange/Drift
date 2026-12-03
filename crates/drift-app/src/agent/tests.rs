@@ -1633,7 +1633,7 @@ fn finishes_with_curves_are_hatched_at_real_size() {
         .fills()
         .filter_map(|(_, f)| match &f.kind {
             drift_core::FillKind::Hatch(h) => Some(h.clone()),
-            drift_core::FillKind::Solid => None,
+            drift_core::FillKind::Solid | drift_core::FillKind::Paper => None,
         })
         .collect();
     assert_eq!(hatches.len(), 3);

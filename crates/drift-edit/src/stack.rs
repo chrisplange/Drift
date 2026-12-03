@@ -9,12 +9,15 @@
 //! with the topmost. Points, text and copies' curves go at the top of their layer. Pictures
 //! of underlays not placed on a layer are beneath the whole drawing.
 //!
+//! A copy whose block draws curves under its fills (a chair tucked under a table top) puts
+//! those curves just beneath its fills, over every copy's such curves at the same order.
+//!
 //! Without the rule, every fill is beneath every curve (a CAD overlay): the canvas and the
 //! outputs draw all fills first, then all curves, and this order isn't used.
 //!
 //! [`Rules::stacked_fills`]: drift_core::Rules
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use drift_core::{EntityId, FillId, InstanceId, LayerId, UnderlayId};
@@ -39,6 +42,15 @@ pub struct StackGroup {
     pub fill: Option<FillRef>,
     pub pictures: Vec<UnderlayId>,
     pub curves: Vec<EntityId>,
+    /// Copies whose curves under their blocks' fills draw here.
+    pub under: Vec<InstanceId>,
+}
+
+impl StackGroup {
+    /// A run of loose curves, which more can join.
+    fn loose(&self) -> bool {
+        self.fill.is_none() && self.pictures.is_empty() && self.under.is_empty()
+    }
 }
 
 /// The drawing's stacking order, bottom first.
@@ -49,6 +61,8 @@ pub struct Stack {
     pub curve_group: HashMap<EntityId, usize>,
     /// Each layer's top group: where its points, text and copies' curves draw.
     pub tops: HashMap<LayerId, usize>,
+    /// The group each copy's curves under its block's fills draw in.
+    pub under: HashMap<InstanceId, usize>,
 }
 
 impl Stack {
@@ -66,6 +80,8 @@ impl Stack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Unit {
     Fill(FillId),
+    /// A copy's curves under its block's fills.
+    Under(InstanceId),
     Copy(InstanceId, usize),
     Picture(UnderlayId),
     Curve(EntityId),
@@ -92,6 +108,34 @@ fn curve_order(order: Option<i32>) -> i64 {
 }
 
 impl Editor {
+    /// The copies with curves under their block's fills, kept while the drawing doesn't
+    /// change. Each block's curves are looked through once for each set of values shown,
+    /// however many copies show it.
+    pub fn tucked(&self) -> Rc<BTreeSet<InstanceId>> {
+        let revision = self.doc.revision();
+        if let Some((r, tucked)) = &*self.tucked.borrow()
+            && *r == revision
+        {
+            return tucked.clone();
+        }
+        let mut known = HashMap::new();
+        let tucked: BTreeSet<InstanceId> = self
+            .doc
+            .instances()
+            .filter(|(_, copy)| {
+                *known.entry((copy.block, copy.set)).or_insert_with(|| {
+                    self.doc
+                        .drawn_block(copy)
+                        .is_some_and(|(items, _)| items.iter().any(|i| i.under))
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let tucked = Rc::new(tucked);
+        *self.tucked.borrow_mut() = Some((revision, tucked.clone()));
+        tucked
+    }
+
     /// The drawing's stacking order (see the [module](self)), kept while the drawing
     /// doesn't change.
     pub fn stack(&mut self) -> Rc<Stack> {
@@ -107,6 +151,7 @@ impl Editor {
     }
 
     fn build_stack(&mut self) -> Stack {
+        let tucked = self.tucked();
         let shapes = self.fill_shapes();
         let copies = self.copy_fills();
         let doc = &self.doc;
@@ -127,6 +172,20 @@ impl Editor {
                 c.fill.order.into(),
                 Unit::Copy(c.instance, c.index),
             );
+        }
+        // (A copy's curves under its block's fills go just below the lowest of them.)
+        if !tucked.is_empty() {
+            let mut lowest: HashMap<InstanceId, i32> = HashMap::new();
+            for c in copies.iter().filter(|c| tucked.contains(&c.instance)) {
+                let order = lowest.entry(c.instance).or_insert(c.fill.order);
+                *order = (*order).min(c.fill.order);
+            }
+            for id in tucked.iter() {
+                if let Some(copy) = doc.instance(*id) {
+                    let order = lowest.get(id).copied().unwrap_or(0);
+                    put(copy.layer, order.into(), Unit::Under(*id));
+                }
+            }
         }
         let mut beneath = Vec::new();
         for (id, u) in doc.underlays() {
@@ -167,7 +226,6 @@ impl Editor {
             let mut list = units.remove(&layer).unwrap_or_default();
             list.sort_by_key(|(key, _)| *key);
             for (_, unit) in list {
-                let loose = |g: &StackGroup| g.fill.is_none() && g.pictures.is_empty();
                 match unit {
                     Unit::Fill(id) => stack.groups.push(StackGroup {
                         layer: Some(layer),
@@ -179,6 +237,23 @@ impl Editor {
                         fill: Some(FillRef::Copy(i, k)),
                         ..StackGroup::default()
                     }),
+                    Unit::Under(id) => {
+                        // (Those at the same order share a step.)
+                        if !stack
+                            .groups
+                            .last()
+                            .is_some_and(|g| g.layer == Some(layer) && !g.under.is_empty())
+                        {
+                            stack.groups.push(StackGroup {
+                                layer: Some(layer),
+                                ..StackGroup::default()
+                            });
+                        }
+                        stack.under.insert(id, stack.groups.len() - 1);
+                        if let Some(g) = stack.groups.last_mut() {
+                            g.under.push(id);
+                        }
+                    }
                     Unit::Picture(id) => stack.groups.push(StackGroup {
                         layer: Some(layer),
                         pictures: vec![id],
@@ -188,7 +263,7 @@ impl Editor {
                         if !stack
                             .groups
                             .last()
-                            .is_some_and(|g| g.layer == Some(layer) && loose(g))
+                            .is_some_and(|g| g.layer == Some(layer) && g.loose())
                         {
                             stack.groups.push(StackGroup {
                                 layer: Some(layer),
@@ -203,9 +278,11 @@ impl Editor {
                 }
             }
             // The layer's top: a run of loose curves, made empty if needed.
-            if !stack.groups.last().is_some_and(|g| {
-                g.layer == Some(layer) && g.fill.is_none() && g.pictures.is_empty()
-            }) {
+            if !stack
+                .groups
+                .last()
+                .is_some_and(|g| g.layer == Some(layer) && g.loose())
+            {
                 stack.groups.push(StackGroup {
                     layer: Some(layer),
                     ..StackGroup::default()
@@ -411,7 +488,7 @@ impl Editor {
                         .doc
                         .set_order(id, (order != TOP).then_some(order as i32));
                 }
-                Unit::Copy(..) => {}
+                Unit::Under(_) | Unit::Copy(..) => {}
             }
         }
         self.commit(how.label())

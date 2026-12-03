@@ -248,12 +248,23 @@ impl Frame {
         let segments = self.segments.len() as u32;
         build_into(self, group.items, camera, viewport, palette);
         build_into(self, group.more, camera, viewport, palette);
-        self.groups.push(GroupRanges {
+        let mut added = GroupRanges {
             fills: fills..self.fills.len() as u32,
             images: images..self.images.len() as u32,
             arcs: arcs..self.arcs.len() as u32,
             segments: segments..self.segments.len() as u32,
-        });
+        };
+        // After a group of filled areas alone (a drawing full of copies has them in runs),
+        // this one draws the same as part of it: fills come first either way.
+        match self.groups.last_mut() {
+            Some(last)
+                if last.images.is_empty() && last.arcs.is_empty() && last.segments.is_empty() =>
+            {
+                added.fills.start = last.fills.start;
+                *last = added;
+            }
+            _ => self.groups.push(added),
+        }
     }
 
     /// Add curves drawn under all the frame's others (after fills, before the sketch).
@@ -1209,6 +1220,8 @@ mod tests {
         frame.push_group(group(&squares, &lines), &camera, viewport(), &palette);
         frame.push_group(group(&[], &circles), &camera, viewport(), &palette);
         frame.push_group(group(&squares, &[]), &camera, viewport(), &palette);
+        // (Fills alone, then more: one group, drawn the same.)
+        frame.push_group(group(&squares, &[]), &camera, viewport(), &palette);
         let [a, b, c] = frame.groups.as_slice() else {
             panic!("three groups");
         };
@@ -1222,9 +1235,9 @@ mod tests {
         );
         assert_eq!(
             (c.fills.clone(), c.arcs.clone(), c.segments.clone()),
-            (6..12, 1..1, 2..2)
+            (6..18, 1..1, 2..2)
         );
-        assert_eq!(frame.fills.len(), 12);
+        assert_eq!(frame.fills.len(), 18);
         assert!(
             build_frame(&[line], &camera, viewport(), &palette)
                 .groups

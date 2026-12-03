@@ -385,6 +385,7 @@ mod tests {
 
     fn solid(shape: Shape) -> BlockItem {
         BlockItem {
+            under: false,
             shape,
             style: LineKind::Solid,
             appearance: Appearance::default(),

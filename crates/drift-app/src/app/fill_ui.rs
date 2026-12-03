@@ -104,17 +104,48 @@ pub(crate) fn fill_style_editor(
     angle: bool,
 ) -> bool {
     let before = style.clone();
-    let solid = matches!(style.kind, FillKind::Solid);
-    if let Some(choice) = theme::segmented(ui, solid, &[(true, "Solid"), (false, "Hatch")]) {
-        if choice && !solid {
-            style.kind = FillKind::Solid;
-        } else if !choice && solid {
-            style.kind = FillKind::Hatch(Hatch::new("ANSI31"));
-        }
+    let now = KindChoice::of(&style.kind);
+    if let Some(choice) = theme::segmented(ui, now, &KINDS)
+        && choice != now
+    {
+        style.kind = choice.kind();
     }
     ui.add_space(4.0);
     fill_style_fields(ui, style, patterns, follows, dark, id, angle);
     *style != before
+}
+
+/// A fill's kind, as the controls offer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KindChoice {
+    Solid,
+    Paper,
+    Hatch,
+}
+
+const KINDS: [(KindChoice, &str); 3] = [
+    (KindChoice::Solid, "Solid"),
+    (KindChoice::Paper, "Paper"),
+    (KindChoice::Hatch, "Hatch"),
+];
+
+impl KindChoice {
+    fn of(kind: &FillKind) -> Self {
+        match kind {
+            FillKind::Solid => KindChoice::Solid,
+            FillKind::Paper => KindChoice::Paper,
+            FillKind::Hatch(_) => KindChoice::Hatch,
+        }
+    }
+
+    /// A fill of this kind; a hatch of the default pattern.
+    fn kind(self) -> FillKind {
+        match self {
+            KindChoice::Solid => FillKind::Solid,
+            KindChoice::Paper => FillKind::Paper,
+            KindChoice::Hatch => FillKind::Hatch(Hatch::new("ANSI31")),
+        }
+    }
 }
 
 /// What a fill style editor with a None choice did.
@@ -137,19 +168,12 @@ pub(crate) fn fill_style_editor_or_none(
     angle: bool,
 ) -> FillEdit {
     let before = style.clone();
-    let solid = matches!(style.kind, FillKind::Solid);
-    match theme::segmented(
-        ui,
-        Some(solid),
-        &[
-            (None, "None"),
-            (Some(true), "Solid"),
-            (Some(false), "Hatch"),
-        ],
-    ) {
+    let now = KindChoice::of(&style.kind);
+    let mut options = vec![(None, "None")];
+    options.extend(KINDS.map(|(k, label)| (Some(k), label)));
+    match theme::segmented(ui, Some(now), &options) {
         Some(None) => return FillEdit::Removed,
-        Some(Some(true)) if !solid => style.kind = FillKind::Solid,
-        Some(Some(false)) if solid => style.kind = FillKind::Hatch(Hatch::new("ANSI31")),
+        Some(Some(choice)) if choice != now => style.kind = choice.kind(),
         _ => {}
     }
     ui.add_space(4.0);
@@ -173,6 +197,12 @@ fn fill_style_fields(
     angle: bool,
 ) {
     match &mut style.kind {
+        FillKind::Paper => {
+            theme::row(ui, "Color", |ui| {
+                ui.label("The paper's, opaque")
+                    .on_hover_text("Hides what is beneath it; prints white");
+            });
+        }
         FillKind::Solid => {
             theme::row(ui, "Color", |ui| {
                 if let Some(c) =
@@ -365,7 +395,7 @@ impl DriftApp {
             // Not a shape's (those have the shape inspector): an area fill, and why (#202).
             let kind = (fills.len() == 1).then(|| self.drawing.editor.fill_kind(first));
             let title = match (&fill.kind, fills.len()) {
-                (FillKind::Solid, 1) => "Area fill".to_owned(),
+                (FillKind::Solid | FillKind::Paper, 1) => "Area fill".to_owned(),
                 (FillKind::Hatch(_), 1) => "Area hatch".to_owned(),
                 (_, n) => format!("{n} fills"),
             };
@@ -523,7 +553,7 @@ impl DriftApp {
         self.style_bar(ui, &mut style, follows);
         if style != self.drawing.editor.prefs.fill_style {
             // Hatch after Solid brings back the pattern it had, not the default.
-            if let (FillKind::Solid, FillKind::Hatch(_)) =
+            if let (FillKind::Solid | FillKind::Paper, FillKind::Hatch(_)) =
                 (&self.drawing.editor.prefs.fill_style.kind, &style.kind)
                 && let Some(h) = self.last_hatch.clone()
             {
@@ -547,7 +577,7 @@ impl DriftApp {
         let mut style = self.drawing.editor.prefs.fill_style.clone();
         style.kind = match style.kind {
             FillKind::Hatch(_) => FillKind::Solid,
-            FillKind::Solid => FillKind::Hatch(
+            FillKind::Solid | FillKind::Paper => FillKind::Hatch(
                 self.last_hatch
                     .clone()
                     .unwrap_or_else(|| Hatch::new("ANSI31")),
@@ -561,6 +591,7 @@ impl DriftApp {
     pub(crate) fn fill_tool_mode(&self) -> String {
         match &self.drawing.editor.prefs.fill_style.kind {
             FillKind::Solid => "Solid".to_owned(),
+            FillKind::Paper => "Paper".to_owned(),
             FillKind::Hatch(h) => format!("Hatch {}", h.pattern),
         }
     }
@@ -582,6 +613,7 @@ impl DriftApp {
         let dark = ui.visuals().dark_mode;
         self.style_kind(ui, style);
         match &mut style.kind {
+            FillKind::Paper => {}
             FillKind::Solid => {
                 if let Some(c) = color_choice_of(
                     ui,
@@ -610,15 +642,9 @@ impl DriftApp {
     pub(crate) fn style_kind(&mut self, ui: &mut egui::Ui, style: &mut FillStyle) {
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
-        let solid = matches!(style.kind, FillKind::Solid);
-        if let Some(choice) =
-            app::context_ui::choice(ui, solid, &[(true, "Solid"), (false, "Hatch")])
-        {
-            style.kind = if choice {
-                FillKind::Solid
-            } else {
-                FillKind::Hatch(Hatch::new("ANSI31"))
-            };
+        let now = KindChoice::of(&style.kind);
+        if let Some(choice) = app::context_ui::choice(ui, now, &KINDS) {
+            style.kind = choice.kind();
         }
     }
 
@@ -632,6 +658,7 @@ impl DriftApp {
     ) {
         let dark = ui.visuals().dark_mode;
         match &mut style.kind {
+            FillKind::Paper => {}
             FillKind::Solid => {
                 theme::row(ui, "Color", |ui| {
                     if let Some(c) =
@@ -677,7 +704,7 @@ impl DriftApp {
             {
                 make = Some(match &self.drawing.editor.prefs.fill_style.kind {
                     FillKind::Hatch(h) => FillKind::Hatch(h.clone()),
-                    FillKind::Solid => FillKind::Hatch(Hatch::new("ANSI31")),
+                    FillKind::Solid | FillKind::Paper => FillKind::Hatch(Hatch::new("ANSI31")),
                 });
             }
         });
@@ -818,7 +845,7 @@ impl DriftApp {
                     h.model = *model;
                     FillKind::Hatch(h)
                 }
-                (Some((name, model)), FillKind::Solid) => {
+                (Some((name, model)), FillKind::Solid | FillKind::Paper) => {
                     let mut h = Hatch::new(name.clone());
                     h.model = *model;
                     FillKind::Hatch(h)

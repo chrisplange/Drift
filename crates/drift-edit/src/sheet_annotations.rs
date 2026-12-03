@@ -581,6 +581,7 @@ mod tests {
         let block = p.ed.doc.add_block(Block {
             name: "Bar".into(),
             items: vec![BlockItem {
+                under: false,
                 shape: drift_core::Shape::Line {
                     a: V(0.0, 0.0),
                     b: V(400.0, 0.0),

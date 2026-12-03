@@ -308,6 +308,7 @@ impl Sketch {
             shape,
             style: LineKind::Solid,
             appearance,
+            under: false,
         });
         self
     }
@@ -452,6 +453,9 @@ impl Sketch {
 }
 
 #[cfg(test)]
+mod overhang_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
@@ -517,7 +521,7 @@ mod tests {
             );
             // Every fill finds its area among the block's curves.
             if !fills.is_empty() {
-                let shapes: Vec<Shape> = items.iter().map(|i| i.shape).collect();
+                let shapes = BlockItem::outlines(items);
                 let regions = drift_geom::regions::regions(&shapes);
                 for f in fills {
                     let r = drift_geom::regions::region_at(&regions, f.seed);

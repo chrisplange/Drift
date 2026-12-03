@@ -166,6 +166,7 @@ fn drawing() -> Drawing {
             region: holed,
             pattern: None,
             opacity: 0.5,
+            paper: false,
         })),
     );
     // ANSI31 at scale 2, turned 15°, over a rectangle.
@@ -185,6 +186,7 @@ fn drawing() -> Drawing {
                 },
             )),
             opacity: 1.0,
+            paper: false,
         })),
     );
     // A block, copied once mirrored and turned.
@@ -445,4 +447,83 @@ fn more_can_be_added_before_writing() {
     let back = read(&String::from_utf8(w.dxf().unwrap()).unwrap(), 1.0).unwrap();
     assert!(back.entities.iter().any(|e| matches!(e.shape,
         Shape::Line { a, .. } if near(a, DVec2::new(0.0, -100.0)) || near(a, DVec2::new(10.0, -100.0)))));
+}
+
+/// A block's paper fill is a WIPEOUT in the block's definition, between the curve beneath it
+/// and the curve over it, and has the area's outline.
+#[test]
+fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
+    use acadrust::entities::EntityType;
+    let item = |prim| Item {
+        layer: "0".into(),
+        pen: Pen::new(0.25),
+        prim,
+        clip: None,
+    };
+    let mut d = Drawing::new(DVec2::new(1000.0, 1000.0));
+    let top = drift_geom::regions::Region::rectangle(DVec2::ZERO, DVec2::new(600.0, 400.0));
+    d.blocks.push(BlockDef {
+        name: "Table".into(),
+        items: vec![
+            item(Prim::Line(
+                DVec2::new(300.0, -100.0),
+                DVec2::new(300.0, 100.0),
+            )),
+            item(Prim::Hatch(Box::new(HatchPrim {
+                region: top,
+                pattern: None,
+                opacity: 1.0,
+                paper: true,
+            }))),
+            item(Prim::Line(DVec2::ZERO, DVec2::new(600.0, 0.0))),
+        ],
+    });
+    d.layer(LayerInfo {
+        name: "Furniture".into(),
+        color: Rgb([0, 0, 0]),
+        width: 0.25,
+        line_type: LineType::Continuous,
+    });
+    d.push(
+        "Furniture",
+        Pen::new(0.25),
+        Prim::Insert {
+            block: "Table".into(),
+            at: DVec2::ZERO,
+            angle: 0.0,
+            scale: 1.0,
+            mirror: false,
+        },
+    );
+    let dwg = write_dwg(&d, DxfUnits::MM).unwrap();
+    keep("paper.dwg", &dwg);
+    keep("paper.dxf", &write_dxf(&d, DxfUnits::MM).unwrap());
+    let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg))
+        .read()
+        .unwrap();
+    let block = back.block_records.get("Table").expect("the block");
+    let kinds: Vec<&EntityType> = block
+        .entity_handles
+        .iter()
+        .filter_map(|h| back.get_entity(*h))
+        .filter(|e| !matches!(e, EntityType::Block(_) | EntityType::BlockEnd(_)))
+        .collect();
+    assert!(
+        matches!(
+            kinds[..],
+            [
+                EntityType::Line(_),
+                EntityType::Wipeout(_),
+                EntityType::Line(_)
+            ]
+        ),
+        "{kinds:?}"
+    );
+    let EntityType::Wipeout(w) = kinds[1] else {
+        unreachable!();
+    };
+    // Its outline, as the WIPEOUT stores it (about its own box): five corners, closed.
+    assert_eq!(w.clip_boundary_vertices.len(), 5, "{w:?}");
+    assert!((w.u_vector.x * w.size.x - 600.0).abs() < 1e-6, "{w:?}");
+    assert!((w.v_vector.y * w.size.y - 400.0).abs() < 1e-6, "{w:?}");
 }

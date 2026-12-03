@@ -148,7 +148,10 @@ pub const EXTENSION: &str = "drift";
 /// drawn with other values of the sketch's variables), and a copy's `set` (the one it shows).
 /// Breaking: `reader` is 48 too (see [`READER_VERSION`]); 49 = dimensions on block copies
 /// (#485): `block_points` (the ids dimensions name a copy's geometry by) and a block's
-/// `curve_ids`. Breaking: `reader` is 49 too.
+/// `curve_ids`. Breaking: `reader` is 49 too. An addition at 49 (fixture v49.2): a block curve
+/// drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the paper's
+/// colour). An older build draws the curve over the fill, and the fill as a plain translucent
+/// one.
 pub const FORMAT_VERSION: u32 = 49;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -2988,6 +2991,7 @@ mod tests {
         let block = doc.add_block(drift_core::Block {
             name: "Mark".into(),
             items: vec![drift_core::BlockItem {
+                under: false,
                 shape: drift_core::Shape::Line {
                     a: DVec2::ZERO,
                     b: DVec2::new(5.0, 0.0),
@@ -3890,6 +3894,7 @@ mod tests {
             )],
             items: vec![
                 drift_core::BlockItem {
+                    under: false,
                     shape: drift_core::Shape::Line {
                         a: DVec2::new(-200.0, 0.0),
                         b: DVec2::new(200.0, 0.0),
@@ -3898,6 +3903,7 @@ mod tests {
                     appearance: Appearance::default(),
                 },
                 drift_core::BlockItem {
+                    under: false,
                     shape: drift_core::Shape::Arc {
                         center: DVec2::ZERO,
                         radius: 200.0,

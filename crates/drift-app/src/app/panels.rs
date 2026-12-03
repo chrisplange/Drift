@@ -2471,6 +2471,7 @@ impl DriftApp {
             // Which fill the next click makes, and that H switches it (#497).
             let other = match self.drawing.editor.prefs.fill_style.kind {
                 drift_core::FillKind::Solid => "hatch",
+                drift_core::FillKind::Paper => "hatch",
                 drift_core::FillKind::Hatch(_) => "solid",
             };
             format!(

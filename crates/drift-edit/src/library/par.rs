@@ -24,10 +24,10 @@
 use std::collections::BTreeMap;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use drift_core::blocks::exact_rotor;
+use drift_core::blocks::{SHAPE_FILL, exact_rotor};
 use drift_core::{
-    Block, BlockItem, Constraint, DVec2, Document, EntityId, Kind, LineKind, Shape, Units,
-    ValueSet, Variable, VariableId,
+    Block, BlockItem, Constraint, DVec2, Document, EntityId, Fill, FillKind, Kind, LineKind, Shape,
+    Units, ValueSet, Variable, VariableId,
 };
 
 use super::{INCH, Pen};
@@ -218,8 +218,11 @@ fn on_circle(c: Pt, r: Lin, degrees: f64) -> Pt {
 /// A family drawn with formulas for coordinates: what [`super::Sketch`] is for plain ones.
 #[derive(Clone, Debug, Default)]
 pub struct Par {
-    curves: Vec<(Curve, Pen)>,
+    /// Each with its pen, and whether it is drawn under the fill.
+    curves: Vec<(Curve, Pen, bool)>,
     pen: Option<Pen>,
+    /// Where a paper fill is: a point inside the area, of the curves not under it.
+    paper: Option<Pt>,
 }
 
 impl Par {
@@ -234,7 +237,8 @@ impl Par {
     }
 
     fn push(&mut self, curve: Curve) -> &mut Self {
-        self.curves.push((curve, self.pen.unwrap_or(Pen::Normal)));
+        self.curves
+            .push((curve, self.pen.unwrap_or(Pen::Normal), false));
         self
     }
 
@@ -327,9 +331,39 @@ impl Par {
     /// Another drawing's curves, turned by `angle` degrees about its base point and moved
     /// to `at`.
     pub fn place(&mut self, other: &Par, at: Pt, angle: f64) -> &mut Self {
+        self.placed(other, at, angle, false)
+    }
+
+    /// [`place`](Self::place), drawn under the [paper](Self::paper) fill.
+    pub fn place_under(&mut self, other: &Par, at: Pt, angle: f64) -> &mut Self {
+        self.placed(other, at, angle, true)
+    }
+
+    /// A paper fill of the area around `at` (a point that stays where it is, whatever the
+    /// values), which hides the curves [placed under](Self::place_under) it.
+    pub fn paper(&mut self, at: Pt) -> &mut Self {
+        self.paper = Some(at);
+        self
+    }
+
+    /// The block's fills with `values`.
+    fn fills(&self, values: &[f64]) -> Vec<Fill> {
+        self.paper
+            .iter()
+            .map(|p| {
+                let seed = DVec2::new(p.0.eval(values), p.1.eval(values)) * INCH;
+                let mut fill = Fill::new(Vec::new(), seed, FillKind::Paper);
+                // (Exploded, its outline is a shape again.)
+                fill.path = Some(SHAPE_FILL);
+                fill
+            })
+            .collect()
+    }
+
+    fn placed(&mut self, other: &Par, at: Pt, angle: f64, under: bool) -> &mut Self {
         let u = unit(angle);
         let turn = |p: Pt| -> Pt { (at.0 + p.0 * u.x - p.1 * u.y, at.1 + p.0 * u.y + p.1 * u.x) };
-        for (curve, pen) in &other.curves {
+        for (curve, pen, beneath) in &other.curves {
             let curve = match *curve {
                 Curve::Line { a, b } => Curve::Line {
                     a: turn(a),
@@ -343,7 +377,7 @@ impl Par {
                 },
                 Curve::Circle { c, r } => Curve::Circle { c: turn(c), r },
             };
-            self.curves.push((curve, *pen));
+            self.curves.push((curve, *pen, under || *beneath));
         }
         self
     }
@@ -354,7 +388,7 @@ impl Par {
         let at = |p: Pt| DVec2::new(p.0.eval(values), p.1.eval(values)) * INCH;
         self.curves
             .iter()
-            .map(|(curve, pen)| BlockItem {
+            .map(|(curve, pen, under)| BlockItem {
                 shape: match *curve {
                     Curve::Line { a, b } => Shape::Line { a: at(a), b: at(b) },
                     Curve::Arc { c, r, start, sweep } => Shape::Arc {
@@ -370,6 +404,7 @@ impl Par {
                 },
                 style: LineKind::Solid,
                 appearance: pen.appearance(),
+                under: *under,
             })
             .collect()
     }
@@ -482,7 +517,7 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
     let mut lines: Vec<(EntityId, usize, usize)> = Vec::new();
     let mut arcs: Vec<(usize, usize, usize)> = Vec::new();
     let mut circles: Vec<(EntityId, Lin)> = Vec::new();
-    for (curve, pen) in &par.curves {
+    for (curve, pen, _) in &par.curves {
         let id = match *curve {
             Curve::Line { a, b } => {
                 let (a, b) = (
@@ -687,8 +722,11 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
         "{name}: the sketch isn't fully defined"
     );
 
-    let items = crate::parametric::sketch_items(&doc);
+    let mut items = crate::parametric::sketch_items(&doc);
     assert_eq!(items.len(), par.curves.len(), "{name}");
+    for (item, (_, _, under)) in items.iter_mut().zip(&par.curves) {
+        item.under = *under;
+    }
     let mut sets = BTreeMap::new();
     for (k, (type_name, type_values)) in types.iter().enumerate() {
         assert_eq!(type_values.len(), values.len(), "{name} – {type_name}");
@@ -708,7 +746,7 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
                 par.items(type_values)
             },
             values: says,
-            fills: Vec::new(),
+            fills: par.fills(type_values),
             failed: None,
         };
         sets.insert(k as u32 + 1, set);
@@ -716,6 +754,7 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
     Block {
         name,
         items,
+        fills: par.fills(&drawn),
         sketch: Some(doc.into()),
         sets,
         ..Default::default()

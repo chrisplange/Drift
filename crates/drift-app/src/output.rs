@@ -31,6 +31,9 @@ const HAIRLINE: f64 = 0.13;
 /// Construction geometry on paper, as on the canvas: a light grey.
 const CONSTRUCTION_GREY: Rgb = Rgb([0x8e, 0x9a, 0xb0]);
 
+/// A paper fill on paper.
+const PAPER: Rgb = Rgb([0xff, 0xff, 0xff]);
+
 /// No layers left out.
 static ALL_LAYERS: BTreeSet<LayerId> = BTreeSet::new();
 
@@ -303,19 +306,16 @@ fn copies(
                     k: 1.0,
                     ..*s
                 };
-                // For CAD, the block's fills first, under its curves. What an item takes
-                // from its layer is "by block", so each copy shows its own layer's look (the
-                // pens here are this first copy's, for formats that explode copies).
-                let mut items = if s.cad {
-                    block_fills(ed, patterns, &local, drawn_items, drawn_fills, copy.layer)
-                } else {
-                    Vec::new()
-                };
-                items.extend(
+                // In the block: the curves under its fills, then (for CAD) the fills, then
+                // the rest of its curves over them. What an item takes from its layer is
+                // "by block", so each copy shows its own layer's look (the pens here are
+                // this first copy's, for formats that explode copies).
+                let curves = |under: bool| {
                     drawn_items
                         .iter()
-                        .filter(|it| {
-                            (it.style != LineKind::Construction || s.construction)
+                        .filter(move |it| {
+                            it.under == under
+                                && (it.style != LineKind::Construction || s.construction)
                                 && it.appearance.line_type.is_none_or(LineType::is_stroked)
                         })
                         .filter_map(|it| {
@@ -325,8 +325,20 @@ fn copies(
                                 ..pen_for(it.style, it.appearance, layer)
                             };
                             Some(item("0", pen, prim, None))
-                        }),
-                );
+                        })
+                };
+                let mut items: Vec<Item> = curves(true).collect();
+                if s.cad {
+                    items.extend(block_fills(
+                        ed,
+                        patterns,
+                        &local,
+                        drawn_items,
+                        drawn_fills,
+                        copy.layer,
+                    ));
+                }
+                items.extend(curves(false));
                 d.blocks.push(drift_draft::page::BlockDef {
                     name: name.clone(),
                     items,
@@ -345,17 +357,63 @@ fn copies(
                 s.clip,
             ));
         } else {
-            for it in doc.instance_items(id) {
-                if (it.style == LineKind::Construction && !s.construction)
-                    || !stroked(it.appearance, layer)
-                {
-                    continue;
-                }
-                if let Some(prim) = shape_prim(s, &it.shape) {
-                    let pen = pen_for(it.style, it.appearance, layer);
-                    d.items.push(item(&layer.name, pen, prim, s.clip));
-                }
-            }
+            copy_curves(ed, s, id, layer, false, d);
+        }
+    }
+}
+
+/// A copy's curves in place: those `under` its block's fills, or the rest.
+fn copy_curves(
+    ed: &Editor,
+    s: &Space,
+    id: drift_core::InstanceId,
+    layer: &drift_core::Layer,
+    under: bool,
+    d: &mut Drawing,
+) {
+    let Some(copy) = ed.doc.instance(id) else {
+        return;
+    };
+    let Some((items, _)) = ed.doc.drawn_block(copy) else {
+        return;
+    };
+    // (Each curve is placed only if it is drawn now: copies with curves under their fills
+    // are gone through twice.)
+    for it in items {
+        if it.under != under
+            || (it.style == LineKind::Construction && !s.construction)
+            || !stroked(it.appearance, layer)
+        {
+            continue;
+        }
+        if let Some(prim) = shape_prim(s, &copy.apply_shape(&it.shape)) {
+            let pen = pen_for(it.style, it.appearance, layer);
+            d.items.push(item(&layer.name, pen, prim, s.clip));
+        }
+    }
+}
+
+/// The curves under copies' fills, before those fills are drawn (copies written as inserts
+/// have theirs in their block's definition).
+fn under_curves(
+    ed: &Editor,
+    s: &Space,
+    copies: impl IntoIterator<Item = drift_core::InstanceId>,
+    d: &mut Drawing,
+) {
+    if s.inserts {
+        return;
+    }
+    let tucked = ed.tucked();
+    for id in copies.into_iter().filter(|id| tucked.contains(id)) {
+        let Some(copy) = ed.doc.instance(id) else {
+            continue;
+        };
+        let Some(layer) = ed.doc.layer(copy.layer) else {
+            continue;
+        };
+        if s.draws(copy.layer, layer) && s.only.is_none_or(|o| o.instances.contains(&id)) {
+            copy_curves(ed, s, id, layer, true, d);
         }
     }
 }
@@ -384,15 +442,17 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
             Some(FillRef::Copy(instance, index)) => {
                 if !(s.cad && s.inserts)
                     && s.only.is_none_or(|o| o.instances.contains(&instance))
-                    && let Some(c) = copy_fills
-                        .iter()
-                        .find(|c| c.instance == instance && c.index == index)
+                    // (They are in order of copy, then of the block's fills.)
+                    && let Ok(at) = copy_fills
+                        .binary_search_by_key(&(instance, index), |c| (c.instance, c.index))
                 {
+                    let c = &copy_fills[at];
                     fill(ed, patterns, s, &c.fill, &c.region, d);
                 }
             }
             None => {}
         }
+        under_curves(ed, s, g.under.iter().copied(), d);
         for id in &g.curves {
             curve(ed, s, &edges, *id, d);
         }
@@ -496,20 +556,23 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
     let copies = ed.copy_fills();
     let order = ed.fills_in_order();
     let ed = &*ed;
-    // The sketch's fills, then copies' fills over them.
-    let all = order
+    // The sketch's fills, then copies' fills over them, each copy's curves under its
+    // fills between the two.
+    for id in order
         .iter()
         .filter(|id| s.only.is_none_or(|o| o.fills.contains(id)))
-        .filter_map(|id| Some((ed.doc.fill(*id)?, &shapes.get(id)?.region)))
-        .chain(
-            copies
-                .iter()
-                .filter(|_| !(s.cad && s.inserts))
-                .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
-                .map(|c| (&c.fill, &c.region)),
-        );
-    for (f, region) in all {
-        fill(ed, patterns, s, f, region, d);
+    {
+        if let (Some(f), Some(shape)) = (ed.doc.fill(*id), shapes.get(id)) {
+            fill(ed, patterns, s, f, &shape.region, d);
+        }
+    }
+    under_curves(ed, s, ed.doc.instances().map(|(id, _)| id), d);
+    for c in copies
+        .iter()
+        .filter(|_| !(s.cad && s.inserts))
+        .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
+    {
+        fill(ed, patterns, s, &c.fill, &c.region, d);
     }
 }
 
@@ -560,6 +623,17 @@ fn fill(
         ));
     };
     match &fill.kind {
+        // White paper, kept as it is whatever recolours the drawing (a mask).
+        FillKind::Paper => d.items.push(item(
+            &layer_name,
+            Pen::new(0.0).with_color(PAPER),
+            Prim::Fill {
+                rings: rings.clone(),
+                triangles: triangles.clone(),
+                mask: true,
+            },
+            s.clip,
+        )),
         FillKind::Solid => {
             solid(
                 on_paper(own.unwrap_or(Rgb([0x80, 0x88, 0x94])), fill.opacity),
@@ -626,10 +700,12 @@ fn cad_fill(
             region: region.clone(),
             pattern,
             opacity,
+            paper: matches!(fill.kind, FillKind::Paper),
         }));
         d.items.push(item(layer, pen, prim, s.clip));
     };
     match &fill.kind {
+        FillKind::Paper => area(Pen::new(0.0).with_color(PAPER), None, 1.0),
         FillKind::Solid => area(
             Pen::new(0.0).with_color(own.unwrap_or(Rgb([0x80, 0x88, 0x94]))),
             None,
@@ -684,8 +760,7 @@ fn block_fills(
     if fills.is_empty() {
         return Vec::new();
     }
-    let shapes: Vec<Shape> = items.iter().map(|it| it.shape).collect();
-    let areas = drift_geom::regions::regions(&shapes);
+    let areas = drift_geom::regions::regions(&drift_core::BlockItem::outlines(items));
     // A fill in its layer's colour takes its copy's ("by block"), when the layer has no
     // fill colour of its own.
     let follows = ed.doc.layer(layer).is_some_and(|l| l.fill_color.is_none());
@@ -693,7 +768,7 @@ fn block_fills(
     for f in fills {
         if let Some(region) = drift_geom::regions::region_at(&areas, f.seed) {
             let mut d = Drawing::new(DVec2::ZERO);
-            let by_block = follows && f.color.is_none();
+            let by_block = follows && f.color.is_none() && f.kind != FillKind::Paper;
             let f = drift_core::Fill { layer, ..f.clone() };
             fill(ed, patterns, s, &f, region, &mut d);
             out.extend(d.items.into_iter().map(|mut it| {
@@ -1782,6 +1857,86 @@ mod tests {
 
     use super::*;
 
+    /// Two tables with their chairs tucked in, as the drawing's rules stack them or not.
+    fn tables(stacked: bool) -> (Editor, usize, usize) {
+        let e = drift_edit::library::all()
+            .iter()
+            .find(|e| e.name.starts_with("Dining Table – "))
+            .expect("a table");
+        let mut ed = Editor::new(Document::new());
+        let mut rules = ed.doc.rules();
+        rules.stacked_fills = stacked;
+        ed.doc.set_rules(rules);
+        ed.place_library(e, DVec2::ZERO, 0.0, false);
+        ed.place_library(e, DVec2::new(3000.0, 0.0), 0.0, false);
+        ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+        let overhang = ed.copy_values().into_iter().find(|v| v.name == "Overhang");
+        ed.set_copy_value(overhang.expect("Overhang").variable, "8 in")
+            .unwrap();
+        let copy = ed.doc.instances().next().expect("a copy").0;
+        let items = ed.doc.instance_items(copy);
+        let under = items.iter().filter(|i| i.under).count();
+        let over = items.len() - under;
+        assert!(under > 0 && over == 4);
+        (ed, under, over)
+    }
+
+    fn paper_patches(items: &[Item]) -> Vec<usize> {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| match &i.prim {
+                Prim::Fill { mask, .. } => *mask,
+                Prim::Hatch(h) => h.paper,
+                _ => false,
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Printed, every table's chairs come first, then the paper tops, then their outlines
+    /// (each copy's own, or with fills stacked each top with what is over it).
+    #[test]
+    fn chairs_print_under_the_table_tops() {
+        for stacked in [true, false] {
+            let (mut ed, under, over) = tables(stacked);
+            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+            let paper = paper_patches(&d.items);
+            assert_eq!(paper.len(), 2, "stacked {stacked}");
+            assert_eq!(paper[0], 2 * under, "stacked {stacked}: the chairs first");
+            assert_eq!(d.items.len(), 2 * (under + over + 1), "stacked {stacked}");
+        }
+    }
+
+    /// For CAD, each block definition holds its chairs, its top, then its outline.
+    #[cfg(all(feature = "dwg", not(feature = "demo")))]
+    #[test]
+    fn a_cad_block_holds_its_chairs_under_its_top() {
+        for stacked in [true, false] {
+            let (mut ed, under, over) = tables(stacked);
+            let d = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+            assert_eq!(d.blocks.len(), 1, "stacked {stacked}");
+            let items = &d.blocks[0].items;
+            assert_eq!(paper_patches(items), [under], "stacked {stacked}");
+            assert_eq!(items.len(), under + 1 + over, "stacked {stacked}");
+            // Nothing of the copies is drawn loose.
+            assert_eq!(d.items.len(), 2, "stacked {stacked}: two inserts");
+        }
+    }
+
+    /// A paper fill on the canvas is the canvas's own background.
+    #[test]
+    fn paper_on_screen_is_the_canvas_background() {
+        for dark in [true, false] {
+            let background = drift_render::Palette::themed(dark).background;
+            assert_eq!(
+                drift_edit::fills::paper_color(dark).0,
+                background[..3],
+                "dark {dark}"
+            );
+        }
+    }
+
     /// A painter for laying out text, on a context that never draws.
     fn painter() -> egui::Painter {
         let ctx = egui::Context::default();
@@ -2267,6 +2422,7 @@ mod tests {
     #[test]
     fn a_parametric_block_exports_one_definition_for_each_set_shown() {
         let item = |w: f64| drift_core::BlockItem {
+            under: false,
             shape: Shape::Line {
                 a: DVec2::ZERO,
                 b: DVec2::new(w, 0.0),

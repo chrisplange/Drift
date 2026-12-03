@@ -374,7 +374,7 @@ fn smoke_import_dxf_hatches_at_real_size_solids_and_hatched_blocks() {
         .iter()
         .find_map(|f| match &f.kind {
             FillKind::Hatch(h) => Some(h.clone()),
-            FillKind::Solid => None,
+            FillKind::Solid | FillKind::Paper => None,
         })
         .expect("the hatch");
     // ANSI31 at real size: 2" apart, whatever the drawing's scale.

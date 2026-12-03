@@ -528,6 +528,7 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     let layer = args::opt_layer(&s.editor.doc, a, "layer")?;
     let kind = match args::opt_str(a, "kind")?.unwrap_or("hatch") {
         "solid" => FillKind::Solid,
+        "paper" => FillKind::Paper,
         "hatch" => {
             let mut h = Hatch::new(args::opt_str(a, "pattern")?.unwrap_or("ANSI31"));
             s.patterns.update(s.editor.doc.custom_patterns());
@@ -540,7 +541,11 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
             h.angle = args::opt_f64(a, "angle")?.unwrap_or(0.0);
             FillKind::Hatch(h)
         }
-        other => return Err(format!("unknown fill kind `{other}` (solid or hatch)")),
+        other => {
+            return Err(format!(
+                "unknown fill kind `{other}` (solid, paper or hatch)"
+            ));
+        }
     };
     let color = match args::opt_str(a, "color")? {
         Some(c) => Some(Rgb::parse(c).ok_or(format!("colour `{c}` isn't like #rrggbb"))?),

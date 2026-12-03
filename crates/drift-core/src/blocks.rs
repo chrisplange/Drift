@@ -53,6 +53,26 @@ pub struct BlockItem {
     pub shape: Shape,
     pub style: LineKind,
     pub appearance: Appearance,
+    /// Drawn beneath the block's fills, which hide it where they cover it (a chair tucked
+    /// under a table top). Such a curve bounds none of them.
+    pub under: bool,
+}
+
+impl BlockItem {
+    /// The curves as the block's fills find their areas among them, curve for curve: those
+    /// drawn [`under`](Self::under) the fills are left out (as points, which bound nothing).
+    pub fn outlines(items: &[BlockItem]) -> Vec<Shape> {
+        items
+            .iter()
+            .map(|item| {
+                if item.under {
+                    Shape::Point(DVec2::ZERO)
+                } else {
+                    item.shape
+                }
+            })
+            .collect()
+    }
 }
 
 /// The set a copy shows when it has no values of its own: the block as it was drawn.
@@ -716,6 +736,7 @@ mod tests {
         let chair = Block {
             name: "Chair".into(),
             items: vec![BlockItem {
+                under: false,
                 shape: Shape::Line {
                     a: DVec2::new(-200.0, 0.0),
                     b: DVec2::new(200.0, 0.0),

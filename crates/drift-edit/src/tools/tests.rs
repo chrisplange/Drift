@@ -6256,6 +6256,7 @@ fn copies_of_blocks_offer_snap_points() {
     let mut ed = Editor::default();
     // A table: a 20 × 10 top with a round sink, placed at (100, 50) turned a quarter turn.
     let line = |a: DVec2, b: DVec2| BlockItem {
+        under: false,
         shape: Shape::Line { a, b },
         style: drift_core::LineKind::Solid,
         appearance: Default::default(),
@@ -6271,6 +6272,7 @@ fn copies_of_blocks_offer_snap_points() {
             line(v(20.0, 10.0), v(0.0, 10.0)),
             line(v(0.0, 10.0), v(0.0, 0.0)),
             BlockItem {
+                under: false,
                 shape: Shape::Circle {
                     center: v(14.0, 5.0),
                     radius: 2.0,

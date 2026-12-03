@@ -11,8 +11,9 @@ use eframe::egui::{self, PointerButton};
 use crate::annotations::{AnnotationColors, AnnotationState, DimOwn};
 use crate::app::note_ui::NoteTarget;
 use crate::app::sheet_editor::SheetPick;
+use crate::app::sheet_select::{AnnoMove, label_now};
 use crate::overlay::ScreenMap;
-use crate::sheet_notes::{self, SheetLayout, SheetShape};
+use crate::sheet_notes::{self, SheetLayout};
 use crate::*;
 
 /// A sheet annotation being dragged: a note's text, or a dimension's label.
@@ -26,6 +27,10 @@ pub(crate) struct AnnoDrag {
     pub from: egui::Pos2,
     /// A dimension's label offset when the drag began (paper mm), placed or not.
     pub label: Option<DVec2>,
+    /// When it is one of several things picked, everything that moves: the annotations
+    /// (itself among them) and the views. Both empty: it moves alone.
+    pub annos: Vec<AnnoMove>,
+    pub views: Vec<(usize, PlacedView)>,
 }
 
 impl DriftApp {
@@ -64,6 +69,11 @@ impl DriftApp {
     /// Pick an annotation of the sheet shown (or none: the paper).
     pub(crate) fn pick_sheet_annotation(&mut self, id: Option<SheetAnnotationId>) {
         self.drop_empty_sheet_note(id);
+        self.drawing.view.anno_set = None;
+        if self.drawing.view.sheet_annotation != id {
+            self.drawing.view.sheet_leader = None;
+            self.drawing.view.sheet_leader_aim = None;
+        }
         self.drawing.view.sheet_annotation = id;
         self.drawing.view.sheet_note_typing = None;
         self.drawing.view.view_set = None;
@@ -244,8 +254,12 @@ impl DriftApp {
     }
 
     /// Give up a drag of a sheet annotation in progress: it goes back to where it was, and
-    /// no undo step is made. Returns whether one was in progress.
+    /// no undo step is made. Copies held by the pointer are let go. Returns whether one was
+    /// in progress.
     pub(crate) fn cancel_sheet_annotation_drag(&mut self) -> bool {
+        if self.drawing.view.sheet_grab.take().is_some() || self.cancel_sheet_leader() {
+            return true;
+        }
         if self.drawing.view.sheet_anno_drag.take().is_none() {
             return false;
         }
@@ -285,26 +299,34 @@ impl DriftApp {
             && let Some(hit) = Self::sheet_annotation_at(layouts, from)
             && let Some(was) = self.drawing.editor.doc.sheet_annotation(id, hit).cloned()
         {
-            // A dimension's label, where it is now (placed, or where a new one's goes).
-            let label = match (&was, layouts.iter().find(|l| l.id == hit)) {
-                (SheetAnnotation::Dimension { label: Some(l), .. }, _) => Some(*l),
-                (SheetAnnotation::Dimension { .. }, Some(l)) => match &l.shape {
-                    SheetShape::Dimension(d) => Some(
-                        l.space
-                            .default_offset(&self.drawing.editor.doc, &d.constraint)
-                            / l.space.world_per_paper,
-                    ),
-                    SheetShape::Note(_) => None,
-                },
-                _ => None,
-            };
-            self.pick_sheet_annotation(Some(hit));
+            let label = label_now(
+                &self.drawing.editor.doc,
+                &was,
+                layouts.iter().find(|l| l.id == hit),
+            );
+            // One of several things picked takes them all along.
+            let picked = self.picked_sheet_annotations();
+            let (mut annos, mut views) = (Vec::new(), Vec::new());
+            if picked.contains(&hit)
+                && let Some(sheet) = self.drawing.editor.doc.sheet(id)
+            {
+                views = self.picked_placed(sheet);
+                if picked.len() > 1 || !views.is_empty() {
+                    let moving: Vec<usize> = views.iter().map(|(i, _)| *i).collect();
+                    annos = self.annotations_to_move(sheet, layouts, &moving);
+                }
+            }
+            if annos.is_empty() && views.is_empty() {
+                self.pick_sheet_annotation(Some(hit));
+            }
             self.drawing.view.sheet_anno_drag = Some(AnnoDrag {
                 sheet: id,
                 id: hit,
                 was,
                 from,
                 label,
+                annos,
+                views,
             });
             self.drawing.editor.doc.begin();
         }
@@ -312,17 +334,29 @@ impl DriftApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let d = pos - drag.from;
                 let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
-                let to = moved(&drag.was, by, drag.label);
-                // (Refused only if it isn't there any more: then it stays as it was.)
-                let _ = self
-                    .drawing
-                    .editor
-                    .doc
-                    .set_sheet_annotation(drag.sheet, drag.id, to);
+                if drag.annos.is_empty() && drag.views.is_empty() {
+                    let to = moved(&drag.was, by, drag.label);
+                    // (Refused only if it isn't there any more: then it stays as it was.)
+                    let _ = self
+                        .drawing
+                        .editor
+                        .doc
+                        .set_sheet_annotation(drag.sheet, drag.id, to);
+                } else {
+                    // Views stay inside the border (Ctrl: anywhere).
+                    let free = ui.input(|i| i.modifiers.command);
+                    let by = match self.drawing.editor.doc.sheet(drag.sheet) {
+                        Some(sheet) if !free => Self::contained_move(sheet, &drag.views, by),
+                        _ => by,
+                    };
+                    self.place_moved(drag.sheet, &drag.annos, &drag.views, by);
+                }
             }
             if !response.dragged_by(PointerButton::Primary) {
                 self.drawing.view.sheet_anno_drag = None;
                 let label = match drag.was {
+                    _ if !drag.views.is_empty() => "Move on sheet",
+                    _ if drag.annos.len() > 1 => "Move sheet annotations",
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
                 };
@@ -342,7 +376,19 @@ impl DriftApp {
         {
             match Self::sheet_annotation_at(layouts, pos) {
                 Some(hit) => {
-                    self.pick_sheet_annotation(Some(hit));
+                    let mods = ui.input(|i| i.modifiers);
+                    if primary && (mods.shift || mods.command) {
+                        self.toggle_sheet_annotation(hit);
+                        return true;
+                    }
+                    // A right-click on one of several picked keeps them all.
+                    if primary || !self.picked_sheet_annotations().contains(&hit) {
+                        self.pick_sheet_annotation(Some(hit));
+                    }
+                    // On one of a note's leaders: that leader is picked too (Delete removes it).
+                    self.drawing.view.sheet_leader =
+                        crate::app::sheet_leaders::sheet_leader_at(layouts, hit, pos)
+                            .map(|k| (hit, k));
                     self.show_panel(crate::dock::Panel::Inspector);
                     // A double-click on a note: its text, typed on the sheet.
                     if response.double_clicked_by(PointerButton::Primary)
@@ -357,6 +403,8 @@ impl DriftApp {
                 }
                 // Off every annotation: the pick goes to what the click is on (a view, or
                 // the paper), which the views' own input decides.
+                // (Shift or Ctrl/⌘ keeps it, and adds what the click is on.)
+                None if primary && ui.input(|i| i.modifiers.shift || i.modifiers.command) => {}
                 None if self.drawing.view.sheet_pick == SheetPick::Annotation => {
                     self.pick_sheet_annotation(None);
                 }
@@ -422,6 +470,9 @@ impl DriftApp {
         sheet: &Sheet,
     ) {
         let Some(pos) = response.hover_pos().or(response.interact_pointer_pos()) else {
+            // (Off the canvas nothing is under the pointer.)
+            self.drawing.editor.hovered = None;
+            self.drawing.editor.hovered_midpoint = None;
             return;
         };
         // While a note is typed, a click on the sheet is the typing's (it moves the caret,
@@ -511,22 +562,28 @@ impl DriftApp {
         dark: bool,
     ) {
         let colors = AnnotationColors::new(dark);
-        let picked = self.picked_sheet_annotation().map(|(_, id)| id);
+        let picked = self.picked_sheet_annotations();
         let hovered = self
             .drawing
             .view
             .sheet_anno_hover
             .filter(|_| !self.sheet_tool());
         for l in layouts {
-            let state = if Some(l.id) == picked {
+            let state = if picked.contains(&l.id) {
                 AnnotationState::Selected
             } else if Some(l.id) == hovered {
                 AnnotationState::Hovered
             } else {
                 continue;
             };
+            // What it measures or points at, seen through its views.
+            if let Some(a) = sheet.annotations.get(&l.id) {
+                self.paint_tied_geometry(painter, rect, sheet, a, dark);
+            }
             l.paint(painter, state, &colors);
         }
+        self.paint_sheet_leaders(painter, rect, layouts, dark);
+        self.paint_sheet_grab(painter, rect, dark);
         self.sheet_note_editor(&painter.ctx().clone(), painter, rect, layouts);
         if !self.sheet_tool() {
             return;
@@ -555,6 +612,7 @@ impl DriftApp {
         // What the tool has picked, and what is under the pointer: drawn over the view.
         if let Some(v) = &port {
             let through = sheet_notes::port_map(&map, v);
+            let clip = view_clip(painter, &map, v);
             let ed = &self.drawing.editor;
             let lit = ed
                 .highlight
@@ -564,7 +622,10 @@ impl DriftApp {
                 .chain(ed.hovered_midpoint)
                 .chain(pointer.snapped_point());
             for e in lit {
-                paint_entity(painter, &through, doc, e, accent);
+                paint_entity(&painter.with_clip_rect(clip), &through, doc, e, accent);
+            }
+            if let Some(shape) = self.tool.sheet_hover_shape() {
+                self.paint_lit_shape(painter, &map, v, shape, dark);
             }
             // A dimension being placed, as it will sit.
             if let Some((c, offset)) = self.tool.pending_dimension(ed, Some(&pointer)) {
@@ -611,13 +672,46 @@ impl DriftApp {
         }
     }
 
+    /// What a sheet note's leader is tied to, in words.
+    fn leader_goes(&self, sheet: SheetId, l: &drift_core::SheetLeader) -> String {
+        let doc = &self.drawing.editor.doc;
+        let view = l
+            .port
+            .and_then(|port| doc.port_view(doc.sheet(sheet)?, port));
+        match view {
+            None => "To the paper".to_owned(),
+            Some(v) => match l.leader.to {
+                drift_core::Anchor::Free(_) => format!("Spot in {}", v.title()),
+                _ => format!("Tied in {}", v.title()),
+            },
+        }
+    }
+
+    /// The model geometry `a` is tied to, lit in the views it is tied through.
+    fn paint_tied_geometry(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        a: &SheetAnnotation,
+        dark: bool,
+    ) {
+        let doc = &self.drawing.editor.doc;
+        let map = self.paper_map(rect);
+        for (port, e) in tied_geometry(a) {
+            if let Some(v) = doc.port_view(sheet, port) {
+                let painter = painter.with_clip_rect(view_clip(painter, &map, &v));
+                let through = sheet_notes::port_map(&map, &v);
+                paint_entity(&painter, &through, doc, e, theme::accent(dark));
+            }
+        }
+    }
+
     /// What the tool in hand does on the sheet, at the top of the canvas.
     pub(crate) fn paint_sheet_tool_hint(&self, painter: &egui::Painter, rect: egui::Rect) {
         if !self.sheet_tool() {
             return;
         }
-        let dark = painter.ctx().theme() == egui::Theme::Dark;
-        let n = theme::neutrals(dark);
         let busy = self.tool.is_busy();
         let text = match self.tool.kind() {
             ToolKind::Dimension if busy => {
@@ -636,6 +730,13 @@ impl DriftApp {
                  (Alt+click: to that spot) · Esc for Select"
             }
         };
+        Self::paint_sheet_hint(painter, rect, text);
+    }
+
+    /// What to do next, at the top of the sheet.
+    pub(crate) fn paint_sheet_hint(painter: &egui::Painter, rect: egui::Rect, text: &str) {
+        let dark = painter.ctx().theme() == egui::Theme::Dark;
+        let n = theme::neutrals(dark);
         let galley = painter.layout_no_wrap(
             text.to_owned(),
             egui::FontId::proportional(theme::size::BODY),
@@ -718,6 +819,16 @@ impl DriftApp {
         };
         let through = scale_text(&self.drawing.editor.doc, &a);
         let draft = self.drawing.editor.doc.draft_style();
+        // Where each of a note's leaders goes, and what its row asked for.
+        let goes: Vec<String> = match &a {
+            SheetAnnotation::Note { leaders, .. } => {
+                leaders.iter().map(|l| self.leader_goes(sheet, l)).collect()
+            }
+            SheetAnnotation::Dimension { .. } => Vec::new(),
+        };
+        let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
+        let mut aim: Option<Option<usize>> = None;
+        let mut remove = None;
         crate::app::panels::title(ui, None, a.type_name(), &format!("On {label}"));
         match &mut a {
             SheetAnnotation::Note {
@@ -802,25 +913,51 @@ impl DriftApp {
                             ui.end_row();
                         }
                     });
-                if !leaders.is_empty() {
-                    let tied = leaders.iter().filter(|l| l.port.is_some()).count();
-                    let what = match (leaders.len(), tied) {
-                        (1, 1) => "Its leader is tied to the model through a view: it follows \
-                                   the geometry, the view and its scale."
-                            .to_owned(),
-                        (n, 0) => format!("{n} leader{} to the paper.", plural(n)),
-                        (n, t) => format!("{n} leader{}, {t} tied to the model.", plural(n)),
-                    };
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(what).small().weak());
-                    if ui
-                        .button("Remove leaders")
-                        .on_hover_text("The note keeps its text where it is")
-                        .clicked()
-                    {
-                        leaders.clear();
-                    }
+                theme::section(ui, "Leaders");
+                for (k, goes) in goes.iter().enumerate() {
+                    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(row, layout, |ui| {
+                        let tip = "Remove this leader (the text stays)";
+                        if theme::delete_button(ui, "×", tip).clicked() {
+                            remove = Some(k);
+                        }
+                        if ui
+                            .button("Re-attach")
+                            .on_hover_text("Then click what it points to, in any view")
+                            .clicked()
+                        {
+                            aim = Some(Some(k));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = format!("{}  {goes}", k + 1);
+                            let on = picked_leader == Some(k);
+                            let row = egui::Button::selectable(on, name).truncate();
+                            if ui.add(row).clicked() {
+                                self.drawing.view.sheet_leader = Some((id, k));
+                            }
+                        });
+                    });
                 }
+                if ui
+                    .button("Add leader")
+                    .on_hover_text(
+                        "Then click what it points to, in any view. Or drag from a + beside \
+                         the note's text",
+                    )
+                    .clicked()
+                {
+                    aim = Some(None);
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "On the sheet: drag a + beside the text to add one, a leader's square \
+                         end to re-attach it (Alt: exactly there); click a leader and press \
+                         Delete to remove it.",
+                    )
+                    .small()
+                    .weak(),
+                );
             }
             SheetAnnotation::Dimension { note, look, .. } => {
                 if let Some(through) = &through {
@@ -903,12 +1040,37 @@ impl DriftApp {
         } else if a != original {
             self.update_sheet_annotation(sheet, id, a, typing);
         }
+        if let Some(k) = remove {
+            self.remove_sheet_leader(sheet, id, k);
+        }
+        if let Some(leader) = aim {
+            let now = ui.input(|i| i.time);
+            self.aim_sheet_leader(sheet, id, leader, now);
+        }
         ui.add_space(10.0);
     }
 }
 
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
+/// The model geometry `a` is tied to, and the viewport each is seen through.
+pub(crate) fn tied_geometry(
+    a: &SheetAnnotation,
+) -> Vec<(drift_core::PortId, drift_core::EntityId)> {
+    match a {
+        SheetAnnotation::Note { leaders, .. } => leaders
+            .iter()
+            .filter_map(|l| Some((l.port?, l.leader.to.entity()?)))
+            .collect(),
+        SheetAnnotation::Dimension { port, measure, .. } => {
+            measure.entities().map(|e| (*port, e)).collect()
+        }
+    }
+}
+
+/// A view's frame on screen, as far as `painter` draws.
+pub(crate) fn view_clip(painter: &egui::Painter, map: &ScreenMap, v: &PlacedView) -> egui::Rect {
+    let b = v.frame.bounds();
+    egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max))
+        .intersect(painter.clip_rect())
 }
 
 /// A model entity drawn through a view's map on the sheet, to show what a tool picked or is
@@ -920,16 +1082,28 @@ fn paint_entity(
     e: drift_core::EntityId,
     color: egui::Color32,
 ) {
+    if let Some(shape) = doc.shape(e) {
+        paint_shape(painter, map, shape, color);
+    }
+}
+
+/// [`paint_entity`], by its shape.
+pub(crate) fn paint_shape(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    shape: Shape,
+    color: egui::Color32,
+) {
     let stroke = egui::Stroke::new(2.0, color);
     let s = |p: DVec2| map.to_screen(p);
-    match doc.shape(e) {
-        Some(Shape::Point(p)) => {
+    match shape {
+        Shape::Point(p) => {
             painter.circle_filled(s(p), 4.0, color);
         }
-        Some(Shape::Line { a, b }) => {
+        Shape::Line { a, b } => {
             painter.line_segment([s(a), s(b)], stroke);
         }
-        Some(shape) => {
+        shape => {
             // Any curve, as a run of short lines (within half a point of it on screen).
             let points: Vec<egui::Pos2> = shape
                 .flatten(0.5 / map.camera.scale)
@@ -940,6 +1114,5 @@ fn paint_entity(
                 painter.add(egui::Shape::line(points, stroke));
             }
         }
-        None => {}
     }
 }

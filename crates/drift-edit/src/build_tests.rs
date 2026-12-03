@@ -272,6 +272,275 @@ fn the_parts_are_exactly_what_the_owners_say() {
     check(&ed, "with it back");
 }
 
+// ----- The segment clicked --------------------------------------------------------------
+
+const PLAIN: Modifiers = Modifiers {
+    shift: false,
+    command: false,
+    alt: false,
+};
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..PLAIN
+};
+const CTRL: Modifiers = Modifiers {
+    command: true,
+    ..PLAIN
+};
+
+/// On the second segment of [`l_and_t`]'s L, clear of its middle and its door: on its outer
+/// face, in its poché, and on its centreline.
+const FACE: DVec2 = DVec2::new(4050.0, 2400.0);
+const POCHE: DVec2 = DVec2::new(4025.0, 2400.0);
+const CENTRE: DVec2 = DVec2::new(4000.0, 2400.0);
+const EMPTY: DVec2 = DVec2::new(9000.0, 9000.0);
+
+fn click(ed: &mut Editor, at: DVec2, mods: Modifiers) {
+    ed.sync();
+    let mut tool = ToolKind::Select.create();
+    let p = Pointer::new(at, 5.0);
+    tool.handle(Input::Hover(p), ed);
+    tool.handle(Input::Click(p, mods), ed);
+    ed.sync();
+}
+
+#[test]
+fn face_poche_and_centreline_clicks_pick_the_same() {
+    for at in [FACE, POCHE, CENTRE] {
+        let (mut ed, l, ..) = l_and_t();
+        // From nothing picked, and with the wall picked (its centreline showing).
+        for _ in 0..2 {
+            click(&mut ed, at, PLAIN);
+            assert_eq!(ed.selection, ed.wall_pick_set(l), "{at}");
+            assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}");
+        }
+        // And from the first segment, by its own face.
+        click(&mut ed, v(1000.0, 50.0), PLAIN);
+        assert_eq!(ed.picked_seg(), Some((l, 0)));
+        click(&mut ed, at, PLAIN);
+        assert_eq!(ed.selection, ed.wall_pick_set(l), "{at}");
+        assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}");
+    }
+}
+
+#[test]
+fn an_end_picks_its_segment() {
+    let (mut ed, l, ..) = l_and_t();
+    // The cap at the far end, off its corners and centreline.
+    click(&mut ed, v(4025.0, 3000.0), PLAIN);
+    assert_eq!(ed.selection, ed.wall_pick_set(l));
+    assert_eq!(ed.picked_seg(), Some((l, 1)));
+}
+
+#[test]
+fn a_shown_centrelines_curve_is_still_picked_alone() {
+    let (mut ed, l, ..) = l_and_t();
+    ed.show_centrelines = true;
+    click(&mut ed, CENTRE, PLAIN);
+    assert_eq!(ed.selection, [ed.wall_curves(l)[1]].into());
+    assert_eq!(ed.picked_seg(), None, "the wall isn't picked");
+}
+
+#[test]
+fn a_centrelines_points_are_picked_as_points() {
+    let (mut ed, l, ..) = l_and_t();
+    click(&mut ed, POCHE, PLAIN);
+    click(&mut ed, v(4000.0, 3000.0), PLAIN);
+    let Some(EntityKind::Line { b, .. }) = ed.doc.get(ed.wall_curves(l)[1]).map(|e| e.kind) else {
+        panic!("a line");
+    };
+    assert_eq!(ed.selection, [b].into());
+    assert_eq!(ed.picked_seg(), None);
+}
+
+#[test]
+fn shift_adds_keep_the_segment_or_take_the_next_walls() {
+    let (mut ed, l, t, o) = l_and_t();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 6000.0));
+    let b = ed.doc.add_point(v(1000.0, 6000.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    click(&mut ed, FACE, PLAIN);
+    click(&mut ed, v(300.0, 6000.0), SHIFT);
+    assert!(ed.selection.contains(&line));
+    assert_eq!(ed.picked_seg(), Some((l, 1)), "kept");
+    // A jamb of the door (its opening isn't a wall's segment).
+    let jamb = made(&ed, l, |p| p == Part::Jamb)[0].1;
+    let Some(drift_core::Shape::Line { a, b }) = ed.doc.shape(jamb) else {
+        panic!("a line");
+    };
+    click(&mut ed, a.lerp(b, 0.3), SHIFT);
+    assert!(ed.selected_openings().contains(&o));
+    assert_eq!(ed.picked_seg(), Some((l, 1)), "kept");
+    for (at, seg) in [(v(2050.0, -1500.0), (t, 0)), (v(1000.0, 50.0), (l, 0))] {
+        click(&mut ed, at, SHIFT);
+        assert_eq!(ed.picked_seg(), Some(seg), "the last clicked");
+    }
+    // Taking another wall away keeps it; taking its own clears it.
+    click(&mut ed, v(2050.0, -1500.0), CTRL);
+    assert_eq!(ed.selected_walls(), [l].into());
+    assert_eq!(ed.picked_seg(), Some((l, 0)));
+    for at in [FACE, POCHE, CENTRE] {
+        click(&mut ed, at, PLAIN);
+        click(&mut ed, at, CTRL);
+        assert!(ed.selected_walls().is_empty(), "{at}");
+        assert_eq!(ed.picked_seg(), None, "{at}");
+    }
+}
+
+#[test]
+fn the_segment_goes_when_its_wall_isnt_picked() {
+    let (mut ed, l, ..) = l_and_t();
+    click(&mut ed, FACE, PLAIN);
+    click(&mut ed, EMPTY, PLAIN);
+    assert_eq!(ed.picked_seg(), None);
+    // Picked again by other means: no segment was clicked.
+    click(&mut ed, FACE, PLAIN);
+    ed.selection.clear();
+    ed.sync();
+    ed.selection = ed.wall_pick_set(l);
+    ed.sync();
+    assert_eq!(ed.picked_seg(), None);
+    // A box round it picks it afresh.
+    click(&mut ed, FACE, PLAIN);
+    let mut tool = ToolKind::Select.create();
+    let corners = [v(-500.0, 3500.0), v(4500.0, -2500.0)].map(|at| Pointer::new(at, 5.0));
+    tool.handle(Input::DragStart(corners[0], PLAIN), &mut ed);
+    tool.handle(Input::Drag(corners[1]), &mut ed);
+    tool.handle(Input::DragEnd(corners[1], PLAIN), &mut ed);
+    assert!(ed.selected_walls().contains(&l));
+    assert_eq!(ed.picked_seg(), None);
+}
+
+#[test]
+fn moving_a_wall_keeps_its_segment() {
+    let (mut ed, l, ..) = l_and_t();
+    click(&mut ed, FACE, PLAIN);
+    let points = ed.doc.defining_points(ed.wall_curves(l));
+    ed.doc.begin();
+    ed.doc.translate(points, v(300.0, 200.0));
+    ed.commit("Move");
+    ed.sync();
+    assert_eq!(ed.picked_seg(), Some((l, 1)));
+    ed.undo();
+    ed.sync();
+    assert_eq!(ed.picked_seg(), Some((l, 1)));
+}
+
+#[test]
+fn splitting_or_trimming_the_centreline_clears_the_segment() {
+    for kind in [ToolKind::Split, ToolKind::Trim] {
+        let (mut ed, l, ..) = l_and_t();
+        click(&mut ed, FACE, PLAIN);
+        assert_eq!(ed.picked_seg(), Some((l, 1)));
+        ed.show_centrelines = true;
+        let before = ed.centre_chain(l);
+        let mut tool = kind.create();
+        // On the first segment, clear of the T: its numbers change or its ends do.
+        let p = Pointer::new(v(1000.0, 0.0), 5.0);
+        tool.handle(Input::Hover(p), &mut ed);
+        tool.handle(Input::Click(p, PLAIN), &mut ed);
+        assert_ne!(ed.centre_chain(l), before, "{kind:?}");
+        ed.sync();
+        assert_eq!(ed.picked_seg(), None, "{kind:?}");
+        // Undone, it isn't picked up again.
+        ed.undo();
+        ed.sync();
+        ed.selection = ed.wall_pick_set(l);
+        assert_eq!(ed.picked_seg(), None, "{kind:?}");
+    }
+}
+
+#[test]
+fn undoing_the_wall_drops_its_segment() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.prefs.wall_thickness = T;
+    let w = run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    click(&mut ed, v(1000.0, 50.0), PLAIN);
+    assert_eq!(ed.picked_seg(), Some((w, 0)));
+    ed.undo();
+    assert_eq!(ed.doc.walls().count(), 0);
+    assert_eq!(ed.picked_seg(), None);
+    ed.redo();
+    ed.sync();
+    ed.selection = ed.wall_pick_set(w);
+    assert_eq!(ed.picked_seg(), None);
+}
+
+#[test]
+fn flipping_an_opening_by_its_arrow_keeps_the_segment() {
+    let (mut ed, l, _, o) = l_and_t();
+    click(&mut ed, FACE, PLAIN);
+    ed.selection.extend(ed.opening_pick_set(o));
+    ed.sync();
+    let before = ed.doc.opening(o).unwrap().clone();
+    let at = ed.opening_flip_arrows(o)[0].0;
+    click(&mut ed, at, PLAIN);
+    assert_ne!(*ed.doc.opening(o).unwrap(), before, "flipped");
+    assert_eq!(ed.picked_seg(), Some((l, 1)));
+}
+
+#[test]
+fn a_wall_or_opening_partly_on_a_locked_layer_picks_and_unpicks() {
+    let (mut ed, l, _, o) = l_and_t();
+    let jamb = made(&ed, l, |p| p == Part::Jamb)[0].1;
+    let Some(drift_core::Shape::Line { a, b }) = ed.doc.shape(jamb) else {
+        panic!("a line");
+    };
+    let locked = ed.add_layer("Locked");
+    let symbol = ed.doc.opening(o).unwrap().made.entities().next().unwrap();
+    let first = ed.wall_curves(l)[0];
+    ed.doc.begin();
+    for id in [first, symbol] {
+        ed.doc.set_entity_layer(id, locked).unwrap();
+    }
+    ed.commit("Layer");
+    ed.doc.begin();
+    let mut layer = ed.doc.layer(locked).unwrap().clone();
+    layer.locked = true;
+    ed.doc.set_layer(locked, layer);
+    ed.commit("Lock");
+    ed.sync();
+    for at in [FACE, POCHE] {
+        click(&mut ed, at, PLAIN);
+        assert!(!ed.selection.contains(&first), "{at}");
+        assert_eq!(ed.picked_seg(), Some((l, 1)), "{at}");
+        click(&mut ed, at, CTRL);
+        assert!(ed.selection.is_empty(), "{at}");
+        assert_eq!(ed.picked_seg(), None, "{at}");
+    }
+    let at = a.lerp(b, 0.3);
+    click(&mut ed, at, PLAIN);
+    assert!(ed.selection.contains(&jamb));
+    click(&mut ed, at, CTRL);
+    assert!(!ed.selection.contains(&jamb));
+}
+
+#[test]
+fn a_centreline_partly_in_a_group_is_picked_as_the_group_is() {
+    let (mut ed, l, ..) = l_and_t();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 6000.0));
+    let b = ed.doc.add_point(v(1000.0, 6000.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let second = ed.wall_curves(l)[1];
+    ed.selection = [second, line].into();
+    let g = ed.make_group().unwrap();
+    let group = std::collections::BTreeSet::from([second, line]);
+    ed.selection = group.clone();
+    click(&mut ed, CENTRE, PLAIN);
+    assert_eq!(ed.selection, group, "the group whole");
+    ed.open_group = Some(g);
+    ed.selection = [second].into();
+    click(&mut ed, CENTRE, PLAIN);
+    assert_eq!(ed.selection, [second].into(), "inside it, the curve");
+}
+
+// ----- Who may decide -------------------------------------------------------------------
+
 /// What only these may decide by: who owns an entity, and what a pick of a wall or an opening
 /// selects.
 const DECIDES: [&str; 6] = [

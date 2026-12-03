@@ -496,6 +496,7 @@ impl Editor {
     /// What picking `id` selects: its whole group, unless that group is open (whatever the
     /// selection filter says: a group is picked whole, #261).
     pub fn pick_set(&self, id: EntityId) -> BTreeSet<EntityId> {
+        // (A click on a wall's centreline may pick the wall whole: `clicked_whole`.)
         // An opening's symbol or jamb picks the opening; a wall's face, corner or end, the
         // wall: its centreline.
         if let Some(hit) = self.build_at(id).filter(|h| h.generated()) {
@@ -826,7 +827,8 @@ impl Editor {
     /// The active element: the one picked last by a click, while it is still picked (#333).
     /// A relation added between picked elements keeps it where it can, and the others
     /// conform to it. None after a box pick, a chain or an area's outline, or a pick that
-    /// takes a whole group, wall or offset.
+    /// takes a whole group, wall or offset (but a plain click on a wall's poché or
+    /// centreline makes the segment there active).
     pub fn active(&self) -> Option<EntityId> {
         self.active.filter(|id| self.selection.contains(id))
     }

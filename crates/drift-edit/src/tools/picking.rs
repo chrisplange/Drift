@@ -292,7 +292,7 @@ pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
     picks
 }
 
-/// What a candidate picks, to count each once (as [`Editor::pick_set`] decides, without
+/// What a candidate picks, to count each once (as [`Editor::clicked_whole`] and [`Editor::pick_set`] decide, without
 /// gathering a big group's members for each).
 #[derive(PartialEq)]
 enum Picks {
@@ -317,7 +317,7 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
         }
         other => return Picks::Other(other),
     };
-    if let Some(hit) = ed.build_at(id).filter(|h| h.generated()) {
+    if let Some(hit) = ed.clicked_whole(id) {
         return Picks::Build(hit.object());
     }
     if let Some(x) = ed.offset_of(id) {

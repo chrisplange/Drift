@@ -307,7 +307,42 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             at("curve ids")
         );
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
-        assert_eq!(doc.views().count(), VIEWS, "{}", at("views"));
+        // (49.1) A boxed detail view called out from the plan, on the same sheet.
+        let has_detail = (version, addition) >= (49, 1);
+        assert_eq!(
+            doc.views().count(),
+            VIEWS + usize::from(has_detail),
+            "{}",
+            at("views")
+        );
+        let details: Vec<_> = doc
+            .views()
+            .filter_map(|(_, v)| Some((v, v.detail.as_ref()?)))
+            .collect();
+        assert_eq!(
+            details.len(),
+            usize::from(has_detail),
+            "{}",
+            at("detail views")
+        );
+        if let [(view, detail)] = details[..] {
+            let plan = doc.views().find(|(_, v)| v.name == "Plan").unwrap().0;
+            assert_eq!(detail.parent, Some(plan), "{}", at("detail's parent"));
+            assert_eq!(
+                (detail.label.as_str(), detail.shape, detail.angle),
+                ("A", drift_core::DetailShape::Rectangle, 0.5),
+                "{}",
+                at("detail")
+            );
+            assert_eq!(view.size, DVec2::new(900.0, 600.0), "{}", at("detail size"));
+            let sheet = doc.sheets().next().unwrap().1;
+            assert_eq!(
+                doc.detail_callouts(sheet, plan).len(),
+                1,
+                "{}",
+                at("callout")
+            );
+        }
         // (From 45 the sheet has a dimension and a note of its own, and its viewport an id.)
         let own: usize = doc.sheets().map(|(_, s)| s.annotations.len()).sum();
         assert_eq!(
@@ -1119,6 +1154,26 @@ fn fixture_drawing() -> Document {
         let value = distance(&doc, a, b);
         doc.add_constraint(c.with_value(value)).unwrap();
     }
+    // (49.1, last for the same reason) A boxed detail of the plan, round the column.
+    let mut detail = drift_core::View::new(
+        "Detail A",
+        drift_core::Bounds {
+            min: DVec2::new(3600.0, 2400.0) - DVec2::new(450.0, 300.0),
+            max: DVec2::new(3600.0, 2400.0) + DVec2::new(450.0, 300.0),
+        },
+        20.0,
+    );
+    detail.size = DVec2::new(900.0, 600.0);
+    let mut of = drift_core::Detail::new(plan, "A");
+    of.shape = drift_core::DetailShape::Rectangle;
+    of.angle = 0.5;
+    detail.detail = Some(of);
+    let detail = doc.add_view(detail);
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet
+        .viewports
+        .push(drift_core::Viewport::new(detail, DVec2::new(320.0, 90.0)));
+    doc.set_sheet(id, sheet);
     doc
 }
 

@@ -289,6 +289,7 @@ impl DriftApp {
         }
         let mut place = None;
         let mut place_type = None;
+        let mut types = None;
         let mut delete = None;
         let mut rename = None;
         let mut base_point = None;
@@ -375,6 +376,10 @@ impl DriftApp {
                     }
                     if ui.button("Select all copies").clicked() {
                         self.drawing.editor.select_copies(*id);
+                        ui.close();
+                    }
+                    if block.is_parametric() && ui.button("Edit types…").clicked() {
+                        types = Some(*id);
                         ui.close();
                     }
                     let copy = self.copy_of(*id);
@@ -481,6 +486,9 @@ impl DriftApp {
         }
         if let Some(id) = place {
             self.start_placing(id);
+        }
+        if let Some(id) = types {
+            self.open_types_table(id, None);
         }
         if let Some((id, set)) = place_type {
             self.start_placing_type(id, set);

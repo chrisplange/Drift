@@ -51,6 +51,7 @@ pub(crate) mod start_ui;
 pub(crate) mod temp_dims_ui;
 pub(crate) mod text_ui;
 pub(crate) mod type_picker;
+pub(crate) mod types_table;
 pub(crate) mod underlays_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod update_ui;

@@ -1058,7 +1058,9 @@ impl Editor {
 }
 
 mod picker;
+mod table;
 pub use picker::{TypeRow, TypeValue};
+pub use table::{Pasted, TableRow, TypeTable};
 
 #[cfg(test)]
 mod tests {

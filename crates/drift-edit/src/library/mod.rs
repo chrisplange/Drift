@@ -1056,6 +1056,166 @@ mod tests {
         );
     }
 
+    /// Three queen beds, the last with a width of its own.
+    fn three_queens() -> (crate::editor::Editor, BlockId, Vec<drift_core::InstanceId>) {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        ed.place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
+        ed.place_library(queen, DVec2::new(10000.0, 0.0), 0.0, false);
+        let copies: Vec<_> = ed.doc.instances().map(|(id, _)| id).collect();
+        ed.selection.clear();
+        ed.selected_instances = [copies[2]].into();
+        let width = ed
+            .copy_values()
+            .iter()
+            .find(|v| v.name == "Width")
+            .expect("a width")
+            .variable;
+        ed.set_copy_value(width, "1700 mm").unwrap();
+        (ed, block, copies)
+    }
+
+    fn type_name_of(ed: &crate::editor::Editor, copy: drift_core::InstanceId) -> Option<String> {
+        let i = ed.doc.instance(copy)?;
+        let b = ed.doc.block(i.block)?;
+        b.type_of(i.set).map(|t| b.sets[&t].name.clone())
+    }
+
+    /// Every copy of a type is picked, outlined, or made of another type in one undo step;
+    /// a copy's own values stay its own on the new type.
+    #[test]
+    fn every_copy_of_a_type_is_picked_or_made_another_type() {
+        let (mut ed, block, copies) = three_queens();
+        let b = ed.doc.block(block).unwrap().clone();
+        let (queen, king) = (b.type_named("Queen"), b.type_named("King"));
+        assert_eq!(ed.select_type(block, queen), 3);
+        assert_eq!(ed.selected_instances.len(), 3);
+        assert_eq!(ed.select_type(block, king), 0);
+        assert!(!ed.type_outline(block, queen).is_empty());
+        assert!(ed.type_outline(block, king).is_empty());
+
+        assert_eq!(ed.replace_type(block, queen, king).unwrap(), 3);
+        for c in &copies {
+            assert_eq!(type_name_of(&ed, *c).as_deref(), Some("King"));
+        }
+        // The copy with a width of its own keeps it, on top of King.
+        let b = ed.doc.block(block).unwrap();
+        assert!(b.has_own_values(ed.doc.instance(copies[2]).unwrap().set));
+        assert!(!b.has_own_values(ed.doc.instance(copies[0]).unwrap().set));
+        let w = ed.instance_bounds(copies[2]);
+        assert!(((w.max.x - w.min.x) - 1700.0).abs() < 1e-6);
+        assert!(ed.replace_type(block, king, king).is_err());
+        // One undo step.
+        ed.undo();
+        for c in &copies {
+            assert_eq!(type_name_of(&ed, *c).as_deref(), Some("Queen"));
+        }
+        // To no type and back.
+        assert_eq!(ed.replace_type(block, queen, None).unwrap(), 3);
+        assert_eq!(type_name_of(&ed, copies[0]), None);
+        assert_eq!(ed.replace_type(block, None, king).unwrap(), 3);
+        assert_eq!(type_name_of(&ed, copies[0]).as_deref(), Some("King"));
+    }
+
+    /// The types table: what it shows, what it copies out, and rows pasted in from a
+    /// spreadsheet, which update the types they name and add the rest, all or nothing.
+    #[test]
+    fn rows_pasted_from_a_spreadsheet_add_and_update_types() {
+        use crate::parametric::Pasted;
+        let (mut ed, block, copies) = three_queens();
+        let table = ed.type_table(block).unwrap();
+        let queen = table.rows.iter().find(|r| r.name == "Queen").unwrap();
+        assert_eq!((queen.copies, queen.own), (3, 1));
+        assert_eq!(table.untyped, 0);
+        let types = table.rows.len();
+        let width = table
+            .columns
+            .iter()
+            .position(|(_, n)| n == "Width")
+            .unwrap();
+
+        // What the table copies out comes back in as no change.
+        let text = ed.types_text(block);
+        assert!(text.starts_with("Type	"));
+        assert_eq!(ed.paste_types(block, &text).unwrap(), Pasted::default());
+
+        // A heading row says which column is which; a known name updates, a new one adds.
+        let span = |ed: &crate::editor::Editor| {
+            let b = ed.instance_bounds(copies[0]);
+            b.max.x - b.min.x
+        };
+        let before = span(&ed);
+        let pasted = ed
+            .paste_types(
+                block,
+                "Type	width
+Queen	1600 mm
+Guest	1000 mm
+
+",
+            )
+            .unwrap();
+        assert_eq!((pasted.added, pasted.updated), (1, 1));
+        let after = ed.type_table(block).unwrap();
+        assert_eq!(after.rows.len(), types + 1);
+        assert_eq!(after.rows.last().unwrap().name, "Guest");
+        assert_eq!(after.rows.last().unwrap().cells[width], "1000 mm");
+        assert!((span(&ed) - 1600.0).abs() < 1e-6, "its copies follow");
+        // One undo step.
+        ed.undo();
+        assert_eq!(ed.type_table(block).unwrap().rows.len(), types);
+        assert!((span(&ed) - before).abs() < 1e-6);
+        ed.redo();
+
+        // Without a heading the cells are in the table's order; a bad row refuses it all.
+        let row = |name: &str, w: &str| {
+            let mut cells = after.rows[0].cells.clone();
+            cells[width] = w.to_owned();
+            format!("{name}	{}", cells.join("	"))
+        };
+        let bad = format!(
+            "{}
+{}
+",
+            row("Narrow", "800 mm"),
+            row("Broken", "nonsense +")
+        );
+        let err = ed.paste_types(block, &bad).unwrap_err().to_string();
+        assert!(err.starts_with("Broken: "), "{err}");
+        assert_eq!(ed.type_table(block).unwrap().rows.len(), types + 1);
+        assert_eq!(
+            ed.paste_types(block, &row("Narrow", "800 mm"))
+                .unwrap()
+                .added,
+            1
+        );
+        assert!(
+            ed.paste_types(
+                block,
+                "A	1 m
+A	2 m"
+            )
+            .is_err(),
+            "a name twice"
+        );
+        assert!(
+            ed.paste_types(
+                block,
+                "Type	No such value
+B	1 m"
+            )
+            .is_err()
+        );
+        assert!(
+            ed.paste_types(
+                block, " 
+"
+            )
+            .is_err()
+        );
+    }
+
     /// What the type picker lists and does: a row for each type and one for no type, with
     /// what each would change on the copy; a ghost of the copy as another type; own values
     /// that are another type's offered, never taken; one value reverted; and the copy's

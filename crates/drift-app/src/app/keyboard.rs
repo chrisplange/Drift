@@ -37,6 +37,13 @@ impl DriftApp {
         if self.type_picker_open() {
             return;
         }
+        // Esc in the types table steps back in it or closes it, and nothing else; rows
+        // pasted while it is open are its own.
+        if self.types_table_open()
+            && (ctx.input(|i| i.key_pressed(Key::Escape)) || self.types_table_takes_paste(ctx))
+        {
+            return;
+        }
         // An open popup (a colour picker, a layer's line menu, a combo box or menu) closes
         // on Esc later in the frame without taking the key: that Esc only closes it, and
         // must not also clear the selection or cancel the tool.

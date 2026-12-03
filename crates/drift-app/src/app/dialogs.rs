@@ -195,6 +195,7 @@ impl DriftApp {
         self.snap_pie(ctx);
         self.rename_dialog(ctx);
         self.type_picker(ctx);
+        self.types_table_window(ctx);
         self.delete_confirm_dialog(ctx);
         self.import_report_window(ctx);
         #[cfg(not(feature = "demo"))]

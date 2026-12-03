@@ -86,6 +86,8 @@ mod solve_motion;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 #[cfg(not(feature = "demo"))]
 mod stacking;
+/// The types table: a block's types edited, pasted and replaced (#610).
+mod types_table;
 /// The update notice and Preferences → Updates.
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;

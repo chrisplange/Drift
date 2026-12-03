@@ -1624,6 +1624,8 @@ impl DriftApp {
         items.extend(self.tool.editor_preview(&self.drawing.editor));
         // The picked copies as the type lit in the type picker.
         items.extend(self.type_picker_preview());
+        // The copies a type edit applies to, while the types table edits it.
+        items.extend(self.types_table_outline());
         // The array being set up in the Inspector, until it's applied (#455).
         let frame = ui.ctx().cumulative_frame_nr();
         self.arrays.drop_unseen(frame);

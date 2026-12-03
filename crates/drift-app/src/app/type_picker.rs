@@ -70,6 +70,10 @@ enum Action {
     Delete(u32, Option<u32>),
     Update,
     Reset,
+    /// Pick every copy of a type.
+    Select(u32),
+    /// Open the types table, asking what every copy of a type becomes.
+    Table(Option<u32>),
     Close,
 }
 
@@ -127,8 +131,14 @@ impl DriftApp {
 
     /// The picked copies as the type lit in the picker, to draw over the canvas.
     pub(crate) fn type_picker_preview(&self) -> Vec<drift_core::SketchItem> {
-        match self.drawing.type_picker.as_ref().and_then(|p| p.preview) {
-            Some(ty) => self.drawing.editor.type_preview(ty),
+        let ed = &self.drawing.editor;
+        match &self.drawing.type_picker {
+            // The copies the type's update applies to, while it is asked.
+            Some(p) if matches!(p.mode, Mode::Updating) => ed
+                .picked_parametric_block()
+                .zip(ed.copy_type().and_then(|t| t.id))
+                .map_or_else(Vec::new, |(b, ty)| ed.type_outline(b, Some(ty))),
+            Some(p) => p.preview.map_or_else(Vec::new, |ty| ed.type_preview(ty)),
             None => Vec::new(),
         }
     }
@@ -417,6 +427,33 @@ impl DriftApp {
                                                 p.error = None;
                                                 ui.close();
                                             }
+                                            if ui
+                                                .add_enabled(
+                                                    row.copies > 0,
+                                                    egui::Button::new(format!(
+                                                        "Select its {}",
+                                                        copies(row.copies)
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                act = Some(Action::Select(ty));
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    row.copies > 0,
+                                                    egui::Button::new("Replace with…"),
+                                                )
+                                                .on_hover_text(
+                                                    "Every copy of this type becomes of another",
+                                                )
+                                                .clicked()
+                                            {
+                                                act = Some(Action::Table(Some(ty)));
+                                                ui.close();
+                                            }
+                                            ui.separator();
                                             if ui.button("Delete…").clicked() {
                                                 if row.copies == 0 {
                                                     act = Some(Action::Delete(ty, None));
@@ -513,6 +550,16 @@ impl DriftApp {
                                             .clicked()
                                     {
                                         act = Some(Action::Reset);
+                                    }
+                                    if ui
+                                        .button("Edit types…")
+                                        .on_hover_text(
+                                            "The block's types as a table: reorder them, type \
+                                             over their values, paste rows from a spreadsheet",
+                                        )
+                                        .clicked()
+                                    {
+                                        act = Some(Action::Table(None));
                                     }
                                 });
                             }
@@ -699,6 +746,13 @@ impl DriftApp {
         }
         p.fresh = false;
         let now = ctx.input(|i| i.time);
+        // The types table takes over: the picker closes.
+        if let (Some(Action::Table(from)), Some(b)) = (&act, block_id) {
+            let other = rows.iter().filter_map(|r| r.id).find(|r| Some(*r) != *from);
+            let ask = from.map(|from| super::types_table::Ask::Replace { from, to: other });
+            self.open_types_table(b, ask);
+            return;
+        }
         let ed = &mut self.drawing.editor;
         // (A rename or a delete that goes through: the rows are what is asked again.)
         let answered = matches!(act, Some(Action::Rename(..) | Action::Delete(..)));
@@ -713,6 +767,13 @@ impl DriftApp {
                 ed.reset_copy_values();
                 Ok(true)
             }
+            Some(Action::Select(ty)) => {
+                if let Some(b) = block_id {
+                    ed.select_type(b, Some(ty));
+                }
+                Ok(true)
+            }
+            Some(Action::Table(_)) => Ok(true),
             Some(Action::Save(name)) => ed
                 .save_copy_as_type(&name)
                 .map(|_| true)

@@ -644,7 +644,7 @@ mod tests {
                 .1
                 .push((shape, pen.to_owned()));
         }
-        assert_eq!(before.len(), 32);
+        assert_eq!(before.len(), 25);
         let pen = |i: &drift_core::BlockItem| format!("{:?}|{:?}", i.style, i.appearance);
         // Every point of `from` lies on some curve of `onto` with its pen.
         let covered = |from: &[(Shape, String)], onto: &[(Shape, String)]| -> Option<String> {
@@ -707,10 +707,14 @@ mod tests {
     #[test]
     fn parametric_furniture_draws_what_each_size_drew() {
         const TOLERANCE: f64 = 1e-6;
-        let old = furniture_legacy::entries();
+        // (The dining chair and tables were drawn anew for restaurants since.)
+        let redrawn = |name: &str| name == "Chair – Dining" || name.starts_with("Dining Table – ");
+        let mut old = furniture_legacy::entries();
+        old.retain(|e| !redrawn(&e.name));
         let new = all()
             .iter()
             .filter(|e| e.category == Category::Furniture && e.metric != Some(true))
+            .filter(|e| !redrawn(&e.name))
             .count();
         assert_eq!(old.len(), new, "a size for a size");
         for o in &old {
@@ -788,11 +792,13 @@ mod tests {
                 panic!("{name}, solved from the sketch: {d}");
             }
         }
-        // Furniture and lighting are all parametric; nothing else is yet.
+        // Furniture and lighting are all parametric, but for the dining chair, a real
+        // chair of one size; nothing else is yet.
         for e in all() {
             assert_eq!(
                 e.block.is_parametric(),
-                matches!(e.category, Category::Furniture | Category::Lighting),
+                matches!(e.category, Category::Furniture | Category::Lighting)
+                    && e.name != "Chair – Dining",
                 "{}",
                 e.name
             );
@@ -906,7 +912,7 @@ mod tests {
     fn a_library_block_survives_edit_block() {
         for name in [
             "Bed – Queen",
-            "Dining Table – 6 Seats Round 60\"",
+            "Dining Table – 8 Seats Round 60\"",
             "Wall Sconce – 6\"",
         ] {
             let mut ed = editor();
@@ -1310,7 +1316,8 @@ B	1 m"
     }
 
     /// Every family with sizes to choose from has real metric sizes beside its US ones (a
-    /// chair comes in one size, a type named in inches, and has none): named in cm or
+    /// chair comes in one size, a type named in inches, and has none; restaurant tables are
+    /// US sizes only): named in cm or
     /// mm, round in millimetres, placed at that size, and listed first in a metric drawing
     /// (last in an imperial one).
     #[test]
@@ -1319,11 +1326,9 @@ B	1 m"
             .iter()
             .filter(|e| e.block.is_parametric() && e.set != AS_DRAWN)
             .collect();
-        assert!(
-            typed
-                .iter()
-                .all(|e| e.metric.is_some() || e.name.starts_with("Chair – "))
-        );
+        assert!(typed.iter().all(|e| e.metric.is_some()
+            || e.name.starts_with("Chair – ")
+            || e.name.starts_with("Dining Table – ")));
         for e in typed.iter().filter(|e| e.metric == Some(true)) {
             let set = &e.block.sets[&e.set];
             assert!(

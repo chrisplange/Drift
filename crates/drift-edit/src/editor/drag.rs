@@ -703,6 +703,9 @@ impl Editor {
         // (What the follow-ups wrote after `end` was taken isn't in it: if they changed any
         // entity, the next frame looks.)
         let unmoved_since = self.doc.geometry() == geometry;
+        if !ok {
+            self.stopped_in = Some(serial);
+        }
         self.drag_session = Some(DragSession {
             serial,
             ids: ids.clone(),
@@ -735,6 +738,14 @@ impl Editor {
             s.revision = revision;
         }
         ok
+    }
+
+    /// Whether a frame of the move in hand (this transaction) was refused, by any rule. A
+    /// modal move confirmed then keeps where its preview put it, as a mouse drag does on
+    /// letting go (the drag stop rule): solved again from the start by the whole offset it is
+    /// judged at the whole move's pace, and may land where the preview stopped short of.
+    pub fn drag_stopped_in_move(&self) -> bool {
+        self.doc.in_transaction() && self.stopped_in == Some(self.doc.transaction_serial())
     }
 
     /// [`drag`](Self::drag) to a place that was typed or worked out (a point's coordinates or
@@ -1388,10 +1399,11 @@ impl Editor {
     ///
     /// Not judged for a move to a typed place ([`drag_to`](Self::drag_to): the inspector, a
     /// nudge, a dimension's value, the AI link), which names a place, not a way there. A modal
-    /// move's confirm (`confirm_grab`) moves again from the start as one pointer frame of the
-    /// whole move, then, refused, in sixteenths: judged at the whole move's pace, a confirmed
-    /// move longer than about half a held line's length may land it turned round where the live
-    /// move stopped short (as the radius rule, judged by the offset too, may).
+    /// move whose live frames any rule stopped keeps its preview on the confirm
+    /// ([`drag_stopped_in_move`](Self::drag_stopped_in_move)). One never stopped, or with a typed
+    /// offset, moves again from the start as one pointer frame of the whole move, then, refused, in
+    /// sixteenths: judged at the whole move's pace, it may land a held line turned round where
+    /// the live move stopped short (as the radius rule, judged by the offset too, may).
     fn turns_held_shape(
         &self,
         part: &DragPart,

@@ -163,6 +163,9 @@ pub struct Editor {
     /// The drag call in hand moves to a place that was typed or worked out, not one the
     /// pointer went to (see `Editor::drag_to`).
     pub(crate) drag_to_a_place: bool,
+    /// The transaction in which a drag last refused a frame: a modal move confirmed in it
+    /// keeps its preview (see [`Editor::drag_stopped_in_move`]).
+    pub(crate) stopped_in: Option<u64>,
     /// Whether a drag never tries a frame with the fold steps (for the tests: a drag as it
     /// was without).
     pub(crate) drag_no_fold: bool,

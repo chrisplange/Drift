@@ -4,6 +4,7 @@ use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
 use super::*;
+use crate::build::BuildHit;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SelectDrag {
@@ -1104,7 +1105,8 @@ impl SelectTool {
             }
             Input::Click(p, mods) => {
                 // A plain click picks afresh: the active element is the one it picks, if any.
-                if !mods.shift && !mods.command {
+                let plain = !mods.shift && !mods.command;
+                if plain {
                     ed.set_active(None);
                 }
                 // A chain highlighted by Tab: the click picks it (Shift adds it, Ctrl takes
@@ -1116,6 +1118,7 @@ impl SelectTool {
                         ed.selection.retain(|id| !set.contains(id));
                     } else {
                         if !mods.shift {
+                            ed.set_picked_seg(None);
                             ed.selection.clear();
                             ed.selected_fills.clear();
                             ed.selected_instances.clear();
@@ -1131,6 +1134,9 @@ impl SelectTool {
                     ed.flip_openings(&[o], flip);
                     return;
                 }
+                if plain {
+                    ed.set_picked_seg(None);
+                }
                 let target = click_target(ed, &p, mods);
                 click_pick(ed, &p, mods, target);
                 if target.is_none() && ed.selected_region.is_none() {
@@ -1145,6 +1151,7 @@ impl SelectTool {
                 if let Some((k, spot)) = ed.pick_cycle.step_back() {
                     let target = candidates_at(ed, &p.at(spot)).get(k).copied();
                     ed.set_active(None);
+                    ed.set_picked_seg(None);
                     click_pick(ed, &p, Modifiers::default(), target);
                     if let Some((step, Some(len))) = ed.pick_cycle.position() {
                         ed.out.inform(crate::pick_cycle::cycle_status(step, len));
@@ -1480,6 +1487,7 @@ impl SelectTool {
                     // A box picks no active element (none was picked last).
                     ed.set_active(None);
                     if !add {
+                        ed.set_picked_seg(None);
                         ed.selection.clear();
                         ed.selected_instances.clear();
                         ed.selected_texts.clear();
@@ -1767,6 +1775,8 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         ed.annotation_picks.clear();
     }
     let hit = target.and_then(Pick::entity);
+    // The wall or opening it picks whole, and which part of it is there.
+    let whole = hit.and_then(|id| ed.clicked_whole(id));
     let filter = ed.prefs.pick_filter;
     // Sketch text (anywhere in its box): Shift adds it, Ctrl adds or takes it away.
     if let Some(t) = target.and_then(Pick::text) {
@@ -1815,25 +1825,26 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     let fill = target.and_then(Pick::fill);
     // Inside a wall's poché: the wall (the nearest, where walls merge).
     if let Some(Pick::Wall(w, _)) = target
-        && let Some(&first) = ed.wall_curves(w).first()
+        && !ed.wall_curves(w).is_empty()
     {
         let set = ed.build_picks(crate::build::BuildObject::Wall(w));
-        if mods.command && ed.selection.contains(&first) {
+        if mods.command && ed.wall_picked(w) {
             ed.selection.retain(|e| !set.contains(e));
-        } else if mods.shift || mods.command {
+            ed.sync_group_fills();
+            return;
+        }
+        // (Of that wall, where another's poché is as near.)
+        ed.set_picked_seg_near(w, p.raw);
+        if mods.shift || mods.command {
             ed.selection.extend(set);
         } else {
             ed.selection = set;
             ed.selected_fills.clear();
             ed.selected_region = None;
             // The segment clicked is the active one: its temporary dimensions show.
-            let nearest = ed
-                .wall_curves(w)
-                .into_iter()
-                .filter_map(|c| Some((c, drift_geom::distance(&ed.doc.shape(c)?, p.raw))))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(c, _)| c);
-            ed.set_active(nearest);
+            let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
+            let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
+            ed.set_active(curve);
         }
         ed.sync_group_fills();
         return;
@@ -1911,24 +1922,35 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         _ => None,
     };
     match hit {
-        Some(id) if mods.command => {
-            let set = ed.pick_set(id);
-            if ed.selection.contains(&id) {
+        Some(id) => {
+            // (A wall's or an opening's part picks it all, a curve of a wall's centreline
+            // too.)
+            let set = match whole.map(|w| ed.picked_by(w)) {
+                Some(set) if !set.is_empty() => set,
+                _ => ed.pick_set(id),
+            };
+            let picked = match whole {
+                Some(BuildHit::Wall { wall, .. }) => ed.wall_picked(wall),
+                _ => ed.selection.contains(&id),
+            };
+            if mods.command && picked {
                 ed.selection.retain(|e| !set.contains(e));
             } else {
-                ed.selection.extend(set);
-                ed.set_active(active_pick(ed, id));
+                // (Shift-click of an element already picked makes it the active one; a
+                // wall's segment clicked on its centreline is, as in its poché.)
+                let plain = !mods.shift && !mods.command;
+                let alone = set.len() == 1 && set.contains(&id);
+                let centre = whole.is_some_and(|w| w.centre().is_some());
+                if plain {
+                    ed.selection = set;
+                } else {
+                    ed.selection.extend(set);
+                }
+                ed.set_active((alone || plain && centre).then_some(id));
+                if whole.is_some_and(|w| matches!(w, BuildHit::Wall { .. })) {
+                    ed.set_picked_seg(whole);
+                }
             }
-        }
-        // (Shift-click of an element already picked makes it the active one.)
-        Some(id) if mods.shift => {
-            let set = ed.pick_set(id);
-            ed.selection.extend(set);
-            ed.set_active(active_pick(ed, id));
-        }
-        Some(id) => {
-            ed.selection = ed.pick_set(id);
-            ed.set_active(active_pick(ed, id));
         }
         // Inside a closed area (with no fill): its outline curves.
         None => {

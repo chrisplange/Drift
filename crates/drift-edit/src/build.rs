@@ -190,7 +190,92 @@ fn nearest_seg(doc: &Document, wall: &Wall, p: DVec2) -> Option<(f64, u16)> {
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// A wall's centreline as a chain: whether it is closed, and its curves with their points.
+/// Moving it leaves this as it is.
+type CentreChain = (bool, Vec<(EntityId, Vec<EntityId>)>);
+
+/// The wall segment clicked last, and its wall's centreline as it was then: the segment's
+/// number means nothing once that has changed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SegPick {
+    wall: WallId,
+    seg: u16,
+    chain: CentreChain,
+}
+
 impl Editor {
+    fn centre_chain(&self, w: WallId) -> Option<CentreChain> {
+        let path = self.doc.path(self.doc.wall(w)?.centre)?;
+        let curves = path.curves.iter();
+        let points = |c: &EntityId| self.doc.get(*c).into_iter().flat_map(|e| e.kind.points());
+        let curves = curves.map(|c| (*c, points(c).collect())).collect();
+        Some((path.closed, curves))
+    }
+
+    /// The picked wall's segment clicked last: what its temporary dimensions are about. None
+    /// once its wall isn't picked, or its centreline gains, loses or joins curves otherwise.
+    pub fn picked_seg(&self) -> Option<(WallId, u16)> {
+        let pick = self.seg_pick.as_ref()?;
+        let chain = self.centre_chain(pick.wall)?;
+        (self.wall_picked(pick.wall) && chain == pick.chain).then_some((pick.wall, pick.seg))
+    }
+
+    /// Whether the whole wall is picked: every curve of its centreline that can be (a hidden
+    /// or locked one can't stay picked).
+    pub(crate) fn wall_picked(&self, w: WallId) -> bool {
+        let curves = self.wall_curves(w).into_iter();
+        let mut can = curves
+            .filter(|c| self.doc.is_visible(*c) && !self.doc.layer_of(*c).locked)
+            .peekable();
+        can.peek().is_some() && can.all(|c| self.selection.contains(&c))
+    }
+
+    /// Remember the segment of `wall` nearest `p`, clicked in its poché.
+    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2) {
+        let near = self
+            .doc
+            .wall(wall)
+            .and_then(|w| nearest_seg(&self.doc, w, p));
+        self.set_picked_seg(near.map(|(_, seg)| BuildHit::Wall {
+            wall,
+            seg,
+            part: WallPart::Poche,
+        }));
+    }
+
+    /// Remember the segment a click on a wall was on (an opening's or None clears it).
+    pub(crate) fn set_picked_seg(&mut self, hit: Option<BuildHit>) {
+        self.seg_pick = match hit {
+            Some(BuildHit::Wall { wall, seg, .. }) => self
+                .centre_chain(wall)
+                .map(|chain| SegPick { wall, seg, chain }),
+            _ => None,
+        };
+    }
+
+    /// Forget the segment clicked last for good once it no longer holds.
+    pub(crate) fn drop_stale_seg(&mut self) {
+        if self.seg_pick.is_some() && self.picked_seg().is_none() {
+            self.seg_pick = None;
+        }
+    }
+
+    /// The build object a click on `id` picks whole: its own for a part made by one, and the
+    /// wall for a curve of its centreline, which counts as sketch geometry of its own only
+    /// while centrelines are shown. (A centreline's points are its grips, and one only partly
+    /// in a group is picked as the group is.)
+    pub(crate) fn clicked_whole(&self, id: EntityId) -> Option<BuildHit> {
+        self.build_at(id).filter(|hit| {
+            let curve = || self.doc.get(id).is_some_and(|e| !e.kind.is_point());
+            let one_group = || {
+                let group = self.doc.group_of(id);
+                let curves = self.wall_curves(hit.wall());
+                curves.into_iter().all(|c| self.doc.group_of(c) == group)
+            };
+            hit.generated() || !self.show_centrelines && curve() && one_group()
+        })
+    }
+
     /// The parts of every build object (cached by document revision).
     pub(crate) fn builds(&self) -> Rc<Builds> {
         let revision = self.doc.revision();

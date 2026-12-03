@@ -95,6 +95,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - H with the Fill tool on switches between the last hatch and Solid. `crates/drift-app/src/app/fill_ui.rs`
 - Edit fill. `crates/drift-app/src/app/fill_ui.rs`
 - Closed-area detection. `crates/drift-geom/src/regions.rs`
+- Paper fill: opaque, in the paper's colour (the canvas's background on screen, white in print, a WIPEOUT in DWG and DXF R2018 blocks), to hide what it covers. Chosen beside Solid and Hatch; over the AI link `add_fill` takes `"paper"`. `crates/drift-core/src/drafting.rs`, `crates/drift-app/src/output.rs`
 
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
@@ -130,6 +131,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Type a new name into a dimension to make its value a variable. `crates/drift-edit/src/editor/constraints.rs`
 - Parametric blocks over the AI link and in Drift script: `blocks` make reports what a block kept (`parametric`, `variables`), place takes `values`, `set_values` and `reset_values` change copies, and copies list their values; in script, `place c1 table at 0,0 with W = 900 mm`, `values c1 W = 900 mm` and `values c1 reset`. `crates/drift-app/src/agent/blocks.rs`, `crates/drift-app/src/agent/script/`
 - Explode block copies to groups. `crates/drift-app/src/app/blocks_ui.rs`
+- Restaurant dining tables have an Overhang (per copy or type; 0 is flush): the chairs tuck that far under the table, and the top's paper fill hides their hidden lines on the canvas, PDF, SVG, DWG and DXF R2018. The chairs are block curves drawn under the block's fills, whether or not fills are stacked, and stay so through Explode, Make block and Edit block. The hidden lines still pick and snap. DXF R12 can't mask: they show there. Drift's own DWG and DXF import doesn't read the WIPEOUT back. `crates/drift-edit/src/library/furniture.rs`, `crates/drift-edit/src/stack.rs`
 - Group, ungroup, rename. `crates/drift-app/src/app/groups_ui.rs`
 - Layers panel. `crates/drift-core/src/layers.rs`
 - Draw order (front / back). `crates/drift-app/src/app/arrange_ui.rs`
@@ -171,7 +173,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - The AI link and Drift script set copies' values but don't edit a block's own sketch (Edit block is in Drift only).
   - So a library family whose sizes differ in what is drawn is one block for each count: beds by pillows and nightstands, sofa and loveseat by seats, dining tables by chairs, a track by its heads (#610).
   - The library's doors, windows, kitchen, bath, and laundry and utility blocks are still one plain block for each size. A drawing made before furniture became parametric keeps its plain furniture blocks; nothing turns them into types.
-  - Restaurant dining tables come in US sizes only, 30″ deep (24 to 96 wide), squares of 36 and 42, rounds of 24 to 60, their 20 × 22 chairs flush with the edge; the dining chair is one plain 20 × 22 block, and the lounge and desk chairs come in one size each (a named type, in inches); its doors, windows, kitchen, bath, and laundry and utility blocks have no metric sizes of their own in the panel's furniture sense (doors and windows follow the drawing's size set).
+  - Restaurant dining tables come in US sizes only, 30″ deep (24 to 96 wide), squares of 36 and 42, rounds of 24 to 60, their 20 × 22 chairs flush with the edge until an Overhang tucks them under; the dining chair is one plain 20 × 22 block, and the lounge and desk chairs come in one size each (a named type, in inches); its doors, windows, kitchen, bath, and laundry and utility blocks have no metric sizes of their own in the panel's furniture sense (doors and windows follow the drawing's size set).
 - With no list of the drawing's blocks in the Blocks panel: no way in the app to place a block of your own that has no copy to duplicate, to delete a block with its copies in one step, or to purge blocks with no copies.
 - Min / max / step on a block's values, and a table of a block's types with every one checked: not built (#607 slices 2 and 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).

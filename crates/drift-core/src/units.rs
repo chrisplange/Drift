@@ -320,21 +320,29 @@ impl Units {
         }
     }
 
-    /// The expression text that reproduces a stored value exactly: in the display unit when
-    /// that is exact, else in mm (e.g. a metric value in an imperial document).
+    /// The expression text for a stored value: in the display unit when it is a short number
+    /// there, else in mm (e.g. a metric value in an imperial document). Arithmetic noise is
+    /// left out ([`without_noise`]: 46 in is `46 in`, not `46.00000000000001 in`); any other
+    /// value is reproduced exactly.
     pub fn literal(&self, kind: Kind, value: f64) -> String {
         match kind {
             Kind::Length => {
                 let unit = self.length;
                 let v = value / unit.mm_per_unit();
-                if v * unit.mm_per_unit() == value {
+                if let Some(v) = without_noise(v) {
+                    format!("{} {}", shortest(v), unit.symbol())
+                } else if let Some(mm) = without_noise(value) {
+                    format!("{} mm", shortest(mm))
+                } else if v * unit.mm_per_unit() == value {
                     format!("{} {}", shortest(v), unit.symbol())
                 } else {
                     format!("{} mm", shortest(value))
                 }
             }
-            Kind::Angle => format!("{} deg", shortest(value)),
-            Kind::Number => shortest(value),
+            Kind::Angle => {
+                format!("{} deg", shortest(without_noise(value).unwrap_or(value)))
+            }
+            Kind::Number => shortest(without_noise(value).unwrap_or(value)),
         }
     }
 
@@ -389,6 +397,50 @@ fn shows_exactly(value: f64, step: f64) -> bool {
     let shown = (value / step).round() * step;
     let noise = (crate::tolerance::NEAR * value.abs().max(1.0)).min(0.01 * step);
     (shown - value).abs() <= noise.max(1e-9 * value.abs().max(1.0))
+}
+
+/// The number of at most six decimals that `v` stands for, when it is only arithmetic noise
+/// off one (46 for 46.00000000000001); none when `v` really has more decimals.
+pub(crate) fn without_noise(v: f64) -> Option<f64> {
+    let short = (v * 1e6).round() / 1e6;
+    let noise = (1e-8 * v.abs().max(1.0)).min(1e-7);
+    // (A tiny value is itself, not noise about zero.)
+    ((short - v).abs() <= noise && (short != 0.0 || v == 0.0)).then_some(short)
+}
+
+/// Expression text as a field shows it: numbers written with arithmetic noise (as drawings
+/// saved before [`Units::literal`] left it out have them) without it. The rest is as written.
+pub fn tidy_expression(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if chars[i].is_ascii_digit() || chars[i] == '.' {
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            let number: String = chars[start..i].iter().collect();
+            let decimals = number.split_once('.').map_or(0, |(_, d)| d.len());
+            // (A number with an exponent is left as written.)
+            let exponent = matches!(chars.get(i), Some('e' | 'E'))
+                && matches!(chars.get(i + 1), Some(c) if c.is_ascii_digit() || "+-".contains(*c));
+            match number.parse().ok().and_then(without_noise) {
+                Some(v) if decimals > 6 && !exponent => out.push_str(&shortest(v)),
+                _ => out.push_str(&number),
+            }
+        } else if word(chars[i]) {
+            while i < chars.len() && word(chars[i]) {
+                i += 1;
+            }
+            out.extend(&chars[start..i]);
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Trim trailing zeros (and a trailing point) from a fixed-point number; `-0` becomes `0`.
@@ -487,5 +539,49 @@ mod tests {
         assert_eq!(u.literal(Kind::Length, 2.0 * MM_PER_INCH), "2 in");
         assert_eq!(Units::default().literal(Kind::Length, 12.5), "12.5 mm");
         assert_eq!(u.literal(Kind::Angle, 30.0), "30 deg");
+    }
+
+    #[test]
+    fn literals_carry_no_arithmetic_noise() {
+        let u = Units {
+            length: LengthFormat::Inch,
+            ..Units::default()
+        };
+        // Every eighth, however it was come by.
+        for k in 1..4000 {
+            let inches = f64::from(k) / 8.0;
+            let want = format!("{inches} in");
+            let mm = inches * MM_PER_INCH;
+            assert_eq!(u.literal(Kind::Length, mm), want);
+            assert_eq!(u.literal(Kind::Length, (mm * 1e6).round() / 1e6), want);
+            assert_eq!(u.literal(Kind::Length, mm + 2e-9), want);
+        }
+        assert_eq!(u.literal(Kind::Length, 100.0), "100 mm");
+        assert_eq!(u.literal(Kind::Angle, 30.000000000000004), "30 deg");
+        assert_eq!(u.literal(Kind::Number, 3e-9), "0.000000003");
+        // A value that really has the decimals keeps them.
+        let third = 100.0 / 3.0;
+        let text = Units::default().literal(Kind::Length, third);
+        assert_eq!(text, format!("{third} mm"));
+    }
+
+    #[test]
+    fn shown_expressions_carry_no_arithmetic_noise() {
+        assert_eq!(tidy_expression("46.00000000000001 in"), "46 in");
+        assert_eq!(tidy_expression("46.00000001"), "46");
+        assert_eq!(
+            tidy_expression("w2 + 0.37500000000000006in"),
+            "w2 + 0.375in"
+        );
+        for same in [
+            "1 1/2\"",
+            "a_1.5",
+            "33.333333333333336 mm",
+            "1.0000000000001e3",
+            "12.50",
+            "×",
+        ] {
+            assert_eq!(tidy_expression(same), same);
+        }
     }
 }

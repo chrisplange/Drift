@@ -1830,6 +1830,86 @@ mod tests {
 
     use super::*;
 
+    /// Two tables with their chairs tucked in, as the drawing's rules stack them or not.
+    fn tables(stacked: bool) -> (Editor, usize, usize) {
+        let e = drift_edit::library::all()
+            .iter()
+            .find(|e| e.name.starts_with("Dining Table – "))
+            .expect("a table");
+        let mut ed = Editor::new(Document::new());
+        let mut rules = ed.doc.rules();
+        rules.stacked_fills = stacked;
+        ed.doc.set_rules(rules);
+        ed.place_library(e, DVec2::ZERO, 0.0, false);
+        ed.place_library(e, DVec2::new(3000.0, 0.0), 0.0, false);
+        ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+        let overhang = ed.copy_values().into_iter().find(|v| v.name == "Overhang");
+        ed.set_copy_value(overhang.expect("Overhang").variable, "8 in")
+            .unwrap();
+        let copy = ed.doc.instances().next().expect("a copy").0;
+        let items = ed.doc.instance_items(copy);
+        let under = items.iter().filter(|i| i.under).count();
+        let over = items.len() - under;
+        assert!(under > 0 && over == 4);
+        (ed, under, over)
+    }
+
+    fn paper_patches(items: &[Item]) -> Vec<usize> {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| match &i.prim {
+                Prim::Fill { mask, .. } => *mask,
+                Prim::Hatch(h) => h.paper,
+                _ => false,
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Printed, every table's chairs come first, then the paper tops, then their outlines
+    /// (each copy's own, or with fills stacked each top with what is over it).
+    #[test]
+    fn chairs_print_under_the_table_tops() {
+        for stacked in [true, false] {
+            let (mut ed, under, over) = tables(stacked);
+            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+            let paper = paper_patches(&d.items);
+            assert_eq!(paper.len(), 2, "stacked {stacked}");
+            assert_eq!(paper[0], 2 * under, "stacked {stacked}: the chairs first");
+            assert_eq!(d.items.len(), 2 * (under + over + 1), "stacked {stacked}");
+        }
+    }
+
+    /// For CAD, each block definition holds its chairs, its top, then its outline.
+    #[cfg(all(feature = "dwg", not(feature = "demo")))]
+    #[test]
+    fn a_cad_block_holds_its_chairs_under_its_top() {
+        for stacked in [true, false] {
+            let (mut ed, under, over) = tables(stacked);
+            let d = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+            assert_eq!(d.blocks.len(), 1, "stacked {stacked}");
+            let items = &d.blocks[0].items;
+            assert_eq!(paper_patches(items), [under], "stacked {stacked}");
+            assert_eq!(items.len(), under + 1 + over, "stacked {stacked}");
+            // Nothing of the copies is drawn loose.
+            assert_eq!(d.items.len(), 2, "stacked {stacked}: two inserts");
+        }
+    }
+
+    /// A paper fill on the canvas is the canvas's own background.
+    #[test]
+    fn paper_on_screen_is_the_canvas_background() {
+        for dark in [true, false] {
+            let background = drift_render::Palette::themed(dark).background;
+            assert_eq!(
+                drift_edit::fills::paper_color(dark).0,
+                background[..3],
+                "dark {dark}"
+            );
+        }
+    }
+
     /// A painter for laying out text, on a context that never draws.
     fn painter() -> egui::Painter {
         let ctx = egui::Context::default();

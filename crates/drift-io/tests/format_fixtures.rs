@@ -226,9 +226,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.groups().count(), GROUPS, "{}", at("groups"));
         // (From 48 a parametric table, and a copy of it showing a width of its own.)
         let parametric = usize::from(version >= 48);
+        // (From 48.1 a counter with a stool tucked under its top.)
+        let tucked = usize::from((version, addition) >= (48, 1));
         assert_eq!(
             doc.blocks().count(),
-            BLOCKS + parametric,
+            BLOCKS + parametric + tucked,
             "{}",
             at("blocks")
         );
@@ -238,6 +240,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("instances")
         );
+        // 48.1: a block curve drawn under the block's fills, and a paper fill over it.
+        let under = doc
+            .blocks()
+            .flat_map(|(_, b)| &b.items)
+            .filter(|i| i.under)
+            .count();
+        assert_eq!(under, tucked, "{}", at("curves under fills"));
+        let paper = doc
+            .blocks()
+            .flat_map(|(_, b)| &b.fills)
+            .filter(|f| f.kind == FillKind::Paper)
+            .count();
+        assert_eq!(paper, tucked, "{}", at("paper fill"));
         // 48: a block's sketch and sets, and a copy's set (#607).
         let table = doc.blocks().find(|(_, b)| b.is_parametric());
         assert_eq!(table.is_some(), version >= 48, "{}", at("parametric block"));
@@ -1058,7 +1073,42 @@ fn fixture_drawing() -> Document {
     let mut copy = drift_core::Instance::new(table, DVec2::new(2400.0, 2600.0));
     copy.set = wide;
     doc.add_instance(copy).unwrap();
+    // (48.1, last again) A counter whose top hides the stool tucked under it.
+    doc.add_block(tucked_counter());
     doc
+}
+
+/// A counter top 600 by 400 filled with paper, and a stool's round seat under it.
+fn tucked_counter() -> drift_core::Block {
+    let c = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)].map(DVec2::from);
+    let item = |shape, under| drift_core::BlockItem {
+        shape,
+        style: Default::default(),
+        appearance: Default::default(),
+        under,
+    };
+    let mut items: Vec<_> = (0..4)
+        .map(|k| {
+            let line = drift_core::Shape::Line {
+                a: c[k],
+                b: c[(k + 1) % 4],
+            };
+            item(line, false)
+        })
+        .collect();
+    let seat = drift_core::Shape::Circle {
+        center: DVec2::new(300.0, 0.0),
+        radius: 150.0,
+    };
+    items.push(item(seat, true));
+    let mut top = Fill::new(Vec::new(), DVec2::new(300.0, 200.0), FillKind::Paper);
+    top.path = Some(drift_core::blocks::SHAPE_FILL);
+    drift_core::Block {
+        name: "Counter".into(),
+        items,
+        fills: vec![top],
+        ..Default::default()
+    }
 }
 
 /// The sheet's own annotations (45): a dimension of the room's width through the plan's

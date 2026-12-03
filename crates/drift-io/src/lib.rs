@@ -146,7 +146,10 @@ pub const EXTENSION: &str = "drift";
 /// so `reader` stays 46; 48 = a block can be parametric (#607): its `sketch` (a Drift file of
 /// its own: how it was drawn, with relations, dimensions and variables) and `sets` (the block
 /// drawn with other values of the sketch's variables), and a copy's `set` (the one it shows).
-/// Breaking: `reader` is 48 too (see [`READER_VERSION`]).
+/// Breaking: `reader` is 48 too (see [`READER_VERSION`]). An addition at 48 (fixture v48.1): a
+/// block curve drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the
+/// paper's colour). An older build draws the curve over the fill, and the fill as a plain
+/// translucent one.
 pub const FORMAT_VERSION: u32 = 48;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's

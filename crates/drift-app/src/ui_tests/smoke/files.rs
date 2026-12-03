@@ -902,7 +902,7 @@ fn smoke_files_opening_another_drawing_forgets_the_last_ones_picks() {
         app.drawing.view.active_sheet = Some(drift_core::SheetId(1));
         app.drawing.view.sheet_preview = true;
         app.drawing.view.sheet_view = 3;
-        app.drawing.temp_dims.subject = Some(sides[0]);
+        app.drawing.temp_dims.subject = Some(sides[0].into());
         app.drawing
             .layer_names
             .insert(drift_core::LayerId::DEFAULT, "Renaming".into());

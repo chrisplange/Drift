@@ -1574,9 +1574,12 @@ impl Editor {
         let (Some((w, seg, _)), Some((w2, seg2, _))) = (face(point), face(line)) else {
             return false;
         };
-        if w != w2 || seg != seg2 {
-            return false;
-        }
+        w == w2 && seg == seg2 && self.place_thickness_dimension(w, seg, at)
+    }
+
+    /// Put a wall's thickness dimension across its straight segment `seg`, its label at `at`
+    /// (one undo step; moving the one it has, if it has one). Whether it was.
+    pub(crate) fn place_thickness_dimension(&mut self, w: WallId, seg: u16, at: DVec2) -> bool {
         let Some(wall) = self.doc.wall(w) else {
             return false;
         };

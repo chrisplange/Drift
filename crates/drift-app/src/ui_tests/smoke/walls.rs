@@ -539,3 +539,43 @@ fn smoke_walls_copies_take_the_floor() {
         index_follows(&h, how);
     }
 }
+
+/// A wall clicked by its poché shows its segment's temporary dimensions, and its thickness
+/// is typed there.
+#[test]
+fn smoke_walls_temporary_dimensions_of_a_clicked_segment() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-30.0, -30.0), DVec2::new(130.0, 90.0));
+    room(&mut h);
+    // The right side, in its poché off its middle.
+    click_world(&mut h, DVec2::new(102.0, 20.0));
+    h.run();
+    let app = h.state();
+    let ed = &app.drawing.editor;
+    let values: Vec<f64> = (app.drawing.temp_dims.dims.iter())
+        .map(|t| t.measured(ed).and_then(|c| c.value()).unwrap().round())
+        .collect();
+    assert_eq!(
+        values,
+        [60.0, 100.0, 10.0],
+        "length, opposite side, thickness"
+    );
+    let at = app.drawing.temp_dims.values[2].1;
+    save_png("drift_ui_wall_temp_dims.png", &mut h);
+    h.hover_at(at);
+    h.run();
+    for down in [true, false] {
+        button(&h, at, down);
+        h.run();
+    }
+    assert!(h.state().drawing.temp_dims.edit.is_some());
+    h.run();
+    h.event(egui::Event::Text("14".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    let thickness: Vec<f64> = ed.doc.walls().map(|(_, w)| w.thickness).collect();
+    assert_eq!(thickness, [14.0]);
+    assert_eq!(h.state().drawing.temp_dims.dims.len(), 3, "still picked");
+}

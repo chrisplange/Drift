@@ -9,7 +9,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 
 | In Revit | In Drift |
 |---|---|
-| Temporary dimensions on a picked wall | The same: pick one line and dashed dimensions appear. Click a value to type a new one; the lock makes it permanent; drag the far end's square to measure to something else. [Temporary dimensions](tutorials/05-temporary-dimensions.md). |
+| Temporary dimensions on a picked wall | The same: pick one line or click a wall and dashed dimensions appear. Click a value to type a new one; the lock makes it permanent; drag the far end's square to measure to something else. [Temporary dimensions](tutorials/05-temporary-dimensions.md). |
 | Tab to cycle and pick chains | Tab highlights the chain of connected curves under the pointer; click picks it. |
 | Thin lines (TL) | Shift+Alt+W, or the status bar. |
 | Families | Blocks, with a library of US doors, windows, cabinets, fixtures and furniture, named "Family – Type". [Blocks](tutorials/07-blocks.md). No parametric blocks yet: each size is its own block. Doors and windows hosted in walls have their own tool, **Opening** (Shift+O), with US or metric families and types ([Doors and windows](tutorials/15-openings.md)). |

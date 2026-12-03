@@ -2,12 +2,40 @@
 //! neighbours show (a line's length and the nearest parallel line on each side; a circle's
 //! diameter or an arc's radius). Typing a value moves the picked curve, the other end
 //! staying put; one can be made permanent; and its far end can be moved to other geometry.
+//!
+//! With a wall picked they are its segment's, clicked last ([`Editor::picked_seg`]): its
+//! length (a curved one's radius), how far it is from the nearest wall on each side, and the
+//! wall's thickness. Lengths and distances are between centrelines, which are what move;
+//! nothing is measured to the faces the wall makes.
 
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, LineKind, Shape};
+use drift_core::{
+    Constraint, ConstraintId, DVec2, Entity, EntityId, EntityKind, LineKind, PropertyDim,
+    PropertyRef, Shape, WallId,
+};
+use drift_geom::walls::Seg;
 use drift_solver::Param;
 
 use crate::build::{BuildHit, BuildObject};
 use crate::editor::{EditError, Editor};
+
+/// How far along its segment a wall's thickness shows (a fraction of its length): off the
+/// middle, where the other dimensions are.
+const THICKNESS_ALONG: f64 = 0.25;
+
+/// What temporary dimensions are about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TempSubject {
+    /// The curve: one picked alone, or the picked wall segment's centreline.
+    pub curve: EntityId,
+    /// The segment of a picked wall it is of.
+    pub seg: Option<(WallId, u16)>,
+}
+
+impl From<EntityId> for TempSubject {
+    fn from(curve: EntityId) -> Self {
+        Self { curve, seg: None }
+    }
+}
 
 /// What typing a value into a temporary dimension changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,31 +46,49 @@ pub enum TempMove {
     End { point: EntityId, dir: DVec2 },
     /// A circle's or an arc's size (the value is a diameter when `diameter`).
     Size { curve: EntityId, diameter: bool },
+    /// The wall's thickness, shown across its segment `seg`.
+    Thickness { wall: WallId, seg: u16 },
 }
 
 /// One temporary dimension.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TempDim {
-    /// The dimension it stands for (its value is measured when it's shown).
+    /// The dimension it stands for (its value is measured when it's shown; a thickness's
+    /// faces are found again then too, as regenerating a wall can remake them).
     pub constraint: Constraint,
     pub moves: TempMove,
     /// The far end's geometry, which can be swapped for other geometry (`None`: it can't).
     pub reference: Option<EntityId>,
+    /// The wall segment whose own size it is (its label keeps clear of the faces).
+    pub seg: Option<(WallId, u16)>,
 }
 
 impl TempDim {
-    /// The dimension at the geometry's current value.
+    /// The dimension at the geometry's current value (none for a thickness shown already).
     pub fn measured(&self, ed: &Editor) -> Option<Constraint> {
+        if let TempMove::Thickness { wall, seg } = self.moves {
+            return ed.thickness_across(wall, seg);
+        }
         let value = drift_solver::measure(&ed.doc, &self.constraint)?;
         Some(self.constraint.with_value(value))
     }
 
     /// Where its far end is (for its handle).
     pub fn reference_point(&self, ed: &Editor) -> Option<DVec2> {
-        match self.constraint {
-            Constraint::PointLineDistance { point, .. } => ed.doc.ref_point(point),
-            _ => None,
-        }
+        ed.doc.ref_point(self.reference?)
+    }
+
+    /// Whether it is a wall's thickness.
+    pub fn is_thickness(&self) -> bool {
+        matches!(self.moves, TempMove::Thickness { .. })
+    }
+
+    /// Whether it can be made a real dimension (a curved wall's thickness can't).
+    pub fn can_keep(&self) -> bool {
+        !matches!(
+            (self.moves, self.constraint),
+            (TempMove::Thickness { .. }, Constraint::RadialGap { .. })
+        )
     }
 }
 
@@ -59,9 +105,9 @@ impl Editor {
         Some((a, b, self.doc.point(a).ok()?, self.doc.point(b).ok()?))
     }
 
-    /// The single curve temporary dimensions are about: one curve picked, nothing else; or,
-    /// with a wall picked, the segment of its centreline clicked.
-    pub fn temp_dims_subject(&self) -> Option<EntityId> {
+    /// What temporary dimensions are about: one curve picked, nothing else; or, with a wall
+    /// picked and nothing else, its segment clicked last (its only one, if it has one).
+    pub fn temp_dims_subject(&self) -> Option<TempSubject> {
         if !self.selected_instances.is_empty()
             || !self.selected_fills.is_empty()
             || self.picks_annotations()
@@ -70,21 +116,37 @@ impl Editor {
         {
             return None;
         }
-        if self.selection.len() > 1 {
-            let active = self.active()?;
-            let w = self.build_at(active).and_then(BuildHit::centre)?;
-            let picks = self.build_picks(BuildObject::Wall(w));
-            return (self.selection == picks).then_some(active);
+        if let Some((wall, seg)) = self.picked_seg() {
+            let picks = self.build_picks(BuildObject::Wall(wall));
+            let curve = *self.wall_curves(wall).get(usize::from(seg))?;
+            // (A segment on a locked or hidden layer isn't picked with the rest.)
+            return (self.selection.contains(&curve) && self.selection.is_subset(&picks))
+                .then_some(TempSubject {
+                    curve,
+                    seg: Some((wall, seg)),
+                });
         }
-        let id = *self.selection.first()?;
-        self.doc.get(id).filter(|e| !e.kind.is_point())?;
-        Some(id)
+        let mut picked = self.selection.iter();
+        let (Some(&curve), None) = (picked.next(), picked.next()) else {
+            return None;
+        };
+        self.doc.get(curve).filter(|e| !e.kind.is_point())?;
+        // A wall of one segment is picked with its centreline, however that was picked.
+        let seg = match self.build_at(curve) {
+            Some(hit @ BuildHit::Wall { wall, seg, .. })
+                if hit.centre().is_some() && self.wall_curves(wall).len() == 1 =>
+            {
+                Some((wall, seg))
+            }
+            _ => None,
+        };
+        Some(TempSubject { curve, seg })
     }
 
-    /// The temporary dimensions for what's picked (none unless it's one curve). Those a
-    /// dimension already shows are left out.
+    /// The temporary dimensions for what's picked (none unless it's one curve or a wall's
+    /// segment). Those a dimension already shows are left out.
     pub fn temp_dims(&self) -> Vec<TempDim> {
-        let Some(id) = self.temp_dims_subject() else {
+        let Some(TempSubject { curve: id, seg }) = self.temp_dims_subject() else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -93,12 +155,26 @@ impl Editor {
                 if let Some((_, _, pa, pb)) = self.line_ends(id)
                     && let Some(u) = (pb - pa).try_normalize()
                 {
+                    let moves = match self.seg_end_to_move(id) {
+                        Some(end) if end == a => TempMove::End { point: a, dir: -u },
+                        _ => TempMove::End { point: b, dir: u },
+                    };
                     out.push(TempDim {
                         constraint: Constraint::Distance { a, b, value: 0.0 },
-                        moves: TempMove::End { point: b, dir: u },
+                        moves,
                         reference: None,
+                        seg: match self.build_at(id) {
+                            Some(BuildHit::Wall { wall, seg, .. }) => Some((wall, seg)),
+                            _ => None,
+                        },
                     });
-                    for other in self.nearest_parallels(id).into_iter().flatten() {
+                    let centre = self.build_at(id).and_then(BuildHit::centre).is_some();
+                    let others = if centre {
+                        self.nearest_walls(id)
+                    } else {
+                        self.nearest_parallels(id)
+                    };
+                    for other in others.into_iter().flatten() {
                         out.extend(self.wall_dim(id, other));
                     }
                 }
@@ -113,6 +189,7 @@ impl Editor {
                     diameter: true,
                 },
                 reference: None,
+                seg: None,
             }),
             Some(EntityKind::Arc { .. }) => out.push(TempDim {
                 constraint: Constraint::Radius {
@@ -124,11 +201,94 @@ impl Editor {
                     diameter: false,
                 },
                 reference: None,
+                seg: None,
             }),
             _ => {}
         }
         out.retain(|t| !self.dimension_shown(&t.constraint));
+        if let Some((wall, seg)) = seg
+            && let Some(constraint) = self.thickness_across(wall, seg)
+        {
+            out.push(TempDim {
+                constraint,
+                moves: TempMove::Thickness { wall, seg },
+                reference: None,
+                seg: Some((wall, seg)),
+            });
+        }
         out
+    }
+
+    /// A picked wall segment's thickness, as a dimension between its faces. None once the
+    /// wall's thickness dimension shows it (wherever along the wall that is).
+    fn thickness_across(&self, wall: WallId, seg: u16) -> Option<Constraint> {
+        let target = PropertyRef::WallThickness(wall);
+        let shown = |d: &PropertyDim| {
+            d.target == target && crate::walls::thickness_dimension(&self.doc, d).is_some()
+        };
+        if self.doc.property_dims().any(|(_, d)| shown(d)) {
+            return None;
+        }
+        let across = PropertyDim {
+            target,
+            seg,
+            along: THICKNESS_ALONG,
+            out: 0.0,
+        };
+        if let Some((c, _)) = crate::walls::thickness_dimension(&self.doc, &across) {
+            return Some(c);
+        }
+        // A curved segment: between its two faces' arcs.
+        let w = self.doc.wall(wall)?;
+        let face = |part| {
+            let mut pieces = w.made.curves.iter();
+            let (_, id) = pieces.find(|(k, _)| k.seg == seg && k.part == part)?;
+            matches!(self.doc.get(*id)?.kind, EntityKind::Arc { .. }).then_some(*id)
+        };
+        Some(Constraint::RadialGap {
+            a: face(drift_core::Part::Left)?,
+            b: face(drift_core::Part::Right)?,
+            value: w.thickness,
+        })
+    }
+
+    /// A wall's segment, as its wall runs.
+    fn wall_seg(&self, wall: WallId, seg: u16) -> Option<Seg> {
+        let wall = self.doc.wall(wall)?;
+        let (segs, ..) = drift_geom::walls::regen::centreline(&self.doc, wall).ok()?;
+        segs.get(usize::from(seg)).copied()
+    }
+
+    /// The end of a wall's straight centreline curve that typing its length moves: the free
+    /// one (nothing joins it), so the corners stay; else the one the wall runs to. None for
+    /// any other curve.
+    fn seg_end_to_move(&self, curve: EntityId) -> Option<EntityId> {
+        let BuildHit::Wall { wall, seg, .. } = self.build_at(curve)? else {
+            return None;
+        };
+        let (a, b, pa, _) = self.line_ends(curve)?;
+        let forward = self.wall_seg(wall, seg)?.start() == pa;
+        let (start, end) = if forward { (a, b) } else { (b, a) };
+        let ends = &self.doc.wall(wall)?.ends;
+        let last = self.wall_curves(wall).len().checked_sub(1)?;
+        let free = |point: EntityId, which: usize| {
+            let at_end = usize::from(seg) == [0, last][which];
+            // (Fixed, on a curve, at another point...: anything it is named in holds it.)
+            let held = self
+                .doc
+                .constraints_on(point)
+                .any(|c| !self.doc.is_driven(c));
+            at_end
+                && ends[which].tee.is_none()
+                && ends[which].against.is_none()
+                && !held
+                && self.doc.users_of(point).count() == 1
+        };
+        Some(if free(start, 0) && !free(end, 1) {
+            start
+        } else {
+            end
+        })
     }
 
     /// Whether a dimension already measures what `c` does (the same geometry).
@@ -145,9 +305,43 @@ impl Editor {
     }
 
     /// The nearest line parallel to `line` on each side of it (left of its direction, then
-    /// right) that runs alongside it (overlapping it, measured along it). One pass over the
-    /// drawing, looking at lines only (a big drawing has tens of thousands of entities).
+    /// right) that runs alongside it.
     fn nearest_parallels(&self, line: EntityId) -> [Option<EntityId>; 2] {
+        self.nearest_alongside(line, self.doc.iter(), |_, e| {
+            e.style != LineKind::Construction
+        })
+    }
+
+    /// The same for a wall's centreline: the nearest other wall segment on each side, by its
+    /// centreline. On a side with none, the nearest line that is no part of a wall.
+    fn nearest_walls(&self, line: EntityId) -> [Option<EntityId>; 2] {
+        let centres = self
+            .doc
+            .walls()
+            .filter_map(|(_, w)| self.doc.path(w.centre))
+            .flat_map(|p| p.curves.iter())
+            .filter_map(|id| Some((*id, self.doc.get(*id)?)));
+        let walls = self.nearest_alongside(line, centres, |_, _| true);
+        if walls.iter().all(Option::is_some) {
+            return walls;
+        }
+        let builds = self.builds();
+        let lines = self.nearest_alongside(line, self.doc.iter(), |id, e| {
+            e.style != LineKind::Construction && builds.at(id).is_none()
+        });
+        [walls[0].or(lines[0]), walls[1].or(lines[1])]
+    }
+
+    /// The nearest of `among` parallel to `line` on each side of it (left of its direction,
+    /// then right) that runs alongside it (overlapping it, measured along it), is shown and
+    /// `takes` passes. One pass, looking at lines only (a big drawing has tens of thousands
+    /// of entities).
+    fn nearest_alongside<'a>(
+        &self,
+        line: EntityId,
+        among: impl Iterator<Item = (EntityId, &'a Entity)>,
+        takes: impl Fn(EntityId, &Entity) -> bool,
+    ) -> [Option<EntityId>; 2] {
         let Some((a, b, pa, pb)) = self.line_ends(line) else {
             return [None; 2];
         };
@@ -155,23 +349,12 @@ impl Editor {
         let u = (pb - pa) / len;
         let n = u.perp();
         let tol = 1e-9 * (1.0 + len);
-        // From a wall's centreline, to other centrelines (construction lines, but walls'
-        // own) and lines: not to walls' faces (its own are half its thickness away) or
-        // openings' symbols.
-        let builds = self.builds();
-        let on_centre = |id: EntityId| builds.at(id).and_then(BuildHit::centre).is_some();
-        let centre = on_centre(line);
-        let visible = |id: EntityId, e: &drift_core::Entity| {
-            (e.style != LineKind::Construction || centre && on_centre(id))
-                && self.doc.layer(e.layer).is_none_or(|l| l.visible)
-        };
-        let skip = |e: EntityId| centre && builds.at(e).is_some_and(BuildHit::generated);
         let mut best: [Option<(EntityId, f64)>; 2] = [None; 2];
-        for (other, e) in self.doc.iter() {
+        for (other, e) in among {
             let EntityKind::Line { a: oa, b: ob } = e.kind else {
                 continue;
             };
-            if other == line || [oa, ob].iter().any(|p| *p == a || *p == b) || skip(other) {
+            if other == line || [oa, ob].iter().any(|p| *p == a || *p == b) {
                 continue;
             }
             let (Ok(qa), Ok(qb)) = (self.doc.point(oa), self.doc.point(ob)) else {
@@ -182,12 +365,15 @@ impl Editor {
             }
             let s = (qa - pa).dot(n);
             let (ta, tb) = ((qa - pa).dot(u), (qb - pa).dot(u));
-            if !(ta.max(tb) > tol && ta.min(tb) < len - tol) || s.abs() <= tol || !visible(other, e)
+            if !(ta.max(tb) > tol && ta.min(tb) < len - tol)
+                || s.abs() <= tol
+                || !self.doc.layer(e.layer).is_none_or(|l| l.visible)
+                || !takes(other, e)
             {
                 continue;
             }
             let k = usize::from(s < 0.0);
-            // (Ties go to the first in id order, as `min_by` gave.)
+            // (Ties go to the first, as `min_by` gave.)
             if best[k].is_none_or(|(_, d)| s.abs() < d) {
                 best[k] = Some((other, s.abs()));
             }
@@ -236,16 +422,18 @@ impl Editor {
                 dir: -n * s.signum(),
             },
             reference: Some(point),
+            seg: None,
         })
     }
 
     /// The same temporary dimension measured to `target` instead (a point, or a line: one
-    /// parallel to the picked one, else its middle). `None` if it can't be.
+    /// parallel to the picked one, else its middle). `None` if it can't be: to a picked wall
+    /// segment's own faces, jambs or corners, say.
     pub fn retarget_temp_dim(&self, t: &TempDim, target: EntityId) -> Option<TempDim> {
         let TempMove::Shift { curve, .. } = t.moves else {
             return None;
         };
-        if target == curve {
+        if target == curve || self.of_same_segment(curve, target) {
             return None;
         }
         let ends = self.line_ends(curve)?;
@@ -267,9 +455,54 @@ impl Editor {
         }
     }
 
+    /// Whether `target` is made by the wall segment whose centreline `curve` is (its faces and
+    /// ends, the openings in it, and the corners of those).
+    fn of_same_segment(&self, curve: EntityId, target: EntityId) -> bool {
+        let segment = |id| match self.build_at(id)? {
+            BuildHit::Wall { wall, seg, .. } => Some((wall, seg)),
+            BuildHit::Opening { opening, .. } => self.doc.opening(opening).map(|o| (o.wall, o.seg)),
+        };
+        let Some(own) = segment(curve) else {
+            return false;
+        };
+        let made =
+            |id| self.build_at(id).is_some_and(BuildHit::generated) && segment(id) == Some(own);
+        // (A corner two segments share is down as one's: by its faces, it is both's.)
+        made(target) || self.doc.users_of(target).any(made)
+    }
+
+    /// What the value editor of a temporary dimension starts with: its value, or the
+    /// expression a wall's thickness comes from.
+    pub fn temp_dim_text(&self, t: &TempDim) -> Option<String> {
+        if let TempMove::Thickness { wall, .. } = t.moves
+            && let Some(expr) = &self.doc.wall(wall)?.thickness_expr
+        {
+            return Some(expr.clone());
+        }
+        let value = t.measured(self)?.value()?;
+        Some(self.doc.units().format_length(value))
+    }
+
+    /// [`set_temp_dim`](Self::set_temp_dim) from typed text. (A wall's thickness keeps an
+    /// expression of variables, as typed in the Inspector.)
+    pub fn type_temp_dim(&mut self, t: &TempDim, text: &str) -> Result<(), String> {
+        if let TempMove::Thickness { wall, .. } = t.moves {
+            return self
+                .set_wall_thickness(&[wall], text)
+                .map_err(|e| e.to_string());
+        }
+        let v = self
+            .evaluate_text(text, drift_core::Kind::Length)
+            .map_err(|e| e.to_string())?;
+        self.set_temp_dim(t, v.value)
+    }
+
     /// Type a value into a temporary dimension: the picked curve moves (or resizes) to suit,
     /// one undo step. Nothing is kept holding it.
     pub fn set_temp_dim(&mut self, t: &TempDim, value: f64) -> Result<(), String> {
+        if let TempMove::Thickness { .. } = t.moves {
+            return self.type_temp_dim(t, &format!("{value} mm"));
+        }
         let current =
             drift_solver::measure(&self.doc, &t.constraint).ok_or("what it measures is gone")?;
         let positive = matches!(t.moves, TempMove::End { .. } | TempMove::Size { .. });
@@ -282,6 +515,7 @@ impl Editor {
         }
         let held = || "its relations hold it in place".to_owned();
         match t.moves {
+            TempMove::Thickness { .. } => {} // (Above.)
             TempMove::End { point, dir } => {
                 let to = self.doc.point(point).map_err(|e| e.to_string())? + dir * delta;
                 if !self.move_point_to(point, to) {
@@ -290,6 +524,16 @@ impl Editor {
             }
             TempMove::Size { curve, diameter } => {
                 let radius = if diameter { value / 2.0 } else { value };
+                // An arc's radius is where its points are: solved for, as one typed in the
+                // Inspector is.
+                if let Some(EntityKind::Arc { .. }) = self.doc.get(curve).map(|e| e.kind) {
+                    self.resize_once(t.constraint, &format!("{radius} mm"))
+                        .map_err(|_| held())?;
+                    // (The commit can still undo it.)
+                    let reached = drift_solver::radius_of(&self.doc, curve)
+                        .is_some_and(|r| (r - radius).abs() <= 1e-6 * (1.0 + radius));
+                    return if reached { Ok(()) } else { Err(held()) };
+                }
                 self.doc.begin();
                 if !self.drag_radius(curve, radius) {
                     self.doc.rollback();
@@ -338,19 +582,30 @@ impl Editor {
     }
 
     /// Make a temporary dimension a real one, its label `offset` from its anchor. If it would
-    /// over-define the sketch it's added as driven (a reference); the flag says so.
+    /// over-define the sketch it's added as driven (a reference); the flag says so. (A wall's
+    /// thickness becomes its thickness dimension, which is no constraint.)
     pub fn make_temp_dim_permanent(
         &mut self,
         t: &TempDim,
         offset: Option<DVec2>,
-    ) -> Result<(ConstraintId, bool), String> {
+    ) -> Result<(Option<ConstraintId>, bool), String> {
         let c = t.measured(self).ok_or("what it measures is gone")?;
+        if let TempMove::Thickness { wall, seg } = t.moves {
+            let label = offset
+                .zip(crate::labels::dimension_anchor(&self.doc, &c))
+                .map(|(offset, anchor)| anchor + offset)
+                .or_else(|| label_spot(self, t, self.doc.wall(wall)?.thickness));
+            return match label {
+                Some(at) if self.place_thickness_dimension(wall, seg, at) => Ok((None, false)),
+                _ => Err("a curved wall's thickness has no dimension".into()),
+            };
+        }
         match self.add_dimension(c, offset) {
-            Ok(id) => Ok((id, false)),
+            Ok(id) => Ok((Some(id), false)),
             Err(EditError::Redundant | EditError::Conflict) => {
                 self.out.pending_driven = None;
                 self.add_driven_dimension(c, offset)
-                    .map(|id| (id, true))
+                    .map(|id| (Some(id), true))
                     .map_err(|e| e.to_string())
             }
             Err(e) => Err(e.to_string()),
@@ -360,12 +615,27 @@ impl Editor {
 
 /// The shape a temporary dimension's label sits beside (for placing it).
 pub fn label_spot(ed: &Editor, t: &TempDim, out: f64) -> Option<DVec2> {
+    if let TempMove::Thickness { wall, seg } = t.moves {
+        let s = ed.wall_seg(wall, seg)?;
+        let u = s.length() * THICKNESS_ALONG;
+        // On the right of its centreline curve: a length shows on the left. (The curve may
+        // run the other way to its wall.)
+        let curve = *ed.wall_curves(wall).get(usize::from(seg))?;
+        let back = ed
+            .line_ends(curve)
+            .is_some_and(|(_, _, a, b)| (b - a).dot(s.tangent(u)) < 0.0);
+        let (left, right) = ed.doc.wall(wall)?.offsets();
+        let off = if back { left + out } else { right - out };
+        return Some(s.at(u) + s.tangent(u).perp() * off);
+    }
     match t.constraint {
         Constraint::Distance { a, b, .. } => {
             let (pa, pb) = (ed.doc.point(a).ok()?, ed.doc.point(b).ok()?);
             let n = (pb - pa).try_normalize()?.perp();
-            // On the side away from a neighbour, if one is close.
-            Some((pa + pb) * 0.5 + n * out)
+            // On the side away from a neighbour, if one is close; beyond a wall's face.
+            let wall = t.seg.and_then(|(w, _)| ed.doc.wall(w));
+            let face = wall.map_or(0.0, |w| w.offsets().0.abs().max(w.offsets().1.abs()));
+            Some((pa + pb) * 0.5 + n * (face + out))
         }
         Constraint::PointLineDistance { point, line, .. } => {
             let q = ed.doc.ref_point(point)?;
@@ -495,12 +765,70 @@ mod tests {
         // Permanent: a real dimension; then it isn't shown as a temporary one.
         let (id, driven) = ed.make_temp_dim_permanent(&to_low, None).unwrap();
         assert!(!driven);
-        assert_eq!(ed.doc.constraint(id).unwrap().value(), Some(100.0));
+        assert_eq!(ed.doc.constraint(id.unwrap()).unwrap().value(), Some(100.0));
         assert_eq!(ed.temp_dims().len(), 2);
     }
 
+    /// A quarter arc of radius 10, its start on the end of a line tangent to it.
+    fn arc_on_a_line() -> (Editor, EntityId, EntityId) {
+        let mut doc = Document::new();
+        let c = doc.add_point(DVec2::ZERO);
+        let [far, start, end] =
+            [(10.0, -30.0), (10.0, 0.0), (0.0, 10.0)].map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        let line = doc.add_line(far, start).unwrap();
+        let arc = doc.add_arc(c, start, end).unwrap();
+        (Editor::new(doc), line, arc)
+    }
+
     #[test]
-    fn circles_and_arcs_resize() {
+    fn typing_an_arcs_radius_resizes_it() {
+        let radius = |ed: &Editor, arc| drift_solver::radius_of(&ed.doc, arc).unwrap();
+        for tangent in [false, true] {
+            let (mut ed, line, arc) = arc_on_a_line();
+            if tangent {
+                ed.add_constraints("Tangent", &[Constraint::Tangent { a: line, b: arc }])
+                    .unwrap();
+            }
+            let held = ed.doc.constraint_count();
+            ed.selection = [arc].into();
+            let dim = ed.temp_dims()[0];
+            for r in [16.0, 4.0] {
+                ed.set_temp_dim(&dim, r).unwrap();
+                assert!((radius(&ed, arc) - r).abs() < 1e-6, "{}", radius(&ed, arc));
+                assert_eq!(ed.doc.constraint_count(), held, "nothing is kept");
+            }
+            // One undo each.
+            ed.undo();
+            assert!((radius(&ed, arc) - 16.0).abs() < 1e-6);
+            ed.undo();
+            assert!((radius(&ed, arc) - 10.0).abs() < 1e-9);
+            assert!(ed.set_temp_dim(&dim, 0.0).is_err());
+        }
+    }
+
+    #[test]
+    fn a_held_arc_keeps_its_radius_and_says_so() {
+        let (mut ed, _, arc) = arc_on_a_line();
+        let Some(EntityKind::Arc { center, start, .. }) = ed.doc.get(arc).map(|e| e.kind) else {
+            unreachable!()
+        };
+        ed.doc.begin();
+        for point in [center, start] {
+            let at = ed.doc.point(point).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Fix { point, at })
+                .unwrap();
+        }
+        ed.commit("Fix");
+        ed.selection = [arc].into();
+        let dim = ed.temp_dims()[0];
+        assert!(ed.set_temp_dim(&dim, 16.0).is_err());
+        assert!((value(&ed, &dim) - 10.0).abs() < 1e-9);
+        assert_eq!(ed.doc.constraint_count(), 2);
+    }
+
+    #[test]
+    fn circles_resize() {
         let mut doc = Document::new();
         let c = doc.add_point(DVec2::ZERO);
         let circle = doc.add_circle(c, 10.0).unwrap();

@@ -14,6 +14,11 @@ Pick one line, circle or arc with the **Select** tool and dashed dimensions appe
   each side.
 - **A circle:** its diameter.
 - **An arc:** its radius.
+- **A wall** (picked whole, by its face or fill, or its centreline while centrelines
+  aren't shown): the segment you clicked. Its length,
+  the distance to the nearest other wall on each side (centreline to centreline; if there's
+  no wall on a side, to the nearest line there), and the wall's thickness. A curved segment
+  shows its radius and thickness.
 
 Sizes a real dimension already shows are left out. Nothing is added to the sketch until you
 ask.
@@ -51,28 +56,34 @@ relations hold it in place, Drift says so and nothing moves.
 Typing the line's length changes its length: its end moves and its start stays put. For a
 circle or arc, it changes the size.
 
+A wall's length moves the segment's free end (nothing joins or holds it), so its corners stay where they are; with both
+ends joined, the end the wall was drawn towards moves. Typing the thickness sets the whole
+wall's, and takes a variable's name, as in the Inspector.
+
 ## 4. Keep it as a dimension
 
 Click the lock beside a value. It becomes an ordinary dimension where it stands, and from
 then on holds that distance. (If the sketch already holds that distance, it's added as a
-driven dimension instead, shown in parentheses.)
+driven dimension instead, shown in parentheses.) The lock on a wall's thickness makes it the
+wall's thickness dimension, the one **Show thickness** draws.
 
 ## 5. Measure to something else
 
 Each temporary dimension that measures to other geometry has a small square at its far end.
 Drag the square onto a point, or onto another line beside the picked one, to measure to
-that instead. The choice is kept as long as the same curve stays picked.
+that instead. The choice is kept as long as the same curve or wall segment stays picked.
 
 ## Turning them off
 
 **Edit → Preferences… → Drawing aids → Show temporary dimensions on the picked geometry.**
 
-Temporary dimensions don't yet appear for points, for two picked curves, or between a line
-and the lines that cross it.
+Temporary dimensions don't yet appear for points, for two picked curves or walls, for a wall
+of several segments picked by a box (no segment was clicked), or between a line and the
+lines that cross it.
 
 ## What you learned
 
-- Picking one line, circle or arc shows its size and the gaps to its neighbours.
+- Picking one line, circle, arc or wall shows its size and the gaps to its neighbours.
 - Typing a value moves the picked geometry; the lock makes the value permanent.
 - The square at the far end chooses what to measure to.
 

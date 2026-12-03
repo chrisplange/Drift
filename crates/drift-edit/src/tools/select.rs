@@ -1841,7 +1841,7 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
             ed.selection = set;
             ed.selected_fills.clear();
             ed.selected_region = None;
-            // The segment clicked is the active one: its temporary dimensions show.
+            // The segment clicked is the active one.
             let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
             let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
             ed.set_active(curve);

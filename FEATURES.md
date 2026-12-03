@@ -98,6 +98,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
+- Dimensions to block copies: the Dimension tool picks a copy's ends, midpoints, centres, lines, circles and arcs (model and sheets); reference only, they follow the copy and block edits. `crates/drift-edit/src/block_dims.rs`, `crates/drift-core/src/document/block_refs.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
 - Single and multi-line text, edited in place (Ctrl+B / Ctrl+I or the Inspector: whole-text bold, italic). `crates/drift-edit/src/tools/text.rs`
 - Leaders and notes, typed straight onto the canvas or sheet (Ctrl+B / Ctrl+I: whole-note bold, italic). `crates/drift-app/src/app/note_ui.rs`

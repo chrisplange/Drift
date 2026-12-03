@@ -184,9 +184,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // corner, the rug's centre midway across the room and equal long sides.)
         let fixes = if version >= 43 { 2 } else { 0 };
         let sides = if version >= 44 { 3 } else { 0 };
+        // (From 49 two dimensions on a chair.)
+        let on_chair = if version >= 49 { 2 } else { 0 };
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar,
+            CONSTRAINTS + fixes + sides + collar + on_chair,
             "{}",
             at("constraints")
         );
@@ -279,6 +281,31 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at("copy's set")
             );
         }
+        // 49: dimensions on a block copy's geometry (#485).
+        let on_copies: Vec<_> = doc
+            .constraints()
+            .filter(|(id, _)| doc.measures_block_copy(*id))
+            .collect();
+        assert_eq!(
+            on_copies.len(),
+            if version >= 49 { 2 } else { 0 },
+            "{}",
+            at("dimensions on block copies")
+        );
+        for (id, c) in on_copies {
+            assert!(doc.is_driven(id), "{}", at("a reference"));
+            let Constraint::Distance { a, b, value } = *c else {
+                panic!("{}", at("a distance"));
+            };
+            let now = doc.point(a).unwrap().distance(doc.point(b).unwrap());
+            assert!((now - value).abs() < 1e-6, "{}", at("where the copy is"));
+        }
+        assert_eq!(
+            doc.blocks().any(|(_, b)| !b.curve_ids.is_empty()),
+            version >= 49,
+            "{}",
+            at("curve ids")
+        );
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
         assert_eq!(doc.views().count(), VIEWS, "{}", at("views"));
         // (From 45 the sheet has a dimension and a note of its own, and its viewport an id.)
@@ -1056,7 +1083,48 @@ fn fixture_drawing() -> Document {
     let mut copy = drift_core::Instance::new(table, DVec2::new(2400.0, 2600.0));
     copy.set = wide;
     doc.add_instance(copy).unwrap();
+    // (49, last again) Dimensions on the first chair (#485): its first line's length, and
+    // from its start to a corner of the room; its curves' lasting ids out of step with their
+    // places.
+    let first = doc
+        .instances()
+        .find(|(_, i)| i.block == chair)
+        .expect("a chair")
+        .0;
+    let mut b = doc.block(chair).expect("the chair").clone();
+    let before = b.clone();
+    let mut ids: Vec<Option<u32>> = (0..b.items.len() as u32).map(Some).collect();
+    *ids.last_mut().expect("curves") = None;
+    b.set_curve_ids(&before, &ids);
+    doc.set_block(chair, b);
+    let mut point = |spot| {
+        doc.block_ref(drift_core::BlockRef {
+            copy: first,
+            curve: 0,
+            spot,
+        })
+        .expect("a point of the chair")
+    };
+    let (a, b) = (
+        point(drift_core::BlockSpot::Start),
+        point(drift_core::BlockSpot::End),
+    );
+    let corner = doc
+        .iter()
+        .find(|(_, e)| e.kind.is_point())
+        .expect("a corner")
+        .0;
+    for (a, b) in [(a, b), (corner, a)] {
+        let c = Constraint::Distance { a, b, value: 1.0 };
+        let value = distance(&doc, a, b);
+        doc.add_constraint(c.with_value(value)).unwrap();
+    }
     doc
+}
+
+/// How far apart two points are.
+fn distance(doc: &Document, a: EntityId, b: EntityId) -> f64 {
+    doc.point(a).unwrap().distance(doc.point(b).unwrap())
 }
 
 /// The sheet's own annotations (45): a dimension of the room's width through the plan's
@@ -1264,6 +1332,53 @@ fn add_openings(doc: &mut Document, l: drift_core::WallId, curved: drift_core::W
     .filter_map(|s| Some((frame.shape(s)?, drift_core::Appearance::default())))
     .collect();
     drift_geom::walls::write_symbol(doc, d, &items, wall.layer);
+}
+
+#[test]
+fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
+    // A v48 file: its block's curves are known by their places, nothing is measured on its
+    // copy, and once something is, the file says so and opens again.
+    let text = r#"{
+  "format": "drift",
+  "version": 48,
+  "reader": 48,
+  "meta": {"units":"mm"},
+  "entities": [],
+  "blocks": [
+    {"id":"b1","name":"Bar","items":[{"type":"line","a":[0.0,0.0],"b":[10.0,0.0]}]}
+  ],
+  "instances": [
+    {"id":"i2","block":"b1","at":[5.0,5.0]}
+  ]
+}"#;
+    let (mut doc, _) = drift_io::load(text).unwrap();
+    let (block, copy) = (
+        doc.blocks().next().unwrap().0,
+        doc.instances().next().unwrap().0,
+    );
+    assert!(doc.block(block).unwrap().curve_ids.is_empty());
+    assert!(doc.block_refs_in_use().is_empty());
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(saved.contains(r#""version": 49"#) && !saved.contains("block_points"));
+    let mut point = |spot| {
+        let of = drift_core::BlockRef {
+            copy,
+            curve: 0,
+            spot,
+        };
+        doc.block_ref(of).unwrap()
+    };
+    let (a, b) = (
+        point(drift_core::BlockSpot::Start),
+        point(drift_core::BlockSpot::End),
+    );
+    doc.add_constraint(Constraint::Distance { a, b, value: 10.0 })
+        .unwrap();
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(saved.contains("block_points"), "{saved}");
+    let (again, _) = drift_io::load(&saved).unwrap();
+    assert_eq!(again, doc);
+    assert_eq!(again.point(b).unwrap(), DVec2::new(15.0, 5.0));
 }
 
 #[test]

@@ -87,6 +87,14 @@ impl Scope {
                 .defining_points(ed.selection.iter().copied())
                 .into_iter()
                 .chain(ed.selection.iter().copied())
+                // (And what dimensions measure on the picked copies.)
+                .chain(
+                    ed.doc
+                        .block_refs_in_use()
+                        .into_iter()
+                        .filter(|(_, of)| ed.selected_instances.contains(&of.copy))
+                        .map(|(id, _)| id),
+                )
                 .collect(),
             instances: ed.selected_instances.clone(),
             texts: ed.selected_texts.clone(),

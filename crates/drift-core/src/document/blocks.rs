@@ -22,6 +22,7 @@ impl Document {
         let id = BlockId(self.next_drafting());
         self.touch_key(Key::Block(id));
         self.blocks.insert(id, block);
+        self.follow_block(id);
         id
     }
 
@@ -30,6 +31,7 @@ impl Document {
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Block(id));
         self.blocks.insert(id, block);
+        self.follow_block(id);
     }
 
     /// Change a block's definition: every copy updates.
@@ -37,6 +39,7 @@ impl Document {
         if self.blocks.get(&id).is_some_and(|b| *b != block) {
             self.touch_key(Key::Block(id));
             self.blocks.insert(id, block);
+            self.follow_block(id);
         }
     }
 
@@ -88,6 +91,7 @@ impl Document {
         let id = InstanceId(self.next_drafting());
         self.touch_key(Key::Instance(id));
         self.instances.insert(id, i);
+        self.follow_copy(id);
         Ok(id)
     }
 
@@ -97,6 +101,7 @@ impl Document {
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Instance(id));
         self.instances.insert(id, i);
+        self.follow_copy(id);
         Ok(())
     }
 
@@ -105,6 +110,7 @@ impl Document {
         if self.instances.get(&id).is_some_and(|x| *x != i) {
             self.touch_key(Key::Instance(id));
             self.instances.insert(id, i);
+            self.follow_copy(id);
         }
         Ok(())
     }
@@ -113,6 +119,7 @@ impl Document {
         if self.instances.contains_key(&id) {
             self.touch_key(Key::Instance(id));
             self.instances.remove(&id);
+            self.follow_copy(id);
         }
     }
 

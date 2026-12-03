@@ -520,7 +520,7 @@ impl Editor {
         if self.hovered_midpoint.is_some_and(|id| !is_line(&id)) {
             self.hovered_midpoint = None;
         }
-        if self.hovered.is_some_and(|id| !doc.contains(id)) {
+        if self.hovered.is_some_and(|id| doc.get(id).is_none()) {
             self.hovered = None;
         }
         if self.reach.is_some_and(|id| !doc.contains(id)) {
@@ -543,8 +543,11 @@ impl Editor {
 /// Whether an entity can stay picked: it is shown and not locked, and not a point the index
 /// leaves out.
 fn can_stay_picked(doc: &Document, index: &SceneIndex, id: EntityId) -> bool {
-    doc.get(id)
-        .is_some_and(|e| !e.kind.is_point() || index.shape(id).is_some())
+    // (A block copy's geometry is never picked.)
+    doc.contains(id)
+        && doc
+            .get(id)
+            .is_some_and(|e| !e.kind.is_point() || index.shape(id).is_some())
         && doc.is_visible(id)
         && !doc.layer_of(id).locked
 }

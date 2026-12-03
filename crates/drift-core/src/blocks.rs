@@ -109,12 +109,57 @@ pub struct Block {
     /// The block with other values of its sketch's variables, by id (never
     /// [`AS_DRAWN`]). Only a block with a sketch has any.
     pub sets: BTreeMap<u32, ValueSet>,
+    /// Each curve's lasting id, curve for curve with `items`, which editing the block keeps
+    /// (so a dimension on a copy's curve stays on it, #485). Empty until a curve's place and
+    /// its id differ: each curve's id is then its place in `items`.
+    pub curve_ids: Vec<u32>,
 }
 
 impl Block {
     /// Whether the block keeps relations and dimensions, so its copies can take values.
     pub fn is_parametric(&self) -> bool {
         self.sketch.is_some()
+    }
+
+    /// The lasting id of the block's `k`th curve.
+    pub fn curve_id(&self, k: usize) -> u32 {
+        match self.curve_ids.get(k) {
+            Some(id) if self.curve_ids.len() == self.items.len() => *id,
+            _ => k as u32,
+        }
+    }
+
+    /// Where the curve with lasting id `id` is among the block's curves.
+    pub fn curve_index(&self, id: u32) -> Option<usize> {
+        if self.curve_ids.len() == self.items.len() {
+            self.curve_ids.iter().position(|x| *x == id)
+        } else {
+            Some(id as usize).filter(|k| *k < self.items.len())
+        }
+    }
+
+    /// Give the block's curves these lasting ids, curve for curve; a curve without one (new
+    /// to the block) gets one that neither a curve of `before` nor any in `ids` has.
+    pub fn set_curve_ids(&mut self, before: &Block, ids: &[Option<u32>]) {
+        let mut next = (0..before.items.len())
+            .map(|k| before.curve_id(k))
+            .chain(ids.iter().flatten().copied())
+            .max()
+            .map_or(0, |top| top.saturating_add(1));
+        let mut used = std::collections::BTreeSet::new();
+        let ids: Vec<u32> = ids
+            .iter()
+            .map(|id| match id {
+                Some(id) if used.insert(*id) => *id,
+                _ => {
+                    let id = next;
+                    next = next.saturating_add(1);
+                    id
+                }
+            })
+            .collect();
+        let by_place = ids.iter().enumerate().all(|(k, id)| *id == k as u32);
+        self.curve_ids = if by_place { Vec::new() } else { ids };
     }
 
     /// The curves and fills a copy showing `set` is drawn with: the set's, or the block's

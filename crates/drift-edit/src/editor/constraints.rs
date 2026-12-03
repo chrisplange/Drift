@@ -26,6 +26,10 @@ const FLUNG: f64 = 3.0;
 /// rounds it grew pinned (see [`Editor::hold_held_rounds`]).
 const HOLD_TRIES: usize = 3;
 
+/// Why a dimension on a block copy can't drive.
+const MEASURES_COPY: &str = "a dimension to a block copy only measures: edit the block to change its size, or move \
+     the copy";
+
 impl Editor {
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
     /// or add nothing new.
@@ -624,6 +628,10 @@ impl Editor {
         constraint: Constraint,
         placement: Option<DVec2>,
     ) -> Result<ConstraintId, EditError> {
+        // On a block copy's geometry: it measures.
+        if self.doc.on_block_copy(&constraint) {
+            return self.add_driven_dimension(constraint, placement);
+        }
         // On a wall's corner (or a face, where it can't hold it): a reference dimension.
         if let Some(why) = self.refused_on_walls(&constraint) {
             let id = self.add_driven_dimension(constraint, placement)?;
@@ -694,6 +702,9 @@ impl Editor {
         {
             return Err(EditError::Invalid(why));
         }
+        if !driven && self.doc.measures_block_copy(id) {
+            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        }
         if self.doc.is_driven(id) == driven {
             return Ok(());
         }
@@ -737,6 +748,9 @@ impl Editor {
         let Some(c) = self.doc.constraint(id).copied() else {
             return Err(EditError::Invalid(format!("{id} no longer exists")));
         };
+        if self.doc.measures_block_copy(id) {
+            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(
                 "a driven dimension follows the geometry; make it driving to set it".into(),
@@ -973,6 +987,9 @@ impl Editor {
         let Some(current) = self.doc.constraint(id).copied() else {
             return Err(EditError::Invalid(format!("{id} no longer exists")));
         };
+        if self.doc.measures_block_copy(id) {
+            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(
                 "a driven dimension follows the geometry; make it driving to set it".into(),

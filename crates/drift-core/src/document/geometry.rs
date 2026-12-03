@@ -16,15 +16,24 @@ impl Document {
         self.insert(Entity::new(EntityKind::Point(at)))
     }
 
+    /// [`point`](Self::point) of the drawing's own entities: geometry is never made on, or
+    /// moved by, a block copy's.
+    fn own_point(&self, id: EntityId) -> Result<DVec2, DocumentError> {
+        match self.entities.get(&id) {
+            Some(_) => self.point(id),
+            None => Err(DocumentError::Missing(id)),
+        }
+    }
+
     pub fn add_line(&mut self, a: EntityId, b: EntityId) -> Result<EntityId, DocumentError> {
-        if a == b || self.point(a)? == self.point(b)? {
+        if a == b || self.own_point(a)? == self.own_point(b)? {
             return Err(DocumentError::Degenerate("line"));
         }
         Ok(self.insert(Entity::new(EntityKind::Line { a, b })))
     }
 
     pub fn add_circle(&mut self, center: EntityId, radius: f64) -> Result<EntityId, DocumentError> {
-        self.point(center)?;
+        self.own_point(center)?;
         if !(radius > 0.0 && radius.is_finite()) {
             return Err(DocumentError::Degenerate("circle"));
         }
@@ -52,12 +61,12 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let ids = [a, c1, c2, b];
         for (i, x) in ids.iter().enumerate() {
-            self.point(*x)?;
+            self.own_point(*x)?;
             if ids[i + 1..].contains(x) {
                 return Err(DocumentError::Degenerate("curve"));
             }
         }
-        if self.point(a)? == self.point(b)? && self.point(c1)? == self.point(c2)? {
+        if self.own_point(a)? == self.own_point(b)? && self.own_point(c1)? == self.own_point(c2)? {
             return Err(DocumentError::Degenerate("curve"));
         }
         Ok(())
@@ -91,7 +100,7 @@ impl Document {
         end: EntityId,
     ) -> Result<EntityId, DocumentError> {
         self.check_ellipse(center, major, minor)?;
-        let (s, e) = (self.point(start)?, self.point(end)?);
+        let (s, e) = (self.own_point(start)?, self.own_point(end)?);
         if start == end || s == e {
             return Err(DocumentError::Degenerate("elliptical arc"));
         }
@@ -112,7 +121,11 @@ impl Document {
         major: EntityId,
         minor: EntityId,
     ) -> Result<(), DocumentError> {
-        let (c, m, n) = (self.point(center)?, self.point(major)?, self.point(minor)?);
+        let (c, m, n) = (
+            self.own_point(center)?,
+            self.own_point(major)?,
+            self.own_point(minor)?,
+        );
         if center == major || center == minor || major == minor || c == m || c == n {
             return Err(DocumentError::Degenerate("ellipse"));
         }
@@ -126,7 +139,11 @@ impl Document {
         start: EntityId,
         end: EntityId,
     ) -> Result<EntityId, DocumentError> {
-        let (c, s, e) = (self.point(center)?, self.point(start)?, self.point(end)?);
+        let (c, s, e) = (
+            self.own_point(center)?,
+            self.own_point(start)?,
+            self.own_point(end)?,
+        );
         if start == end || center == start || center == end || s == c || e == c || s == e {
             return Err(DocumentError::Degenerate("arc"));
         }
@@ -145,7 +162,7 @@ impl Document {
     }
 
     pub fn set_point(&mut self, id: EntityId, at: DVec2) -> Result<(), DocumentError> {
-        self.point(id)?;
+        self.own_point(id)?;
         // A NaN saved is written as `null`, and the file then won't open.
         if !at.is_finite() {
             return Err(DocumentError::InvalidValue);
@@ -197,18 +214,22 @@ impl Document {
         match kind {
             EntityKind::Point(p) if !p.is_finite() => return Err(DocumentError::InvalidValue),
             EntityKind::Line { a, b } => {
-                if a == b || self.point(a)? == self.point(b)? {
+                if a == b || self.own_point(a)? == self.own_point(b)? {
                     return Err(DocumentError::Degenerate("line"));
                 }
             }
             EntityKind::Circle { center, radius } => {
-                self.point(center)?;
+                self.own_point(center)?;
                 if !(radius > 0.0 && radius.is_finite()) {
                     return Err(DocumentError::Degenerate("circle"));
                 }
             }
             EntityKind::Arc { center, start, end } => {
-                let (c, s, e) = (self.point(center)?, self.point(start)?, self.point(end)?);
+                let (c, s, e) = (
+                    self.own_point(center)?,
+                    self.own_point(start)?,
+                    self.own_point(end)?,
+                );
                 if start == end || center == start || center == end || s == c || e == c || s == e {
                     return Err(DocumentError::Degenerate("arc"));
                 }
@@ -227,7 +248,7 @@ impl Document {
                 end,
             } => {
                 self.check_ellipse(center, major, minor)?;
-                if start == end || self.point(start)? == self.point(end)? {
+                if start == end || self.own_point(start)? == self.own_point(end)? {
                     return Err(DocumentError::Degenerate("elliptical arc"));
                 }
             }
@@ -280,7 +301,11 @@ impl Document {
                 expected: "a curve",
             });
         }
-        let (c, s, e) = (self.point(center)?, self.point(start)?, self.point(end)?);
+        let (c, s, e) = (
+            self.own_point(center)?,
+            self.own_point(start)?,
+            self.own_point(end)?,
+        );
         if start == end || center == start || center == end || s == c || e == c || s == e {
             return Err(DocumentError::Degenerate("arc"));
         }
@@ -316,7 +341,11 @@ impl Document {
         start: EntityId,
         end: EntityId,
     ) -> Result<EntityId, DocumentError> {
-        let (c, s, e) = (self.point(center)?, self.point(start)?, self.point(end)?);
+        let (c, s, e) = (
+            self.own_point(center)?,
+            self.own_point(start)?,
+            self.own_point(end)?,
+        );
         if start == end || center == start || center == end || s == c || e == c || s == e {
             return Err(DocumentError::Degenerate("arc"));
         }
@@ -328,7 +357,7 @@ impl Document {
     /// or related by stays, as a free point that keeps it (#238); a fix of the point alone
     /// goes with it.
     pub fn remove_if_orphaned(&mut self, point: EntityId) {
-        if self.point(point).is_ok()
+        if self.own_point(point).is_ok()
             && self.users_of(point).next().is_none()
             && self
                 .constraints
@@ -370,7 +399,7 @@ impl Document {
         }
         let points = self.defining_points(ids);
         for &id in &points {
-            if let Ok(p) = self.point(id) {
+            if let Ok(p) = self.own_point(id) {
                 let _ = self.set_point(id, p + delta);
             }
         }
@@ -391,7 +420,7 @@ impl Document {
         }
         let points = self.defining_points(ids);
         for &id in &points {
-            if let Ok(p) = self.point(id) {
+            if let Ok(p) = self.own_point(id) {
                 let _ = self.set_point(id, p + delta);
             }
         }
@@ -464,7 +493,11 @@ impl Document {
         let Some(EntityKind::Arc { center, start, end }) = kind else {
             return;
         };
-        let (Ok(c), Ok(s), Ok(e)) = (self.point(center), self.point(start), self.point(end)) else {
+        let (Ok(c), Ok(s), Ok(e)) = (
+            self.own_point(center),
+            self.own_point(start),
+            self.own_point(end),
+        ) else {
             return;
         };
         let radius = (s - c).length();
@@ -480,8 +513,11 @@ impl Document {
     /// Keep an ellipse's minor point on the perpendicular through its centre (at the same
     /// distance, on the side it's nearer).
     pub(super) fn normalize_ellipse(&mut self, center: EntityId, major: EntityId, minor: EntityId) {
-        let (Ok(c), Ok(m), Ok(n)) = (self.point(center), self.point(major), self.point(minor))
-        else {
+        let (Ok(c), Ok(m), Ok(n)) = (
+            self.own_point(center),
+            self.own_point(major),
+            self.own_point(minor),
+        ) else {
             return;
         };
         let axis = (m - c).normalize_or_zero().perp();
@@ -505,10 +541,10 @@ impl Document {
         point: EntityId,
     ) {
         let (Ok(c), Ok(m), Ok(n), Ok(p)) = (
-            self.point(center),
-            self.point(major),
-            self.point(minor),
-            self.point(point),
+            self.own_point(center),
+            self.own_point(major),
+            self.own_point(minor),
+            self.own_point(point),
         ) else {
             return;
         };
@@ -564,7 +600,7 @@ impl Document {
         let dangling: Vec<_> = self
             .constraints
             .iter()
-            .filter(|(_, c)| c.entities().any(|e| !self.entities.contains_key(&e)))
+            .filter(|(_, c)| c.entities().any(|e| self.get(e).is_none()))
             .map(|(id, c)| (*id, *c))
             .collect();
         // A corner a fillet or chamfer kept (#238), held where deleted curves crossed: with
@@ -608,7 +644,7 @@ impl Document {
         let dangling: Vec<_> = self
             .measurements
             .iter()
-            .filter(|(_, c)| c.entities().any(|e| !self.entities.contains_key(&e)))
+            .filter(|(_, c)| c.entities().any(|e| self.get(e).is_none()))
             .map(|(id, _)| *id)
             .collect();
         for id in dangling {
@@ -839,8 +875,8 @@ impl Document {
     /// Merge point `from` into point `into`: every reference to `from` is redirected and `from`
     /// is removed. Fails (changing nothing) if that would collapse a curve.
     pub fn merge_points(&mut self, from: EntityId, into: EntityId) -> Result<(), DocumentError> {
-        self.point(from)?;
-        self.point(into)?;
+        self.own_point(from)?;
+        self.own_point(into)?;
         if from == into {
             return Ok(());
         }

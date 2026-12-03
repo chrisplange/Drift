@@ -257,6 +257,7 @@ impl Editor {
             Some(_) => Vec::new(),
             None => self.mirror_relations(&ids),
         };
+        let on_copies = crate::block_dims::dimensions_on(&self.doc, instances);
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         self.doc.begin();
         let mut created = Vec::new();
@@ -365,6 +366,7 @@ impl Editor {
             // the turn, so the image's turn is 2θ + 180° − angle for an axis at θ, and a
             // mirrored copy's image comes back unmirrored (#260).
             let theta = u.y.atan2(u.x).to_degrees();
+            let mut sides: HashMap<drift_core::InstanceId, drift_core::InstanceId> = HashMap::new();
             for &id in instances {
                 let Some(i) = self.doc.instance(id).copied() else {
                     continue;
@@ -379,7 +381,16 @@ impl Editor {
                 // (A new copy lands on the current layer: this one keeps the original's.)
                 self.doc.set_instance(copy, image).map_err(doc_err)?;
                 copies.push(copy);
+                sides.insert(id, copy);
             }
+            crate::block_dims::add_dimensions(
+                &mut self.doc,
+                &on_copies,
+                &image,
+                &|i| sides.get(&i).copied(),
+                &|c| reflected_relation(c, &Some, pa, u, &reflect),
+                false,
+            );
             copied = self.copy_riders(
                 riders,
                 &|e| images.get(&e).or_else(|| map.get(&e)).copied(),

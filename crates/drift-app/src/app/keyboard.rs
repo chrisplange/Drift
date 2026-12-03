@@ -94,6 +94,21 @@ impl DriftApp {
                 return;
             }
             self.sheet_edit_keys(ctx);
+            // Shift+V calls out a detail of a view on the sheet.
+            if ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::V))
+                && let Some(id) = self.current_sheet()
+            {
+                // (Again: the other shape.)
+                if self.drawing.view.detail_draft.is_some() {
+                    self.set_detail_shape(match self.drawing.view.detail_shape {
+                        drift_core::DetailShape::Circle => drift_core::DetailShape::Rectangle,
+                        drift_core::DetailShape::Rectangle => drift_core::DetailShape::Circle,
+                    });
+                    return;
+                }
+                self.start_detail(id);
+                return;
+            }
             // V adds a view, by its region in the model.
             if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::V))
                 && let Some(id) = self.current_sheet()

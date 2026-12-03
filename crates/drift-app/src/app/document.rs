@@ -1127,6 +1127,8 @@ impl DriftApp {
         if kind != ToolKind::View {
             self.drawing.add_view_on = None;
         }
+        // As any tool does a detail being called out.
+        self.drawing.view.detail_draft = None;
         // On a sheet the Note and Dimension tools work on the paper (#432); any other tool
         // draws in the model.
         let on_paper = matches!(

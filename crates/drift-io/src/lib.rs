@@ -2253,6 +2253,21 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         view.hidden_layers.retain(|l| doc.layer(*l).is_some());
         doc.insert_view(id, view);
     }
+    // A detail of a view that's gone stays, with no callout.
+    let orphans: Vec<_> = doc
+        .views()
+        .filter(|(_, v)| {
+            let parent = v.detail.as_ref().and_then(|d| d.parent);
+            parent.is_some_and(|p| doc.view(p).is_none())
+        })
+        .map(|(id, v)| (id, v.clone()))
+        .collect();
+    for (id, mut view) in orphans {
+        if let Some(d) = &mut view.detail {
+            d.parent = None;
+        }
+        doc.set_view(id, view);
+    }
     // Drawn in some views only: those that are there. With none left, it stays off sheets.
     for (of, views) in only_in {
         let views: std::collections::BTreeSet<_> = views
@@ -4064,5 +4079,47 @@ mod tests {
         ] {
             assert!(!plain.contains(absent), "{absent}");
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "demo")))]
+mod detail_view_tests {
+    use drift_core::{Bounds, DVec2, Detail, Document, View};
+
+    #[test]
+    fn detail_views_round_trip_and_lose_a_missing_parent() {
+        let crop = Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::splat(100.0),
+        };
+        let mut doc = Document::new();
+        let plan = doc.add_view(View::new("Plan", crop, 10.0));
+        let mut v = View::new("Detail A", crop, 5.0);
+        v.detail = Some(Detail::new(plan, "A"));
+        let id = doc.add_view(v.clone());
+        let text = crate::save(&doc, &crate::Metadata::default());
+        let read = crate::load(&text).unwrap().0;
+        assert_eq!(read.view(id), Some(&v));
+        // A rectangle keeps its shape.
+        let mut wide = v.clone();
+        wide.size = DVec2::new(100.0, 40.0);
+        if let Some(d) = &mut wide.detail {
+            d.shape = drift_core::DetailShape::Rectangle;
+        }
+        doc.set_view(id, wide.clone());
+        let again = crate::load(&crate::save(&doc, &crate::Metadata::default())).unwrap();
+        assert_eq!(again.0.view(id), Some(&wide));
+        // An older build deleted the parent and reshaped the crop, keeping `detail`.
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for view in json["views"].as_array_mut().unwrap() {
+            if view["id"] == id.to_string() {
+                view["size"] = serde_json::json!([100.0, 40.0]);
+                view["detail"]["parent"] = "w999".into();
+            }
+        }
+        let read = crate::load(&json.to_string()).unwrap().0;
+        let got = read.view(id).unwrap();
+        assert_eq!(got.size, DVec2::splat(40.0));
+        assert_eq!(got.detail.as_ref().unwrap().parent, None);
     }
 }

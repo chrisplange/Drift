@@ -148,6 +148,10 @@ impl Editor {
         let copied = crate::clipboard::copy_into(&source, &mut self.doc, &picked, offset, true);
         let mut view = original.clone();
         view.center += offset;
+        // (What a detail's copy shows is not in the view it was called out from.)
+        if let Some(d) = &mut view.detail {
+            d.parent = None;
+        }
         view.name = copy_name(
             original.title(),
             self.doc.views().map(|(_, v)| v.name.as_str()),

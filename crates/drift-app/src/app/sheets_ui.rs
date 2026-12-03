@@ -142,6 +142,14 @@ pub(crate) fn dragged_view(was: &PlacedView, grip: ViewGrip, paper: DVec2) -> Pl
                 _ => {}
             }
             let at = (min + max) * 0.5;
+            // A detail's circle grows about its middle.
+            if was.is_round() {
+                let out = DVec2::new(f64::from(dx), f64::from(dy)) * paper;
+                let n = f64::from(dx.abs() + dy.abs()).max(1.0);
+                let grow = 2.0 * (out.x + out.y) / n;
+                v.frame.size = DVec2::splat((f.size.x + grow).max(MIN_FRAME));
+                return v;
+            }
             v.frame = ViewFrame {
                 at,
                 size: max - min,
@@ -159,6 +167,11 @@ fn contain(view: &mut PlacedView, sheet: &Sheet, grip: ViewGrip) {
     let area = drift_draft::sheet::drawing_area(sheet);
     let f = view.frame;
     let b = f.bounds();
+    if view.is_round() && matches!(grip, ViewGrip::Resize(..)) {
+        let room = (f.at - area.min).min(area.max - f.at).min_element();
+        view.frame.size = DVec2::splat(f.size.x.min((room * 2.0).max(MIN_FRAME)));
+        return;
+    }
     let (min, max) = match grip {
         ViewGrip::Move => {
             let size = f.size.min(area.size());
@@ -443,6 +456,8 @@ fn view_row(
 pub(crate) enum ViewAction {
     /// Place it on this sheet (again, if it is already there).
     Place(SheetId),
+    /// Call out a detail of a view on the sheet.
+    Detail,
     /// Fit scale to frame.
     Fit,
     /// Fill drawing area.
@@ -468,6 +483,8 @@ pub(crate) struct ViewActions {
     pub(crate) place: Option<(SheetId, String, bool)>,
     /// Fit scale to frame and Fill drawing area (a view on a sheet).
     pub(crate) frame: bool,
+    /// Detail view (a view on the sheet shown).
+    pub(crate) detail: bool,
     pub(crate) zoom: bool,
     /// Duplicate with contents (one view picked).
     pub(crate) duplicate: bool,
@@ -494,6 +511,14 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
         if ui.button(text).clicked() {
             chose = Some(ViewAction::Place(*sheet));
         }
+    }
+    if a.detail
+        && ui
+            .button("Detail view")
+            .on_hover_text("Outline part of a view, then place its enlarged detail on the sheet")
+            .clicked()
+    {
+        chose = Some(ViewAction::Detail);
     }
     if a.frame {
         if ui
@@ -542,7 +567,8 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             }
         });
     }
-    let above = a.place.is_some() || a.frame || a.zoom || a.duplicate || !a.moves.is_empty();
+    let above =
+        a.place.is_some() || a.detail || a.frame || a.zoom || a.duplicate || !a.moves.is_empty();
     if above && (a.remove || a.delete.is_some()) {
         ui.separator();
     }
@@ -1608,7 +1634,13 @@ impl DriftApp {
                 }
                 let actions = ViewActions {
                     place: self.place_target(*view),
-                    frame: true,
+                    frame: self
+                        .drawing
+                        .editor
+                        .doc
+                        .view(*view)
+                        .is_none_or(|v| v.detail.is_none()),
+                    detail: shown,
                     zoom: true,
                     duplicate: true,
                     moves: sheets
@@ -1707,6 +1739,11 @@ impl DriftApp {
             ViewAction::Place(sheet) => {
                 self.place_view(sheet, view, None);
                 self.drawing.view.sheet_preview = true;
+            }
+            ViewAction::Detail => {
+                if let Some(id) = on {
+                    self.start_detail(id);
+                }
             }
             ViewAction::Zoom => self.zoom_to_view(view),
             ViewAction::Duplicate => self.duplicate_view(view, on),
@@ -2329,7 +2366,11 @@ impl DriftApp {
             &sheet,
             &paper,
         );
-        if self.sheet_grab_input(ui, &response, rect, id) {
+        if self.sheet_grab_input(ui, &response, rect, id)
+            || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
+            || (self.drawing.view.callout_drag.is_some()
+                && self.callout_input(ui, &response, rect, id, &sheet, &views))
+        {
             self.drawing.view.sheet_anno_hover = None;
         } else if self.sheet_tool() {
             self.drawing.view.sheet_anno_hover = None;
@@ -2337,7 +2378,9 @@ impl DriftApp {
             self.sheet_tool_input(ui, &response, rect, id, &sheet);
         } else if self.sheet_leader_input(ui, &response, rect, id, &layouts) {
             self.drawing.view.sheet_anno_hover = None;
-        } else if !self.sheet_annotation_input(ui, &response, id, &layouts) {
+        } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
+            && !self.callout_input(ui, &response, rect, id, &sheet, &views)
+        {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
         self.view_drop(ui, &response, rect, id);
@@ -2362,7 +2405,8 @@ impl DriftApp {
                 }
             } else {
                 ViewActions {
-                    frame: true,
+                    frame: views[self.current_view(&sheet)].detail.is_none(),
+                    detail: true,
                     zoom: true,
                     duplicate: true,
                     moves: self
@@ -2428,6 +2472,7 @@ impl DriftApp {
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
         self.paint_sheet_tool_hint(&painter, rect);
+        self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
     }
 
@@ -3319,6 +3364,7 @@ impl DriftApp {
                     )
                     .changed();
             });
+            typing |= self.detail_label_row(ui, &mut view);
             theme::row(ui, "Scale", |ui| {
                 self.scale_menu(ui, "sheet_scale", &mut view.scale);
             });

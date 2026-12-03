@@ -1079,6 +1079,15 @@ pub(crate) fn uncropped_sheet(
             only: None,
         };
         view(ed, patterns, painter, &space, &mut d);
+        if v.is_round() {
+            d.push(
+                drift_draft::sheet::FRAME_LAYER,
+                Pen::new(0.0),
+                drift_draft::sheet::round_mask(frame),
+            );
+        }
+        let callouts = ed.doc.detail_callouts(sheet, v.id);
+        drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
     }
     let imperial = !ed.doc.units().length.is_metric();
     drift_draft::sheet::draw_views(sheet, views, imperial, &mut d);

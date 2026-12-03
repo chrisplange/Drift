@@ -3,7 +3,7 @@
 
 use drift_core::PlacedView;
 use drift_core::sheets::scale_label;
-use drift_core::{Bounds, DVec2, FieldSet, Project, Rgb, Sheet, TitleBlock};
+use drift_core::{Bounds, DVec2, DetailShape, FieldSet, Project, Rgb, Sheet, TitleBlock};
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
 
@@ -100,7 +100,16 @@ pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut D
     for (i, view) in views.iter().enumerate() {
         let frame = view.frame.bounds();
         let fills = fills_drawing_area(sheet, frame);
-        if view.border && !fills {
+        if view.border && view.is_round() {
+            d.push(
+                FRAME_LAYER,
+                Pen::new(RULE_PEN).with_color(INK),
+                Prim::Circle {
+                    center: frame.center(),
+                    radius: view.frame.size.x * 0.5,
+                },
+            );
+        } else if view.border && !fills {
             d.rect(FRAME_LAYER, Pen::new(THIN_PEN), frame.min, frame.max);
         }
         if !view.title {
@@ -161,6 +170,97 @@ pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut D
             &format!("Scale {}", scale_label(view.scale, imperial)),
             MUTED,
         );
+    }
+}
+
+/// The height of a detail callout's letter, and the gap between it and its circle (paper mm).
+pub const CALLOUT_HEIGHT: f64 = 3.5;
+const CALLOUT_GAP: f64 = 1.5;
+
+/// A callout on the paper, seen through `view`: its middle, and half its size.
+pub fn callout_box(view: &PlacedView, c: &drift_core::DetailCallout) -> (DVec2, DVec2) {
+    (view.to_paper(c.center), c.half / view.scale)
+}
+
+/// Where a callout's letter goes on the paper: its box, outside the outline.
+pub fn callout_text(view: &PlacedView, c: &drift_core::DetailCallout) -> Bounds {
+    let (center, out) = callout_box(view, c);
+    let dir = DVec2::from_angle(c.angle);
+    // How far the outline is that way.
+    let reach = match c.shape {
+        DetailShape::Circle => out.x,
+        DetailShape::Rectangle => (out / dir.abs().max(DVec2::splat(1e-9))).min_element(),
+    };
+    let half = DVec2::new(
+        styled_width(&c.text, CALLOUT_HEIGHT, TextStyle::BOLD),
+        CALLOUT_HEIGHT,
+    ) * 0.5;
+    let at = center
+        + dir * (reach + CALLOUT_GAP)
+        + half * (dir * std::f64::consts::SQRT_2).clamp(DVec2::NEG_ONE, DVec2::ONE);
+    Bounds {
+        min: at - half,
+        max: at + half,
+    }
+}
+
+/// The outlines of the details called out from `view`, with their letters.
+pub fn draw_callouts(view: &PlacedView, callouts: &[drift_core::DetailCallout], d: &mut Drawing) {
+    for c in callouts {
+        let (center, half) = callout_box(view, c);
+        let pen = Pen::new(RULE_PEN).with_color(INK);
+        match c.shape {
+            DetailShape::Circle => d.push(
+                FRAME_LAYER,
+                pen,
+                Prim::Circle {
+                    center,
+                    radius: half.x,
+                },
+            ),
+            DetailShape::Rectangle => d.rect(FRAME_LAYER, pen, center - half, center + half),
+        }
+        let text = callout_text(view, c);
+        d.styled_text(
+            FRAME_LAYER,
+            Pen::new(TEXT_PEN).with_color(INK),
+            DVec2::new(text.center().x, text.min.y),
+            CALLOUT_HEIGHT,
+            Align::Center,
+            TextStyle::BOLD,
+            c.text.clone(),
+        );
+    }
+}
+
+/// A patch of paper over a frame's corners, outside the circle in it: what makes a
+/// detail view round.
+pub fn round_mask(frame: Bounds) -> Prim {
+    const N: usize = 128;
+    let (c, r) = (frame.center(), frame.size().x * 0.5);
+    let step = std::f64::consts::TAU / N as f64;
+    let circle: Vec<DVec2> = (0..N)
+        .map(|k| c + DVec2::from_angle(k as f64 * step) * r)
+        .collect();
+    // (A little over the frame, so a line along its edge is under the patch too.)
+    let h = r + 0.1;
+    // Where a ray through each circle point leaves the square.
+    let square: Vec<DVec2> = (0..N)
+        .map(|k| {
+            let u = DVec2::from_angle(k as f64 * step);
+            c + u * (h / u.abs().max_element())
+        })
+        .collect();
+    let mut triangles = Vec::with_capacity(2 * N);
+    for k in 0..N {
+        let j = (k + 1) % N;
+        triangles.push([circle[k], square[k], square[j]]);
+        triangles.push([circle[k], square[j], circle[j]]);
+    }
+    Prim::Fill {
+        rings: vec![square, circle],
+        triangles,
+        mask: true,
     }
 }
 

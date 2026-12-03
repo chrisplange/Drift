@@ -67,8 +67,8 @@ pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, Sket
 pub use shared::Shared;
 pub use sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, Tie};
 pub use sheets::{
-    FieldSet, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, TitleBlock,
-    TitleFields, View, ViewFrame, ViewId, Viewport,
+    Detail, DetailCallout, DetailShape, FieldSet, PaperSize, PlacedView, Project, Revision, Sheet,
+    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};

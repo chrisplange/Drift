@@ -8,6 +8,7 @@ mod context_ui;
 pub(crate) mod crosshair;
 #[cfg(feature = "demo")]
 pub(crate) mod demo_ui;
+pub(crate) mod detail_ui;
 pub(crate) mod dialogs;
 pub(crate) mod dim_align;
 pub(crate) mod dock_ui;

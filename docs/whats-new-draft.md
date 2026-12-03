@@ -1,3 +1,103 @@
+# What's new in Beta 1.9
+
+Beta 1.9's notes (Beta 1.8's are below). Drawings saved by this version are file format 49.
+Older drawings open as before, but **Beta 1.8 and earlier can't open a drawing saved by this
+version**: they ask you to update Drift. Keep a copy saved from Beta 1.8 if you need to go back.
+
+## Parametric blocks
+
+- **Make block keeps how the shape behaves.** Curves with relations or dimensions become a
+  parametric block: it keeps them and the variables they use. Each copy can take values of its
+  own in the **Inspector**, under **Values**. A value the block can't take is refused.
+- **Name a value by typing.** Type a new name (say `Width`) into a dimension and it becomes a
+  variable.
+- **Types.** A type is a named set of values, such as a bed's Queen. Pick one from the
+  **Type** field in the Inspector, the chip beside the copies, or Alt+T; the canvas shows each
+  before you choose. **Edit types…** (Shift+Alt+T) shows every type in a table. While placing,
+  Space steps through them.
+- **Furniture and lighting in the library are parametric:** one block a family, the standard
+  US and metric sizes as its types, and any other size typed on a copy.
+- **Restaurant dining tables** replace the residential ones, in US sizes, with a new 20 × 22
+  chair. **Overhang** tucks the chairs under the table.
+- **Dimension to block copies.** Dimension picks a copy's points and curves, in the model and
+  on sheets. These are reference dimensions, and follow the copy and edits to its block.
+- **A right-click ends block placement.**
+- **The Blocks panel is New block and the library.** It no longer lists the drawing's own
+  blocks: rename one, set its base point or pick all its copies in the Inspector, with a copy
+  picked. To place one again, duplicate a copy.
+
+<!-- PRs: parametric blocks (#609), library (#611, #621, #622, #625), block dimensions (#623) -->
+
+## Sheets
+
+- **Detail views (Shift+V).** Draw a circle or box round part of a view, then click where its
+  enlarged detail goes. The outline and letter follow what the detail shows.
+- **Type in the title block.** Click text in the title block, revision table or a view title
+  and type there. Tab goes to the next field and Esc puts the old text back. The sheet count
+  and detail letters can't be typed in place.
+- **Pick sheet notes and dimensions together,** and with views, to move, nudge, copy, paste or
+  delete. A note whose leaders all point into moved views goes with them.
+- **Leaders on a sheet note:** add, re-attach, reshape or delete one.
+- **Dimensions stop at a view's crop** with a break mark.
+- **Duplicate with contents** copies a view and everything in it in one step.
+- **A view's frame shows only on hover** or when picked, and a round detail's is a circle.
+- Long sheet and view names end in "…", with the full name in a tooltip.
+
+<!-- PRs: detail views (#624), fields in place, view bounds (#626), sheet annotations (#620), duplicate view (#574), long names (#575) -->
+
+## Colors, hatches and fills
+
+- **A new color picker:** a large preview, HSL, RGB and OKLCH sliders, an eyedropper, and swatch
+  groups (Tailwind, Material, Apple, RAL Classic, AutoCAD's index and your own).
+- **A pattern library:** 102 patterns in six sections, some with true curves, and every finish
+  at its real size. Browse swatches, search, and keep **Favorites**.
+- **Tile, plank and brick made to size,** with the joint and layout you set, a count of whole
+  and cut pieces, and the smallest cut.
+- **Paper fill,** beside Solid and Hatch, hides what it covers: the background's color on
+  screen, white in print.
+- **A lost fill keeps its last shape** when the drawing is saved and reopened.
+- A hole in nested circles and ellipses goes to the right shape.
+
+<!-- PRs: colour picker (#590, #626), patterns (#565), paper fill (#625), lost fill (#560), holes (#577) -->
+
+## Walls and doors
+
+- **Temporary dimensions on the wall segment you click:** its length, the distance to the walls
+  either side, and the thickness.
+- **Type a door or window's width and offset** on the canvas: double-click either label.
+- **Doors stay put when a wall end moves,** and moving a door can't break its wall.
+- **Door jambs** are drawn with the door. Set their width and depth in the Inspector.
+
+<!-- PRs: walls and doors (#591, #616, #619), jambs (#586) -->
+
+## Drawing and dimensions
+
+- **Swap dimensions.** When a new dimension would over-define the sketch, **Swap** makes it
+  drive and turns the one in its way into a reference, in one undo step.
+- **A typed size keeps the radii it doesn't name.**
+- **Drags don't flip lines.** A drag stops at the last valid shape instead of turning a held line
+  or arc round, and a **G** move is confirmed where its preview was.
+- **A Ctrl box toggles** what's in it. Shift still adds.
+- **Bold and italic texts:** Ctrl+B and Ctrl+I, or the Inspector.
+- **Mirror:** click a vertex to start a temporary axis.
+- **Scrolling on Automatic** no longer takes a fast mouse wheel for a touchpad.
+- **Switching construction on or off** keeps the shape you're drawing and the pointer.
+- Values no longer show noise such as `46.00000000000001 in`.
+- New layers take a name no layer has.
+
+<!-- PRs: swap (#569), typed size (#570), drags (#561, #603), Ctrl box (#617), bold and italic (#579), mirror, scrolling, construction (#626), decimals (#618), layer names (#627) -->
+
+## Files, the AI link and the look
+
+- **Four crashes on damaged input are fixed.**
+- **Imported texts with no size are skipped** and counted in the import report. Before, they
+  could stop a saved drawing from opening again.
+- **AI link:** it makes and changes parametric blocks and their types, and dimensions the gap
+  between two parallel lines.
+- **A new logo:** an open D, and a Drift wordmark on the start screen and in About.
+
+<!-- PRs: hostile inputs (#585), imported texts (#580), AI link (#566, #609, #611), logo (#563, #564, #567) -->
+
 # What's new in Beta 1.8
 
 Beta 1.8's notes. Beta 1.7 was not published, so this release also brings everything in

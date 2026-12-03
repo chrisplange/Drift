@@ -309,6 +309,13 @@ impl DriftApp {
                 let refs = self.picked_annotations();
                 self.set_annotations_shown(&refs, None, Some(false), now);
             }
+            Command::Cut | Command::Copy if self.drawing.view.sheet_preview => {
+                self.copy_on_sheet(ctx, command == Command::Cut);
+            }
+            Command::Paste | Command::PasteInPlace if self.drawing.view.sheet_preview => {
+                self.paste_on_sheet(ctx, None, command == Command::PasteInPlace);
+            }
+            Command::Duplicate if self.drawing.view.sheet_preview => self.duplicate_on_sheet(ctx),
             Command::Cut => self.cut(ctx),
             Command::Copy => self.copy(ctx),
             Command::Paste => self.paste_copied(false, now),

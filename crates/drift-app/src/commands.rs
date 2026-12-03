@@ -327,6 +327,8 @@ pub(crate) enum When {
     Selection,
     /// Geometry picked.
     Curves,
+    /// Something Duplicate copies: geometry, or on a sheet its notes and dimensions.
+    Duplicable,
     /// Geometry picked, or a drawing tool in hand (it then draws construction geometry).
     ConstructionTarget,
     TwoCurves,
@@ -375,6 +377,13 @@ impl When {
         let selection = curves || !ed.selected_instances.is_empty();
         match self {
             When::Always => true,
+            When::Duplicable if app.drawing.view.sheet_preview => {
+                !app.picked_sheet_annotations().is_empty()
+            }
+            When::Duplicable => selection,
+            When::Picked if app.drawing.view.sheet_preview => {
+                !app.picked_sheet_annotations().is_empty()
+            }
             When::Picked => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,
@@ -384,6 +393,9 @@ impl When {
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
             When::TypedCopies => ed.picked_parametric_block().is_some(),
+            When::Clipboard if app.drawing.view.sheet_preview => {
+                app.drawing.view.sheet_clipboard.is_some()
+            }
             When::Clipboard => app.clipboard.is_some(),
             When::CanUndo => ed.history.can_undo(),
             When::CanRedo => ed.history.can_redo(),
@@ -427,7 +439,7 @@ impl When {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             When::Always | When::Debug | When::Desktop => "",
-            When::Picked | When::Selection => "Pick something first",
+            When::Picked | When::Duplicable | When::Selection => "Pick something first",
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
             When::TwoCurves => "Pick two or more curves",
@@ -1197,7 +1209,7 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[shift(Key::D)] })
         .guard(Guard::Idle)
-        .when(When::Selection)
+        .when(When::Duplicable)
         .repeat(true)
         .aliases(&["COPY", "CO", "CP"]),
         Spec::new(

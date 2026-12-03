@@ -927,3 +927,467 @@ fn snapping_through_a_view_keeps_to_the_snap_kinds() {
     let s = snap_at(&mut h, V(200.0, 150.2)).expect("a snap");
     assert_eq!(s.kind, SnapKind::OnCurve, "the line itself, not its middle");
 }
+
+/// A note at `at`, put on the plan's sheet.
+fn add_note(h: &mut Harness<'_, DriftApp>, p: &Plan, at: DVec2) -> SheetAnnotationId {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let id = ed
+        .doc
+        .add_sheet_annotation(p.sheet, SheetAnnotation::note("SEE A", at))
+        .unwrap();
+    ed.commit("Note");
+    h.run();
+    h.run();
+    id
+}
+
+fn add_dimension(h: &mut Harness<'_, DriftApp>, p: &Plan) -> SheetAnnotationId {
+    h.state_mut().set_tool(ToolKind::Dimension);
+    h.run();
+    click_paper(h, V(170.0, 150.0));
+    click_paper(h, V(200.0, 135.0));
+    h.state_mut().set_tool(ToolKind::Select);
+    h.state_mut().pick_sheet_annotation(None);
+    h.run();
+    annotations(h, p.sheet)
+        .into_iter()
+        .find(|(_, a)| matches!(a, SheetAnnotation::Dimension { .. }))
+        .expect("made")
+        .0
+}
+
+fn note_at(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> DVec2 {
+    match h.state().drawing.editor.doc.sheet_annotation(p.sheet, id) {
+        Some(SheetAnnotation::Note { at, .. }) => *at,
+        other => panic!("not a note: {other:?}"),
+    }
+}
+
+fn view_at(h: &Harness<'_, DriftApp>, p: &Plan) -> DVec2 {
+    h.state()
+        .drawing
+        .editor
+        .doc
+        .sheet(p.sheet)
+        .unwrap()
+        .viewports[0]
+        .at
+}
+
+fn shift_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    button(h, at, true);
+    h.run();
+    button(h, at, false);
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+}
+
+#[test]
+fn the_sheet_tools_light_what_a_click_would_pick_in_the_view() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    for tool in [ToolKind::Note, ToolKind::Dimension] {
+        h.state_mut().set_tool(tool);
+        let on = on_paper(&h, V(170.0, 150.0));
+        h.hover_at(on);
+        h.run();
+        assert_eq!(h.state().drawing.editor.hovered, Some(p.line), "{tool:?}");
+        save_png(&format!("drift_ui_sheet_hover_{tool:?}.png"), &mut h);
+        let off = on_paper(&h, V(60.0, 40.0));
+        h.hover_at(off);
+        h.run();
+        if tool == ToolKind::Note {
+            assert_eq!(h.state().drawing.editor.hovered, None);
+        }
+    }
+}
+
+#[test]
+fn a_picked_sheet_dimension_names_the_geometry_it_lights() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let dim = add_dimension(&mut h, &p);
+    let a = annotations(&h, p.sheet)
+        .into_iter()
+        .find(|(id, _)| *id == dim)
+        .unwrap()
+        .1;
+    assert!(!crate::app::sheet_annot_ui::tied_geometry(&a).is_empty());
+    let at = text_of(&h, p.sheet, dim);
+    click(&mut h, at);
+    save_png("drift_ui_sheet_dim_lights.png", &mut h);
+}
+
+#[test]
+fn a_note_picked_with_a_view_moves_with_it_and_alone_it_stays() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let note = add_note(&mut h, &p, V(100.0, 60.0));
+    let dim = add_dimension(&mut h, &p);
+    let label = |h: &Harness<'_, DriftApp>| match h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .sheet_annotation(p.sheet, dim)
+    {
+        Some(SheetAnnotation::Dimension { label, .. }) => *label,
+        _ => panic!("a dimension"),
+    };
+    let was_label = label(&h);
+    let view = on_paper(&h, V(230.0, 160.0));
+    click(&mut h, view);
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    let (was_view, was_note) = (view_at(&h, &p), note_at(&h, &p, note));
+    // Alone: the note stays.
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    assert_eq!(view_at(&h, &p), was_view - V(1.0, 0.0));
+    assert_eq!(note_at(&h, &p, note), was_note);
+    // With the note and dimension: they go along, the dimension only with its view.
+    for id in [note, dim] {
+        let at = text_of(&h, p.sheet, id);
+        shift_click(&mut h, at);
+    }
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert_eq!(h.state().picked_sheet_annotations(), [note, dim].into());
+    let before = depth(&h);
+    let (view0, note0) = (view_at(&h, &p), note_at(&h, &p, note));
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(view_at(&h, &p), view0 + V(0.0, 1.0));
+    assert_eq!(note_at(&h, &p, note), note0 + V(0.0, 1.0));
+    assert_eq!(label(&h), was_label, "it follows its view already");
+    assert_eq!(depth(&h), before + 1);
+    // Dragged by the view, and then by the note.
+    let zoom = h.state().drawing.view.preview.zoom;
+    let grabs = [
+        on_paper(&h, V(230.0, 160.0)),
+        text_of(&h, p.sheet, note) + egui::vec2(-8.0 * zoom, 0.0),
+    ];
+    for from in grabs {
+        let (v, n) = (view_at(&h, &p), note_at(&h, &p, note));
+        drag(&mut h, from, from + egui::vec2(-8.0 * zoom, 0.0));
+        let (dv, dn) = (view_at(&h, &p) - v, note_at(&h, &p, note) - n);
+        assert!(dv.x < -4.0, "{dv}");
+        assert!(dv.distance(dn) < 1e-6, "{dv} {dn}");
+        assert_eq!(h.state().picked_sheet_annotations(), [note, dim].into());
+    }
+    // A plain click on the view picks it alone.
+    let v = on_paper(&h, view_at(&h, &p) + V(30.0, 10.0));
+    click(&mut h, v);
+    assert!(h.state().picked_sheet_annotations().is_empty());
+    // Ctrl+A, Delete: all of it, one step.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    assert_eq!(h.state().picked_sheet_annotations().len(), 2);
+    let before = depth(&h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(annotations(&h, p.sheet).is_empty());
+    assert_eq!(depth(&h), before + 1);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(annotations(&h, p.sheet).len(), 2);
+}
+
+#[test]
+fn a_box_picks_notes_as_well_as_views() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let note = add_note(&mut h, &p, V(60.0, 40.0));
+    let (a, b) = (on_paper(&h, V(30.0, 55.0)), on_paper(&h, V(90.0, 25.0)));
+    drag(&mut h, a, b);
+    assert_eq!(h.state().picked_sheet_annotations(), [note].into());
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, note)));
+}
+
+#[test]
+fn sheet_annotations_are_duplicated_copied_cut_and_pasted() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let note = add_note(&mut h, &p, V(100.0, 60.0));
+    let dim = add_dimension(&mut h, &p);
+    // Shift+D holds a copy; nothing is in the drawing until the click. Esc lets it go.
+    let at = text_of(&h, p.sheet, note);
+    click(&mut h, at);
+    let before = depth(&h);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::D);
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_some());
+    assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+    assert_eq!(annotations(&h, p.sheet).len(), 2);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    assert_eq!(depth(&h), before);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::D);
+    h.run();
+    let to = at + egui::vec2(0.0, -40.0);
+    click(&mut h, to);
+    let copy = h.state().picked_sheet_annotation().expect("picked").1;
+    assert_ne!(copy, note);
+    assert!(note_at(&h, &p, copy).y > 61.0);
+    assert_eq!(note_at(&h, &p, note), V(100.0, 60.0));
+    assert_eq!(depth(&h), before + 1);
+    // Copy and paste a dimension: it still measures, its label where it was put.
+    let at = text_of(&h, p.sheet, dim);
+    click(&mut h, at);
+    h.event(Event::Copy);
+    h.run();
+    h.event(Event::Paste("Drift sheet dimension".into()));
+    h.run();
+    let to = on_paper(&h, V(200.0, 120.0));
+    click(&mut h, to);
+    let pasted = h.state().picked_sheet_annotation().expect("picked").1;
+    let SheetAnnotation::Dimension { port, label, .. } = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .sheet_annotation(p.sheet, pasted)
+        .unwrap()
+        .clone()
+    else {
+        panic!("a dimension")
+    };
+    let sheet = h.state().drawing.editor.doc.sheet(p.sheet).unwrap();
+    assert_eq!(sheet.viewports[0].id, Some(port));
+    assert!((label.unwrap().y + 30.0).abs() < 4.0, "{label:?}");
+    // Other text on the clipboard isn't mistaken for it.
+    h.event(Event::Paste("something else".into()));
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    // Cut takes it away; paste in place puts it back where it was.
+    h.event(Event::Cut);
+    h.run();
+    assert_eq!(annotations(&h, p.sheet).len(), 3);
+    let ctx = h.ctx.clone();
+    h.state_mut().paste_on_sheet(&ctx, None, true);
+    h.run();
+    assert_eq!(annotations(&h, p.sheet).len(), 4);
+}
+
+#[test]
+fn a_note_with_a_leader_into_a_view_follows_when_the_view_is_moved() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let free = add_note(&mut h, &p, V(100.0, 60.0));
+    let tied = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let port = ed.doc.tie_viewport(p.sheet, 0).unwrap();
+        let mut note = SheetAnnotation::note("EDGE", V(120.0, 230.0));
+        if let SheetAnnotation::Note { leaders, .. } = &mut note {
+            leaders.push(drift_core::SheetLeader::through(
+                port,
+                drift_core::Anchor::Curve {
+                    curve: p.line,
+                    t: 0.5,
+                },
+            ));
+        }
+        let id = ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+        ed.commit("Note");
+        id
+    };
+    h.run();
+    h.run();
+    let (v, t) = (view_at(&h, &p), note_at(&h, &p, tied));
+    let before = depth(&h);
+    let zoom = h.state().drawing.view.preview.zoom;
+    let from = on_paper(&h, V(230.0, 160.0));
+    drag(&mut h, from, from + egui::vec2(-10.0 * zoom, 0.0));
+    let moved = view_at(&h, &p) - v;
+    assert!(moved.x < -5.0, "{moved}");
+    assert!((note_at(&h, &p, tied) - t).distance(moved) < 1e-6);
+    assert_eq!(note_at(&h, &p, free), V(100.0, 60.0), "a free note stays");
+    assert_eq!(depth(&h), before + 1);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(note_at(&h, &p, tied), t);
+    assert_eq!(view_at(&h, &p), v);
+}
+
+/// The leaders of note `id`.
+fn leaders(
+    h: &Harness<'_, DriftApp>,
+    p: &Plan,
+    id: SheetAnnotationId,
+) -> Vec<drift_core::SheetLeader> {
+    match h.state().drawing.editor.doc.sheet_annotation(p.sheet, id) {
+        Some(SheetAnnotation::Note { leaders, .. }) => leaders.clone(),
+        other => panic!("not a note: {other:?}"),
+    }
+}
+
+#[test]
+fn a_blocks_curve_lights_in_a_view_and_a_leader_attaches_to_it() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    {
+        // A copy of a block: one line 300 mm above the plan's (30 mm up the paper).
+        let ed = &mut h.state_mut().drawing.editor;
+        let a = ed.doc.add_point(V(0.0, 300.0));
+        let b = ed.doc.add_point(V(1000.0, 300.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        ed.sync();
+        ed.selection = [line].into_iter().collect();
+        ed.make_block("Bar").unwrap();
+        assert!(ed.doc.get(line).is_none());
+    }
+    h.run();
+    h.state_mut().set_tool(ToolKind::Note);
+    let on = on_paper(&h, V(190.0, 180.0));
+    h.hover_at(on);
+    h.run();
+    assert!(h.state().tool.sheet_hover_shape().is_some());
+    let accent = crate::theme::accent(h.ctx.theme() == egui::Theme::Dark);
+    let image = h.render().expect("an image");
+    let scale = h.ctx.pixels_per_point();
+    let probe = on_paper(&h, V(165.0, 180.0));
+    let near = (-3..=3).any(|dy| {
+        let px = image.get_pixel(
+            (probe.x * scale) as u32,
+            ((probe.y * scale) as i32 + dy) as u32,
+        );
+        (0..3).all(|i| px.0[i].abs_diff(accent.to_array()[i]) < 40)
+    });
+    assert!(near, "the block's line is drawn in the accent");
+    save_png("drift_ui_sheet_hover_block.png", &mut h);
+    click(&mut h, on);
+    assert!(h.state().tool.is_busy(), "a leader is started on it");
+    click_paper(&mut h, V(190.0, 220.0));
+    let id = h.state().picked_sheet_annotation().expect("placed").1;
+    let l = leaders(&h, &p, id)[0];
+    assert_eq!(l.port, Some(p.port));
+    let drift_core::Anchor::Free(at) = l.leader.to else {
+        panic!("{l:?}")
+    };
+    assert!((at.y - 300.0).abs() < 1e-6, "on the block's line: {at}");
+}
+
+#[test]
+fn a_sheet_notes_leaders_are_added_re_attached_and_removed() {
+    use drift_core::Anchor;
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = add_note(&mut h, &p, V(200.0, 230.0));
+    h.run();
+    let text = text_of(&h, p.sheet, id);
+    click(&mut h, text);
+    let plus = {
+        let app = h.state();
+        let sheet = app.drawing.editor.doc.sheet(p.sheet).unwrap().clone();
+        let layouts = app.sheet_layouts(&h.ctx, &sheet);
+        let crate::sheet_notes::SheetShape::Note(n) = &layouts[0].shape else {
+            panic!("a note")
+        };
+        crate::app::note_ui::note_layout_grips(n)
+            .into_iter()
+            .find(|(_, g)| matches!(g, crate::app::note_ui::LeaderGrip::New(_)))
+            .expect("a +")
+            .0
+    };
+    // Dragged from the +: a leader to the line, through the view.
+    let before = depth(&h);
+    let on_line = on_paper(&h, V(170.0, 150.0));
+    h.hover_at(plus);
+    h.run();
+    button(&h, plus, true);
+    h.run();
+    for at in [plus + (on_line - plus) * 0.5, on_line] {
+        h.hover_at(at);
+        h.run();
+    }
+    save_png("drift_ui_sheet_leader_drag.png", &mut h);
+    button(&h, on_line, false);
+    h.run();
+    let l = leaders(&h, &p, id);
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].port, Some(p.port));
+    assert_eq!(l[0].leader.to.entity(), Some(p.line));
+    assert_eq!(depth(&h), before + 1);
+    assert_eq!(note_at(&h, &p, id), V(200.0, 230.0), "the text stays");
+
+    // Add leader in the Inspector, then a click on the line's end.
+    h.get_by_label("Add leader").click();
+    h.run();
+    click_paper(&mut h, V(250.0, 150.0));
+    let l = leaders(&h, &p, id);
+    assert_eq!(l.len(), 2);
+    assert_eq!(l[1].leader.to, Anchor::Point(p.b));
+    save_png("drift_ui_sheet_leader_grips.png", &mut h);
+
+    // The second's end is dragged to the other end of the line; off the view, to the paper.
+    let (from, to) = (on_paper(&h, V(250.0, 150.0)), on_paper(&h, V(150.0, 150.0)));
+    drag(&mut h, from, to);
+    assert_eq!(leaders(&h, &p, id)[1].leader.to, Anchor::Point(p.a));
+    let from = on_paper(&h, V(150.0, 150.0));
+    let to = on_paper(&h, V(60.0, 40.0));
+    drag(&mut h, from, to);
+    let l = leaders(&h, &p, id)[1];
+    assert_eq!(l.port, None);
+    assert!(matches!(l.leader.to, Anchor::Free(at) if at.distance(V(60.0, 40.0)) < 0.5));
+
+    // Aimed, then Esc: nothing changes and the note stays picked.
+    let before = depth(&h);
+    h.get_by_label("Add leader").click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.view.sheet_leader_aim.is_none());
+    assert_eq!(h.state().picked_sheet_note(), Some((p.sheet, id)));
+    assert_eq!(depth(&h), before);
+
+    // A leader clicked and deleted: the note and its other leader stay.
+    let on = on_paper(&h, V(60.0, 40.0).lerp(V(200.0, 230.0), 0.3));
+    let tip = on_paper(&h, V(60.0, 40.0));
+    click(&mut h, on);
+    if h.state().picked_sheet_leader().is_none() {
+        // (The leader lands at the text's edge, so its middle isn't quite that line's.)
+        let again = on_paper(&h, V(200.0, 230.0));
+        click(&mut h, again);
+        click(&mut h, tip);
+    }
+    assert_eq!(h.state().picked_sheet_leader(), Some((p.sheet, id, 1)));
+    h.key_press(Key::Delete);
+    h.run();
+    let l = leaders(&h, &p, id);
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].leader.to.entity(), Some(p.line));
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(leaders(&h, &p, id).len(), 2);
+    // With no leader picked, Delete takes the note.
+    let text = text_of(&h, p.sheet, id);
+    click(&mut h, text);
+    assert!(h.state().picked_sheet_leader().is_none());
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(annotations(&h, p.sheet).is_empty());
+}
+
+#[test]
+fn a_sheet_dimension_stops_at_its_views_border_with_a_break_mark() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let dim = add_dimension(&mut h, &p);
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let mut v = doc.view(p.view).unwrap().clone();
+    v.center = V(250.0, 0.0);
+    v.size = V(700.0, 600.0);
+    doc.set_view(p.view, v);
+    h.run();
+    h.run();
+    let app = h.state();
+    let sheet = app.drawing.editor.doc.sheet(p.sheet).unwrap().clone();
+    let layouts = app.sheet_layouts(&h.ctx, &sheet);
+    let l = layouts.iter().find(|l| l.id == dim).expect("drawn");
+    let crate::sheet_notes::SheetShape::Dimension(d) = &l.shape else {
+        panic!("a dimension")
+    };
+    assert_eq!(d.cut, [false, true]);
+    // Still picked by its label.
+    let at = text_of(&h, p.sheet, dim);
+    click(&mut h, at);
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, dim)));
+    click_paper(&mut h, V(60.0, 40.0));
+    save_png("drift_ui_sheet_dim_cut.png", &mut h);
+}

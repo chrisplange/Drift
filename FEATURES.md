@@ -111,6 +111,9 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Sheet editor and preview. `crates/drift-app/src/app/sheet_editor.rs`
 - Leave items off sheets. `crates/drift-app/src/app/visibility_ui.rs`
 - Notes, leaders and reference dimensions on a sheet (paper space), tied to the model through a view. `crates/drift-core/src/sheet_annotations.rs`
+- Sheet notes and dimensions picked together and with views (Shift/Ctrl-click, box, Select all): moved, nudged, deleted, copied, cut, pasted (Ctrl+V to the pointer, Ctrl+Shift+V in place, other sheets too) and duplicated (Shift+D). A note whose leaders all point into moved views goes with them. Nothing is pasted into another drawing. `crates/drift-app/src/app/sheet_select.rs`, `crates/drift-edit/src/sheet_copies.rs`
+- A sheet note's leaders: add (a "+" beside the text, Add leader), re-attach (drag the end, Re-attach) to geometry in any view, a block copy's curves or the paper, shape, and delete one; pasted into another view they point at what is there. A leader on a block copy keeps its spot in the model, not the copy. `crates/drift-app/src/app/sheet_leaders.rs`, `crates/drift-edit/src/sheet_leaders.rs`
+- A sheet dimension whose measured end a view crops away stops at the view's frame with a break mark; angles aren't cut. `crates/drift-app/src/dim_crop.rs`
 - Move or copy the model's notes and dimensions onto a sheet. `crates/drift-edit/src/sheet_annotations.rs`
 - Page frame. `crates/drift-draft/src/page.rs`
 

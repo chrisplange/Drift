@@ -95,6 +95,86 @@ pub(crate) enum LeaderGrip {
 /// How far a "+" grip sits from the side of a note's text (points).
 const PLUS_OUT: f32 = 14.0;
 
+/// The grips of a note laid out on screen.
+pub(crate) fn note_layout_grips(l: &NoteLayout) -> Vec<(egui::Pos2, LeaderGrip)> {
+    let mut grips = Vec::new();
+    for (k, leader) in l.leaders.iter().enumerate() {
+        if let Some(tip) = leader.points.first() {
+            grips.push((*tip, LeaderGrip::Tip(k)));
+        }
+        if let Some(bend) = leader.bend {
+            grips.push((bend, LeaderGrip::Bend(k)));
+        }
+        if let Some(at) = leader.shoulder {
+            grips.push((at, LeaderGrip::Shoulder(k)));
+        }
+        if let Some((mid, _)) = leader.curve {
+            grips.push((mid, LeaderGrip::Curve(k)));
+        }
+    }
+    if let Some(t) = &l.text {
+        // Off the text's top corners, clear of where leaders land.
+        for x in [t.rect.left() - PLUS_OUT, t.rect.right() + PLUS_OUT] {
+            let at = egui::pos2(x, t.rect.top() - PLUS_OUT * 0.6);
+            grips.push((at, LeaderGrip::New(at)));
+        }
+    }
+    grips
+}
+
+/// A note's grips.
+pub(crate) fn paint_grips(painter: &egui::Painter, grips: &[(egui::Pos2, LeaderGrip)], dark: bool) {
+    let colors = annotations::AnnotationColors::new(dark);
+    let accent = theme::accent(dark);
+    for &(at, grip) in grips {
+        match grip {
+            LeaderGrip::Tip(_) => {
+                let r = egui::Rect::from_center_size(at, egui::Vec2::splat(7.0));
+                painter.rect_filled(r, 1.0, colors.text_background);
+                painter.rect_stroke(
+                    r,
+                    1.0,
+                    egui::Stroke::new(1.2, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            LeaderGrip::Bend(_) | LeaderGrip::Curve(_) => {
+                painter.circle(
+                    at,
+                    3.5,
+                    colors.text_background,
+                    egui::Stroke::new(1.2, accent),
+                );
+            }
+            LeaderGrip::Shoulder(_) => {
+                // A small diamond: it slides along the text's line.
+                let d = 4.0;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        at + egui::vec2(0.0, -d),
+                        at + egui::vec2(d, 0.0),
+                        at + egui::vec2(0.0, d),
+                        at + egui::vec2(-d, 0.0),
+                    ],
+                    colors.text_background,
+                    egui::Stroke::new(1.2, accent),
+                ));
+            }
+            LeaderGrip::New(_) => {
+                painter.circle(
+                    at,
+                    6.0,
+                    colors.text_background,
+                    egui::Stroke::new(1.2, accent),
+                );
+                let s = egui::Stroke::new(1.4, accent);
+                painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], s);
+                painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], s);
+            }
+        }
+    }
+}
+
 /// A mark's label and the sheet it refers to.
 /// A section or elevation mark's label, and the view it points at or the sheet it names.
 fn mark_fields(
@@ -312,32 +392,11 @@ impl DriftApp {
         ) {
             return Vec::new();
         }
-        let Some(l) = layouts.iter().find(|l| l.id == id) else {
-            return Vec::new();
-        };
-        let mut grips = Vec::new();
-        for (k, leader) in l.leaders.iter().enumerate() {
-            if let Some(tip) = leader.points.first() {
-                grips.push((*tip, LeaderGrip::Tip(k)));
-            }
-            if let Some(bend) = leader.bend {
-                grips.push((bend, LeaderGrip::Bend(k)));
-            }
-            if let Some(at) = leader.shoulder {
-                grips.push((at, LeaderGrip::Shoulder(k)));
-            }
-            if let Some((mid, _)) = leader.curve {
-                grips.push((mid, LeaderGrip::Curve(k)));
-            }
-        }
-        if let Some(t) = &l.text {
-            // Off the text's top corners, clear of where leaders land.
-            for x in [t.rect.left() - PLUS_OUT, t.rect.right() + PLUS_OUT] {
-                let at = egui::pos2(x, t.rect.top() - PLUS_OUT * 0.6);
-                grips.push((at, LeaderGrip::New(at)));
-            }
-        }
-        grips
+        layouts
+            .iter()
+            .find(|l| l.id == id)
+            .map(note_layout_grips)
+            .unwrap_or_default()
     }
 
     /// Where a leader dropped at `pos` points: a snapped point, a spot on a curve, or free.
@@ -617,55 +676,8 @@ impl DriftApp {
         layouts: &[NoteLayout],
         dark: bool,
     ) {
-        let colors = annotations::AnnotationColors::new(dark);
         let accent = theme::accent(dark);
-        for (at, grip) in self.note_grips(layouts) {
-            match grip {
-                LeaderGrip::Tip(_) => {
-                    let r = egui::Rect::from_center_size(at, egui::Vec2::splat(7.0));
-                    painter.rect_filled(r, 1.0, colors.text_background);
-                    painter.rect_stroke(
-                        r,
-                        1.0,
-                        egui::Stroke::new(1.2, accent),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                LeaderGrip::Bend(_) | LeaderGrip::Curve(_) => {
-                    painter.circle(
-                        at,
-                        3.5,
-                        colors.text_background,
-                        egui::Stroke::new(1.2, accent),
-                    );
-                }
-                LeaderGrip::Shoulder(_) => {
-                    // A small diamond: it slides along the text's line.
-                    let d = 4.0;
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![
-                            at + egui::vec2(0.0, -d),
-                            at + egui::vec2(d, 0.0),
-                            at + egui::vec2(0.0, d),
-                            at + egui::vec2(-d, 0.0),
-                        ],
-                        colors.text_background,
-                        egui::Stroke::new(1.2, accent),
-                    ));
-                }
-                LeaderGrip::New(_) => {
-                    painter.circle(
-                        at,
-                        6.0,
-                        colors.text_background,
-                        egui::Stroke::new(1.2, accent),
-                    );
-                    let s = egui::Stroke::new(1.4, accent);
-                    painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], s);
-                    painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], s);
-                }
-            }
-        }
+        paint_grips(painter, &self.note_grips(layouts), dark);
         if let Some((_, LeaderGrip::New(from))) = self.drawing.leader_grip
             && let Some(to) = painter.ctx().input(|i| i.pointer.latest_pos())
         {

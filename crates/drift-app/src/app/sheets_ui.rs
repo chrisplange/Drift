@@ -84,11 +84,13 @@ pub(crate) struct ViewDrag {
     from: egui::Pos2,
     /// The other picked views moving with it (by index, as they were).
     group: Vec<(usize, PlacedView)>,
+    /// The picked annotations moving with it.
+    annos: Vec<crate::app::sheet_select::AnnoMove>,
 }
 
 /// How far `paper` may move views whose frames span `frames` and keep them all inside the
 /// sheet's drawing area (a set wider than the area keeps to its lower side).
-fn contain_set(frames: drift_core::Bounds, sheet: &Sheet, paper: DVec2) -> DVec2 {
+pub(crate) fn contain_set(frames: drift_core::Bounds, sheet: &Sheet, paper: DVec2) -> DVec2 {
     let area = drift_draft::sheet::drawing_area(sheet);
     let mut paper = paper;
     for k in 0..2 {
@@ -2327,11 +2329,16 @@ impl DriftApp {
             &sheet,
             &paper,
         );
-        if self.sheet_tool() {
+        if self.sheet_grab_input(ui, &response, rect, id) {
             self.drawing.view.sheet_anno_hover = None;
+        } else if self.sheet_tool() {
+            self.drawing.view.sheet_anno_hover = None;
+            self.drawing.view.sheet_leader_aim = None;
             self.sheet_tool_input(ui, &response, rect, id, &sheet);
+        } else if self.sheet_leader_input(ui, &response, rect, id, &layouts) {
+            self.drawing.view.sheet_anno_hover = None;
         } else if !self.sheet_annotation_input(ui, &response, id, &layouts) {
-            self.view_input(ui, &response, rect, id, &sheet, &views);
+            self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
         self.view_drop(ui, &response, rect, id);
         // Right-click on a view: what can be done with it, and with the model's note or
@@ -2381,6 +2388,11 @@ impl DriftApp {
             if let Some(a) = chose {
                 self.run_view_action(picked, Some(id), a);
             }
+        } else if self.picked_sheet_note().is_some() && !self.typing_sheet_note() {
+            response.context_menu(|ui| {
+                ui.set_min_width(170.0);
+                self.sheet_note_menu(ui);
+            });
         }
 
         let zoom = self.drawing.view.preview.zoom;
@@ -2454,6 +2466,7 @@ impl DriftApp {
     ) {
         use crate::app::sheet_editor::SheetPick;
         self.drawing.confirm_delete_set = false;
+        self.drawing.view.anno_set = None;
         let Some(&first) = set.first() else {
             self.drawing.view.view_set = None;
             self.drawing.view.sheet_pick = SheetPick::Paper;
@@ -2470,42 +2483,46 @@ impl DriftApp {
         self.drawing.view.view_set = (set.len() > 1).then_some((id, set));
     }
 
-    /// Pick every view on the current sheet (Select all on a sheet).
+    /// Pick every view, note and dimension on the current sheet (Select all on a sheet).
     pub(crate) fn pick_all_views(&mut self) {
         if let Some(id) = self.current_sheet()
             && let Some(sheet) = self.drawing.editor.doc.sheet(id)
         {
             let views = self.drawing.editor.doc.placed_views(sheet);
             let current = self.drawing.view.sheet_view;
+            let notes = sheet.annotations.keys().copied().collect();
             self.pick_views(id, &views, (0..views.len()).collect(), current);
+            self.pick_sheet_annotations(notes);
         }
     }
 
-    /// Move the picked views on the current sheet by `paper` millimetres (arrow keys), kept
+    /// Move what is picked on the current sheet by `paper` millimetres (arrow keys), views kept
     /// inside the drawing area: one undo step.
-    pub(crate) fn nudge_views(&mut self, paper: DVec2) {
+    pub(crate) fn nudge_on_sheet(&mut self, ctx: &egui::Context, paper: DVec2) {
         let Some(id) = self.current_sheet() else {
             return;
         };
         let Some(sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
-        let picked = self.picked_views(&sheet);
-        if picked.is_empty() {
+        let picked = self.picked_placed(&sheet);
+        let moving: Vec<usize> = picked.iter().map(|(i, _)| *i).collect();
+        let layouts = self.sheet_layouts(ctx, &sheet);
+        let annos = self.annotations_to_move(&sheet, &layouts, &moving);
+        if picked.is_empty() && annos.is_empty() {
             return;
         }
-        let views = self.drawing.editor.doc.placed_views(&sheet);
-        let frames: drift_core::Bounds = picked.iter().map(|i| views[*i].frame.bounds()).collect();
-        let paper = contain_set(frames, &sheet, paper);
+        let paper = Self::contained_move(&sheet, &picked, paper);
         if paper == DVec2::ZERO {
             return;
         }
         self.drawing.editor.doc.begin();
-        for &i in &picked {
-            let moved = dragged_view(&views[i], ViewGrip::Move, paper);
-            self.drawing.editor.doc.set_placed_view(id, i, &moved);
-        }
-        self.drawing.editor.commit(if picked.len() == 1 {
+        self.place_moved(id, &annos, &picked, paper);
+        self.drawing.editor.commit(if picked.is_empty() {
+            "Move sheet annotations"
+        } else if !self.picked_sheet_annotations().is_empty() {
+            "Move on sheet"
+        } else if picked.len() == 1 {
             "Move view on sheet"
         } else {
             "Move views on sheet"
@@ -2629,6 +2646,7 @@ impl DriftApp {
     }
 
     /// Pick, move, resize and pan the sheet's views with the primary button.
+    #[allow(clippy::too_many_arguments)]
     fn view_input(
         &mut self,
         ui: &egui::Ui,
@@ -2637,6 +2655,7 @@ impl DriftApp {
         id: SheetId,
         sheet: &Sheet,
         views: &[PlacedView],
+        layouts: &[crate::sheet_notes::SheetLayout],
     ) {
         let alt = ui.input(|i| i.modifiers.alt);
         // A click with Shift or Ctrl/⌘ adds to the views picked or takes one out; a box with
@@ -2665,7 +2684,23 @@ impl DriftApp {
                     } else {
                         picked
                     };
+                    // The notes and dimensions picked with it come too.
+                    let held = self.picked_views(sheet).contains(&index);
+                    let notes = self.picked_sheet_annotations();
+                    // (A view picked by this press lets go of what was picked.)
+                    let moving: Vec<usize> = set.iter().copied().collect();
+                    if !held {
+                        self.pick_views(id, views, set.clone(), index);
+                    }
+                    let annos = if grip == ViewGrip::Move {
+                        self.annotations_to_move(sheet, layouts, &moving)
+                    } else {
+                        Vec::new()
+                    };
                     self.pick_views(id, views, set, index);
+                    if held {
+                        self.pick_sheet_annotations(notes);
+                    }
                     self.drawing.view.view_drag = Some(ViewDrag {
                         sheet: id,
                         index,
@@ -2673,6 +2708,7 @@ impl DriftApp {
                         was: views[index].clone(),
                         from,
                         group,
+                        annos,
                     });
                     self.drawing.editor.doc.begin();
                 }
@@ -2706,8 +2742,28 @@ impl DriftApp {
                         set.remove(&i);
                     }
                 }
+                let mut notes = if adding {
+                    self.picked_sheet_annotations()
+                } else {
+                    Default::default()
+                };
+                let boxed = layouts.iter().filter(|l| {
+                    l.text_rect().is_some_and(|r| {
+                        if crossing {
+                            area.intersects(r)
+                        } else {
+                            area.contains_rect(r)
+                        }
+                    })
+                });
+                for l in boxed {
+                    if !notes.insert(l.id) && mods.command {
+                        notes.remove(&l.id);
+                    }
+                }
                 let current = self.drawing.view.sheet_view;
                 self.pick_views(id, views, set, current);
+                self.pick_sheet_annotations(notes);
                 self.show_panel(crate::dock::Panel::Inspector);
             }
         }
@@ -2749,6 +2805,7 @@ impl DriftApp {
                             .collect();
                         paper = contain_set(frames, sheet, paper);
                     }
+                    self.place_moved(drag.sheet, &drag.annos, &[], paper);
                     for (i, was) in std::iter::once((drag.index, &drag.was))
                         .chain(drag.group.iter().map(|(i, v)| (*i, v)))
                     {
@@ -2768,12 +2825,17 @@ impl DriftApp {
                         .editor
                         .doc
                         .set_placed_view(drag.sheet, drag.index, &moved);
+                    let by = moved.frame.at - drag.was.frame.at;
+                    self.place_moved(drag.sheet, &drag.annos, &[], by);
                 }
             }
             if !response.dragged_by(PointerButton::Primary) {
                 self.drawing.view.view_drag = None;
                 self.drawing.view.view_guides.clear();
                 self.drawing.editor.commit(match drag.grip {
+                    ViewGrip::Move if !self.picked_sheet_annotations().is_empty() => {
+                        "Move on sheet"
+                    }
                     ViewGrip::Pan => "Move sheet view",
                     ViewGrip::Move if !drag.group.is_empty() => "Move views on sheet",
                     ViewGrip::Move | ViewGrip::Fixed => "Move view on sheet",
@@ -2803,12 +2865,16 @@ impl DriftApp {
                     if !set.remove(&index) {
                         set.insert(index);
                     }
+                    let notes = self.picked_sheet_annotations();
                     self.pick_views(id, views, set, index);
+                    self.pick_sheet_annotations(notes);
                 }
                 // A right-click on one of several picked views keeps them all.
                 Some((index, _)) if !primary && self.picked_views(sheet).contains(&index) => {
                     let set = self.picked_views(sheet);
+                    let notes = self.picked_sheet_annotations();
                     self.pick_views(id, views, set, index);
+                    self.pick_sheet_annotations(notes);
                 }
                 Some((index, _)) => self.pick_views(id, views, [index].into(), index),
                 None if primary && adding => {}

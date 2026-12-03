@@ -86,6 +86,14 @@ impl DriftApp {
         if self.drawing.view.sheet_preview {
             // The pies work on the model: one left open when the sheet came up goes.
             self.close_pies();
+            // Copies held by the pointer: Esc lets them go, and no other key acts.
+            if self.drawing.view.sheet_grab.is_some() {
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.cancel_sheet_annotation_drag();
+                }
+                return;
+            }
+            self.sheet_edit_keys(ctx);
             // V adds a view, by its region in the model.
             if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::V))
                 && let Some(id) = self.current_sheet()
@@ -118,6 +126,8 @@ impl DriftApp {
                     }
                 } else if self.picked_sheet_annotation().is_some() {
                     self.pick_sheet_annotation(None);
+                } else if !self.picked_sheet_annotations().is_empty() {
+                    self.drawing.view.anno_set = None;
                 } else if self.drawing.view.view_set.take().is_some() {
                     self.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
                 }
@@ -125,7 +135,7 @@ impl DriftApp {
             if ctx.input(|i| i.key_pressed(Key::F) && i.modifiers.shift_only()) {
                 self.drawing.view.preview.zoom = 0.0;
             }
-            // Ctrl/⌘+A picks every view on the sheet.
+            // Ctrl/⌘+A picks everything on the sheet.
             if ctx.input(|i| i.modifiers.command_only() && i.key_pressed(Key::A)) {
                 self.pick_all_views();
             }
@@ -135,12 +145,12 @@ impl DriftApp {
                 i.modifiers.is_none()
                     && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
             }) && let Some(id) = self.current_sheet()
-                && !self.delete_picked_sheet_annotation()
+                && !self.delete_picked_on_sheet()
                 && self.drawing.view.sheet_pick != crate::app::sheet_editor::SheetPick::Annotation
             {
                 self.remove_picked_views(id);
             }
-            // Arrows nudge the picked views a millimetre of paper (ten with Shift).
+            // Arrows nudge what is picked a millimetre of paper (ten with Shift).
             let mut nudge = DVec2::ZERO;
             ctx.input(|i| {
                 if i.modifiers.command || i.modifiers.alt {
@@ -159,7 +169,7 @@ impl DriftApp {
                 }
             });
             if nudge != DVec2::ZERO && self.drawing.view.view_drag.is_none() {
-                self.nudge_views(nudge);
+                self.nudge_on_sheet(ctx, nudge);
             }
             return;
         }
@@ -478,7 +488,7 @@ impl DriftApp {
     /// picked leader on its own, or a picked view's crop (asking first if it's on a sheet).
     pub(crate) fn delete_picked(&mut self) {
         // On a sheet: its own picked annotation.
-        if self.drawing.view.sheet_preview && self.delete_picked_sheet_annotation() {
+        if self.drawing.view.sheet_preview && self.delete_picked_on_sheet() {
             return;
         }
         if let Some((id, k)) = self.drawing.selected_leader.take()

@@ -921,6 +921,11 @@ impl DriftApp {
         let several = self.picked_views(&sheet);
         // One of the sheet's own annotations: its own Inspector (it writes the sheet itself).
         if self.drawing.view.sheet_pick == SheetPick::Annotation {
+            let n = self.picked_sheet_annotations().len();
+            if n > 1 {
+                self.sheet_annotations_inspector(ui, n, &label);
+                return;
+            }
             if self.picked_sheet_annotation().is_some() {
                 self.sheet_annotation_inspector(ui, &label);
                 return;

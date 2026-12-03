@@ -916,7 +916,7 @@ impl Editor {
     /// The text to edit a dimension with: its expression if linked, else its value.
     pub fn dimension_edit_text(&self, id: ConstraintId) -> Option<String> {
         if let Some(e) = self.doc.expression(id) {
-            return Some(e.to_owned());
+            return Some(drift_core::units::tidy_expression(e));
         }
         let c = self.doc.constraint(id)?;
         let units = self.doc.units();

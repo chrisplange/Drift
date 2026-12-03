@@ -527,6 +527,7 @@ impl Editor {
             let _ = shown.set_variable_expr(*v, e);
         }
         let eval = params::evaluate(&shown);
+        let tidy = |e: &String| drift_core::units::tidy_expression(e);
         sketch
             .variables()
             .map(|(id, v)| {
@@ -535,12 +536,12 @@ impl Editor {
                     variable: id,
                     name: v.name.clone(),
                     kind: v.kind,
-                    expr: first.cloned().unwrap_or_else(|| v.expr.clone()),
+                    expr: tidy(first.unwrap_or(&v.expr)),
                     value: eval.value(&shown, id).and_then(Result::ok),
                     own: own(id),
-                    mixed: values
-                        .iter()
-                        .any(|x| x.get(&id).unwrap_or(&v.expr) != first.unwrap_or(&v.expr)),
+                    mixed: values.iter().any(|x| {
+                        tidy(x.get(&id).unwrap_or(&v.expr)) != tidy(first.unwrap_or(&v.expr))
+                    }),
                 }
             })
             .collect()
@@ -623,7 +624,10 @@ impl Editor {
             let under = base
                 .and_then(|b| block.sets[&b].values.get(&variable))
                 .unwrap_or(&var.expr);
-            if text == *under {
+            // (As they are shown: typing what the field showed is typing the same value.)
+            if drift_core::units::tidy_expression(&text)
+                == drift_core::units::tidy_expression(under)
+            {
                 own.remove(&variable);
             } else {
                 own.insert(variable, text.clone());

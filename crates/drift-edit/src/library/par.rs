@@ -867,4 +867,27 @@ mod tests {
         assert_eq!(metric.sets[&2].values[&width], "60 in");
         assert_eq!(metric.items, block.items);
     }
+
+    #[test]
+    fn values_in_an_imperial_drawing_have_no_trailing_decimals() {
+        // 46 in is 1168.4 mm, which is 46.00000000000001 in by division.
+        let mut par = Par::new();
+        par.rounded(-value(0) / 2.0, -10.0, value(0) / 2.0, 0.0, 2.0);
+        let values = [Value {
+            name: "Width",
+            drawn: 46.0,
+        }];
+        let block = master("Test".into(), &par, &values, &[("A".into(), vec![46.0])]);
+        let inches = Units {
+            length: drift_core::LengthFormat::Inch,
+            ..Units::default()
+        };
+        for units in [inches, Units::architectural(), Units::metric()] {
+            let local = localized(&block, units);
+            let sketch = local.sketch.as_ref().unwrap();
+            let width = sketch.variable_named("Width").unwrap();
+            assert_eq!(sketch.variable(width).unwrap().expr, "46 in");
+            assert_eq!(local.sets[&1].values[&width], "46 in");
+        }
+    }
 }

@@ -169,6 +169,9 @@ pub struct Editor {
     /// The drag call in hand moves to a place that was typed or worked out, not one the
     /// pointer went to (see `Editor::drag_to`).
     pub(crate) drag_to_a_place: bool,
+    /// The transaction in which a drag last refused a frame: a modal move confirmed in it
+    /// keeps its preview (see [`Editor::drag_stopped_in_move`]).
+    pub(crate) stopped_in: Option<u64>,
     /// Whether a drag never tries a frame with the fold steps (for the tests: a drag as it
     /// was without).
     pub(crate) drag_no_fold: bool,
@@ -419,6 +422,9 @@ pub struct Editor {
     pub show_centrelines: bool,
     /// Who owns which entity among the walls, by document revision.
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
+    /// The parts of every wall and opening, by document revision (see
+    /// [`Editor::build_at`]).
+    pub(crate) build_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::build::Builds>)>>,
     /// Relations on walls' faces as the solver sees them, by document revision.
     pub(crate) lowering_cache: std::cell::RefCell<LoweringCache>,
 }

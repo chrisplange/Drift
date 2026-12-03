@@ -66,14 +66,36 @@ pub(crate) fn paint_block_fit(
     }
 }
 
+/// A tile's caption laid out: its words wrapped to `width`, each line centred.
+fn tile_caption(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(theme::size::CAPTION);
+    let ink = ui.visuals().weak_text_color();
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, ink, width);
+    job.halign = egui::Align::Center;
+    ui.painter().layout_job(job)
+}
+
+/// The width of the widest single word in a family's captions: a tile no narrower than
+/// this never breaks a word or lets it run onto the tile beside it.
+fn widest_word(ui: &egui::Ui, family: &[&drift_edit::library::Entry]) -> f32 {
+    family
+        .iter()
+        .flat_map(|e| e.type_name.split_whitespace())
+        .map(|word| tile_caption(ui, word, f32::INFINITY).size().x)
+        .fold(0.0, f32::max)
+}
+
 /// A library type as a tile: its thumbnail over its type name. `added`: the drawing has it.
+/// `caption_height`: the room under the thumbnail, the same for every tile of a row, so
+/// the row lines up and no caption reaches the one below.
 fn library_tile(
     ui: &mut egui::Ui,
     entry: &drift_edit::library::Entry,
     added: bool,
     width: f32,
+    caption_height: f32,
 ) -> egui::Response {
-    let size = egui::vec2(width, width + 14.0);
+    let size = egui::vec2(width, width + 2.0 + caption_height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let name = entry.name.clone();
     response.widget_info(|| {
@@ -103,16 +125,11 @@ fn library_tile(
         entry.drawn().0,
         visuals.text_color(),
     );
-    let font = egui::FontId::proportional(theme::size::CAPTION);
     let ink = visuals.weak_text_color();
-    let galley = ui
-        .painter()
-        .layout(entry.type_name.clone(), font, ink, size.x);
+    let galley = tile_caption(ui, &entry.type_name, size.x);
+    // (Centred lines are laid out about their middle.)
     ui.painter().galley(
-        egui::pos2(
-            rect.center().x - galley.size().x / 2.0,
-            thumb.bottom() + 2.0,
-        ),
+        egui::pos2(rect.center().x, thumb.bottom() + 2.0),
         galley,
         ink,
     );
@@ -323,34 +340,47 @@ impl DriftApp {
                     .family(theme::bold())
                     .color(ui.visuals().weak_text_color()),
             );
-            ui.horizontal_wrapped(|ui| {
+            // As many tiles across as fit at about 62 points (wider if a word in a
+            // caption needs it), stretched to fill the row.
+            ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                // As many tiles across as fit at about 62 points, stretched to fill the row.
                 let room = ui.available_width();
-                let across = ((room + 6.0) / 68.0).floor().max(1.0);
+                let least = widest_word(ui, family).ceil().max(62.0);
+                let across = ((room + 6.0) / (least + 6.0)).floor().max(1.0);
                 let width = ((room - 6.0 * (across - 1.0)) / across).floor();
-                for e in family {
-                    let added = self.drawing.editor.doc.block_named(&e.block.name).is_some();
-                    let what = if e.block.is_parametric() {
-                        format!(
-                            "{}\nA size of the block {}: a copy takes any other in the \
-                             Inspector",
-                            e.name, e.block.name
-                        )
-                    } else {
-                        e.name.clone()
-                    };
-                    let tile = library_tile(ui, e, added, width).on_hover_text(format!(
-                        "{what}\n{}",
-                        if added {
-                            "In the drawing: click to place copies"
-                        } else {
-                            "Click to add it and place copies"
+                for row in family.chunks(across as usize) {
+                    // Each row is as tall as its longest caption.
+                    let caption_height = row
+                        .iter()
+                        .map(|e| tile_caption(ui, &e.type_name, width).size().y)
+                        .fold(0.0, f32::max);
+                    ui.horizontal_top(|ui| {
+                        for e in row {
+                            let added =
+                                self.drawing.editor.doc.block_named(&e.block.name).is_some();
+                            let what = if e.block.is_parametric() {
+                                format!(
+                                    "{}\nA size of the block {}: a copy takes any other in the \
+                                 Inspector",
+                                    e.name, e.block.name
+                                )
+                            } else {
+                                e.name.clone()
+                            };
+                            let tile = library_tile(ui, e, added, width, caption_height)
+                                .on_hover_text(format!(
+                                    "{what}\n{}",
+                                    if added {
+                                        "In the drawing: click to place copies"
+                                    } else {
+                                        "Click to add it and place copies"
+                                    }
+                                ));
+                            if tile.clicked() {
+                                chosen = Some(*e);
+                            }
                         }
-                    ));
-                    if tile.clicked() {
-                        chosen = Some(*e);
-                    }
+                    });
                 }
             });
         }

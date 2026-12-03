@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod areas_props;
+mod block_dims;
 pub mod blocks;
 pub mod build;
 pub mod checker;

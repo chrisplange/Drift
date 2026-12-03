@@ -1,13 +1,13 @@
 //! File records for blocks and their placed copies (format 10; a block's `fills`, 22; its
-//! `profile` flag, 36).
+//! `profile` flag, 36; what dimensions measure on copies, 49).
 
 #[cfg(not(feature = "demo"))]
 use drift_core::LayerId;
 use std::collections::BTreeMap;
 
 use drift_core::{
-    Appearance, Block, BlockId, BlockItem, DVec2, Instance, InstanceId, LineKind, LineType,
-    LineWeight, Rgb, Shape, ValueSet, VariableId,
+    Appearance, Block, BlockId, BlockItem, BlockRef, BlockSpot, DVec2, EntityId, Instance,
+    InstanceId, LineKind, LineType, LineWeight, Rgb, Shape, ValueSet, VariableId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +83,45 @@ pub(crate) struct BlockRecord {
     /// The block drawn with other values of its sketch's variables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sets: Vec<SetRecord>,
+    /// Each curve's lasting id, curve for curve with `items` (none: its place there).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    curve_ids: Vec<u32>,
+}
+
+/// An id dimensions name a block copy's geometry by (see `drift_core::BlockRef`).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct BlockPointRecord {
+    pub(crate) id: String,
+    copy: String,
+    /// The lasting id of the curve of the copy's block.
+    curve: u32,
+    /// The curve itself, or which of its points.
+    spot: String,
+}
+
+#[cfg(not(feature = "demo"))]
+pub(crate) fn block_point_record(id: EntityId, of: BlockRef) -> BlockPointRecord {
+    BlockPointRecord {
+        id: id.to_string(),
+        copy: of.copy.to_string(),
+        curve: of.curve,
+        spot: of.spot.name().to_owned(),
+    }
+}
+
+pub(crate) fn parse_block_point(r: &BlockPointRecord) -> Result<(EntityId, BlockRef), LoadError> {
+    let spot = BlockSpot::named(&r.spot).ok_or_else(|| LoadError::MissingField {
+        id: r.id.clone(),
+        field: "spot",
+    })?;
+    Ok((
+        EntityId(parse_prefixed(&r.id, 'e')?),
+        BlockRef {
+            copy: InstanceId(parse_prefixed(&r.copy, 'i')?),
+            curve: r.curve,
+            spot,
+        },
+    ))
 }
 
 /// A parametric block with values of its own (see `drift_core::ValueSet`).
@@ -221,6 +260,7 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 failed: set.failed.clone(),
             })
             .collect(),
+        curve_ids: b.curve_ids.clone(),
     }
 }
 
@@ -362,6 +402,12 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
     for set in sets.values_mut() {
         set.base = set.base.filter(|b| types.contains(b));
     }
+    // (Ids that don't fit its curves are none.)
+    let mut curve_ids = r.curve_ids;
+    let distinct: std::collections::BTreeSet<u32> = curve_ids.iter().copied().collect();
+    if curve_ids.len() != items.len() || distinct.len() != items.len() {
+        curve_ids.clear();
+    }
     Ok((
         BlockId(parse_prefixed(&r.id, 'b')?),
         Block {
@@ -371,6 +417,7 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
             profile: r.profile,
             sketch: sketch.map(Into::into),
             sets,
+            curve_ids,
         },
         notes,
     ))

@@ -58,6 +58,7 @@ impl Editor {
             .filter(|(_, c)| keep_orientation || !c.is_orientation_dependent())
             .map(|(id, c)| (id, *c))
             .collect();
+        let on_copies = crate::block_dims::dimensions_on(&self.doc, instances);
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         self.doc.begin();
         let mut created = Vec::new();
@@ -132,6 +133,8 @@ impl Editor {
                 self.copy_walls_onto(&|e| map.get(&e).copied(), &|p| transform(k, p), false);
                 self.copy_offsets_onto(&|e| map.get(&e).copied(), false);
                 self.copy_groups_onto(|e| map.get(&e).copied());
+                let mut steps: BTreeMap<drift_core::InstanceId, drift_core::InstanceId> =
+                    BTreeMap::new();
                 for &id in instances {
                     let Some(i) = self.doc.instance(id).copied() else {
                         continue;
@@ -145,7 +148,16 @@ impl Editor {
                     // (A new copy lands on the current layer: this one keeps the original's.)
                     self.doc.set_instance(copy, step).map_err(doc_err)?;
                     placed.push(copy);
+                    steps.insert(id, copy);
                 }
+                crate::block_dims::add_dimensions(
+                    &mut self.doc,
+                    &on_copies,
+                    &|e| map.get(&e).copied(),
+                    &|i| steps.get(&i).copied(),
+                    &|c| (keep_orientation || !c.is_orientation_dependent()).then_some(c),
+                    true,
+                );
                 // Texts and notes picked with it: a copy at this step, on this step's copies
                 // of what a note points at (#327).
                 let (t, n) =

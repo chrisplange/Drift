@@ -131,6 +131,37 @@ pub(super) fn pick_target_with(ed: &Editor, p: &Pointer, filter: PickFilter) -> 
     geometry_at(ed, p, rule, filter.midpoints())
 }
 
+/// [`pick_target_with`], anything; or the geometry of a block copy, where that is the better
+/// pick (a point before a middle before a curve, then the nearer; the sketch's own where
+/// they are as near). For the Dimension tool (#485).
+pub(super) fn pick_target_or_copy(ed: &mut Editor, p: &Pointer) -> Option<Target> {
+    let own = pick_target_with(ed, p, PickFilter::ALL);
+    let Some(hit) = ed.copy_geometry_at(p.raw, p.tolerance, MIDPOINT_PICK * p.tolerance) else {
+        return own;
+    };
+    if let Some(own) = own {
+        let (rank, distance) = match own {
+            Target::Midpoint(id) => (1, ed.doc.ref_point(id).map(|m| m.distance(p.raw))),
+            Target::Entity(id) => {
+                let point = ed.doc.get(id).is_some_and(|e| e.kind.is_point());
+                let d = ed.doc.shape(id).map(|s| drift_geom::distance(&s, p.raw));
+                (if point { 0 } else { 2 }, d)
+            }
+        };
+        let distance = distance.unwrap_or(f64::INFINITY);
+        let near = drift_core::tolerance::same(p.raw.abs().max_element());
+        if hit.rank > rank || (hit.rank == rank && hit.distance + near >= distance) {
+            return Some(own);
+        }
+    }
+    let id = ed.doc.block_ref(hit.of)?;
+    Some(if hit.midpoint {
+        Target::Midpoint(id)
+    } else {
+        Target::Entity(id)
+    })
+}
+
 /// Which select-tool event is asking. They differ only where [`target_at`] says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Purpose {

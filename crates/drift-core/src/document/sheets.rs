@@ -52,11 +52,19 @@ impl Document {
         match tie {
             Tie::Measure(c) => {
                 c.is_dimension()
-                    && c.entities().all(|e| self.entities.contains_key(&e))
+                    && c.entities().all(|e| self.get(e).is_some())
                     // (The value is irrelevant: the references are what is checked.)
                     && self.validate(&c.with_value(1.0)).is_ok()
             }
-            Tie::Anchor(a) => self.anchor_pos(a).is_some(),
+            Tie::Anchor(a) => {
+                use crate::Anchor;
+                // (Never on a block copy's geometry.)
+                let own = match a {
+                    Anchor::Free(_) => true,
+                    Anchor::Point(e) | Anchor::Curve { curve: e, .. } => self.contains(*e),
+                };
+                own && self.anchor_pos(a).is_some()
+            }
         }
     }
 
@@ -136,8 +144,10 @@ impl Document {
                 "sheet annotation: its view is not on the sheet",
             ));
         }
+        // (Only a dimension may be on a block copy's geometry.)
+        let dimension = matches!(a, SheetAnnotation::Dimension { .. });
         for e in a.entities() {
-            if !self.entities.contains_key(&e) {
+            if !(self.entities.contains_key(&e) || dimension && self.get(e).is_some()) {
                 return Err(DocumentError::Missing(e));
             }
         }

@@ -104,7 +104,11 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
     let mut o = Map::new();
     o.insert("id".into(), json!(id.to_string()));
     o.insert("type".into(), json!(type_name(c)));
-    let e = |id: EntityId| args::id(id);
+    // (A block copy's geometry has no id of its own here: it is said as what it is.)
+    let e = |id: EntityId| match doc.block_ref_of(id) {
+        Some(of) => json!(format!("{}:curve{}.{}", of.copy, of.curve, of.spot.name())),
+        None => args::id(id),
+    };
     let refs: Vec<(&str, Value)> = match *c {
         Constraint::Coincident { a, b }
         | Constraint::HorizontalPoints { a, b }

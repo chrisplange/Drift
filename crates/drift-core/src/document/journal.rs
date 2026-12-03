@@ -957,15 +957,19 @@ impl Document {
             }
             (Key::Block(id), Some(Record::Block(b))) => {
                 self.blocks.insert(id, *b);
+                self.place_block_refs_of(id);
             }
             (Key::Block(id), _) => {
                 self.blocks.remove(&id);
+                self.place_block_refs_of(id);
             }
             (Key::Instance(id), Some(Record::Instance(i))) => {
                 self.instances.insert(id, i);
+                self.place_block_refs(id);
             }
             (Key::Instance(id), _) => {
                 self.instances.remove(&id);
+                self.place_block_refs(id);
             }
             (Key::Wall(id), Some(Record::Wall(w))) => {
                 self.walls.insert(id, *w);

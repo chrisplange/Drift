@@ -785,6 +785,13 @@ impl DriftApp {
 
     /// Open the in-place value editor, with or without the text around the value.
     pub(crate) fn open_dimension_editor(&mut self, id: ConstraintId, extras: bool) {
+        if self.drawing.editor.doc.measures_block_copy(id) {
+            self.drawing.editor.out.notice = Some(
+                "A dimension to a block copy only measures: edit the block to change its                  size, or move the copy"
+                    .into(),
+            );
+            return;
+        }
         if self.drawing.editor.doc.is_driven(id) {
             self.drawing.editor.out.notice = Some(
                 "A driven dimension follows the geometry: turn off Ref in the constraint list \

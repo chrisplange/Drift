@@ -44,8 +44,8 @@ pub use blocks::{Block, BlockId, BlockItem, Instance, InstanceId, Placement, Val
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{
-    Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId, History,
-    MeasurementId, Transaction, Variable, VariableId, Variant, VariantId, arc_shape,
+    BlockRef, BlockSpot, Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId,
+    History, MeasurementId, Transaction, Variable, VariableId, Variant, VariantId, arc_shape,
     dimension_kind,
 };
 pub use drafting::{

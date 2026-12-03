@@ -20,6 +20,9 @@ mod audit_sheets;
 mod colour_picker;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
+/// Detail views called out on a sheet.
+#[cfg(not(feature = "demo"))]
+mod detail_views;
 /// Screenshots for the user guide.
 mod docs;
 /// Floating panels: where they open, snapping, and the drawing holding still as docks change.

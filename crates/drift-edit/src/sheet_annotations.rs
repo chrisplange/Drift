@@ -573,6 +573,117 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_dimension_goes_on_a_block_copy() {
+        use drift_core::{Block, BlockItem, Instance, Layer};
+        let mut p = plan();
+        p.ed.doc.begin();
+        let layer = p.ed.doc.add_layer(Layer::new("Furniture"));
+        let block = p.ed.doc.add_block(Block {
+            name: "Bar".into(),
+            items: vec![BlockItem {
+                under: false,
+                shape: drift_core::Shape::Line {
+                    a: V(0.0, 0.0),
+                    b: V(400.0, 0.0),
+                },
+                style: drift_core::LineKind::Solid,
+                appearance: Default::default(),
+            }],
+            ..Default::default()
+        });
+        let mut i = Instance::new(block, V(300.0, 250.0));
+        let copy = p.ed.doc.add_instance(i).unwrap();
+        i.layer = layer;
+        p.ed.doc.set_instance(copy, i).unwrap();
+        p.ed.commit("Place");
+        let constraints = p.ed.doc.constraint_count();
+        let size = |p: &Plan| {
+            let SheetAnnotation::Dimension { measure, .. } = &p.annotations()[0].1 else {
+                panic!("a dimension");
+            };
+            drift_solver::measure(&p.ed.doc, measure)
+        };
+        // The bar is at y = 150 on the paper, from x = 180 to 220.
+        let mut tool = DimensionTool::default();
+        p.click(&mut tool, Some(0), V(190.0, 150.0));
+        assert!(tool.is_busy());
+        p.click(&mut tool, Some(0), V(200.0, 130.0));
+        assert_eq!(p.annotations().len(), 1, "{:?}", p.ed.out.notice);
+        assert_eq!(p.ed.doc.constraint_count(), constraints);
+        assert_eq!(size(&p), Some(400.0));
+        // It is saved and follows the copy.
+        let text = drift_io::save(&p.ed.doc, &Default::default());
+        assert_eq!(drift_io::load(&text).unwrap().0, p.ed.doc);
+        p.ed.doc.begin();
+        i.scale = 2.0;
+        p.ed.doc.set_instance(copy, i).unwrap();
+        p.ed.commit("Scale");
+        assert_eq!(size(&p), Some(800.0));
+        assert!(p.ed.undo());
+        // Deleting the copy takes it; undo brings it back.
+        p.ed.doc.begin();
+        p.ed.doc.remove_instance(copy);
+        p.ed.commit("Delete");
+        assert!(p.annotations().is_empty());
+        assert!(p.ed.undo());
+        assert_eq!(size(&p), Some(400.0));
+        // A note's leader is never tied to it, only a dimension.
+        let of = drift_core::BlockRef {
+            copy,
+            curve: 0,
+            spot: drift_core::BlockSpot::Start,
+        };
+        let end = p.ed.doc.block_ref(of).unwrap();
+        let mut sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        for a in sheet.annotations.values_mut() {
+            if let SheetAnnotation::Dimension { port, .. } = a {
+                let port = *port;
+                *a = SheetAnnotation::Note {
+                    text: "Bar".into(),
+                    at: V(10.0, 10.0),
+                    leaders: vec![drift_core::SheetLeader {
+                        port: Some(port),
+                        leader: drift_core::Leader {
+                            to: drift_core::Anchor::Point(end),
+                            end: drift_core::LeaderEnd::Arrow,
+                            shape: drift_core::LeaderShape::Straight,
+                            shoulder: true,
+                            shoulder_len: drift_core::Leader::SHOULDER,
+                        },
+                    }],
+                    style: Default::default(),
+                    look: Default::default(),
+                };
+            }
+        }
+        assert!(p.ed.doc.settle_sheet(&mut sheet));
+        // On a layer the view hides, the copy isn't pointed at; with the view showing it, a
+        // copy of the view takes the dimension along.
+        let view = p.ed.doc.views().next().unwrap().0;
+        let shown = p.ed.doc.view(view).unwrap().clone();
+        let mut hides = shown.clone();
+        hides.hidden_layers.insert(layer);
+        p.ed.doc.begin();
+        p.ed.doc.set_view(view, hides);
+        p.ed.commit("Hide layer in view");
+        let mut tool = DimensionTool::default();
+        p.click(&mut tool, Some(0), V(190.0, 150.0));
+        assert!(!tool.is_busy());
+        assert!(p.ed.undo());
+        let made =
+            p.ed.duplicate_view(view, Some((p.sheet, 0, V(200.0, 400.0))))
+                .unwrap();
+        assert!(made.index.is_some());
+        assert_eq!(p.annotations().len(), 2);
+        assert!(
+            p.ed.doc
+                .block_refs_in_use()
+                .iter()
+                .any(|(_, of)| of.copy != copy)
+        );
+    }
+
+    #[test]
     fn the_dimension_tool_on_a_sheet_makes_the_sheets_own_reference_dimension() {
         let mut p = plan();
         // The model holds the bottom edge at 1000 already: a model dimension of it again

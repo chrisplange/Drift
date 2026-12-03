@@ -32,6 +32,8 @@ pub struct Copied {
     /// Source entity → its copy.
     pub entities: BTreeMap<EntityId, EntityId>,
     pub instances: Vec<InstanceId>,
+    /// Source block copy → its copy.
+    pub copies: BTreeMap<InstanceId, InstanceId>,
     pub texts: Vec<TextId>,
     /// Copies of the fills named in [`Picked::fills`].
     pub fills: BTreeSet<FillId>,
@@ -343,6 +345,7 @@ pub fn copy_into(
         }
     }
     // Block copies, bringing their blocks along (matched by name) into another document.
+    let dims = crate::block_dims::dimensions_on(src, &picked.instances);
     let mut blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
     for &id in &picked.instances {
         let Some(mut i) = src.instance(id).copied() else {
@@ -375,8 +378,18 @@ pub fn copy_into(
         if let Ok(copy) = dst.add_instance(i) {
             let _ = dst.set_instance(copy, i);
             out.instances.push(copy);
+            out.copies.insert(id, copy);
         }
     }
+    // Dimensions on their geometry, where all they are on was copied.
+    crate::block_dims::add_dimensions(
+        dst,
+        &dims,
+        &|e| map.get(&e).copied(),
+        &|i| out.copies.get(&i).copied(),
+        &Some,
+        true,
+    );
     for &id in &picked.texts {
         let Some(mut t) = src.text(id).cloned() else {
             continue;

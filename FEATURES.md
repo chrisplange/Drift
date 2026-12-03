@@ -99,6 +99,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
+- Dimensions to block copies: the Dimension tool picks a copy's ends, midpoints, centres, lines, circles and arcs (model and sheets); reference only, they follow the copy and block edits. `crates/drift-edit/src/block_dims.rs`, `crates/drift-core/src/document/block_refs.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
 - Single and multi-line text, edited in place (Ctrl+B / Ctrl+I or the Inspector: whole-text bold, italic). `crates/drift-edit/src/tools/text.rs`
 - Leaders and notes, typed straight onto the canvas or sheet (Ctrl+B / Ctrl+I: whole-note bold, italic). `crates/drift-app/src/app/note_ui.rs`
@@ -109,6 +110,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Sheets
 - Sheets (page layouts). `crates/drift-core/src/sheets.rs`
 - Views on sheets: add by region, crop, align, delete; duplicate a view with its geometry, notes and dimensions (and its sheet notes and dimensions) in one undo step. `crates/drift-app/src/app/views_ui.rs`, `crates/drift-edit/src/views.rs`
+- Detail views called out on a sheet (Shift+V): circle or box part of a view, place its enlarged detail; the outline and letter stay tied to it and drag. `crates/drift-app/src/app/detail_ui.rs`
 - Sheet editor and preview. `crates/drift-app/src/app/sheet_editor.rs`
 - Leave items off sheets. `crates/drift-app/src/app/visibility_ui.rs`
 - Notes, leaders and reference dimensions on a sheet (paper space), tied to the model through a view. `crates/drift-core/src/sheet_annotations.rs`

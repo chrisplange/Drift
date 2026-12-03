@@ -69,11 +69,11 @@ impl Document {
         }
         let mut kinds = Vec::new();
         for (id, slot) in constraint.slots() {
-            let kind = self
-                .entities
-                .get(&id)
-                .ok_or(DocumentError::Missing(id))?
-                .kind;
+            let kind = self.get(id).ok_or(DocumentError::Missing(id))?.kind;
+            // (A block copy's geometry is only ever measured.)
+            if !constraint.is_dimension() && self.is_block_ref(id) {
+                return Err(DocumentError::CopyOnlyMeasured);
+            }
             let ok = match slot {
                 Slot::Point => kind.is_point(),
                 Slot::PointOrMidpoint => kind.is_point() || matches!(kind, EntityKind::Line { .. }),
@@ -142,6 +142,7 @@ impl Document {
         self.next_constraint_id += 1;
         self.touch_constraint(id);
         self.constraints.insert(id, constraint);
+        self.keep_copy_dimension_driven(id);
         Ok(id)
     }
 
@@ -185,7 +186,34 @@ impl Document {
         self.validate(&constraint)?;
         self.touch_constraint(id);
         self.constraints.insert(id, constraint);
+        self.keep_copy_dimension_driven(id);
         Ok(())
+    }
+
+    /// Insert a constraint with a known id (loading a file). One on a block copy's geometry
+    /// is driven.
+    pub fn insert_constraint(
+        &mut self,
+        id: ConstraintId,
+        constraint: Constraint,
+    ) -> Result<(), DocumentError> {
+        self.validate(&constraint)?;
+        let constraint = self.inner_first(constraint);
+        self.next_constraint_id = self.next_constraint_id.max(id.0.saturating_add(1));
+        self.touch_constraint(id);
+        self.constraints.insert(id, constraint);
+        self.keep_copy_dimension_driven(id);
+        Ok(())
+    }
+
+    /// A dimension on a block copy's geometry is always driven: whoever adds it, the solver
+    /// never sees it.
+    fn keep_copy_dimension_driven(&mut self, id: ConstraintId) {
+        if self.measures_block_copy(id) && !self.driven.contains(&id) {
+            self.touch_key(Key::Driven(id));
+            self.driven.insert(id);
+            self.set_expression(id, None);
+        }
     }
 
     pub fn remove_constraint(&mut self, id: ConstraintId) {
@@ -222,6 +250,9 @@ impl Document {
             .ok_or(DocumentError::MissingConstraint(id))?;
         if driven && !constraint.is_dimension() {
             return Err(DocumentError::InvalidValue);
+        }
+        if !driven && self.measures_block_copy(id) {
+            return Err(DocumentError::CopyOnlyMeasured);
         }
         if self.driven.contains(&id) != driven {
             self.touch_key(Key::Driven(id));

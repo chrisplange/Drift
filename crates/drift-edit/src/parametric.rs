@@ -31,6 +31,9 @@ pub(crate) struct EditVariables {
     /// with the name they have in the block: the drawing had a variable of that name with a
     /// value of its own. They get their names back when the edit is finished.
     pub renamed: BTreeMap<VariableId, String>,
+    /// Which of the block's curves (by its lasting id) each entity the edit began with is,
+    /// so what dimensions on copies measure stays what it is (#485).
+    pub curves: BTreeMap<EntityId, u32>,
 }
 
 /// The type the picked copies of a parametric block are of.
@@ -952,6 +955,7 @@ impl Editor {
             of: BTreeMap::new(),
             existed: self.doc.variables().map(|(id, _)| id).collect(),
             renamed: BTreeMap::new(),
+            curves: BTreeMap::new(),
         };
         // A name the drawing has for something else (another value): the block's variable
         // comes in under a free name, so neither changes the other. Editing a block and

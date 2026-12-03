@@ -248,6 +248,9 @@ impl ItemsCache {
                 }
             }
         }
+        for (k, t) in ed.lit_copy_geometry().into_iter().enumerate() {
+            lit_now.push(((2, k, 0), t.item));
+        }
         // Lit up at rest and now, merged in order.
         lit_now.sort_by_key(|(order, _)| *order);
         let mut lit = Vec::with_capacity(self.lit.len() + lit_now.len());

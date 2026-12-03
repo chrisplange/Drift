@@ -52,11 +52,19 @@ impl Document {
         match tie {
             Tie::Measure(c) => {
                 c.is_dimension()
-                    && c.entities().all(|e| self.entities.contains_key(&e))
+                    && c.entities().all(|e| self.get(e).is_some())
                     // (The value is irrelevant: the references are what is checked.)
                     && self.validate(&c.with_value(1.0)).is_ok()
             }
-            Tie::Anchor(a) => self.anchor_pos(a).is_some(),
+            Tie::Anchor(a) => {
+                use crate::Anchor;
+                // (Never on a block copy's geometry.)
+                let own = match a {
+                    Anchor::Free(_) => true,
+                    Anchor::Point(e) | Anchor::Curve { curve: e, .. } => self.contains(*e),
+                };
+                own && self.anchor_pos(a).is_some()
+            }
         }
     }
 
@@ -136,8 +144,10 @@ impl Document {
                 "sheet annotation: its view is not on the sheet",
             ));
         }
+        // (Only a dimension may be on a block copy's geometry.)
+        let dimension = matches!(a, SheetAnnotation::Dimension { .. });
         for e in a.entities() {
-            if !self.entities.contains_key(&e) {
+            if !(self.entities.contains_key(&e) || dimension && self.get(e).is_some()) {
                 return Err(DocumentError::Missing(e));
             }
         }
@@ -310,7 +320,7 @@ impl Document {
     pub fn add_view(&mut self, view: View) -> ViewId {
         let id = ViewId(self.next_drafting());
         self.touch_key(Key::View(id));
-        self.views.insert(id, view);
+        self.views.insert(id, view.settled());
         id
     }
 
@@ -318,10 +328,11 @@ impl Document {
     pub fn insert_view(&mut self, id: ViewId, view: View) {
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::View(id));
-        self.views.insert(id, view);
+        self.views.insert(id, view.settled());
     }
 
     pub fn set_view(&mut self, id: ViewId, view: View) {
+        let view = view.settled();
         if self.views.get(&id).is_some_and(|v| *v != view) {
             self.touch_key(Key::View(id));
             self.views.insert(id, view);
@@ -340,6 +351,14 @@ impl Document {
             let mut sheet = self.sheets[&s].clone();
             sheet.viewports.retain(|p| p.view != id);
             self.set_sheet(s, sheet);
+        }
+        // Its details stay, without their callouts.
+        let details: Vec<ViewId> = self.details_of(id).map(|(d, _)| d).collect();
+        for d in details {
+            self.touch_key(Key::View(d));
+            if let Some(detail) = self.views.get_mut(&d).and_then(|v| v.detail.as_mut()) {
+                detail.parent = None;
+            }
         }
         for mark in self.marks_of_view(id) {
             self.touch_key(Key::Annotation(mark));
@@ -369,6 +388,69 @@ impl Document {
                 self.only_in.insert(r, views);
             }
         }
+    }
+
+    /// The detail views called out from a view.
+    pub fn details_of(&self, id: ViewId) -> impl Iterator<Item = (ViewId, &View)> {
+        self.views()
+            .filter(move |(_, v)| v.detail.as_ref().is_some_and(|d| d.parent == Some(id)))
+    }
+
+    /// The outlines drawn on view `id`, as seen on `sheet`: those of its details that are on a
+    /// sheet, and whose outline meets its crop.
+    pub fn detail_callouts(&self, sheet: &Sheet, id: ViewId) -> Vec<crate::DetailCallout> {
+        let Some(crop) = self.view(id).map(View::crop) else {
+            return Vec::new();
+        };
+        self.details_of(id)
+            .filter_map(|(view, v)| {
+                let d = v.detail.as_ref()?;
+                let showing = self.sheets_showing(view);
+                let first = self.sheet(*showing.first()?)?;
+                let near = v.center.clamp(crop.min, crop.max);
+                let half = v.size * 0.5;
+                let off = near - v.center;
+                let apart = match d.shape {
+                    crate::DetailShape::Circle => off.length() >= half.x,
+                    crate::DetailShape::Rectangle => off.abs().cmpge(half).any(),
+                };
+                if apart {
+                    return None;
+                }
+                let here = sheet.viewports.iter().any(|p| p.view == view);
+                let number = first.fields.number.trim();
+                let text = match (here, number) {
+                    (true, _) => d.label.clone(),
+                    (false, "") => format!("{} ({})", d.label, first.name.trim()),
+                    (false, n) => format!("{} (SHEET {n})", d.label),
+                };
+                Some(crate::DetailCallout {
+                    view,
+                    center: v.center,
+                    half,
+                    shape: d.shape,
+                    angle: d.angle,
+                    text,
+                })
+            })
+            .collect()
+    }
+
+    /// The first detail letter no detail view or section mark has.
+    pub fn next_detail_label(&self) -> String {
+        let taken: BTreeSet<&str> = self
+            .views
+            .values()
+            .filter_map(|v| v.detail.as_ref().map(|d| d.label.trim()))
+            .chain(self.annotations.values().filter_map(|a| match a {
+                crate::Annotation::Section { label, .. } => Some(label.trim()),
+                _ => None,
+            }))
+            .collect();
+        (0..)
+            .map(crate::sheets::detail_letter)
+            .find(|l| !taken.contains(l.as_str()))
+            .unwrap_or_default()
     }
 
     /// The section and elevation marks that point at a view.

@@ -184,9 +184,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // corner, the rug's centre midway across the room and equal long sides.)
         let fixes = if version >= 43 { 2 } else { 0 };
         let sides = if version >= 44 { 3 } else { 0 };
+        // (From 49 two dimensions on a chair.)
+        let on_chair = if version >= 49 { 2 } else { 0 };
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar,
+            CONSTRAINTS + fixes + sides + collar + on_chair,
             "{}",
             at("constraints")
         );
@@ -226,8 +228,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.groups().count(), GROUPS, "{}", at("groups"));
         // (From 48 a parametric table, and a copy of it showing a width of its own.)
         let parametric = usize::from(version >= 48);
-        // (From 48.1 a counter with a stool tucked under its top.)
-        let tucked = usize::from((version, addition) >= (48, 1));
+        // (From 49.2 a counter with a stool tucked under its top.)
+        let tucked = usize::from((version, addition) >= (49, 2));
         assert_eq!(
             doc.blocks().count(),
             BLOCKS + parametric + tucked,
@@ -240,7 +242,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("instances")
         );
-        // 48.1: a block curve drawn under the block's fills, and a paper fill over it.
+        // 49.2: a block curve drawn under the block's fills, and a paper fill over it.
         let under = doc
             .blocks()
             .flat_map(|(_, b)| &b.items)
@@ -294,8 +296,68 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at("copy's set")
             );
         }
+        // 49: dimensions on a block copy's geometry (#485).
+        let on_copies: Vec<_> = doc
+            .constraints()
+            .filter(|(id, _)| doc.measures_block_copy(*id))
+            .collect();
+        assert_eq!(
+            on_copies.len(),
+            if version >= 49 { 2 } else { 0 },
+            "{}",
+            at("dimensions on block copies")
+        );
+        for (id, c) in on_copies {
+            assert!(doc.is_driven(id), "{}", at("a reference"));
+            let Constraint::Distance { a, b, value } = *c else {
+                panic!("{}", at("a distance"));
+            };
+            let now = doc.point(a).unwrap().distance(doc.point(b).unwrap());
+            assert!((now - value).abs() < 1e-6, "{}", at("where the copy is"));
+        }
+        assert_eq!(
+            doc.blocks().any(|(_, b)| !b.curve_ids.is_empty()),
+            version >= 49,
+            "{}",
+            at("curve ids")
+        );
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
-        assert_eq!(doc.views().count(), VIEWS, "{}", at("views"));
+        // (49.1) A boxed detail view called out from the plan, on the same sheet.
+        let has_detail = (version, addition) >= (49, 1);
+        assert_eq!(
+            doc.views().count(),
+            VIEWS + usize::from(has_detail),
+            "{}",
+            at("views")
+        );
+        let details: Vec<_> = doc
+            .views()
+            .filter_map(|(_, v)| Some((v, v.detail.as_ref()?)))
+            .collect();
+        assert_eq!(
+            details.len(),
+            usize::from(has_detail),
+            "{}",
+            at("detail views")
+        );
+        if let [(view, detail)] = details[..] {
+            let plan = doc.views().find(|(_, v)| v.name == "Plan").unwrap().0;
+            assert_eq!(detail.parent, Some(plan), "{}", at("detail's parent"));
+            assert_eq!(
+                (detail.label.as_str(), detail.shape, detail.angle),
+                ("A", drift_core::DetailShape::Rectangle, 0.5),
+                "{}",
+                at("detail")
+            );
+            assert_eq!(view.size, DVec2::new(900.0, 600.0), "{}", at("detail size"));
+            let sheet = doc.sheets().next().unwrap().1;
+            assert_eq!(
+                doc.detail_callouts(sheet, plan).len(),
+                1,
+                "{}",
+                at("callout")
+            );
+        }
         // (From 45 the sheet has a dimension and a note of its own, and its viewport an id.)
         let own: usize = doc.sheets().map(|(_, s)| s.annotations.len()).sum();
         assert_eq!(
@@ -1073,7 +1135,63 @@ fn fixture_drawing() -> Document {
     let mut copy = drift_core::Instance::new(table, DVec2::new(2400.0, 2600.0));
     copy.set = wide;
     doc.add_instance(copy).unwrap();
-    // (48.1, last again) A counter whose top hides the stool tucked under it.
+    // (49, last again) Dimensions on the first chair (#485): its first line's length, and
+    // from its start to a corner of the room; its curves' lasting ids out of step with their
+    // places.
+    let first = doc
+        .instances()
+        .find(|(_, i)| i.block == chair)
+        .expect("a chair")
+        .0;
+    let mut b = doc.block(chair).expect("the chair").clone();
+    let before = b.clone();
+    let mut ids: Vec<Option<u32>> = (0..b.items.len() as u32).map(Some).collect();
+    *ids.last_mut().expect("curves") = None;
+    b.set_curve_ids(&before, &ids);
+    doc.set_block(chair, b);
+    let mut point = |spot| {
+        doc.block_ref(drift_core::BlockRef {
+            copy: first,
+            curve: 0,
+            spot,
+        })
+        .expect("a point of the chair")
+    };
+    let (a, b) = (
+        point(drift_core::BlockSpot::Start),
+        point(drift_core::BlockSpot::End),
+    );
+    let corner = doc
+        .iter()
+        .find(|(_, e)| e.kind.is_point())
+        .expect("a corner")
+        .0;
+    for (a, b) in [(a, b), (corner, a)] {
+        let c = Constraint::Distance { a, b, value: 1.0 };
+        let value = distance(&doc, a, b);
+        doc.add_constraint(c.with_value(value)).unwrap();
+    }
+    // (49.1, last for the same reason) A boxed detail of the plan, round the column.
+    let mut detail = drift_core::View::new(
+        "Detail A",
+        drift_core::Bounds {
+            min: DVec2::new(3600.0, 2400.0) - DVec2::new(450.0, 300.0),
+            max: DVec2::new(3600.0, 2400.0) + DVec2::new(450.0, 300.0),
+        },
+        20.0,
+    );
+    detail.size = DVec2::new(900.0, 600.0);
+    let mut of = drift_core::Detail::new(plan, "A");
+    of.shape = drift_core::DetailShape::Rectangle;
+    of.angle = 0.5;
+    detail.detail = Some(of);
+    let detail = doc.add_view(detail);
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet
+        .viewports
+        .push(drift_core::Viewport::new(detail, DVec2::new(320.0, 90.0)));
+    doc.set_sheet(id, sheet);
+    // (49.2, last again) A counter whose top hides the stool tucked under it.
     doc.add_block(tucked_counter());
     doc
 }
@@ -1109,6 +1227,11 @@ fn tucked_counter() -> drift_core::Block {
         fills: vec![top],
         ..Default::default()
     }
+}
+
+/// How far apart two points are.
+fn distance(doc: &Document, a: EntityId, b: EntityId) -> f64 {
+    doc.point(a).unwrap().distance(doc.point(b).unwrap())
 }
 
 /// The sheet's own annotations (45): a dimension of the room's width through the plan's
@@ -1316,6 +1439,53 @@ fn add_openings(doc: &mut Document, l: drift_core::WallId, curved: drift_core::W
     .filter_map(|s| Some((frame.shape(s)?, drift_core::Appearance::default())))
     .collect();
     drift_geom::walls::write_symbol(doc, d, &items, wall.layer);
+}
+
+#[test]
+fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
+    // A v48 file: its block's curves are known by their places, nothing is measured on its
+    // copy, and once something is, the file says so and opens again.
+    let text = r#"{
+  "format": "drift",
+  "version": 48,
+  "reader": 48,
+  "meta": {"units":"mm"},
+  "entities": [],
+  "blocks": [
+    {"id":"b1","name":"Bar","items":[{"type":"line","a":[0.0,0.0],"b":[10.0,0.0]}]}
+  ],
+  "instances": [
+    {"id":"i2","block":"b1","at":[5.0,5.0]}
+  ]
+}"#;
+    let (mut doc, _) = drift_io::load(text).unwrap();
+    let (block, copy) = (
+        doc.blocks().next().unwrap().0,
+        doc.instances().next().unwrap().0,
+    );
+    assert!(doc.block(block).unwrap().curve_ids.is_empty());
+    assert!(doc.block_refs_in_use().is_empty());
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(saved.contains(r#""version": 49"#) && !saved.contains("block_points"));
+    let mut point = |spot| {
+        let of = drift_core::BlockRef {
+            copy,
+            curve: 0,
+            spot,
+        };
+        doc.block_ref(of).unwrap()
+    };
+    let (a, b) = (
+        point(drift_core::BlockSpot::Start),
+        point(drift_core::BlockSpot::End),
+    );
+    doc.add_constraint(Constraint::Distance { a, b, value: 10.0 })
+        .unwrap();
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(saved.contains("block_points"), "{saved}");
+    let (again, _) = drift_io::load(&saved).unwrap();
+    assert_eq!(again, doc);
+    assert_eq!(again.point(b).unwrap(), DVec2::new(15.0, 5.0));
 }
 
 #[test]

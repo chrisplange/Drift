@@ -45,10 +45,7 @@ impl Document {
         reason = "the first layer always exists: Document::new adds it and remove_layer refuses it"
     )]
     pub fn layer_of(&self, entity: EntityId) -> &Layer {
-        let id = self
-            .entities
-            .get(&entity)
-            .map_or(LayerId::DEFAULT, |e| e.layer);
+        let id = self.get(entity).map_or(LayerId::DEFAULT, |e| e.layer);
         self.layers
             .get(&id)
             .or_else(|| self.layers.get(&LayerId::DEFAULT))
@@ -107,6 +104,7 @@ impl Document {
             if let Some(x) = self.instances.get_mut(&i) {
                 x.layer = LayerId::DEFAULT;
             }
+            self.follow_copy(i);
         }
         let texts: Vec<TextId> = self
             .texts

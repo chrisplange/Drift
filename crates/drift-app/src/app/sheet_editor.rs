@@ -242,6 +242,7 @@ impl DriftApp {
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         self.drawing.add_view_on = None;
+        self.drawing.view.detail_draft = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview
             && id != self.drawing.view.active_sheet
@@ -670,10 +671,29 @@ impl DriftApp {
         sheet.revisions.clear();
         self.drawing.editor.doc.begin();
         if views {
+            let mut copies = std::collections::BTreeMap::new();
             for port in &mut sheet.viewports {
                 if let Some(mut v) = self.drawing.editor.doc.view(port.view).cloned() {
                     v.name = format!("{} copy", v.title());
-                    port.view = self.drawing.editor.doc.add_view(v);
+                    let copy = self.drawing.editor.doc.add_view(v);
+                    copies.insert(port.view, copy);
+                    port.view = copy;
+                }
+            }
+            // A detail's copy is called out from the copy of its parent, under a letter of
+            // its own.
+            for copy in copies.values() {
+                let doc = &mut self.drawing.editor.doc;
+                let label = doc.next_detail_label();
+                if let Some(mut v) = doc.view(*copy).cloned()
+                    && let Some(d) = &mut v.detail
+                {
+                    if v.name == format!("{} copy", drift_core::Detail::name(&d.label)) {
+                        v.name = drift_core::Detail::name(&label);
+                    }
+                    d.parent = d.parent.and_then(|p| copies.get(&p).copied());
+                    d.label = label;
+                    doc.set_view(*copy, v);
                 }
             }
         } else {
@@ -742,9 +762,10 @@ impl DriftApp {
         };
         let kind = self.tool.kind();
         let on_tool = self.sheet_tool();
+        let calling_out = self.drawing.view.detail_draft.is_some();
         if place(
             ui,
-            !on_tool,
+            !on_tool && !calling_out,
             "Select",
             "S",
             "Pick a view, a note, a dimension or the paper; drag a view, a note's text or a \
@@ -785,6 +806,18 @@ impl DriftApp {
         ) && let Some(id) = self.current_sheet()
         {
             self.start_add_view(id);
+        }
+        if place(
+            ui,
+            calling_out,
+            "Detail view",
+            "Shift+V",
+            "Circle or box part of a view on this sheet, then click where its enlarged detail goes. \
+             The outline and its letter stay tied to the detail",
+            Ok(Glyph::DetailView),
+        ) && let Some(id) = self.current_sheet()
+        {
+            self.start_detail(id);
         }
         if names {
             ui.add_space(7.0);
@@ -988,7 +1021,8 @@ impl DriftApp {
                 // Its actions, in the title's menu (the one list every menu of a view
                 // shows): the panel below is all settings.
                 let actions = crate::app::sheets_ui::ViewActions {
-                    frame: true,
+                    frame: v.detail.is_none(),
+                    detail: true,
                     zoom: true,
                     duplicate: true,
                     moves: doc

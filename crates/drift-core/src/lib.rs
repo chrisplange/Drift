@@ -44,8 +44,8 @@ pub use blocks::{Block, BlockId, BlockItem, Instance, InstanceId, Placement, Val
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{
-    Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId, History,
-    MeasurementId, Transaction, Variable, VariableId, Variant, VariantId, arc_shape,
+    BlockRef, BlockSpot, Changes, Document, DocumentError, Entity, EntityId, EntityKind, FigureId,
+    History, MeasurementId, Transaction, Variable, VariableId, Variant, VariantId, arc_shape,
     dimension_kind,
 };
 pub use drafting::{
@@ -67,8 +67,8 @@ pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, Sket
 pub use shared::Shared;
 pub use sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, Tie};
 pub use sheets::{
-    FieldSet, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, TitleBlock,
-    TitleFields, View, ViewFrame, ViewId, Viewport,
+    Detail, DetailCallout, DetailShape, FieldSet, PaperSize, PlacedView, Project, Revision, Sheet,
+    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};

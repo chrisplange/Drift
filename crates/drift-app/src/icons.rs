@@ -49,6 +49,8 @@ pub enum Glyph {
     Reset,
     /// Add a view to a sheet: a frame with a plus at its corner.
     AddView,
+    /// A detail view: a circle, and a bigger one it leads to.
+    DetailView,
     // Commands on the tool rail.
     Move,
     Rotate,
@@ -737,6 +739,13 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.line((6.0, 10.0), (10.0, 8.0));
             p.line((16.0, 12.5), (16.0, 18.5));
             p.line((13.0, 15.5), (19.0, 15.5));
+        }
+        Glyph::DetailView => {
+            p.circle(5.0, 14.5, 2.6);
+            p.line((6.9, 12.6), (8.8, 10.7));
+            p.circle(12.5, 7.0, 5.2);
+            p.line((12.5, 4.6), (12.5, 9.4));
+            p.line((10.1, 7.0), (14.9, 7.0));
         }
         Glyph::Move => {
             p.line((10.0, 2.5), (10.0, 17.5));

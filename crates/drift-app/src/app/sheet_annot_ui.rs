@@ -257,7 +257,10 @@ impl DriftApp {
     /// no undo step is made. Copies held by the pointer are let go. Returns whether one was
     /// in progress.
     pub(crate) fn cancel_sheet_annotation_drag(&mut self) -> bool {
-        if self.drawing.view.sheet_grab.take().is_some() || self.cancel_sheet_leader() {
+        if self.drawing.view.sheet_grab.take().is_some()
+            || self.cancel_sheet_leader()
+            || self.cancel_detail()
+        {
             return true;
         }
         if self.drawing.view.sheet_anno_drag.take().is_none() {

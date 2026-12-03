@@ -335,6 +335,101 @@ impl std::fmt::Display for ViewId {
     }
 }
 
+/// The shape of a detail view's crop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DetailShape {
+    /// The circle in the view's crop, which is square.
+    #[default]
+    Circle,
+    Rectangle,
+}
+
+impl DetailShape {
+    pub fn key(self) -> &'static str {
+        match self {
+            DetailShape::Circle => "circle",
+            DetailShape::Rectangle => "rectangle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [DetailShape::Circle, DetailShape::Rectangle]
+            .into_iter()
+            .find(|d| d.key() == s)
+    }
+}
+
+/// What makes a view a detail of another: its crop's outline is drawn, with its letter, on
+/// the view it was called out from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    /// The view it was called out from. `None` once that is gone: the detail stays, with no
+    /// callout.
+    pub parent: Option<ViewId>,
+    /// Its letter (`A`).
+    pub label: String,
+    pub shape: DetailShape,
+    /// Where the letter sits round the outline (radians counter-clockwise from +x).
+    pub angle: f64,
+}
+
+impl Detail {
+    pub fn new(parent: ViewId, label: impl Into<String>) -> Self {
+        Self {
+            parent: Some(parent),
+            label: label.into(),
+            shape: DetailShape::Circle,
+            angle: std::f64::consts::FRAC_PI_4,
+        }
+    }
+
+    /// The name a detail has until it is given another.
+    pub fn name(label: &str) -> String {
+        format!("Detail {label}")
+    }
+}
+
+/// A detail's outline on the view it was called out from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailCallout {
+    /// The detail view.
+    pub view: ViewId,
+    /// Its middle and half its size, in world mm.
+    pub center: DVec2,
+    pub half: DVec2,
+    pub shape: DetailShape,
+    pub angle: f64,
+    /// Its letter, and the sheet it is on when that is another one.
+    pub text: String,
+}
+
+/// The `n`th detail letter (from 0): `A`…`Z` less I, O and Q (ASME Y14.3), then `AA`….
+pub fn detail_letter(n: usize) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRSTUVWXYZ";
+    let mut n = n + 1;
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(LETTERS[n % LETTERS.len()]);
+        n /= LETTERS.len();
+    }
+    out.iter().rev().map(|b| char::from(*b)).collect()
+}
+
+/// The scale (1 : n) a detail of a view at 1 : `parent` starts at: the standard scale nearest
+/// twice the size, and never smaller than that.
+pub fn detail_scale(parent: f64, imperial: bool) -> f64 {
+    let want = parent / 2.0;
+    standard_scales(imperial)
+        .into_iter()
+        .filter(|n| *n <= want * (1.0 + 1e-9) && *n >= want * 0.5)
+        .fold(None, |best: Option<f64>, n| {
+            Some(best.map_or(n, |b| b.max(n)))
+        })
+        .unwrap_or(want)
+        .clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end())
+}
+
 /// A view of the model: a named crop rectangle in model space, at a scale. It is drawn on
 /// the canvas and placed on sheets (several, if need be); reframing it changes every sheet
 /// it is on.
@@ -361,6 +456,8 @@ pub struct View {
     /// Layers left out of this view on sheets and in exports (Revit's visibility/graphics),
     /// whatever their visibility in the model.
     pub hidden_layers: BTreeSet<LayerId>,
+    /// Set for a detail view.
+    pub detail: Option<Detail>,
 }
 
 impl View {
@@ -375,7 +472,23 @@ impl View {
             construction: false,
             crop_visible: true,
             hidden_layers: BTreeSet::new(),
+            detail: None,
         }
+    }
+
+    /// Whether it shows a circle rather than its whole crop.
+    pub fn is_round(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.shape == DetailShape::Circle)
+    }
+
+    /// As a document keeps it: a round detail's crop is square.
+    pub(crate) fn settled(mut self) -> Self {
+        if self.is_round() && self.size.x != self.size.y {
+            self.size = DVec2::splat(self.size.min_element());
+        }
+        self
     }
 
     /// The crop in world mm.
@@ -449,6 +562,8 @@ pub struct PlacedView {
     pub border: bool,
     /// The viewport's id, if the sheet's annotations name it (not changed by [`Self::apply`]).
     pub port: Option<PortId>,
+    /// Set for a detail view.
+    pub detail: Option<Detail>,
 }
 
 impl PlacedView {
@@ -469,7 +584,15 @@ impl PlacedView {
             title: port.title,
             border: port.border,
             port: port.id,
+            detail: view.detail.clone(),
         }
+    }
+
+    /// Whether it shows a circle rather than its whole frame.
+    pub fn is_round(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.shape == DetailShape::Circle)
     }
 
     /// Where a model point is on the paper (mm), through this view.
@@ -492,6 +615,7 @@ impl PlacedView {
         view.notes = self.notes;
         view.construction = self.construction;
         view.hidden_layers.clone_from(&self.hidden_layers);
+        view.detail.clone_from(&self.detail);
         port.at = self.frame.at;
         port.title = self.title;
         port.border = self.border;
@@ -1044,5 +1168,21 @@ mod tests {
             new_view_scale(DVec2::new(2000.0, 1000.0), room, false, f64::NAN),
             10.0
         );
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn detail_letters_and_scales() {
+        assert_eq!(detail_letter(0), "A");
+        assert_eq!(detail_letter(8), "J");
+        assert_eq!(detail_letter(22), "Z");
+        assert_eq!(detail_letter(23), "AA");
+        assert_eq!(detail_scale(48.0, true), 24.0);
+        assert_eq!(detail_scale(10.0, false), 5.0);
+        assert_eq!(detail_scale(100.0, false), 50.0);
     }
 }

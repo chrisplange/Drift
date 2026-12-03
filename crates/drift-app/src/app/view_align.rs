@@ -211,6 +211,7 @@ mod tests {
             title: false,
             border: false,
             port: None,
+            detail: None,
         }
     }
 

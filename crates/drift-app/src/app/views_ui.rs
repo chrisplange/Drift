@@ -78,6 +78,17 @@ pub(crate) fn dragged_crop(was: &View, grip: CropGrip, d: DVec2) -> View {
                 1 => max.y = (max.y + d.y).max(min.y + least),
                 _ => {}
             }
+            // A detail's circle grows about its middle.
+            if was.is_round() {
+                let grow = (max - min) - b.size();
+                let by = if grow.x.abs() > grow.y.abs() {
+                    grow.x
+                } else {
+                    grow.y
+                };
+                v.size = DVec2::splat((b.size().x + 2.0 * by).max(least));
+                return v;
+            }
             v.center = (min + max) * 0.5;
             v.size = max - min;
         }
@@ -313,6 +324,16 @@ impl DriftApp {
                 rect.left_bottom(),
                 rect.left_top(),
             ];
+            let corners = if view.is_round() {
+                (0..=96)
+                    .map(|k| {
+                        let a = k as f32 * std::f32::consts::TAU / 96.0;
+                        rect.center() + egui::Vec2::angled(a) * rect.width() * 0.5
+                    })
+                    .collect()
+            } else {
+                corners.to_vec()
+            };
             crate::overlay::dashed(painter, &corners, egui::Stroke::new(width, c), 8.0, 5.0);
             let label = Self::crop_label(painter, rect, view, self.imperial());
             // On a patch of the canvas's colour, to read over hatching.

@@ -40,6 +40,7 @@ impl Editor {
                 }
             }
         }
+        emphasized.extend(self.lit_copy_geometry());
         items.extend(emphasized);
         items
     }

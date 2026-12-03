@@ -4,7 +4,8 @@
 #[cfg(not(feature = "demo"))]
 use drift_core::LayerId;
 use drift_core::{
-    Bounds, DVec2, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock, TitleFields,
+    Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
+    TitleFields,
 };
 use drift_core::{
     Constraint, NoteFrame, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader,
@@ -132,6 +133,23 @@ pub(crate) struct ViewRecord {
     /// Layers left out of the view (format 28).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_layers: Vec<String>,
+    /// Set for a detail view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<DetailRecord>,
+}
+
+/// What makes a view a detail of another.
+#[derive(Debug, Serialize, Deserialize)]
+struct DetailRecord {
+    /// The view it was called out from; left out once that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    label: String,
+    /// `rectangle`; left out for a circle (the one in the view's crop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<String>,
+    /// Where the letter sits round the outline (radians).
+    angle: f64,
 }
 
 #[cfg(not(feature = "demo"))]
@@ -147,6 +165,12 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         construction: v.construction,
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
+        detail: v.detail.as_ref().map(|d| DetailRecord {
+            parent: d.parent.map(|p| p.to_string()),
+            label: d.label.clone(),
+            shape: (d.shape != DetailShape::Circle).then(|| d.shape.key().into()),
+            angle: d.angle,
+        }),
     }
 }
 
@@ -171,6 +195,28 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         .iter()
         .map(|l| crate::parse_layer_id(l))
         .collect::<Result<_, _>>()?;
+    let detail = r
+        .detail
+        .map(|d| {
+            if !d.angle.is_finite() {
+                return Err(LoadError::NonFinite(r.id.clone()));
+            }
+            let shape = match d.shape.as_deref() {
+                None => DetailShape::Circle,
+                Some(k) => DetailShape::parse(k).ok_or_else(|| bad("shape"))?,
+            };
+            let parent = d
+                .parent
+                .map(|p| parse_prefixed(&p, 'w').map(ViewId))
+                .transpose()?;
+            Ok(drift_core::Detail {
+                parent: parent.filter(|p| *p != id),
+                label: d.label,
+                shape,
+                angle: d.angle,
+            })
+        })
+        .transpose()?;
     let view = View {
         name: r.name,
         scale: r.scale,
@@ -181,6 +227,7 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         construction: r.construction,
         crop_visible: r.crop,
         hidden_layers,
+        detail,
     };
     Ok((id, view))
 }

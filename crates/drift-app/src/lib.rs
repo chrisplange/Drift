@@ -497,6 +497,11 @@ struct CanvasView {
     sheet_leader: Option<(drift_core::SheetAnnotationId, usize)>,
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
+    /// A detail view being called out on the sheet, and a callout being dragged.
+    detail_draft: Option<app::detail_ui::DetailDraft>,
+    /// The shape the next detail is drawn as.
+    detail_shape: drift_core::DetailShape,
+    callout_drag: Option<app::detail_ui::CalloutDrag>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -639,6 +644,9 @@ impl CanvasView {
             sheet_leader: None,
             sheet_leader_drag: None,
             sheet_leader_aim: None,
+            detail_draft: None,
+            detail_shape: Default::default(),
+            callout_drag: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,

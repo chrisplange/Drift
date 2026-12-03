@@ -1983,7 +1983,10 @@ impl DriftApp {
             }
         }
         if let Some(c) = select {
-            self.drawing.editor.selection = c.entities().collect();
+            // (A block copy's geometry isn't picked.)
+            let doc = &self.drawing.editor.doc;
+            let on = c.entities().filter(|e| doc.contains(*e)).collect();
+            self.drawing.editor.selection = on;
             self.drawing.editor.retain_in_scope();
         }
         if let Some(id) = remove {

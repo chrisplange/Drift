@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 48,
-//!   "reader": 48,
+//!   "version": 49,
+//!   "reader": 49,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -146,11 +146,13 @@ pub const EXTENSION: &str = "drift";
 /// so `reader` stays 46; 48 = a block can be parametric (#607): its `sketch` (a Drift file of
 /// its own: how it was drawn, with relations, dimensions and variables) and `sets` (the block
 /// drawn with other values of the sketch's variables), and a copy's `set` (the one it shows).
-/// Breaking: `reader` is 48 too (see [`READER_VERSION`]). An addition at 48 (fixture v48.1): a
-/// block curve drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the
-/// paper's colour). An older build draws the curve over the fill, and the fill as a plain
-/// translucent one.
-pub const FORMAT_VERSION: u32 = 48;
+/// Breaking: `reader` is 48 too (see [`READER_VERSION`]); 49 = dimensions on block copies
+/// (#485): `block_points` (the ids dimensions name a copy's geometry by) and a block's
+/// `curve_ids`. Breaking: `reader` is 49 too. An addition at 49 (fixture v49.2): a block curve
+/// drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the paper's
+/// colour). An older build draws the curve over the fill, and the fill as a plain translucent
+/// one.
+pub const FORMAT_VERSION: u32 = 49;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -169,8 +171,9 @@ pub const FORMAT_VERSION: u32 = 48;
 /// `sketch` and `sets` and a copy's `set`, and keep them, but it edits a block's curves
 /// without them: the sketch kept would no longer be the block that is drawn, and every copy
 /// with values of its own would show the block as drawn. An addition that can't survive an
-/// older build's edits is breaking, so a 47 reader refuses the file.
-pub const READER_VERSION: u32 = 48;
+/// older build's edits is breaking, so a 47 reader refuses the file; 49 = dimensions on block
+/// copies (#485): a 48 reader refuses a dimension on an id that is no entity.
+pub const READER_VERSION: u32 = 49;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -1091,6 +1094,8 @@ struct FileRecord {
     #[serde(default)]
     instances: Vec<blocks::InstanceRecord>,
     #[serde(default)]
+    block_points: Vec<blocks::BlockPointRecord>,
+    #[serde(default)]
     underlays: Vec<underlays::UnderlayRecord>,
     #[serde(default)]
     texts: Vec<texts::TextRecord>,
@@ -1415,6 +1420,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     instances: Vec<blocks::InstanceRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    block_points: Vec<blocks::BlockPointRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     underlays: Vec<underlays::UnderlayRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     texts: Vec<texts::TextRecord>,
@@ -1628,6 +1635,11 @@ fn file_out_as_read<'a>(
         instances: doc
             .instances()
             .map(|(id, i)| blocks::instance_record(id, i))
+            .collect(),
+        block_points: doc
+            .block_refs_in_use()
+            .into_iter()
+            .map(|(id, of)| blocks::block_point_record(id, of))
             .collect(),
         underlays: doc
             .underlays()
@@ -2019,35 +2031,19 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             labels.push((id, label, paper_label));
         }
     }
-    let (mut doc, dropped) = Document::from_parts_dropping_degenerate(entities, constraints)
-        .map_err(LoadError::Document)?;
-    let mut notes_out: Vec<String> = dropped
+    // Those on block copies wait for the copies.
+    let points: std::collections::HashSet<EntityId> = file
+        .block_points
         .iter()
-        .map(|(id, why)| format!("{id} ({why})"))
-        .collect();
-    let gone = |id: &ConstraintId| dropped.iter().any(|(d, _)| d == id);
-    labels.retain(|(id, ..)| !gone(id));
-    driven.retain(|id| !gone(id));
-    exts.retain(|(id, _)| !gone(id));
-    notes.retain(|(id, _)| !gone(id));
-    for id in driven {
-        doc.set_driven(id, true).map_err(LoadError::Document)?;
-    }
-    for (id, ext) in exts {
-        for (end, start) in ext.into_iter().enumerate() {
-            doc.set_extension_start(id, end, start)
-                .map_err(LoadError::Document)?;
-        }
-    }
-    for (id, n) in notes {
-        doc.set_dim_note(id, Some(n));
-    }
-    if let Some(display) = &file.display {
-        doc.set_units(display.to_units()?);
-    }
-    if let Some(rules) = &file.rules {
-        doc.set_rules(rules.to_rules()?);
-    }
+        .map(|r| Ok(blocks::parse_block_point(r)?.0))
+        .collect::<Result<_, LoadError>>()?;
+    let (on_copies, constraints): (Vec<_>, Vec<_>) = constraints
+        .into_iter()
+        .partition(|(_, c): &(_, Constraint)| c.entities().any(|e| points.contains(&e)));
+    let (mut doc, mut dropped) = Document::from_parts_dropping_degenerate(entities, constraints)
+        .map_err(LoadError::Document)?;
+    let mut notes_out: Vec<String> = Vec::new();
+    // Layers, blocks and copies first: a dimension may be on a copy's geometry.
     // A file that doesn't list its first layer (`l0`) has it as layer "0": every build
     // before #423 gave a drawing one, and left it out of a file that had no other layer.
     // (A new drawing's first layer is "Layer 1", and is listed.)
@@ -2089,6 +2085,71 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             },
         );
     }
+    for b in file.blocks {
+        let id_text = b.id.clone();
+        let (id, block, said) = blocks::parse_block(b)?;
+        notes_out.extend(said);
+        if doc.block(id).is_some() {
+            return Err(LoadError::DuplicateId(id_text));
+        }
+        doc.insert_block(id, block);
+    }
+    for i in file.instances {
+        let id_text = i.id.clone();
+        let (id, mut instance) = blocks::parse_instance(i)?;
+        if doc.instance(id).is_some() {
+            return Err(LoadError::DuplicateId(id_text));
+        }
+        // A set its block doesn't have: the block as drawn (and not whichever set is given
+        // that number later).
+        if !doc
+            .block(instance.block)
+            .is_some_and(|b| b.sets.contains_key(&instance.set))
+        {
+            instance.set = drift_core::blocks::AS_DRAWN;
+        }
+        doc.insert_instance(id, instance)
+            .map_err(LoadError::Document)?;
+    }
+    for r in &file.block_points {
+        let (id, of) = blocks::parse_block_point(r)?;
+        if !doc.insert_block_ref(id, of) {
+            return Err(LoadError::DuplicateId(r.id.clone()));
+        }
+    }
+    for (id, c) in on_copies {
+        // (Never a reason to refuse the file: what isn't there isn't measured.)
+        if doc.insert_constraint(id, c).is_err() {
+            dropped.push((id, "what it measures on a block copy isn't there"));
+        }
+    }
+    notes_out.splice(
+        0..0,
+        dropped.iter().map(|(id, why)| format!("{id} ({why})")),
+    );
+    let gone = |id: &ConstraintId| dropped.iter().any(|(d, _)| d == id);
+    labels.retain(|(id, ..)| !gone(id));
+    driven.retain(|id| !gone(id));
+    exts.retain(|(id, _)| !gone(id));
+    notes.retain(|(id, _)| !gone(id));
+    for id in driven {
+        doc.set_driven(id, true).map_err(LoadError::Document)?;
+    }
+    for (id, ext) in exts {
+        for (end, start) in ext.into_iter().enumerate() {
+            doc.set_extension_start(id, end, start)
+                .map_err(LoadError::Document)?;
+        }
+    }
+    for (id, n) in notes {
+        doc.set_dim_note(id, Some(n));
+    }
+    if let Some(display) = &file.display {
+        doc.set_units(display.to_units()?);
+    }
+    if let Some(rules) = &file.rules {
+        doc.set_rules(rules.to_rules()?);
+    }
     for (id, _) in doc.iter() {
         let layer = doc.get(id).map(|e| e.layer).unwrap_or_default();
         if doc.layer(layer).is_none() {
@@ -2117,32 +2178,6 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     if let Some(f) = file.fonts {
         doc.set_fonts(fonts::parse_fonts(f)?);
-    }
-    for b in file.blocks {
-        let id_text = b.id.clone();
-        let (id, block, said) = blocks::parse_block(b)?;
-        notes_out.extend(said);
-        if doc.block(id).is_some() {
-            return Err(LoadError::DuplicateId(id_text));
-        }
-        doc.insert_block(id, block);
-    }
-    for i in file.instances {
-        let id_text = i.id.clone();
-        let (id, mut instance) = blocks::parse_instance(i)?;
-        if doc.instance(id).is_some() {
-            return Err(LoadError::DuplicateId(id_text));
-        }
-        // A set its block doesn't have: the block as drawn (and not whichever set is given
-        // that number later).
-        if !doc
-            .block(instance.block)
-            .is_some_and(|b| b.sets.contains_key(&instance.set))
-        {
-            instance.set = drift_core::blocks::AS_DRAWN;
-        }
-        doc.insert_instance(id, instance)
-            .map_err(LoadError::Document)?;
     }
     for t in file.texts {
         let id_text = t.id.clone();
@@ -2220,6 +2255,21 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         // A layer that's gone hides nothing.
         view.hidden_layers.retain(|l| doc.layer(*l).is_some());
         doc.insert_view(id, view);
+    }
+    // A detail of a view that's gone stays, with no callout.
+    let orphans: Vec<_> = doc
+        .views()
+        .filter(|(_, v)| {
+            let parent = v.detail.as_ref().and_then(|d| d.parent);
+            parent.is_some_and(|p| doc.view(p).is_none())
+        })
+        .map(|(id, v)| (id, v.clone()))
+        .collect();
+    for (id, mut view) in orphans {
+        if let Some(d) = &mut view.detail {
+            d.parent = None;
+        }
+        doc.set_view(id, view);
     }
     // Drawn in some views only: those that are there. With none left, it stays off sheets.
     for (of, views) in only_in {
@@ -2367,6 +2417,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         let (_, c, ..) = parse_constraint(rec)?;
         match doc.insert_measurement(id, c) {
             Ok(_) | Err(DocumentError::Degenerate(_)) => {}
+            Err(why) if doc.on_block_copy(&c) => notes_out.push(format!("{id} ({why})")),
             Err(e) => return Err(LoadError::Document(e)),
         }
     }
@@ -2610,8 +2661,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 48,
-  "reader": 48,
+  "version": 49,
+  "reader": 49,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -3169,8 +3220,9 @@ mod tests {
         // A 45 build refuses a relation type it doesn't know (`radial_gap`), and a 44 build
         // would re-tie a sheet's annotations to another view (#432), so neither may open the
         // file; and a 47 build would edit a parametric block's curves without its sketch
-        // (#607). Every file this build writes says so: its `reader` is 48, and by the rule
-        // every build reads by, a build at 47 refuses that.
+        // (#607), and a 48 build refuses a dimension on an id that is no entity (#485). Every
+        // file this build writes says so: its `reader` is 49, and by the rule every build
+        // reads by, a build at 48 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3201,8 +3253,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 48, "{text}");
-            assert!(refuses(reader, 47), "a 47 build refuses it");
+            assert_eq!(reader, 49, "{text}");
+            assert!(refuses(reader, 48), "a 48 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".
@@ -4033,5 +4085,47 @@ mod tests {
         ] {
             assert!(!plain.contains(absent), "{absent}");
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "demo")))]
+mod detail_view_tests {
+    use drift_core::{Bounds, DVec2, Detail, Document, View};
+
+    #[test]
+    fn detail_views_round_trip_and_lose_a_missing_parent() {
+        let crop = Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::splat(100.0),
+        };
+        let mut doc = Document::new();
+        let plan = doc.add_view(View::new("Plan", crop, 10.0));
+        let mut v = View::new("Detail A", crop, 5.0);
+        v.detail = Some(Detail::new(plan, "A"));
+        let id = doc.add_view(v.clone());
+        let text = crate::save(&doc, &crate::Metadata::default());
+        let read = crate::load(&text).unwrap().0;
+        assert_eq!(read.view(id), Some(&v));
+        // A rectangle keeps its shape.
+        let mut wide = v.clone();
+        wide.size = DVec2::new(100.0, 40.0);
+        if let Some(d) = &mut wide.detail {
+            d.shape = drift_core::DetailShape::Rectangle;
+        }
+        doc.set_view(id, wide.clone());
+        let again = crate::load(&crate::save(&doc, &crate::Metadata::default())).unwrap();
+        assert_eq!(again.0.view(id), Some(&wide));
+        // An older build deleted the parent and reshaped the crop, keeping `detail`.
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for view in json["views"].as_array_mut().unwrap() {
+            if view["id"] == id.to_string() {
+                view["size"] = serde_json::json!([100.0, 40.0]);
+                view["detail"]["parent"] = "w999".into();
+            }
+        }
+        let read = crate::load(&json.to_string()).unwrap().0;
+        let got = read.view(id).unwrap();
+        assert_eq!(got.size, DVec2::splat(40.0));
+        assert_eq!(got.detail.as_ref().unwrap().parent, None);
     }
 }

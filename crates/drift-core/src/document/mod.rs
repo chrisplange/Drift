@@ -28,6 +28,7 @@ use crate::units::{Kind, Units};
 use crate::walls::{Owner, Owners, PropertyDim, PropertyDimId, Wall, WallId};
 use crate::{Constraint, ConstraintId, LineKind, Shape};
 
+mod block_refs;
 mod blocks;
 mod constraints;
 mod drafting;
@@ -47,6 +48,7 @@ mod transplant;
 mod variables;
 mod walls;
 
+pub use block_refs::{BlockRef, BlockSpot};
 pub use entity::{DocumentError, Entity, EntityId, EntityKind, FigureId};
 pub use journal::{Dropped, History, Transaction};
 use journal::{Key, Record};
@@ -104,6 +106,9 @@ pub struct Document {
     paths: Shared<BTreeMap<PathId, Path>>,
     blocks: Shared<BTreeMap<BlockId, Block>>,
     instances: Shared<BTreeMap<InstanceId, Instance>>,
+    /// Ids for the geometry of block copies that dimensions measure (not part of the content:
+    /// see [`block_refs`]).
+    block_refs: Shared<block_refs::BlockRefs>,
     underlays: Shared<BTreeMap<UnderlayId, Underlay>>,
     texts: Shared<BTreeMap<TextId, SketchText>>,
     /// Runs of wall, and the entities, paths and fills they made.
@@ -375,6 +380,7 @@ impl Default for Document {
             paths: BTreeMap::new().into(),
             blocks: BTreeMap::new().into(),
             instances: BTreeMap::new().into(),
+            block_refs: Shared::default(),
             underlays: BTreeMap::new().into(),
             texts: BTreeMap::new().into(),
             walls: BTreeMap::new().into(),
@@ -630,10 +636,13 @@ impl Document {
         self.entities.is_empty()
     }
 
+    /// An entity, or the geometry of a block copy `id` stands for (see
+    /// [`block_ref`](Self::block_ref)).
     pub fn get(&self, id: EntityId) -> Option<&Entity> {
-        self.entities.get(&id)
+        self.entities.get(&id).or_else(|| self.block_refs.get(id))
     }
 
+    /// Whether `id` is one of the drawing's entities (never a block copy's geometry).
     pub fn contains(&self, id: EntityId) -> bool {
         self.entities.contains_key(&id)
     }
@@ -696,7 +705,7 @@ impl Document {
     }
 
     pub fn point(&self, id: EntityId) -> Result<DVec2, DocumentError> {
-        match self.entities.get(&id) {
+        match self.get(id) {
             Some(Entity {
                 kind: EntityKind::Point(p),
                 ..
@@ -708,7 +717,7 @@ impl Document {
 
     /// The location a dimension slot refers to: a point's position, or a line's midpoint.
     pub fn ref_point(&self, id: EntityId) -> Option<DVec2> {
-        match self.entities.get(&id)?.kind {
+        match self.get(id)?.kind {
             EntityKind::Point(p) => Some(p),
             EntityKind::Line { a, b } => Some((self.point(a).ok()? + self.point(b).ok()?) * 0.5),
             _ => None,
@@ -733,7 +742,7 @@ impl Document {
 
     /// The geometric shape of an entity, resolved from its points.
     pub fn shape(&self, id: EntityId) -> Option<Shape> {
-        let entity = self.entities.get(&id)?;
+        let entity = self.get(id)?;
         let p = |id| self.point(id).ok();
         Some(match entity.kind {
             EntityKind::Point(at) => Shape::Point(at),

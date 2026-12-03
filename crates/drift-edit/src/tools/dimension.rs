@@ -1,6 +1,6 @@
 //! Smart Dimension: the dimension type follows the picks and the label position.
 
-use super::picking::{Target, pick_target_with};
+use super::picking::{Target, pick_target_or_copy};
 use super::*;
 
 /// What a dimension measures, before its exact type is chosen by where the label goes.
@@ -261,7 +261,10 @@ impl DimensionTool {
             .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
         match ed.add_dimension(c, offset) {
             Ok(id) => {
-                ed.out.pending_edit = Some(id);
+                // (One on a block copy has no value to type.)
+                if !ed.doc.measures_block_copy(id) {
+                    ed.out.pending_edit = Some(id);
+                }
                 // Horizontal and vertical dimensions, and those square to a line (between
                 // walls), can continue as a chain or baseline row.
                 let baseline = ed.prefs.dim_mode == crate::editor::DimMode::Baseline;
@@ -579,7 +582,7 @@ impl Tool for DimensionTool {
             Input::Hover(p) => {
                 ed.hovered = None;
                 ed.hovered_midpoint = None;
-                match pick_target_with(ed, &p, crate::editor::PickFilter::ALL) {
+                match pick_target_or_copy(ed, &p) {
                     Some(Target::Entity(id)) => ed.hovered = Some(id),
                     Some(Target::Midpoint(line)) => ed.hovered_midpoint = Some(line),
                     None => {}
@@ -600,7 +603,7 @@ impl Tool for DimensionTool {
                 } else {
                     self.picked_on = None;
                 }
-                let picked = pick_target_with(ed, &p, crate::editor::PickFilter::ALL);
+                let picked = pick_target_or_copy(ed, &p);
                 let step = p.tolerance * BASELINE_STEP;
                 self.step = step;
                 // Continuing a chain / baseline row: in Chain or Baseline mode a click on a

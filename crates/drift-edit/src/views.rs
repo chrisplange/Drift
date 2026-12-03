@@ -148,6 +148,10 @@ impl Editor {
         let copied = crate::clipboard::copy_into(&source, &mut self.doc, &picked, offset, true);
         let mut view = original.clone();
         view.center += offset;
+        // (What a detail's copy shows is not in the view it was called out from.)
+        if let Some(d) = &mut view.detail {
+            d.parent = None;
+        }
         view.name = copy_name(
             original.title(),
             self.doc.views().map(|(_, v)| v.name.as_str()),
@@ -240,8 +244,25 @@ impl Editor {
                     port: p, measure, ..
                 } => {
                     *p = port;
-                    if measure.entities().all(|e| map(e).is_some()) {
-                        *measure = measure.map_entities(|e| map(e).unwrap_or(e));
+                    // (On a block copy's geometry: the same on its copy.)
+                    let ends: Vec<(EntityId, Option<EntityId>)> = measure
+                        .entities()
+                        .map(|e| {
+                            let Some(of) = self.doc.block_ref_of(e) else {
+                                return (e, map(e));
+                            };
+                            let to = copied.copies.get(&of.copy).copied();
+                            let to = to.and_then(|copy| {
+                                self.doc.block_ref(drift_core::BlockRef { copy, ..of })
+                            });
+                            (e, to)
+                        })
+                        .collect();
+                    if ends.iter().all(|(_, to)| to.is_some()) {
+                        *measure = measure.map_entities(|e| {
+                            let to = ends.iter().find(|(x, _)| *x == e);
+                            to.and_then(|(_, to)| *to).unwrap_or(e)
+                        });
                         true
                     } else {
                         false

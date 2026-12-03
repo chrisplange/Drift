@@ -518,8 +518,7 @@ impl Editor {
             else {
                 continue;
             };
-            let created = self.add_copy_geometry(id, &mut levels);
-            self.doc.remove_instance(id);
+            let created = self.explode_copy(id, &mut levels);
             let referenced = self.doc.defining_points(
                 created
                     .iter()
@@ -658,9 +657,19 @@ impl Editor {
         }
     }
 
-    /// Turn a copy's curves into entities (inside the caller's transaction). Ends that meet
-    /// share a point, so outlines stay connected.
-    fn add_copy_geometry(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<EntityId> {
+    /// Turn a copy into entities (inside the caller's transaction): what dimensions measured
+    /// on it they measure on those.
+    fn explode_copy(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<EntityId> {
+        let made_from = self.add_copy_geometry(id, levels);
+        self.doc.measure_exploded(id, &made_from);
+        self.doc.remove_instance(id);
+        made_from.into_iter().flatten().collect()
+    }
+
+    /// Turn a copy's curves into entities (inside the caller's transaction), curve for curve
+    /// (none for one that collapses). Ends that meet share a point, so outlines stay
+    /// connected.
+    fn add_copy_geometry(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<Option<EntityId>> {
         let Some(layer) = self.doc.instance(id).map(|i| i.layer) else {
             return Vec::new();
         };
@@ -674,7 +683,6 @@ impl Editor {
             points.push((p, id));
             id
         };
-        let mut created = Vec::new();
         let items = self.doc.instance_items(id);
         let mut made_from = vec![None; items.len()];
         for (k, item) in items.iter().enumerate() {
@@ -729,12 +737,11 @@ impl Editor {
                 let _ = self.doc.set_entity_layer(e, layer);
                 self.doc.set_style(e, item.style);
                 let _ = self.doc.set_appearance(e, item.appearance);
-                created.push(e);
                 made_from[k] = Some(e);
             }
         }
         self.add_copy_fills(id, &items, &made_from, levels);
-        created
+        made_from
     }
 
     /// Fill what a copy's fills fill, now that its curves are entities (`made_from[k]` is
@@ -915,8 +922,7 @@ impl Editor {
         let mut created = Vec::new();
         let mut levels = Levels::new();
         for id in copies {
-            created.extend(self.add_copy_geometry(id, &mut levels));
-            self.doc.remove_instance(id);
+            created.extend(self.explode_copy(id, &mut levels));
         }
         self.commit("Explode");
         self.selected_instances.clear();
@@ -934,8 +940,7 @@ impl Editor {
         let copies = self.doc.instances_created_in_transaction();
         let mut levels = Levels::new();
         for id in &copies {
-            let curves = self.add_copy_geometry(*id, &mut levels);
-            self.doc.remove_instance(*id);
+            let curves = self.explode_copy(*id, &mut levels);
             self.exploded.insert(*id, curves);
         }
         if !copies.is_empty() {
@@ -993,6 +998,7 @@ impl Editor {
                 let (members, references, brought) =
                     self.add_sketch_geometry(sketch, frame.at, frame.layer);
                 vars = brought;
+                vars.curves = self.curve_ids_of(block, members.iter().copied().map(Some));
                 if let Some(b) = self.doc.block(block) {
                     let fills = b.fills.clone();
                     let items: Vec<BlockItem> = b
@@ -1012,7 +1018,11 @@ impl Editor {
                 // (The sketch's reference points are edited with it.)
                 members.into_iter().chain(references).collect()
             }
-            None => self.add_copy_geometry(instance, &mut Levels::new()),
+            None => {
+                let made_from = self.add_copy_geometry(instance, &mut Levels::new());
+                vars.curves = self.curve_ids_of(block, made_from.iter().copied());
+                made_from.into_iter().flatten().collect::<Vec<EntityId>>()
+            }
         };
         // Named as the block: the canvas tag says "Editing" (#354).
         let group = self.doc.add_group(drift_core::Group {
@@ -1041,6 +1051,21 @@ impl Editor {
             }
             Err(e) => self.out.notice = Some(e.to_string()),
         }
+    }
+
+    /// The lasting ids of a block's curves, by what they became (curve for curve).
+    fn curve_ids_of(
+        &self,
+        block: BlockId,
+        made_from: impl Iterator<Item = Option<EntityId>>,
+    ) -> BTreeMap<EntityId, u32> {
+        let Some(b) = self.doc.block(block) else {
+            return BTreeMap::new();
+        };
+        made_from
+            .enumerate()
+            .filter_map(|(k, e)| Some((e?, b.curve_id(k))))
+            .collect()
     }
 
     /// What a block being edited in place is drawn with now: the edit's
@@ -1098,7 +1123,18 @@ impl Editor {
     }
 
     /// The curves of a block being edited in place, as they are now, in block coordinates.
-    fn edited_items(&self, edit: &BlockEdit, under: &BTreeSet<EntityId>) -> Option<Vec<BlockItem>> {
+    fn edited_items(&self, edit: &BlockEdit) -> Option<Vec<BlockItem>> {
+        let curves = self.edited_curves(edit, &BTreeSet::new())?;
+        Some(curves.into_iter().map(|(_, item)| item).collect())
+    }
+
+    /// [`edited_items`](Self::edited_items), each with the entity it is, those `under` the
+    /// block's fills marked so.
+    fn edited_curves(
+        &self,
+        edit: &BlockEdit,
+        under: &BTreeSet<EntityId>,
+    ) -> Option<Vec<(EntityId, BlockItem)>> {
         let copy = self.edit_frame(edit)?;
         Some(
             self.edit_curves(edit)?
@@ -1107,12 +1143,13 @@ impl Editor {
                 .filter_map(|id| {
                     let e = self.doc.get(*id)?;
                     let shape = self.doc.shape(*id)?;
-                    Some(BlockItem {
+                    let item = BlockItem {
                         shape: copy.invert_shape(&shape),
                         style: e.style,
                         appearance: e.appearance,
                         under: under.contains(id),
-                    })
+                    };
+                    Some((*id, item))
                 })
                 .collect(),
         )
@@ -1126,7 +1163,7 @@ impl Editor {
             .map(|(id, b)| {
                 let mut b = b.clone();
                 if let Some(edit) = self.block_edit.filter(|e| e.block == id)
-                    && let Some(items) = self.edited_items(&edit, &BTreeSet::new())
+                    && let Some(items) = self.edited_items(&edit)
                 {
                     b.items = items;
                 }
@@ -1146,11 +1183,14 @@ impl Editor {
         ) else {
             return None;
         };
+        let before = block.clone();
         let (fills, filled) = self.capture_fills(&curves, &copy);
         block.fills = fills;
         let all: Vec<EntityId> = curves.iter().copied().collect();
         let under = self.curves_under(&all, &filled);
-        block.items = self.edited_items(edit, &under)?;
+        let items = self.edited_curves(edit, &under)?;
+        let mut edited: Vec<EntityId> = items.iter().map(|(id, _)| *id).collect();
+        block.items = items.into_iter().map(|(_, item)| item).collect();
         // What says how the shape behaves stays in the block: its curves with the relations
         // and dimensions among them, and the variables those use (#607).
         let vars = self.block_edit_vars.get(&edit.group);
@@ -1165,6 +1205,11 @@ impl Editor {
                 // (Curve for curve with the sketch, as each set of values is drawn.)
                 let under = under.iter().filter_map(|id| moved.get(id).copied());
                 block.items = crate::parametric::sketch_items_over(&sketch, &under.collect());
+                // (A sketch numbers its points before its curves.)
+                edited.sort_by_key(|id| {
+                    let point = self.doc.get(*id).is_some_and(|e| e.kind.is_point());
+                    (!point, *id)
+                });
                 block.sets = crate::parametric::rebake_sets(
                     &block.sets,
                     &sketch,
@@ -1194,6 +1239,17 @@ impl Editor {
                 block.sets.clear();
             }
         }
+        // Each curve the block had keeps its lasting id; the rest are new.
+        let ids: Vec<Option<u32>> = if edited.len() == block.items.len() {
+            let had = vars.map(|v| &v.curves);
+            edited
+                .iter()
+                .map(|e| had.and_then(|h| h.get(e)).copied())
+                .collect()
+        } else {
+            vec![None; block.items.len()]
+        };
+        block.set_curve_ids(&before, &ids);
         Some(Writeback {
             id: edit.block,
             block,
@@ -1334,6 +1390,8 @@ impl Editor {
         for id in copies {
             if let Some(mut i) = self.doc.instance(id).copied() {
                 if i.block != block {
+                    // (Dimensions on it measure the curves of the block it was.)
+                    self.doc.remove_copy_dimensions(id);
                     // (A set of values is of the block it was made for.)
                     i.set = drift_core::blocks::AS_DRAWN;
                 }

@@ -90,6 +90,14 @@ impl Scope {
                 .defining_points(ed.selection.iter().copied())
                 .into_iter()
                 .chain(ed.selection.iter().copied())
+                // (And what dimensions measure on the picked copies.)
+                .chain(
+                    ed.doc
+                        .block_refs_in_use()
+                        .into_iter()
+                        .filter(|(_, of)| ed.selected_instances.contains(&of.copy))
+                        .map(|(id, _)| id),
+                )
                 .collect(),
             instances: ed.selected_instances.clone(),
             texts: ed.selected_texts.clone(),
@@ -1146,6 +1154,15 @@ pub(crate) fn uncropped_sheet(
             only: None,
         };
         view(ed, patterns, painter, &space, &mut d);
+        if v.is_round() {
+            d.push(
+                drift_draft::sheet::FRAME_LAYER,
+                Pen::new(0.0),
+                drift_draft::sheet::round_mask(frame),
+            );
+        }
+        let callouts = ed.doc.detail_callouts(sheet, v.id);
+        drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
     }
     let imperial = !ed.doc.units().length.is_metric();
     drift_draft::sheet::draw_views(sheet, views, imperial, &mut d);

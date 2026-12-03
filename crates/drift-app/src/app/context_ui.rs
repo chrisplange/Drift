@@ -480,11 +480,22 @@ impl DriftApp {
                 ui.set_clip_rect(row.intersect(ui.clip_rect()));
                 let accent = theme::accent(ui.visuals().dark_mode);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                icons::tool(ui.painter(), r, kind, accent);
+                // (A detail being called out on a sheet is a tool to whoever is using it.)
+                let calling_out =
+                    self.drawing.view.sheet_preview && self.drawing.view.detail_draft.is_some();
+                if calling_out {
+                    icons::glyph(ui.painter(), r, icons::Glyph::DetailView, accent);
+                } else {
+                    icons::tool(ui.painter(), r, kind, accent);
+                }
                 // Painted rather than a label, so the toolbar keeps the only "Select"
                 // (etc.) button for assistive tech.
                 let name = ui.painter().layout_no_wrap(
-                    kind.label().to_owned(),
+                    if calling_out {
+                        "Detail view".to_owned()
+                    } else {
+                        kind.label().to_owned()
+                    },
                     egui::FontId::new(theme::size::BODY, theme::bold()),
                     ui.visuals().strong_text_color(),
                 );
@@ -521,7 +532,21 @@ impl DriftApp {
             .then(|| (theme::group_divider_slot(ui), ui.min_rect().right()));
         match kind {
             // On a sheet the model's selection isn't what is being worked on.
-            ToolKind::Select if self.drawing.view.sheet_preview => {}
+            ToolKind::Select if self.drawing.view.sheet_preview => {
+                if self.drawing.view.detail_draft.is_some()
+                    && let Some(shape) = keyed_choice(
+                        ui,
+                        self.drawing.view.detail_shape,
+                        &[
+                            (drift_core::DetailShape::Circle, "Circle"),
+                            (drift_core::DetailShape::Rectangle, "Rectangle"),
+                        ],
+                        "The detail's shape (Shift+V again switches)",
+                    )
+                {
+                    self.set_detail_shape(shape);
+                }
+            }
             ToolKind::Select => self.selection_actions(ui),
             ToolKind::Circle | ToolKind::Ellipse | ToolKind::EllipseArc => {
                 if let Some(k) = keyed_choice(

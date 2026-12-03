@@ -2551,28 +2551,34 @@ impl Editor {
         // placed for each copy (a drawing from CAD can have hundreds of copies of blocks with
         // thousands of curves and hatches in them).
         let areas = &mut self.block_areas;
-        areas.retain(|id, _| self.doc.block(*id).is_some());
+        areas.retain(|(id, set), _| {
+            self.doc
+                .block(*id)
+                .is_some_and(|b| *set == drift_core::blocks::AS_DRAWN || b.sets.contains_key(set))
+        });
         for (id, copy) in self.doc.instances() {
-            let Some(block) = self.doc.block(copy.block) else {
+            // (With the values the copy shows: a parametric block's curves and fills.)
+            let Some((items, fills)) = self.doc.drawn_block(copy) else {
                 continue;
             };
-            if Some(id) == editing || block.fills.is_empty() {
+            if Some(id) == editing || fills.is_empty() {
                 continue;
             }
+            let key = (copy.block, copy.set);
             let known = areas
-                .get(&copy.block)
-                .filter(|(items, _)| *items == block.items)
+                .get(&key)
+                .filter(|(known, _)| known == items)
                 .map(|(_, regions)| regions.clone());
             let regions = match known {
                 Some(regions) => regions,
                 None => {
-                    let shapes: Vec<Shape> = block.items.iter().map(|item| item.shape).collect();
+                    let shapes: Vec<Shape> = items.iter().map(|item| item.shape).collect();
                     let regions = Rc::new(drift_geom::regions::regions(&shapes));
-                    areas.insert(copy.block, (block.items.clone(), regions.clone()));
+                    areas.insert(key, (items.to_vec(), regions.clone()));
                     regions
                 }
             };
-            for (index, f) in block.fills.iter().enumerate() {
+            for (index, f) in fills.iter().enumerate() {
                 if let Some(region) = region_at(&regions, f.seed) {
                     out.push(CopyFill {
                         instance: id,

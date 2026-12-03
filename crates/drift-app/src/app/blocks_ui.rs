@@ -645,10 +645,28 @@ impl DriftApp {
             {
                 self.drawing.editor.explode_to_groups();
             }
+            if copies > picked.len()
+                && ui
+                    .button("Make unique")
+                    .on_hover_text(
+                        "Give what is picked a block of its own, so editing it leaves the \
+                         other copies alone",
+                    )
+                    .clicked()
+            {
+                self.drawing.editor.make_unique();
+            }
         });
         if self.drawing.editor.selected_instances.is_empty() {
             return true;
         }
+        self.copy_values_section(ui);
+        let parametric = self
+            .drawing
+            .editor
+            .doc
+            .block(first.block)
+            .is_some_and(|b| b.is_parametric());
         let mut is_profile = self
             .drawing
             .editor
@@ -697,15 +715,19 @@ impl DriftApp {
             if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
                 edited.angle = 90.0 * k as f64;
             }
-            theme::row(ui, "Scale", |ui| {
-                crate::theme::drag(
-                    ui,
-                    egui::DragValue::new(&mut edited.scale)
-                        .speed(0.01)
-                        .range(0.001..=1000.0)
-                        .prefix("× "),
-                );
-            });
+            // (A block with values is sized by them: scaled, a copy would measure other
+            // than its values say.)
+            if !parametric || edited.scale != 1.0 {
+                theme::row(ui, "Scale", |ui| {
+                    crate::theme::drag(
+                        ui,
+                        egui::DragValue::new(&mut edited.scale)
+                            .speed(0.01)
+                            .range(0.001..=1000.0)
+                            .prefix("× "),
+                    );
+                });
+            }
             theme::row(ui, "", |ui| {
                 crate::theme::checkbox(ui, &mut edited.mirror, "Mirror");
             });
@@ -741,6 +763,88 @@ impl DriftApp {
         true
     }
 
+    /// The values of the picked copies of a parametric block (#607): each of the block's
+    /// variables, with what these copies have for it. Typing another gives the copies a
+    /// value of their own (Enter); typing the block's goes back to it.
+    fn copy_values_section(&mut self, ui: &mut egui::Ui) {
+        let values = self.drawing.editor.copy_values();
+        if values.is_empty() {
+            return;
+        }
+        let own = values.iter().any(|v| v.own || v.mixed);
+        // The type the copies are of, when they are all of one, and whether they change it.
+        let ty = self
+            .drawing
+            .editor
+            .copy_type()
+            .filter(|t| !t.mixed && t.id.is_some());
+        let heading = match (&ty, own) {
+            (Some(t), true) => format!("Values · {} · changed", t.name),
+            (Some(t), false) => format!("Values · {}", t.name),
+            (None, true) => "Values · custom".to_owned(),
+            (None, false) => "Values".to_owned(),
+        };
+        theme::section(ui, &heading);
+        let now = ui.input(|i| i.time);
+        let mut set = None;
+        for v in &values {
+            let kept = egui::Id::new(("copy_value_typed", v.variable.0));
+            let mut typed = ui.data(|d| d.get_temp::<String>(kept)).unwrap_or_else(|| {
+                if v.mixed {
+                    String::new()
+                } else {
+                    v.expr.clone()
+                }
+            });
+            theme::row(ui, &v.name, |ui| {
+                let field = crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut typed)
+                        .desired_width(ui.available_width())
+                        .hint_text(if v.mixed { "Varies" } else { "" }),
+                )
+                .on_hover_text(if v.own {
+                    "This copy's own value. Reset, or type its type's value (the block's, \
+                     with no type), to follow that again"
+                } else {
+                    "The block's value. Type another and press Enter to give this copy its own"
+                });
+                if field.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(kept));
+                }
+                if field.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !typed.trim().is_empty()
+                    && (v.mixed || typed.trim() != v.expr)
+                {
+                    set = Some((v.variable, typed.clone(), v.name.clone()));
+                }
+            });
+        }
+        if self.drawing.editor.copy_values_failed() {
+            theme::hint(
+                ui,
+                "The block can't be drawn with these values since it was edited: the copy \
+                 keeps the shape it had.",
+            );
+        }
+        if own
+            && ui
+                .button("Reset values")
+                .on_hover_text("Show the block as it was drawn")
+                .clicked()
+        {
+            self.drawing.editor.reset_copy_values();
+        }
+        if let Some((variable, text, name)) = set
+            && let Err(e) = self.drawing.editor.set_copy_value(variable, &text)
+        {
+            self.set_status(format!("Can't set {name}: {e}"), true, now);
+        }
+    }
+
     /// While a block is edited in place: what it is and how to finish. Returns true if so.
     pub(crate) fn block_edit_banner(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(edit) = self.drawing.editor.block_edit else {
@@ -758,11 +862,22 @@ impl DriftApp {
                 .family(theme::bold())
                 .size(theme::size::TITLE),
         );
+        let copies = self
+            .drawing
+            .editor
+            .copy_counts()
+            .get(&edit.block)
+            .copied()
+            .unwrap_or(0);
+        let updates = match copies {
+            0 | 1 => "Its copy updates when you finish.".to_owned(),
+            n => format!("All {n} copies update when you finish."),
+        };
         ui.label(
-            egui::RichText::new(
-                "Change it with any tool; what you draw becomes part of it. Every copy updates \
-                 when you finish.",
-            )
+            egui::RichText::new(format!(
+                "Change it with any tool; what you draw becomes part of it, with its \
+                 relations and dimensions. {updates}"
+            ))
             .small()
             .weak(),
         );

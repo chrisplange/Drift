@@ -5,12 +5,23 @@
 //! aren't solved: they're drawn, picked and snapped through their transform, and editing the
 //! block updates every copy. A block can also hold fills and hatches of areas its curves
 //! enclose.
+//!
+//! A block can keep how it was drawn: its `sketch`, a drawing of its own (in block
+//! coordinates) with the relations, dimensions and variables that say how the shape behaves.
+//! Such a block can be drawn with other values of those variables: each [`ValueSet`] holds
+//! one set of values and the block solved with them, and a copy names the set it shows. The
+//! sketch is solved when a set is made or the block is edited, never with the drawing: to
+//! the drawing a copy is rigid whatever its values (#607).
+
+use std::collections::BTreeMap;
 
 use glam::DVec2;
 
+use crate::document::{Document, VariableId};
 use crate::drafting::{Fill, FillKind};
 use crate::layers::{Appearance, LayerId};
 use crate::shape::{LineKind, Shape};
+use crate::shared::Shared;
 
 /// Stable identifier of a block definition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,6 +55,43 @@ pub struct BlockItem {
     pub appearance: Appearance,
 }
 
+/// The set a copy shows when it has no values of its own: the block as it was drawn.
+pub const AS_DRAWN: u32 = 0;
+
+/// A parametric block drawn with other values of its sketch's variables. Either a **type**
+/// (it has a name: "Queen"), which says what every value is and is listed for copies to
+/// pick; or one copy's **own values** (no name), which are the changes that copy makes to
+/// its type (or to the block as drawn).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueSet {
+    /// A type's name ("" for a copy's own values).
+    pub name: String,
+    /// Own values only: the type they change ([`None`]: the block as drawn). A copy with
+    /// own values is still of that type.
+    pub base: Option<u32>,
+    /// A type's place in the block's list of types (ties by id).
+    pub order: u32,
+    /// The sketch's variables and their expressions. A type's: each variable it sets, which
+    /// is every one that is a plain value in the sketch (so editing the block as drawn
+    /// doesn't change the type); one that follows a formula in the sketch only when the
+    /// type says otherwise. Own values': those that differ from `base`.
+    pub values: BTreeMap<VariableId, String>,
+    /// The block's curves and fills with these values (as [`Block::items`] and
+    /// [`Block::fills`] are, curve for curve).
+    pub items: Vec<BlockItem>,
+    pub fills: Vec<Fill>,
+    /// Why the sketch couldn't take these values when it or they last changed: the curves
+    /// are the last that could be drawn.
+    pub failed: Option<String>,
+}
+
+impl ValueSet {
+    /// Whether this is a type (named, listed), not one copy's own values.
+    pub fn is_type(&self) -> bool {
+        !self.name.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub name: String,
@@ -54,9 +102,121 @@ pub struct Block {
     pub fills: Vec<Fill>,
     /// Written to the drawing's Blender profiles file on save, to sweep or lathe there.
     pub profile: bool,
+    /// How the block was drawn, for a parametric block: its curves as entities in block
+    /// coordinates, with their relations, dimensions and variables (and nothing else of a
+    /// drawing). `items` is this sketch's curves, in entity order.
+    pub sketch: Option<Shared<Document>>,
+    /// The block with other values of its sketch's variables, by id (never
+    /// [`AS_DRAWN`]). Only a block with a sketch has any.
+    pub sets: BTreeMap<u32, ValueSet>,
 }
 
 impl Block {
+    /// Whether the block keeps relations and dimensions, so its copies can take values.
+    pub fn is_parametric(&self) -> bool {
+        self.sketch.is_some()
+    }
+
+    /// The curves and fills a copy showing `set` is drawn with: the set's, or the block's
+    /// own for [`AS_DRAWN`] and for a set that is gone.
+    pub fn drawn(&self, set: u32) -> (&[BlockItem], &[Fill]) {
+        match self.sets.get(&set) {
+            Some(s) => (&s.items, &s.fills),
+            None => (&self.items, &self.fills),
+        }
+    }
+
+    /// The extent of the block drawn with `set`, in its own coordinates.
+    pub fn bounds_of(&self, set: u32) -> crate::Bounds {
+        let mut b = crate::Bounds::EMPTY;
+        for item in self.drawn(set).0 {
+            let s = item.shape.bounds();
+            b.include(s.min);
+            b.include(s.max);
+        }
+        b
+    }
+
+    /// The block's types, in their order.
+    pub fn types(&self) -> Vec<(u32, &ValueSet)> {
+        let mut types: Vec<(u32, &ValueSet)> = self
+            .sets
+            .iter()
+            .filter(|(_, s)| s.is_type())
+            .map(|(id, s)| (*id, s))
+            .collect();
+        types.sort_by_key(|(id, s)| (s.order, *id));
+        types
+    }
+
+    /// The type called `name`.
+    pub fn type_named(&self, name: &str) -> Option<u32> {
+        self.sets
+            .iter()
+            .find(|(_, s)| s.is_type() && s.name == name)
+            .map(|(id, _)| *id)
+    }
+
+    /// The type a copy showing `set` is of: `set` itself when it is a type, the type its
+    /// own values change, or none (the block as drawn).
+    pub fn type_of(&self, set: u32) -> Option<u32> {
+        let s = self.sets.get(&set)?;
+        if s.is_type() {
+            return Some(set);
+        }
+        s.base
+            .filter(|b| self.sets.get(b).is_some_and(ValueSet::is_type))
+    }
+
+    /// Whether a copy showing `set` has values of its own (on top of its type's).
+    pub fn has_own_values(&self, set: u32) -> bool {
+        self.sets
+            .get(&set)
+            .is_some_and(|s| !s.is_type() && !s.values.is_empty())
+    }
+
+    /// Every value a copy showing `set` is drawn with that the set or its type says (the
+    /// sketch says the rest): the type's, with the copy's own over them.
+    pub fn values_of(&self, set: u32) -> BTreeMap<VariableId, String> {
+        let Some(s) = self.sets.get(&set) else {
+            return BTreeMap::new();
+        };
+        let mut values = match self.type_of(set) {
+            Some(t) if t != set => self.sets[&t].values.clone(),
+            _ => BTreeMap::new(),
+        };
+        values.extend(s.values.iter().map(|(v, e)| (*v, e.clone())));
+        values
+    }
+
+    /// The own values (never a type) that change `base` by exactly `values`, if a copy
+    /// already has them. Two copies with the same changes to the same type show one set.
+    pub fn own_set_with(
+        &self,
+        base: Option<u32>,
+        values: &BTreeMap<VariableId, String>,
+    ) -> Option<u32> {
+        self.sets
+            .iter()
+            .find(|(id, s)| !s.is_type() && self.type_of(**id) == base && s.values == *values)
+            .map(|(id, _)| *id)
+    }
+
+    /// The order a new type goes in at: after every other.
+    pub fn next_type_order(&self) -> u32 {
+        self.sets
+            .values()
+            .filter(|s| s.is_type())
+            .map(|s| s.order + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// An id no set has.
+    pub fn free_set_id(&self) -> u32 {
+        self.sets.keys().next_back().map_or(1, |k| k + 1)
+    }
+
     /// The block's extent in its own coordinates.
     pub fn bounds(&self) -> crate::Bounds {
         let mut b = crate::Bounds::EMPTY;
@@ -242,6 +402,9 @@ pub struct Instance {
     /// Mirrored across the block's vertical axis (before rotating).
     pub mirror: bool,
     pub layer: LayerId,
+    /// The [`ValueSet`] of a parametric block the copy shows: a type, or its own values
+    /// ([`AS_DRAWN`] for the block as it was drawn).
+    pub set: u32,
 }
 
 impl Instance {
@@ -253,6 +416,7 @@ impl Instance {
             scale: 1.0,
             mirror: false,
             layer: LayerId::DEFAULT,
+            set: AS_DRAWN,
         }
     }
 
@@ -506,8 +670,6 @@ mod tests {
         let mut history = History::default();
         let chair = Block {
             name: "Chair".into(),
-            fills: Vec::new(),
-            profile: false,
             items: vec![BlockItem {
                 shape: Shape::Line {
                     a: DVec2::new(-200.0, 0.0),
@@ -516,6 +678,7 @@ mod tests {
                 style: LineKind::Solid,
                 appearance: Appearance::default(),
             }],
+            ..Default::default()
         };
         doc.begin();
         let b = doc.add_block(chair);

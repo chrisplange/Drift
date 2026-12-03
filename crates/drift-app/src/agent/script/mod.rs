@@ -51,8 +51,9 @@ Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver 
   hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
-  block chair of seat, back [base seat.start]    (Make block: the shapes become block `chair` and a copy, `chair.copy`, takes their place; the shapes' names are gone)
-  place c1 chair at 2 m,0 [angle 90] [mirror] [scale 0.5]    (a copy of a block made here or in the drawing, by name or id b1; copies take no relations or dimensions)
+  block chair of seat, back [base seat.start]    (Make block: the shapes become block `chair` and a copy, `chair.copy`, takes their place; the shapes' names are gone. Shapes with relations or dims among them make a parametric block: it keeps them and the variables their dims use, so `let W = 600 mm` then `dim top.south = W` before `block` makes W a value each copy can have its own of)
+  place c1 chair at 2 m,0 [angle 90] [mirror] [scale 0.5] [with W = 900 mm, D = 450]    (a copy of a block made here or in the drawing, by name or id b1; copies take no relations or dimensions; `with` draws a parametric block's copy with its own values)
+  values c1 W = 900 mm, D = 450   |   values c1 reset    (change the values a parametric block's copy is drawn with, or go back to the block's; also chair.copy or an id like i5; a value the block can't be drawn with fails the script)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
 Parts: line .start .end; rect/room .south .east .north .west (.bottom .right .top .left), .sw .se .ne .nw, .width .depth, .inside; \
 room with walls also .outer.<side or corner>, .walls; wall .left .right .start .end (.axis when centred); door .start .end (jambs); \

@@ -260,13 +260,15 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
 }
 
 /// Copies of blocks (all of them, or `on` one layer): their curves (sheets), or block
-/// definitions and inserts (DXF; `defined` are the blocks defined so far).
+/// definitions and inserts (DXF; `defined` are the blocks defined so far). A parametric
+/// block is defined once for each set of values a copy shows, each under a name of its own
+/// (#607): CAD has no block that is drawn with values.
 fn copies(
     ed: &Editor,
     patterns: &PatternLibrary,
     s: &Space,
     on: Option<LayerId>,
-    defined: &mut BTreeSet<drift_core::BlockId>,
+    defined: &mut BTreeSet<(drift_core::BlockId, u32)>,
     d: &mut Drawing,
 ) {
     let doc = &ed.doc;
@@ -283,8 +285,10 @@ fn copies(
         let Some(block) = doc.block(copy.block) else {
             continue;
         };
+        let (drawn_items, drawn_fills) = block.drawn(copy.set);
+        let name = block_def_name(block, copy.set);
         if s.inserts {
-            if defined.insert(copy.block) {
+            if defined.insert((copy.block, copy.set)) {
                 let local = Space {
                     world: DVec2::ZERO,
                     page: DVec2::ZERO,
@@ -295,13 +299,12 @@ fn copies(
                 // from its layer is "by block", so each copy shows its own layer's look (the
                 // pens here are this first copy's, for formats that explode copies).
                 let mut items = if s.cad {
-                    block_fills(ed, patterns, &local, block, copy.layer)
+                    block_fills(ed, patterns, &local, drawn_items, drawn_fills, copy.layer)
                 } else {
                     Vec::new()
                 };
                 items.extend(
-                    block
-                        .items
+                    drawn_items
                         .iter()
                         .filter(|it| {
                             (it.style != LineKind::Construction || s.construction)
@@ -317,7 +320,7 @@ fn copies(
                         }),
                 );
                 d.blocks.push(drift_draft::page::BlockDef {
-                    name: block.name.clone(),
+                    name: name.clone(),
                     items,
                 });
             }
@@ -325,7 +328,7 @@ fn copies(
                 &layer.name,
                 pen_for(LineKind::Solid, Default::default(), layer),
                 Prim::Insert {
-                    block: block.name.clone(),
+                    block: name,
                     at: s.at(copy.at),
                     angle: copy.angle,
                     scale: copy.scale * s.k,
@@ -652,23 +655,34 @@ fn cad_fill(
 /// A block's fills in its own coordinates, as a copy on `layer` draws them (for CAD, where
 /// they go in the block's definition): each fills the area of the block's curves around its
 /// seed. On layer 0, as the block's curves are, so they take the copy's layer.
+/// What a block's definition is called in a CAD file when drawn with `set`: the block's
+/// name, and for a set of values its name too (or its number, for values typed on a copy).
+fn block_def_name(block: &drift_core::Block, set: u32) -> String {
+    match block.sets.get(&set) {
+        Some(s) if !s.name.is_empty() => format!("{} - {}", block.name, s.name),
+        Some(_) => format!("{} - {set}", block.name),
+        None => block.name.clone(),
+    }
+}
+
 fn block_fills(
     ed: &Editor,
     patterns: &PatternLibrary,
     s: &Space,
-    block: &drift_core::Block,
+    items: &[drift_core::BlockItem],
+    fills: &[drift_core::Fill],
     layer: LayerId,
 ) -> Vec<Item> {
-    if block.fills.is_empty() {
+    if fills.is_empty() {
         return Vec::new();
     }
-    let shapes: Vec<Shape> = block.items.iter().map(|it| it.shape).collect();
+    let shapes: Vec<Shape> = items.iter().map(|it| it.shape).collect();
     let areas = drift_geom::regions::regions(&shapes);
     // A fill in its layer's colour takes its copy's ("by block"), when the layer has no
     // fill colour of its own.
     let follows = ed.doc.layer(layer).is_some_and(|l| l.fill_color.is_none());
     let mut out = Vec::new();
-    for f in &block.fills {
+    for f in fills {
         if let Some(region) = drift_geom::regions::region_at(&areas, f.seed) {
             let mut d = Drawing::new(DVec2::ZERO);
             let by_block = follows && f.color.is_none();
@@ -2229,5 +2243,70 @@ mod tests {
         let pdf = |d: &Drawing| drift_io::pdf::write(std::slice::from_ref(d), "Plan");
         assert_ne!(pdf(&plain), pdf(&export(true, false)));
         assert_ne!(pdf(&plain), pdf(&export(false, true)));
+    }
+
+    /// #607: CAD has no block drawn with values, so a parametric block is defined once
+    /// for each set of values a copy shows, each under a name of its own.
+    #[test]
+    fn a_parametric_block_exports_one_definition_for_each_set_shown() {
+        let item = |w: f64| drift_core::BlockItem {
+            shape: Shape::Line {
+                a: DVec2::ZERO,
+                b: DVec2::new(w, 0.0),
+            },
+            style: Default::default(),
+            appearance: Default::default(),
+        };
+        let set = |name: &str, w: f64| drift_core::ValueSet {
+            name: name.into(),
+            items: vec![item(w)],
+            ..Default::default()
+        };
+        let mut doc = Document::new();
+        let block = doc.add_block(drift_core::Block {
+            name: "Table".into(),
+            items: vec![item(600.0)],
+            sketch: Some(Document::new().into()),
+            sets: [
+                (1, set("Wide", 900.0)),
+                (2, set("", 750.0)),
+                (3, set("Unused", 10.0)),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        for (n, shown) in [0, 1, 1, 2].into_iter().enumerate() {
+            let mut copy = drift_core::Instance::new(block, DVec2::new(n as f64 * 2000.0, 0.0));
+            copy.set = shown;
+            doc.add_instance(copy).unwrap();
+        }
+        let mut ed = Editor::new(doc);
+        let d = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+        let mut names: Vec<&str> = d.blocks.iter().map(|b| b.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Table", "Table - 2", "Table - Wide"]);
+        let wide = d.blocks.iter().find(|b| b.name == "Table - Wide").unwrap();
+        assert!(
+            wide.items.iter().any(|it| matches!(
+                &it.prim,
+                Prim::Line(a, b) if (a.distance(*b) - 900.0).abs() < 1e-6
+            )),
+            "{:?}",
+            wide.items
+        );
+        let inserts = |name: &str| {
+            d.items
+                .iter()
+                .filter(|it| matches!(&it.prim, Prim::Insert { block, .. } if block == name))
+                .count()
+        };
+        assert_eq!(
+            (
+                inserts("Table"),
+                inserts("Table - Wide"),
+                inserts("Table - 2")
+            ),
+            (1, 2, 1)
+        );
     }
 }

@@ -224,8 +224,61 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         assert_eq!(doc.texts().count(), TEXTS, "{}", at("texts"));
         assert_eq!(doc.groups().count(), GROUPS, "{}", at("groups"));
-        assert_eq!(doc.blocks().count(), BLOCKS, "{}", at("blocks"));
-        assert_eq!(doc.instances().count(), INSTANCES, "{}", at("instances"));
+        // (From 48 a parametric table, and a copy of it showing a width of its own.)
+        let parametric = usize::from(version >= 48);
+        assert_eq!(
+            doc.blocks().count(),
+            BLOCKS + parametric,
+            "{}",
+            at("blocks")
+        );
+        assert_eq!(
+            doc.instances().count(),
+            INSTANCES + parametric,
+            "{}",
+            at("instances")
+        );
+        // 48: a block's sketch and sets, and a copy's set (#607).
+        let table = doc.blocks().find(|(_, b)| b.is_parametric());
+        assert_eq!(table.is_some(), version >= 48, "{}", at("parametric block"));
+        if let Some((id, table)) = table {
+            let sketch = table.sketch.as_ref().unwrap();
+            assert_eq!(sketch.constraint_count(), 7, "{}", at("sketch relations"));
+            let width = sketch
+                .variable_named("Width")
+                .expect("the sketch's variable");
+            assert_eq!(sketch.variable(width).unwrap().expr, "600 mm");
+            assert!(
+                sketch.expressions().any(|(_, e)| e == "Width"),
+                "{}",
+                at("sketch formula")
+            );
+            let (set, wide) = table.sets.iter().next().expect("a set of values");
+            assert_eq!(wide.name, "Wide", "{}", at("set name"));
+            assert!(wide.is_type(), "{}", at("type"));
+            // A copy's own values, as changes to that type, and why they can't be drawn.
+            let (own_id, own) = table
+                .sets
+                .iter()
+                .find(|(_, s)| !s.is_type())
+                .expect("a copy's own values");
+            assert_eq!(own.base, Some(*set), "{}", at("own values' type"));
+            assert_eq!(table.type_of(*own_id), Some(*set));
+            assert_eq!(
+                own.failed.as_deref(),
+                Some("the sketch can't take these values")
+            );
+            assert_eq!(table.types().len(), 2, "{}", at("types"));
+            assert_eq!(table.types()[0].1.name, "Narrow", "{}", at("types' order"));
+            assert_eq!(wide.values.get(&width).map(String::as_str), Some("900 mm"));
+            assert_eq!(wide.items.len(), table.items.len(), "{}", at("set curves"));
+            assert_ne!(wide.items, table.items, "{}", at("set curves"));
+            assert!(
+                doc.instances().any(|(_, i)| i.block == id && i.set == *set),
+                "{}",
+                at("copy's set")
+            );
+        }
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
         assert_eq!(doc.views().count(), VIEWS, "{}", at("views"));
         // (From 45 the sheet has a dimension and a note of its own, and its viewport an id.)
@@ -534,6 +587,107 @@ fn line(doc: &mut Document, a: EntityId, b: EntityId) -> EntityId {
     doc.add_line(a, b).unwrap()
 }
 
+/// A table 600 by 400 as a parametric block: its sketch (a rectangle held level and square,
+/// a corner fixed at the base point, its width the variable `Width`), and a set "Wide" with
+/// a width of 900. The block, and that set's id.
+fn parametric_table() -> (drift_core::Block, u32) {
+    let corners = |w: f64| [(0.0, 0.0), (w, 0.0), (w, 400.0), (0.0, 400.0)];
+    let mut sketch = Document::new();
+    let p = corners(600.0).map(|(x, y)| sketch.add_point(DVec2::new(x, y)));
+    for k in 0..4 {
+        let l = sketch.add_line(p[k], p[(k + 1) % 4]).unwrap();
+        sketch
+            .add_constraint(if k % 2 == 0 {
+                Constraint::Horizontal { line: l }
+            } else {
+                Constraint::Vertical { line: l }
+            })
+            .unwrap();
+    }
+    sketch
+        .add_constraint(Constraint::Fix {
+            point: p[0],
+            at: DVec2::ZERO,
+        })
+        .unwrap();
+    let width = sketch
+        .add_variable(Variable {
+            name: "Width".into(),
+            expr: "600 mm".into(),
+            kind: Kind::Length,
+        })
+        .unwrap();
+    let d = sketch
+        .add_constraint(Constraint::Distance {
+            a: p[0],
+            b: p[1],
+            value: 600.0,
+        })
+        .unwrap();
+    sketch.set_expression(d, Some("Width".into()));
+    sketch
+        .add_constraint(Constraint::Distance {
+            a: p[1],
+            b: p[2],
+            value: 400.0,
+        })
+        .unwrap();
+    let drawn = |w: f64| -> Vec<drift_core::BlockItem> {
+        let c = corners(w).map(DVec2::from);
+        (0..4)
+            .map(|k| drift_core::BlockItem {
+                shape: drift_core::Shape::Line {
+                    a: c[k],
+                    b: c[(k + 1) % 4],
+                },
+                style: Default::default(),
+                appearance: Default::default(),
+            })
+            .collect()
+    };
+    let block = drift_core::Block {
+        name: "Table".into(),
+        items: drawn(600.0),
+        sketch: Some(sketch.sketch_copy().into()),
+        sets: [
+            (
+                1,
+                drift_core::ValueSet {
+                    name: "Wide".into(),
+                    order: 1,
+                    values: [(width, "900 mm".to_owned())].into(),
+                    items: drawn(900.0),
+                    ..Default::default()
+                },
+            ),
+            // A type listed before it, though made after.
+            (
+                2,
+                drift_core::ValueSet {
+                    name: "Narrow".into(),
+                    values: [(width, "480 mm".to_owned())].into(),
+                    items: drawn(480.0),
+                    ..Default::default()
+                },
+            ),
+            // A copy's own values: changes to Wide, which couldn't be drawn when last tried.
+            (
+                3,
+                drift_core::ValueSet {
+                    base: Some(1),
+                    values: [(width, "1 mm".to_owned())].into(),
+                    items: drawn(900.0),
+                    failed: Some("the sketch can't take these values".into()),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    (block, 1)
+}
+
 /// A small room plan: walls drawn as one closed shape and filled, a column hatched, a door
 /// swing, furniture as a block, dimensions driven by variables, a note, a text, a sheet with a
 /// view, a traced PDF underlay with a picture, and one design option of each kind.
@@ -779,6 +933,7 @@ fn fixture_drawing() -> Document {
         items,
         fills: vec![seat_fill],
         profile: false,
+        ..Default::default()
     });
     for at in [(1000.0, 1000.0), (1600.0, 1000.0)] {
         doc.add_instance(drift_core::Instance::new(chair, DVec2::from(at)))
@@ -893,6 +1048,14 @@ fn fixture_drawing() -> Document {
         value: 50.0,
     })
     .unwrap();
+    // (48, last, so every id before it stays what it was) A parametric block (#607):
+    // a table that keeps how it was drawn (its sketch, the width a named dimension), drawn
+    // again with a width of its own, and a copy showing that.
+    let (table, wide) = parametric_table();
+    let table = doc.add_block(table);
+    let mut copy = drift_core::Instance::new(table, DVec2::new(2400.0, 2600.0));
+    copy.set = wide;
+    doc.add_instance(copy).unwrap();
     doc
 }
 

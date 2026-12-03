@@ -4130,6 +4130,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                             items,
                             fills,
                             profile: false,
+                            ..Default::default()
                         })
                     }
                 };

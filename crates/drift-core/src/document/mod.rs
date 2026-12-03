@@ -43,12 +43,14 @@ mod sheets;
 #[cfg(test)]
 mod tests;
 mod texts;
+mod transplant;
 mod variables;
 mod walls;
 
 pub use entity::{DocumentError, Entity, EntityId, EntityKind, FigureId};
 pub use journal::{Dropped, History, Transaction};
 use journal::{Key, Record};
+pub use transplant::Transplanted;
 pub use variables::{MeasurementId, Variable, VariableId, Variant, VariantId};
 
 #[derive(Clone, Debug)]

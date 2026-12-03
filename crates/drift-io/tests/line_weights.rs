@@ -114,6 +114,7 @@ fn every_cad_weight_survives_save_and_open() {
                 },
             })
             .collect(),
+        ..Default::default()
     });
 
     let text = save(&doc, &Metadata::default());

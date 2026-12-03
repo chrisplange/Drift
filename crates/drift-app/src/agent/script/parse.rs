@@ -305,7 +305,8 @@ pub(super) enum Stmt {
         of: Vec<Path>,
         base: Option<Pos>,
     },
-    /// `place c1 chair at 2 m,0 angle 90 mirror scale 0.5`: a copy of a block.
+    /// `place c1 chair at 2 m,0 angle 90 mirror scale 0.5 with Width = 900 mm`: a copy of a
+    /// block (a parametric block's with values of its own).
     Place {
         name: String,
         block: Path,
@@ -313,6 +314,13 @@ pub(super) enum Stmt {
         angle: Option<Expr>,
         mirror: bool,
         scale: Option<Expr>,
+        values: Vec<(String, Expr)>,
+    },
+    /// `values c1 Width = 900 mm, Depth = 450` or `values c1 reset`: a copy of a parametric
+    /// block drawn with values of its own, or with its block's again.
+    Values {
+        copy: Path,
+        values: Vec<(String, Expr)>,
     },
     /// `explode c1 [to group]`: a copy becomes ordinary curves (or a group of them).
     Explode {
@@ -436,6 +444,7 @@ pub(super) const STATEMENTS: &[&str] = &[
     "block",
     "place",
     "explode",
+    "values",
 ];
 
 type R<T> = Result<T, ScriptError>;
@@ -534,6 +543,19 @@ impl<'a> P<'a> {
             Ok(())
         } else {
             Err(self.expected(&format!("`{c}`")))
+        }
+    }
+
+    /// `Width = 900 mm, Depth = 450`: a parametric block's variables and a copy's values.
+    fn values(&mut self) -> R<Vec<(String, Expr)>> {
+        let mut values = Vec::new();
+        loop {
+            let name = self.name("a variable of the block, as in `Width = 900 mm`")?;
+            self.expect_sym('=')?;
+            values.push((name, self.expr("a value")?));
+            if !self.eat_sym(',') {
+                return Ok(values);
+            }
         }
     }
 
@@ -1480,6 +1502,7 @@ fn statement(line: &Line) -> R<Statement> {
             p.expect("at", "`at` and where the block's base point goes")?;
             let at = p.pos()?;
             let (mut angle, mut mirror, mut scale) = (None, false, None);
+            let mut values = Vec::new();
             while p.k < p.toks.len() {
                 if p.eat("angle") {
                     angle = Some(p.expr("an angle")?);
@@ -1487,8 +1510,10 @@ fn statement(line: &Line) -> R<Statement> {
                     mirror = true;
                 } else if p.eat("scale") {
                     scale = Some(p.expr("a scale, like `0.5`")?);
+                } else if p.eat("with") {
+                    values.extend(p.values()?);
                 } else {
-                    p.done("a copy takes: angle 90, mirror, scale 0.5")?;
+                    p.done("a copy takes: angle 90, mirror, scale 0.5, with Width = 900 mm")?;
                 }
             }
             Stmt::Place {
@@ -1498,7 +1523,20 @@ fn statement(line: &Line) -> R<Statement> {
                 angle,
                 mirror,
                 scale,
+                values,
             }
+        }
+        "values" => {
+            let copy = p.path("a block copy, like `c1`")?;
+            // (`reset` alone; `reset = 5` is a variable called reset.)
+            let values = if p.word_at(0) == Some("reset") && p.peek_at(1).is_none() {
+                p.k += 1;
+                Vec::new()
+            } else {
+                p.values()?
+            };
+            p.done("write it as: values c1 Width = 900 mm, Depth = 450   (or: values c1 reset)")?;
+            Stmt::Values { copy, values }
         }
         "explode" => {
             let copy = p.path("a block copy, like `c1`")?;

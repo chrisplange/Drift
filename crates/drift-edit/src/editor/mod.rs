@@ -138,6 +138,12 @@ type DragScope = (
 /// own ([`Editor::drag`]).
 pub(crate) type DragParts = std::rc::Rc<Vec<std::rc::Rc<std::collections::HashSet<EntityId>>>>;
 
+/// The curves of a block as drawn with one set of values, and the areas among them.
+pub(crate) type BlockAreas = (
+    Vec<drift_core::BlockItem>,
+    std::rc::Rc<Vec<drift_geom::regions::Region>>,
+);
+
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
@@ -307,6 +313,9 @@ pub struct Editor {
     /// Every block edit begun in this drawing, by its group: an undo or redo that brings
     /// the group back is back in that edit (#319). (Group ids aren't used twice.)
     pub(crate) block_edits: HashMap<drift_core::GroupId, crate::blocks::BlockEdit>,
+    /// The variables each block edit has in the drawing, by its group (see
+    /// [`EditVariables`](crate::parametric::EditVariables)).
+    pub(crate) block_edit_vars: HashMap<drift_core::GroupId, crate::parametric::EditVariables>,
     /// The copies the last commit turned into a block's curves, inside a block edit (a
     /// block holds no copies, #318), and the curves each became.
     pub(crate) exploded: HashMap<drift_core::InstanceId, Vec<EntityId>>,
@@ -331,13 +340,7 @@ pub struct Editor {
     pub(crate) copy_fills: Option<(u64, std::rc::Rc<Vec<crate::fills::CopyFill>>)>,
     /// The areas among each block's curves, with the curves they were found among (kept
     /// across revisions: a block's curves rarely change).
-    pub(crate) block_areas: std::collections::HashMap<
-        drift_core::BlockId,
-        (
-            Vec<drift_core::BlockItem>,
-            std::rc::Rc<Vec<drift_geom::regions::Region>>,
-        ),
-    >,
+    pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
     pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
     /// Each fill's last region, kept for when its boundary is lost.

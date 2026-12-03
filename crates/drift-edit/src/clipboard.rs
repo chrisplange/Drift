@@ -362,6 +362,12 @@ pub fn copy_into(
                 }),
             };
             let Some(block) = block else { continue };
+            // The values the copy shows are a set of its own block's: in a block the other
+            // drawing already had under that name, the same set if it is the same block
+            // (brought along when it lacks it), and otherwise the block as drawn.
+            if i.set != drift_core::blocks::AS_DRAWN {
+                i.set = carried_set(src, dst, i.block, block, i.set);
+            }
             i.block = block;
         }
         i.at += offset;
@@ -589,6 +595,106 @@ impl Editor {
             + made.texts.len()
             + made.annotations.len())
     }
+}
+
+/// The set of `to` (a block of `dst`) that shows what `set` of `from` (a block of `src`)
+/// shows, brought along when `to` lacks it: a type by its name (when `to` has a type of
+/// that name with other values, as a copy's own values instead), a copy's own values with
+/// the type they change. The block as drawn when the two blocks aren't drawn the same way.
+fn carried_set(src: &Document, dst: &mut Document, from: BlockId, to: BlockId, set: u32) -> u32 {
+    let as_drawn = drift_core::blocks::AS_DRAWN;
+    let (Some(source), Some(target)) = (src.block(from), dst.block(to)) else {
+        return as_drawn;
+    };
+    let Some(wanted) = source.sets.get(&set) else {
+        return as_drawn;
+    };
+    // (The sketches say whether the two are drawn the same way: a block's curves are
+    // drawn from its sketch, and as text their angles aren't exactly what they were.)
+    let Some(sketch) = source
+        .sketch
+        .as_ref()
+        .filter(|s| Some(*s) == target.sketch.as_ref())
+    else {
+        return as_drawn;
+    };
+    let mut target = target.clone();
+    let id = carry_into(&mut target, source, sketch, set, wanted);
+    if dst.block(to) != Some(&target) {
+        dst.set_block(to, target);
+    }
+    id
+}
+
+/// [`carried_set`], on the block the set goes to.
+fn carry_into(
+    target: &mut drift_core::Block,
+    source: &drift_core::Block,
+    sketch: &Document,
+    set: u32,
+    wanted: &drift_core::ValueSet,
+) -> u32 {
+    // Everything the set is drawn with that isn't the sketch's own.
+    let differing = || -> std::collections::BTreeMap<_, _> {
+        source
+            .values_of(set)
+            .into_iter()
+            .filter(|(v, e)| sketch.variable(*v).is_some_and(|x| x.expr != *e))
+            .collect()
+    };
+    let (base, values) = if wanted.is_type() {
+        match target.type_named(&wanted.name) {
+            Some(known) if target.sets[&known].values == wanted.values => return known,
+            // The name is another type's there: these values are the copy's own.
+            Some(_) => (None, differing()),
+            None => {
+                let id = target.free_set_id();
+                let order = target.next_type_order();
+                target.sets.insert(
+                    id,
+                    drift_core::ValueSet {
+                        order,
+                        ..wanted.clone()
+                    },
+                );
+                return id;
+            }
+        }
+    } else {
+        // Its type first; then its changes to that, or (the type not being the same
+        // there) everything it is drawn with.
+        let base = source.type_of(set).and_then(|b| {
+            let ty = &source.sets[&b];
+            let there = carry_into(target, source, sketch, b, ty);
+            target
+                .sets
+                .get(&there)
+                .is_some_and(|s| s.is_type())
+                .then_some(there)
+        });
+        match base {
+            Some(_) => (base, wanted.values.clone()),
+            None => (None, differing()),
+        }
+    };
+    if values.is_empty() {
+        return base.unwrap_or(drift_core::blocks::AS_DRAWN);
+    }
+    if let Some(known) = target.own_set_with(base, &values) {
+        return known;
+    }
+    let id = target.free_set_id();
+    target.sets.insert(
+        id,
+        drift_core::ValueSet {
+            name: String::new(),
+            base,
+            order: 0,
+            values,
+            ..wanted.clone()
+        },
+    );
+    id
 }
 
 #[cfg(test)]

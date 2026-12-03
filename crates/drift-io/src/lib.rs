@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 47,
-//!   "reader": 46,
+//!   "version": 48,
+//!   "reader": 48,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -143,8 +143,11 @@ pub const EXTENSION: &str = "drift";
 /// 46 = adds `radial_gap` (the gap between two concentric circles or arcs: the difference of
 /// their radii); 47 = adds a fill's `last` (the shape a lost fill last had, so it shows the
 /// same once opened again: #464). An addition (an older build passes over it and keeps it),
-/// so `reader` stays 46.
-pub const FORMAT_VERSION: u32 = 47;
+/// so `reader` stays 46; 48 = a block can be parametric (#607): its `sketch` (a Drift file of
+/// its own: how it was drawn, with relations, dimensions and variables) and `sets` (the block
+/// drawn with other values of the sketch's variables), and a copy's `set` (the one it shows).
+/// Breaking: `reader` is 48 too (see [`READER_VERSION`]).
+pub const FORMAT_VERSION: u32 = 48;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -159,8 +162,12 @@ pub const FORMAT_VERSION: u32 = 47;
 /// with nothing to tell (and reordering sheets leaves a sheet's notes on another sheet). An
 /// addition that can't survive an older build's edits is breaking, so a 44 reader refuses
 /// the file instead; 46 = `radial_gap` dimensions (a 45 reader refuses a relation type it
-/// doesn't know).
-pub const READER_VERSION: u32 = 46;
+/// doesn't know); 48 = parametric blocks (#607). A 47 reader would pass over a block's
+/// `sketch` and `sets` and a copy's `set`, and keep them, but it edits a block's curves
+/// without them: the sketch kept would no longer be the block that is drawn, and every copy
+/// with values of its own would show the block as drawn. An addition that can't survive an
+/// older build's edits is breaking, so a 47 reader refuses the file.
+pub const READER_VERSION: u32 = 48;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -2110,7 +2117,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     for b in file.blocks {
         let id_text = b.id.clone();
-        let (id, block) = blocks::parse_block(b)?;
+        let (id, block, said) = blocks::parse_block(b)?;
+        notes_out.extend(said);
         if doc.block(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
         }
@@ -2118,9 +2126,17 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     for i in file.instances {
         let id_text = i.id.clone();
-        let (id, instance) = blocks::parse_instance(i)?;
+        let (id, mut instance) = blocks::parse_instance(i)?;
         if doc.instance(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
+        }
+        // A set its block doesn't have: the block as drawn (and not whichever set is given
+        // that number later).
+        if !doc
+            .block(instance.block)
+            .is_some_and(|b| b.sets.contains_key(&instance.set))
+        {
+            instance.set = drift_core::blocks::AS_DRAWN;
         }
         doc.insert_instance(id, instance)
             .map_err(LoadError::Document)?;
@@ -2591,8 +2607,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 47,
-  "reader": 46,
+  "version": 48,
+  "reader": 48,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -2930,6 +2946,7 @@ mod tests {
             }],
             fills: Vec::new(),
             profile: false,
+            ..Default::default()
         });
         doc.add_instance(drift_core::Instance::new(block, DVec2::new(1.0, 2.0)))
             .unwrap();
@@ -2999,6 +3016,7 @@ mod tests {
             items: Vec::new(),
             fills: vec![fill, area],
             profile: false,
+            ..Default::default()
         });
         let text = save(&doc, &Metadata::default());
         assert_eq!(text.matches(r#""path":"shape""#).count(), 1, "{text}");
@@ -3143,11 +3161,12 @@ mod tests {
     }
 
     #[test]
-    fn a_format_45_build_refuses_what_this_build_writes() {
+    fn an_older_build_refuses_what_this_build_writes() {
         // A 45 build refuses a relation type it doesn't know (`radial_gap`), and a 44 build
         // would re-tie a sheet's annotations to another view (#432), so neither may open the
-        // file. Every file this build writes says so: its `reader` is 46, and by the rule
-        // every build reads by, a build at 45 refuses that.
+        // file; and a 47 build would edit a parametric block's curves without its sketch
+        // (#607). Every file this build writes says so: its `reader` is 48, and by the rule
+        // every build reads by, a build at 47 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3178,8 +3197,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 46, "{text}");
-            assert!(refuses(reader, 45), "a 45 build refuses it");
+            assert_eq!(reader, 48, "{text}");
+            assert!(refuses(reader, 47), "a 47 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".
@@ -3841,6 +3860,7 @@ mod tests {
                     },
                 },
             ],
+            ..Default::default()
         });
         let mut placed = drift_core::Instance::new(chair, DVec2::new(500.0, 250.0));
         placed.angle = 37.5;

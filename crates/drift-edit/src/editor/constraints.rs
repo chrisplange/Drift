@@ -777,6 +777,53 @@ impl Editor {
         })
     }
 
+    /// What typing `text` into a dimension does: [`set_dimension_text`](Self::set_dimension_text),
+    /// but that a name no variable has names what the dimension measures (#607): a new
+    /// variable holding its value, which the dimension follows from here on. So a dimension
+    /// becomes a named value by typing the name where its number is. (Only typing does:
+    /// a script or an AI client naming a variable that isn't there is told so.)
+    pub fn type_dimension_text(&mut self, id: ConstraintId, text: &str) -> Result<(), EditError> {
+        let Some(c) = self.doc.constraint(id).copied() else {
+            return Err(EditError::Invalid(format!("{id} no longer exists")));
+        };
+        let kind = dimension_kind(&c);
+        if !self.doc.is_driven(id)
+            && self.offset_family(id).len() <= 1
+            && let Some(name) = self.new_variable_name(text, kind)
+            && let Some(value) = c.value()
+        {
+            let expr = self.doc.units().literal(kind, value);
+            let named = self.parameter_edit(&format!("Name {name}"), |doc| {
+                doc.add_variable(drift_core::Variable {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                    kind,
+                })
+                .map_err(|e| EditError::Invalid(e.to_string()))?;
+                doc.set_expression(id, Some(name.clone()));
+                Ok(())
+            });
+            if named.is_ok() {
+                self.out.inform(format!(
+                    "{name} is now a variable ({expr}): this dimension follows it"
+                ));
+            }
+            return named;
+        }
+        self.set_dimension_text(id, text)
+    }
+
+    /// `text` as the name of a new variable: a valid name that no variable has and that
+    /// means nothing else typed as a value of `kind` (not a constant or a unit).
+    fn new_variable_name(&self, text: &str, kind: Kind) -> Option<String> {
+        let name = text.trim();
+        let name = name.strip_prefix('=').unwrap_or(name).trim();
+        (drift_core::expr::valid_name(name).is_ok()
+            && self.doc.variable_named(name).is_none()
+            && self.evaluate_text(name, kind).is_err())
+        .then(|| name.to_owned())
+    }
+
     /// The distance dimensions of the offset whose side `line` is (see [`Editor::offset`]),
     /// and the curve this side is measured from (and kept parallel to). An offset's sides
     /// are the chain through `line`; its distances are the dimensions from their points to

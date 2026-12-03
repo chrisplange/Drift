@@ -790,6 +790,39 @@ impl Checker<'_> {
                 }
                 self.define(st, name, Kind::Copy)?;
             }
+            // (The values name the block's variables, not the drawing's: the block says
+            // whether it has them when the line runs.)
+            Stmt::Values { copy, .. } => {
+                if let Some((Kind::Block, _)) = self.kinds.get(&copy.root) {
+                    self.path(st, copy)?;
+                    if copy.parts.is_empty() {
+                        return Err(Self::err(
+                            st,
+                            copy.span,
+                            format!(
+                                "`{}` is a block; give values to a copy of it, or to `{}.copy` (the copy that took its shapes' place)",
+                                copy.root, copy.root
+                            ),
+                        ));
+                    }
+                    return Ok(());
+                }
+                if let Some((Kind::Exploded, line)) = self.kinds.get(&copy.root) {
+                    return Err(Self::err(
+                        st,
+                        copy.span,
+                        format!("`{}` was exploded on line {line}", copy.root),
+                    ));
+                }
+                let doc = self.doc;
+                self.named_or_existing(
+                    st,
+                    copy,
+                    &Kind::Copy,
+                    |i| crate::agent::args::instance(doc, &serde_json::json!(i)).is_ok(),
+                    "a block copy",
+                )?;
+            }
             Stmt::Explode { copy, .. } => {
                 if let Some((Kind::Block, _)) = self.kinds.get(&copy.root) {
                     self.path(st, copy)?;

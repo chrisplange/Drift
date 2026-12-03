@@ -1051,7 +1051,9 @@ fn block_place_and_explode_parse() {
             angle,
             mirror,
             scale,
+            values,
         } => {
+            assert!(values.is_empty());
             assert_eq!((name.as_str(), block.root.as_str()), ("c1", "chair"));
             assert!(matches!(at, Pos::At(x, y) if x.text == "2 m" && y.text == "0"));
             assert_eq!(angle.unwrap().text, "90");
@@ -1288,4 +1290,266 @@ fn block_review_cases() {
     );
     assert!(v["names"]["c1[1]"].is_string(), "{}", v["names"]);
     assert!(v["names"].get("c1").is_none(), "{}", v["names"]);
+}
+
+/// A table 600 by 400 whose width is the variable W, made a block (#607).
+const TABLE: &str = "let W = 600 mm
+line ta from 0,0 to 600,0
+line tb from 600,0 to 600,400
+line tc from 600,400 to 0,400
+line td from 0,400 to 0,0
+horizontal ta
+vertical tb
+horizontal tc
+vertical td
+dim ta = W
+dim tb = 400
+block table of ta, tb, tc, td base ta.start
+";
+
+/// A copy's width and depth on the drawing.
+fn copy_size(s: &Session, id: &str) -> (f64, f64) {
+    let b = s
+        .editor
+        .instance_bounds(drift_core::InstanceId(id[1..].parse().unwrap()));
+    let d = b.max - b.min;
+    ((d.x * 1e6).round() / 1e6, (d.y * 1e6).round() / 1e6)
+}
+
+#[test]
+fn values_parse() {
+    match stmt("place t2 table at 2 m,0 with W = 900 mm, D = W / 2 angle 90") {
+        Stmt::Place { values, angle, .. } => {
+            let read: Vec<(&str, &str)> = values
+                .iter()
+                .map(|(n, e)| (n.as_str(), e.text.as_str()))
+                .collect();
+            assert_eq!(read, [("W", "900 mm"), ("D", "W / 2")]);
+            assert_eq!(angle.unwrap().text, "90");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        stmt("values t2 W = 750"),
+        Stmt::Values { values, .. } if values.len() == 1 && values[0].1.text == "750"
+    ));
+    assert!(matches!(
+        stmt("values table.copy reset"),
+        Stmt::Values { copy, values } if values.is_empty() && copy.to_string() == "table.copy"
+    ));
+    // A variable may be called reset.
+    assert!(matches!(
+        stmt("values t2 reset = 5"),
+        Stmt::Values { values, .. } if values.len() == 1 && values[0].0 == "reset"
+    ));
+    assert!(parse_err("values t2").text().contains("variable"));
+    assert!(parse_err("values t2 W 900").text().contains('='));
+}
+
+/// #607: a script makes a parametric block and gives its copies values of their own.
+#[test]
+fn a_script_gives_a_parametric_blocks_copies_their_own_values() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!(
+            "{TABLE}place t2 table at 2000,0 with W = 900 mm\nplace t3 table at 4000,0\n\
+             values t3 W = 750\nvalues table.copy W = 1.2 m"
+        ),
+    );
+    let (first, t2, t3) = (id(&v, "table.copy"), id(&v, "t2"), id(&v, "t3"));
+    assert_eq!(copy_size(&s, &first), (1200.0, 400.0));
+    assert_eq!(copy_size(&s, &t2), (900.0, 400.0));
+    assert_eq!(
+        copy_size(&s, &t3),
+        (750.0, 400.0),
+        "a plain number is mm here"
+    );
+    // The block took its variable with it, and is as it was drawn.
+    assert!(s.editor.doc.variable_named("W").is_none());
+    let (_, block) = s.editor.doc.blocks().next().unwrap();
+    assert!(block.is_parametric());
+    assert_eq!(block.sets.len(), 3);
+    // One undo step for all of it.
+    let u = ok(&mut s, "undo", json!({}));
+    assert_eq!(u["undone"], json!(["Assistant: script"]));
+    assert!(s.editor.doc.is_empty());
+    assert_eq!(s.editor.doc.blocks().count(), 0);
+}
+
+/// #607: values on copies already in the drawing, by id; reset; and what is refused.
+#[test]
+fn values_change_reset_and_refuse() {
+    let mut s = Session::new();
+    let v = run(&mut s, &format!("{TABLE}place t2 table at 2000,0"));
+    let (first, t2) = (id(&v, "table.copy"), id(&v, "t2"));
+    run(&mut s, &format!("values {t2} W = 900"));
+    assert_eq!(copy_size(&s, &t2), (900.0, 400.0));
+    assert_eq!(copy_size(&s, &first), (600.0, 400.0));
+    run(&mut s, &format!("values {t2} reset"));
+    assert_eq!(copy_size(&s, &t2), (600.0, 400.0));
+
+    // A value the block can't be drawn with, and a variable it doesn't have: the script
+    // fails on that line and changes nothing.
+    let before = s.editor.doc.clone();
+    let e = run_err(
+        &mut s,
+        &format!("values {first} W = 800\nvalues {t2} W = 0"),
+    );
+    assert_eq!(e["line"], 2, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("W = 0"), "{e}");
+    assert_eq!(s.editor.doc, before);
+    let e = run_err(&mut s, &format!("values {t2} Height = 5"));
+    let text = e["error"].as_str().unwrap();
+    assert!(
+        text.contains("no variable `Height`") && text.contains("W"),
+        "{text}"
+    );
+    assert_eq!(s.editor.doc, before);
+
+    // A block with no variables takes none.
+    let v = run(&mut s, &format!("{CHAIR}block chair of seat, back"));
+    let chair = id(&v, "chair.copy");
+    let e = run_err(&mut s, &format!("values {chair} W = 5"));
+    assert!(e["error"].as_str().unwrap().contains("no variables"), "{e}");
+    // And a block isn't a copy.
+    let e = run_err(&mut s, &format!("{TABLE}values table W = 5"));
+    assert!(e["error"].as_str().unwrap().contains("table.copy"), "{e}");
+}
+
+/// #607: the `blocks` tool itself: what make and a copy report, and set_values on several
+/// copies at once, with numbers and text.
+#[test]
+fn the_blocks_tool_reports_and_sets_values() {
+    let mut s = Session::new();
+    let v = run(&mut s, &format!("{TABLE}place t2 table at 2000,0"));
+    let (block, first, t2) = (id(&v, "table"), id(&v, "table.copy"), id(&v, "t2"));
+    let placed = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": block, "at": [4000, 0], "values": { "W": 1000 } }),
+    );
+    let t3 = placed["copy"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(placed["copy"]["values"]["W"]["own"], true, "{placed}");
+    assert_eq!(
+        placed["copy"]["values"]["W"]["value"], "1000 mm",
+        "{placed}"
+    );
+    assert_eq!(copy_size(&s, &t3), (1000.0, 400.0));
+
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [first, t2], "values": { "W": "0.9 m" } }),
+    );
+    assert_eq!(set["copies"].as_array().unwrap().len(), 2, "{set}");
+    assert_eq!(set["copies"][0]["values"]["W"]["own"], true, "{set}");
+    assert_eq!(copy_size(&s, &first), (900.0, 400.0));
+    assert_eq!(copy_size(&s, &t2), (900.0, 400.0));
+    assert_eq!(copy_size(&s, &t3), (1000.0, 400.0));
+
+    let reset = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "reset_values", "copies": [first] }),
+    );
+    assert_eq!(reset["copies"][0]["values"]["W"]["own"], false, "{reset}");
+    assert_eq!(
+        reset["copies"][0]["values"]["W"]["value"], "600 mm",
+        "{reset}"
+    );
+    assert_eq!(copy_size(&s, &first), (600.0, 400.0));
+
+    // A refused value changes nothing, whichever copy it was for.
+    let before = s.editor.doc.clone();
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "set_values", "copies": [first, t2], "values": { "W": -5 } }),
+    );
+    assert!(out.is_error, "{}", out.json);
+    assert_eq!(s.editor.doc, before);
+
+    // Make says what the block kept.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "let W = 600 mm\nline a from 0,0 to 600,0\nline b from 600,0 to 600,400\n\
+         horizontal a\nvertical b\ndim a = W",
+    );
+    let ids: Vec<String> = s
+        .editor
+        .doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id.to_string())
+        .collect();
+    let made = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "make", "ids": ids, "name": "L" }),
+    );
+    assert_eq!(made["parametric"], true, "{made}");
+    assert_eq!(made["variables"]["W"], "600 mm", "{made}");
+    assert_eq!(made["relations"], 3, "{made}");
+}
+
+/// #607: types over the AI link: saved from a copy, given to others, kept under a copy's
+/// own values.
+#[test]
+fn the_blocks_tool_saves_and_sets_types() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!("{TABLE}place t2 table at 2000,0 with W = 900"),
+    );
+    let (block, first, t2) = (id(&v, "table"), id(&v, "table.copy"), id(&v, "t2"));
+    let saved = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_type", "copies": [t2], "name": "Wide" }),
+    );
+    assert_eq!(saved["copies"][0]["type"], "Wide", "{saved}");
+    assert_eq!(saved["copies"][0]["values"]["W"]["own"], false, "{saved}");
+    assert_eq!(saved["types"][0]["values"]["W"], "900 mm", "{saved}");
+
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_type", "copies": [first], "type": "Wide" }),
+    );
+    assert_eq!(set["copies"][0]["type"], "Wide", "{set}");
+    assert_eq!(copy_size(&s, &first), (900.0, 400.0));
+    // Its own value on top: still Wide.
+    let own = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [first], "values": { "W": 700 } }),
+    );
+    assert_eq!(own["copies"][0]["type"], "Wide", "{own}");
+    assert_eq!(own["copies"][0]["values"]["W"]["own"], true, "{own}");
+    assert_eq!(copy_size(&s, &first), (700.0, 400.0));
+
+    let placed = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": block, "at": [4000, 0], "type": "Wide" }),
+    );
+    let t3 = placed["copy"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(placed["copy"]["type"], "Wide", "{placed}");
+    assert_eq!(copy_size(&s, &t3), (900.0, 400.0));
+    let none = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_type", "copies": [t3], "type": null }),
+    );
+    assert!(none["copies"][0].get("type").is_none(), "{none}");
+    assert_eq!(copy_size(&s, &t3), (600.0, 400.0));
+
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "set_type", "copies": [t3], "type": "Huge" }),
+    );
+    assert!(out.is_error, "{}", out.json);
+    let text = out.json["error"].as_str().unwrap_or_default().to_owned();
+    assert!(text.contains("Huge") && text.contains("Wide"), "{text}");
 }

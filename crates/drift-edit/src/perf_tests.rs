@@ -860,6 +860,7 @@ fn heavy_document() -> Document {
             items,
             fills: Vec::new(),
             profile: false,
+            ..Default::default()
         });
     }
     let prims = (0..50_000)

@@ -2366,6 +2366,7 @@ impl DriftApp {
             &sheet,
             &paper,
         );
+        self.drawing.view.field_hover = None;
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
@@ -2380,6 +2381,7 @@ impl DriftApp {
             self.drawing.view.sheet_anno_hover = None;
         } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
             && !self.callout_input(ui, &response, rect, id, &sheet, &views)
+            && !self.sheet_field_input(ui, &response, rect, id, &sheet, &views)
         {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
@@ -2474,6 +2476,7 @@ impl DriftApp {
         self.paint_sheet_tool_hint(&painter, rect);
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
+        self.sheet_field_editor(ui, &response, rect, id);
     }
 
     /// The view of `sheet` picked in the sheet editor and the Sheets panel.
@@ -2629,6 +2632,16 @@ impl DriftApp {
         )
     }
 
+    /// Whether `pos` is on a view: in its frame, or a round detail's circle.
+    fn over_view(&self, rect: egui::Rect, view: &PlacedView, pos: egui::Pos2) -> bool {
+        let frame = self.view_rect(rect, view);
+        if view.is_round() {
+            frame.center().distance(pos) <= frame.width() * 0.5
+        } else {
+            frame.contains(pos)
+        }
+    }
+
     /// Where a frame's handles are on screen, with what each one resizes.
     pub(crate) fn view_handles(frame: egui::Rect) -> [(egui::Pos2, (i8, i8)); 8] {
         HANDLES.map(|(dx, dy)| {
@@ -2665,6 +2678,8 @@ impl DriftApp {
             let frame = self.view_rect(rect, v);
             if let Some((_, (dx, dy))) = Self::view_handles(frame)
                 .into_iter()
+                // (A circle's are where it meets its frame: not the corners, off it.)
+                .filter(|(_, (dx, dy))| !v.is_round() || *dx == 0 || *dy == 0)
                 .find(|(at, _)| at.distance(pos) <= HANDLE_REACH)
             {
                 return Some((picked, ViewGrip::Resize(dx, dy)));
@@ -2677,7 +2692,7 @@ impl DriftApp {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(_, v)| fills(v) == filling && self.view_rect(rect, v).contains(pos))
+                .find(|(_, v)| fills(v) == filling && self.over_view(rect, v, pos))
         };
         let (index, view) = under(false).or_else(|| under(true))?;
         let grip = if alt {
@@ -3080,20 +3095,27 @@ impl DriftApp {
         }
         for (i, view) in views.iter().enumerate() {
             let frame = self.view_rect(rect, view);
+            // A round detail's bounds are its circle.
+            let outline = |width: f32, color| {
+                let stroke = egui::Stroke::new(width, color);
+                if view.is_round() {
+                    painter.circle_stroke(frame.center(), (frame.width() + width) * 0.5, stroke);
+                } else {
+                    painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Outside);
+                }
+            };
             if picked.contains(&i) {
-                painter.rect_stroke(
-                    frame,
-                    0.0,
-                    egui::Stroke::new(1.5, accent),
-                    egui::StrokeKind::Outside,
-                );
+                outline(1.5, accent);
                 // Resize handles for one picked view only.
                 let handles = if picked.len() == 1 {
                     Self::view_handles(frame).to_vec()
                 } else {
                     Vec::new()
                 };
-                for (at, _) in handles {
+                for (at, (dx, dy)) in handles {
+                    if view.is_round() && dx != 0 && dy != 0 {
+                        continue;
+                    }
                     let knob = egui::Rect::from_center_size(at, egui::Vec2::splat(7.0));
                     painter.rect_filled(knob, 1.0, egui::Color32::WHITE);
                     painter.rect_stroke(
@@ -3103,14 +3125,9 @@ impl DriftApp {
                         egui::StrokeKind::Middle,
                     );
                 }
-            } else {
-                let alpha = if hover == Some(i) { 0.9 } else { 0.35 };
-                painter.rect_stroke(
-                    frame,
-                    0.0,
-                    egui::Stroke::new(1.0, accent.gamma_multiply(alpha)),
-                    egui::StrokeKind::Outside,
-                );
+            } else if hover == Some(i) {
+                // Only under the pointer, so the sheet reads as it prints.
+                outline(1.0, accent.gamma_multiply(0.9));
             }
         }
     }

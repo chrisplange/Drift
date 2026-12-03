@@ -77,6 +77,7 @@ mod shapes;
 #[cfg(not(feature = "demo"))]
 mod sheet_annotations;
 #[cfg(not(feature = "demo"))]
+mod sheet_fields;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 #[cfg(not(feature = "demo"))]

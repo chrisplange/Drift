@@ -1643,7 +1643,19 @@ impl DriftApp {
             self.drawing.editor.prefs.draw_construction && self.tool.kind().draws_curves();
         items.extend(
             self.tool
-                .preview(self.drawing.view.pointer.as_ref())
+                .preview(
+                    self.drawing
+                        .view
+                        .pointer
+                        // Off the canvas (on the bar, say, to change Geometry to
+                        // Construction): what is being drawn stays as it was.
+                        .or(self
+                            .drawing
+                            .view
+                            .last_pointer
+                            .filter(|_| self.tool.is_busy()))
+                        .as_ref(),
+                )
                 .into_iter()
                 .map(|item| {
                     if construction && item.kind == drift_core::LineKind::Solid {
@@ -2502,45 +2514,83 @@ impl WheelMode {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wheel {
     pub mode: WheelMode,
-    /// The scroll gesture in progress looks like a trackpad's.
+    /// The scroll gesture in progress is taken for a trackpad's.
     trackpad: bool,
+    /// The gesture so far is a tilted wheel's, sideways: it pans.
+    tilt: bool,
+    /// Events in a row that looked like the other device's than the one it is taken for.
+    against: u32,
     /// When the last scroll event arrived (events close together are one gesture).
     last: f64,
 }
 
-/// Whether one scroll event looks like a trackpad's rather than a wheel's notch. Trackpads
-/// report in points on macOS, and as small, fractional or sideways amounts elsewhere; a
-/// wheel reports whole notches straight up or down. (A free-spinning wheel or a touch mouse
-/// can look like a trackpad, hence the preference.)
+/// Scroll events this close together (s) are one gesture.
+const GESTURE_GAP: f64 = 0.3;
+
+/// How many events in a row change what a gesture in progress is taken for.
+const GESTURE_CHANGE: u32 = 3;
+
+/// Whether one scroll event looks like a trackpad's rather than a wheel's. Trackpads report
+/// in points on macOS, and as uneven fractions of a notch elsewhere; a wheel reports whole
+/// notches, or (a high-resolution one) even parts of one: eighths, as drivers step them. (A
+/// wheel stepping more finely, or a touch mouse, can look like a trackpad, hence the
+/// preference.)
 fn looks_like_trackpad(unit: egui::MouseWheelUnit, delta: egui::Vec2) -> bool {
     match unit {
         egui::MouseWheelUnit::Point => {
             // Browsers report wheels in points too, a notch being 100 or so.
             !cfg!(target_arch = "wasm32") || delta.x != 0.0 || delta.y.abs() < 50.0
         }
-        egui::MouseWheelUnit::Line => delta.x != 0.0 || (delta.y - delta.y.round()).abs() > 1e-3,
+        egui::MouseWheelUnit::Line => {
+            let uneven = |v: f32| (v * 8.0 - (v * 8.0).round()).abs() > 1e-2;
+            uneven(delta.x) || uneven(delta.y)
+        }
         egui::MouseWheelUnit::Page => false,
     }
 }
 
 impl Wheel {
+    /// Take a scroll event into its gesture. A gesture is what its first event looks like:
+    /// the odd event that looks otherwise (a wheel nudged sideways or stopped between
+    /// notches, a trackpad's fast middle in whole numbers) doesn't change it, only a run.
+    fn take(&mut self, looks: bool, delta: egui::Vec2, now: f64) {
+        let sideways = delta.x.abs() > delta.y.abs();
+        if now - self.last >= GESTURE_GAP {
+            self.trackpad = looks;
+            self.tilt = !looks && sideways;
+            self.against = 0;
+        } else if looks != self.trackpad {
+            self.against += 1;
+            if self.against >= GESTURE_CHANGE {
+                self.trackpad = looks;
+                self.tilt = false;
+                self.against = 0;
+            }
+        } else {
+            self.against = 0;
+        }
+        // Turned after a tilt, the wheel zooms.
+        self.tilt &= sideways;
+        self.last = now;
+    }
+
     /// This frame's pan (in points, the way the content moves) and zoom factor.
     pub fn read(&mut self, ui: &egui::Ui) -> (egui::Vec2, f64) {
+        // With no touchpad a finely stepping wheel can't be taken for one. (Tests are the same
+        // on every computer.)
+        let none = !cfg!(test) && drift_platform::no_touchpad();
         ui.input(|i| {
             for event in &i.events {
                 if let egui::Event::MouseWheel { unit, delta, .. } = event {
-                    let looks = looks_like_trackpad(*unit, *delta);
-                    // A gesture that has looked like a trackpad's stays one: its fast
-                    // middle can report whole numbers.
-                    self.trackpad = looks || (self.trackpad && i.time - self.last < 0.3);
-                    self.last = i.time;
+                    let looks = !none && looks_like_trackpad(*unit, *delta);
+                    self.take(looks, *delta, i.time);
                 }
             }
             // Ctrl + scroll and pinches arrive as a zoom factor, with no scroll left over.
             let pinch = f64::from(i.zoom_delta());
             let scroll = i.smooth_scroll_delta;
             let pans = match self.mode {
-                WheelMode::Auto => self.trackpad,
+                WheelMode::Auto => self.trackpad || self.tilt,
                 WheelMode::Zoom => false,
                 WheelMode::Pan => true,
             };
@@ -2553,6 +2603,51 @@ impl Wheel {
                 )
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+    use egui::{MouseWheelUnit::Line, vec2};
+
+    /// Whether the wheel pans after each event, `gap` seconds apart.
+    fn pans(events: &[(f32, f32)], gap: f64) -> Vec<bool> {
+        let mut w = Wheel {
+            last: -10.0,
+            ..Default::default()
+        };
+        events
+            .iter()
+            .enumerate()
+            .map(|(k, (x, y))| {
+                let d = vec2(*x, *y);
+                w.take(looks_like_trackpad(Line, d), d, k as f64 * gap);
+                w.trackpad || w.tilt
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wheel_keeps_zooming_through_odd_events() {
+        // Nudged sideways, and stopped between notches, part-way through.
+        let e = [(0.0, 1.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.37), (0.0, 2.0)];
+        assert_eq!(pans(&e, 0.05), [false; 5]);
+        // A high-resolution wheel's eighths and quarters.
+        let e = [(0.0, 0.125), (0.0, 0.25), (0.0, -0.375), (0.0, 1.0)];
+        assert_eq!(pans(&e, 0.05), [false; 4]);
+        assert_eq!(pans(&e, 1.0), [false; 4]);
+    }
+
+    #[test]
+    fn a_trackpad_keeps_panning_and_a_tilt_pans_until_the_wheel_turns() {
+        let e = [(0.0, 0.03), (0.0, 1.0), (0.1, 0.0), (0.0, 1.0), (0.0, 0.9)];
+        assert_eq!(pans(&e, 0.05), [true; 5]);
+        // Taken wrongly at first, a run puts it right.
+        let e = [(0.0, 0.37), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)];
+        assert_eq!(pans(&e, 0.05), [true, true, true, false]);
+        let e = [(1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 0.0)];
+        assert_eq!(pans(&e, 0.05), [true, true, false, false]);
     }
 }
 

@@ -89,6 +89,69 @@ pub fn fills_drawing_area(sheet: &Sheet, frame: Bounds) -> bool {
         && (frame.max - area.max).abs().max_element() < 1e-6
 }
 
+/// What a piece of text on a sheet says, for typing it where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetField {
+    Title,
+    /// The sheet's own name, under a title that is another.
+    SheetName,
+    Company,
+    Number,
+    Author,
+    Checked,
+    Date,
+    Material,
+    Status,
+    Client,
+    ProjectNumber,
+    Address,
+    /// The latest revision's name.
+    Rev,
+    /// The views' shared scale.
+    Scale,
+    /// The paper's size.
+    Paper,
+    /// A cell of the revision table: the row, then rev, description, date, by.
+    Revision(usize, usize),
+    /// A placed view's name and scale, in its title.
+    ViewName(usize),
+    ViewScale(usize),
+}
+
+/// Where a field is on the paper (mm).
+#[derive(Clone, Copy, Debug)]
+pub struct FieldSpot {
+    pub field: SheetField,
+    /// What a click takes for the field: its label and its value, or the room for one.
+    pub area: Bounds,
+    /// Its value's baseline start, and cap height.
+    pub at: DVec2,
+    pub height: f64,
+    pub bold: bool,
+}
+
+/// The sheet's fields as [`draw_views`] and [`draw_frame`] draw them, the topmost last.
+pub fn field_spots(
+    sheet: &Sheet,
+    project: &Project,
+    views: &[PlacedView],
+    imperial: bool,
+    logo: Option<&crate::logo::Logo>,
+) -> Vec<FieldSpot> {
+    let mut d = Drawing::new(sheet.size());
+    let mut spots = Vec::new();
+    views_and_spots(sheet, views, imperial, &mut d, &mut spots);
+    frame_and_spots(sheet, project, "", (1, 1), logo, &mut d, &mut spots);
+    // With no one scale there is none to set.
+    if !views
+        .first()
+        .is_some_and(|f| views.iter().all(|v| v.scale == f.scale))
+    {
+        spots.retain(|s| s.field != SheetField::Scale);
+    }
+    spots
+}
+
 /// How far under a view its title reaches (paper mm), for laying views out.
 pub const VIEW_TITLE_DEPTH: f64 = 11.0;
 
@@ -96,6 +159,16 @@ pub const VIEW_TITLE_DEPTH: f64 = 11.0;
 /// scale beneath, at the frame's lower left. Views are numbered in order when a sheet has
 /// more than one. Scales are written for a drawing in feet and inches if `imperial`.
 pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut Drawing) {
+    views_and_spots(sheet, views, imperial, d, &mut Vec::new());
+}
+
+fn views_and_spots(
+    sheet: &Sheet,
+    views: &[PlacedView],
+    imperial: bool,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
     let several = views.len() > 1;
     for (i, view) in views.iter().enumerate() {
         let frame = view.frame.bounds();
@@ -170,6 +243,27 @@ pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut D
             &format!("Scale {}", scale_label(view.scale, imperial)),
             MUTED,
         );
+        let right = left + rule.min(room);
+        spots.push(FieldSpot {
+            field: SheetField::ViewName(i),
+            area: Bounds {
+                min: DVec2::new(left, top - 5.2),
+                max: DVec2::new(right, top),
+            },
+            at: DVec2::new(left, top - 3.6),
+            height,
+            bold: true,
+        });
+        spots.push(FieldSpot {
+            field: SheetField::ViewScale(i),
+            area: Bounds {
+                min: DVec2::new(left, top - 9.4),
+                max: DVec2::new(right, top - 5.6),
+            },
+            at: DVec2::new(left, top - 8.4),
+            height: LABEL,
+            bold: true,
+        });
     }
 }
 
@@ -281,8 +375,19 @@ pub fn title_block_bounds(sheet: &Sheet) -> Option<Bounds> {
 }
 
 /// A cell: a small label at the top left and a value below it.
-fn cell(d: &mut Drawing, min: DVec2, max: DVec2, label: &str, value: &str, value_height: f64) {
+#[allow(clippy::too_many_arguments)]
+fn cell(
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+    field: Option<SheetField>,
+    min: DVec2,
+    max: DVec2,
+    label: &str,
+    value: &str,
+    value_height: f64,
+) {
     let text = Pen::new(TEXT_PEN);
+    let height = value_height.min(max.y - min.y - LABEL_HEIGHT - 3.5);
     d.rect(FRAME_LAYER, Pen::new(THIN_PEN), min, max);
     d.text(
         FRAME_LAYER,
@@ -296,10 +401,17 @@ fn cell(d: &mut Drawing, min: DVec2, max: DVec2, label: &str, value: &str, value
         FRAME_LAYER,
         text,
         DVec2::new(min.x + 1.5, min.y + 1.6),
-        value_height.min(max.y - min.y - LABEL_HEIGHT - 3.5),
+        height,
         Align::Left,
         value,
     );
+    spots.extend(field.map(|field| FieldSpot {
+        field,
+        area: Bounds { min, max },
+        at: DVec2::new(min.x + 1.5, min.y + 1.6),
+        height,
+        bold: false,
+    }));
 }
 
 /// Draw the border, title block and revision table. `project` fills in what the sheet
@@ -314,11 +426,23 @@ pub fn draw_frame(
     logo: Option<&crate::logo::Logo>,
     d: &mut Drawing,
 ) {
+    frame_and_spots(sheet, project, scale, sheet_no, logo, d, &mut Vec::new());
+}
+
+fn frame_and_spots(
+    sheet: &Sheet,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+    logo: Option<&crate::logo::Logo>,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
     match sheet.title_block {
         // Blank paper.
         TitleBlock::None => return,
         TitleBlock::Modern => {
-            draw_modern(sheet, project, scale, sheet_no, logo, d);
+            draw_modern(sheet, project, scale, sheet_no, logo, d, spots);
             return;
         }
         TitleBlock::Iso | TitleBlock::Ansi | TitleBlock::Border => {}
@@ -371,6 +495,12 @@ pub fn draw_frame(
             (_, false) => ["Company", "Drawn by", "Checked by", "Material"],
             (_, true) => ["Client", "Drawn by", "Checked by", "Status"],
         };
+        use SheetField as F;
+        let fields = if arch {
+            [F::Client, F::Author, F::Checked, F::Status]
+        } else {
+            [F::Company, F::Author, F::Checked, F::Material]
+        };
         let values = if arch {
             [&project.client, &f.author, &f.checked, &f.status]
         } else {
@@ -396,12 +526,28 @@ pub fn draw_frame(
             };
             cell(
                 d,
+                spots,
+                Some(fields[k]),
                 DVec2::new(x0, top - row),
                 DVec2::new(xl, top),
                 &label,
                 value,
                 VALUE_HEIGHT,
             );
+            // The date goes after the drawn-by label: the right of its cell.
+            if k == 1 {
+                let w = xl - x0;
+                spots.push(FieldSpot {
+                    field: F::Date,
+                    area: Bounds {
+                        min: DVec2::new(x0 + w * 0.5, top - row),
+                        max: DVec2::new(xl, top),
+                    },
+                    at: DVec2::new(x0 + w * 0.5, top - 1.2 - LABEL_HEIGHT),
+                    height: LABEL_HEIGHT,
+                    bold: false,
+                });
+            }
         }
         // Right part: title above, then number / revision / scale / sheet.
         let split = y0 + row * 1.6;
@@ -411,6 +557,8 @@ pub fn draw_frame(
         };
         cell(
             d,
+            spots,
+            Some(F::Title),
             DVec2::new(xl, split),
             DVec2::new(x1, y1),
             title_label,
@@ -454,8 +602,19 @@ pub fn draw_frame(
         let mut x = xl;
         for (label, value, frac) in cols {
             let next = x + w * frac;
+            let field = match label {
+                "PROJECT NO" | "Project no." => Some(F::ProjectNumber),
+                "DWG NO" | "Drawing number" => Some(F::Number),
+                "REV" | "Rev" => Some(F::Rev),
+                "SCALE" | "Scale" => Some(F::Scale),
+                "SIZE" => Some(F::Paper),
+                // (The sheet's place among the sheets.)
+                _ => None,
+            };
             cell(
                 d,
+                spots,
+                field,
                 DVec2::new(x, y0),
                 DVec2::new(next, split),
                 label,
@@ -466,7 +625,7 @@ pub fn draw_frame(
         }
     }
     if !sheet.revisions.is_empty() {
-        revision_table(sheet, d);
+        revision_table(sheet, d, spots);
     }
 }
 
@@ -521,14 +680,27 @@ fn label(d: &mut Drawing, at: DVec2, text: &str, color: Rgb) {
 }
 
 /// A label over a value, the value's baseline at `base`.
-fn field(d: &mut Drawing, x: f64, base: f64, name: &str, value: &str, room: f64, bold: bool) {
-    field_sized(d, x, base, name, value, room, bold, VALUE);
+#[allow(clippy::too_many_arguments)]
+fn field(
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+    of: SheetField,
+    x: f64,
+    base: f64,
+    name: &str,
+    value: &str,
+    room: f64,
+    bold: bool,
+) {
+    field_sized(d, spots, of, x, base, name, value, room, bold, VALUE);
 }
 
 /// A label over a value of cap height `size`.
 #[allow(clippy::too_many_arguments)]
 fn field_sized(
     d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+    of: SheetField,
     x: f64,
     base: f64,
     name: &str,
@@ -538,6 +710,16 @@ fn field_sized(
     size: f64,
 ) {
     label(d, DVec2::new(x, base + size + 2.5), name, MUTED);
+    spots.push(FieldSpot {
+        field: of,
+        area: Bounds {
+            min: DVec2::new(x - 1.0, base - 1.2),
+            max: DVec2::new(x + room + 1.0, base + size + 2.5 + LABEL + 0.6),
+        },
+        at: DVec2::new(x, base),
+        height: size,
+        bold,
+    });
     let style = if bold {
         TextStyle::BOLD
     } else {
@@ -562,6 +744,7 @@ fn draw_modern(
     sheet_no: (usize, usize),
     logo: Option<&crate::logo::Logo>,
     d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
 ) {
     let b = border(sheet);
     let (x0, y0, x1) = (b.min.x, b.min.y, b.max.x);
@@ -637,6 +820,8 @@ fn draw_modern(
     // A little larger than the other values, and set lower so the labels stay in line.
     field_sized(
         d,
+        spots,
+        SheetField::Number,
         nx + pad,
         top - 0.6,
         "Drawing no.",
@@ -647,6 +832,8 @@ fn draw_modern(
     );
     field(
         d,
+        spots,
+        SheetField::Rev,
         nx + pad,
         bottom,
         "Rev",
@@ -656,6 +843,8 @@ fn draw_modern(
     );
     field(
         d,
+        spots,
+        SheetField::Scale,
         nx + pad + half,
         bottom,
         "Scale",
@@ -670,9 +859,21 @@ fn draw_modern(
     if width >= 170.0 {
         let mx = nx - 2.0 * cell_w;
         let room = cell_w - pad - 4.0;
-        field(d, mx + pad, top, "Drawn", &f.author, room, false);
         field(
             d,
+            spots,
+            SheetField::Author,
+            mx + pad,
+            top,
+            "Drawn",
+            &f.author,
+            room,
+            false,
+        );
+        field(
+            d,
+            spots,
+            SheetField::Checked,
             mx + pad + cell_w,
             top,
             "Checked",
@@ -680,13 +881,33 @@ fn draw_modern(
             room,
             false,
         );
-        field(d, mx + pad, bottom, "Date", &f.date, room, false);
-        let (name, value) = if arch {
-            ("Status", &f.status)
+        field(
+            d,
+            spots,
+            SheetField::Date,
+            mx + pad,
+            bottom,
+            "Date",
+            &f.date,
+            room,
+            false,
+        );
+        let (of, name, value) = if arch {
+            (SheetField::Status, "Status", &f.status)
         } else {
-            ("Material", &f.material)
+            (SheetField::Material, "Material", &f.material)
         };
-        field(d, mx + pad + cell_w, bottom, name, value, room, false);
+        field(
+            d,
+            spots,
+            of,
+            mx + pad + cell_w,
+            bottom,
+            name,
+            value,
+            room,
+            false,
+        );
         rule(d, mx);
         hero_end = mx;
     }
@@ -694,9 +915,21 @@ fn draw_modern(
     if arch && width >= 300.0 {
         let px = hero_end - 2.0 * cell_w;
         let room = cell_w - pad - 4.0;
-        field(d, px + pad, top, "Client", &project.client, room, false);
         field(
             d,
+            spots,
+            SheetField::Client,
+            px + pad,
+            top,
+            "Client",
+            &project.client,
+            room,
+            false,
+        );
+        field(
+            d,
+            spots,
+            SheetField::ProjectNumber,
             px + pad + cell_w,
             top,
             "Project no.",
@@ -706,6 +939,8 @@ fn draw_modern(
         );
         field(
             d,
+            spots,
+            SheetField::Address,
             px + pad,
             bottom,
             "Address",
@@ -755,6 +990,26 @@ fn draw_modern(
         room,
     );
     label(d, DVec2::new(hx, y1 - 4.6), &over, MUTED);
+    spots.push(FieldSpot {
+        field: SheetField::Company,
+        area: Bounds {
+            min: DVec2::new(hx - 1.0, y1 - 5.8),
+            max: DVec2::new(hx + room, y1 - 1.8),
+        },
+        at: DVec2::new(hx, y1 - 4.6),
+        height: LABEL,
+        bold: true,
+    });
+    spots.push(FieldSpot {
+        field: SheetField::Title,
+        area: Bounds {
+            min: DVec2::new(hx - 1.0, y0 + 6.6),
+            max: DVec2::new(hx + room, y1 - 6.2),
+        },
+        at: DVec2::new(hx, y0 + 8.6),
+        height: 5.4,
+        bold: true,
+    });
     let (text, height) = fitted(title, 5.4, TextStyle::BOLD, room);
     d.styled_text(
         FRAME_LAYER,
@@ -777,16 +1032,26 @@ fn draw_modern(
             TextStyle::REGULAR,
             text,
         );
+        spots.push(FieldSpot {
+            field: SheetField::SheetName,
+            area: Bounds {
+                min: DVec2::new(hx - 1.0, bottom - 1.4),
+                max: DVec2::new(hx + room, y0 + 6.4),
+            },
+            at: DVec2::new(hx, bottom),
+            height,
+            bold: false,
+        });
     }
 
     if !sheet.revisions.is_empty() {
-        modern_revisions(sheet, d);
+        modern_revisions(sheet, d, spots);
     }
 }
 
 /// The revision table in the top-right corner, newest at the bottom: labels, a rule, and
 /// rows parted by hairlines.
-fn modern_revisions(sheet: &Sheet, d: &mut Drawing) {
+fn modern_revisions(sheet: &Sheet, d: &mut Drawing, spots: &mut Vec<FieldSpot>) {
     let b = border(sheet);
     let widths = [11.0, 64.0, 23.0, 14.0];
     let total: f64 = widths.iter().sum::<f64>().min(b.max.x - b.min.x);
@@ -818,6 +1083,16 @@ fn modern_revisions(sheet: &Sheet, d: &mut Drawing) {
             } else {
                 TextStyle::REGULAR
             };
+            spots.push(FieldSpot {
+                field: SheetField::Revision(k, i),
+                area: Bounds {
+                    min: DVec2::new(x - 1.0, base),
+                    max: DVec2::new(x + w - 1.0, base + row),
+                },
+                at: DVec2::new(x, base + 1.8),
+                height: 2.2,
+                bold: i == 0,
+            });
             let (text, height) = fitted(value, 2.2, style, w - 4.0);
             d.styled_text(
                 FRAME_LAYER,
@@ -873,7 +1148,7 @@ fn ansi_letter(sheet: &Sheet) -> String {
 }
 
 /// The revision table in the top-right corner: newest at the bottom.
-fn revision_table(sheet: &Sheet, d: &mut Drawing) {
+fn revision_table(sheet: &Sheet, d: &mut Drawing, spots: &mut Vec<FieldSpot>) {
     let b = border(sheet);
     let widths = [12.0, 70.0, 24.0, 14.0];
     let total: f64 = widths.iter().sum();
@@ -899,7 +1174,19 @@ fn revision_table(sheet: &Sheet, d: &mut Drawing) {
     for (k, cells) in rows.enumerate() {
         let top = b.max.y - REV_ROW * k as f64;
         let mut x = x0;
-        for (w, value) in widths.iter().zip(cells) {
+        for (i, (w, value)) in widths.iter().zip(cells).enumerate() {
+            if k > 0 {
+                spots.push(FieldSpot {
+                    field: SheetField::Revision(k - 1, i),
+                    area: Bounds {
+                        min: DVec2::new(x, top - REV_ROW),
+                        max: DVec2::new(x + w, top),
+                    },
+                    at: DVec2::new(x + 1.2, top - REV_ROW / 2.0 - 1.25),
+                    height: 2.5,
+                    bold: false,
+                });
+            }
             d.rect(
                 FRAME_LAYER,
                 Pen::new(if k == 0 { RULE_PEN } else { THIN_PEN }),

@@ -584,6 +584,19 @@ struct RowInfo<'a> {
     list: &'a [LayerId],
 }
 
+/// `Layer n` for a new layer: one more than the drawing has, or the next no layer is called
+/// (a drawing's first may be "Layer 1", or "0" from before #423).
+fn new_layer_name(doc: &drift_core::Document) -> String {
+    let taken = |name: &str| {
+        doc.layers()
+            .any(|(_, l)| l.name.trim().eq_ignore_ascii_case(name))
+    };
+    (doc.layers().count()..)
+        .map(|n| format!("Layer {n}"))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
+}
+
 impl DriftApp {
     /// The Layers panel: the filter, the isolate bar, then a compact row per layer (its
     /// stroke and fill swatches, name, line weight and type, printing,
@@ -852,8 +865,7 @@ impl DriftApp {
                         .on_hover_text("A new layer, made current; type its name")
                         .clicked()
                     {
-                        let n = self.drawing.editor.doc.layers().count();
-                        let name = format!("Layer {n}");
+                        let name = new_layer_name(&self.drawing.editor.doc);
                         let id = self.drawing.editor.add_layer(&name);
                         self.drawing.editor.set_current_layer(id);
                         self.drawing.renaming_layer = Some(id);

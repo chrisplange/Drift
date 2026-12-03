@@ -489,3 +489,30 @@ fn esc_closes_a_layers_popup_and_leaves_the_pick_and_the_tool_alone() {
     h.run();
     assert!(h.state().drawing.editor.selection.is_empty());
 }
+
+/// A new drawing's one layer is "Layer 1": the next new ones are 2 and 3, and a name in use
+/// is passed over.
+#[test]
+fn a_new_layer_gets_a_name_no_layer_has() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().show_panel(Panel::Layers);
+    h.run();
+    let names = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let doc = &h.state().drawing.editor.doc;
+        doc.layers().map(|(_, l)| l.name.clone()).collect()
+    };
+    assert_eq!(names(&h), ["Layer 1"]);
+    for _ in 0..2 {
+        h.get_by_label("New layer").click();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+    }
+    assert_eq!(names(&h), ["Layer 1", "Layer 2", "Layer 3"]);
+    h.state_mut().drawing.editor.add_layer("layer 5");
+    h.state_mut().drawing.editor.add_layer("Walls");
+    h.run();
+    h.get_by_label("New layer").click();
+    h.run();
+    assert!(names(&h).contains(&"Layer 6".to_owned()), "{:?}", names(&h));
+}

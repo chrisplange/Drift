@@ -79,6 +79,33 @@ impl DriftApp {
         }
     }
 
+    /// Let go of some of the picked dimensions and annotations; the first of those left
+    /// becomes the primary pick, if that was among them.
+    pub(crate) fn unpick_annotations(&mut self, refs: &[AnnotationRef]) {
+        let gone = |r: AnnotationRef| refs.contains(&r);
+        let ed = &mut self.drawing.editor;
+        ed.annotation_picks.retain(|r| !gone(*r));
+        self.drawing.selected_constraint = self
+            .drawing
+            .selected_constraint
+            .filter(|id| !gone(AnnotationRef::Dimension(*id)));
+        ed.selected_annotation = ed
+            .selected_annotation
+            .filter(|id| !gone(AnnotationRef::Annotation(*id)));
+        // (A leader is picked with its note.)
+        self.drawing.selected_leader = self
+            .drawing
+            .selected_leader
+            .filter(|(id, _)| !gone(AnnotationRef::Annotation(*id)));
+        if self.drawing.selected_constraint.is_none()
+            && ed.selected_annotation.is_none()
+            && !ed.annotation_picks.is_empty()
+        {
+            let first = ed.annotation_picks.remove(0);
+            self.toggle_annotation_pick(first);
+        }
+    }
+
     /// Set where dimensions and annotations show (`None` leaves that side as it is), as one
     /// undo step.
     pub(crate) fn set_annotations_shown(

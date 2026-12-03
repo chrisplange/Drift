@@ -2639,8 +2639,10 @@ impl DriftApp {
         views: &[PlacedView],
     ) {
         let alt = ui.input(|i| i.modifiers.alt);
-        // Shift or Ctrl/⌘ adds to the views picked (or takes one out).
-        let adding = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+        // A click with Shift or Ctrl/⌘ adds to the views picked or takes one out; a box with
+        // Shift adds, and with Ctrl/⌘ toggles what's in it.
+        let mods = ui.input(|i| i.modifiers);
+        let adding = mods.shift || mods.command;
         if response.drag_started_by(PointerButton::Primary)
             && let Some(from) = ui.input(|i| i.pointer.press_origin())
         {
@@ -2699,7 +2701,11 @@ impl DriftApp {
                 } else {
                     Default::default()
                 };
-                set.extend(hits.map(|(i, _)| i));
+                for (i, _) in hits {
+                    if !set.insert(i) && mods.command {
+                        set.remove(&i);
+                    }
+                }
                 let current = self.drawing.view.sheet_view;
                 self.pick_views(id, views, set, current);
                 self.show_panel(crate::dock::Panel::Inspector);

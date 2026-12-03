@@ -10429,6 +10429,98 @@ fn boxes_pick_annotations_and_text_with_the_filter() {
     assert!(picked(&h).is_empty());
 }
 
+/// #614: a Ctrl box lets go of the picked dimensions and annotations in it and picks the rest,
+/// the one primary pick included; a Shift box only adds, and a plain one replaces.
+#[test]
+fn a_ctrl_box_toggles_dimensions_and_annotations() {
+    use drift_core::{Annotation, AnnotationRef, Constraint};
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    // A dimensioned line, and two notes apart from it and each other.
+    let (width, near, far) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let [a, b] = [v(0.0, 0.0), v(60.0, 0.0)].map(|p| ed.doc.add_point(p));
+        ed.doc.add_line(a, b).unwrap();
+        let width = ed
+            .doc
+            .add_constraint(Constraint::Distance { a, b, value: 60.0 })
+            .unwrap();
+        let mut note = |at| {
+            let note = Annotation::Note {
+                text: "STAIR".into(),
+                at,
+                leaders: Vec::new(),
+                style: Default::default(),
+            };
+            ed.doc.add_annotation(note).unwrap()
+        };
+        let (near, far) = (note(v(110.0, 0.0)), note(v(110.0, 50.0)));
+        ed.commit("Setup");
+        let mut fit = drift_core::Bounds::from_point(v(-40.0, -60.0));
+        fit.include(v(170.0, 80.0));
+        h.state_mut().drawing.view.fit_target = Some(fit);
+        (
+            AnnotationRef::Dimension(width),
+            AnnotationRef::Annotation(near),
+            AnnotationRef::Annotation(far),
+        )
+    };
+    h.run();
+    pick_only(&mut h, "Annotations");
+    let boxed = |h: &mut Harness<'_, DriftApp>, m: EguiModifiers, from: DVec2, to: DVec2| {
+        h.event(Event::ModifiersChanged(m));
+        drag_world(h, from, to);
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+        h.run();
+        let mut picked = h.state().picked_annotations();
+        picked.sort();
+        picked
+    };
+    let sorted = |refs: &[AnnotationRef]| {
+        let mut refs = refs.to_vec();
+        refs.sort();
+        refs
+    };
+    let (plain, shift, ctrl) = (
+        EguiModifiers::NONE,
+        EguiModifiers::SHIFT,
+        EguiModifiers::COMMAND,
+    );
+    // The lower strip: the dimension and the near note. The right one: both notes.
+    let low = (v(-38.0, -58.0), v(168.0, 25.0));
+    let right = (v(85.0, -58.0), v(168.0, 78.0));
+    // A plain box picks what's in it; Ctrl over one picked and one not swaps them (as a window
+    // and as a crossing box), and leaves the dimension outside it.
+    assert_eq!(boxed(&mut h, plain, low.0, low.1), sorted(&[width, near]));
+    assert_eq!(boxed(&mut h, ctrl, right.0, right.1), sorted(&[width, far]));
+    assert_eq!(
+        boxed(&mut h, ctrl, right.1, right.0),
+        sorted(&[width, near])
+    );
+    // Shift only adds.
+    assert_eq!(
+        boxed(&mut h, shift, right.0, right.1),
+        sorted(&[width, near, far])
+    );
+    // Letting go of the primary pick (the dimension, or whichever was first) leaves one of the
+    // rest primary.
+    assert_eq!(boxed(&mut h, ctrl, low.0, low.1), [far]);
+    let app = h.state();
+    assert_eq!(app.drawing.selected_constraint, None);
+    assert_eq!(
+        app.drawing
+            .editor
+            .selected_annotation
+            .map(AnnotationRef::Annotation),
+        Some(far)
+    );
+    assert!(app.drawing.editor.annotation_picks.is_empty());
+    // A plain box replaces, and Ctrl over it all lets it all go.
+    assert_eq!(boxed(&mut h, plain, low.0, low.1), sorted(&[width, near]));
+    assert_eq!(boxed(&mut h, ctrl, low.0, low.1), []);
+}
+
 #[test]
 fn dragging_a_hatch_over_another_moves_only_its_own_outline() {
     // The drawing from the crash report: two hatched arrows, the second shifted an inch

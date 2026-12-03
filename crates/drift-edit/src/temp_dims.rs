@@ -3,9 +3,10 @@
 //! diameter or an arc's radius). Typing a value moves the picked curve, the other end
 //! staying put; one can be made permanent; and its far end can be moved to other geometry.
 
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, LineKind, Owner, Shape};
+use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, LineKind, Shape};
 use drift_solver::Param;
 
+use crate::build::{BuildHit, BuildObject};
 use crate::editor::{EditError, Editor};
 
 /// What typing a value into a temporary dimension changes.
@@ -71,10 +72,9 @@ impl Editor {
         }
         if self.selection.len() > 1 {
             let active = self.active()?;
-            let Some(Owner::Centre(w)) = self.wall_owners().get(active) else {
-                return None;
-            };
-            return (self.selection == self.wall_pick_set(w)).then_some(active);
+            let w = self.build_at(active).and_then(BuildHit::centre)?;
+            let picks = self.build_picks(BuildObject::Wall(w));
+            return (self.selection == picks).then_some(active);
         }
         let id = *self.selection.first()?;
         self.doc.get(id).filter(|e| !e.kind.is_point())?;
@@ -158,16 +158,14 @@ impl Editor {
         // From a wall's centreline, to other centrelines (construction lines, but walls'
         // own) and lines: not to walls' faces (its own are half its thickness away) or
         // openings' symbols.
-        let owners = self.wall_owners();
-        let centre = matches!(owners.get(line), Some(Owner::Centre(_)));
+        let builds = self.builds();
+        let on_centre = |id: EntityId| builds.at(id).and_then(BuildHit::centre).is_some();
+        let centre = on_centre(line);
         let visible = |id: EntityId, e: &drift_core::Entity| {
-            (e.style != LineKind::Construction
-                || centre && matches!(owners.get(id), Some(Owner::Centre(_))))
+            (e.style != LineKind::Construction || centre && on_centre(id))
                 && self.doc.layer(e.layer).is_none_or(|l| l.visible)
         };
-        let skip = |e: EntityId| {
-            centre && matches!(owners.get(e), Some(Owner::Wall(_) | Owner::Opening(..)))
-        };
+        let skip = |e: EntityId| centre && builds.at(e).is_some_and(BuildHit::generated);
         let mut best: [Option<(EntityId, f64)>; 2] = [None; 2];
         for (other, e) in self.doc.iter() {
             let EntityKind::Line { a: oa, b: ob } = e.kind else {

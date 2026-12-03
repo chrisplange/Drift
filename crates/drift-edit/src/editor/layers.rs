@@ -3,10 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{
-    Appearance, DocumentError, EntityId, FillId, InstanceId, Layer, LayerId, OpeningId, Owner,
-    TextId, WallId,
-};
+use drift_core::{Appearance, DocumentError, EntityId, FillId, InstanceId, Layer, LayerId, TextId};
 
 use super::Editor;
 
@@ -237,45 +234,6 @@ impl Editor {
             return;
         }
         self.commit("Move to layer");
-    }
-
-    /// The walls all of whose centreline curves are among `ids`.
-    fn walls_among(&self, ids: &BTreeSet<EntityId>) -> BTreeSet<WallId> {
-        if !self.doc.has_walls() {
-            return BTreeSet::new();
-        }
-        let owners = self.wall_owners();
-        let candidates: BTreeSet<WallId> = ids
-            .iter()
-            .filter_map(|id| match owners.get(*id) {
-                Some(Owner::Centre(w)) => Some(w),
-                _ => None,
-            })
-            .collect();
-        candidates
-            .into_iter()
-            .filter(|w| {
-                let curves = self.wall_curves(*w);
-                !curves.is_empty() && curves.iter().all(|c| ids.contains(c))
-            })
-            .collect()
-    }
-
-    /// The openings whose symbol and jambs are all among `ids`.
-    fn openings_among(&self, ids: &BTreeSet<EntityId>) -> BTreeSet<OpeningId> {
-        if !self.doc.has_openings() {
-            return BTreeSet::new();
-        }
-        let owners = self.wall_owners();
-        let candidates: BTreeSet<OpeningId> =
-            ids.iter().filter_map(|id| owners.opening(*id)).collect();
-        candidates
-            .into_iter()
-            .filter(|o| {
-                let set = self.opening_pick_set(*o);
-                !set.is_empty() && set.iter().all(|e| ids.contains(e))
-            })
-            .collect()
     }
 }
 

@@ -1,6 +1,7 @@
 //! What is picked: deleting, duplicating, chains, groups, construction, bounds and locks.
 
 use super::*;
+use crate::build::BuildObject;
 use drift_core::LayerId;
 
 /// The curves drawn on top of earlier ones ([`Editor::overlapping`]), kept from one revision
@@ -84,7 +85,7 @@ impl Editor {
         // Picked openings go (their walls close up), not their walls.
         let mut kept_out: BTreeSet<EntityId> = BTreeSet::new();
         for o in self.selected_openings() {
-            kept_out.extend(self.opening_pick_set(o));
+            kept_out.extend(self.build_picks(BuildObject::Opening(o)));
             if let Some(op) = self.doc.opening(o).cloned() {
                 self.doc.remove_opening(o);
                 self.doc.delete(op.made.entities().collect::<Vec<_>>());
@@ -495,19 +496,10 @@ impl Editor {
     /// What picking `id` selects: its whole group, unless that group is open (whatever the
     /// selection filter says: a group is picked whole, #261).
     pub fn pick_set(&self, id: EntityId) -> BTreeSet<EntityId> {
-        // An opening's symbol or jamb picks the opening.
-        if let Some(o) = self.opening_of(id) {
-            let set = self.opening_pick_set(o);
-            if !set.is_empty() {
-                return set;
-            }
-        }
-        // A wall's face, corner or poché picks the wall: its centreline.
-        if self.doc.has_walls()
-            && self.wall_owners().by_wall(id)
-            && let Some(w) = self.wall_of(id)
-        {
-            let set = self.wall_pick_set(w);
+        // An opening's symbol or jamb picks the opening; a wall's face, corner or end, the
+        // wall: its centreline.
+        if let Some(hit) = self.build_at(id).filter(|h| h.generated()) {
+            let set = self.picked_by(hit);
             if !set.is_empty() {
                 return set;
             }
@@ -573,8 +565,7 @@ impl Editor {
         };
         // (Whether each one gave anything: if not, its part falls through to the next
         // check, as in `pick_set`.)
-        let mut openings = HashMap::new();
-        let mut walls = HashMap::new();
+        let mut built = HashMap::new();
         let mut offsets = HashMap::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
@@ -584,19 +575,10 @@ impl Editor {
             any
         };
         for id in ids {
-            if let Some(o) = self.opening_of(id)
-                && *openings
-                    .entry(o)
-                    .or_insert_with(|| gather(self.opening_pick_set(o), &mut out))
-            {
-                continue;
-            }
-            if self.doc.has_walls()
-                && self.wall_owners().by_wall(id)
-                && let Some(w) = self.wall_of(id)
-                && *walls
-                    .entry(w)
-                    .or_insert_with(|| gather(self.wall_pick_set(w), &mut out))
+            if let Some(hit) = self.build_at(id).filter(|h| h.generated())
+                && *built
+                    .entry(hit.object())
+                    .or_insert_with(|| gather(self.picked_by(hit), &mut out))
             {
                 continue;
             }
@@ -899,8 +881,9 @@ impl Editor {
         }
         // Walls: by their centrelines (their faces aren't picked on their own).
         if self.doc.has_walls() {
-            let owners = self.wall_owners();
-            self.selection.retain(|id| !owners.by_wall(*id));
+            let builds = self.builds();
+            self.selection
+                .retain(|id| builds.at(*id).is_none_or(|h| !h.generated()));
             let curves: Vec<EntityId> = self
                 .doc
                 .walls()

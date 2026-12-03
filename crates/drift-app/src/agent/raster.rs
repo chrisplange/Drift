@@ -266,18 +266,21 @@ pub(super) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
     } else {
         1.0
     };
-    for it in &d.items {
-        if let Prim::Fill {
-            rings, mask: false, ..
-        } = &it.prim
-        {
+    // (From the first mask on, fills keep their place: one over a mask isn't hidden by it.)
+    let first_mask = d
+        .items
+        .iter()
+        .position(|it| matches!(it.prim, Prim::Fill { mask: true, .. }))
+        .unwrap_or(d.items.len());
+    for it in &d.items[..first_mask] {
+        if let Prim::Fill { rings, .. } = &it.prim {
             canvas.fill(rings, it.pen.color, 1.0, FillRule::EvenOdd);
         }
     }
     between(canvas);
-    for it in &d.items {
+    for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
-            Prim::Fill { mask: false, .. } => {}
+            Prim::Fill { mask: false, .. } if k < first_mask => {}
             Prim::Fill { rings, mask, .. } => {
                 let c = if *mask {
                     Rgb([255, 255, 255])

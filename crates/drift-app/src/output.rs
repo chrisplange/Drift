@@ -363,14 +363,22 @@ fn copy_curves(
     under: bool,
     d: &mut Drawing,
 ) {
-    for it in ed.doc.instance_items(id) {
+    let Some(copy) = ed.doc.instance(id) else {
+        return;
+    };
+    let Some((items, _)) = ed.doc.drawn_block(copy) else {
+        return;
+    };
+    // (Each curve is placed only if it is drawn now: copies with curves under their fills
+    // are gone through twice.)
+    for it in items {
         if it.under != under
             || (it.style == LineKind::Construction && !s.construction)
             || !stroked(it.appearance, layer)
         {
             continue;
         }
-        if let Some(prim) = shape_prim(s, &it.shape) {
+        if let Some(prim) = shape_prim(s, &copy.apply_shape(&it.shape)) {
             let pen = pen_for(it.style, it.appearance, layer);
             d.items.push(item(&layer.name, pen, prim, s.clip));
         }
@@ -388,7 +396,8 @@ fn under_curves(
     if s.inserts {
         return;
     }
-    for id in copies {
+    let tucked = ed.tucked();
+    for id in copies.into_iter().filter(|id| tucked.contains(id)) {
         let Some(copy) = ed.doc.instance(id) else {
             continue;
         };
@@ -425,10 +434,11 @@ fn stacked(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawin
             Some(FillRef::Copy(instance, index)) => {
                 if !(s.cad && s.inserts)
                     && s.only.is_none_or(|o| o.instances.contains(&instance))
-                    && let Some(c) = copy_fills
-                        .iter()
-                        .find(|c| c.instance == instance && c.index == index)
+                    // (They are in order of copy, then of the block's fills.)
+                    && let Ok(at) = copy_fills
+                        .binary_search_by_key(&(instance, index), |c| (c.instance, c.index))
                 {
+                    let c = &copy_fills[at];
                     fill(ed, patterns, s, &c.fill, &c.region, d);
                 }
             }

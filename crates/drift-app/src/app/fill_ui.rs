@@ -395,7 +395,7 @@ impl DriftApp {
             // Not a shape's (those have the shape inspector): an area fill, and why (#202).
             let kind = (fills.len() == 1).then(|| self.drawing.editor.fill_kind(first));
             let title = match (&fill.kind, fills.len()) {
-                (FillKind::Solid, 1) => "Area fill".to_owned(),
+                (FillKind::Solid | FillKind::Paper, 1) => "Area fill".to_owned(),
                 (FillKind::Hatch(_), 1) => "Area hatch".to_owned(),
                 (_, n) => format!("{n} fills"),
             };

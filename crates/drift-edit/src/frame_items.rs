@@ -74,16 +74,7 @@ fn blank() -> SketchItem {
 
 /// How many lists come before the top one (see [`ItemsCache::lists`]).
 fn group_count(ed: &Editor, stack: Option<&Stack>) -> usize {
-    stack.map_or_else(
-        || {
-            usize::from(ed.doc.instances().any(|(_, i)| {
-                ed.doc
-                    .drawn_block(i)
-                    .is_some_and(|(items, _)| items.iter().any(|it| it.under))
-            }))
-        },
-        |s| s.groups.len(),
-    )
+    stack.map_or_else(|| usize::from(!ed.tucked().is_empty()), |s| s.groups.len())
 }
 
 impl ItemsCache {

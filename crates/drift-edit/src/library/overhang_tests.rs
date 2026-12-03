@@ -247,3 +247,64 @@ fn a_table_survives_edit_block_and_saving() {
         }
     }
 }
+
+/// Making a block keeps each curve's own place under the fill, though the block's sketch
+/// lists them in another order (its points first); and a fill on another layer puts nothing
+/// under it.
+#[test]
+fn making_a_block_puts_the_right_curves_under_its_fill() {
+    for same_layer in [true, false] {
+        let mut doc = Document::new();
+        let other = doc.add_layer(drift_core::Layer::new("Other"));
+        let middle = doc.add_point(DVec2::new(900.0, 900.0));
+        let circle = doc.add_circle(middle, 50.0).unwrap();
+        // A point on its own, after the circle: the sketch lists it first.
+        doc.add_point(DVec2::new(700.0, 700.0));
+        let corners = [(0.0, 0.0), (400.0, 0.0), (400.0, 200.0), (0.0, 200.0)]
+            .map(|c| doc.add_point(DVec2::from(c)));
+        let sides: Vec<_> = (0..4)
+            .map(|k| doc.add_line(corners[k], corners[(k + 1) % 4]).unwrap())
+            .collect();
+        doc.add_constraint(drift_core::Constraint::Horizontal { line: sides[0] })
+            .unwrap();
+        doc.set_order(circle, Some(0)).unwrap();
+        if !same_layer {
+            doc.set_entity_layer(circle, other).unwrap();
+        }
+        let mut fill = Fill::new(sides, DVec2::new(200.0, 100.0), FillKind::Paper);
+        fill.order = 1;
+        let fill = doc.add_fill(fill);
+        let mut added = doc.fill(fill).unwrap().clone();
+        added.order = 1;
+        doc.set_fill(fill, added);
+        let mut ed = Editor::new(doc);
+        ed.select_all();
+        let copy = ed.make_block("Mine").unwrap();
+        let (items, _) = drawn(&ed, copy);
+        let block = ed.doc.instance(copy).unwrap().block;
+        assert!(ed.doc.block(block).unwrap().sketch.is_some());
+        let under: Vec<_> = items.iter().filter(|i| i.under).collect();
+        assert_eq!(under.len(), usize::from(same_layer), "{items:?}");
+        assert!(
+            under
+                .iter()
+                .all(|i| matches!(i.shape, drift_core::Shape::Circle { .. }))
+        );
+    }
+}
+
+/// Tables exploded together keep one level for all their chairs and one for all their tops.
+#[test]
+fn tables_exploded_together_share_their_levels() {
+    let e = tables()[0];
+    let (mut ed, _) = placed(e);
+    ed.place_library(e, DVec2::new(3000.0, 0.0), 0.0, false);
+    ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+    ed.explode_selected();
+    let tops: std::collections::BTreeSet<i32> = ed.doc.fills().map(|(_, f)| f.order).collect();
+    let chairs: std::collections::BTreeSet<i32> =
+        ed.doc.iter().filter_map(|(_, e)| e.order).collect();
+    assert_eq!(ed.doc.fills().count(), 2);
+    assert_eq!((chairs.len(), tops.len()), (1, 1));
+    assert!(chairs.first() < tops.first());
+}

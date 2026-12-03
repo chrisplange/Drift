@@ -348,6 +348,9 @@ pub struct Editor {
     pub(crate) block_areas: std::collections::HashMap<(drift_core::BlockId, u32), BlockAreas>,
     /// What draws over what (by document revision).
     pub(crate) stack: Option<(u64, std::rc::Rc<crate::stack::Stack>)>,
+    /// The copies with curves under their block's fills (by document revision).
+    pub(crate) tucked:
+        std::cell::RefCell<Option<(u64, std::rc::Rc<BTreeSet<drift_core::InstanceId>>)>>,
     /// Each fill's last region, kept for when its boundary is lost.
     pub(crate) last_fill_shapes:
         std::collections::HashMap<drift_core::FillId, crate::fills::FillShape>,

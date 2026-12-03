@@ -99,6 +99,11 @@ pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
 
 /// A sketch's curves as a block's (see [`sketch_entities`]).
 pub fn sketch_items(doc: &Document) -> Vec<BlockItem> {
+    sketch_items_over(doc, &BTreeSet::new())
+}
+
+/// [`sketch_items`], with the curves `under` drawn beneath the block's fills.
+pub(crate) fn sketch_items_over(doc: &Document, under: &BTreeSet<EntityId>) -> Vec<BlockItem> {
     sketch_entities(doc)
         .into_iter()
         .filter_map(|id| {
@@ -107,7 +112,7 @@ pub fn sketch_items(doc: &Document) -> Vec<BlockItem> {
                 shape: doc.shape(id)?,
                 style: e.style,
                 appearance: e.appearance,
-                under: false,
+                under: under.contains(&id),
             })
         })
         .collect()
@@ -1020,7 +1025,7 @@ impl Editor {
         curves: &BTreeSet<EntityId>,
         at: DVec2,
         vars: Option<&EditVariables>,
-    ) -> Option<(Document, BTreeSet<VariableId>)> {
+    ) -> Option<(Document, BTreeSet<VariableId>, BTreeMap<EntityId, EntityId>)> {
         let mut scope: BTreeSet<EntityId> = curves.clone();
         scope.extend(self.doc.defining_points(curves.iter().copied()));
         let among: Vec<drift_core::ConstraintId> = self
@@ -1054,14 +1059,17 @@ impl Editor {
                 free += 1;
             }
         }
-        sketch.transplant(&self.doc, curves, -at, LayerId::DEFAULT);
+        let moved = sketch
+            .transplant(&self.doc, curves, -at, LayerId::DEFAULT)
+            .entities;
         // A variable that came in under another name has its own again.
         for (id, name) in vars.into_iter().flat_map(|vars| &vars.renamed) {
             if sketch.variable(*id).is_some() {
                 let _ = sketch.rename_variable(*id, name);
             }
         }
-        Some((sketch, used))
+        // (And where each entity went, by its id here.)
+        Some((sketch, used, moved.into_iter().collect()))
     }
 }
 

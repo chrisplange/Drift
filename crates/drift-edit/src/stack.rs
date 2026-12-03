@@ -17,7 +17,7 @@
 //!
 //! [`Rules::stacked_fills`]: drift_core::Rules
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use drift_core::{EntityId, FillId, InstanceId, LayerId, UnderlayId};
@@ -108,6 +108,34 @@ fn curve_order(order: Option<i32>) -> i64 {
 }
 
 impl Editor {
+    /// The copies with curves under their block's fills, kept while the drawing doesn't
+    /// change. Each block's curves are looked through once for each set of values shown,
+    /// however many copies show it.
+    pub fn tucked(&self) -> Rc<BTreeSet<InstanceId>> {
+        let revision = self.doc.revision();
+        if let Some((r, tucked)) = &*self.tucked.borrow()
+            && *r == revision
+        {
+            return tucked.clone();
+        }
+        let mut known = HashMap::new();
+        let tucked: BTreeSet<InstanceId> = self
+            .doc
+            .instances()
+            .filter(|(_, copy)| {
+                *known.entry((copy.block, copy.set)).or_insert_with(|| {
+                    self.doc
+                        .drawn_block(copy)
+                        .is_some_and(|(items, _)| items.iter().any(|i| i.under))
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let tucked = Rc::new(tucked);
+        *self.tucked.borrow_mut() = Some((revision, tucked.clone()));
+        tucked
+    }
+
     /// The drawing's stacking order (see the [module](self)), kept while the drawing
     /// doesn't change.
     pub fn stack(&mut self) -> Rc<Stack> {
@@ -123,6 +151,7 @@ impl Editor {
     }
 
     fn build_stack(&mut self) -> Stack {
+        let tucked = self.tucked();
         let shapes = self.fill_shapes();
         let copies = self.copy_fills();
         let doc = &self.doc;
@@ -144,18 +173,18 @@ impl Editor {
                 Unit::Copy(c.instance, c.index),
             );
         }
-        for (id, copy) in doc.instances() {
-            if doc
-                .drawn_block(copy)
-                .is_some_and(|(items, _)| items.iter().any(|i| i.under))
-            {
-                let order = copies
-                    .iter()
-                    .filter(|c| c.instance == id)
-                    .map(|c| c.fill.order)
-                    .min()
-                    .unwrap_or(0);
-                put(copy.layer, order.into(), Unit::Under(id));
+        // (A copy's curves under its block's fills go just below the lowest of them.)
+        if !tucked.is_empty() {
+            let mut lowest: HashMap<InstanceId, i32> = HashMap::new();
+            for c in copies.iter().filter(|c| tucked.contains(&c.instance)) {
+                let order = lowest.entry(c.instance).or_insert(c.fill.order);
+                *order = (*order).min(c.fill.order);
+            }
+            for id in tucked.iter() {
+                if let Some(copy) = doc.instance(*id) {
+                    let order = lowest.get(id).copied().unwrap_or(0);
+                    put(copy.layer, order.into(), Unit::Under(*id));
+                }
             }
         }
         let mut beneath = Vec::new();

@@ -33,6 +33,17 @@ impl DriftApp {
         if ctx.text_edit_focused() || self.text_was_focused {
             return;
         }
+        // The type picker has the keys while it is open (arrows, Enter, Esc).
+        if self.type_picker_open() {
+            return;
+        }
+        // Esc in the types table steps back in it or closes it, and nothing else; rows
+        // pasted while it is open are its own.
+        if self.types_table_open()
+            && (ctx.input(|i| i.key_pressed(Key::Escape)) || self.types_table_takes_paste(ctx))
+        {
+            return;
+        }
         // An open popup (a colour picker, a layer's line menu, a combo box or menu) closes
         // on Esc later in the frame without taking the key: that Esc only closes it, and
         // must not also clear the selection or cancel the tool.
@@ -216,8 +227,13 @@ impl DriftApp {
         let r_claimed = claimed(Key::R, ToolKey::R);
         // Drawing walls: Space steps the orientation, Backspace takes a segment back. A
         // chained arc: Space steps tangent, reverse tangent, free (#500).
-        claimed(Key::Space, ToolKey::Space);
+        // Placing a block: Space steps through its types.
+        let space_claimed = claimed(Key::Space, ToolKey::Space);
         claimed(Key::Backspace, ToolKey::Backspace);
+        if space_claimed && self.tool.kind() == ToolKind::Block {
+            let now = ctx.input(|i| i.time);
+            self.placing_type_stepped(now);
+        }
         // Preferences → G picks a base point first: the grab goes straight to B's base-point
         // pick (#532).
         if g_claimed && self.g_base_point {

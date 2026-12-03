@@ -619,9 +619,22 @@ impl Editor {
 
     /// Place a copy of a block (one undo step), picking it.
     pub fn place_instance(&mut self, block: BlockId, at: DVec2, angle: f64, mirror: bool) {
+        self.place_copy(block, drift_core::blocks::AS_DRAWN, at, angle, mirror);
+    }
+
+    /// Place a copy of a block showing one of its types (`set`; the block as drawn when it
+    /// has no such set).
+    pub fn place_copy(&mut self, block: BlockId, set: u32, at: DVec2, angle: f64, mirror: bool) {
         let mut i = Instance::new(block, at);
         i.angle = angle;
         i.mirror = mirror;
+        if self
+            .doc
+            .block(block)
+            .is_some_and(|b| b.sets.contains_key(&set))
+        {
+            i.set = set;
+        }
         self.doc.begin();
         match self.doc.add_instance(i) {
             Ok(id) => {
@@ -911,7 +924,8 @@ impl Editor {
             // (whatever values the copy shows).
             Some(sketch) => {
                 let frame = Self::upright_frame(&copy);
-                let (members, brought) = self.add_sketch_geometry(sketch, frame.at, frame.layer);
+                let (members, references, brought) =
+                    self.add_sketch_geometry(sketch, frame.at, frame.layer);
                 vars = brought;
                 if let Some(b) = self.doc.block(block) {
                     let fills = b.fills.clone();
@@ -929,7 +943,8 @@ impl Editor {
                 }
                 // (The drawing's own value of a variable, where it has one.)
                 let _ = self.apply_parameters();
-                members
+                // (The sketch's reference points are edited with it.)
+                members.into_iter().chain(references).collect()
             }
             None => self.add_copy_geometry(instance),
         };
@@ -1022,6 +1037,7 @@ impl Editor {
         Some(
             self.edit_curves(edit)?
                 .iter()
+                .filter(|id| !crate::parametric::is_reference(&self.doc, **id))
                 .filter_map(|id| {
                     let e = self.doc.get(*id)?;
                     let shape = self.doc.shape(*id)?;
@@ -1331,11 +1347,17 @@ impl Editor {
         &mut self,
         entries: impl IntoIterator<Item = &'a crate::library::Entry>,
     ) -> usize {
-        let missing: Vec<Block> = entries
-            .into_iter()
-            .filter(|e| self.doc.block_named(&e.block.name).is_none())
-            .map(|e| e.block.clone())
-            .collect();
+        // (A parametric family's types share one block: it is added once, with its values
+        // written in the drawing's units.)
+        let units = self.doc.units();
+        let mut missing: Vec<Block> = Vec::new();
+        for e in entries {
+            if self.doc.block_named(&e.block.name).is_none()
+                && !missing.iter().any(|b| b.name == e.block.name)
+            {
+                missing.push(crate::library::par::localized(&e.block, units));
+            }
+        }
         if missing.is_empty() {
             return 0;
         }
@@ -1348,10 +1370,38 @@ impl Editor {
         n
     }
 
-    /// A library block in the document: the one of that name, or added now.
+    /// A library entry's block in the document: the one of that name, or added now.
     pub fn library_block(&mut self, entry: &crate::library::Entry) -> BlockId {
         self.add_library_blocks([entry]);
         self.doc.block_named(&entry.block.name).expect("just added")
+    }
+
+    /// A library entry's block in the document (added now if it isn't there) and the set
+    /// of it that is the entry's type: the block's type of that name, or the block as drawn
+    /// when it has none (a block of the drawing's own that has the family's name).
+    pub fn library_type(&mut self, entry: &crate::library::Entry) -> (BlockId, u32) {
+        let id = self.library_block(entry);
+        let name = entry.block.sets.get(&entry.set).map(|s| s.name.as_str());
+        let set = self
+            .doc
+            .block(id)
+            .zip(name)
+            .and_then(|(b, name)| b.type_named(name))
+            .unwrap_or(drift_core::blocks::AS_DRAWN);
+        (id, set)
+    }
+
+    /// Place a copy of a library entry: its block, showing its type.
+    pub fn place_library(
+        &mut self,
+        entry: &crate::library::Entry,
+        at: DVec2,
+        angle: f64,
+        mirror: bool,
+    ) -> BlockId {
+        let (block, set) = self.library_type(entry);
+        self.place_copy(block, set, at, angle, mirror);
+        block
     }
 
     /// Mark a block as a Blender profile, or not (one undo step).

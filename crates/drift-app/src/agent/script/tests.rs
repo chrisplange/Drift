@@ -1052,6 +1052,7 @@ fn block_place_and_explode_parse() {
             mirror,
             scale,
             values,
+            ..
         } => {
             assert!(values.is_empty());
             assert_eq!((name.as_str(), block.root.as_str()), ("c1", "chair"));
@@ -1347,6 +1348,39 @@ fn values_parse() {
 }
 
 /// #607: a script makes a parametric block and gives its copies values of their own.
+#[test]
+fn a_script_saves_places_and_switches_types() {
+    assert!(matches!(
+        stmt("type c1 \"King\""),
+        Stmt::Type { ty: super::parse::TypeWord::Is(n), .. } if n == "King"
+    ));
+    assert!(matches!(
+        stmt("type c1 none"),
+        Stmt::Type {
+            ty: super::parse::TypeWord::None,
+            ..
+        }
+    ));
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!(
+            "{TABLE}place t2 table at 2000,0 with W = 900 mm\ntype t2 save \"Wide\"\n\
+             place t3 table at 4000,0 type \"Wide\"\nplace t4 table at 6000,0 type \"Wide\"\n\
+             type t4 none"
+        ),
+    );
+    let (t2, t3, t4) = (id(&v, "t2"), id(&v, "t3"), id(&v, "t4"));
+    assert_eq!(copy_size(&s, &t2), (900.0, 400.0));
+    assert_eq!(copy_size(&s, &t3), (900.0, 400.0));
+    assert_eq!(copy_size(&s, &t4), (600.0, 400.0));
+    let (_, block) = s.editor.doc.blocks().next().unwrap();
+    assert!(block.type_named("Wide").is_some());
+    // A type the block doesn't have fails the script, and says which it has.
+    let e = run_err(&mut s, "place t5 table at 8000,0 type \"Narrow\"");
+    assert!(e.to_string().contains("Wide"), "{e}");
+}
+
 #[test]
 fn a_script_gives_a_parametric_blocks_copies_their_own_values() {
     let mut s = Session::new();

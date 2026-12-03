@@ -792,7 +792,7 @@ impl Checker<'_> {
             }
             // (The values name the block's variables, not the drawing's: the block says
             // whether it has them when the line runs.)
-            Stmt::Values { copy, .. } => {
+            Stmt::Values { copy, .. } | Stmt::Type { copy, .. } => {
                 if let Some((Kind::Block, _)) = self.kinds.get(&copy.root) {
                     self.path(st, copy)?;
                     if copy.parts.is_empty() {

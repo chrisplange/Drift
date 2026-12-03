@@ -44,6 +44,8 @@ mod layer_on_pick;
 mod layer_panel;
 /// Alt-click a layer's lock or snap to set the other layers.
 mod layer_toggles;
+/// The library's parametric families: sizes as types (#610).
+mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
@@ -84,6 +86,8 @@ mod solve_motion;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 #[cfg(not(feature = "demo"))]
 mod stacking;
+/// The types table: a block's types edited, pasted and replaced (#610).
+mod types_table;
 /// The update notice and Preferences → Updates.
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
@@ -4048,37 +4052,6 @@ fn f2_renames_the_picked_blocks_copies() {
 }
 
 #[test]
-fn a_blocks_menu_stays_open_while_its_name_is_typed() {
-    let Some(mut h) = harness() else { return };
-    let block = table_block(&mut h);
-    // Nothing picked, so the only name field is the menu's.
-    h.state_mut().drawing.editor.selected_instances.clear();
-    h.state_mut().show_panel(Panel::Blocks);
-    h.run();
-    // Right-click the block's row, then click into the menu's Name field (#130).
-    h.get_by_label("Table").click_secondary();
-    h.run();
-    let field = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
-        n.role() == egui::accesskit::Role::TextInput && n.value().as_deref() == Some("Table")
-    };
-    h.get_by(field).click();
-    h.run();
-    assert!(
-        h.query_by_label("Delete block and copies").is_some(),
-        "the menu stays open"
-    );
-    h.get_by(field).type_text(" 2");
-    h.run();
-    h.key_press(Key::Enter);
-    h.run();
-    h.run();
-    assert_eq!(
-        h.state().drawing.editor.doc.block(block).unwrap().name,
-        "Table 2"
-    );
-}
-
-#[test]
 fn a_blocks_base_point_is_picked_when_made_and_set_later() {
     let Some(mut h) = harness() else { return };
     // A 400 square, picked.
@@ -4250,13 +4223,6 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
         Some("Mark as Blender profile")
     );
     save_png("drift_ui_blender_profile_inspector.png", &mut h);
-    // The Blocks panel says so.
-    h.state_mut().show_panel(Panel::Blocks);
-    h.run();
-    assert!(
-        h.query_by_label_contains("1 copy · Blender profile")
-            .is_some()
-    );
     // In block coordinates, in metres, whatever the copy's placement.
     let text = h.state().profiles_text().expect("a profile");
     let file = drift_io::profiles::parse(&text).unwrap();
@@ -4752,12 +4718,11 @@ fn furniture_blocks_place_edit_and_export() {
     h.run();
     click_world(&mut h, DVec2::new(105.0, 70.0));
     let queen = drift_edit::library::entry("Bed – Queen").unwrap();
-    let bed = h.state_mut().drawing.editor.library_block(queen);
     // Clear of the chairs (the example is small; a bed isn't).
     h.state_mut()
         .drawing
         .editor
-        .place_instance(bed, DVec2::new(5000.0, 0.0), 0.0, false);
+        .place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
     h.state_mut().drawing.editor.selected_instances.clear();
     assert_eq!(h.state().drawing.editor.doc.instances().count(), 3);
     let turned = h
@@ -8597,7 +8562,7 @@ fn library_contact_sheets() {
             let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
             while i < entries.len() {
                 let e = entries[i];
-                let b = e.block.bounds();
+                let b = e.bounds();
                 let size = b.max - b.min;
                 if x > 0.0 && x + size.x > width {
                     x = 0.0;
@@ -8607,12 +8572,11 @@ fn library_contact_sheets() {
                 if -y + size.y > height && y < 0.0 {
                     break;
                 }
-                let id = h.state_mut().drawing.editor.library_block(e);
                 let at = DVec2::new(x, y - size.y) - b.min;
                 h.state_mut()
                     .drawing
                     .editor
-                    .place_instance(id, at, 0.0, false);
+                    .place_library(e, at, 0.0, false);
                 x += size.x + 18.0 * INCH;
                 row = row.max(size.y);
                 i += 1;

@@ -324,6 +324,9 @@ pub struct Editor {
     pub base_point_pick: Option<crate::blocks::BasePointPick>,
     /// The block the Place block tool places.
     pub place_block: Option<drift_core::BlockId>,
+    /// The type of it the copies show (a set of a parametric block; 0 for the block as
+    /// drawn).
+    pub place_set: u32,
     pub(crate) fill_shapes: Option<crate::fills::FillShapesCache>,
     /// The fills' shapes as the open transaction found them (its serial, the shapes): what
     /// a drag moving a fill and all round it as one moves along (see `moved_fill_shapes`).

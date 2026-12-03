@@ -47,6 +47,8 @@ does the last command or tool again, as in AutoCAD.
 | Ctrl+Shift+G | **Ungroup** | Ungroup the picked groups |
 | Shift+D | **Duplicate** | Copy the selection in place, then move the copy |
 | F2 | **Rename block or group…** | Rename the picked group, or the block of the picked copies |
+| Alt+T | **Change type…** | Pick another of the block's types for the picked copies |
+| Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
@@ -173,7 +175,7 @@ With no key (use the Annotate menu or the command palette): **Section mark**, **
 | Double-click text | Type into it in place |
 | Enter or Space | With nothing in hand: the last command or tool again |
 | Esc | Cancel the operation (a copy just made with Shift+D or Paste is removed), finish editing a block or group, or clear the selection; with a dialog or window open, close it (and nothing else) |
-| Right-click | In a drawing tool, finish (as Enter does); in Select, the canvas menu; in a move or rotate, cancel |
+| Right-click | In a drawing tool, finish (as Enter does); while placing a block, end the placement; in Select, the canvas menu; in a move or rotate, cancel |
 
 ## Dimensions
 

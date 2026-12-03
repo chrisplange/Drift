@@ -1,12 +1,16 @@
-//! The built-in block library: doors, windows, kitchen, bath, furniture, and laundry and
-//! utility items in US sizes.
+//! The built-in block library: doors, windows, kitchen, bath, furniture, lighting, and
+//! laundry and utility items in US sizes.
 //!
 //! Every block is generated from its dimensions: one function per family takes that
 //! family's sizes (`swing_door(width, wall, swing)`, `base_cabinet(width, depth)`, …) and
 //! each category lists its standard types as a table of those sizes. Nothing is entered per
-//! size, so a family can become a parametric block later with the same parameters. Names
-//! are "Family – Type" (`Door – Single Swing – 36"`, `Base Cabinet – 24"`); every type of a
-//! family shares its base point, so swapping one type for another keeps the placement.
+//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Base Cabinet – 24"`);
+//! every type of a family shares its base point, so swapping one type for another keeps the
+//! placement.
+//!
+//! Furniture and lighting families are parametric blocks (#610, [`par`]): one block for a
+//! family, its sizes the block's types, and any other size a value typed on a copy. The
+//! other categories are still one plain block for each size.
 //!
 //! Conventions (block coordinates, in inches here, millimetres in the block):
 //! - Plan view, the front facing down: a wall runs along the X axis and the room is below
@@ -20,6 +24,8 @@
 //!   - Toilets, vanities, water heaters, beds, sofas, chairs, desks and dressers: the
 //!     middle of the back, on the wall (a toilet or vanity stays on its plumbing line).
 //!   - Tables and islands, free-standing: the centre.
+//!   - Ceiling lights, fans, and floor and table lamps: the centre. Wall sconces: the
+//!     middle of the back, on the wall.
 //!   - Grab bars: the left end, on the wall.
 //! - Swings are thin lines; things above the cut plane (wall cabinets, headers) are
 //!   hidden lines; countertops have a light solid fill.
@@ -27,17 +33,22 @@
 mod bath;
 mod doors;
 mod furniture;
+#[cfg(test)]
+mod furniture_legacy;
 pub mod hosted;
 mod kitchen;
+mod lighting;
+pub mod par;
 pub mod sizes;
 mod utility;
 mod windows;
 
 use std::sync::OnceLock;
 
+use drift_core::blocks::AS_DRAWN;
 use drift_core::{
-    Appearance, Block, BlockId, BlockItem, DVec2, Fill, FillKind, Instance, LineKind, LineType,
-    LineWeight, Shape,
+    Appearance, Block, BlockId, BlockItem, Bounds, DVec2, Fill, FillKind, Instance, LineKind,
+    LineType, LineWeight, Shape,
 };
 
 /// Millimetres in an inch.
@@ -51,16 +62,18 @@ pub enum Category {
     Kitchen,
     Bath,
     Furniture,
+    Lighting,
     Utility,
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Category::Doors,
         Category::Windows,
         Category::Kitchen,
         Category::Bath,
         Category::Furniture,
+        Category::Lighting,
         Category::Utility,
     ];
 
@@ -71,6 +84,7 @@ impl Category {
             Category::Kitchen => "Kitchen",
             Category::Bath => "Bath",
             Category::Furniture => "Furniture",
+            Category::Lighting => "Lighting",
             Category::Utility => "Laundry and utility",
         }
     }
@@ -84,10 +98,20 @@ pub struct Entry {
     pub family: &'static str,
     /// The type within the family, e.g. `36"`.
     pub type_name: String,
-    /// Named "Family – Type".
+    /// What the library calls it: "Family – Type".
+    pub name: String,
+    /// The block a copy of it is a copy of. A plain block is named as the entry. A
+    /// parametric family's block is shared by the family's types (`Bed – Two Pillows` for
+    /// Full, Queen and King) and holds each as one of its sets.
     pub block: Block,
+    /// The set of `block` a copy shows: one of its named types, or [`AS_DRAWN`].
+    pub set: u32,
     /// The nominal size in inches (width along X, depth along Y), for checking the drawing.
     pub nominal: (f64, f64),
+    /// For a family that comes in both: whether this is one of its metric sizes (a real
+    /// metric size, not a US one converted) or one of its US sizes. `None`: the one size
+    /// there is, for any drawing.
+    pub metric: Option<bool>,
 }
 
 impl Entry {
@@ -99,19 +123,63 @@ impl Entry {
         sketch: Sketch,
     ) -> Self {
         let type_name = type_name.into();
-        let block = sketch.block(format!("{family} – {type_name}"));
+        let name = format!("{family} – {type_name}");
+        let block = sketch.block(name.clone());
         Self {
             category,
             family,
             type_name,
+            name,
             block,
+            set: AS_DRAWN,
             nominal,
+            metric: None,
         }
     }
 
-    /// Whether the entry matches a search: every word is in its name or category.
+    /// A type of a parametric block: `set` of `block`.
+    fn of_type(
+        category: Category,
+        family: &'static str,
+        type_name: impl Into<String>,
+        nominal: (f64, f64),
+        block: Block,
+        set: u32,
+        metric: Option<bool>,
+    ) -> Self {
+        let type_name = type_name.into();
+        Self {
+            category,
+            family,
+            name: format!("{family} – {type_name}"),
+            type_name,
+            block,
+            set,
+            nominal,
+            metric,
+        }
+    }
+
+    /// The curves and fills a copy of the entry is drawn with.
+    pub fn drawn(&self) -> (&[BlockItem], &[Fill]) {
+        self.block.drawn(self.set)
+    }
+
+    /// The entry's extent, in block coordinates.
+    pub fn bounds(&self) -> Bounds {
+        self.block.bounds_of(self.set)
+    }
+
+    /// Whether the entry matches a search: every word is in its name, its block's name or
+    /// its category.
     pub fn matches(&self, search: &str) -> bool {
-        let hay = format!("{} {}", self.block.name, self.category.label()).to_lowercase();
+        let hay = format!(
+            "{} {} {}",
+            self.name,
+            self.block.name,
+            self.category.label()
+        )
+        .to_lowercase();
         search
             .split_whitespace()
             .all(|w| hay.contains(&w.to_lowercase()))
@@ -127,17 +195,43 @@ pub fn all() -> &'static [Entry] {
         v.extend(kitchen::entries());
         v.extend(bath::entries());
         v.extend(furniture::entries());
+        v.extend(lighting::entries());
         v.extend(utility::entries());
         v
     })
 }
 
-/// The library entry of a block name.
+/// The library entry of a name ("Family – Type").
 pub fn entry(name: &str) -> Option<&'static Entry> {
-    all().iter().find(|e| e.block.name == name)
+    all().iter().find(|e| e.name == name)
 }
 
 /// A length in inches as it's named: `36"`, `17-1/2"`, `8'`.
+/// A length in millimetres as a metric size is named: whole centimetres where it is (`160`),
+/// else millimetres are said (`75 mm`). See [`metric`] and [`metric_by`].
+fn metric_number(mm: f64) -> (String, bool) {
+    let cm = mm / 10.0;
+    if (cm - cm.round()).abs() < 1e-9 && cm >= 30.0 {
+        (format!("{}", cm.round()), true)
+    } else {
+        (format!("{}", mm.round()), false)
+    }
+}
+
+/// A metric size's name: `210 cm`, `150 mm`.
+pub fn metric(mm: f64) -> String {
+    let (n, cm) = metric_number(mm);
+    format!("{n} {}", if cm { "cm" } else { "mm" })
+}
+
+/// A metric size's name, two ways: `160 × 200 cm`.
+pub fn metric_by(w: f64, d: f64) -> String {
+    match (metric_number(w), metric_number(d)) {
+        ((a, true), (b, true)) => format!("{a} × {b} cm"),
+        _ => format!("{} × {} mm", w.round(), d.round()),
+    }
+}
+
 pub fn inches(v: f64) -> String {
     let whole = v.trunc();
     let frac = ((v - whole) * 8.0).round() as i64;
@@ -167,6 +261,24 @@ pub enum Pen {
     Hidden,
 }
 
+impl Pen {
+    /// How a curve drawn with the pen looks.
+    pub fn appearance(self) -> Appearance {
+        match self {
+            Pen::Normal => Appearance::default(),
+            Pen::Thin => Appearance {
+                weight: Some(LineWeight::HAIRLINE),
+                ..Appearance::default()
+            },
+            Pen::Hidden => Appearance {
+                line_type: Some(LineType::Hidden),
+                weight: Some(LineWeight::HAIRLINE),
+                ..Appearance::default()
+            },
+        }
+    }
+}
+
 /// Curves drawn in inches, kept as a block's items in millimetres.
 #[derive(Clone, Debug, Default)]
 pub struct Sketch {
@@ -191,18 +303,7 @@ impl Sketch {
     }
 
     fn push(&mut self, shape: Shape) -> &mut Self {
-        let appearance = match self.pen.unwrap_or(Pen::Normal) {
-            Pen::Normal => Appearance::default(),
-            Pen::Thin => Appearance {
-                weight: Some(LineWeight::HAIRLINE),
-                ..Appearance::default()
-            },
-            Pen::Hidden => Appearance {
-                line_type: Some(LineType::Hidden),
-                weight: Some(LineWeight::HAIRLINE),
-                ..Appearance::default()
-            },
-        };
+        let appearance = self.pen.unwrap_or(Pen::Normal).appearance();
         self.items.push(BlockItem {
             shape,
             style: LineKind::Solid,
@@ -368,56 +469,59 @@ mod tests {
     fn library_blocks_are_named_sized_and_filled() {
         let lib = all();
         assert!(lib.len() > 100, "{}", lib.len());
-        let names: BTreeSet<&str> = lib.iter().map(|e| e.block.name.as_str()).collect();
+        let names: BTreeSet<&str> = lib.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names.len(), lib.len(), "names are unique");
         for c in Category::ALL {
             assert!(lib.iter().any(|e| e.category == c), "{c:?}");
         }
         for e in lib {
-            let b = &e.block;
-            assert!(!b.items.is_empty(), "{}", b.name);
-            assert_eq!(b.name, format!("{} – {}", e.family, e.type_name));
+            let (items, fills) = e.drawn();
+            let name = &e.name;
+            assert!(!items.is_empty(), "{name}");
+            assert_eq!(*name, format!("{} – {}", e.family, e.type_name));
             assert_eq!(
-                b.name.matches(" – ").count(),
+                name.matches(" – ").count(),
                 e.family.matches(" – ").count() + 1
             );
+            // A plain block is named as its entry; a parametric one holds the entry's set.
+            if e.block.is_parametric() {
+                assert!(
+                    e.set == AS_DRAWN || e.block.sets.contains_key(&e.set),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(e.block.name, *name);
+                assert_eq!(e.set, AS_DRAWN);
+            }
             // The drawing covers its nominal size, and not much more (swings and chairs
             // reach out further, but not beyond twice the size).
-            let size = (b.bounds().max - b.bounds().min) / INCH;
+            let bb = e.bounds();
+            let size = (bb.max - bb.min) / INCH;
             let (w, d) = e.nominal;
             let (lo, hi) = (size.x.min(size.y), size.x.max(size.y));
             let (nlo, nhi) = (w.min(d), w.max(d));
             assert!(
                 hi >= nhi - 0.01 && lo >= nlo - 0.01,
-                "{}: {size:?} smaller than {:?}",
-                b.name,
+                "{name}: {size:?} smaller than {:?}",
                 e.nominal
             );
             assert!(
                 hi <= 2.0 * nhi + 30.0 && lo <= 2.0 * nhi + 30.0,
-                "{}: {size:?} much larger than {:?}",
-                b.name,
+                "{name}: {size:?} much larger than {:?}",
                 e.nominal
             );
             // The base point is on or in the drawing's box.
-            let bb = b.bounds();
             assert!(
                 bb.min.x <= 1e-6 && bb.min.y <= 1e-6 && bb.max.x >= -1e-6 && bb.max.y >= -1e-6,
-                "{}: base point outside {bb:?}",
-                b.name
+                "{name}: base point outside {bb:?}"
             );
             // Every fill finds its area among the block's curves.
-            if !b.fills.is_empty() {
-                let shapes: Vec<Shape> = b.items.iter().map(|i| i.shape).collect();
+            if !fills.is_empty() {
+                let shapes: Vec<Shape> = items.iter().map(|i| i.shape).collect();
                 let regions = drift_geom::regions::regions(&shapes);
-                for f in &b.fills {
+                for f in fills {
                     let r = drift_geom::regions::region_at(&regions, f.seed);
-                    assert!(
-                        r.is_some(),
-                        "{}: fill at {:?} finds no area",
-                        b.name,
-                        f.seed
-                    );
+                    assert!(r.is_some(), "{name}: fill at {:?} finds no area", f.seed);
                 }
             }
         }
@@ -434,8 +538,9 @@ mod tests {
         }
         for (family, entries) in by_family {
             // Swings (thin lines) reach out by the size; leave them out.
-            let top = |b: &Block| {
-                b.items
+            let top = |e: &Entry| {
+                e.drawn()
+                    .0
                     .iter()
                     .filter(|i| i.appearance.weight != Some(LineWeight::HAIRLINE))
                     .map(|i| i.shape.bounds().max.y)
@@ -443,11 +548,11 @@ mod tests {
             };
             let tops: BTreeSet<i64> = entries
                 .iter()
-                .map(|e| (top(&e.block) / INCH * 8.0).round() as i64)
+                .map(|e| (top(e) / INCH * 8.0).round() as i64)
                 .collect();
             let centred = entries
                 .iter()
-                .all(|e| e.block.bounds().center().length() / INCH < 0.5);
+                .all(|e| e.bounds().center().length() / INCH < 0.5);
             assert!(
                 tops.len() == 1 || centred,
                 "{family}: the back moves between types: {tops:?}"
@@ -463,14 +568,13 @@ mod tests {
         let mut found = Vec::new();
         for e in all() {
             let mut ed = crate::editor::Editor::new(drift_core::Document::new());
-            let block = ed.library_block(e);
-            ed.place_instance(block, drift_core::DVec2::ZERO, 0.0, false);
+            ed.place_library(e, drift_core::DVec2::ZERO, 0.0, false);
             ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
             ed.explode_selected();
-            assert!(ed.doc.instances().next().is_none(), "{}", e.block.name);
+            assert!(ed.doc.instances().next().is_none(), "{}", e.name);
             let n = ed.overlapping().len();
             if n > 0 {
-                found.push(format!("{} ({n})", e.block.name));
+                found.push(format!("{} ({n})", e.name));
             }
         }
         assert!(found.is_empty(), "overlapping curves in {found:?}");
@@ -560,8 +664,7 @@ mod tests {
         };
         for (name, old) in &before {
             let e = entry(name).unwrap_or_else(|| panic!("{name} is gone"));
-            let now: Vec<(Shape, String)> =
-                e.block.items.iter().map(|i| (i.shape, pen(i))).collect();
+            let now: Vec<(Shape, String)> = e.drawn().0.iter().map(|i| (i.shape, pen(i))).collect();
             if let Some(miss) = covered(old, &now) {
                 panic!("{name}: a curve it drew is gone: {miss}");
             }
@@ -569,5 +672,693 @@ mod tests {
                 panic!("{name}: draws something new: {miss}");
             }
         }
+    }
+
+    /// Why two drawings of a block differ, pen by pen: a point along a curve of one that is
+    /// on no curve of the other with the same style and look, within `tolerance` mm.
+    fn difference(a: &[BlockItem], b: &[BlockItem], tolerance: f64) -> Option<String> {
+        let pen = |i: &BlockItem| format!("{:?}|{:?}", i.style, i.appearance);
+        let covered = |from: &[BlockItem], onto: &[BlockItem]| -> Option<String> {
+            for item in from {
+                for at in samples(&item.shape) {
+                    let near = onto
+                        .iter()
+                        .filter(|o| pen(o) == pen(item))
+                        .map(|o| drift_geom::distance(&o.shape, at))
+                        .fold(f64::INFINITY, f64::min);
+                    if near > tolerance {
+                        return Some(format!("{:?} at {at} is {near} mm off", item.shape));
+                    }
+                }
+            }
+            None
+        };
+        covered(a, b)
+            .map(|m| format!("gone: {m}"))
+            .or_else(|| covered(b, a).map(|m| format!("new: {m}")))
+    }
+
+    /// The furniture families as parametric blocks (#610) draw what the library drew when
+    /// every size was a block of its own: each size, both as the family's block keeps it
+    /// (worked out from the formulas) and as the block's sketch solves to it from the size
+    /// the block is drawn in, has the curves the old generator drew for it, pen by pen,
+    /// within 1e-6 mm. So no symbol changed shape, and a size typed on a copy lands where
+    /// the formulas say.
+    #[test]
+    fn parametric_furniture_draws_what_each_size_drew() {
+        const TOLERANCE: f64 = 1e-6;
+        let old = furniture_legacy::entries();
+        let new = all()
+            .iter()
+            .filter(|e| e.category == Category::Furniture && e.metric != Some(true))
+            .count();
+        assert_eq!(old.len(), new, "a size for a size");
+        for o in &old {
+            let name = &o.name;
+            let e = entry(name).unwrap_or_else(|| panic!("{name} is gone"));
+            assert_eq!(e.family, o.family, "{name}");
+            assert_eq!(e.nominal, o.nominal, "{name}");
+            let sketch = e.block.sketch.as_ref().unwrap_or_else(|| panic!("{name}"));
+            if let Some(d) = difference(&o.block.items, e.drawn().0, TOLERANCE) {
+                panic!("{name}, as the block keeps it: {d}");
+            }
+            let values = e
+                .block
+                .sets
+                .get(&e.set)
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            let solved = crate::parametric::draw_with(sketch, &values)
+                .unwrap_or_else(|err| panic!("{name} can't be solved: {err}"));
+            if let Some(d) = difference(&o.block.items, &solved, TOLERANCE) {
+                panic!("{name}, solved from the sketch: {d}");
+            }
+            // Curve for curve with what the block keeps (a fill is carried by curve).
+            assert_eq!(solved.len(), e.drawn().0.len(), "{name}");
+            for (a, b) in solved.iter().zip(e.drawn().0) {
+                let (a, b) = (a.shape.bounds(), b.shape.bounds());
+                assert!(
+                    (a.min - b.min).length() < TOLERANCE && (a.max - b.max).length() < TOLERANCE,
+                    "{name}: its curves are in another order"
+                );
+            }
+        }
+    }
+
+    /// Every parametric family's sketch is fully defined, with nothing redundant and
+    /// nothing in conflict, and each of its types has a name of its own.
+    #[test]
+    fn parametric_families_are_fully_defined() {
+        let mut seen = BTreeSet::new();
+        for e in all().iter().filter(|e| e.block.is_parametric()) {
+            if !seen.insert(e.block.name.as_str()) {
+                continue;
+            }
+            let name = &e.block.name;
+            let sketch = e.block.sketch.as_ref().expect("parametric");
+            let report = drift_solver::analyze(sketch);
+            assert!(report.converged && report.conflicts.is_empty(), "{name}");
+            assert_eq!(report.dof, Some(0), "{name}");
+            assert!(
+                report.redundant.is_empty(),
+                "{name}: {:?}",
+                report.redundant
+            );
+            assert_eq!(report.dependent_equations, 0, "{name}");
+            assert!(sketch.variables().next().is_some(), "{name} has no values");
+            let types: BTreeSet<&str> = e.block.sets.values().map(|s| s.name.as_str()).collect();
+            assert_eq!(types.len(), e.block.sets.len(), "{name}");
+            assert!(!types.contains(""), "{name}");
+            assert!(e.block.sets.values().all(|s| s.failed.is_none()), "{name}");
+        }
+        // Each type, solved from its block's sketch, is what the block keeps for it.
+        for e in all().iter().filter(|e| e.block.is_parametric()) {
+            let name = &e.name;
+            let sketch = e.block.sketch.as_ref().expect("parametric");
+            let values = e
+                .block
+                .sets
+                .get(&e.set)
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            let solved = crate::parametric::draw_with(sketch, &values)
+                .unwrap_or_else(|err| panic!("{name} can't be solved: {err}"));
+            assert_eq!(solved.len(), e.drawn().0.len(), "{name}");
+            if let Some(d) = difference(e.drawn().0, &solved, 1e-6) {
+                panic!("{name}, solved from the sketch: {d}");
+            }
+        }
+        // Furniture and lighting are all parametric; nothing else is yet.
+        for e in all() {
+            assert_eq!(
+                e.block.is_parametric(),
+                matches!(e.category, Category::Furniture | Category::Lighting),
+                "{}",
+                e.name
+            );
+        }
+    }
+
+    fn editor() -> crate::editor::Editor {
+        crate::editor::Editor::new(drift_core::Document::new())
+    }
+
+    /// The type the editor's one picked copy shows, by name.
+    fn shown_type(ed: &crate::editor::Editor) -> Option<String> {
+        let t = ed.copy_type()?;
+        (t.id.is_some() && !t.mixed).then_some(t.name)
+    }
+
+    /// Placing two sizes of a family places two copies of one block, each showing its
+    /// type; a copy's type is switched in one undo step; a value typed on a copy makes it
+    /// custom, and the type's own values typed back make it that type again.
+    #[test]
+    fn a_library_size_is_a_type_of_its_familys_block() {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let king = entry("Bed – King").expect("king");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        assert_eq!(
+            ed.place_library(king, DVec2::new(5000.0, 0.0), 0.0, false),
+            block
+        );
+        assert_eq!(ed.doc.blocks().count(), 1);
+        assert_eq!(ed.doc.block(block).unwrap().name, "Bed – Two Pillows");
+        let copies: Vec<_> = ed.doc.instances().map(|(id, i)| (id, *i)).collect();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[0].1.set, copies[1].1.set);
+        let width = |ed: &crate::editor::Editor, copy| {
+            let b = ed.instance_bounds(copy);
+            (b.max.x - b.min.x) / INCH
+        };
+        assert!((width(&ed, copies[0].0) - 60.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1].0) - 76.0).abs() < 1e-6);
+        // The king (picked, as the one just placed) lists the block's types and shows its
+        // own.
+        let types: Vec<(u32, String)> = ed
+            .doc
+            .block(block)
+            .unwrap()
+            .types()
+            .into_iter()
+            .map(|(id, t)| (id, t.name.clone()))
+            .collect();
+        let names: Vec<&str> = types.iter().map(|(_, n)| n.as_str()).collect();
+        // (A metric drawing: its metric sizes first, then the US ones.)
+        assert_eq!(
+            names,
+            [
+                "140 × 200 cm",
+                "160 × 200 cm",
+                "180 × 200 cm",
+                "200 × 200 cm",
+                "Full",
+                "Queen",
+                "King",
+                "California King"
+            ]
+        );
+        assert_eq!(shown_type(&ed).as_deref(), Some("King"));
+        // Switched to another type: one step, and only this copy.
+        let steps = ed.history.undo_label().map(str::to_owned);
+        let cal = types[7].0;
+        ed.set_copy_type(Some(cal)).unwrap();
+        assert_eq!(shown_type(&ed).as_deref(), Some("California King"));
+        assert!((width(&ed, copies[1].0) - 72.0).abs() < 1e-6);
+        assert!((width(&ed, copies[0].0) - 60.0).abs() < 1e-6);
+        ed.undo();
+        assert_eq!(ed.history.undo_label().map(str::to_owned), steps);
+        assert_eq!(shown_type(&ed).as_deref(), Some("King"));
+        // A width of its own: still a king, changed, and the block's types are all there.
+        let var = ed
+            .copy_values()
+            .into_iter()
+            .find(|v| v.name == "Width")
+            .expect("Width");
+        ed.set_copy_value(var.variable, "70 in").unwrap();
+        assert!((width(&ed, copies[1].0) - 70.0).abs() < 1e-6);
+        let t = ed.copy_type().unwrap();
+        assert!(t.own && !t.mixed);
+        assert_eq!(t.name, "King");
+        assert_eq!(ed.doc.block(block).unwrap().types().len(), 8);
+        // The base point stays the middle of the back, whatever the width.
+        let b = ed.instance_bounds(copies[1].0);
+        assert!((b.center().x - 5000.0).abs() < 1e-6 && b.max.y.abs() < 1e-6);
+        // The king's own width (as the block writes it, in the drawing's units) typed
+        // back: the copy follows its type again.
+        let kings =
+            ed.doc.block(block).unwrap().sets[&copies[1].1.set].values[&var.variable].clone();
+        ed.set_copy_value(var.variable, &kings).unwrap();
+        let t = ed.copy_type().unwrap();
+        assert!(!t.own && t.name == "King");
+        assert_eq!(ed.doc.instance(copies[1].0).unwrap().set, copies[1].1.set);
+        assert!((width(&ed, copies[1].0) - 76.0).abs() < 1e-6);
+        // No type: the block as it is drawn (a full).
+        ed.set_copy_type(None).unwrap();
+        assert_eq!(shown_type(&ed), None);
+        assert!((width(&ed, copies[1].0) - 54.0).abs() < 1e-6);
+    }
+
+    /// A library block edited in place and finished with nothing done is the block it was:
+    /// its sketch (base point reference and all) still fully defined, every type as it
+    /// was, and the reference never one of its curves.
+    #[test]
+    fn a_library_block_survives_edit_block() {
+        for name in [
+            "Bed – Queen",
+            "Dining Table – 6 Seats Round 60\"",
+            "Wall Sconce – 6\"",
+        ] {
+            let mut ed = editor();
+            let e = entry(name).expect(name);
+            let block = ed.place_library(e, DVec2::new(300.0, 200.0), 0.0, false);
+            let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+            let before = ed.doc.block(block).cloned().unwrap();
+            ed.edit_block(copy);
+            assert!(ed.block_edit.is_some(), "{name}: {:?}", ed.out.notice);
+            ed.finish_block_edit();
+            assert!(ed.block_edit.is_none(), "{name}");
+            let after = ed.doc.block(block).cloned().unwrap();
+            let sketch = after
+                .sketch
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: plain"));
+            let report = drift_solver::analyze(sketch);
+            assert_eq!(report.dof, Some(0), "{name}");
+            assert!(report.conflicts.is_empty(), "{name}");
+            assert_eq!(after.items.len(), before.items.len(), "{name}");
+            assert!(
+                after
+                    .items
+                    .iter()
+                    .all(|i| !matches!(i.shape, Shape::Point(_))),
+                "{name}: the base point reference is drawn"
+            );
+            assert!(
+                difference(&before.items, &after.items, 1e-6).is_none(),
+                "{name}"
+            );
+            assert_eq!(after.sets.len(), before.sets.len(), "{name}");
+            for (id, set) in &after.sets {
+                assert!(set.failed.is_none(), "{name}: {}", set.name);
+                assert_eq!(set.name, before.sets[id].name);
+                if let Some(d) = difference(&before.sets[id].items, &set.items, 1e-6) {
+                    panic!("{name}, {}: {d}", set.name);
+                }
+            }
+            // The copy still shows its type.
+            ed.selected_instances = [copy].into();
+            let was = e.block.sets.get(&e.set).map(|s| s.name.clone());
+            assert_eq!(shown_type(&ed), was, "{name}");
+        }
+    }
+
+    /// A drawing with library blocks saved and opened again has the same blocks: sketch,
+    /// types and the copies' types.
+    #[test]
+    fn library_blocks_are_saved_with_their_types() {
+        let mut ed = editor();
+        ed.place_library(entry("Bed – King").unwrap(), DVec2::ZERO, 0.0, false);
+        ed.place_library(
+            entry("Table Lamp – 16\"").unwrap(),
+            DVec2::new(3000.0, 0.0),
+            0.0,
+            false,
+        );
+        let text = drift_io::save(&ed.doc, &Default::default());
+        let (loaded, _) = drift_io::load(&text).expect("loads");
+        let blocks = |doc: &drift_core::Document| -> Vec<Block> {
+            doc.blocks().map(|(_, b)| b.clone()).collect()
+        };
+        let (was, now) = (blocks(&ed.doc), blocks(&loaded));
+        assert_eq!(was.len(), 2);
+        assert_eq!(now.len(), 2);
+        for (a, b) in was.iter().zip(&now) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.items, b.items, "{}", a.name);
+            assert_eq!(a.sets, b.sets, "{}", a.name);
+            let sketch = b.sketch.as_ref().expect("the sketch is saved");
+            assert_eq!(drift_solver::analyze(sketch).dof, Some(0), "{}", a.name);
+            assert_eq!(
+                crate::parametric::sketch_items(sketch).len(),
+                b.items.len(),
+                "{}",
+                a.name
+            );
+        }
+        let sets = |doc: &drift_core::Document| -> Vec<u32> {
+            doc.instances().map(|(_, i)| i.set).collect()
+        };
+        assert_eq!(sets(&ed.doc), sets(&loaded));
+    }
+
+    /// A drawing from before the families were parametric keeps its blocks: a plain
+    /// `Bed – Queen` stays as it is beside the family's block, and a plain block that has
+    /// the name a family's block now has (`Chair – Desk`) is the one placed.
+    #[test]
+    fn a_drawings_old_plain_blocks_are_kept() {
+        let old: Vec<Entry> = furniture_legacy::entries();
+        let plain = |name: &str| -> Block {
+            old.iter()
+                .find(|e| e.name == name)
+                .map(|e| e.block.clone())
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        let mut ed = editor();
+        ed.doc.begin();
+        let queen = ed.doc.add_block(plain("Bed – Queen"));
+        let chair = ed.doc.add_block(plain("Chair – Desk"));
+        ed.commit("An old drawing's blocks");
+        ed.place_instance(queen, DVec2::ZERO, 0.0, false);
+        let kept = ed.doc.block(queen).cloned();
+        // The library's queen is a type of the family's block, added beside the old one.
+        let family = ed.place_library(entry("Bed – Queen").unwrap(), DVec2::X * 4000.0, 0.0, false);
+        assert_ne!(family, queen);
+        assert_eq!(ed.doc.block(queen).cloned(), kept);
+        assert!(!ed.doc.block(queen).unwrap().is_parametric());
+        // The library's desk chair has the old block's name: the drawing's own is placed.
+        let (id, set) = ed.library_type(entry("Chair – Desk").unwrap());
+        assert_eq!((id, set), (chair, AS_DRAWN));
+        assert!(!ed.doc.block(chair).unwrap().is_parametric());
+    }
+
+    /// The Place block tool's copies show the type picked for it.
+    #[test]
+    fn the_place_tool_places_the_picked_type() {
+        let mut ed = editor();
+        let (block, set) = ed.library_type(entry("Linear Light – 96\"").unwrap());
+        assert_ne!(set, AS_DRAWN);
+        ed.place_block = Some(block);
+        ed.place_set = set;
+        ed.place_copy(block, ed.place_set, DVec2::ZERO, 0.0, false);
+        let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+        let b = ed.instance_bounds(copy);
+        assert!(((b.max.x - b.min.x) / INCH - 96.0).abs() < 1e-6);
+        // A set the block doesn't have: the block as drawn.
+        ed.place_copy(block, 999, DVec2::new(0.0, 500.0), 0.0, false);
+        assert!(ed.doc.instances().any(|(_, i)| i.set == AS_DRAWN));
+    }
+
+    /// How long the library takes to build (it is built once, when the Blocks panel first
+    /// shows it): `cargo test --release -p drift-edit --lib perf_library -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_library_build() {
+        let t = std::time::Instant::now();
+        let mut n = furniture::entries().len();
+        let furniture = t.elapsed();
+        let t = std::time::Instant::now();
+        n += lighting::entries().len();
+        eprintln!(
+            "library build: furniture {furniture:?}, lighting {:?} ({n} types)",
+            t.elapsed()
+        );
+    }
+
+    /// Three queen beds, the last with a width of its own.
+    fn three_queens() -> (crate::editor::Editor, BlockId, Vec<drift_core::InstanceId>) {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        ed.place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
+        ed.place_library(queen, DVec2::new(10000.0, 0.0), 0.0, false);
+        let copies: Vec<_> = ed.doc.instances().map(|(id, _)| id).collect();
+        ed.selection.clear();
+        ed.selected_instances = [copies[2]].into();
+        let width = ed
+            .copy_values()
+            .iter()
+            .find(|v| v.name == "Width")
+            .expect("a width")
+            .variable;
+        ed.set_copy_value(width, "1700 mm").unwrap();
+        (ed, block, copies)
+    }
+
+    fn type_name_of(ed: &crate::editor::Editor, copy: drift_core::InstanceId) -> Option<String> {
+        let i = ed.doc.instance(copy)?;
+        let b = ed.doc.block(i.block)?;
+        b.type_of(i.set).map(|t| b.sets[&t].name.clone())
+    }
+
+    /// Every copy of a type is picked, outlined, or made of another type in one undo step;
+    /// a copy's own values stay its own on the new type.
+    #[test]
+    fn every_copy_of_a_type_is_picked_or_made_another_type() {
+        let (mut ed, block, copies) = three_queens();
+        let b = ed.doc.block(block).unwrap().clone();
+        let (queen, king) = (b.type_named("Queen"), b.type_named("King"));
+        assert_eq!(ed.select_type(block, queen), 3);
+        assert_eq!(ed.selected_instances.len(), 3);
+        assert_eq!(ed.select_type(block, king), 0);
+        assert!(!ed.type_outline(block, queen).is_empty());
+        assert!(ed.type_outline(block, king).is_empty());
+
+        assert_eq!(ed.replace_type(block, queen, king).unwrap(), 3);
+        for c in &copies {
+            assert_eq!(type_name_of(&ed, *c).as_deref(), Some("King"));
+        }
+        // The copy with a width of its own keeps it, on top of King.
+        let b = ed.doc.block(block).unwrap();
+        assert!(b.has_own_values(ed.doc.instance(copies[2]).unwrap().set));
+        assert!(!b.has_own_values(ed.doc.instance(copies[0]).unwrap().set));
+        let w = ed.instance_bounds(copies[2]);
+        assert!(((w.max.x - w.min.x) - 1700.0).abs() < 1e-6);
+        assert!(ed.replace_type(block, king, king).is_err());
+        // One undo step.
+        ed.undo();
+        for c in &copies {
+            assert_eq!(type_name_of(&ed, *c).as_deref(), Some("Queen"));
+        }
+        // To no type and back.
+        assert_eq!(ed.replace_type(block, queen, None).unwrap(), 3);
+        assert_eq!(type_name_of(&ed, copies[0]), None);
+        assert_eq!(ed.replace_type(block, None, king).unwrap(), 3);
+        assert_eq!(type_name_of(&ed, copies[0]).as_deref(), Some("King"));
+    }
+
+    /// The types table: what it shows, what it copies out, and rows pasted in from a
+    /// spreadsheet, which update the types they name and add the rest, all or nothing.
+    #[test]
+    fn rows_pasted_from_a_spreadsheet_add_and_update_types() {
+        use crate::parametric::Pasted;
+        let (mut ed, block, copies) = three_queens();
+        let table = ed.type_table(block).unwrap();
+        let queen = table.rows.iter().find(|r| r.name == "Queen").unwrap();
+        assert_eq!((queen.copies, queen.own), (3, 1));
+        assert_eq!(table.untyped, 0);
+        let types = table.rows.len();
+        let width = table
+            .columns
+            .iter()
+            .position(|(_, n)| n == "Width")
+            .unwrap();
+
+        // What the table copies out comes back in as no change.
+        let text = ed.types_text(block);
+        assert!(text.starts_with("Type	"));
+        assert_eq!(ed.paste_types(block, &text).unwrap(), Pasted::default());
+
+        // A heading row says which column is which; a known name updates, a new one adds.
+        let span = |ed: &crate::editor::Editor| {
+            let b = ed.instance_bounds(copies[0]);
+            b.max.x - b.min.x
+        };
+        let before = span(&ed);
+        let pasted = ed
+            .paste_types(
+                block,
+                "Type	width
+Queen	1600 mm
+Guest	1000 mm
+
+",
+            )
+            .unwrap();
+        assert_eq!((pasted.added, pasted.updated), (1, 1));
+        let after = ed.type_table(block).unwrap();
+        assert_eq!(after.rows.len(), types + 1);
+        assert_eq!(after.rows.last().unwrap().name, "Guest");
+        assert_eq!(after.rows.last().unwrap().cells[width], "1000 mm");
+        assert!((span(&ed) - 1600.0).abs() < 1e-6, "its copies follow");
+        // One undo step.
+        ed.undo();
+        assert_eq!(ed.type_table(block).unwrap().rows.len(), types);
+        assert!((span(&ed) - before).abs() < 1e-6);
+        ed.redo();
+
+        // Without a heading the cells are in the table's order; a bad row refuses it all.
+        let row = |name: &str, w: &str| {
+            let mut cells = after.rows[0].cells.clone();
+            cells[width] = w.to_owned();
+            format!("{name}	{}", cells.join("	"))
+        };
+        let bad = format!(
+            "{}
+{}
+",
+            row("Narrow", "800 mm"),
+            row("Broken", "nonsense +")
+        );
+        let err = ed.paste_types(block, &bad).unwrap_err().to_string();
+        assert!(err.starts_with("Broken: "), "{err}");
+        assert_eq!(ed.type_table(block).unwrap().rows.len(), types + 1);
+        assert_eq!(
+            ed.paste_types(block, &row("Narrow", "800 mm"))
+                .unwrap()
+                .added,
+            1
+        );
+        assert!(
+            ed.paste_types(
+                block,
+                "A	1 m
+A	2 m"
+            )
+            .is_err(),
+            "a name twice"
+        );
+        assert!(
+            ed.paste_types(
+                block,
+                "Type	No such value
+B	1 m"
+            )
+            .is_err()
+        );
+        assert!(
+            ed.paste_types(
+                block, " 
+"
+            )
+            .is_err()
+        );
+    }
+
+    /// What the type picker lists and does: a row for each type and one for no type, with
+    /// what each would change on the copy; a ghost of the copy as another type; own values
+    /// that are another type's offered, never taken; one value reverted; and the copy's
+    /// type updated from the copy, which every copy of the type follows.
+    #[test]
+    fn the_type_picker_lists_previews_and_updates_types() {
+        let mut ed = editor();
+        let queen = entry("Bed – Queen").expect("queen");
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        ed.place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
+        let copies: Vec<_> = ed.doc.instances().map(|(id, _)| id).collect();
+        let width = |ed: &crate::editor::Editor, copy| {
+            let b = ed.instance_bounds(copy);
+            (b.max.x - b.min.x) / INCH
+        };
+        // (The second queen is picked, as the one just placed.)
+        let rows = ed.type_rows();
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "140 × 200 cm",
+                "160 × 200 cm",
+                "180 × 200 cm",
+                "200 × 200 cm",
+                "Full",
+                "Queen",
+                "King",
+                "California King",
+                ""
+            ]
+        );
+        assert!(rows[8].id.is_none());
+        let current: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.current)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(current, ["Queen"]);
+        let rows = &rows[4..];
+        assert_eq!((rows[1].copies, rows[1].own), (2, 0));
+        assert!(rows[1].values.iter().all(|v| !v.differs));
+        // A king differs from a queen in width alone; a California king in both.
+        let differs = |r: &crate::parametric::TypeRow| -> Vec<String> {
+            r.values
+                .iter()
+                .filter(|v| v.differs)
+                .map(|v| v.name.clone())
+                .collect()
+        };
+        assert_eq!(differs(&rows[2]), ["Width"]);
+        assert_eq!(differs(&rows[3]), ["Width", "Length"]);
+        // The ghost: the picked copy's curves as a king, and nothing for its own type.
+        let king = rows[2].id;
+        let ghost = ed.type_preview(king);
+        assert_eq!(ghost.len(), ed.doc.block(block).unwrap().items.len());
+        assert!(ed.type_preview(rows[1].id).is_empty());
+        assert_eq!(
+            ed.history.undo_label(),
+            Some("Place block"),
+            "a ghost changes nothing"
+        );
+        // The king's width typed on the queen: still a queen, with the king offered.
+        let var = ed
+            .copy_values()
+            .into_iter()
+            .find(|v| v.name == "Width")
+            .expect("Width");
+        assert_eq!(ed.copy_matches_type(), None);
+        ed.set_copy_value(var.variable, "76 in").unwrap();
+        assert_eq!(ed.copy_type().unwrap().name, "Queen");
+        assert_eq!(ed.copy_matches_type(), king);
+        // One value reverted: the copy follows its type again.
+        ed.revert_copy_value(var.variable).unwrap();
+        assert!(!ed.copy_type().unwrap().own);
+        assert!((width(&ed, copies[1]) - 60.0).abs() < 1e-6);
+        // The type updated from the copy: one step, and the other queen follows.
+        ed.set_copy_value(var.variable, "62 in").unwrap();
+        assert!(ed.update_type_from_copy().is_ok());
+        assert_eq!(ed.history.undo_label(), Some("Update type"));
+        let t = ed.copy_type().unwrap();
+        assert!(t.name == "Queen" && !t.own);
+        assert!((width(&ed, copies[0]) - 62.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1]) - 62.0).abs() < 1e-6);
+        ed.undo();
+        assert!((width(&ed, copies[0]) - 60.0).abs() < 1e-6);
+        assert!((width(&ed, copies[1]) - 62.0).abs() < 1e-6);
+        assert!(ed.copy_type().unwrap().own);
+        // A copy with no values of its own has nothing to update its type from.
+        ed.reset_copy_values();
+        assert!(ed.update_type_from_copy().is_err());
+    }
+
+    /// Every family with sizes to choose from has real metric sizes beside its US ones (a
+    /// chair comes in one size, a type named in inches, and has none): named in cm or
+    /// mm, round in millimetres, placed at that size, and listed first in a metric drawing
+    /// (last in an imperial one).
+    #[test]
+    fn families_have_metric_sizes_as_types() {
+        let typed: Vec<&Entry> = all()
+            .iter()
+            .filter(|e| e.block.is_parametric() && e.set != AS_DRAWN)
+            .collect();
+        assert!(
+            typed
+                .iter()
+                .all(|e| e.metric.is_some() || e.name.starts_with("Chair – "))
+        );
+        for e in typed.iter().filter(|e| e.metric == Some(true)) {
+            let set = &e.block.sets[&e.set];
+            assert!(
+                set.name.ends_with(" cm") || set.name.ends_with(" mm"),
+                "{}",
+                e.name
+            );
+            let mut ed = editor();
+            let block = ed.place_library(e, DVec2::ZERO, 0.0, false);
+            // Every value is a whole number of millimetres, written so.
+            let copy = ed.doc.instances().next().map(|(_, i)| *i).unwrap();
+            for text in ed.doc.block(block).unwrap().sets[&copy.set].values.values() {
+                let mm: f64 = text
+                    .strip_suffix(" mm")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{}: {text}", e.name));
+                assert!((mm - mm.round()).abs() < 1e-9, "{}: {text}", e.name);
+            }
+            // The first type listed in a metric drawing is a metric one.
+            let first = ed.doc.block(block).unwrap().types()[0].1.name.clone();
+            assert!(
+                first.ends_with(" cm") || first.ends_with(" mm"),
+                "{}",
+                e.name
+            );
+        }
+        // A 160 × 200 bed is 1600 mm wide; in an imperial drawing its US sizes come first.
+        let e = entry("Bed – 160 × 200 cm").expect("the metric queen");
+        let mut ed = editor();
+        ed.place_library(e, DVec2::ZERO, 0.0, false);
+        let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+        let b = ed.instance_bounds(copy);
+        assert!((b.max.x - b.min.x - 1600.0).abs() < 1e-6);
+        let imperial = par::localized(&e.block, drift_core::Units::architectural());
+        assert_eq!(imperial.types()[0].1.name, "Full");
+        assert_eq!(imperial.types()[4].1.name, "140 × 200 cm");
     }
 }

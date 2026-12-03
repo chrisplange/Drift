@@ -314,7 +314,16 @@ pub(super) enum Stmt {
         angle: Option<Expr>,
         mirror: bool,
         scale: Option<Expr>,
+        /// `type "Queen"`: the type of the block the copy is of.
+        ty: Option<String>,
         values: Vec<(String, Expr)>,
+    },
+    /// `type c1 "King"`, `type c1 none` or `type c1 save "Wide"`: a copy of a parametric
+    /// block becomes of another of its block's types, of none, or its values become a new
+    /// type.
+    Type {
+        copy: Path,
+        ty: TypeWord,
     },
     /// `values c1 Width = 900 mm, Depth = 450` or `values c1 reset`: a copy of a parametric
     /// block drawn with values of its own, or with its block's again.
@@ -445,7 +454,19 @@ pub(super) const STATEMENTS: &[&str] = &[
     "place",
     "explode",
     "values",
+    "type",
 ];
+
+/// What a `type` line says of a copy.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TypeWord {
+    /// Of the type of this name.
+    Is(String),
+    /// Of no type: the block as drawn.
+    None,
+    /// Its values saved as a new type of this name.
+    Save(String),
+}
 
 type R<T> = Result<T, ScriptError>;
 
@@ -1502,6 +1523,7 @@ fn statement(line: &Line) -> R<Statement> {
             p.expect("at", "`at` and where the block's base point goes")?;
             let at = p.pos()?;
             let (mut angle, mut mirror, mut scale) = (None, false, None);
+            let mut ty = None;
             let mut values = Vec::new();
             while p.k < p.toks.len() {
                 if p.eat("angle") {
@@ -1510,10 +1532,14 @@ fn statement(line: &Line) -> R<Statement> {
                     mirror = true;
                 } else if p.eat("scale") {
                     scale = Some(p.expr("a scale, like `0.5`")?);
+                } else if p.eat("type") {
+                    ty = Some(p.text("a type's name in quotes, like `type \"Queen\"`")?);
                 } else if p.eat("with") {
                     values.extend(p.values()?);
                 } else {
-                    p.done("a copy takes: angle 90, mirror, scale 0.5, with Width = 900 mm")?;
+                    p.done(
+                        "a copy takes: angle 90, mirror, scale 0.5, type \"Queen\", with Width = 900 mm",
+                    )?;
                 }
             }
             Stmt::Place {
@@ -1523,8 +1549,22 @@ fn statement(line: &Line) -> R<Statement> {
                 angle,
                 mirror,
                 scale,
+                ty,
                 values,
             }
+        }
+        "type" => {
+            let copy = p.path("a block copy, like `c1`")?;
+            let how = "write it as: type c1 \"King\"   (or: type c1 none, type c1 save \"Wide\")";
+            let ty = if p.eat("none") {
+                TypeWord::None
+            } else if p.eat("save") {
+                TypeWord::Save(p.text("a name for the new type, in quotes")?)
+            } else {
+                TypeWord::Is(p.text("a type's name in quotes, `none`, or `save` and a name")?)
+            };
+            p.done(how)?;
+            Stmt::Type { copy, ty }
         }
         "values" => {
             let copy = p.path("a block copy, like `c1`")?;

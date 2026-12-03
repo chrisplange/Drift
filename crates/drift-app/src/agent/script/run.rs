@@ -10,7 +10,7 @@ use super::errors::ScriptError;
 use super::names::is_entity_id;
 use super::parse::{
     Along, ArrayKind, Axis, DimKind, Dir, Expr, OpeningKind, Part, Path, Place, Pos, Rel, Side,
-    Spacing, Statement, Stmt, VarKind, WallSide,
+    Spacing, Statement, Stmt, TypeWord, VarKind, WallSide,
 };
 use crate::agent::Session;
 
@@ -185,7 +185,9 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             out.push(block);
             out.extend(pos(at));
         }
-        Stmt::Explode { copy, .. } | Stmt::Values { copy, .. } => out.push(copy),
+        Stmt::Explode { copy, .. } | Stmt::Values { copy, .. } | Stmt::Type { copy, .. } => {
+            out.push(copy);
+        }
         Stmt::Let { .. } | Stmt::Layer { .. } | Stmt::On(_) => {}
     }
     out
@@ -477,19 +479,28 @@ pub(super) fn meant(st: &Stmt) -> String {
             angle,
             mirror,
             scale,
+            ty,
             values,
         } => format!(
-            "a copy {name} of block {block} with its base point at {}{}{}{}{}",
+            "a copy {name} of block {block} with its base point at {}{}{}{}{}{}",
             pos_text(at),
             opt(angle, "turned"),
             if *mirror { ", mirrored" } else { "" },
             opt(scale, "scale"),
+            ty.as_ref()
+                .map(|t| format!(", of type {t}"))
+                .unwrap_or_default(),
             if values.is_empty() {
                 String::new()
             } else {
                 format!(", drawn with {}", values_text(values))
             },
         ),
+        Stmt::Type { copy, ty } => match ty {
+            TypeWord::Is(name) => format!("make {copy} of type {name}"),
+            TypeWord::None => format!("make {copy} of no type"),
+            TypeWord::Save(name) => format!("save {copy}'s values as type {name}"),
+        },
         Stmt::Values { copy, values } if values.is_empty() => {
             format!("draw {copy} with its block's own values again")
         }
@@ -1373,6 +1384,7 @@ impl<'s> Runner<'s> {
                 angle,
                 mirror,
                 scale,
+                ty,
                 values,
             } => {
                 let block_id = match self.objs.get(&block.root) {
@@ -1391,6 +1403,9 @@ impl<'s> Runner<'s> {
                 if let Some(sc) = scale {
                     args["scale"] = json!(self.eval(sc, VKind::Number)?);
                 }
+                if let Some(ty) = ty {
+                    args["type"] = json!(ty);
+                }
                 if !values.is_empty() {
                     args["values"] = values_arg(values);
                     args["plain_lengths_mm"] = json!(self.unit().mm_per_unit());
@@ -1401,6 +1416,28 @@ impl<'s> Runner<'s> {
                     .ok_or("the copy could not be placed")?
                     .to_owned();
                 self.define(name, ln, Obj::Copy(copy));
+            }
+            Stmt::Type { copy, ty } => {
+                let id = match (self.objs.get(&copy.root), copy.parts.as_slice()) {
+                    (Some(Obj::Copy(id)), []) => id.clone(),
+                    (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => {
+                        c.clone().ok_or_else(|| format!("{copy} was exploded"))?
+                    }
+                    (Some(_), _) => return Err(format!("`{copy}` isn't a block copy")),
+                    (None, _) => copy.root.clone(),
+                };
+                let args = match ty {
+                    TypeWord::Is(name) => {
+                        json!({ "op": "set_type", "copies": [id], "type": name })
+                    }
+                    TypeWord::None => {
+                        json!({ "op": "set_type", "copies": [id], "type": null })
+                    }
+                    TypeWord::Save(name) => {
+                        json!({ "op": "save_type", "copies": [id], "name": name })
+                    }
+                };
+                self.exec("blocks", args)?;
             }
             Stmt::Values { copy, values } => {
                 let id = match (self.objs.get(&copy.root), copy.parts.as_slice()) {

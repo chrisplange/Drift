@@ -335,6 +335,21 @@ impl DriftApp {
                 self.drawing.editor.ungroup();
             }
             Command::MakeBlock => self.start_make_block(""),
+            Command::ChangeType => {
+                // Where the pointer is, over the canvas; else at the canvas's middle.
+                let canvas = self.drawing.view.canvas_rect;
+                let at = ctx
+                    .pointer_latest_pos()
+                    .filter(|p| canvas.contains(*p))
+                    .unwrap_or(canvas.center() - egui::vec2(170.0, 160.0));
+                self.open_type_picker(at);
+            }
+            Command::EditTypes => {
+                if let Some(block) = self.drawing.editor.picked_parametric_block() {
+                    self.drawing.type_picker = None;
+                    self.open_types_table(block, None);
+                }
+            }
             Command::Explode => self.drawing.editor.explode_selected(),
             Command::BlockFromGroup => {
                 if let Some(g) = self.drawing.editor.convertible_group() {

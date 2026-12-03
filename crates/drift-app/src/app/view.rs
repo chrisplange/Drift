@@ -1314,6 +1314,9 @@ impl DriftApp {
             if self.tool.is_modal() {
                 // Right-click cancels a grab, as in Blender.
                 self.tool_cancel();
+            } else if self.tool.kind() == ToolKind::Block {
+                // Placing a block has nothing to finish: a right-click ends it, as Esc does.
+                self.set_tool(ToolKind::Select);
             } else {
                 self.with_tool(|tool, ed| tool.secondary_click(ed));
             }
@@ -1622,6 +1625,10 @@ impl DriftApp {
                 }),
         );
         items.extend(self.tool.editor_preview(&self.drawing.editor));
+        // The picked copies as the type lit in the type picker.
+        items.extend(self.type_picker_preview());
+        // The copies a type edit applies to, while the types table edits it.
+        items.extend(self.types_table_outline());
         // The array being set up in the Inspector, until it's applied (#455).
         let frame = ui.ctx().cumulative_frame_nr();
         self.arrays.drop_unseen(frame);
@@ -1929,6 +1936,7 @@ impl DriftApp {
         if let Some(bar) = quick_bar {
             self.quick_bar(&ctx, rect, bar);
         }
+        self.type_chip(&ctx, &response, &map);
         self.text_editor(ui, &map, &painter);
         self.paint_add_view_prompt(&painter, &map);
         if let (Some(p), Some(pos)) = (self.drawing.view.pointer, pos) {

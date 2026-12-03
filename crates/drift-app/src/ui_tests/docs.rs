@@ -631,8 +631,7 @@ fn blocks() {
         ),
         ("Dresser – 60\" × 18\"", DVec2::new(96.0 * INCH, 0.0), 180.0),
     ] {
-        let id = ed.library_block(library::entry(name).expect(name));
-        ed.place_instance(id, at, angle, false);
+        ed.place_library(library::entry(name).expect(name), at, angle, false);
     }
     ed.selected_instances.clear();
     h.run();

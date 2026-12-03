@@ -684,7 +684,7 @@ fn focused_field(h: &Harness<'_, DriftApp>) -> String {
 /// #336: a picked block copy's Name field in the Inspector takes "Block 2 Alternate" typed key
 /// by key: the space before "Alternate" stays (the field was made again from the block's
 /// trimmed name each frame and dropped it), and the block is named so. The Blocks tab's New
-/// block field and its row menu's Name field take spaces too.
+/// block field takes spaces too.
 #[test]
 fn smoke_groups_block_name_fields_take_spaces() {
     let Some(mut h) = harness() else { return };
@@ -742,24 +742,6 @@ fn smoke_groups_block_name_fields_take_spaces() {
     h.run();
     keyboard_type(&mut h, "Base cabinet");
     assert_eq!(focused_field(&h), "Base cabinet", "the New block field");
-    // The row menu's Name field of the block made above.
-    {
-        let ed = &mut h.state_mut().drawing.editor;
-        ed.selection.clear();
-        ed.selected_instances.clear();
-    }
-    h.run();
-    h.get_by_label("Block 2").click_secondary();
-    h.run();
-    h.get_by(|n| {
-        n.role() == egui::accesskit::Role::TextInput && n.value().as_deref() == Some("Block 2")
-    })
-    .click();
-    h.run();
-    h.key_press(Key::End);
-    h.run();
-    keyboard_type(&mut h, " 600");
-    assert_eq!(focused_field(&h), "Block 2 600", "the block's Name field");
 }
 
 /// #264 follow-up: Shift+D on a block copy whose layer was locked after it was picked makes

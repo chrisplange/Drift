@@ -638,7 +638,7 @@ pub trait Tool {
     }
 }
 
-fn preview(shape: Shape) -> SketchItem {
+pub(crate) fn preview(shape: Shape) -> SketchItem {
     SketchItem::new(shape).with_emphasis(Emphasis::Preview)
 }
 

@@ -404,6 +404,10 @@ struct Drawing {
     confirm_delete_sheet: Option<drift_core::SheetId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
+    /// The type picker of the picked copies' block, while open.
+    type_picker: Option<app::type_picker::TypePicker>,
+    /// The types table of a parametric block, while its window is open.
+    types_table: Option<app::types_table::TypesTable>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,
     /// The temporary dimensions showing on a picked curve.
@@ -573,6 +577,8 @@ impl Drawing {
             confirm_delete_view: None,
             confirm_delete_sheet: None,
             renaming: None,
+            type_picker: None,
+            types_table: None,
             import_report: None,
             sketch_check: None,
             temp_dims: Default::default(),

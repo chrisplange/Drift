@@ -61,8 +61,30 @@ pub struct CopyValue {
     pub mixed: bool,
 }
 
-/// What a sketch draws a block with: each curve, and each point no curve stands on, in
-/// entity order.
+/// Whether an entity is a reference point: a construction point, which a sketch's dimensions
+/// measure from (a library block's base point, #610). It is part of the sketch, edited with
+/// it, and not one of the block's curves: copies don't show it. (Drawn points are never
+/// construction: only a block's sketch has these.)
+pub(crate) fn is_reference(doc: &Document, id: EntityId) -> bool {
+    doc.get(id)
+        .is_some_and(|e| e.kind.is_point() && e.style == drift_core::LineKind::Construction)
+}
+
+/// A sketch's reference points no curve stands on (see [`is_reference`]).
+pub(crate) fn sketch_references(doc: &Document) -> Vec<EntityId> {
+    let referenced = doc.defining_points(
+        doc.iter()
+            .filter(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id),
+    );
+    doc.iter()
+        .map(|(id, _)| id)
+        .filter(|id| !referenced.contains(id) && is_reference(doc, *id))
+        .collect()
+}
+
+/// What a sketch draws a block with: each curve, and each point no curve stands on (but for
+/// reference points, see [`is_reference`]), in entity order.
 pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
     let referenced = doc.defining_points(
         doc.iter()
@@ -71,7 +93,7 @@ pub(crate) fn sketch_entities(doc: &Document) -> Vec<EntityId> {
     );
     doc.iter()
         .map(|(id, _)| id)
-        .filter(|id| !referenced.contains(id))
+        .filter(|id| !referenced.contains(id) && !is_reference(doc, *id))
         .collect()
 }
 
@@ -359,6 +381,51 @@ fn value_text(
         )));
     }
     Ok((var, evaluated.text))
+}
+
+/// Give type `ty` of `block` the values `all` (every one it says): it is drawn again, and so
+/// are the copies' own values on top of it (less any the type now has). Returns how many of
+/// those can't be drawn any more. Refused, with nothing changed, when the type can't be.
+fn retype(
+    b: &mut Block,
+    sketch: &Document,
+    ty: u32,
+    all: &BTreeMap<VariableId, String>,
+) -> Result<usize, EditError> {
+    let (items, fills) = bake(sketch, &b.items, &b.fills, all)?;
+    let old = b.sets[&ty].clone();
+    b.sets.insert(
+        ty,
+        ValueSet {
+            values: all.clone(),
+            items,
+            fills,
+            failed: None,
+            ..old
+        },
+    );
+    let own: Vec<u32> = b
+        .sets
+        .iter()
+        .filter(|(id, s)| !s.is_type() && b.type_of(**id) == Some(ty))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut failed = 0;
+    for id in own {
+        let set = b.sets[&id].clone();
+        let kept: BTreeMap<VariableId, String> = set
+            .values
+            .iter()
+            .filter(|(v, e)| all.get(*v) != Some(*e))
+            .map(|(v, e)| (*v, e.clone()))
+            .collect();
+        let mut effective = all.clone();
+        effective.extend(kept.iter().map(|(v, e)| (*v, e.clone())));
+        let again = redrawn(&set, kept, &effective, sketch, &b.items, &b.fills);
+        failed += usize::from(again.failed.is_some());
+        b.sets.insert(id, again);
+    }
+    Ok(failed)
 }
 
 /// `ty` is a type of `block`.
@@ -742,40 +809,7 @@ impl Editor {
         for (v, text) in values {
             all.insert(*v, value_text(&sketch, *v, text)?.1);
         }
-        let (items, fills) = bake(&sketch, &b.items, &b.fills, &all)?;
-        let old = b.sets[&ty].clone();
-        b.sets.insert(
-            ty,
-            ValueSet {
-                values: all.clone(),
-                items,
-                fills,
-                failed: None,
-                ..old
-            },
-        );
-        // The copies' own values on top of it: drawn again (less any the type now has).
-        let own: Vec<u32> = b
-            .sets
-            .iter()
-            .filter(|(id, s)| !s.is_type() && b.type_of(**id) == Some(ty))
-            .map(|(id, _)| *id)
-            .collect();
-        let mut failed = 0;
-        for id in own {
-            let set = b.sets[&id].clone();
-            let kept: BTreeMap<VariableId, String> = set
-                .values
-                .iter()
-                .filter(|(v, e)| all.get(*v) != Some(*e))
-                .map(|(v, e)| (*v, e.clone()))
-                .collect();
-            let mut effective = all.clone();
-            effective.extend(kept.iter().map(|(v, e)| (*v, e.clone())));
-            let again = redrawn(&set, kept, &effective, &sketch, &b.items, &b.fills);
-            failed += usize::from(again.failed.is_some());
-            b.sets.insert(id, again);
-        }
+        let failed = retype(&mut b, &sketch, ty, &all)?;
         self.doc.begin();
         self.doc.set_block(block, b);
         self.commit("Edit type");
@@ -891,8 +925,8 @@ impl Editor {
     /// Put a parametric block's sketch into the drawing as ordinary geometry at `at`, on
     /// `layer`, with its relations, dimensions and variables (inside the caller's
     /// transaction): what editing the block in place works on. Returns what a group of it
-    /// holds (see [`sketch_entities`]), one for one with the block's curves, and the
-    /// variables it brought. A variable the drawing already has by name is the drawing's:
+    /// holds (see [`sketch_entities`]), one for one with the block's curves, its reference
+    /// points (see [`sketch_references`]), and the variables it brought. A variable the drawing already has by name is the drawing's:
     /// when it has another value there, the block's comes in under a free name (said in
     /// a notice) and gets its name back when the edit is finished.
     pub(crate) fn add_sketch_geometry(
@@ -900,7 +934,7 @@ impl Editor {
         sketch: &Document,
         at: DVec2,
         layer: LayerId,
-    ) -> (Vec<EntityId>, EditVariables) {
+    ) -> (Vec<EntityId>, Vec<EntityId>, EditVariables) {
         let mut vars = EditVariables {
             of: BTreeMap::new(),
             existed: self.doc.variables().map(|(id, _)| id).collect(),
@@ -957,11 +991,16 @@ impl Editor {
         }
         let all: BTreeSet<EntityId> = sketch.iter().map(|(id, _)| id).collect();
         let made = self.doc.transplant(sketch, &all, at, layer);
-        let members = sketch_entities(sketch)
-            .into_iter()
-            .filter_map(|id| made.entities.get(&id).copied())
-            .collect();
-        (members, vars)
+        let brought = |ids: Vec<EntityId>| -> Vec<EntityId> {
+            ids.into_iter()
+                .filter_map(|id| made.entities.get(&id).copied())
+                .collect()
+        };
+        (
+            brought(sketch_entities(sketch)),
+            brought(sketch_references(sketch)),
+            vars,
+        )
     }
 
     /// The sketch of a block whose curves are `curves` of the drawing, drawn with its base
@@ -1017,6 +1056,11 @@ impl Editor {
         Some((sketch, used))
     }
 }
+
+mod picker;
+mod table;
+pub use picker::{TypeRow, TypeValue};
+pub use table::{Pasted, TableRow, TypeTable};
 
 #[cfg(test)]
 mod tests {

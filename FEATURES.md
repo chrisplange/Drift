@@ -112,6 +112,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Views on sheets: add by region, crop, align, delete; duplicate a view with its geometry, notes and dimensions (and its sheet notes and dimensions) in one undo step. `crates/drift-app/src/app/views_ui.rs`, `crates/drift-edit/src/views.rs`
 - Detail views called out on a sheet (Shift+V): circle or box part of a view, place its enlarged detail; the outline and letter stay tied to it and drag. `crates/drift-app/src/app/detail_ui.rs`
 - Sheet editor and preview. `crates/drift-app/src/app/sheet_editor.rs`
+- Title block, revision table and view title text, scale and paper size typed where they are on the sheet (Tab to the next field, Esc puts it back). `crates/drift-app/src/app/sheet_fields.rs`
 - Leave items off sheets. `crates/drift-app/src/app/visibility_ui.rs`
 - Notes, leaders and reference dimensions on a sheet (paper space), tied to the model through a view. `crates/drift-core/src/sheet_annotations.rs`
 - Sheet notes and dimensions picked together and with views (Shift/Ctrl-click, box, Select all): moved, nudged, deleted, copied, cut, pasted (Ctrl+V to the pointer, Ctrl+Shift+V in place, other sheets too) and duplicated (Shift+D). A note whose leaders all point into moved views goes with them. Nothing is pasted into another drawing. `crates/drift-app/src/app/sheet_select.rs`, `crates/drift-edit/src/sheet_copies.rs`

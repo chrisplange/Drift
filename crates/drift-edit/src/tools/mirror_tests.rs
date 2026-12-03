@@ -197,7 +197,7 @@ fn clicking_a_line_still_mirrors_about_it_kept_symmetric() {
 }
 
 #[test]
-fn a_click_on_a_line_s_end_or_midpoint_still_uses_the_line() {
+fn a_line_s_midpoint_uses_the_line_and_its_end_starts_an_axis() {
     let (mut ed, picked) = fixture();
     ed.prefs.auto_relations = true;
     ed.doc.begin();
@@ -211,12 +211,25 @@ fn a_click_on_a_line_s_end_or_midpoint_still_uses_the_line() {
     assert!(!tool.is_busy());
     assert!(has_point(&ed, v(-4.0, 1.0)));
     assert_eq!(symmetric(&ed), 2);
-    // Its end, after undoing: the line again.
+    // Its end, after undoing: a vertex, so a temporary axis from it, with no line lit.
     ed.undo();
     ed.selection = [picked].into();
+    hover(&mut ed, &mut tool, v(-1.1, 9.9));
+    assert_eq!(ed.hovered, None);
     click(&mut ed, &mut tool, v(-1.1, 9.9));
+    assert!(tool.is_busy());
+    assert_eq!(symmetric(&ed), 0);
+    // It snapped to the end: straight down from there mirrors about x = -1.
+    click(&mut ed, &mut tool, v(-1.0, -9.9));
     assert!(!tool.is_busy());
-    assert_eq!(symmetric(&ed), 2);
+    assert!(has_point(&ed, v(-4.0, 1.0)));
+    assert_eq!(symmetric(&ed), 0, "no line to be symmetric about");
+    // With nothing snapped (Alt), a vertex is still a vertex.
+    ed.undo();
+    ed.selection = [picked].into();
+    let p = Pointer::new(v(-1.1, 9.9), TOL);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    assert!(tool.is_busy());
 }
 
 #[test]
@@ -355,7 +368,7 @@ fn the_prompt_says_to_pick_first_only_when_nothing_is_picked() {
     hover(&mut ed, &mut tool, v(10.0, 10.0));
     assert_eq!(
         tool.hint(),
-        "Mirror: click a line, or two points off any line, to mirror about"
+        "Mirror: click a line, or a vertex or empty space to draw an axis"
     );
     click(&mut ed, &mut tool, v(10.0, 10.0));
     assert!(tool.hint().contains("a line's end or midpoint is fine"));

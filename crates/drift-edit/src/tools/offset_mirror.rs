@@ -2,6 +2,7 @@
 //! about a temporary axis through two clicked points).
 
 use super::curve_ops::curve_under;
+use super::picking::{Rule, entity_at};
 use super::*;
 
 /// The picked curve, its chain (curve, direction) and whether the chain closes.
@@ -149,7 +150,7 @@ impl Tool for OffsetTool {
 }
 
 /// Mirror the selection: click a line to mirror about it (the copies stay symmetric to the
-/// originals), or click two points off any line for a temporary axis, drawn nowhere and
+/// originals), or click a vertex or off any line, then a second point, for a temporary axis, drawn nowhere and
 /// previewed while the second point is picked.
 #[derive(Default)]
 pub struct MirrorTool {
@@ -161,10 +162,30 @@ pub struct MirrorTool {
     nothing_picked: bool,
 }
 
-/// The line under the pointer that a click mirrors about. A click on a line (anywhere on it,
-/// its ends and midpoint too) always uses the line, as before; a two-point axis starts from a
-/// click anywhere off a line, and its second point may snap anywhere.
+/// Whether the pointer is on a vertex: a point of the sketch (a line's end, a centre, a loose
+/// point), or one snapped to (a block copy's).
+fn on_vertex(ed: &Editor, p: &Pointer) -> bool {
+    use drift_geom::SnapKind;
+    let snapped = p.exact_snap().is_some_and(|s| {
+        matches!(
+            s.kind,
+            SnapKind::Endpoint | SnapKind::Point | SnapKind::Center
+        )
+    });
+    snapped
+        || entity_at(ed, p.raw, p.tolerance, Rule::UNLOCKED, |id| {
+            ed.doc.get(id).is_some_and(|e| e.kind.is_point())
+        })
+        .is_some()
+}
+
+/// The line under the pointer that a click mirrors about: a click on a line's body (its
+/// midpoint too) uses the line. A click on a vertex, a line's own end included, or off any
+/// line starts a two-point axis; its second point may snap anywhere.
 fn axis_line_under(ed: &Editor, p: &Pointer) -> Option<EntityId> {
+    if on_vertex(ed, p) {
+        return None;
+    }
     curve_under(ed, p).filter(|id| {
         matches!(
             ed.doc.get(*id).map(|e| e.kind),
@@ -199,7 +220,7 @@ impl MirrorTool {
         if ids.iter().all(|id| Some(*id) == axis) && instances.is_empty() && riders.is_empty() {
             ed.out.notice = Some(
                 "Mirror: select the geometry to mirror first (Select tool), then pick Mirror \
-                 and click a line, or two points off any line"
+                 and click a line, or a vertex or empty space to draw an axis"
                     .into(),
             );
             return None;
@@ -256,10 +277,10 @@ impl Tool for MirrorTool {
                     .into()
             }
             (None, false) => {
-                "Mirror: click a line, or two points off any line, to mirror about".into()
+                "Mirror: click a line, or a vertex or empty space to draw an axis".into()
             }
             (None, true) => "Mirror: select the geometry first (Select tool), then click a line, \
-                              or two points off any line, to mirror about"
+                              or a vertex or empty space to draw an axis"
                 .into(),
         }
     }

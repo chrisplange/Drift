@@ -151,3 +151,38 @@ fn colour_picker_at_large_sizes() {
         }
     }
 }
+
+/// Opening the list of groups leaves the picker where it was, on both tabs.
+#[test]
+fn choosing_a_group_does_not_move_the_picker() {
+    let Some(mut h) = app_at([1280.0, 800.0], 1.0) else {
+        return;
+    };
+    layers(&mut h);
+    open_picker(&mut h);
+    for tab in ["Sliders", "Swatches"] {
+        h.get_by_label(tab).click();
+        h.run();
+        h.run();
+        let before = h.get_by_label("Eyedropper").rect();
+        h.get_by_label("Swatch group").click();
+        for _ in 0..4 {
+            h.run();
+        }
+        assert!(h.query_by_label("New group").is_some());
+        assert_eq!(h.get_by_label("Eyedropper").rect(), before, "{tab}");
+        // A press outside closes the list, not the picker.
+        click_at(&mut h, Pos2::new(640.0, 20.0));
+        assert!(h.query_by_label("New group").is_none());
+        assert_eq!(h.get_by_label("Eyedropper").rect(), before, "{tab}");
+        h.get_by_label("Swatch group").click();
+        h.run();
+        h.run();
+        // Nor does going to a group with another number of swatches.
+        h.get_by_label("Recent").click();
+        for _ in 0..4 {
+            h.run();
+        }
+        assert_eq!(h.get_by_label("Eyedropper").rect(), before, "{tab}");
+    }
+}

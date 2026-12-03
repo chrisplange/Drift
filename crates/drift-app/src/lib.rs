@@ -484,6 +484,9 @@ struct CanvasView {
     sheet_annotation: Option<drift_core::SheetAnnotationId>,
     /// The sheet annotation under the pointer.
     sheet_anno_hover: Option<drift_core::SheetAnnotationId>,
+    /// The sheet's field under the pointer, and the one being typed.
+    field_hover: Option<drift_draft::sheet::FieldSpot>,
+    field_edit: Option<app::sheet_fields::FieldEdit>,
     /// A sheet annotation being dragged.
     sheet_anno_drag: Option<app::sheet_annot_ui::AnnoDrag>,
     /// Annotations picked on the sheet with that one, or with its views.
@@ -637,6 +640,8 @@ impl CanvasView {
             view_box: None,
             sheet_annotation: None,
             sheet_anno_hover: None,
+            field_hover: None,
+            field_edit: None,
             sheet_anno_drag: None,
             anno_set: None,
             sheet_grab: None,
@@ -941,7 +946,13 @@ impl DriftApp {
             ),
             tool: ToolKind::Select.create(),
             painter,
-            wheel: Default::default(),
+            wheel: {
+                // Asked now, so it is known by the first scroll.
+                if !cfg!(test) {
+                    drift_platform::no_touchpad();
+                }
+                Default::default()
+            },
             grid_snap: false,
             perp_tangent_snap: true,
             files,
@@ -1293,6 +1304,31 @@ fn property_rows(ui: &mut egui::Ui, shape: &Shape, units: Units) {
     }
 }
 
+/// Windows says the pointer has left the window when Alt with a key (Alt+C) goes through its
+/// menu handling, though it hasn't moved: the crosshair would go until it did. A leave from
+/// inside the window, with Alt just down, isn't one.
+fn keep_pointer_through_alt(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let id = egui::Id::new("alt_last_down");
+    let now = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    let (was_alt, at, window) =
+        ctx.input(|i| (i.modifiers.alt, i.pointer.latest_pos(), i.content_rect()));
+    let alt_now = raw.events.iter().any(|e| match e {
+        egui::Event::ModifiersChanged(m) => m.alt,
+        egui::Event::Key { modifiers, .. } => modifiers.alt,
+        _ => false,
+    });
+    if alt_now || was_alt {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    let recent = ctx
+        .data(|d| d.get_temp::<f64>(id))
+        .is_some_and(|t| now - t < 0.5);
+    if recent && raw.focused && at.is_some_and(|p| window.shrink(8.0).contains(p)) {
+        raw.events
+            .retain(|e| !matches!(e, egui::Event::PointerGone));
+    }
+}
+
 impl eframe::App for DriftApp {
     /// Runs every frame, including while the window is covered or minimised (when `ui`
     /// doesn't): a close request must be answered here or it goes through unasked.
@@ -1495,6 +1531,7 @@ impl eframe::App for DriftApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.soak_input(ctx, raw_input);
+        keep_pointer_through_alt(ctx, raw_input);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

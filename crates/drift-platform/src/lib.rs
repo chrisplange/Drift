@@ -18,6 +18,8 @@ pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod log_file;
 pub mod memory;
+mod touchpad;
+pub use touchpad::no_touchpad;
 
 /// Whether the system asks apps to keep motion down (an accessibility setting): the browser's
 /// `prefers-reduced-motion`. Native builds answer no for now (reading Windows' and macOS's

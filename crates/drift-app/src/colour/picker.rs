@@ -132,9 +132,14 @@ pub(crate) fn colour_popup(
         .ctx()
         .data(|d| d.get_temp::<Dropper>(dropper_id()))
         .is_some_and(|d| d.popup == id);
+    // The list of groups is over the picker: a press in it isn't one outside.
+    let choosing = ui
+        .ctx()
+        .data(|d| d.get_temp::<Work>(work_id))
+        .is_some_and(|w| w.choosing);
     egui::Popup::from_toggle_button_response(response)
         .id(id)
-        .close_behavior(if armed {
+        .close_behavior(if armed || choosing {
             egui::PopupCloseBehavior::IgnoreClicks
         } else {
             egui::PopupCloseBehavior::CloseOnClickOutside
@@ -747,12 +752,14 @@ fn swatch_section(
     });
     let mut out = None;
     // The header: the group's name, and "+".
+    let mut header = Rect::NOTHING;
     ui.horizontal(|ui| {
         let plus_width = 24.0;
         let (rect, resp) = ui.allocate_exact_size(
             vec2(ui.available_width() - plus_width - CELL_GAP, 22.0),
             Sense::click(),
         );
+        header = rect;
         let fill = if resp.hovered() || w.choosing {
             n.hover
         } else {
@@ -827,9 +834,37 @@ fn swatch_section(
         }
     });
 
+    // The swatches have the same room whatever group shows, and the list of groups opens
+    // over the picker: the picker keeps its size, so it stays where it opened.
+    let room = section_height(prefs::with(|p| p.swatches_tab));
+    let top = ui.cursor().top();
+    let keep_room = |ui: &mut egui::Ui| {
+        let left = top + room - ui.min_rect().bottom();
+        if left > 0.0 {
+            ui.allocate_space(vec2(1.0, (left - ui.spacing().item_spacing.y).max(0.0)));
+        }
+    };
     if w.choosing {
-        group_list(ui, w, &key, &user, &document, dark);
-        return None;
+        let list = egui::Area::new(ui.id().with("colour_group_list"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(header.left_bottom() + vec2(0.0, 2.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(WIDTH);
+                    ui.spacing_mut().item_spacing = vec2(CELL_GAP, 8.0);
+                    group_list(ui, w, &key, &user, &document, dark);
+                });
+            });
+        // A click outside the list closes it (the picker stays).
+        let outside = ui.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !list.response.rect.contains(p) && !header.contains(p))
+        });
+        if outside {
+            w.choosing = false;
+        }
     }
 
     let shown = match &key {
@@ -846,7 +881,6 @@ fn swatch_section(
                 .map_or_else(Vec::new, |g| g.colours.clone()),
         )),
     };
-    let swatches_tab = prefs::with(|p| p.swatches_tab);
     let picked = |c: Option<Rgb>| value == c;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(CELL_GAP, CELL_GAP);
@@ -864,11 +898,7 @@ fn swatch_section(
         }
         ui.add_space(8.0 - CELL_GAP);
         let rows = shown.rows();
-        let max_height = if swatches_tab {
-            10.0 * (CELL + CELL_GAP)
-        } else {
-            4.0 * (CELL + CELL_GAP) - CELL_GAP
-        };
+        let max_height = room;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(CELL_GAP, CELL_GAP);
             if rows.iter().all(Vec::is_empty) {
@@ -901,7 +931,17 @@ fn swatch_section(
                 });
         });
     });
+    keep_room(ui);
     out
+}
+
+/// How tall the swatches are, on each tab.
+fn section_height(swatches_tab: bool) -> f32 {
+    if swatches_tab {
+        10.0 * (CELL + CELL_GAP)
+    } else {
+        4.0 * (CELL + CELL_GAP) - CELL_GAP
+    }
 }
 
 /// One swatch of a group: a click picks it; in a user group a right-click removes it.

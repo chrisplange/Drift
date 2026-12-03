@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use drift_core::{EntityId, FillId, InstanceId, LayerId, UnderlayId};
 
+use crate::build::BuildHit;
 use crate::editor::Editor;
 
 /// A fill as it is drawn: the sketch's own, or one of a copy of a block (the copy and the
@@ -294,12 +295,11 @@ impl Editor {
             out.insert(Unit::Picture(id));
         }
         // A picked wall arranges its cluster's poché (the walls joined to it too).
-        let owners = self.wall_owners();
         for id in &self.selection {
             if self.doc.get(*id).is_none_or(|e| e.kind.is_point()) {
                 continue;
             }
-            if let Some(drift_core::Owner::Centre(w)) = owners.get(*id) {
+            if let Some(w) = self.build_at(*id).and_then(BuildHit::centre) {
                 if let Some(f) = self.wall_fill(w) {
                     out.insert(Unit::Fill(f));
                 }

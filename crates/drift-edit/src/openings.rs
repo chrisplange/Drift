@@ -306,20 +306,22 @@ impl Editor {
 
     /// The openings picked: those whose symbol and jambs are all in the selection.
     pub fn selected_openings(&self) -> BTreeSet<OpeningId> {
+        self.openings_among(&self.selection)
+    }
+
+    /// The openings whose symbol and jambs are all among `ids`.
+    pub(crate) fn openings_among(&self, ids: &BTreeSet<EntityId>) -> BTreeSet<OpeningId> {
         if !self.doc.has_openings() {
             return BTreeSet::new();
         }
         let owners = self.wall_owners();
-        let candidates: BTreeSet<OpeningId> = self
-            .selection
-            .iter()
-            .filter_map(|id| owners.opening(*id))
-            .collect();
+        let candidates: BTreeSet<OpeningId> =
+            ids.iter().filter_map(|id| owners.opening(*id)).collect();
         candidates
             .into_iter()
             .filter(|o| {
                 let set = self.opening_pick_set(*o);
-                !set.is_empty() && set.iter().all(|e| self.selection.contains(e))
+                !set.is_empty() && set.iter().all(|e| ids.contains(e))
             })
             .collect()
     }

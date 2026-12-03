@@ -12,6 +12,7 @@ use drift_core::{
     DVec2, Document, EntityId, EntityKind, Kind, Offset, OffsetId, PropertyDim, PropertyRef, Shape,
 };
 
+use crate::build::{BuildHit, Builds};
 use crate::editor::{EditError, Editor};
 
 /// The offset's distance drawn as a dimension: between a point of the source and the point
@@ -89,10 +90,11 @@ impl Editor {
         if !self.doc.has_offsets() && !self.doc.has_walls() {
             return ids.to_vec();
         }
+        // (On the owners: drags ask this every frame.)
         let owners = self.wall_owners();
         ids.iter()
             .copied()
-            .filter(|id| owners.offset(*id).is_none() && !owners.by_wall(*id))
+            .filter(|id| !owners.generated(*id))
             .collect()
     }
 
@@ -351,12 +353,12 @@ pub(crate) fn copied_as_records(
     doc: &Document,
     curves: &BTreeSet<EntityId>,
 ) -> (BTreeSet<OffsetId>, HashSet<EntityId>) {
-    let owners = doc.wall_owners();
+    let builds = Builds::of(doc, &doc.wall_owners());
     let mut records = BTreeSet::new();
     let mut left_out: HashSet<EntityId> = curves
         .iter()
         .copied()
-        .filter(|id| owners.by_wall(*id))
+        .filter(|id| builds.at(*id).is_some_and(BuildHit::generated))
         .collect();
     for (id, o) in doc.offsets() {
         if o.source.iter().all(|c| curves.contains(c)) {

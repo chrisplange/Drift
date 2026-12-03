@@ -1817,7 +1817,7 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     if let Some(Pick::Wall(w, _)) = target
         && let Some(&first) = ed.wall_curves(w).first()
     {
-        let set = ed.wall_pick_set(w);
+        let set = ed.build_picks(crate::build::BuildObject::Wall(w));
         if mods.command && ed.selection.contains(&first) {
             ed.selection.retain(|e| !set.contains(e));
         } else if mods.shift || mods.command {

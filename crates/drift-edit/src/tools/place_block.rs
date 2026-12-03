@@ -1,5 +1,5 @@
 //! Place block (I): copies of the block picked in the Blocks tab follow the pointer; click to
-//! place. R turns the next copy 90°, X mirrors it.
+//! place. R turns the next copy 90°, X mirrors it, Space steps through the block's types.
 
 use super::*;
 
@@ -29,7 +29,7 @@ impl Tool for BlockTool {
 
     fn hint(&self) -> String {
         "Click to place the block (snaps by its base point) · R turns 90° · X mirrors · \
-         pick another in the Blocks tab · Esc to finish"
+         Space: next type · pick another in the Blocks tab · Esc to finish"
             .into()
     }
 
@@ -52,10 +52,30 @@ impl Tool for BlockTool {
         false
     }
 
-    fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
+    fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
         match key {
             ToolKey::R => self.angle = (self.angle + 90.0).rem_euclid(360.0),
             ToolKey::X => self.mirror = !self.mirror,
+            // The block's next type: through its types in their order, then the block as
+            // drawn (no type), and round again.
+            ToolKey::Space => {
+                let Some(block) = ed.place_block.and_then(|b| ed.doc.block(b)) else {
+                    return false;
+                };
+                let mut sets: Vec<u32> = block.types().into_iter().map(|(id, _)| id).collect();
+                if sets.is_empty() {
+                    return false;
+                }
+                sets.push(drift_core::blocks::AS_DRAWN);
+                let now = block
+                    .type_of(ed.place_set)
+                    .unwrap_or(drift_core::blocks::AS_DRAWN);
+                let at = sets
+                    .iter()
+                    .position(|s| *s == now)
+                    .unwrap_or(sets.len() - 1);
+                ed.place_set = sets[(at + 1) % sets.len()];
+            }
             _ => return false,
         }
         true

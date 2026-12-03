@@ -208,6 +208,8 @@ impl DriftApp {
         // (A menu of its own that a click closes this frame was open when the click came.)
         let menu_open = egui::Popup::is_any_open(ctx);
         let mut act: Option<Action> = None;
+        // An arrow key moved the lit row this frame: the list scrolls to it.
+        let mut stepped = false;
         // The keys, while the rows are what is asked.
         if listing && !shown.is_empty() {
             let (down, up, enter) = ctx.input_mut(|i| {
@@ -217,6 +219,7 @@ impl DriftApp {
                     i.key_pressed(egui::Key::Enter),
                 )
             });
+            stepped = down || up;
             if down {
                 p.cursor = (p.cursor + 1).min(shown.len() - 1);
             }
@@ -301,7 +304,7 @@ impl DriftApp {
                                     }
                                     let lit = listing && k == p.cursor;
                                     theme::paint_row(ui, rect, lit, false);
-                                    if lit && (down_or_up(ui) || p.fresh) {
+                                    if lit && (stepped || p.fresh) {
                                         ui.scroll_to_rect_animation(
                                             rect,
                                             None,
@@ -926,9 +929,4 @@ impl DriftApp {
             }
         }
     }
-}
-
-/// Whether an arrow key moved the lit row this frame (so the list scrolls to it).
-fn down_or_up(ui: &egui::Ui) -> bool {
-    ui.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp))
 }

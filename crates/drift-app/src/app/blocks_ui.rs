@@ -130,15 +130,42 @@ fn library_tile(
 }
 
 impl DriftApp {
-    /// Pick a block to place: the Place block tool, with that block.
+    /// Pick a block to place: the Place block tool, with that block, as the type it was
+    /// last placed as (while the block still has it; else as drawn).
     pub(crate) fn start_placing(&mut self, block: BlockId) {
-        self.start_placing_type(block, drift_core::blocks::AS_DRAWN);
+        let last = self.drawing.last_types.get(&block).copied();
+        let set = last
+            .filter(|set| {
+                let b = self.drawing.editor.doc.block(block);
+                b.is_some_and(|b| b.sets.get(set).is_some_and(drift_core::ValueSet::is_type))
+            })
+            .unwrap_or(drift_core::blocks::AS_DRAWN);
+        self.start_placing_type(block, set);
+    }
+
+    /// Space in the Place block tool stepped to the block's next type: it is remembered,
+    /// and said.
+    pub(crate) fn placing_type_stepped(&mut self, now: f64) {
+        let ed = &self.drawing.editor;
+        let Some((id, block)) = ed.place_block.and_then(|b| Some((b, ed.doc.block(b)?))) else {
+            return;
+        };
+        let set = ed.place_set;
+        let name = block
+            .sets
+            .get(&set)
+            .map_or("No type", |s| s.name.as_str())
+            .to_owned();
+        let said = format!("{} · {name} (Space: next type)", block.name);
+        self.drawing.last_types.insert(id, set);
+        self.set_status(said, false, now);
     }
 
     /// Pick a type of a block to place: the Place block tool, with copies that show it.
     pub(crate) fn start_placing_type(&mut self, block: BlockId, set: u32) {
         self.drawing.editor.place_block = Some(block);
         self.drawing.editor.place_set = set;
+        self.drawing.last_types.insert(block, set);
         self.set_tool(ToolKind::Block);
     }
 

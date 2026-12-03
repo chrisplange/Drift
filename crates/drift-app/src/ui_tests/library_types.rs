@@ -62,10 +62,35 @@ fn a_library_size_is_placed_listed_and_switched_as_a_type() {
     assert_eq!(ed.place_block, Some(block));
     assert_eq!(bed.sets[&ed.place_set].name, "King");
     save_png("drift_ui_library_types_panel.png", &mut h);
-    // The block's own row places it as drawn.
-    h.get_by_label("Bed – Two Pillows").click();
+    // Space steps to the block's next type, round through no type to the first again.
+    let placing = |h: &Harness<'_, DriftApp>| -> Option<String> {
+        let ed = &h.state().drawing.editor;
+        let b = ed.doc.block(ed.place_block?)?;
+        b.sets.get(&ed.place_set).map(|s| s.name.clone())
+    };
+    h.key_press(Key::Space);
+    h.run();
+    assert_eq!(placing(&h).as_deref(), Some("California King"));
+    // (Past the metric sizes, which come after the drawing's own.)
+    for _ in 0..4 {
+        h.key_press(Key::Space);
+        h.run();
+        assert!(placing(&h).is_some_and(|n| n.ends_with(" cm")));
+    }
+    h.key_press(Key::Space);
     h.run();
     assert_eq!(h.state().drawing.editor.place_set, AS_DRAWN);
+    h.key_press(Key::Space);
+    h.run();
+    assert_eq!(placing(&h).as_deref(), Some("Full"));
+    assert_eq!(h.state().tool.kind(), ToolKind::Block);
+    // The block's own row places the type it was last placed as.
+    h.key_press(Key::Escape);
+    h.run();
+    h.get_by_label("Bed – Two Pillows").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Block);
+    assert_eq!(placing(&h).as_deref(), Some("Full"));
     h.key_press(Key::Escape);
     h.run();
     // The copy, picked: the Inspector's Type field shows Queen, and opens the picker.

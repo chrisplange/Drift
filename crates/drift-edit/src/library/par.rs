@@ -722,43 +722,51 @@ pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f
     }
 }
 
-/// A library block for a drawing in `units`: a parametric block's values written in those
-/// units, and its sketch reading plain numbers in them (so `900` typed for a width in a
-/// metric drawing is 900 mm). The block draws the same.
+/// A library block for a drawing in `units`: its sketch reads plain numbers in them (so
+/// `900` typed for a width in a metric drawing is 900 mm), and its values are written in
+/// the inches it was built in (millimetres for its metric sizes). The block draws the same.
 pub fn localized(block: &Block, units: Units) -> Block {
     let mut block = block.clone();
     let Some(sketch) = &block.sketch else {
         return block;
     };
     let mut doc = sketch.sketch_copy();
-    let literal_in = |units: Units, doc: &Document, id: VariableId| -> Option<String> {
+    // The library is drawn in inches, and says so in any drawing: a queen is 60 in wide in
+    // a metric drawing too, never 1524 mm. (An imperial drawing's own unit where that is
+    // exact: feet, say.) Only a metric size says millimetres: 1400 mm, not 55.118 in.
+    let written = |metric: bool, doc: &Document, id: VariableId| -> Option<String> {
         let kind = doc.variable(id)?.kind;
         let value = drift_core::params::evaluate(doc).value(doc, id)?.ok()?;
         // (76 in is 1930.3999999999999 mm in binary: written as the 1930.4 it is.)
         let value = (value * 1e6).round() / 1e6;
-        Some(units.literal(kind, value))
+        if kind != drift_core::Kind::Length {
+            return Some(units.literal(kind, value));
+        }
+        if metric {
+            return Some(Units::metric().literal(kind, value));
+        }
+        let own = units.literal(kind, value);
+        Some(if units.length.is_metric() || own.ends_with(" mm") {
+            format!("{} in", (value / INCH * 1e6).round() / 1e6)
+        } else {
+            own
+        })
     };
-    let literal = |doc: &Document, id: VariableId| literal_in(units, doc, id);
     for set in block.sets.values_mut() {
         let mut with = doc.clone();
         for (id, expr) in &set.values {
             let _ = with.set_variable_expr(*id, expr);
         }
-        // (A metric size says millimetres in any drawing: 1400 mm, not 55.118 in.)
-        let written = if is_metric_name(&set.name) {
-            Units::metric()
-        } else {
-            units
-        };
+        let metric = is_metric_name(&set.name);
         for (id, expr) in &mut set.values {
-            if let Some(text) = literal_in(written, &with, *id) {
+            if let Some(text) = written(metric, &with, *id) {
                 *expr = text;
             }
         }
     }
     let ids: Vec<VariableId> = doc.variables().map(|(id, _)| id).collect();
     for id in ids {
-        if let Some(text) = literal(&doc, id) {
+        if let Some(text) = written(false, &doc, id) {
             let _ = doc.set_variable_expr(id, &text);
         }
     }
@@ -851,12 +859,12 @@ mod tests {
             let (a, b) = (a.shape.bounds(), b.shape.bounds());
             assert!((a.min - b.min).length() < 1e-6 && (a.max - b.max).length() < 1e-6);
         }
-        // In a metric drawing the values read in millimetres.
+        // In a metric drawing too the values read in the inches they were built in.
         let metric = localized(&block, Units::metric());
         let sketch = metric.sketch.as_ref().unwrap();
         let width = sketch.variable_named("Width").unwrap();
-        assert_eq!(sketch.variable(width).unwrap().expr, "762 mm");
-        assert_eq!(metric.sets[&2].values[&width], "1524 mm");
+        assert_eq!(sketch.variable(width).unwrap().expr, "30 in");
+        assert_eq!(metric.sets[&2].values[&width], "60 in");
         assert_eq!(metric.items, block.items);
     }
 }

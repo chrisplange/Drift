@@ -165,3 +165,54 @@ fn a_blocks_types_are_edited_pasted_and_replaced_in_the_table() {
     assert!(!h.state().types_table_open());
     assert_eq!(h.state().drawing.editor.selected_instances.len(), 2);
 }
+
+/// The type picker and the types table on big displays, to look at: `cargo test -p drift-app
+/// --lib review_types_on_big_displays -- --ignored` writes
+/// `target/tmp/drift_ui_types_<width>_{picker,table}.png`.
+#[test]
+#[ignore]
+fn review_types_on_big_displays() {
+    if !crate::test_gpu::available() {
+        return;
+    }
+    for size in [[3440.0, 1440.0], [3840.0, 2160.0]] {
+        let mut h = Harness::builder()
+            .with_size(size)
+            .wgpu_setup(crate::test_gpu::setup())
+            .build_eframe(|cc| DriftApp::new(cc));
+        h.run();
+        let queen = library::all()
+            .iter()
+            .find(|e| e.name == "Bed – Queen")
+            .expect("a queen bed");
+        let ed = &mut h.state_mut().drawing.editor;
+        let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+        ed.place_library(queen, DVec2::new(4000.0, 0.0), 0.0, false);
+        h.state_mut().show_panel(Panel::Inspector);
+        h.run();
+        h.run();
+        // The picker, from the chip beside the copy.
+        h.get_by_label("Type of the picked copy: Bed – Two Pillows · Queen")
+            .click();
+        h.run();
+        h.run();
+        h.key_press(Key::ArrowDown);
+        h.run();
+        h.run();
+        assert!(h.state().type_picker_open());
+        // The row an arrow key lights is scrolled into the list, whole.
+        let king = h.get_by_label("Type: King").rect();
+        let below = h.get_by_label("Save as type…").rect();
+        assert!(king.bottom() <= below.top(), "{king:?} {below:?}");
+        save_png(&format!("drift_ui_types_{}_picker.png", size[0]), &mut h);
+        h.key_press(Key::Escape);
+        h.run();
+        h.state_mut().open_types_table(block, None);
+        h.run();
+        h.run();
+        h.get_by_label("Width of type Queen").click();
+        h.run();
+        h.run();
+        save_png(&format!("drift_ui_types_{}_table.png", size[0]), &mut h);
+    }
+}

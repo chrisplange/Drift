@@ -227,8 +227,13 @@ impl DriftApp {
         let r_claimed = claimed(Key::R, ToolKey::R);
         // Drawing walls: Space steps the orientation, Backspace takes a segment back. A
         // chained arc: Space steps tangent, reverse tangent, free (#500).
-        claimed(Key::Space, ToolKey::Space);
+        // Placing a block: Space steps through its types.
+        let space_claimed = claimed(Key::Space, ToolKey::Space);
         claimed(Key::Backspace, ToolKey::Backspace);
+        if space_claimed && self.tool.kind() == ToolKind::Block {
+            let now = ctx.input(|i| i.time);
+            self.placing_type_stepped(now);
+        }
         // Preferences → G picks a base point first: the grab goes straight to B's base-point
         // pick (#532).
         if g_claimed && self.g_base_point {

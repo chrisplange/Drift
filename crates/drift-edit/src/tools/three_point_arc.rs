@@ -38,7 +38,7 @@ impl ThreePointArcTool {
         let d = p.pos() - start.pos;
         let len = self.typed[0].unwrap_or(d.length());
         let dir = match self.typed[1] {
-            Some(degrees) => exact_direction(degrees),
+            Some(degrees) => exact_rotor(degrees),
             None if d.length() > 0.0 => d.normalize(),
             None => DVec2::X,
         };

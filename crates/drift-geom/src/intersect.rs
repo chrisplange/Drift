@@ -329,33 +329,7 @@ impl Para {
     }
 
     fn at(&self, t: f64) -> DVec2 {
-        match self.shape {
-            Shape::Line { a, b } => {
-                if t == 0.0 {
-                    a
-                } else if t == 1.0 {
-                    b
-                } else {
-                    a + (b - a) * t
-                }
-            }
-            Shape::Circle { center, radius } => center + radius * DVec2::from_angle(t),
-            Shape::Arc {
-                center,
-                radius,
-                start,
-                ..
-            } => center + radius * DVec2::from_angle(start + t),
-            Shape::Ellipse {
-                center,
-                major,
-                minor,
-                start,
-                ..
-            } => drift_core::shape::ellipse_point(center, major, minor, start + t),
-            Shape::Bezier { p } => drift_core::shape::bezier_point(&p, t),
-            Shape::Point(p) => p,
-        }
+        self.shape.point_at(t)
     }
 
     /// The derivative with respect to the parameter (by central differences).

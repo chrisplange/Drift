@@ -17,25 +17,7 @@ pub struct LineTool {
 impl LineTool {
     /// Where the next point goes: typed length/angle from the last point, else the pointer.
     pub(super) fn target(&self, p: &Pointer) -> DVec2 {
-        let Some(last) = self.last else {
-            return typed_point(self.typed, p);
-        };
-        if !any_typed(self.typed) {
-            return p.pos();
-        }
-        let d = p.pos() - last.pos;
-        let len = self.typed[0].unwrap_or(d.length());
-        let dir = match (self.typed[1], self.lock) {
-            (Some(degrees), _) => exact_direction(degrees),
-            // Locked: along the axis, towards the pointer's side.
-            (None, Some(axis)) => {
-                let u = axis.dir();
-                if d.dot(u) < 0.0 { -u } else { u }
-            }
-            (None, None) if d.length() > 0.0 => d.normalize(),
-            (None, None) => DVec2::X,
-        };
-        last.pos + dir * len
+        chain_target(self.last.map(|a| a.pos), self.typed, self.lock, p)
     }
 
     /// Place the next point at `anchor`. `length` adds a length dimension; `relation` an
@@ -392,7 +374,7 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
             return;
         }
         let degrees = (d.y.atan2(d.x).to_degrees() / step).round() * step;
-        let u = exact_direction(degrees);
+        let u = exact_rotor(degrees);
         p.guide = Some(Guide {
             at: from + u * d.dot(u).max(0.0),
             kind: relation_for_angle(degrees).unwrap_or(GuideKind::Aligned),

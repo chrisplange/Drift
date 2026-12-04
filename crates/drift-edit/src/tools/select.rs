@@ -466,14 +466,7 @@ impl SelectTool {
         {
             return false;
         }
-        ed.doc.begin();
-        ed.detach_for_move(&ids);
-        let points = ed.doc.defining_points(ids.iter().copied());
-        self.grab = Some(Grab {
-            detach: true,
-            by_mouse: Some(MouseMove::default()),
-            ..Grab::new(ids, points, region.centroid, p.raw)
-        });
+        self.grab_area(ids, region.centroid, p, ed);
         true
     }
 
@@ -926,14 +919,7 @@ impl Tool for SelectTool {
                 || !ed.selected_instances.is_empty()
                 || ed.picks_annotations() =>
             {
-                ed.selected_texts.clear();
-                ed.selected_annotation = None;
-                ed.annotation_picks.clear();
-                ed.selected_instances.clear();
-                ed.selection.clear();
-                ed.selected_midpoints.clear();
-                ed.selected_region = None;
-                ed.selected_fills.clear();
+                clear_all_picks(ed);
                 true
             }
             None => false,
@@ -1011,601 +997,384 @@ impl SelectTool {
         if self.spin_input(input, ed) {
             return;
         }
-        if let Some(grab) = &mut self.grab {
+        if let Some(grab) = &self.grab {
             ed.hovered = grab.by_mouse.and_then(|m| m.point);
             ed.hovered_midpoint = None;
             if grab.by_mouse.is_some() {
-                // A drag with the mouse: it follows the pointer until the button is let go.
-                match input {
-                    Input::Hover(p) | Input::Drag(p) => {
-                        grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
-                        grab.heading(&p);
-                        let offset = grab.offset();
-                        grab.apply(offset, ed);
-                    }
-                    Input::DragEnd(p, _) => {
-                        // A typed distance lands where it says, whatever was typed since the
-                        // last frame.
-                        if grab.typed_distance().is_some() {
-                            let offset = grab.offset();
-                            grab.apply(offset, ed);
-                        }
-                        self.finish_mouse_move(&p, ed)
-                    }
-                    _ => {}
-                }
-                return;
-            }
-            match input {
-                Input::Hover(p) | Input::Drag(p) => {
-                    if !grab.picking_base {
-                        grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
-                        let offset = grab.offset();
-                        grab.apply(offset, ed);
-                    }
-                }
-                // Blender confirms on press; a click that turned into a drag still counts.
-                Input::Click(p, _) | Input::DragStart(p, _) => {
-                    if grab.picking_base {
-                        grab.base = p.pos();
-                        grab.start = p.raw;
-                        grab.delta = DVec2::ZERO;
-                        grab.picking_base = false;
-                    } else {
-                        grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
-                        self.confirm_grab(ed);
-                    }
-                }
-                Input::Finish if !grab.picking_base => self.confirm_grab(ed),
-                _ => {}
+                self.mouse_move_input(input, ed);
+            } else {
+                self.modal_move_input(input, ed);
             }
             return;
         }
         match input {
-            Input::Hover(p) => {
-                ed.pick_cycle.pointer_at(p.raw);
-                // On the spot of the last click: what the next click there picks.
-                let next = match self.drag {
-                    None => hover_next(ed, &p),
-                    Some(_) => None,
-                };
-                if ed.pick_cycle.hover_passes_annotation() {
-                    ed.hovered_annotation = None;
-                }
-                let target = match (self.drag.is_some(), next) {
-                    (true, _) => None,
-                    (false, Some(next)) => next,
-                    (false, None) => target_at(ed, &p, Purpose::Hover),
-                };
-                ed.hovered = match &self.drag {
-                    Some(SelectDrag::Radius { circle, .. }) => Some(*circle),
-                    Some(SelectDrag::Fillet { arc }) => Some(*arc),
-                    _ => target.and_then(Pick::entity),
-                };
-                ed.hovered_midpoint = target.and_then(Pick::midpoint);
-                ed.hovered_text = target.and_then(Pick::text);
-                ed.hovered_instance = target.and_then(Pick::copy);
-                // Inside a fill (and not on a curve or a copy of a block): the fill.
-                ed.hovered_fill = target.and_then(Pick::fill);
-                // An arc's centre stays in reach on the way in from the arc (#259), over
-                // empty canvas or a fill (a filled circle is filled all the way in).
-                if self.drag.is_none() {
-                    ed.update_reach(
-                        target.and_then(Pick::entity),
-                        matches!(target, None | Some(Pick::Fill(_))),
-                        p.raw,
-                        p.tolerance,
-                    );
-                }
-                // A chain highlighted by Tab lasts while the pointer stays on it.
-                if let Some((_, set)) = &ed.chain_preview
-                    && !ed.hovered.is_some_and(|h| set.contains(&h))
-                {
-                    ed.chain_preview = None;
-                }
-            }
-            Input::Click(p, mods) => {
-                // A plain click picks afresh: the active element is the one it picks, if any.
-                let plain = !mods.shift && !mods.command;
-                if plain {
-                    ed.set_active(None);
-                }
-                // A chain highlighted by Tab: the click picks it (Shift adds it, Ctrl takes
-                // it away).
-                if let Some((_, set)) = ed.chain_preview.take()
-                    && ed.hovered.is_some_and(|h| set.contains(&h))
-                {
-                    if mods.command {
-                        ed.selection.retain(|id| !set.contains(id));
-                    } else {
-                        if !mods.shift {
-                            ed.set_picked_seg(None);
-                            ed.selection.clear();
-                            ed.selected_fills.clear();
-                            ed.selected_instances.clear();
-                            ed.selected_region = None;
-                        }
-                        ed.selection.extend(set);
-                        ed.expand_groups();
-                    }
-                    return;
-                }
-                // A picked opening's flip arrow: flip it.
-                if let Some((o, flip)) = ed.opening_arrow_at(p.raw, p.tolerance) {
-                    ed.flip_openings(&[o], flip);
-                    return;
-                }
-                if plain {
-                    ed.set_picked_seg(None);
-                }
-                let target = click_target(ed, &p, mods);
-                click_pick(ed, &p, mods, target);
-                if target.is_none() && ed.selected_region.is_none() {
-                    filtered_out_click(ed, &p);
-                }
-            }
-            // Double-click a group's member to edit inside the group.
-            Input::DoubleClick(p) => {
-                // The double-click's second click went on to the next thing under the
-                // pointer: back to what the first picked, which the double-click acts on.
-                ed.pick_cycle.forget_if_changed(ed.doc.revision());
-                if let Some((k, spot)) = ed.pick_cycle.step_back() {
-                    let target = candidates_at(ed, &p.at(spot)).get(k).copied();
-                    ed.set_active(None);
-                    ed.set_picked_seg(None);
-                    click_pick(ed, &p, Modifiers::default(), target);
-                    if let Some((step, Some(len))) = ed.pick_cycle.position() {
-                        ed.out.inform(crate::pick_cycle::cycle_status(step, len));
-                    }
-                }
-                double_click(ed, &p);
-                // (A group or block may have opened: what's under the pointer changes.)
-                ed.pick_cycle.reset();
-            }
+            Input::Hover(p) => self.hover(&p, ed),
+            Input::Click(p, mods) => click(ed, &p, mods),
+            Input::DoubleClick(p) => double_click_input(ed, &p),
             Input::Finish => {}
-            Input::DragStart(p, mods) => {
-                if self.start_handle_drag(&p, ed) {
-                    return;
+            Input::DragStart(p, mods) => self.drag_start(&p, mods, ed),
+            Input::Drag(p) => self.drag_to(&p, ed),
+            Input::DragEnd(p, mods) => self.drag_end(&p, mods, ed),
+        }
+    }
+
+    /// Input to a drag of the selection with the mouse: it follows the pointer until the
+    /// button is let go.
+    fn mouse_move_input(&mut self, input: Input, ed: &mut Editor) {
+        let Some(grab) = &mut self.grab else { return };
+        match input {
+            Input::Hover(p) | Input::Drag(p) => {
+                grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
+                grab.heading(&p);
+                let offset = grab.offset();
+                grab.apply(offset, ed);
+            }
+            Input::DragEnd(p, _) => {
+                // A typed distance lands where it says, whatever was typed since the
+                // last frame.
+                if grab.typed_distance().is_some() {
+                    let offset = grab.offset();
+                    grab.apply(offset, ed);
                 }
-                // From the spot of a click again: what that click picked (the drag moves it,
-                // not what a single click would take there).
-                ed.pick_cycle.forget_if_changed(ed.doc.revision());
-                let cycled = ed
-                    .pick_cycle
-                    .cycled_at(p.raw)
-                    .and_then(|(k, spot)| candidates_at(ed, &p.at(spot)).get(k).copied())
-                    .filter(|t| t.midpoint().is_none());
-                let target = cycled.or_else(|| target_at(ed, &p, Purpose::DragStart));
-                match target {
-                    // A piece of an offset, with nothing else picked: change the offset's
-                    // distance (with more picked, a drag moves the lot, the offset following
-                    // its source).
-                    Some(Pick::Geometry(Target::Entity(id)))
-                        if let Some(x) = ed.offset_of(id)
-                            && ed.selection.iter().all(|s| ed.offset_of(*s) == Some(x)) =>
-                    {
-                        ed.selection = ed.offset_pick_set(x);
-                        ed.doc.begin();
-                        self.drag = Some(SelectDrag::Offset { id: x });
-                    }
-                    // A side of an offset from before #247, on its own: change the offset.
-                    Some(Pick::Geometry(Target::Entity(id)))
-                        if (ed.selection.is_empty() || ed.selection.iter().eq([&id]))
-                            && let Some((family, from)) = ed.offset_side_of(id) =>
-                    {
-                        ed.doc.begin();
-                        self.drag = Some(SelectDrag::OffsetSides { family, from });
-                    }
-                    Some(Pick::Geometry(Target::Entity(id))) => {
-                        if !ed.selection.contains(&id) {
-                            if !mods.shift && !mods.command {
-                                ed.selection.clear();
-                                ed.selected_instances.clear();
-                                ed.selected_texts.clear();
-                                ed.selected_annotation = None;
-                                ed.annotation_picks.clear();
-                            }
-                            let set = ed.pick_set(id);
-                            ed.selection.extend(set);
-                            ed.set_active(active_pick(ed, id));
-                        }
-                        // An opening slides along its wall (picked by a click or a box: its
-                        // points and the walls' parts round it don't move themselves).
-                        if let Some(o) = ed.opening_moved_alone()
-                            && let Some(op) = ed.doc.opening(o)
-                            && let Some(host) = ed.opening_host(op.wall, op.seg)
-                            && let Some((u0, _)) = ed.opening_span(o)
-                        {
-                            ed.doc.begin();
-                            self.drag = Some(SelectDrag::Opening {
-                                id: o,
-                                press: host.seg.param(p.raw),
-                                from: u0,
-                            });
-                            return;
-                        }
-                        // A lone circle grabbed by its edge resizes.
-                        if ed.selection.len() == 1
-                            && let Some(EntityKind::Circle { center, .. }) =
-                                ed.doc.get(id).map(|e| e.kind)
-                            && let Ok(center) = ed.doc.point(center)
-                        {
-                            ed.doc.begin();
-                            self.drag = Some(SelectDrag::Radius { circle: id, center });
-                            return;
-                        }
-                        // A lone fillet grabbed by its arc is re-sized where it is.
-                        if ed.selection.len() == 1 && ed.fillet_at(id).is_some() {
-                            ed.doc.begin();
-                            self.drag = Some(SelectDrag::Fillet { arc: id });
-                            return;
-                        }
-                        let is_point = ed.doc.get(id).is_some_and(|e| e.kind.is_point());
-                        let point = (is_point && ed.selection.len() == 1).then_some(id);
-                        let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
-                        let base = ed.move_base(&ids, p.raw, point.is_none());
-                        let grab = Grab::dragged_by_mouse(ids, base, p.raw, point, ed);
-                        ed.doc.begin();
-                        self.grab = Some(grab);
-                    }
-                    // Sketch text: drag it by its body (and the rest of what is picked with
-                    // it).
-                    Some(Pick::Text(id)) => {
-                        if !ed.selected_texts.contains(&id) {
-                            if !mods.shift && !mods.command {
-                                ed.selection.clear();
-                                ed.selected_instances.clear();
-                                ed.selected_fills.clear();
-                                ed.selected_texts.clear();
-                                ed.selected_annotation = None;
-                                ed.annotation_picks.clear();
-                            }
-                            ed.selected_texts.insert(id);
-                        }
-                        let from = ed.doc.text(id).map_or(p.raw, |t| t.at);
-                        let alone = ed.selection.is_empty()
-                            && ed.selected_instances.is_empty()
-                            && ed.selected_texts.len() == 1
-                            && ed.picked_notes().is_empty();
-                        if alone {
-                            ed.doc.begin();
-                            self.drag = Some(SelectDrag::Text {
-                                id,
-                                start: p.raw,
-                                from,
-                            });
-                        } else {
-                            let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
-                            let grab = Grab::dragged_by_mouse(ids, from, p.raw, None, ed);
-                            ed.doc.begin();
-                            self.grab = Some(grab);
-                        }
-                    }
-                    // A copy of a block: drag it (and the rest of the selection) by its
-                    // insertion point.
-                    Some(Pick::Copy(c)) => {
-                        if !ed.selected_instances.contains(&c) {
-                            if !mods.shift && !mods.command {
-                                ed.selection.clear();
-                                ed.selected_instances.clear();
-                                ed.selected_fills.clear();
-                            }
-                            ed.selected_instances.insert(c);
-                        }
-                        let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
-                        let base = ed.doc.instance(c).map_or(p.raw, |i| i.at);
-                        let grab = Grab::dragged_by_mouse(ids, base, p.raw, None, ed);
-                        ed.doc.begin();
-                        self.grab = Some(grab);
-                    }
-                    _ if ed.prefs.pick_filter.areas() && self.start_region_drag(&p, ed) => {}
-                    // (No midpoints for a drag start: one from a line's middle moves the line.)
-                    _ => {
-                        // Dragging inside a picked fill moves its area; elsewhere, box-select.
-                        let picked_fill = target
-                            .and_then(Pick::fill)
-                            .is_some_and(|f| ed.selected_fills.contains(&f));
-                        match picked_fill.then(|| ed.selected_fill_curves()).flatten() {
-                            Some((ids, _)) if ed.refuse_locked(&ids) => {}
-                            Some((ids, centre)) => {
-                                ed.doc.begin();
-                                ed.detach_for_move(&ids);
-                                let points = ed.doc.defining_points(ids.iter().copied());
-                                self.grab = Some(Grab {
-                                    detach: true,
-                                    by_mouse: Some(MouseMove::default()),
-                                    ..Grab::new(ids, points, centre, p.raw)
-                                });
-                            }
-                            None => {
-                                self.drag = Some(SelectDrag::Box {
-                                    start: p.raw,
-                                    current: p.raw,
-                                });
-                            }
-                        }
-                    }
+                self.finish_mouse_move(&p, ed)
+            }
+            _ => {}
+        }
+    }
+
+    /// Input to a modal move (G): it follows the pointer until a click or Enter confirms it.
+    fn modal_move_input(&mut self, input: Input, ed: &mut Editor) {
+        let Some(grab) = &mut self.grab else { return };
+        match input {
+            Input::Hover(p) | Input::Drag(p) => {
+                if !grab.picking_base {
+                    grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
+                    let offset = grab.offset();
+                    grab.apply(offset, ed);
                 }
             }
-            Input::Drag(p) => match &mut self.drag {
-                Some(SelectDrag::Box { current, .. }) => *current = p.raw,
-                Some(SelectDrag::Opening { id, press, from }) => {
-                    let (o, press, from) = (*id, *press, *from);
-                    if let Some(host) = ed
-                        .doc
-                        .opening(o)
-                        .and_then(|op| ed.opening_host(op.wall, op.seg))
-                    {
-                        let mut u0 = from + host.seg.param(p.raw) - press;
-                        // Centred, when near it.
-                        for snap in ed.opening_snaps(o) {
-                            if (u0 - snap).abs() <= 2.0 * p.tolerance {
-                                u0 = snap;
-                            }
-                        }
-                        ed.slide_opening(o, u0);
-                    }
+            // Blender confirms on press; a click that turned into a drag still counts.
+            Input::Click(p, _) | Input::DragStart(p, _) => {
+                if grab.picking_base {
+                    grab.base = p.pos();
+                    grab.start = p.raw;
+                    grab.delta = DVec2::ZERO;
+                    grab.picking_base = false;
+                } else {
+                    grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
+                    self.confirm_grab(ed);
                 }
-                Some(SelectDrag::Scale {
-                    frame,
-                    points,
-                    handle,
-                    press,
-                    applied,
-                }) => {
-                    // Shift keeps the shape, Ctrl scales about the middle, Alt scales the
-                    // dimensions too (each as far as the stretch runs along it).
-                    let dims = p.alt;
-                    let anchor = frame.anchor(handle.0, handle.1, p.command);
-                    let keep_shape = p.shift || frame.uniform;
-                    let mut scale =
-                        crate::transform::scale_for(*handle, anchor, *press, p.raw, keep_shape);
-                    if dims && p.round_scale {
-                        // Round sizes, in steps that suit the zoom (as fillets are sized).
-                        let step = super::corners::round_step(
-                            p.tolerance * 1.5,
-                            p.units.length.is_metric(),
-                        );
-                        let size = frame.bounds.max - frame.bounds.min;
-                        scale =
-                            crate::transform::round_scale(scale, *handle, size, step, keep_shape);
-                    }
-                    let wanted = Some((anchor, scale, dims));
-                    if wanted != *applied {
-                        ed.doc.rollback();
-                        ed.doc.begin();
-                        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims) {
-                            *applied = wanted;
-                        } else {
-                            // Impossible: stay at the last scale that worked.
-                            ed.doc.rollback();
-                            ed.doc.begin();
-                            if let Some((a, s, d)) = *applied {
-                                ed.scale_geometry(&frame.ids, points, a, s, d);
-                            }
-                        }
-                        ed.region_motion = applied.map(|(anchor, scale, _)| {
-                            crate::editor::RegionMotion::Scale { anchor, scale }
-                        });
-                        ed.sync();
-                    }
+            }
+            Input::Finish if !grab.picking_base => self.confirm_grab(ed),
+            _ => {}
+        }
+    }
+
+    /// The pointer moved with no move under way: what is under it is highlighted.
+    fn hover(&mut self, p: &Pointer, ed: &mut Editor) {
+        ed.pick_cycle.pointer_at(p.raw);
+        // On the spot of the last click: what the next click there picks.
+        let next = match self.drag {
+            None => hover_next(ed, p),
+            Some(_) => None,
+        };
+        if ed.pick_cycle.hover_passes_annotation() {
+            ed.hovered_annotation = None;
+        }
+        let target = match (self.drag.is_some(), next) {
+            (true, _) => None,
+            (false, Some(next)) => next,
+            (false, None) => target_at(ed, p, Purpose::Hover),
+        };
+        ed.hovered = match &self.drag {
+            Some(SelectDrag::Radius { circle, .. }) => Some(*circle),
+            Some(SelectDrag::Fillet { arc }) => Some(*arc),
+            _ => target.and_then(Pick::entity),
+        };
+        ed.hovered_midpoint = target.and_then(Pick::midpoint);
+        ed.hovered_text = target.and_then(Pick::text);
+        ed.hovered_instance = target.and_then(Pick::copy);
+        // Inside a fill (and not on a curve or a copy of a block): the fill.
+        ed.hovered_fill = target.and_then(Pick::fill);
+        // An arc's centre stays in reach on the way in from the arc (#259), over
+        // empty canvas or a fill (a filled circle is filled all the way in).
+        if self.drag.is_none() {
+            ed.update_reach(
+                target.and_then(Pick::entity),
+                matches!(target, None | Some(Pick::Fill(_))),
+                p.raw,
+                p.tolerance,
+            );
+        }
+        // A chain highlighted by Tab lasts while the pointer stays on it.
+        if let Some((_, set)) = &ed.chain_preview
+            && !ed.hovered.is_some_and(|h| set.contains(&h))
+        {
+            ed.chain_preview = None;
+        }
+    }
+
+    /// A drag began: on a transform handle, on something to resize, slide or move, or on
+    /// nothing (a selection box).
+    fn drag_start(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
+        if self.start_handle_drag(p, ed) {
+            return;
+        }
+        // From the spot of a click again: what that click picked (the drag moves it,
+        // not what a single click would take there).
+        ed.pick_cycle.forget_if_changed(ed.doc.revision());
+        let cycled = ed
+            .pick_cycle
+            .cycled_at(p.raw)
+            .and_then(|(k, spot)| candidates_at(ed, &p.at(spot)).get(k).copied())
+            .filter(|t| t.midpoint().is_none());
+        let target = cycled.or_else(|| target_at(ed, p, Purpose::DragStart));
+        match target {
+            // A piece of an offset, with nothing else picked: change the offset's
+            // distance (with more picked, a drag moves the lot, the offset following
+            // its source).
+            Some(Pick::Geometry(Target::Entity(id)))
+                if let Some(x) = ed.offset_of(id)
+                    && ed.selection.iter().all(|s| ed.offset_of(*s) == Some(x)) =>
+            {
+                ed.selection = ed.offset_pick_set(x);
+                ed.doc.begin();
+                self.drag = Some(SelectDrag::Offset { id: x });
+            }
+            // A side of an offset from before #247, on its own: change the offset.
+            Some(Pick::Geometry(Target::Entity(id)))
+                if (ed.selection.is_empty() || ed.selection.iter().eq([&id]))
+                    && let Some((family, from)) = ed.offset_side_of(id) =>
+            {
+                ed.doc.begin();
+                self.drag = Some(SelectDrag::OffsetSides { family, from });
+            }
+            Some(Pick::Geometry(Target::Entity(id))) => self.start_entity_drag(id, p, mods, ed),
+            Some(Pick::Text(id)) => self.start_text_drag(id, p, mods, ed),
+            Some(Pick::Copy(c)) => self.start_copy_drag(c, p, mods, ed),
+            _ if ed.prefs.pick_filter.areas() && self.start_region_drag(p, ed) => {}
+            // (No midpoints for a drag start: one from a line's middle moves the line.)
+            _ => self.start_fill_drag_or_box(target, p, ed),
+        }
+    }
+
+    /// A drag from a curve or a point: it is picked if it wasn't, then it slides (an
+    /// opening), is resized (a lone circle or fillet) or moves with the rest of the
+    /// selection.
+    fn start_entity_drag(&mut self, id: EntityId, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
+        if !ed.selection.contains(&id) {
+            if is_plain(mods) {
+                clear_for_entity_drag(ed);
+            }
+            let set = ed.pick_set(id);
+            ed.selection.extend(set);
+            ed.set_active(active_pick(ed, id));
+        }
+        if self.start_own_drag(id, p, ed) {
+            return;
+        }
+        let is_point = ed.doc.get(id).is_some_and(|e| e.kind.is_point());
+        let point = (is_point && ed.selection.len() == 1).then_some(id);
+        let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+        let base = ed.move_base(&ids, p.raw, point.is_none());
+        let grab = Grab::dragged_by_mouse(ids, base, p.raw, point, ed);
+        ed.doc.begin();
+        self.grab = Some(grab);
+    }
+
+    /// The drags of `id` that aren't a move of the selection: an opening along its wall, a
+    /// lone circle's radius, a lone fillet's size. True when one began.
+    fn start_own_drag(&mut self, id: EntityId, p: &Pointer, ed: &mut Editor) -> bool {
+        // An opening slides along its wall (picked by a click or a box: its
+        // points and the walls' parts round it don't move themselves).
+        if let Some(o) = ed.opening_moved_alone()
+            && let Some(op) = ed.doc.opening(o)
+            && let Some(host) = ed.opening_host(op.wall, op.seg)
+            && let Some((u0, _)) = ed.opening_span(o)
+        {
+            ed.doc.begin();
+            self.drag = Some(SelectDrag::Opening {
+                id: o,
+                press: host.seg.param(p.raw),
+                from: u0,
+            });
+            return true;
+        }
+        // A lone circle grabbed by its edge resizes.
+        if ed.selection.len() == 1
+            && let Some(EntityKind::Circle { center, .. }) = ed.doc.get(id).map(|e| e.kind)
+            && let Ok(center) = ed.doc.point(center)
+        {
+            ed.doc.begin();
+            self.drag = Some(SelectDrag::Radius { circle: id, center });
+            return true;
+        }
+        // A lone fillet grabbed by its arc is re-sized where it is.
+        if ed.selection.len() == 1 && ed.fillet_at(id).is_some() {
+            ed.doc.begin();
+            self.drag = Some(SelectDrag::Fillet { arc: id });
+            return true;
+        }
+        false
+    }
+
+    /// Sketch text: drag it by its body (and the rest of what is picked with it).
+    fn start_text_drag(
+        &mut self,
+        id: drift_core::TextId,
+        p: &Pointer,
+        mods: Modifiers,
+        ed: &mut Editor,
+    ) {
+        if !ed.selected_texts.contains(&id) {
+            if is_plain(mods) {
+                clear_for_text_drag(ed);
+            }
+            ed.selected_texts.insert(id);
+        }
+        let from = ed.doc.text(id).map_or(p.raw, |t| t.at);
+        let alone = ed.selection.is_empty()
+            && ed.selected_instances.is_empty()
+            && ed.selected_texts.len() == 1
+            && ed.picked_notes().is_empty();
+        if alone {
+            ed.doc.begin();
+            self.drag = Some(SelectDrag::Text {
+                id,
+                start: p.raw,
+                from,
+            });
+        } else {
+            let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+            let grab = Grab::dragged_by_mouse(ids, from, p.raw, None, ed);
+            ed.doc.begin();
+            self.grab = Some(grab);
+        }
+    }
+
+    /// A copy of a block: drag it (and the rest of the selection) by its insertion point.
+    fn start_copy_drag(
+        &mut self,
+        c: drift_core::InstanceId,
+        p: &Pointer,
+        mods: Modifiers,
+        ed: &mut Editor,
+    ) {
+        if !ed.selected_instances.contains(&c) {
+            if is_plain(mods) {
+                clear_for_copy_drag(ed);
+            }
+            ed.selected_instances.insert(c);
+        }
+        let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+        let base = ed.doc.instance(c).map_or(p.raw, |i| i.at);
+        let grab = Grab::dragged_by_mouse(ids, base, p.raw, None, ed);
+        ed.doc.begin();
+        self.grab = Some(grab);
+    }
+
+    /// Dragging inside a picked fill moves its area; elsewhere, box-select.
+    fn start_fill_drag_or_box(&mut self, target: Option<Pick>, p: &Pointer, ed: &mut Editor) {
+        let picked_fill = target
+            .and_then(Pick::fill)
+            .is_some_and(|f| ed.selected_fills.contains(&f));
+        match picked_fill.then(|| ed.selected_fill_curves()).flatten() {
+            Some((ids, _)) if ed.refuse_locked(&ids) => {}
+            Some((ids, centre)) => self.grab_area(ids, centre, p, ed),
+            None => {
+                self.drag = Some(SelectDrag::Box {
+                    start: p.raw,
+                    current: p.raw,
+                });
+            }
+        }
+    }
+
+    /// Start a mouse drag of an area by its outline `ids`, from `base`: it lets go of the
+    /// curves that aren't moving with it.
+    fn grab_area(&mut self, ids: Vec<EntityId>, base: DVec2, p: &Pointer, ed: &mut Editor) {
+        ed.doc.begin();
+        ed.detach_for_move(&ids);
+        let points = ed.doc.defining_points(ids.iter().copied());
+        self.grab = Some(Grab {
+            detach: true,
+            by_mouse: Some(MouseMove::default()),
+            ..Grab::new(ids, points, base, p.raw)
+        });
+    }
+
+    /// The pointer moved in a drag that isn't a move of the selection.
+    fn drag_to(&mut self, p: &Pointer, ed: &mut Editor) {
+        match &mut self.drag {
+            Some(SelectDrag::Box { current, .. }) => *current = p.raw,
+            Some(SelectDrag::Opening { id, press, from }) => {
+                drag_opening(ed, p, *id, *press, *from);
+            }
+            Some(SelectDrag::Scale {
+                frame,
+                points,
+                handle,
+                press,
+                applied,
+            }) => drag_scale(ed, p, frame, points, *handle, *press, applied),
+            Some(SelectDrag::Text { id, start, from }) => {
+                if let Some(mut t) = ed.doc.text(*id).cloned() {
+                    t.at = *from + (p.raw - *start);
+                    ed.doc.set_text(*id, t);
                 }
-                Some(SelectDrag::Text { id, start, from }) => {
-                    if let Some(mut t) = ed.doc.text(*id).cloned() {
-                        t.at = *from + (p.raw - *start);
-                        ed.doc.set_text(*id, t);
-                    }
+            }
+            Some(SelectDrag::Fillet { arc }) => drag_fillet(ed, p, *arc),
+            Some(SelectDrag::Offset { id }) => {
+                if let Some(d) = ed.offset_distance_at(*id, p.pos()) {
+                    let d = offset_drag_distance(ed, p, d);
+                    ed.drag_offset_distance(*id, d);
                 }
-                Some(SelectDrag::Fillet { arc }) => {
-                    if let Some(f) = ed.fillet_at(*arc) {
-                        let (half, room) = f.half_angle_and_room();
-                        let free = Pointer {
-                            alt: p.alt,
-                            units: p.units,
-                            ..Pointer::new(p.raw, p.tolerance)
-                        };
-                        if let Some(r) =
-                            super::corners::fillet_radius_at(f.corner, half, room, &free)
-                            && (r - f.radius).abs() > 1e-9
-                        {
-                            ed.drag_fillet(*arc, r);
-                        }
-                    }
+            }
+            Some(SelectDrag::OffsetSides { family, from }) => {
+                if let Some(Shape::Line { a, b }) = ed.doc.shape(*from) {
+                    let u = (b - a).normalize_or_zero();
+                    let d = (p.pos() - a).perp_dot(u).abs();
+                    let d = offset_drag_distance(ed, p, d);
+                    ed.drag_offset(family, d);
                 }
-                Some(SelectDrag::Offset { id }) => {
-                    if let Some(d) = ed.offset_distance_at(*id, p.pos()) {
-                        // In round steps for the zoom and the drawing's units, as a fillet
-                        // drag; with Alt, freely (as precise as lengths show).
-                        let d = if p.alt {
-                            ed.shown_length(d)
-                        } else {
-                            let metric = ed.doc.units().length.is_metric();
-                            let step = super::corners::round_step(p.tolerance * 1.5, metric);
-                            ((d / step).round() * step).max(step)
-                        };
-                        ed.drag_offset_distance(*id, d);
-                    }
+            }
+            Some(SelectDrag::Radius { circle, center }) => {
+                let r = p.pos().distance(*center);
+                let current = drift_solver::radius_of(&ed.doc, *circle);
+                if r > 1e-9 && current.is_some_and(|c| c != r) {
+                    ed.drag_radius(*circle, r);
                 }
-                Some(SelectDrag::OffsetSides { family, from }) => {
-                    if let Some(Shape::Line { a, b }) = ed.doc.shape(*from) {
-                        let u = (b - a).normalize_or_zero();
-                        // In round steps for the zoom and the drawing's units, as a fillet
-                        // drag; with Alt, freely (as precise as lengths show).
-                        let d = (p.pos() - a).perp_dot(u).abs();
-                        let d = if p.alt {
-                            ed.shown_length(d)
-                        } else {
-                            let metric = ed.doc.units().length.is_metric();
-                            let step = super::corners::round_step(p.tolerance * 1.5, metric);
-                            ((d / step).round() * step).max(step)
-                        };
-                        ed.drag_offset(family, d);
-                    }
-                }
-                Some(SelectDrag::Radius { circle, center }) => {
-                    let r = p.pos().distance(*center);
-                    let current = drift_solver::radius_of(&ed.doc, *circle);
-                    if r > 1e-9 && current.is_some_and(|c| c != r) {
-                        ed.drag_radius(*circle, r);
-                    }
-                }
-                None => {}
-            },
-            Input::DragEnd(p, mods) => match self.drag.take() {
-                Some(SelectDrag::Box { start, .. }) => {
-                    let hidden = ed.hidden_handles();
-                    // (No centre that isn't drawn, #259.)
-                    let ends = ed.shown_ends();
-                    let mut rect = Bounds::from_point(start);
-                    rect.include(p.raw);
-                    let crossing = p.raw.x < start.x;
-                    let filter = ed.prefs.pick_filter;
-                    // Points without edges: every point in the box (a box otherwise takes
-                    // curves, and only standalone points).
-                    let found: Vec<EntityId> = if !filter.geometry() && !filter.blocks() {
-                        Vec::new()
-                    } else if filter.has(crate::editor::PickKind::Points)
-                        && !filter.has(crate::editor::PickKind::Edges)
-                    {
-                        ed.index
-                            .query(rect)
-                            .filter(|id| {
-                                matches!(ed.index.shape(*id), Some(Shape::Point(q))
-                                        if q.x >= rect.min.x && q.x <= rect.max.x
-                                            && q.y >= rect.min.y && q.y <= rect.max.y)
-                                    && ed.pickable(*id, &hidden)
-                                    && !ed.end_unseen(&ends, *id)
-                            })
-                            .collect()
-                    } else {
-                        ed.index
-                            .select_in_rect(&rect, crossing)
-                            .into_iter()
-                            .filter(|id| ed.pickable(*id, &hidden) && !ed.end_unseen(&ends, *id))
-                            .collect()
-                    };
-                    let mode = BoxMode::of(mods);
-                    let toggle = mode == BoxMode::Toggle;
-                    // A box picks no active element (none was picked last).
-                    ed.set_active(None);
-                    if mode == BoxMode::Replace {
-                        ed.set_picked_seg(None);
-                        ed.selection.clear();
-                        ed.selected_instances.clear();
-                        ed.selected_texts.clear();
-                        ed.selected_fills.clear();
-                        ed.selected_region = None;
-                        ed.selected_annotation = None;
-                        ed.annotation_picks.clear();
-                    }
-                    let mut any = !found.is_empty();
-                    // (Inside a group or block open for editing, only what's in it: no copies
-                    // or texts, its own fills.)
-                    let scoped = ed.edit_scope().is_some();
-                    if filter.blocks() && !scoped {
-                        let copies = ed.instances_in(&rect, crossing);
-                        any |= !copies.is_empty();
-                        if toggle {
-                            toggle_each(&mut ed.selected_instances, copies);
-                        } else {
-                            ed.selected_instances.extend(copies);
-                        }
-                    }
-                    let mut fills = Vec::new();
-                    if filter.fills() {
-                        fills = ed.fills_in(&rect, crossing);
-                        fills.retain(|f| ed.fill_in_scope(*f));
-                        any |= !fills.is_empty();
-                    }
-                    if toggle {
-                        ed.toggle_in_box(found, fills);
-                    } else {
-                        ed.selection.extend(found);
-                        ed.expand_groups();
-                        ed.selected_fills.extend(fills);
-                    }
-                    if filter.texts() && !scoped {
-                        let texts = ed.texts_in(&rect, crossing);
-                        any |= !texts.is_empty();
-                        if toggle {
-                            toggle_each(&mut ed.selected_texts, texts);
-                        } else {
-                            ed.selected_texts.extend(texts);
-                        }
-                    }
-                    if !any && !filter.is_all() {
-                        filtered_out_box(ed, rect, crossing);
-                    }
-                    // Dimensions and annotations are laid out on screen: the app picks them.
-                    ed.out.box_pick = Some(crate::picks::BoxPick {
-                        rect,
-                        crossing,
-                        mode,
-                    });
-                }
-                Some(SelectDrag::Radius { .. }) => {
-                    ed.commit("Resize circle");
-                }
-                Some(SelectDrag::Offset { .. } | SelectDrag::OffsetSides { .. }) => {
-                    ed.commit("Change offset");
-                }
-                Some(SelectDrag::Scale {
-                    frame,
-                    points,
-                    applied,
-                    ..
-                }) => {
-                    ed.region_motion = None;
-                    // Applied again in one step from the original geometry.
-                    ed.doc.rollback();
-                    if let Some((anchor, scale, dims)) =
-                        applied.filter(|(_, s, _)| *s != DVec2::ONE)
-                    {
-                        ed.doc.begin();
-                        if ed.scale_geometry(&frame.ids, &points, anchor, scale, dims) {
-                            if let Some(seed) = &mut ed.selected_region {
-                                *seed = anchor + (*seed - anchor) * scale;
-                            }
-                            // Dimensions held it all at its size: say so, and how to scale
-                            // them with it, rather than seem to do nothing.
-                            let held = !dims
-                                && ed.bounds_of(&frame.ids).is_some_and(|after| {
-                                    let (was, now) = (
-                                        frame.bounds.max - frame.bounds.min,
-                                        after.max - after.min,
-                                    );
-                                    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.max(1.0);
-                                    (scale.x == 1.0 || same(was.x, now.x))
-                                        && (scale.y == 1.0 || same(was.y, now.y))
-                                });
-                            if held {
-                                ed.doc.rollback();
-                                ed.out.notice = Some(
-                                    "Its size is held by a dimension: hold Alt while you scale \
-                                     to change the dimension too, or edit its value"
-                                        .into(),
-                                );
-                            } else {
-                                ed.commit("Scale");
-                            }
-                        } else {
-                            ed.doc.rollback();
-                            ed.out.notice = Some("Can't scale that far".into());
-                        }
-                    }
-                    ed.sync();
-                }
-                Some(SelectDrag::Fillet { .. }) => {
-                    ed.commit("Fillet radius");
-                }
-                Some(SelectDrag::Opening { .. }) => {
-                    ed.commit("Move opening");
-                }
-                Some(SelectDrag::Text { .. }) => {
-                    ed.commit("Move text");
-                }
-                None => {}
-            },
+            }
+            None => {}
+        }
+    }
+
+    /// The button was let go of a drag that isn't a move of the selection.
+    fn drag_end(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
+        match self.drag.take() {
+            Some(SelectDrag::Box { start, .. }) => box_pick(ed, start, p, mods),
+            Some(SelectDrag::Radius { .. }) => {
+                ed.commit("Resize circle");
+            }
+            Some(SelectDrag::Offset { .. } | SelectDrag::OffsetSides { .. }) => {
+                ed.commit("Change offset");
+            }
+            Some(SelectDrag::Scale {
+                frame,
+                points,
+                applied,
+                ..
+            }) => end_scale(ed, &frame, &points, applied),
+            Some(SelectDrag::Fillet { .. }) => {
+                ed.commit("Fillet radius");
+            }
+            Some(SelectDrag::Opening { .. }) => {
+                ed.commit("Move opening");
+            }
+            Some(SelectDrag::Text { .. }) => {
+                ed.commit("Move text");
+            }
+            None => {}
         }
     }
 
@@ -1657,6 +1426,418 @@ impl SelectTool {
             _ => false,
         }
     }
+}
+
+/// No Shift and no Ctrl: a plain click or drag, which picks afresh.
+fn is_plain(mods: Modifiers) -> bool {
+    !mods.shift && !mods.command
+}
+
+/// A click on `item` with `mods`: Ctrl adds it or takes it away, Shift adds it, and a plain
+/// click leaves it the only one in `picked`. True for the plain click, which lets go of other
+/// kinds of pick too (each caller its own).
+fn click_one<T: Ord>(picked: &mut BTreeSet<T>, item: T, mods: Modifiers) -> bool {
+    if mods.command {
+        toggle_each(picked, [item]);
+        false
+    } else if mods.shift {
+        picked.insert(item);
+        false
+    } else {
+        *picked = [item].into();
+        true
+    }
+}
+
+// What each way of picking afresh lets go of. They differ, and each is kept as it was: the
+// doc comments say what stays picked.
+
+/// Esc with something picked: every kind of pick is let go.
+fn clear_all_picks(ed: &mut Editor) {
+    ed.selected_texts.clear();
+    ed.selected_annotation = None;
+    ed.annotation_picks.clear();
+    ed.selected_instances.clear();
+    ed.selection.clear();
+    ed.selected_midpoints.clear();
+    ed.selected_region = None;
+    ed.selected_fills.clear();
+}
+
+/// A plain click on a chain highlighted by Tab. Texts, midpoints and annotations stay picked.
+fn clear_for_chain_click(ed: &mut Editor) {
+    ed.set_picked_seg(None);
+    ed.selection.clear();
+    ed.selected_fills.clear();
+    ed.selected_instances.clear();
+    ed.selected_region = None;
+}
+
+/// A plain drag from a curve or point that wasn't picked. Fills, a picked area and midpoints
+/// stay picked.
+fn clear_for_entity_drag(ed: &mut Editor) {
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_texts.clear();
+    ed.selected_annotation = None;
+    ed.annotation_picks.clear();
+}
+
+/// A plain drag from a sketch text that wasn't picked. A picked area and midpoints stay
+/// picked.
+fn clear_for_text_drag(ed: &mut Editor) {
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_fills.clear();
+    ed.selected_texts.clear();
+    ed.selected_annotation = None;
+    ed.annotation_picks.clear();
+}
+
+/// A plain drag from a copy of a block that wasn't picked. Texts, annotations, a picked area
+/// and midpoints stay picked.
+fn clear_for_copy_drag(ed: &mut Editor) {
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_fills.clear();
+}
+
+/// A plain selection box. Midpoints stay picked.
+fn clear_for_box(ed: &mut Editor) {
+    ed.set_picked_seg(None);
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_texts.clear();
+    ed.selected_fills.clear();
+    ed.selected_region = None;
+    ed.selected_annotation = None;
+    ed.annotation_picks.clear();
+}
+
+/// A plain click on a sketch text (midpoints and annotations were let go before it).
+fn clear_for_text_click(ed: &mut Editor) {
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_fills.clear();
+    ed.selected_region = None;
+}
+
+/// A plain click on a copy of a block (midpoints, annotations and texts were let go before
+/// it).
+fn clear_for_copy_click(ed: &mut Editor) {
+    ed.selection.clear();
+    ed.selected_fills.clear();
+    ed.selected_region = None;
+}
+
+/// A plain click that picks a set of curves by a fill (a wall's poché, a grouped shape):
+/// the fills and the area picked are let go (the other kinds were before it).
+fn clear_fills_and_region(ed: &mut Editor) {
+    ed.selected_fills.clear();
+    ed.selected_region = None;
+}
+
+/// Pick the shape of `fill` alone among fills and curves: the fill and its `outline`.
+fn pick_shape(ed: &mut Editor, fill: drift_core::FillId, outline: Vec<EntityId>) {
+    ed.selected_fills = [fill].into();
+    ed.selection = outline.into_iter().collect();
+    ed.selected_region = None;
+}
+
+/// A click with no move under way.
+fn click(ed: &mut Editor, p: &Pointer, mods: Modifiers) {
+    // A plain click picks afresh: the active element is the one it picks, if any.
+    let plain = is_plain(mods);
+    if plain {
+        ed.set_active(None);
+    }
+    if click_chain(ed, mods) {
+        return;
+    }
+    // A picked opening's flip arrow: flip it.
+    if let Some((o, flip)) = ed.opening_arrow_at(p.raw, p.tolerance) {
+        ed.flip_openings(&[o], flip);
+        return;
+    }
+    if plain {
+        ed.set_picked_seg(None);
+    }
+    let target = click_target(ed, p, mods);
+    click_pick(ed, p, mods, target);
+    if target.is_none() && ed.selected_region.is_none() {
+        filtered_out_click(ed, p);
+    }
+}
+
+/// A chain highlighted by Tab: the click picks it (Shift adds it, Ctrl takes it away). True
+/// when the click was on it. (The highlight ends with any click.)
+fn click_chain(ed: &mut Editor, mods: Modifiers) -> bool {
+    let Some((_, set)) = ed.chain_preview.take() else {
+        return false;
+    };
+    if !ed.hovered.is_some_and(|h| set.contains(&h)) {
+        return false;
+    }
+    if mods.command {
+        ed.selection.retain(|id| !set.contains(id));
+    } else {
+        if !mods.shift {
+            clear_for_chain_click(ed);
+        }
+        ed.selection.extend(set);
+        ed.expand_groups();
+    }
+    true
+}
+
+/// Double-click a group's member to edit inside the group.
+fn double_click_input(ed: &mut Editor, p: &Pointer) {
+    // The double-click's second click went on to the next thing under the
+    // pointer: back to what the first picked, which the double-click acts on.
+    ed.pick_cycle.forget_if_changed(ed.doc.revision());
+    if let Some((k, spot)) = ed.pick_cycle.step_back() {
+        let target = candidates_at(ed, &p.at(spot)).get(k).copied();
+        ed.set_active(None);
+        ed.set_picked_seg(None);
+        click_pick(ed, p, Modifiers::default(), target);
+        if let Some((step, Some(len))) = ed.pick_cycle.position() {
+            ed.out.inform(crate::pick_cycle::cycle_status(step, len));
+        }
+    }
+    double_click(ed, p);
+    // (A group or block may have opened: what's under the pointer changes.)
+    ed.pick_cycle.reset();
+}
+
+/// An opening dragged along its wall: `press` is where the press was along its segment,
+/// `from` where its first jamb was then.
+fn drag_opening(ed: &mut Editor, p: &Pointer, o: drift_core::OpeningId, press: f64, from: f64) {
+    if let Some(host) = ed
+        .doc
+        .opening(o)
+        .and_then(|op| ed.opening_host(op.wall, op.seg))
+    {
+        let mut u0 = from + host.seg.param(p.raw) - press;
+        // Centred, when near it.
+        for snap in ed.opening_snaps(o) {
+            if (u0 - snap).abs() <= 2.0 * p.tolerance {
+                u0 = snap;
+            }
+        }
+        ed.slide_opening(o, u0);
+    }
+}
+
+/// A transform handle dragged: the geometry scales to the pointer, from the original each
+/// time (`applied` is the scale in force).
+fn drag_scale(
+    ed: &mut Editor,
+    p: &Pointer,
+    frame: &crate::transform::TransformBox,
+    points: &BTreeSet<EntityId>,
+    handle: (i8, i8),
+    press: DVec2,
+    applied: &mut Option<(DVec2, DVec2, bool)>,
+) {
+    // Shift keeps the shape, Ctrl scales about the middle, Alt scales the
+    // dimensions too (each as far as the stretch runs along it).
+    let dims = p.alt;
+    let anchor = frame.anchor(handle.0, handle.1, p.command);
+    let keep_shape = p.shift || frame.uniform;
+    let mut scale = crate::transform::scale_for(handle, anchor, press, p.raw, keep_shape);
+    if dims && p.round_scale {
+        // Round sizes, in steps that suit the zoom (as fillets are sized).
+        let step = super::corners::round_step(p.tolerance * 1.5, p.units.length.is_metric());
+        let size = frame.bounds.max - frame.bounds.min;
+        scale = crate::transform::round_scale(scale, handle, size, step, keep_shape);
+    }
+    let wanted = Some((anchor, scale, dims));
+    if wanted != *applied {
+        ed.doc.rollback();
+        ed.doc.begin();
+        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims) {
+            *applied = wanted;
+        } else {
+            // Impossible: stay at the last scale that worked.
+            ed.doc.rollback();
+            ed.doc.begin();
+            if let Some((a, s, d)) = *applied {
+                ed.scale_geometry(&frame.ids, points, a, s, d);
+            }
+        }
+        ed.region_motion =
+            applied.map(|(anchor, scale, _)| crate::editor::RegionMotion::Scale { anchor, scale });
+        ed.sync();
+    }
+}
+
+/// A fillet's arc dragged: it is re-sized in place.
+fn drag_fillet(ed: &mut Editor, p: &Pointer, arc: EntityId) {
+    if let Some(f) = ed.fillet_at(arc) {
+        let (half, room) = f.half_angle_and_room();
+        let free = Pointer {
+            alt: p.alt,
+            units: p.units,
+            ..Pointer::new(p.raw, p.tolerance)
+        };
+        if let Some(r) = super::corners::fillet_radius_at(f.corner, half, room, &free)
+            && (r - f.radius).abs() > 1e-9
+        {
+            ed.drag_fillet(arc, r);
+        }
+    }
+}
+
+/// The distance a drag of an offset gives for the pointer's `d`: in round steps for the zoom
+/// and the drawing's units, as a fillet drag; with Alt, freely (as precise as lengths show).
+fn offset_drag_distance(ed: &Editor, p: &Pointer, d: f64) -> f64 {
+    if p.alt {
+        ed.shown_length(d)
+    } else {
+        let metric = ed.doc.units().length.is_metric();
+        let step = super::corners::round_step(p.tolerance * 1.5, metric);
+        ((d / step).round() * step).max(step)
+    }
+}
+
+/// The curves and points a selection box takes, by the Selection filter.
+fn box_found(ed: &Editor, rect: &Bounds, crossing: bool) -> Vec<EntityId> {
+    let hidden = ed.hidden_handles();
+    // (No centre that isn't drawn, #259.)
+    let ends = ed.shown_ends();
+    let filter = ed.prefs.pick_filter;
+    // Points without edges: every point in the box (a box otherwise takes
+    // curves, and only standalone points).
+    if !filter.geometry() && !filter.blocks() {
+        Vec::new()
+    } else if filter.has(crate::editor::PickKind::Points)
+        && !filter.has(crate::editor::PickKind::Edges)
+    {
+        ed.index
+            .query(*rect)
+            .filter(|id| {
+                matches!(ed.index.shape(*id), Some(Shape::Point(q))
+                        if q.x >= rect.min.x && q.x <= rect.max.x
+                            && q.y >= rect.min.y && q.y <= rect.max.y)
+                    && ed.pickable(*id, &hidden)
+                    && !ed.end_unseen(&ends, *id)
+            })
+            .collect()
+    } else {
+        ed.index
+            .select_in_rect(rect, crossing)
+            .into_iter()
+            .filter(|id| ed.pickable(*id, &hidden) && !ed.end_unseen(&ends, *id))
+            .collect()
+    }
+}
+
+/// A selection box from `start` let go at `p`: what's in it is picked, added (Shift) or
+/// toggled (Ctrl).
+fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
+    let mut rect = Bounds::from_point(start);
+    rect.include(p.raw);
+    let crossing = p.raw.x < start.x;
+    let filter = ed.prefs.pick_filter;
+    let found = box_found(ed, &rect, crossing);
+    let mode = BoxMode::of(mods);
+    let toggle = mode == BoxMode::Toggle;
+    // A box picks no active element (none was picked last).
+    ed.set_active(None);
+    if mode == BoxMode::Replace {
+        clear_for_box(ed);
+    }
+    let mut any = !found.is_empty();
+    // (Inside a group or block open for editing, only what's in it: no copies
+    // or texts, its own fills.)
+    let scoped = ed.edit_scope().is_some();
+    if filter.blocks() && !scoped {
+        let copies = ed.instances_in(&rect, crossing);
+        any |= !copies.is_empty();
+        if toggle {
+            toggle_each(&mut ed.selected_instances, copies);
+        } else {
+            ed.selected_instances.extend(copies);
+        }
+    }
+    let mut fills = Vec::new();
+    if filter.fills() {
+        fills = ed.fills_in(&rect, crossing);
+        fills.retain(|f| ed.fill_in_scope(*f));
+        any |= !fills.is_empty();
+    }
+    if toggle {
+        ed.toggle_in_box(found, fills);
+    } else {
+        ed.selection.extend(found);
+        ed.expand_groups();
+        ed.selected_fills.extend(fills);
+    }
+    if filter.texts() && !scoped {
+        let texts = ed.texts_in(&rect, crossing);
+        any |= !texts.is_empty();
+        if toggle {
+            toggle_each(&mut ed.selected_texts, texts);
+        } else {
+            ed.selected_texts.extend(texts);
+        }
+    }
+    if !any && !filter.is_all() {
+        filtered_out_box(ed, rect, crossing);
+    }
+    // Dimensions and annotations are laid out on screen: the app picks them.
+    ed.out.box_pick = Some(crate::picks::BoxPick {
+        rect,
+        crossing,
+        mode,
+    });
+}
+
+/// A transform handle let go: the scale `applied` last is applied again in one step from
+/// the original geometry.
+fn end_scale(
+    ed: &mut Editor,
+    frame: &crate::transform::TransformBox,
+    points: &BTreeSet<EntityId>,
+    applied: Option<(DVec2, DVec2, bool)>,
+) {
+    ed.region_motion = None;
+    // Applied again in one step from the original geometry.
+    ed.doc.rollback();
+    if let Some((anchor, scale, dims)) = applied.filter(|(_, s, _)| *s != DVec2::ONE) {
+        ed.doc.begin();
+        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims) {
+            if let Some(seed) = &mut ed.selected_region {
+                *seed = anchor + (*seed - anchor) * scale;
+            }
+            // Dimensions held it all at its size: say so, and how to scale
+            // them with it, rather than seem to do nothing.
+            if !dims && scale_held(ed, frame, scale) {
+                ed.doc.rollback();
+                ed.out.notice = Some(
+                    "Its size is held by a dimension: hold Alt while you scale \
+                     to change the dimension too, or edit its value"
+                        .into(),
+                );
+            } else {
+                ed.commit("Scale");
+            }
+        } else {
+            ed.doc.rollback();
+            ed.out.notice = Some("Can't scale that far".into());
+        }
+    }
+    ed.sync();
+}
+
+/// Whether what `frame` is around is still the size it was, along every axis `scale`
+/// changes.
+fn scale_held(ed: &Editor, frame: &crate::transform::TransformBox, scale: DVec2) -> bool {
+    ed.bounds_of(&frame.ids).is_some_and(|after| {
+        let (was, now) = (frame.bounds.max - frame.bounds.min, after.max - after.min);
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.max(1.0);
+        (scale.x == 1.0 || same(was.x, now.x)) && (scale.y == 1.0 || same(was.y, now.y))
+    })
 }
 
 /// The active element a click on `id` makes (#333): `id` itself, unless the click picks a
@@ -1766,22 +1947,18 @@ fn click_target(ed: &mut Editor, p: &Pointer, mods: Modifiers) -> Option<Pick> {
 }
 
 /// Pick `target` (or what's there for an empty area at `p`), as a click with `mods` does.
+///
+/// The order matters: each kind of pick is tried in turn, and a plain click lets go of a
+/// kind only once the click has turned out not to be on one of the kinds before it.
 fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick>) {
+    let plain = is_plain(mods);
     if let Some(line) = target.and_then(Pick::midpoint) {
-        if mods.command {
-            if !ed.selected_midpoints.remove(&line) {
-                ed.selected_midpoints.insert(line);
-            }
-        } else {
-            if !mods.shift {
-                ed.selection.clear();
-                ed.selected_midpoints.clear();
-            }
-            ed.selected_midpoints.insert(line);
+        if click_one(&mut ed.selected_midpoints, line, mods) {
+            ed.selection.clear();
         }
         return;
     }
-    if !mods.shift && !mods.command {
+    if plain {
         ed.selected_midpoints.clear();
         // (A click on a dimension or annotation is the app's: this one is off
         // them.)
@@ -1794,43 +1971,24 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     let filter = ed.prefs.pick_filter;
     // Sketch text (anywhere in its box): Shift adds it, Ctrl adds or takes it away.
     if let Some(t) = target.and_then(Pick::text) {
-        if mods.command {
-            if !ed.selected_texts.remove(&t) {
-                ed.selected_texts.insert(t);
-            }
-        } else if mods.shift {
-            ed.selected_texts.insert(t);
-        } else {
-            ed.selected_texts = [t].into();
-            ed.selection.clear();
-            ed.selected_instances.clear();
-            ed.selected_fills.clear();
-            ed.selected_region = None;
+        if click_one(&mut ed.selected_texts, t, mods) {
+            clear_for_text_click(ed);
         }
         return;
     }
-    if !mods.shift && !mods.command {
+    if plain {
         ed.selected_texts.clear();
     }
     // A copy of a block (on its curves, or inside it).
     // (Only outside a group or block open for editing: inside one, nothing
     // outside it is hit, and only Esc or Finish editing leaves it.)
     if let Some(c) = target.and_then(Pick::copy) {
-        if mods.command {
-            if !ed.selected_instances.remove(&c) {
-                ed.selected_instances.insert(c);
-            }
-        } else if mods.shift {
-            ed.selected_instances.insert(c);
-        } else {
-            ed.selected_instances = [c].into();
-            ed.selection.clear();
-            ed.selected_fills.clear();
-            ed.selected_region = None;
+        if click_one(&mut ed.selected_instances, c, mods) {
+            clear_for_copy_click(ed);
         }
         return;
     }
-    if !mods.shift && !mods.command {
+    if plain {
         ed.selected_instances.clear();
     }
     // Clicking inside a fill (not on a curve) picks the fill: a shape's fill picks
@@ -1841,33 +1999,13 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     if let Some(Pick::Wall(w, _)) = target
         && !ed.wall_curves(w).is_empty()
     {
-        let set = ed.build_picks(crate::build::BuildObject::Wall(w));
-        if mods.command && ed.wall_picked(w) {
-            ed.selection.retain(|e| !set.contains(e));
-            ed.sync_group_fills();
-            return;
-        }
-        // (Of that wall, where another's poché is as near.)
-        ed.set_picked_seg_near(w, p.raw);
-        if mods.shift || mods.command {
-            ed.selection.extend(set);
-        } else {
-            ed.selection = set;
-            ed.selected_fills.clear();
-            ed.selected_region = None;
-            // The segment clicked is the active one.
-            let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
-            let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
-            ed.set_active(curve);
-        }
-        ed.sync_group_fills();
+        click_wall_poche(ed, p, mods, w);
         return;
     }
     // Alt-click inside a shape (not in a closed group): its fill alone, to align
     // its pattern without the transform handles.
     if mods.alt
-        && !mods.shift
-        && !mods.command
+        && plain
         && let Some(f) = fill
         && ed.fill_group(f).is_none()
         && ed.shape_outline(f).is_some()
@@ -1875,56 +2013,15 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         ed.pick_fill_alone(f);
         return;
     }
-    // A shape in a group (not the open one) picks the whole group, as a click on
-    // its outline does.
-    if let Some(f) = fill
-        && ed.fill_group(f).is_some()
-        && let Some(&first) = ed.shape_outline(f).as_ref().and_then(|o| o.first())
-    {
-        let set = ed.pick_set(first);
-        if mods.command && ed.selection.contains(&first) {
-            ed.selection.retain(|e| !set.contains(e));
-        } else if mods.shift || mods.command {
-            ed.selection.extend(set);
-        } else {
-            ed.selection = set;
-            ed.selected_fills.clear();
-            ed.selected_region = None;
-        }
-        ed.sync_group_fills();
-        return;
-    }
-    // (With edges filtered out, the fill alone.)
-    let outline = fill
-        .filter(|_| filter.has(crate::editor::PickKind::Edges))
-        .and_then(|f| ed.shape_outline(f))
-        .unwrap_or_default();
     match fill {
-        Some(f) if mods.command => {
-            if ed.selected_fills.remove(&f) {
-                for c in &outline {
-                    ed.selection.remove(c);
-                }
-            } else {
-                ed.selected_fills.insert(f);
-                ed.selection.extend(outline);
-            }
-        }
-        Some(f) if mods.shift => {
-            ed.selected_fills.insert(f);
-            ed.selection.extend(outline);
-        }
         Some(f) => {
-            ed.selected_fills = [f].into();
-            ed.selection = outline.into_iter().collect();
-            ed.selected_region = None;
+            if !click_grouped_shape(ed, f, mods) {
+                click_fill(ed, f, mods);
+            }
             return;
         }
-        None if !mods.shift && !mods.command => ed.selected_fills.clear(),
+        None if plain => ed.selected_fills.clear(),
         None => {}
-    }
-    if fill.is_some() {
-        return;
     }
     ed.selected_region = match hit {
         // (A filled area was picked as its fill above: with areas picked only
@@ -1936,54 +2033,130 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         _ => None,
     };
     match hit {
-        Some(id) => {
-            // (A wall's or an opening's part picks it all, a curve of a wall's centreline
-            // too.)
-            let set = match whole.map(|w| ed.picked_by(w)) {
-                Some(set) if !set.is_empty() => set,
-                _ => ed.pick_set(id),
-            };
-            let picked = match whole {
-                Some(BuildHit::Wall { wall, .. }) => ed.wall_picked(wall),
-                _ => ed.selection.contains(&id),
-            };
-            if mods.command && picked {
-                ed.selection.retain(|e| !set.contains(e));
-            } else {
-                // (Shift-click of an element already picked makes it the active one; a
-                // wall's segment clicked on its centreline is, as in its poché.)
-                let plain = !mods.shift && !mods.command;
-                let alone = set.len() == 1 && set.contains(&id);
-                let centre = whole.is_some_and(|w| w.centre().is_some());
-                if plain {
-                    ed.selection = set;
-                } else {
-                    ed.selection.extend(set);
-                }
-                ed.set_active((alone || plain && centre).then_some(id));
-                if whole.is_some_and(|w| matches!(w, BuildHit::Wall { .. })) {
-                    ed.set_picked_seg(whole);
-                }
-            }
-        }
-        // Inside a closed area (with no fill): its outline curves.
-        None => {
-            let curves: Vec<EntityId> = match ed.region() {
-                Some(r) => ed
-                    .region_curves(&r)
-                    .into_iter()
-                    .filter(|id| !ed.is_locked(*id))
-                    .collect(),
-                None => Vec::new(),
-            };
-            if !mods.shift && !mods.command {
-                ed.selection.clear();
-            }
-            ed.selection.extend(curves);
-            ed.expand_groups();
-        }
+        Some(id) => click_entity(ed, id, whole, mods),
+        None => click_area(ed, mods),
     }
     ed.sync_group_fills();
+}
+
+/// A click inside the poché of wall `w`: the wall.
+fn click_wall_poche(ed: &mut Editor, p: &Pointer, mods: Modifiers, w: drift_core::WallId) {
+    let set = ed.build_picks(crate::build::BuildObject::Wall(w));
+    if mods.command && ed.wall_picked(w) {
+        ed.selection.retain(|e| !set.contains(e));
+        ed.sync_group_fills();
+        return;
+    }
+    // (Of that wall, where another's poché is as near.)
+    ed.set_picked_seg_near(w, p.raw);
+    if mods.shift || mods.command {
+        ed.selection.extend(set);
+    } else {
+        ed.selection = set;
+        clear_fills_and_region(ed);
+        // The segment clicked is the active one.
+        let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
+        let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
+        ed.set_active(curve);
+    }
+    ed.sync_group_fills();
+}
+
+/// A click inside the fill `f` of a shape in a group (not the open one): it picks the whole
+/// group, as a click on its outline does. False when `f` isn't such a shape's.
+fn click_grouped_shape(ed: &mut Editor, f: drift_core::FillId, mods: Modifiers) -> bool {
+    if ed.fill_group(f).is_none() {
+        return false;
+    }
+    let Some(&first) = ed.shape_outline(f).as_ref().and_then(|o| o.first()) else {
+        return false;
+    };
+    let set = ed.pick_set(first);
+    if mods.command && ed.selection.contains(&first) {
+        ed.selection.retain(|e| !set.contains(e));
+    } else if mods.shift || mods.command {
+        ed.selection.extend(set);
+    } else {
+        ed.selection = set;
+        clear_fills_and_region(ed);
+    }
+    ed.sync_group_fills();
+    true
+}
+
+/// A click inside the fill `f` (not a grouped shape's): the fill, and a shape's outline
+/// with it.
+fn click_fill(ed: &mut Editor, f: drift_core::FillId, mods: Modifiers) {
+    // (With edges filtered out, the fill alone.)
+    let outline = if ed.prefs.pick_filter.has(crate::editor::PickKind::Edges) {
+        ed.shape_outline(f).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if mods.command {
+        if ed.selected_fills.remove(&f) {
+            for c in &outline {
+                ed.selection.remove(c);
+            }
+        } else {
+            ed.selected_fills.insert(f);
+            ed.selection.extend(outline);
+        }
+    } else if mods.shift {
+        ed.selected_fills.insert(f);
+        ed.selection.extend(outline);
+    } else {
+        pick_shape(ed, f, outline);
+    }
+}
+
+/// A click on the curve or point `id` (`whole`: the wall or opening it picks whole).
+fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Modifiers) {
+    // (A wall's or an opening's part picks it all, a curve of a wall's centreline
+    // too.)
+    let set = match whole.map(|w| ed.picked_by(w)) {
+        Some(set) if !set.is_empty() => set,
+        _ => ed.pick_set(id),
+    };
+    let picked = match whole {
+        Some(BuildHit::Wall { wall, .. }) => ed.wall_picked(wall),
+        _ => ed.selection.contains(&id),
+    };
+    if mods.command && picked {
+        ed.selection.retain(|e| !set.contains(e));
+    } else {
+        // (Shift-click of an element already picked makes it the active one; a
+        // wall's segment clicked on its centreline is, as in its poché.)
+        let plain = is_plain(mods);
+        let alone = set.len() == 1 && set.contains(&id);
+        let centre = whole.is_some_and(|w| w.centre().is_some());
+        if plain {
+            ed.selection = set;
+        } else {
+            ed.selection.extend(set);
+        }
+        ed.set_active((alone || plain && centre).then_some(id));
+        if whole.is_some_and(|w| matches!(w, BuildHit::Wall { .. })) {
+            ed.set_picked_seg(whole);
+        }
+    }
+}
+
+/// A click on nothing, inside a closed area (with no fill): its outline curves.
+fn click_area(ed: &mut Editor, mods: Modifiers) {
+    let curves: Vec<EntityId> = match ed.region() {
+        Some(r) => ed
+            .region_curves(&r)
+            .into_iter()
+            .filter(|id| !ed.is_locked(*id))
+            .collect(),
+        None => Vec::new(),
+    };
+    if is_plain(mods) {
+        ed.selection.clear();
+    }
+    ed.selection.extend(curves);
+    ed.expand_groups();
 }
 
 /// A double-click: into a group or block, or typing into text.
@@ -2011,9 +2184,7 @@ fn double_click(ed: &mut Editor, p: &Pointer) {
                 match ed.fill_group(f) {
                     Some(g) => {
                         ed.open_group = Some(g);
-                        ed.selected_fills = [f].into();
-                        ed.selection = outline.into_iter().collect();
-                        ed.selected_region = None;
+                        pick_shape(ed, f, outline);
                     }
                     None => ed.pick_fill_alone(f),
                 }

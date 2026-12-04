@@ -74,24 +74,7 @@ impl WallTool {
 
     /// Where the next corner goes: typed length/angle from the last corner, else the pointer.
     fn target(&self, p: &Pointer) -> DVec2 {
-        let Some(last) = self.last() else {
-            return typed_point(self.typed, p);
-        };
-        if !any_typed(self.typed) {
-            return p.pos();
-        }
-        let d = p.pos() - last;
-        let len = self.typed[0].unwrap_or(d.length());
-        let dir = match (self.typed[1], self.lock) {
-            (Some(degrees), _) => exact_direction(degrees),
-            (None, Some(axis)) => {
-                let u = axis.dir();
-                if d.dot(u) < 0.0 { -u } else { u }
-            }
-            (None, None) if d.length() > 0.0 => d.normalize(),
-            (None, None) => DVec2::X,
-        };
-        last + dir * len
+        chain_target(self.last(), self.typed, self.lock, p)
     }
 
     /// What the pointer is on: a wall's centreline point (an L or n-way join), another wall

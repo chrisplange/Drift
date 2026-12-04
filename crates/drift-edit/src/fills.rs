@@ -258,7 +258,7 @@ fn anchor(shape: &Shape) -> DVec2 {
 }
 
 /// Whether `now` is `was` moved by `by` (to rounding), turned or reshaped in no way.
-fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
+pub(crate) fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
     let near = |a: DVec2, b: DVec2| {
         let e = a + by - b;
         e.x.abs().max(e.y.abs()) <= 1e-9 * (1.0 + a.x.abs().max(a.y.abs()) + by.length())
@@ -2391,9 +2391,7 @@ impl Editor {
             })
             .filter_map(|e| self.doc.shape(e))
             .map(|s| s.bounds())
-            .any(|s| {
-                s.min.x >= b.min.x && s.min.y >= b.min.y && s.max.x <= b.max.x && s.max.y <= b.max.y
-            })
+            .any(|s| b.contains(&s))
     }
 
     /// The area a shape's fill takes when an edit cut the shape's outline (`curves`, sorted)
@@ -2692,13 +2690,9 @@ impl Editor {
                         .is_some_and(|l| l.visible && !l.locked)
             })
             .filter(|(id, f)| {
-                let inside = shapes.get(id).is_some_and(|s| {
-                    let b = &s.region.bounds;
-                    b.min.x >= rect.min.x
-                        && b.min.y >= rect.min.y
-                        && b.max.x <= rect.max.x
-                        && b.max.y <= rect.max.y
-                });
+                let inside = shapes
+                    .get(id)
+                    .is_some_and(|s| rect.contains(&s.region.bounds));
                 inside || f.boundary.iter().any(|c| touched.contains(c))
             })
             .map(|(id, _)| id)
@@ -3721,6 +3715,7 @@ pub struct FillGraphics {
     pub groups: Vec<FillGroup>,
 }
 
+#[cfg(test)]
 impl FillGraphics {
     /// Every fill's triangles, in draw order.
     pub fn meshes(&self) -> Vec<FillMesh> {

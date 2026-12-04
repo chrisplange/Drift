@@ -687,6 +687,19 @@ impl Editor {
         (self.doc.group(g)?.members == self.selection).then_some(g)
     }
 
+    /// The points that define the curves among `ids` (a point among them is left out unless
+    /// one of those curves uses it).
+    pub(crate) fn points_of_curves<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a EntityId>,
+    ) -> BTreeSet<EntityId> {
+        self.doc.defining_points(
+            ids.into_iter()
+                .copied()
+                .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
+        )
+    }
+
     /// Group the selection (Ctrl/⌘+G). Curves' own points aren't members: the curves carry
     /// them.
     pub fn make_group(&mut self) -> Option<drift_core::GroupId> {
@@ -696,12 +709,7 @@ impl Editor {
             self.out.notice = Some("Finish editing the block to group what's in it".into());
             return None;
         }
-        let referenced = self.doc.defining_points(
-            self.selection
-                .iter()
-                .copied()
-                .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
-        );
+        let referenced = self.points_of_curves(&self.selection);
         let members: BTreeSet<EntityId> = self
             .selection
             .iter()

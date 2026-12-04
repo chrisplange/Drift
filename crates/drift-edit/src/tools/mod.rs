@@ -12,6 +12,10 @@ use drift_core::{
 };
 use drift_solver::Param;
 
+// Typed angles go through `exact_rotor`: exact for multiples of 90°, where `cos`/`sin` would
+// leave ~1e-16 residue that the solver would then spread onto already-placed points.
+use drift_core::blocks::exact_rotor;
+
 use crate::editor::{Anchor, EditError, Editor, Guide, GuideKind, Pointer};
 
 #[cfg(test)]
@@ -919,10 +923,33 @@ fn holds_as_drawn(ed: &Editor, relation: ConstraintId) -> bool {
     drift_solver::meets_within(&ed.doc, &scope, &relations, lowering.as_deref(), None)
 }
 
-/// Unit vector at `degrees`, exact for multiples of 90° (where `cos`/`sin` would leave ~1e-16
-/// residue that the solver would then spread onto already-placed points).
-fn exact_direction(degrees: f64) -> DVec2 {
-    drift_core::blocks::exact_rotor(degrees)
+/// Where a chain's next point goes (Line, Wall): typed length/angle from the `last` point,
+/// else the pointer. `lock` is the axis the segment is locked to.
+fn chain_target(
+    last: Option<DVec2>,
+    typed: [Option<f64>; 2],
+    lock: Option<Axis>,
+    p: &Pointer,
+) -> DVec2 {
+    let Some(last) = last else {
+        return typed_point(typed, p);
+    };
+    if !any_typed(typed) {
+        return p.pos();
+    }
+    let d = p.pos() - last;
+    let len = typed[0].unwrap_or(d.length());
+    let dir = match (typed[1], lock) {
+        (Some(degrees), _) => exact_rotor(degrees),
+        // Locked: along the axis, towards the pointer's side.
+        (None, Some(axis)) => {
+            let u = axis.dir();
+            if d.dot(u) < 0.0 { -u } else { u }
+        }
+        (None, None) if d.length() > 0.0 => d.normalize(),
+        (None, None) => DVec2::X,
+    };
+    last + dir * len
 }
 
 /// Horizontal/vertical relation implied by a typed angle that is a multiple of 90°.

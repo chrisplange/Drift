@@ -1,6 +1,7 @@
 //! Closed areas (regions) of the sketch, and how a move or turn in progress carries them.
 
 use super::*;
+use crate::fills::moved_by;
 use drift_geom::regions::Region;
 
 impl Editor {
@@ -285,65 +286,6 @@ pub(crate) struct RegionMoving {
     curves: Vec<(EntityId, Shape)>,
     /// The transaction of the move that found it.
     serial: u64,
-}
-
-/// Whether `now` is `was` moved by `by` (to rounding), turned or reshaped in no way.
-fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
-    let near = |a: DVec2, b: DVec2| {
-        let e = a + by - b;
-        e.x.abs().max(e.y.abs()) <= 1e-9 * (1.0 + a.x.abs().max(a.y.abs()) + by.length())
-    };
-    let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * (1.0 + a.abs());
-    match (*was, *now) {
-        (Shape::Point(a), Shape::Point(b)) => near(a, b),
-        (Shape::Line { a, b }, Shape::Line { a: c, b: d }) => near(a, c) && near(b, d),
-        (
-            Shape::Circle { center, radius },
-            Shape::Circle {
-                center: c,
-                radius: r,
-            },
-        ) => near(center, c) && same(radius, r),
-        (
-            Shape::Arc {
-                center,
-                radius,
-                start,
-                sweep,
-            },
-            Shape::Arc {
-                center: c,
-                radius: r,
-                start: s,
-                sweep: w,
-            },
-        ) => near(center, c) && same(radius, r) && same(start, s) && same(sweep, w),
-        (
-            Shape::Ellipse {
-                center,
-                major,
-                minor,
-                start,
-                sweep,
-            },
-            Shape::Ellipse {
-                center: c,
-                major: m,
-                minor: n,
-                start: s,
-                sweep: w,
-            },
-        ) => {
-            near(center, c)
-                && same(major.x, m.x)
-                && same(major.y, m.y)
-                && same(minor, n)
-                && same(start, s)
-                && same(sweep, w)
-        }
-        (Shape::Bezier { p }, Shape::Bezier { p: q }) => (0..4).all(|k| near(p[k], q[k])),
-        _ => false,
-    }
 }
 
 /// The curves bounding a region (`ids`: the entity of each curve index, as found with it).

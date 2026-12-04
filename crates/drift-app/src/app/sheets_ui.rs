@@ -365,6 +365,13 @@ fn sheet_row(
     }
 }
 
+/// Add `item` to what a box picks; with `toggle`, one already picked is let go of instead.
+fn box_pick<T: Ord + Copy>(set: &mut std::collections::BTreeSet<T>, item: T, toggle: bool) {
+    if !set.insert(item) && toggle {
+        set.remove(&item);
+    }
+}
+
 /// Paint `galley` with its left edge at `x`, centred on `y`. Returns its right edge.
 fn paint_at_left(
     painter: &egui::Painter,
@@ -449,6 +456,21 @@ fn view_row(
     } else {
         response
     }
+}
+
+/// The Name row of a view's settings. True if it was typed in.
+fn view_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
+    let mut typing = false;
+    theme::row(ui, "Name", |ui| {
+        typing |= ui
+            .add(
+                egui::TextEdit::singleline(name)
+                    .hint_text("Plan, Detail A…")
+                    .desired_width(ui.available_width()),
+            )
+            .changed();
+    });
+    typing
 }
 
 /// One of a view's actions, as its menus offer them.
@@ -605,6 +627,26 @@ pub(crate) struct PlacedDrag {
     pub(crate) index: usize,
 }
 
+/// What the rows of the Sheets list asked for in a frame, done once they are all drawn.
+#[derive(Default)]
+struct SheetListActions {
+    /// Each sheet row's top and bottom, for dropping a dragged row between them.
+    spots: Vec<(SheetId, f32, f32)>,
+    /// The sheet whose row is being dragged, and the one let go of.
+    dragging: Option<SheetId>,
+    dropped: Option<SheetId>,
+    /// A sheet's menu, and what was chosen in it.
+    chose: Option<(SheetId, crate::app::sheet_editor::SheetMenu)>,
+    /// A view picked under a sheet: the sheet, the view's index on it, the view.
+    pick_placed: Option<(SheetId, usize, ViewId)>,
+    /// The same of a view whose menu was used, and what was chosen in it.
+    view_chose: Option<(SheetId, usize, ViewId, ViewAction)>,
+    /// A view moved from one sheet to another: from, its index there, to.
+    move_to: Option<(SheetId, usize, SheetId)>,
+    /// A view of the Views list dropped on a sheet: it, the sheet.
+    place_on: Option<(ViewId, SheetId)>,
+}
+
 impl DriftApp {
     /// The file name without its extension, for exports.
     pub(crate) fn file_stem(&self) -> String {
@@ -642,6 +684,35 @@ impl DriftApp {
         sheet
     }
 
+    /// A view of the whole drawing fitted on `sheet`, at the drawing's own scale if it fits,
+    /// and where it goes there (see [`crate::output::sheet_view`]).
+    fn fitted_view(&self, sheet: &Sheet) -> (drift_core::View, Viewport) {
+        crate::output::sheet_view(
+            self.fit_bounds(),
+            sheet,
+            self.imperial(),
+            self.drawing.editor.doc.draft_style().scale,
+        )
+    }
+
+    /// Bring the hatch patterns up to date with the drawing's own, before fills are drawn.
+    fn sync_patterns(&mut self) {
+        self.hatch_patterns
+            .update(self.drawing.editor.doc.custom_patterns());
+    }
+
+    /// Close the open step as `label`. With `merge`, it joins the last undo step when that one
+    /// has the same label, so typing into a field is one step.
+    pub(crate) fn commit_typing(&mut self, label: &str, merge: bool) {
+        let tx = self.drawing.editor.doc.commit(label);
+        if merge && self.drawing.editor.history.undo_label() == Some(label) {
+            self.drawing.editor.history.merge_into_last(tx);
+        } else {
+            self.drawing.editor.history.push(tx);
+        }
+        self.drawing.editor.sync();
+    }
+
     /// `View n`, for the first `n` no view is called.
     pub(crate) fn next_view_name(&self) -> String {
         drift_edit::tools::view::next_view_name(&self.drawing.editor.doc)
@@ -671,12 +742,7 @@ impl DriftApp {
         let Some(mut sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
-        let (mut view, mut port) = crate::output::sheet_view(
-            self.fit_bounds(),
-            &sheet,
-            self.imperial(),
-            self.drawing.editor.doc.draft_style().scale,
-        );
+        let (mut view, mut port) = self.fitted_view(&sheet);
         view.name = self.next_view_name();
         self.drawing.editor.doc.begin();
         let added = self.drawing.editor.doc.add_view(view);
@@ -715,13 +781,7 @@ impl DriftApp {
         if let Some((i, v)) = view {
             self.drawing.editor.doc.set_placed_view(id, i, &v);
         }
-        let tx = self.drawing.editor.doc.commit(label);
-        if typing && self.drawing.editor.history.undo_label() == Some(label) {
-            self.drawing.editor.history.merge_into_last(tx);
-        } else {
-            self.drawing.editor.history.push(tx);
-        }
-        self.drawing.editor.sync();
+        self.commit_typing(label, typing);
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -734,18 +794,12 @@ impl DriftApp {
             .collect();
         if sheets.is_empty() {
             let sheet = self.fresh_sheet("Sheet 1");
-            let (view, port) = crate::output::sheet_view(
-                self.fit_bounds(),
-                &sheet,
-                self.imperial(),
-                self.drawing.editor.doc.draft_style().scale,
-            );
+            let (view, port) = self.fitted_view(&sheet);
             let placed = PlacedView::new(port.view, &view, &port);
             sheets.push((sheet, vec![placed]));
         }
         let count = sheets.len();
-        self.hatch_patterns
-            .update(self.drawing.editor.doc.custom_patterns());
+        self.sync_patterns();
         let patterns = &self.hatch_patterns;
         // (Mid block edit, with the block as it now stands.)
         crate::output::as_finished(&mut self.drawing.editor, |ed| {
@@ -777,8 +831,7 @@ impl DriftApp {
         // Only 1 : 1 with no sheets builds the drawing here (the sheets build it below).
         let no_sheets = self.drawing.editor.doc.sheets().next().is_none();
         if placement == PdfPlacement::TrueScale && no_sheets {
-            self.hatch_patterns
-                .update(self.drawing.editor.doc.custom_patterns());
+            self.sync_patterns();
             let patterns = &self.hatch_patterns;
             let true_scale = crate::output::as_finished(&mut self.drawing.editor, |ed| {
                 placement.true_scale_page(ed, patterns, painter)
@@ -842,8 +895,7 @@ impl DriftApp {
     /// everything that prints. `None` when there is nothing to draw.
     #[cfg(not(feature = "demo"))]
     pub(crate) fn model_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
-        self.hatch_patterns
-            .update(self.drawing.editor.doc.custom_patterns());
+        self.sync_patterns();
         let only = self.model_scope();
         let (patterns, annotate) = (&self.hatch_patterns, self.model_annotations);
         let page = |ed: &mut Editor| {
@@ -893,8 +945,7 @@ impl DriftApp {
         painter: &egui::Painter,
         format: crate::output::CadFormat,
     ) -> Result<Vec<u8>, String> {
-        self.hatch_patterns
-            .update(self.drawing.editor.doc.custom_patterns());
+        self.sync_patterns();
         let patterns = &self.hatch_patterns;
         crate::output::as_finished(&mut self.drawing.editor, |ed| {
             crate::output::cad_file(ed, patterns, painter, format)
@@ -980,12 +1031,7 @@ impl DriftApp {
     pub(crate) fn fit_label(&self) -> String {
         let sheet = self.fresh_sheet("Sheet 1");
         let imperial = self.imperial();
-        let (view, _) = crate::output::sheet_view(
-            self.fit_bounds(),
-            &sheet,
-            imperial,
-            self.drawing.editor.doc.draft_style().scale,
-        );
+        let (view, _) = self.fitted_view(&sheet);
         format!(
             "Fit to {} ({})",
             sheet.paper.label(),
@@ -997,8 +1043,7 @@ impl DriftApp {
     /// here, for its size, and preselected only when it is no bigger than A0 (#245).
     #[cfg(not(feature = "demo"))]
     pub(crate) fn open_place_prompt(&mut self, painter: &egui::Painter, kind: Output) {
-        self.hatch_patterns
-            .update(self.drawing.editor.doc.custom_patterns());
+        self.sync_patterns();
         let patterns = &self.hatch_patterns;
         let page = crate::output::as_finished(&mut self.drawing.editor, |ed| {
             PdfPlacement::TrueScale.true_scale_page(ed, patterns, painter)
@@ -1105,11 +1150,7 @@ impl DriftApp {
             });
         if go {
             self.pdf_place_dialog = None;
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            match kind {
-                Output::Pdf => self.write_pdf(&painter, choice),
-                Output::Print => self.open_to_print(&painter, choice),
-            }
+            self.make_output(ctx, kind, choice);
         } else if close {
             self.pdf_place_dialog = None;
         } else if let Some(prompt) = &mut self.pdf_place_dialog {
@@ -1217,13 +1258,19 @@ impl DriftApp {
             });
         if go {
             self.drawing.output_dialog = None;
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            match kind {
-                Output::Pdf => self.write_pdf(&painter, PdfPlacement::Fit),
-                Output::Print => self.open_to_print(&painter, PdfPlacement::Fit),
-            }
+            self.make_output(ctx, kind, PdfPlacement::Fit);
         } else if close {
             self.drawing.output_dialog = None;
+        }
+    }
+
+    #[cfg(not(feature = "demo"))]
+    /// What a PDF or print dialog's go button does: the PDF exported, or opened to print.
+    fn make_output(&mut self, ctx: &egui::Context, kind: Output, placement: PdfPlacement) {
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        match kind {
+            Output::Pdf => self.write_pdf(&painter, placement),
+            Output::Print => self.open_to_print(&painter, placement),
         }
     }
 
@@ -1533,14 +1580,8 @@ impl DriftApp {
             .collect();
         let current = self.current_sheet();
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
-        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at, sheet_menu};
-        let mut spots = Vec::new();
-        let (mut dragging, mut dropped, mut chose) = (None, None, None);
-        // (A view picked under a sheet: the sheet, the view's index on it, the view.)
-        let (mut pick_placed, mut view_chose) = (None, None);
-        // (A view moved from one sheet to another: from, its index there, to. A view of the
-        // Views list dropped on a sheet: it, the sheet.)
-        let (mut move_to, mut place_on) = (None, None);
+        use crate::app::sheet_editor::sheet_menu;
+        let mut acts = SheetListActions::default();
         for (k, (id, label, number, name)) in sheets.iter().enumerate() {
             let shown = self.drawing.view.sheet_preview && current == Some(*id);
             // The views on it, as they nest under its row (as in a project browser).
@@ -1590,17 +1631,17 @@ impl DriftApp {
             if let Some(d) = row.dnd_release_payload::<PlacedDrag>()
                 && d.sheet != *id
             {
-                move_to = Some((d.sheet, d.index, *id));
+                acts.move_to = Some((d.sheet, d.index, *id));
             }
             if let Some(view) = row.dnd_release_payload::<ViewId>() {
-                place_on = Some((*view, *id));
+                acts.place_on = Some((*view, *id));
             }
-            spots.push((*id, row.rect.top(), row.rect.bottom()));
+            acts.spots.push((*id, row.rect.top(), row.rect.bottom()));
             if row.dragged() {
-                dragging = Some(*id);
+                acts.dragging = Some(*id);
             }
             if row.drag_stopped() {
-                dropped = Some(*id);
+                acts.dropped = Some(*id);
             }
             let on_chevron = !placed.is_empty()
                 && row
@@ -1614,51 +1655,83 @@ impl DriftApp {
             }
             row.context_menu(|ui| {
                 if let Some(m) = sheet_menu(ui, k, sheets.len(), !placed.is_empty()) {
-                    chose = Some((*id, m));
+                    acts.chose = Some((*id, m));
                 }
             });
             if !open {
                 continue;
             }
-            for (index, view, title, scale) in &placed {
-                let picked = shown
-                    && self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View
-                    && self.drawing.view.sheet_view == *index;
-                let response = view_row(ui, picked, true, title, scale);
-                response.dnd_set_drag_payload(PlacedDrag {
-                    sheet: *id,
-                    index: *index,
-                });
-                if response.clicked() {
-                    pick_placed = Some((*id, *index, *view));
-                }
-                let actions = ViewActions {
-                    place: self.place_target(*view),
-                    frame: self
-                        .drawing
-                        .editor
-                        .doc
-                        .view(*view)
-                        .is_none_or(|v| v.detail.is_none()),
-                    detail: shown,
-                    zoom: true,
-                    duplicate: true,
-                    moves: sheets
-                        .iter()
-                        .filter(|(s, ..)| s != id)
-                        .map(|(s, label, ..)| (*s, label.clone()))
-                        .collect(),
-                    remove: true,
-                    delete: Some(true),
-                    several: false,
-                };
-                response.context_menu(|ui| {
-                    if let Some(a) = view_actions(ui, &actions) {
-                        view_chose = Some((*id, *index, *view, a));
-                    }
-                });
-            }
+            self.placed_view_rows(ui, *id, shown, &placed, &mut acts);
         }
+        self.apply_sheet_list(ui, acts);
+        ui.add_space(4.0);
+        if ui.button("New sheet").clicked() {
+            self.new_sheet();
+        }
+        // (Export and Print are in the File menu, as in other drawing apps.)
+        self.model_views_section(ui, current);
+    }
+
+    /// The rows of the views on sheet `id`, nested under its row (`shown`: it is the sheet on
+    /// the canvas). What they ask for goes in `acts`.
+    fn placed_view_rows(
+        &self,
+        ui: &mut egui::Ui,
+        id: SheetId,
+        shown: bool,
+        placed: &[(usize, ViewId, String, String)],
+        acts: &mut SheetListActions,
+    ) {
+        for (index, view, title, scale) in placed {
+            let picked = shown
+                && self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View
+                && self.drawing.view.sheet_view == *index;
+            let response = view_row(ui, picked, true, title, scale);
+            response.dnd_set_drag_payload(PlacedDrag {
+                sheet: id,
+                index: *index,
+            });
+            if response.clicked() {
+                acts.pick_placed = Some((id, *index, *view));
+            }
+            let actions = ViewActions {
+                place: self.place_target(*view),
+                frame: self
+                    .drawing
+                    .editor
+                    .doc
+                    .view(*view)
+                    .is_none_or(|v| v.detail.is_none()),
+                detail: shown,
+                zoom: true,
+                duplicate: true,
+                moves: self.other_sheets(id),
+                remove: true,
+                delete: Some(true),
+                several: false,
+            };
+            response.context_menu(|ui| {
+                if let Some(a) = view_actions(ui, &actions) {
+                    acts.view_chose = Some((id, *index, *view, a));
+                }
+            });
+        }
+    }
+
+    /// Do what the Sheets list's rows asked for, now they are drawn, and draw the bar where a
+    /// dragged sheet row would go.
+    fn apply_sheet_list(&mut self, ui: &egui::Ui, acts: SheetListActions) {
+        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at};
+        let SheetListActions {
+            spots,
+            dragging,
+            dropped,
+            mut chose,
+            pick_placed,
+            view_chose,
+            move_to,
+            place_on,
+        } = acts;
         if let Some((sheet, index, view)) = pick_placed {
             self.pick_placed_view(sheet, index, view);
             self.show_panel(crate::dock::Panel::Inspector);
@@ -1706,12 +1779,17 @@ impl DriftApp {
             }
             None => {}
         }
-        ui.add_space(4.0);
-        if ui.button("New sheet").clicked() {
-            self.new_sheet();
-        }
-        // (Export and Print are in the File menu, as in other drawing apps.)
-        self.model_views_section(ui, current);
+    }
+
+    /// The sheets other than `id`, with their labels: where a view on it can move to.
+    fn other_sheets(&self, id: SheetId) -> Vec<(SheetId, String)> {
+        self.drawing
+            .editor
+            .doc
+            .sheets()
+            .filter(|(s, _)| *s != id)
+            .map(|(s, sh)| (s, crate::app::sheet_editor::sheet_label(sh)))
+            .collect()
     }
 
     /// Where a view's menu would place it: the open sheet (named), and whether it is on it
@@ -2022,13 +2100,7 @@ impl DriftApp {
             };
             self.drawing.editor.doc.begin();
             self.drawing.editor.doc.set_project(p);
-            let tx = self.drawing.editor.doc.commit(label);
-            if typing && self.drawing.editor.history.undo_label() == Some(label) {
-                self.drawing.editor.history.merge_into_last(tx);
-            } else {
-                self.drawing.editor.history.push(tx);
-            }
-            self.drawing.editor.sync();
+            self.commit_typing(label, typing);
         }
     }
 
@@ -2300,60 +2372,8 @@ impl DriftApp {
             return;
         };
         let size = sheet.size();
-        // Build the page (cached while the document doesn't change).
-        let revision = self.drawing.editor.doc.revision();
-        let stale =
-            !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
-        if stale {
-            let number = self
-                .drawing
-                .editor
-                .doc
-                .sheets()
-                .position(|(s, _)| s == id)
-                .map_or(1, |i| i + 1);
-            let count = self.drawing.editor.doc.sheets().count();
-            self.hatch_patterns
-                .update(self.drawing.editor.doc.custom_patterns());
-            let views = self.drawing.editor.doc.placed_views(&sheet);
-            let ed = self.drawing.finished_for_preview();
-            let d = crate::output::sheet_drawing(
-                ed,
-                &self.hatch_patterns,
-                &painter,
-                &sheet,
-                &views,
-                (number, count),
-            );
-            self.drawing.preview_cache = Some((revision, id, d));
-        }
-        if self.drawing.view.preview.zoom <= 0.0
-            || response.double_clicked_by(PointerButton::Middle)
-        {
-            let fit =
-                ((rect.width() - 48.0) / size.x as f32).min((rect.height() - 48.0) / size.y as f32);
-            self.drawing.view.preview.zoom = fit.max(0.05);
-            self.drawing.view.preview.center = size * 0.5;
-        }
-        // Zoom at the pointer, pan with middle drag.
-        if let Some(pos) = response.hover_pos() {
-            let (pan, factor) = self.wheel.read(ui);
-            let factor = factor as f32;
-            self.drawing.view.preview.center -= DVec2::new(f64::from(pan.x), -f64::from(pan.y))
-                / f64::from(self.drawing.view.preview.zoom);
-            if factor != 1.0 {
-                let before = self.preview_to_paper(rect, pos);
-                self.drawing.view.preview.zoom =
-                    (self.drawing.view.preview.zoom * factor).clamp(0.05, 200.0);
-                let after = self.preview_to_paper(rect, pos);
-                self.drawing.view.preview.center += before - after;
-            }
-        }
-        if response.dragged_by(PointerButton::Middle) {
-            let d = response.drag_delta();
-            self.drawing.view.preview.center -= DVec2::new(f64::from(d.x), -f64::from(d.y))
-                / f64::from(self.drawing.view.preview.zoom);
-        }
+        self.refresh_preview_cache(&painter, id, &sheet);
+        self.preview_zoom_pan(ui, &response, rect, size);
         let views = self.drawing.editor.doc.placed_views(&sheet);
         // The sheet's own annotations (#432), laid out where they show, for picking. The
         // Note and Dimension tools work on the paper; else the pointer picks and drags an
@@ -2386,18 +2406,120 @@ impl DriftApp {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
         self.view_drop(ui, &response, rect, id);
+        self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
+
+        self.paint_page(&painter, rect, size);
+        self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
+        // As they are now: laid out again only if a drag or a tool changed the drawing since
+        // (one pass a frame otherwise).
+        if self.drawing.editor.doc.revision() == laid_out_at {
+            self.paint_sheet_annotations(&painter, rect, &sheet, &layouts, ui.visuals().dark_mode);
+        } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
+            let layouts = crate::sheet_notes::layout_sheet_annotations(
+                &painter,
+                &self.drawing.editor.doc,
+                &now,
+                &paper,
+            );
+            self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
+        }
+        self.paint_sheet_tool_hint(&painter, rect);
+        self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
+        self.paint_drop_ghost(ui, &response, rect, &views);
+        self.sheet_field_editor(ui, &response, rect, id);
+    }
+
+    /// Build the page the preview paints, if the document or the sheet shown has changed
+    /// since it was last built.
+    fn refresh_preview_cache(&mut self, painter: &egui::Painter, id: SheetId, sheet: &Sheet) {
+        // Build the page (cached while the document doesn't change).
+        let revision = self.drawing.editor.doc.revision();
+        let stale =
+            !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
+        if stale {
+            let number = self
+                .drawing
+                .editor
+                .doc
+                .sheets()
+                .position(|(s, _)| s == id)
+                .map_or(1, |i| i + 1);
+            let count = self.drawing.editor.doc.sheets().count();
+            self.sync_patterns();
+            let views = self.drawing.editor.doc.placed_views(sheet);
+            let ed = self.drawing.finished_for_preview();
+            let d = crate::output::sheet_drawing(
+                ed,
+                &self.hatch_patterns,
+                painter,
+                sheet,
+                &views,
+                (number, count),
+            );
+            self.drawing.preview_cache = Some((revision, id, d));
+        }
+    }
+
+    /// Fit the page on the first frame and on a middle double-click; zoom at the pointer and
+    /// pan with the wheel or a middle drag.
+    fn preview_zoom_pan(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        size: DVec2,
+    ) {
+        if self.drawing.view.preview.zoom <= 0.0
+            || response.double_clicked_by(PointerButton::Middle)
+        {
+            let fit =
+                ((rect.width() - 48.0) / size.x as f32).min((rect.height() - 48.0) / size.y as f32);
+            self.drawing.view.preview.zoom = fit.max(0.05);
+            self.drawing.view.preview.center = size * 0.5;
+        }
+        // Zoom at the pointer, pan with middle drag.
+        if let Some(pos) = response.hover_pos() {
+            let (pan, factor) = self.wheel.read(ui);
+            let factor = factor as f32;
+            self.drawing.view.preview.center -= DVec2::new(f64::from(pan.x), -f64::from(pan.y))
+                / f64::from(self.drawing.view.preview.zoom);
+            if factor != 1.0 {
+                let before = self.preview_to_paper(rect, pos);
+                self.drawing.view.preview.zoom =
+                    (self.drawing.view.preview.zoom * factor).clamp(0.05, 200.0);
+                let after = self.preview_to_paper(rect, pos);
+                self.drawing.view.preview.center += before - after;
+            }
+        }
+        if response.dragged_by(PointerButton::Middle) {
+            let d = response.drag_delta();
+            self.drawing.view.preview.center -= DVec2::new(f64::from(d.x), -f64::from(d.y))
+                / f64::from(self.drawing.view.preview.zoom);
+        }
+    }
+
+    /// The right-click menus on the sheet: the picked views', or the picked sheet note's.
+    fn sheet_context_menus(
+        &mut self,
+        painter: &egui::Painter,
+        response: &egui::Response,
+        rect: egui::Rect,
+        id: SheetId,
+        sheet: &Sheet,
+        views: &[PlacedView],
+    ) {
         // Right-click on a view: what can be done with it, and with the model's note or
         // dimension under the pointer there (found once, when the menu opens).
         if response.secondary_clicked()
             && !self.sheet_tool()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            self.note_model_annotation_at(&painter, rect, &sheet, pos);
+            self.note_model_annotation_at(painter, rect, sheet, pos);
         }
         if self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View
-            && let Some(picked) = views.get(self.current_view(&sheet)).map(|v| v.id)
+            && let Some(picked) = views.get(self.current_view(sheet)).map(|v| v.id)
         {
-            let several = self.picked_views(&sheet).len() > 1;
+            let several = self.picked_views(sheet).len() > 1;
             let actions = if several {
                 ViewActions {
                     remove: true,
@@ -2407,18 +2529,11 @@ impl DriftApp {
                 }
             } else {
                 ViewActions {
-                    frame: views[self.current_view(&sheet)].detail.is_none(),
+                    frame: views[self.current_view(sheet)].detail.is_none(),
                     detail: true,
                     zoom: true,
                     duplicate: true,
-                    moves: self
-                        .drawing
-                        .editor
-                        .doc
-                        .sheets()
-                        .filter(|(s, _)| *s != id)
-                        .map(|(s, sh)| (s, crate::app::sheet_editor::sheet_label(sh)))
-                        .collect(),
+                    moves: self.other_sheets(id),
                     remove: true,
                     delete: Some(true),
                     ..Default::default()
@@ -2440,7 +2555,10 @@ impl DriftApp {
                 self.sheet_note_menu(ui);
             });
         }
+    }
 
+    /// The paper with its shadow, and the page on it as it prints.
+    fn paint_page(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let zoom = self.drawing.view.preview.zoom;
         let to_screen = |p: DVec2| self.paper_to_preview(rect, p);
         let (a, b) = (to_screen(DVec2::ZERO), to_screen(size));
@@ -2459,24 +2577,6 @@ impl DriftApp {
                 zoom,
             );
         }
-        self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
-        // As they are now: laid out again only if a drag or a tool changed the drawing since
-        // (one pass a frame otherwise).
-        if self.drawing.editor.doc.revision() == laid_out_at {
-            self.paint_sheet_annotations(&painter, rect, &sheet, &layouts, ui.visuals().dark_mode);
-        } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
-            let layouts = crate::sheet_notes::layout_sheet_annotations(
-                &painter,
-                &self.drawing.editor.doc,
-                &now,
-                &paper,
-            );
-            self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
-        }
-        self.paint_sheet_tool_hint(&painter, rect);
-        self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
-        self.paint_drop_ghost(ui, &response, rect, &views);
-        self.sheet_field_editor(ui, &response, rect, id);
     }
 
     /// The view of `sheet` picked in the sheet editor and the Sheets panel.
@@ -2725,250 +2825,344 @@ impl DriftApp {
         if response.drag_started_by(PointerButton::Primary)
             && let Some(from) = ui.input(|i| i.pointer.press_origin())
         {
-            match self.view_grip_at(rect, sheet, views, from, alt) {
-                Some((index, grip)) if grip != ViewGrip::Fixed => {
-                    // A move of one of several picked views takes them all along.
-                    let picked = self.picked_views(sheet);
-                    let group: Vec<(usize, PlacedView)> =
-                        if grip == ViewGrip::Move && picked.len() > 1 && picked.contains(&index) {
-                            picked
-                                .iter()
-                                .filter(|i| **i != index)
-                                .map(|i| (*i, views[*i].clone()))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                    let set = if group.is_empty() {
-                        [index].into()
-                    } else {
+            self.view_press(rect, id, sheet, views, layouts, from, alt);
+        }
+        self.view_box_input(ui, response, rect, id, sheet, views, layouts, mods);
+        // A drag under way (this frame's press included) moves and, let go of, is committed;
+        // only with none does a click pick.
+        if let Some(drag) = self.drawing.view.view_drag.clone() {
+            self.view_drag_input(ui, response, sheet, views, &drag);
+        } else if response.clicked_by(PointerButton::Primary)
+            || response.clicked_by(PointerButton::Secondary)
+        {
+            self.view_click(response, rect, id, sheet, views, adding);
+        }
+        if response.hovered() {
+            self.view_cursor(ui, response, rect, sheet, views, alt);
+        }
+    }
+
+    /// A drag begun at `from`: on a view, the start of moving, resizing or panning it, with
+    /// what is picked coming along; on the paper (or a view filling the drawing area), the
+    /// start of a box to pick views by.
+    #[allow(clippy::too_many_arguments)]
+    fn view_press(
+        &mut self,
+        rect: egui::Rect,
+        id: SheetId,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        layouts: &[crate::sheet_notes::SheetLayout],
+        from: egui::Pos2,
+        alt: bool,
+    ) {
+        match self.view_grip_at(rect, sheet, views, from, alt) {
+            Some((index, grip)) if grip != ViewGrip::Fixed => {
+                // A move of one of several picked views takes them all along.
+                let picked = self.picked_views(sheet);
+                let held = picked.contains(&index);
+                let group: Vec<(usize, PlacedView)> =
+                    if grip == ViewGrip::Move && picked.len() > 1 && picked.contains(&index) {
                         picked
-                    };
-                    // The notes and dimensions picked with it come too.
-                    let held = self.picked_views(sheet).contains(&index);
-                    let notes = self.picked_sheet_annotations();
-                    // (A view picked by this press lets go of what was picked.)
-                    let moving: Vec<usize> = set.iter().copied().collect();
-                    if !held {
-                        self.pick_views(id, views, set.clone(), index);
-                    }
-                    let annos = if grip == ViewGrip::Move {
-                        self.annotations_to_move(sheet, layouts, &moving)
+                            .iter()
+                            .filter(|i| **i != index)
+                            .map(|i| (*i, views[*i].clone()))
+                            .collect()
                     } else {
                         Vec::new()
                     };
-                    self.pick_views(id, views, set, index);
-                    if held {
-                        self.pick_sheet_annotations(notes);
-                    }
-                    self.drawing.view.view_drag = Some(ViewDrag {
-                        sheet: id,
-                        index,
-                        grip,
-                        was: views[index].clone(),
-                        from,
-                        group,
-                        annos,
-                    });
-                    self.drawing.editor.doc.begin();
-                }
-                // On the paper (or a view filling the drawing area): a box to pick views by.
-                _ => self.drawing.view.view_box = Some((from, from)),
-            }
-        }
-        if let Some((start, _)) = self.drawing.view.view_box {
-            let end = ui.input(|i| i.pointer.latest_pos()).unwrap_or(start);
-            self.drawing.view.view_box = Some((start, end));
-            if !response.dragged_by(PointerButton::Primary) {
-                self.drawing.view.view_box = None;
-                // Left to right: views wholly inside; right to left: views it touches too.
-                let area = egui::Rect::from_two_pos(start, end);
-                let crossing = end.x < start.x;
-                let hits = views.iter().enumerate().filter(|(_, v)| {
-                    let frame = self.view_rect(rect, v);
-                    if crossing {
-                        area.intersects(frame)
-                    } else {
-                        area.contains_rect(frame)
-                    }
-                });
-                let mut set = if adding {
-                    self.picked_views(sheet)
+                let set = if group.is_empty() {
+                    [index].into()
                 } else {
-                    Default::default()
+                    picked
                 };
-                for (i, _) in hits {
-                    if !set.insert(i) && mods.command {
-                        set.remove(&i);
-                    }
+                // The notes and dimensions picked with it come too.
+                let notes = self.picked_sheet_annotations();
+                // (A view picked by this press lets go of what was picked.)
+                let moving: Vec<usize> = set.iter().copied().collect();
+                // In this order: picking views lets go of the picked notes, and which notes
+                // move is read from what is picked.
+                if !held {
+                    self.pick_views(id, views, set.clone(), index);
                 }
-                let mut notes = if adding {
-                    self.picked_sheet_annotations()
+                let annos = if grip == ViewGrip::Move {
+                    self.annotations_to_move(sheet, layouts, &moving)
                 } else {
-                    Default::default()
+                    Vec::new()
                 };
-                let boxed = layouts.iter().filter(|l| {
-                    l.text_rect().is_some_and(|r| {
-                        if crossing {
-                            area.intersects(r)
-                        } else {
-                            area.contains_rect(r)
-                        }
-                    })
-                });
-                for l in boxed {
-                    if !notes.insert(l.id) && mods.command {
-                        notes.remove(&l.id);
-                    }
+                self.pick_views(id, views, set, index);
+                if held {
+                    self.pick_sheet_annotations(notes);
                 }
-                let current = self.drawing.view.sheet_view;
-                self.pick_views(id, views, set, current);
-                self.pick_sheet_annotations(notes);
-                self.show_panel(crate::dock::Panel::Inspector);
+                self.drawing.view.view_drag = Some(ViewDrag {
+                    sheet: id,
+                    index,
+                    grip,
+                    was: views[index].clone(),
+                    from,
+                    group,
+                    annos,
+                });
+                self.drawing.editor.doc.begin();
             }
+            // On the paper (or a view filling the drawing area): a box to pick views by.
+            _ => self.drawing.view.view_box = Some((from, from)),
         }
-        if let Some(drag) = self.drawing.view.view_drag.clone() {
-            if let Some(pos) = response.interact_pointer_pos()
-                && drag.index < views.len()
-                && drag.group.iter().all(|(i, _)| *i < views.len())
-            {
-                let d = pos - drag.from;
-                let mut paper = DVec2::new(f64::from(d.x), -f64::from(d.y))
-                    / f64::from(self.drawing.view.preview.zoom);
-                let free = ui.input(|i| i.modifiers.command);
-                // Edges, middles and drawings line up with the other views' (Ctrl: freely);
-                // the views moving along aren't lined up with.
-                self.drawing.view.view_guides.clear();
-                if !free {
-                    let tol = 6.0 / f64::from(self.drawing.view.preview.zoom);
-                    let moving = |i: usize| drag.group.iter().any(|(g, _)| *g == i);
-                    let others: Vec<PlacedView> = views
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !moving(*i))
-                        .map(|(_, v)| v.clone())
-                        .collect();
-                    let index = (0..drag.index).filter(|i| !moving(*i)).count();
-                    let (snapped, guides) = crate::app::view_align::snap_drag(
-                        sheet, &others, index, &drag.was, drag.grip, paper, tol,
-                    );
-                    paper = snapped;
-                    self.drawing.view.view_guides = guides;
-                }
-                if !drag.group.is_empty() {
-                    // Several views: they keep their places relative to each other, and all
-                    // stay inside the border (Ctrl: anywhere).
-                    if !free {
-                        let frames: drift_core::Bounds = std::iter::once(&drag.was)
-                            .chain(drag.group.iter().map(|(_, v)| v))
-                            .map(|v| v.frame.bounds())
-                            .collect();
-                        paper = contain_set(frames, sheet, paper);
-                    }
-                    self.place_moved(drag.sheet, &drag.annos, &[], paper);
-                    for (i, was) in std::iter::once((drag.index, &drag.was))
-                        .chain(drag.group.iter().map(|(i, v)| (*i, v)))
-                    {
-                        let moved = dragged_view(was, ViewGrip::Move, paper);
-                        self.drawing
-                            .editor
-                            .doc
-                            .set_placed_view(drag.sheet, i, &moved);
-                    }
-                } else {
-                    let mut moved = dragged_view(&drag.was, drag.grip, paper);
-                    // Views stay on the paper, inside the border (Ctrl: anywhere).
-                    if !free {
-                        contain(&mut moved, sheet, drag.grip);
-                    }
-                    self.drawing
-                        .editor
-                        .doc
-                        .set_placed_view(drag.sheet, drag.index, &moved);
-                    let by = moved.frame.at - drag.was.frame.at;
-                    self.place_moved(drag.sheet, &drag.annos, &[], by);
-                }
+    }
+
+    /// The box being dragged on the paper follows the pointer; let go of, it picks the views
+    /// and annotations in it.
+    #[allow(clippy::too_many_arguments)]
+    fn view_box_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        id: SheetId,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        layouts: &[crate::sheet_notes::SheetLayout],
+        mods: egui::Modifiers,
+    ) {
+        let Some((start, _)) = self.drawing.view.view_box else {
+            return;
+        };
+        let end = ui.input(|i| i.pointer.latest_pos()).unwrap_or(start);
+        self.drawing.view.view_box = Some((start, end));
+        if response.dragged_by(PointerButton::Primary) {
+            return;
+        }
+        self.drawing.view.view_box = None;
+        let adding = mods.shift || mods.command;
+        // Left to right: views wholly inside; right to left: views it touches too.
+        let area = egui::Rect::from_two_pos(start, end);
+        let crossing = end.x < start.x;
+        let boxes = |r: egui::Rect| {
+            if crossing {
+                area.intersects(r)
+            } else {
+                area.contains_rect(r)
             }
-            if !response.dragged_by(PointerButton::Primary) {
-                self.drawing.view.view_drag = None;
-                self.drawing.view.view_guides.clear();
-                self.drawing.editor.commit(match drag.grip {
-                    ViewGrip::Move if !self.picked_sheet_annotations().is_empty() => {
-                        "Move on sheet"
-                    }
-                    ViewGrip::Pan => "Move sheet view",
-                    ViewGrip::Move if !drag.group.is_empty() => "Move views on sheet",
-                    ViewGrip::Move | ViewGrip::Fixed => "Move view on sheet",
-                    ViewGrip::Resize(..) => "Resize view",
-                });
-            }
-        } else if (response.clicked_by(PointerButton::Primary)
-            || response.clicked_by(PointerButton::Secondary))
-            && let Some(pos) = response.interact_pointer_pos()
+        };
+        let hits = views
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| boxes(self.view_rect(rect, v)));
+        let mut set = if adding {
+            self.picked_views(sheet)
+        } else {
+            Default::default()
+        };
+        for (i, _) in hits {
+            box_pick(&mut set, i, mods.command);
+        }
+        let mut notes = if adding {
+            self.picked_sheet_annotations()
+        } else {
+            Default::default()
+        };
+        let boxed = layouts.iter().filter(|l| l.text_rect().is_some_and(boxes));
+        for l in boxed {
+            box_pick(&mut notes, l.id, mods.command);
+        }
+        let current = self.drawing.view.sheet_view;
+        self.pick_views(id, views, set, current);
+        self.pick_sheet_annotations(notes);
+        self.show_panel(crate::dock::Panel::Inspector);
+    }
+
+    /// A drag of a view under way: it follows the pointer, and is committed when let go of.
+    fn view_drag_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        drag: &ViewDrag,
+    ) {
+        if let Some(pos) = response.interact_pointer_pos()
+            && drag.index < views.len()
+            && drag.group.iter().all(|(i, _)| *i < views.len())
         {
-            // A view, or the paper around the views: picked, and shown in the Inspector. A
-            // view filling the drawing area counts only where its drawing is.
-            let model = self.fit_bounds();
-            let at = self.preview_to_paper(rect, pos);
-            let hit = self
-                .view_grip_at(rect, sheet, views, pos, false)
-                .filter(|(i, _)| {
-                    let v = &views[*i];
-                    !drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds())
-                        || crate::app::sheet_editor::on_drawing(v, model, at)
-                });
-            let primary = response.clicked_by(PointerButton::Primary);
-            match hit {
-                // Shift or Ctrl/⌘: in or out of the views picked.
-                Some((index, _)) if primary && adding => {
-                    let mut set = self.picked_views(sheet);
-                    if !set.remove(&index) {
-                        set.insert(index);
-                    }
-                    let notes = self.picked_sheet_annotations();
-                    self.pick_views(id, views, set, index);
-                    self.pick_sheet_annotations(notes);
-                }
-                // A right-click on one of several picked views keeps them all.
-                Some((index, _)) if !primary && self.picked_views(sheet).contains(&index) => {
-                    let set = self.picked_views(sheet);
-                    let notes = self.picked_sheet_annotations();
-                    self.pick_views(id, views, set, index);
-                    self.pick_sheet_annotations(notes);
-                }
-                Some((index, _)) => self.pick_views(id, views, [index].into(), index),
-                None if primary && adding => {}
-                None => self.pick_views(id, views, Default::default(), 0),
-            }
-            if response.clicked_by(PointerButton::Primary) {
-                self.show_panel(crate::dock::Panel::Inspector);
-            }
+            self.move_view_drag(ui, sheet, views, drag, pos);
         }
-        if response.hovered() {
-            let grip = self
-                .drawing
-                .view
-                .view_drag
-                .as_ref()
-                .map(|d| d.grip)
-                .or_else(|| {
-                    response
-                        .hover_pos()
-                        .and_then(|p| self.view_grip_at(rect, sheet, views, p, alt))
-                        .map(|(_, g)| g)
-                });
-            let dragging = self.drawing.view.view_drag.is_some();
-            ui.ctx().set_cursor_icon(match grip {
-                Some(ViewGrip::Resize(0, _)) => egui::CursorIcon::ResizeVertical,
-                Some(ViewGrip::Resize(_, 0)) => egui::CursorIcon::ResizeHorizontal,
-                Some(ViewGrip::Resize(dx, dy)) if dx == dy => egui::CursorIcon::ResizeNeSw,
-                Some(ViewGrip::Resize(..)) => egui::CursorIcon::ResizeNwSe,
-                Some(ViewGrip::Move) => egui::CursorIcon::Move,
-                Some(ViewGrip::Pan) if dragging => egui::CursorIcon::Grabbing,
-                Some(ViewGrip::Pan) => egui::CursorIcon::Grab,
-                Some(ViewGrip::Fixed) | None => egui::CursorIcon::Default,
+        if !response.dragged_by(PointerButton::Primary) {
+            self.drawing.view.view_drag = None;
+            self.drawing.view.view_guides.clear();
+            self.drawing.editor.commit(match drag.grip {
+                ViewGrip::Move if !self.picked_sheet_annotations().is_empty() => "Move on sheet",
+                ViewGrip::Pan => "Move sheet view",
+                ViewGrip::Move if !drag.group.is_empty() => "Move views on sheet",
+                ViewGrip::Move | ViewGrip::Fixed => "Move view on sheet",
+                ViewGrip::Resize(..) => "Resize view",
             });
         }
+    }
+
+    /// Put the dragged view (and the views and annotations moving with it) where the pointer
+    /// at `pos` takes them, in the open step.
+    fn move_view_drag(
+        &mut self,
+        ui: &egui::Ui,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        drag: &ViewDrag,
+        pos: egui::Pos2,
+    ) {
+        let d = pos - drag.from;
+        let mut paper =
+            DVec2::new(f64::from(d.x), -f64::from(d.y)) / f64::from(self.drawing.view.preview.zoom);
+        let free = ui.input(|i| i.modifiers.command);
+        // Edges, middles and drawings line up with the other views' (Ctrl: freely);
+        // the views moving along aren't lined up with.
+        self.drawing.view.view_guides.clear();
+        if !free {
+            let tol = 6.0 / f64::from(self.drawing.view.preview.zoom);
+            let moving = |i: usize| drag.group.iter().any(|(g, _)| *g == i);
+            let others: Vec<PlacedView> = views
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !moving(*i))
+                .map(|(_, v)| v.clone())
+                .collect();
+            let index = (0..drag.index).filter(|i| !moving(*i)).count();
+            let (snapped, guides) = crate::app::view_align::snap_drag(
+                sheet, &others, index, &drag.was, drag.grip, paper, tol,
+            );
+            paper = snapped;
+            self.drawing.view.view_guides = guides;
+        }
+        if !drag.group.is_empty() {
+            // Several views: they keep their places relative to each other, and all
+            // stay inside the border (Ctrl: anywhere).
+            if !free {
+                let frames: drift_core::Bounds = std::iter::once(&drag.was)
+                    .chain(drag.group.iter().map(|(_, v)| v))
+                    .map(|v| v.frame.bounds())
+                    .collect();
+                paper = contain_set(frames, sheet, paper);
+            }
+            self.place_moved(drag.sheet, &drag.annos, &[], paper);
+            for (i, was) in std::iter::once((drag.index, &drag.was))
+                .chain(drag.group.iter().map(|(i, v)| (*i, v)))
+            {
+                let moved = dragged_view(was, ViewGrip::Move, paper);
+                self.drawing
+                    .editor
+                    .doc
+                    .set_placed_view(drag.sheet, i, &moved);
+            }
+        } else {
+            let mut moved = dragged_view(&drag.was, drag.grip, paper);
+            // Views stay on the paper, inside the border (Ctrl: anywhere).
+            if !free {
+                contain(&mut moved, sheet, drag.grip);
+            }
+            self.drawing
+                .editor
+                .doc
+                .set_placed_view(drag.sheet, drag.index, &moved);
+            let by = moved.frame.at - drag.was.frame.at;
+            self.place_moved(drag.sheet, &drag.annos, &[], by);
+        }
+    }
+
+    /// A click on the sheet with no drag under way: the view under it (or the paper around
+    /// the views) is picked, and shown in the Inspector.
+    fn view_click(
+        &mut self,
+        response: &egui::Response,
+        rect: egui::Rect,
+        id: SheetId,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        adding: bool,
+    ) {
+        let Some(pos) = response.interact_pointer_pos() else {
+            return;
+        };
+        // A view, or the paper around the views: picked, and shown in the Inspector. A
+        // view filling the drawing area counts only where its drawing is.
+        let model = self.fit_bounds();
+        let at = self.preview_to_paper(rect, pos);
+        let hit = self
+            .view_grip_at(rect, sheet, views, pos, false)
+            .filter(|(i, _)| {
+                let v = &views[*i];
+                !drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds())
+                    || crate::app::sheet_editor::on_drawing(v, model, at)
+            });
+        let primary = response.clicked_by(PointerButton::Primary);
+        match hit {
+            // Shift or Ctrl/⌘: in or out of the views picked.
+            Some((index, _)) if primary && adding => {
+                let mut set = self.picked_views(sheet);
+                if !set.remove(&index) {
+                    set.insert(index);
+                }
+                self.pick_views_keeping_notes(id, views, set, index);
+            }
+            // A right-click on one of several picked views keeps them all.
+            Some((index, _)) if !primary && self.picked_views(sheet).contains(&index) => {
+                let set = self.picked_views(sheet);
+                self.pick_views_keeping_notes(id, views, set, index);
+            }
+            Some((index, _)) => self.pick_views(id, views, [index].into(), index),
+            None if primary && adding => {}
+            None => self.pick_views(id, views, Default::default(), 0),
+        }
+        if response.clicked_by(PointerButton::Primary) {
+            self.show_panel(crate::dock::Panel::Inspector);
+        }
+    }
+
+    /// [`Self::pick_views`], with the notes and dimensions picked staying picked (picking
+    /// views alone lets go of them).
+    fn pick_views_keeping_notes(
+        &mut self,
+        id: SheetId,
+        views: &[PlacedView],
+        set: std::collections::BTreeSet<usize>,
+        current: usize,
+    ) {
+        let notes = self.picked_sheet_annotations();
+        self.pick_views(id, views, set, current);
+        self.pick_sheet_annotations(notes);
+    }
+
+    /// The cursor over the sheet: what a press there would do, or the drag under way does.
+    fn view_cursor(
+        &self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        alt: bool,
+    ) {
+        let grip = self
+            .drawing
+            .view
+            .view_drag
+            .as_ref()
+            .map(|d| d.grip)
+            .or_else(|| {
+                response
+                    .hover_pos()
+                    .and_then(|p| self.view_grip_at(rect, sheet, views, p, alt))
+                    .map(|(_, g)| g)
+            });
+        let dragging = self.drawing.view.view_drag.is_some();
+        ui.ctx().set_cursor_icon(match grip {
+            Some(ViewGrip::Resize(0, _)) => egui::CursorIcon::ResizeVertical,
+            Some(ViewGrip::Resize(_, 0)) => egui::CursorIcon::ResizeHorizontal,
+            Some(ViewGrip::Resize(dx, dy)) if dx == dy => egui::CursorIcon::ResizeNeSw,
+            Some(ViewGrip::Resize(..)) => egui::CursorIcon::ResizeNwSe,
+            Some(ViewGrip::Move) => egui::CursorIcon::Move,
+            Some(ViewGrip::Pan) if dragging => egui::CursorIcon::Grabbing,
+            Some(ViewGrip::Pan) => egui::CursorIcon::Grab,
+            Some(ViewGrip::Fixed) | None => egui::CursorIcon::Default,
+        });
     }
 
     /// A view dragged from the Views list and let go over the sheet goes on it there.
@@ -3322,15 +3516,7 @@ impl DriftApp {
         {
             let mut view = original.clone();
             let mut typing = false;
-            theme::row(ui, "Name", |ui| {
-                typing |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut view.name)
-                            .hint_text("Plan, Detail A…")
-                            .desired_width(ui.available_width()),
-                    )
-                    .changed();
-            });
+            typing |= view_name_row(ui, &mut view.name);
             theme::row(ui, "Scale", |ui| {
                 self.scale_menu(ui, "model_view_scale", &mut view.scale);
             });
@@ -3372,15 +3558,7 @@ impl DriftApp {
                     .size(theme::size::CAPTION)
                     .color(ui.visuals().weak_text_color()),
             );
-            theme::row(ui, "Name", |ui| {
-                typing |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut view.name)
-                            .hint_text("Plan, Detail A…")
-                            .desired_width(ui.available_width()),
-                    )
-                    .changed();
-            });
+            typing |= view_name_row(ui, &mut view.name);
             typing |= self.detail_label_row(ui, &mut view);
             theme::row(ui, "Scale", |ui| {
                 self.scale_menu(ui, "sheet_scale", &mut view.scale);

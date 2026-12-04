@@ -403,13 +403,7 @@ impl DriftApp {
         };
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_view(id, view);
-        let tx = self.drawing.editor.doc.commit(label);
-        if typing && self.drawing.editor.history.undo_label() == Some(label) {
-            self.drawing.editor.history.merge_into_last(tx);
-        } else {
-            self.drawing.editor.history.push(tx);
-        }
-        self.drawing.editor.sync();
+        self.commit_typing(label, typing);
     }
 
     /// The context bar for a view picked on the canvas: its name and scale, whether its crop

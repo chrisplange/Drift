@@ -6,6 +6,25 @@ use drift_edit::picks::BoxMode;
 /// How near a press counts as on an extension line's grip (points).
 const EXTENSION_GRIP_REACH: f32 = 6.0;
 
+/// The canvas's annotations as laid out before a frame's input.
+struct CanvasAnnotations {
+    dims: Vec<DimLayout>,
+    glyphs: Vec<annotations::GlyphLayout>,
+    /// The handles the glyphs were kept clear of, and the glyphs before that.
+    glyph_handles: Vec<egui::Rect>,
+    glyphs_laid_out: Option<Vec<annotations::GlyphLayout>>,
+    notes: Vec<crate::notes::NoteLayout>,
+    temps: Vec<super::temp_dims_ui::TempLayout>,
+}
+
+/// The laid-out annotations that pick: all of them, or only those of the group or block
+/// open for editing.
+struct AnnotationPicks<'a> {
+    dims: std::borrow::Cow<'a, [DimLayout]>,
+    glyphs: std::borrow::Cow<'a, [annotations::GlyphLayout]>,
+    notes: std::borrow::Cow<'a, [crate::notes::NoteLayout]>,
+}
+
 impl DriftApp {
     /// The grid setting: Auto, or the fixed spacing and divisions.
     pub(crate) fn grid_spec(&self) -> drift_render::GridSpec {
@@ -1098,308 +1117,27 @@ impl DriftApp {
             rect,
             camera: self.drawing.view.camera,
         };
-        let (mods, alt) = ui.input(|i| {
-            (
-                Modifiers {
-                    shift: i.modifiers.shift,
-                    command: i.modifiers.command,
-                    alt: i.modifiers.alt,
-                },
-                i.modifiers.alt,
-            )
+        let mods = ui.input(|i| Modifiers {
+            shift: i.modifiers.shift,
+            command: i.modifiers.command,
+            alt: i.modifiers.alt,
         });
-        let snap = !alt; // hold Alt to place freely
         self.drawing.view.keys_held = (mods.shift, mods.command);
 
         // Annotations are laid out first so they can take pointer input before the tool.
         let annotation_painter = ui.painter_at(rect);
-        let dims = if self.show_dimensions {
-            self.layout_dimensions(&annotation_painter, &map)
-        } else {
-            Vec::new()
-        };
-        // The handles glyphs were kept clear of, and the glyphs before that.
-        let mut glyph_handles: Vec<egui::Rect> = Vec::new();
-        let mut glyphs_laid_out = None;
-        let glyphs = if self.show_relations != ShowRelations::Off {
-            let mut glyphs = self.relation_glyphs(&map);
-            // (Never over a transform handle: pushed aside so the handle stays in reach. The
-            // handles are where the box was last drawn; finding the box here, before the
-            // input is handled, would disturb the picked area.)
-            // (Kept as the box in the drawing, so a pan or zoom this frame maps it afresh.)
-            let kept: Option<drift_edit::transform::TransformBox> = ui
-                .ctx()
-                .data(|d| d.get_temp(glyph_keep_clear_id(response.id)))
-                .flatten();
-            if let Some(frame) = kept {
-                glyph_handles = transform_handle_rects(&frame, &map);
-                glyphs_laid_out = Some(glyphs.clone());
-                annotations::push_glyphs_clear(&mut glyphs, &glyph_handles, map.rect);
-            }
-            glyphs
-        } else {
-            Vec::new()
-        };
-        let notes = self.layout_notes(&annotation_painter, &map);
-        let temps = self.layout_temp_dims(&annotation_painter, &map);
-        // While a group or block is open for editing, only its own dimensions, relations and
-        // notes pick (all are drawn).
-        let ed = &self.drawing.editor;
-        let (pick_dims, pick_glyphs, pick_notes) = if ed.edit_scope().is_some() {
-            let dims: Vec<_> = dims
-                .iter()
-                .filter(|d| ed.constraint_in_scope(&d.constraint))
-                .cloned()
-                .collect();
-            let glyphs: Vec<_> = glyphs
-                .iter()
-                .filter(|g| {
-                    ed.doc
-                        .constraint(g.id)
-                        .is_some_and(|c| ed.constraint_in_scope(c))
-                })
-                .cloned()
-                .collect();
-            let notes: Vec<_> = notes
-                .iter()
-                .filter(|n| ed.annotation_in_scope(n.id))
-                .cloned()
-                .collect();
-            (
-                std::borrow::Cow::Owned(dims),
-                std::borrow::Cow::Owned(glyphs),
-                std::borrow::Cow::Owned(notes),
-            )
-        } else {
-            (
-                std::borrow::Cow::Borrowed(&dims[..]),
-                std::borrow::Cow::Borrowed(&glyphs[..]),
-                std::borrow::Cow::Borrowed(&notes[..]),
-            )
-        };
-
-        // Feed pointer input to the active tool.
-        let dragging = response.dragged_by(PointerButton::Primary);
-        let pos = if dragging {
-            response.interact_pointer_pos()
-        } else {
-            response.hover_pos()
-        };
-        // While a note's text is being typed, a click on the canvas only finishes it.
-        let typing_note = self.drawing.note_edit.is_some()
-            && (response.clicked() || response.drag_started() || response.dragged());
-        let hatch = self.hatch_handles(&map);
-        let consumed = typing_note
-            || self.text_pointer(ui, &response, &map)
-            || self.align_edge_input(ui, &response, &map, pos)
-            || self.hatch_input(ui, &response, &map, hatch.as_ref(), snap)
-            || self.note_input(
-                ui,
-                &response,
-                &map,
-                &pick_notes,
-                &pick_dims,
-                &pick_glyphs,
-                pos,
-            )
-            || self.temp_dim_input(ui, &response, &map, &temps, pos)
-            || self.annotation_input(ui, &response, &map, &pick_dims, &pick_glyphs, pos)
-            || self.view_crop_input(ui, &response, &map, pos, snap);
-        // Away from the last click's spot, click again picks afresh.
-        // (Not with the button down: a drag from the spot takes what it picked.)
-        if let Some(pos) = pos
-            && !ui.input(|i| i.pointer.primary_down())
-        {
-            self.drawing.editor.pick_cycle.pointer_at(map.to_world(pos));
-        }
-        if consumed {
-            self.drawing.view.pointer = pos.map(|pos| self.make_pointer(&map, pos, snap));
-        } else if response.drag_started_by(PointerButton::Primary)
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            let p = self.make_pointer(&map, origin, snap);
-            self.tool_input(Input::DragStart(p, mods));
-        }
-        if !consumed {
-            self.drawing.view.pointer = pos.map(|pos| self.make_pointer(&map, pos, snap));
-        }
-        if self.drawing.view.pointer.is_some() {
-            self.drawing.view.last_pointer = self.drawing.view.pointer;
-        }
-        if consumed {
-            // The annotation took this frame's input.
-        } else if let Some(p) = self.drawing.view.pointer {
-            if dragging {
-                self.tool_input(Input::Drag(p));
-            } else {
-                self.tool_input(Input::Hover(p));
-                // The next click goes past the annotation to what the hover shows.
-                if self.drawing.editor.pick_cycle.hover_passes_annotation() {
-                    self.drawing.hovered_constraint = None;
-                }
-            }
-            // Use the exact release position: if a slow frame batched the release with later
-            // pointer motion, the current position is no longer where the user clicked.
-            let released = release_pos(ui, PointerButton::Primary)
-                .map_or(p, |pos| self.make_pointer(&map, pos, snap));
-            if response.drag_stopped_by(PointerButton::Primary) {
-                self.tool_input(Input::DragEnd(released, mods));
-            }
-            if response.clicked_by(PointerButton::Primary) {
-                self.tool_input(Input::Click(released, mods));
-            }
-            if response.double_clicked_by(PointerButton::Primary) {
-                self.tool_input(Input::DoubleClick(p));
-            }
-        } else {
-            self.drawing.editor.hovered = None;
-            self.drawing.editor.reach = None;
-            // A drag released off the canvas (e.g. over a side panel) still ends, where the
-            // button came up, so a selection box or move doesn't stay stuck.
-            if response.drag_stopped_by(PointerButton::Primary)
-                && let Some(at) = release_pos(ui, PointerButton::Primary)
-                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-            {
-                let released = self.make_pointer(&map, at, snap);
-                self.tool_input(Input::DragEnd(released, mods));
-            }
-        }
-        self.take_box_pick(&map, &pick_dims, &pick_notes);
-        self.take_filtered_out(&map, &pick_dims, &pick_notes);
-        // A click that didn't step click-again-to-pick-the-next went elsewhere: the next
-        // starts again.
-        self.drawing.editor.pick_cycle.end_frame(
-            response.clicked_by(PointerButton::Primary)
-                || response.drag_started_by(PointerButton::Primary),
-        );
-        // With the select tool, right-click opens a menu for what's under the pointer (picking
-        // it first, as in Illustrator) or for the view.
-        let menu_tool = self.tool.kind() == ToolKind::Select && !self.tool.is_busy();
-        if menu_tool
-            && response.secondary_clicked()
-            && let Some(h) = self.drawing.editor.hovered
-            && !self.drawing.editor.selection.contains(&h)
-        {
-            self.drawing.editor.selection = [h].into_iter().collect();
-        }
-        // On a dimension or annotation: pick it (unless it already is), for its menu.
-        if menu_tool && response.secondary_clicked() && self.drawing.editor.hovered.is_none() {
-            let hovered = self
-                .drawing
-                .hovered_constraint
-                .filter(|id| {
-                    self.drawing
-                        .editor
-                        .doc
-                        .constraint(*id)
-                        .is_some_and(|c| c.is_dimension())
-                })
-                .map(drift_core::AnnotationRef::Dimension)
-                .or(self
-                    .drawing
-                    .editor
-                    .hovered_annotation
-                    .map(drift_core::AnnotationRef::Annotation));
-            if let Some(r) = hovered
-                && !self.annotation_picked(r)
-            {
-                self.drawing.editor.annotation_picks.clear();
-                self.drawing.editor.selection.clear();
-                match r {
-                    drift_core::AnnotationRef::Dimension(id) => {
-                        self.drawing.selected_constraint = Some(id);
-                        self.drawing.editor.selected_annotation = None;
-                    }
-                    drift_core::AnnotationRef::Annotation(id) => {
-                        self.drawing.editor.selected_annotation = Some(id);
-                        self.drawing.selected_constraint = None;
-                    }
-                }
-            }
-        }
-        if menu_tool || response.context_menu_opened() {
-            response.context_menu(|ui| self.canvas_menu(ui));
-        }
-        // A right-click finishes or cancels the tool. The right button doesn't pan, so a press
-        // that wobbled past the click distance, or was held a moment, still counts as one.
-        if response.clicked_by(PointerButton::Secondary)
-            || (!menu_tool && response.drag_stopped_by(PointerButton::Secondary))
-        {
-            if self.tool.is_modal() {
-                // Right-click cancels a grab, as in Blender.
-                self.tool_cancel();
-            } else if self.tool.kind() == ToolKind::Block {
-                // Placing a block has nothing to finish: a right-click ends it, as Esc does.
-                self.set_tool(ToolKind::Select);
-            } else {
-                self.with_tool(|tool, ed| tool.secondary_click(ed));
-            }
-        }
-        if !self.tool.is_busy() {
-            self.drawing.editor.region_motion = None;
-        }
-        // Tool events may have changed the document (and the pointer's snap targets).
-        self.drawing.editor.sync();
-        // Just placed: only its value (the next pick of a chain may be under the rest).
-        if let Some(id) = self.drawing.editor.out.pending_edit.take() {
-            self.open_dimension_editor(id, false);
-        }
-        if let Some(id) = self.drawing.editor.out.pending_note_edit.take() {
-            self.open_note_edit(id, true);
-        }
-        // A base point just picked: back to the select tool.
-        if std::mem::take(&mut self.drawing.editor.out.base_point_done) {
-            self.set_tool(ToolKind::Select);
-        }
-        // A view just drawn: picked, with the select tool, to name and reframe.
-        // (Asked for from a sheet: it goes on that sheet.)
-        if let Some(id) = self.drawing.editor.out.new_view.take()
-            && !self.view_drawn(id)
-        {
-            self.set_tool(ToolKind::Select);
-            self.pick_view_alone(id);
-        }
-        // Remember points the pointer snapped to, for inference lines.
-        if let Some(snap) = self.drawing.view.pointer.and_then(|p| p.snap)
-            && snap.kind.is_point()
-            && !self.drawing.inference_points.contains(&snap.at)
-        {
-            self.drawing.inference_points.push(snap.at);
-            if self.drawing.inference_points.len() > 4 {
-                self.drawing.inference_points.remove(0);
-            }
-        }
-        // Show what a hovered or picked relation/dimension applies to.
-        if self.tool.kind() != ToolKind::Dimension {
-            self.drawing.editor.highlight = self
-                .drawing
-                .hovered_constraint
-                .or(self.drawing.selected_constraint)
-                .and_then(|id| self.drawing.editor.doc.constraint(id))
-                .map(|c| c.entities().collect())
-                .unwrap_or_default();
-            // A picked fill shows the curves that move with it.
-            if self.drawing.editor.selection.is_empty()
-                && !self.drawing.editor.selected_fills.is_empty()
-                && !self.tool.is_busy()
-                && let Some((curves, _)) = self.drawing.editor.selected_fill_curves()
-            {
-                self.drawing.editor.highlight.extend(curves);
-            }
-        }
-        // Drawing and editing tools: Drift's own crosshair in place of the system cursor (whose
-        // size and weight can't be set), drawn last.
-        let crosshair_at = (self.tool.kind() != ToolKind::Select && response.hovered())
-            .then(|| response.hover_pos())
-            .flatten();
-        if crosshair_at.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-        } else if response.hovered()
-            && !self.tool.is_modal()
-            && let Some(icon) = self.transform_cursor().or_else(|| self.fillet_cursor())
-        {
-            ui.ctx().set_cursor_icon(icon);
-        }
+        let laid = self.lay_out_annotations(ui, &response, &annotation_painter, &map);
+        let pos = self.pointer_input(ui, &response, &map, mods, &laid);
+        let CanvasAnnotations {
+            dims,
+            glyphs,
+            glyph_handles,
+            glyphs_laid_out,
+            notes,
+            temps,
+        } = laid;
+        self.canvas_right_click(&response);
+        let crosshair_at = self.settle_input(ui, &response);
 
         // A solve just landed eases into place (#514): what this frame draws while it does.
         // (Everything above, which picks and snaps, has used the solved geometry.)
@@ -1433,97 +1171,7 @@ impl DriftApp {
             None => std::collections::HashMap::new(),
         };
         if !fill_motions.is_empty() {
-            let editor = &self.drawing.editor;
-            let fill_meshes = &mut self.drawing.fill_meshes;
-            let patterns = &self.hatch_patterns;
-            let px_per_mm = self.drawing.view.camera.scale;
-            // A fill on what eases in, made for where it is shown, not culled and cut to
-            // the view where it lands. `landed` is what was made for where it lands, if it
-            // shows there. None if it doesn't show as shown.
-            let mut eased =
-                |id: drift_core::FillId,
-                 motion: &crate::motion::FillMotion,
-                 landed: Option<drift_edit::fills::FillGroup>| {
-                    match motion {
-                        crate::motion::FillMotion::Remade(region) => {
-                            drift_edit::fills::fill_graphics_over(
-                                editor, patterns, id, region, view, px_per_mm, dark,
-                            )
-                        }
-                        // Made where it was solved, over what the map carries into the view.
-                        crate::motion::FillMotion::Carried(carry) => {
-                            let hatched =
-                                matches!(editor.doc.fill(id)?.kind, drift_core::FillKind::Hatch(_));
-                            let mut g = match landed {
-                                // Nothing in it is cut to the view: its triangles as made.
-                                Some(g) if !hatched => g,
-                                // Its hatch cut to what is shown; its triangles the kept ones.
-                                _ => drift_edit::fills::fill_graphics_kept(
-                                    editor,
-                                    fill_meshes,
-                                    patterns,
-                                    id,
-                                    &fill_shapes.get(&id)?.region,
-                                    carry.pull_back(view).unwrap_or(view),
-                                    px_per_mm,
-                                    dark,
-                                )?,
-                            };
-                            carry.carry(&mut g.meshes, &mut g.lines);
-                            Some(g)
-                        }
-                    }
-                };
-            for g in &mut fills.groups {
-                let drift_edit::stack::FillRef::Fill(id) = g.fill else {
-                    continue;
-                };
-                // Out of view as shown: not drawn (not left where it lands).
-                if let Some(motion) = fill_motions.get(&id) {
-                    let landed = drift_edit::fills::FillGroup {
-                        layer: g.layer,
-                        fill: g.fill,
-                        meshes: std::mem::take(&mut g.meshes),
-                        lines: std::mem::take(&mut g.lines),
-                    };
-                    (g.meshes, g.lines) = eased(id, motion, Some(landed))
-                        .map(|eased| (eased.meshes, eased.lines))
-                        .unwrap_or_default();
-                }
-            }
-            // A fill out of view where it lands but in view as shown: drawn in its place
-            // among the fills.
-            let order = self.drawing.editor.fills_in_order();
-            let rank: std::collections::HashMap<drift_core::FillId, usize> =
-                order.iter().enumerate().map(|(k, id)| (*id, k)).collect();
-            let drawn: std::collections::HashSet<drift_core::FillId> = fills
-                .groups
-                .iter()
-                .filter_map(|g| match g.fill {
-                    drift_edit::stack::FillRef::Fill(id) => Some(id),
-                    drift_edit::stack::FillRef::Copy(..) => None,
-                })
-                .collect();
-            for (k, id) in order.iter().enumerate() {
-                let Some(motion) = fill_motions.get(id) else {
-                    continue;
-                };
-                if drawn.contains(id) {
-                    continue;
-                }
-                let Some(group) = eased(*id, motion, None) else {
-                    continue;
-                };
-                let at = fills
-                    .groups
-                    .iter()
-                    .position(|g| match g.fill {
-                        drift_edit::stack::FillRef::Fill(f) => rank.get(&f).is_none_or(|r| *r > k),
-                        drift_edit::stack::FillRef::Copy(..) => true,
-                    })
-                    .unwrap_or(fills.groups.len());
-                fills.groups.insert(at, group);
-            }
+            self.ease_fills(&mut fills, &fill_shapes, &fill_motions, view, dark);
         }
         // Geometry (GPU): underlays under everything else.
         let underlays = self.drawing.editor.underlay_items(view, dark);
@@ -1621,14 +1269,14 @@ impl DriftApp {
             }
         }
         // Bézier handles around picked curves, and their curvature combs.
-        let handle_grey = if ui.visuals().dark_mode {
+        let handle_grey = if dark {
             [0x8a, 0x90, 0x9a]
         } else {
             [0x8a, 0x8e, 0x96]
         };
         items.extend(self.drawing.editor.handle_lines(handle_grey));
         if self.show_combs {
-            let comb = if ui.visuals().dark_mode {
+            let comb = if dark {
                 [0xd9, 0x8c, 0xff]
             } else {
                 [0x9b, 0x3c, 0xc8]
@@ -1759,7 +1407,7 @@ impl DriftApp {
             content,
             &self.drawing.view.camera,
             crate::canvas::CanvasOptions {
-                dark_mode: ui.visuals().dark_mode,
+                dark_mode: dark,
                 imperial_grid: self.imperial(),
                 grid: self.grid_spec(),
                 thin_lines: self.thin_lines,
@@ -1776,94 +1424,9 @@ impl DriftApp {
 
         // Overlays (egui).
         let painter = ui.painter_at(rect);
-        let colors = OverlayColors::new(ui.visuals().dark_mode);
-        match self.tool.overlay() {
-            Some(Overlay::SelectionBox { rect: r, crossing }) => {
-                overlay::selection_box(&painter, &map, &r, crossing, &colors);
-            }
-            Some(Overlay::Move { base, to }) => {
-                overlay::move_guide(&painter, &map, base, to, &colors);
-            }
-            Some(Overlay::Rotate {
-                pivot,
-                from,
-                degrees,
-            }) => {
-                overlay::rotate_guide(&painter, &map, pivot, from, degrees, &colors);
-            }
-            Some(Overlay::Region { at }) => {
-                let regions = self.drawing.editor.regions();
-                if let Some(region) = drift_geom::regions::region_at(&regions, at) {
-                    overlay::region_fill(&painter, &map, region, colors.snap.gamma_multiply(0.25));
-                }
-            }
-            None => {}
-        }
-        // A block's base point, while it is edited or picked.
-        if let Some(at) = self
-            .drawing
-            .editor
-            .base_point_cross(self.tool.kind() == ToolKind::BasePoint)
-        {
-            overlay::base_point(&painter, &map, at, &colors);
-        }
-        // Picked and hovered fills, lit over the shapes their fills were drawn from.
-        for (id, alpha) in self
-            .drawing
-            .editor
-            .selected_fills
-            .iter()
-            .map(|id| (*id, 0.3))
-            .chain(self.drawing.editor.hovered_fill.map(|id| (id, 0.14)))
-        {
-            if let Some(shape) = fill_shapes.get(&id) {
-                let color = if shape.lost {
-                    crate::theme::error_color(dark)
-                } else {
-                    colors.window
-                };
-                // A fill easing into place is lit where it is shown.
-                let color = color.gamma_multiply(alpha);
-                match fill_motions.get(&id) {
-                    Some(crate::motion::FillMotion::Remade(region)) => {
-                        overlay::region_fill(&painter, &map, region, color);
-                    }
-                    Some(crate::motion::FillMotion::Carried(carry)) => {
-                        overlay::region_fill_carried(&painter, &map, &shape.region, color, &|p| {
-                            carry.apply(p)
-                        });
-                    }
-                    None => overlay::region_fill(&painter, &map, &shape.region, color),
-                }
-            }
-        }
-        // Fills an edit divided, kept whole: marked at their seed until fitted, split or
-        // kept.
-        let dark = ui.visuals().dark_mode;
-        for (id, fill) in self.drawing.editor.doc.fills() {
-            let Some(shape) = fill_shapes.get(&id).filter(|s| fill.divided && s.parts > 1) else {
-                continue;
-            };
-            if self
-                .drawing
-                .editor
-                .doc
-                .layer(fill.layer)
-                .is_some_and(|l| !l.visible)
-            {
-                continue;
-            }
-            let at = map.to_screen(fill.seed);
-            if rect.expand(40.0).contains(at) {
-                let bg = if dark {
-                    egui::Color32::from_rgb(0x41, 0x24, 0x02)
-                } else {
-                    egui::Color32::from_rgb(0xfa, 0xee, 0xda)
-                };
-                let text = format!("Covers {} areas", shape.parts);
-                overlay::badge(&painter, at, &text, theme::warning_color(dark), bg);
-            }
-        }
+        let colors = OverlayColors::new(dark);
+        self.paint_tool_overlay(&painter, &map, &colors);
+        self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
         // Drawn where the handles are now (a drag this frame has moved them).
         if let Some(h) = self.hatch_handles(&map) {
             self.paint_hatch_handles(&painter, &map, &h, &colors);
@@ -1871,7 +1434,7 @@ impl DriftApp {
         self.paint_ghosts(&painter, &map);
         self.paint_check_markers(&painter, &map);
         let shown_box = if self.pie.is_none() {
-            let frame = self.paint_transform_box(&painter, &map, &colors, ui.visuals().dark_mode);
+            let frame = self.paint_transform_box(&painter, &map, &colors, dark);
             self.paint_opening_arrows(&painter, &map, &colors);
             frame
         } else {
@@ -1911,16 +1474,10 @@ impl DriftApp {
             Some((d, g)) => (&d[..], &g[..]),
             None => (&dims[..], &shown_glyphs[..]),
         };
-        self.paint_annotations(
-            &painter,
-            &map,
-            painted_dims,
-            painted_glyphs,
-            ui.visuals().dark_mode,
-        );
+        self.paint_annotations(&painter, &map, painted_dims, painted_glyphs, dark);
         drop(eased);
-        self.paint_temp_dims(&painter, &map, &temps, ui.visuals().dark_mode);
-        self.paint_view_crops(&painter, &map, ui.visuals().dark_mode);
+        self.paint_temp_dims(&painter, &map, &temps, dark);
+        self.paint_view_crops(&painter, &map, dark);
         // A dragged dimension snapped level with another: a guide between them.
         if let Some([a, b]) = self.drawing.dim_guide {
             let (a, b) = (map.to_screen(a), map.to_screen(b));
@@ -1937,9 +1494,9 @@ impl DriftApp {
             let color = ui.visuals().strong_text_color().gamma_multiply(0.9);
             self.crosshair.paint(&painter, at, rect, color);
         }
-        self.paint_notes(&painter, &map, &notes, ui.visuals().dark_mode);
-        self.paint_note_grips(&painter, &notes, ui.visuals().dark_mode);
-        self.paint_groups(&painter, &map, ui.visuals().dark_mode);
+        self.paint_notes(&painter, &map, &notes, dark);
+        self.paint_note_grips(&painter, &notes, dark);
+        self.paint_groups(&painter, &map, dark);
         self.paint_free_directions(&painter, &map);
         // The quick-constrain bar, and a message clear of it.
         // (It keeps off the dimensions' labels, the temporary dimensions and the relations'
@@ -1950,7 +1507,600 @@ impl DriftApp {
             .chain(shown_glyphs.iter().map(|g| g.rect))
             .chain(temps.iter().flat_map(|t| t.keep_clear()))
             .collect();
-        let quick_bar = self.quick_bar_wanted(&response, &map, &painter, &clicked_on);
+        let quick_bar = self.toast_and_quick_bar(ui, &response, &map, &painter, &clicked_on);
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.dimension_editor(&ctx, &dims, now);
+        self.property_editor(&ctx, &dims, now);
+        self.temp_dim_editor(&ctx, &temps, now);
+        // The notes as laid out now (a tool may have just placed one).
+        let notes = self.layout_notes(&annotation_painter, &map);
+        self.note_editor(&ctx, &notes);
+        self.scale_hint(&ctx, rect);
+        if let Some(bar) = quick_bar {
+            self.quick_bar(&ctx, rect, bar);
+        }
+        self.type_chip(&ctx, &response, &map);
+        self.text_editor(ui, &map, &painter);
+        self.paint_add_view_prompt(&painter, &map);
+        self.paint_cursor_hud(&painter, &map, &colors, pos);
+    }
+
+    /// The dimensions, relation symbols, notes and temporary dimensions as laid out before
+    /// this frame's input, which they take ahead of the tool.
+    fn lay_out_annotations(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        annotation_painter: &egui::Painter,
+        map: &ScreenMap,
+    ) -> CanvasAnnotations {
+        let dims = if self.show_dimensions {
+            self.layout_dimensions(annotation_painter, map)
+        } else {
+            Vec::new()
+        };
+        // The handles glyphs were kept clear of, and the glyphs before that.
+        let mut glyph_handles: Vec<egui::Rect> = Vec::new();
+        let mut glyphs_laid_out = None;
+        let glyphs = if self.show_relations != ShowRelations::Off {
+            let mut glyphs = self.relation_glyphs(map);
+            // (Never over a transform handle: pushed aside so the handle stays in reach. The
+            // handles are where the box was last drawn; finding the box here, before the
+            // input is handled, would disturb the picked area.)
+            // (Kept as the box in the drawing, so a pan or zoom this frame maps it afresh.)
+            let kept: Option<drift_edit::transform::TransformBox> = ui
+                .ctx()
+                .data(|d| d.get_temp(glyph_keep_clear_id(response.id)))
+                .flatten();
+            if let Some(frame) = kept {
+                glyph_handles = transform_handle_rects(&frame, map);
+                glyphs_laid_out = Some(glyphs.clone());
+                annotations::push_glyphs_clear(&mut glyphs, &glyph_handles, map.rect);
+            }
+            glyphs
+        } else {
+            Vec::new()
+        };
+        let notes = self.layout_notes(annotation_painter, map);
+        let temps = self.layout_temp_dims(annotation_painter, map);
+        CanvasAnnotations {
+            dims,
+            glyphs,
+            glyph_handles,
+            glyphs_laid_out,
+            notes,
+            temps,
+        }
+    }
+
+    /// What of the laid-out annotations picks.
+    fn annotation_picks<'a>(&self, laid: &'a CanvasAnnotations) -> AnnotationPicks<'a> {
+        let CanvasAnnotations {
+            dims,
+            glyphs,
+            notes,
+            ..
+        } = laid;
+        // While a group or block is open for editing, only its own dimensions, relations and
+        // notes pick (all are drawn).
+        let ed = &self.drawing.editor;
+        let (dims, glyphs, notes) = if ed.edit_scope().is_some() {
+            let dims: Vec<_> = dims
+                .iter()
+                .filter(|d| ed.constraint_in_scope(&d.constraint))
+                .cloned()
+                .collect();
+            let glyphs: Vec<_> = glyphs
+                .iter()
+                .filter(|g| {
+                    ed.doc
+                        .constraint(g.id)
+                        .is_some_and(|c| ed.constraint_in_scope(c))
+                })
+                .cloned()
+                .collect();
+            let notes: Vec<_> = notes
+                .iter()
+                .filter(|n| ed.annotation_in_scope(n.id))
+                .cloned()
+                .collect();
+            (
+                std::borrow::Cow::Owned(dims),
+                std::borrow::Cow::Owned(glyphs),
+                std::borrow::Cow::Owned(notes),
+            )
+        } else {
+            (
+                std::borrow::Cow::Borrowed(&dims[..]),
+                std::borrow::Cow::Borrowed(&glyphs[..]),
+                std::borrow::Cow::Borrowed(&notes[..]),
+            )
+        };
+        AnnotationPicks {
+            dims,
+            glyphs,
+            notes,
+        }
+    }
+
+    /// Feeds the pointer to what takes it this frame: an annotation's own input, or else the
+    /// active tool. Returns where the pointer is on the canvas.
+    fn pointer_input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        map: &ScreenMap,
+        mods: Modifiers,
+        laid: &CanvasAnnotations,
+    ) -> Option<egui::Pos2> {
+        let snap = !mods.alt; // hold Alt to place freely
+        let picks = self.annotation_picks(laid);
+        let dragging = response.dragged_by(PointerButton::Primary);
+        let pos = if dragging {
+            response.interact_pointer_pos()
+        } else {
+            response.hover_pos()
+        };
+        // While a note's text is being typed, a click on the canvas only finishes it.
+        let typing_note = self.drawing.note_edit.is_some()
+            && (response.clicked() || response.drag_started() || response.dragged());
+        let hatch = self.hatch_handles(map);
+        let consumed = typing_note
+            || self.text_pointer(ui, response, map)
+            || self.align_edge_input(ui, response, map, pos)
+            || self.hatch_input(ui, response, map, hatch.as_ref(), snap)
+            || self.note_input(
+                ui,
+                response,
+                map,
+                &picks.notes,
+                &picks.dims,
+                &picks.glyphs,
+                pos,
+            )
+            || self.temp_dim_input(ui, response, map, &laid.temps, pos)
+            || self.annotation_input(ui, response, map, &picks.dims, &picks.glyphs, pos)
+            || self.view_crop_input(ui, response, map, pos, snap);
+        // Away from the last click's spot, click again picks afresh.
+        // (Not with the button down: a drag from the spot takes what it picked.)
+        if let Some(pos) = pos
+            && !ui.input(|i| i.pointer.primary_down())
+        {
+            self.drawing.editor.pick_cycle.pointer_at(map.to_world(pos));
+        }
+        if !consumed
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            let p = self.make_pointer(map, origin, snap);
+            self.tool_input(Input::DragStart(p, mods));
+        }
+        self.drawing.view.pointer = pos.map(|pos| self.make_pointer(map, pos, snap));
+        if self.drawing.view.pointer.is_some() {
+            self.drawing.view.last_pointer = self.drawing.view.pointer;
+        }
+        // (Consumed: the annotation took this frame's input.)
+        if !consumed {
+            self.feed_tool(ui, response, map, mods, snap, dragging);
+        }
+        self.take_box_pick(map, &picks.dims, &picks.notes);
+        self.take_filtered_out(map, &picks.dims, &picks.notes);
+        // A click that didn't step click-again-to-pick-the-next went elsewhere: the next
+        // starts again.
+        self.drawing.editor.pick_cycle.end_frame(
+            response.clicked_by(PointerButton::Primary)
+                || response.drag_started_by(PointerButton::Primary),
+        );
+        pos
+    }
+
+    /// The pointer's hover, drag, release and clicks, to the active tool.
+    fn feed_tool(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        map: &ScreenMap,
+        mods: Modifiers,
+        snap: bool,
+        dragging: bool,
+    ) {
+        if let Some(p) = self.drawing.view.pointer {
+            if dragging {
+                self.tool_input(Input::Drag(p));
+            } else {
+                self.tool_input(Input::Hover(p));
+                // The next click goes past the annotation to what the hover shows.
+                if self.drawing.editor.pick_cycle.hover_passes_annotation() {
+                    self.drawing.hovered_constraint = None;
+                }
+            }
+            // Use the exact release position: if a slow frame batched the release with later
+            // pointer motion, the current position is no longer where the user clicked.
+            let released = release_pos(ui, PointerButton::Primary)
+                .map_or(p, |pos| self.make_pointer(map, pos, snap));
+            if response.drag_stopped_by(PointerButton::Primary) {
+                self.tool_input(Input::DragEnd(released, mods));
+            }
+            if response.clicked_by(PointerButton::Primary) {
+                self.tool_input(Input::Click(released, mods));
+            }
+            if response.double_clicked_by(PointerButton::Primary) {
+                self.tool_input(Input::DoubleClick(p));
+            }
+        } else {
+            self.drawing.editor.hovered = None;
+            self.drawing.editor.reach = None;
+            // A drag released off the canvas (e.g. over a side panel) still ends, where the
+            // button came up, so a selection box or move doesn't stay stuck.
+            if response.drag_stopped_by(PointerButton::Primary)
+                && let Some(at) = release_pos(ui, PointerButton::Primary)
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
+                let released = self.make_pointer(map, at, snap);
+                self.tool_input(Input::DragEnd(released, mods));
+            }
+        }
+    }
+
+    /// A right-click on the canvas: the menu for what's under the pointer, or the tool's
+    /// finish or cancel.
+    fn canvas_right_click(&mut self, response: &egui::Response) {
+        // With the select tool, right-click opens a menu for what's under the pointer (picking
+        // it first, as in Illustrator) or for the view.
+        let menu_tool = self.tool.kind() == ToolKind::Select && !self.tool.is_busy();
+        if menu_tool
+            && response.secondary_clicked()
+            && let Some(h) = self.drawing.editor.hovered
+            && !self.drawing.editor.selection.contains(&h)
+        {
+            self.drawing.editor.selection = [h].into_iter().collect();
+        }
+        // On a dimension or annotation: pick it (unless it already is), for its menu.
+        if menu_tool && response.secondary_clicked() && self.drawing.editor.hovered.is_none() {
+            let hovered = self
+                .drawing
+                .hovered_constraint
+                .filter(|id| {
+                    self.drawing
+                        .editor
+                        .doc
+                        .constraint(*id)
+                        .is_some_and(|c| c.is_dimension())
+                })
+                .map(drift_core::AnnotationRef::Dimension)
+                .or(self
+                    .drawing
+                    .editor
+                    .hovered_annotation
+                    .map(drift_core::AnnotationRef::Annotation));
+            if let Some(r) = hovered
+                && !self.annotation_picked(r)
+            {
+                self.drawing.editor.annotation_picks.clear();
+                self.drawing.editor.selection.clear();
+                match r {
+                    drift_core::AnnotationRef::Dimension(id) => {
+                        self.drawing.selected_constraint = Some(id);
+                        self.drawing.editor.selected_annotation = None;
+                    }
+                    drift_core::AnnotationRef::Annotation(id) => {
+                        self.drawing.editor.selected_annotation = Some(id);
+                        self.drawing.selected_constraint = None;
+                    }
+                }
+            }
+        }
+        if menu_tool || response.context_menu_opened() {
+            response.context_menu(|ui| self.canvas_menu(ui));
+        }
+        // A right-click finishes or cancels the tool. The right button doesn't pan, so a press
+        // that wobbled past the click distance, or was held a moment, still counts as one.
+        if response.clicked_by(PointerButton::Secondary)
+            || (!menu_tool && response.drag_stopped_by(PointerButton::Secondary))
+        {
+            if self.tool.is_modal() {
+                // Right-click cancels a grab, as in Blender.
+                self.tool_cancel();
+            } else if self.tool.kind() == ToolKind::Block {
+                // Placing a block has nothing to finish: a right-click ends it, as Esc does.
+                self.set_tool(ToolKind::Select);
+            } else {
+                self.with_tool(|tool, ed| tool.secondary_click(ed));
+            }
+        }
+    }
+
+    /// What follows the frame's input: the document synced, what the tool asked for opened,
+    /// and what is lit up. Returns where Drift's own crosshair is drawn, if it is.
+    fn settle_input(&mut self, ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
+        if !self.tool.is_busy() {
+            self.drawing.editor.region_motion = None;
+        }
+        // Tool events may have changed the document (and the pointer's snap targets).
+        self.drawing.editor.sync();
+        // Just placed: only its value (the next pick of a chain may be under the rest).
+        if let Some(id) = self.drawing.editor.out.pending_edit.take() {
+            self.open_dimension_editor(id, false);
+        }
+        if let Some(id) = self.drawing.editor.out.pending_note_edit.take() {
+            self.open_note_edit(id, true);
+        }
+        // A base point just picked: back to the select tool.
+        if std::mem::take(&mut self.drawing.editor.out.base_point_done) {
+            self.set_tool(ToolKind::Select);
+        }
+        // A view just drawn: picked, with the select tool, to name and reframe.
+        // (Asked for from a sheet: it goes on that sheet.)
+        if let Some(id) = self.drawing.editor.out.new_view.take()
+            && !self.view_drawn(id)
+        {
+            self.set_tool(ToolKind::Select);
+            self.pick_view_alone(id);
+        }
+        // Remember points the pointer snapped to, for inference lines.
+        if let Some(snap) = self.drawing.view.pointer.and_then(|p| p.snap)
+            && snap.kind.is_point()
+            && !self.drawing.inference_points.contains(&snap.at)
+        {
+            self.drawing.inference_points.push(snap.at);
+            if self.drawing.inference_points.len() > 4 {
+                self.drawing.inference_points.remove(0);
+            }
+        }
+        // Show what a hovered or picked relation/dimension applies to.
+        if self.tool.kind() != ToolKind::Dimension {
+            self.drawing.editor.highlight = self
+                .drawing
+                .hovered_constraint
+                .or(self.drawing.selected_constraint)
+                .and_then(|id| self.drawing.editor.doc.constraint(id))
+                .map(|c| c.entities().collect())
+                .unwrap_or_default();
+            // A picked fill shows the curves that move with it.
+            if self.drawing.editor.selection.is_empty()
+                && !self.drawing.editor.selected_fills.is_empty()
+                && !self.tool.is_busy()
+                && let Some((curves, _)) = self.drawing.editor.selected_fill_curves()
+            {
+                self.drawing.editor.highlight.extend(curves);
+            }
+        }
+        // Drawing and editing tools: Drift's own crosshair in place of the system cursor (whose
+        // size and weight can't be set), drawn last.
+        let crosshair_at = (self.tool.kind() != ToolKind::Select && response.hovered())
+            .then(|| response.hover_pos())
+            .flatten();
+        if crosshair_at.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        } else if response.hovered()
+            && !self.tool.is_modal()
+            && let Some(icon) = self.transform_cursor().or_else(|| self.fillet_cursor())
+        {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        crosshair_at
+    }
+
+    /// The fills on what eases into place (#514), remade in `fills` for where they are shown.
+    fn ease_fills(
+        &mut self,
+        fills: &mut drift_edit::fills::FillGraphics,
+        fill_shapes: &std::collections::BTreeMap<drift_core::FillId, drift_edit::fills::FillShape>,
+        fill_motions: &std::collections::HashMap<drift_core::FillId, crate::motion::FillMotion>,
+        view: Bounds,
+        dark: bool,
+    ) {
+        let editor = &self.drawing.editor;
+        let fill_meshes = &mut self.drawing.fill_meshes;
+        let patterns = &self.hatch_patterns;
+        let px_per_mm = self.drawing.view.camera.scale;
+        // A fill on what eases in, made for where it is shown, not culled and cut to
+        // the view where it lands. `landed` is what was made for where it lands, if it
+        // shows there. None if it doesn't show as shown.
+        let mut eased = |id: drift_core::FillId,
+                         motion: &crate::motion::FillMotion,
+                         landed: Option<drift_edit::fills::FillGroup>| {
+            match motion {
+                crate::motion::FillMotion::Remade(region) => drift_edit::fills::fill_graphics_over(
+                    editor, patterns, id, region, view, px_per_mm, dark,
+                ),
+                // Made where it was solved, over what the map carries into the view.
+                crate::motion::FillMotion::Carried(carry) => {
+                    let hatched =
+                        matches!(editor.doc.fill(id)?.kind, drift_core::FillKind::Hatch(_));
+                    let mut g = match landed {
+                        // Nothing in it is cut to the view: its triangles as made.
+                        Some(g) if !hatched => g,
+                        // Its hatch cut to what is shown; its triangles the kept ones.
+                        _ => drift_edit::fills::fill_graphics_kept(
+                            editor,
+                            fill_meshes,
+                            patterns,
+                            id,
+                            &fill_shapes.get(&id)?.region,
+                            carry.pull_back(view).unwrap_or(view),
+                            px_per_mm,
+                            dark,
+                        )?,
+                    };
+                    carry.carry(&mut g.meshes, &mut g.lines);
+                    Some(g)
+                }
+            }
+        };
+        for g in &mut fills.groups {
+            let drift_edit::stack::FillRef::Fill(id) = g.fill else {
+                continue;
+            };
+            // Out of view as shown: not drawn (not left where it lands).
+            if let Some(motion) = fill_motions.get(&id) {
+                let landed = drift_edit::fills::FillGroup {
+                    layer: g.layer,
+                    fill: g.fill,
+                    meshes: std::mem::take(&mut g.meshes),
+                    lines: std::mem::take(&mut g.lines),
+                };
+                (g.meshes, g.lines) = eased(id, motion, Some(landed))
+                    .map(|eased| (eased.meshes, eased.lines))
+                    .unwrap_or_default();
+            }
+        }
+        // A fill out of view where it lands but in view as shown: drawn in its place
+        // among the fills.
+        let order = self.drawing.editor.fills_in_order();
+        let rank: std::collections::HashMap<drift_core::FillId, usize> =
+            order.iter().enumerate().map(|(k, id)| (*id, k)).collect();
+        let drawn: std::collections::HashSet<drift_core::FillId> = fills
+            .groups
+            .iter()
+            .filter_map(|g| match g.fill {
+                drift_edit::stack::FillRef::Fill(id) => Some(id),
+                drift_edit::stack::FillRef::Copy(..) => None,
+            })
+            .collect();
+        for (k, id) in order.iter().enumerate() {
+            let Some(motion) = fill_motions.get(id) else {
+                continue;
+            };
+            if drawn.contains(id) {
+                continue;
+            }
+            let Some(group) = eased(*id, motion, None) else {
+                continue;
+            };
+            let at = fills
+                .groups
+                .iter()
+                .position(|g| match g.fill {
+                    drift_edit::stack::FillRef::Fill(f) => rank.get(&f).is_none_or(|r| *r > k),
+                    drift_edit::stack::FillRef::Copy(..) => true,
+                })
+                .unwrap_or(fills.groups.len());
+            fills.groups.insert(at, group);
+        }
+    }
+
+    /// The active tool's own overlay, and a block's base point.
+    fn paint_tool_overlay(
+        &mut self,
+        painter: &egui::Painter,
+        map: &ScreenMap,
+        colors: &OverlayColors,
+    ) {
+        match self.tool.overlay() {
+            Some(Overlay::SelectionBox { rect: r, crossing }) => {
+                overlay::selection_box(painter, map, &r, crossing, colors);
+            }
+            Some(Overlay::Move { base, to }) => {
+                overlay::move_guide(painter, map, base, to, colors);
+            }
+            Some(Overlay::Rotate {
+                pivot,
+                from,
+                degrees,
+            }) => {
+                overlay::rotate_guide(painter, map, pivot, from, degrees, colors);
+            }
+            Some(Overlay::Region { at }) => {
+                let regions = self.drawing.editor.regions();
+                if let Some(region) = drift_geom::regions::region_at(&regions, at) {
+                    overlay::region_fill(painter, map, region, colors.snap.gamma_multiply(0.25));
+                }
+            }
+            None => {}
+        }
+        // A block's base point, while it is edited or picked.
+        if let Some(at) = self
+            .drawing
+            .editor
+            .base_point_cross(self.tool.kind() == ToolKind::BasePoint)
+        {
+            overlay::base_point(painter, map, at, colors);
+        }
+    }
+
+    /// Picked and hovered fills lit up, and the badges on fills an edit divided.
+    fn paint_fill_marks(
+        &self,
+        painter: &egui::Painter,
+        map: &ScreenMap,
+        colors: &OverlayColors,
+        fill_shapes: &std::collections::BTreeMap<drift_core::FillId, drift_edit::fills::FillShape>,
+        fill_motions: &std::collections::HashMap<drift_core::FillId, crate::motion::FillMotion>,
+    ) {
+        let dark = colors.dark;
+        let rect = map.rect;
+        // Picked and hovered fills, lit over the shapes their fills were drawn from.
+        for (id, alpha) in self
+            .drawing
+            .editor
+            .selected_fills
+            .iter()
+            .map(|id| (*id, 0.3))
+            .chain(self.drawing.editor.hovered_fill.map(|id| (id, 0.14)))
+        {
+            if let Some(shape) = fill_shapes.get(&id) {
+                let color = if shape.lost {
+                    crate::theme::error_color(dark)
+                } else {
+                    colors.window
+                };
+                // A fill easing into place is lit where it is shown.
+                let color = color.gamma_multiply(alpha);
+                match fill_motions.get(&id) {
+                    Some(crate::motion::FillMotion::Remade(region)) => {
+                        overlay::region_fill(painter, map, region, color);
+                    }
+                    Some(crate::motion::FillMotion::Carried(carry)) => {
+                        overlay::region_fill_carried(painter, map, &shape.region, color, &|p| {
+                            carry.apply(p)
+                        });
+                    }
+                    None => overlay::region_fill(painter, map, &shape.region, color),
+                }
+            }
+        }
+        // Fills an edit divided, kept whole: marked at their seed until fitted, split or
+        // kept.
+        for (id, fill) in self.drawing.editor.doc.fills() {
+            let Some(shape) = fill_shapes.get(&id).filter(|s| fill.divided && s.parts > 1) else {
+                continue;
+            };
+            if self
+                .drawing
+                .editor
+                .doc
+                .layer(fill.layer)
+                .is_some_and(|l| !l.visible)
+            {
+                continue;
+            }
+            let at = map.to_screen(fill.seed);
+            if rect.expand(40.0).contains(at) {
+                let bg = if dark {
+                    egui::Color32::from_rgb(0x41, 0x24, 0x02)
+                } else {
+                    egui::Color32::from_rgb(0xfa, 0xee, 0xda)
+                };
+                let text = format!("Covers {} areas", shape.parts);
+                overlay::badge(painter, at, &text, theme::warning_color(dark), bg);
+            }
+        }
+    }
+
+    /// The status message, clear of the quick-constrain bar, which is returned to be shown
+    /// once the editors are.
+    fn toast_and_quick_bar(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        map: &ScreenMap,
+        painter: &egui::Painter,
+        clicked_on: &[egui::Rect],
+    ) -> Option<app::quick_bar::QuickBar> {
+        let rect = map.rect;
+        let quick_bar = self.quick_bar_wanted(response, map, painter, clicked_on);
         let toast_id = overlay::toast_rect_id();
         ui.ctx().data_mut(|d| d.remove::<egui::Rect>(toast_id));
         if quick_bar.is_none() {
@@ -1963,7 +2113,7 @@ impl DriftApp {
             if now < status.until {
                 let fade = ((status.until - now) / 0.4).clamp(0.0, 1.0) as f32;
                 let shown = overlay::toast(
-                    &painter,
+                    painter,
                     rect,
                     quick_bar.as_ref().map(|bar| bar.rect),
                     &status.text,
@@ -2003,88 +2153,84 @@ impl DriftApp {
                 self.status_next = Some("Selection filter off: everything can be picked".into());
             }
         }
-        let ctx = ui.ctx().clone();
-        let now = ctx.input(|i| i.time);
-        self.dimension_editor(&ctx, &dims, now);
-        self.property_editor(&ctx, &dims, now);
-        self.temp_dim_editor(&ctx, &temps, now);
-        // The notes as laid out now (a tool may have just placed one).
-        let notes = self.layout_notes(&annotation_painter, &map);
-        self.note_editor(&ctx, &notes);
-        self.scale_hint(&ctx, rect);
-        if let Some(bar) = quick_bar {
-            self.quick_bar(&ctx, rect, bar);
+        quick_bar
+    }
+
+    /// The HUD at the pointer: what was snapped to, the measurement, and the values being
+    /// typed. (What can be typed is in the status bar's prompt.)
+    fn paint_cursor_hud(
+        &self,
+        painter: &egui::Painter,
+        map: &ScreenMap,
+        colors: &OverlayColors,
+        pos: Option<egui::Pos2>,
+    ) {
+        let (Some(p), Some(pos)) = (self.drawing.view.pointer, pos) else {
+            return;
+        };
+        let mut info = overlay::CursorInfo::default();
+        if let Some(snap) = p.snap {
+            overlay::snap_marker(painter, map, &snap, colors.snap);
+            let mut label = snap.kind.label().to_owned();
+            // A click or drop here joins the point: say so, and fill the marker. (Not a
+            // point on another layer: that is only snapped to, #428.)
+            if let Some(onto) = p.merge_point()
+                && self.tool.would_join(&self.drawing.editor, onto)
+            {
+                overlay::join_marker(painter, map, &snap, colors.snap);
+                label = format!("{label} · Join");
+            }
+            // The relation the segment ending here gets too (#204).
+            if let Some(relation) = p
+                .exact_snap()
+                .and(p.guide)
+                .and_then(|g| relation_name(g.kind))
+                .filter(|_| self.drawing.editor.prefs.auto_relations)
+            {
+                label = format!("{label} · {relation}");
+            }
+            info.snap = Some(label);
+        } else if let Some(held) = p.overridden {
+            // An axis lock (or an arc's circle) moved the point off what was hovered:
+            // mark that, and where the click lands, in line with it (#200).
+            overlay::snap_marker(painter, map, &held, colors.snap.gamma_multiply(0.55));
+            overlay::landing_marker(painter, map, p.pos(), colors.snap);
+            let how = if self.tool.axis_lock().is_some() {
+                "In line with"
+            } else {
+                "Toward"
+            };
+            info.snap = Some(format!("{how} {}", held.kind.label().to_lowercase()));
         }
-        self.type_chip(&ctx, &response, &map);
-        self.text_editor(ui, &map, &painter);
-        self.paint_add_view_prompt(&painter, &map);
-        if let (Some(p), Some(pos)) = (self.drawing.view.pointer, pos) {
-            // The HUD: what was snapped to, the measurement, and the values being typed.
-            // (What can be typed is in the status bar's prompt.)
-            let mut info = overlay::CursorInfo::default();
-            if let Some(snap) = p.snap {
-                overlay::snap_marker(&painter, &map, &snap, colors.snap);
-                let mut label = snap.kind.label().to_owned();
-                // A click or drop here joins the point: say so, and fill the marker. (Not a
-                // point on another layer: that is only snapped to, #428.)
-                if let Some(onto) = p.merge_point()
-                    && self.tool.would_join(&self.drawing.editor, onto)
-                {
-                    overlay::join_marker(&painter, &map, &snap, colors.snap);
-                    label = format!("{label} · Join");
-                }
-                // The relation the segment ending here gets too (#204).
-                if let Some(relation) = p
-                    .exact_snap()
-                    .and(p.guide)
-                    .and_then(|g| relation_name(g.kind))
-                    .filter(|_| self.drawing.editor.prefs.auto_relations)
-                {
-                    label = format!("{label} · {relation}");
-                }
-                info.snap = Some(label);
-            } else if let Some(held) = p.overridden {
-                // An axis lock (or an arc's circle) moved the point off what was hovered:
-                // mark that, and where the click lands, in line with it (#200).
-                overlay::snap_marker(&painter, &map, &held, colors.snap.gamma_multiply(0.55));
-                overlay::landing_marker(&painter, &map, p.pos(), colors.snap);
-                let how = if self.tool.axis_lock().is_some() {
-                    "In line with"
-                } else {
-                    "Toward"
+        if let Some(m) = self.tool.measurement(&p) {
+            info.notes.push(m);
+        }
+        if let Some(t) = &self.drawing.typing {
+            let results = t.evaluate(&self.drawing.editor);
+            let units = self.drawing.editor.doc.units();
+            for (i, field) in t.fields.iter().enumerate() {
+                let (note, error) = match &results[i] {
+                    // Show what an expression comes to.
+                    Ok(Some((v, _)))
+                        if t.values[i]
+                            .chars()
+                            .any(|c| c.is_ascii_alphabetic() || "*/+^('\"".contains(c)) =>
+                    {
+                        (format!("= {}", units.format(field_kind(field), *v)), false)
+                    }
+                    Err(e) if !t.values[i].trim().is_empty() => (e.to_string(), true),
+                    _ => (String::new(), false),
                 };
-                info.snap = Some(format!("{how} {}", held.kind.label().to_lowercase()));
+                info.fields.push(overlay::HudField {
+                    name: field.to_string(),
+                    value: t.values[i].clone(),
+                    note,
+                    active: i == t.active,
+                    error,
+                });
             }
-            if let Some(m) = self.tool.measurement(&p) {
-                info.notes.push(m);
-            }
-            if let Some(t) = &self.drawing.typing {
-                let results = t.evaluate(&self.drawing.editor);
-                let units = self.drawing.editor.doc.units();
-                for (i, field) in t.fields.iter().enumerate() {
-                    let (note, error) = match &results[i] {
-                        // Show what an expression comes to.
-                        Ok(Some((v, _)))
-                            if t.values[i]
-                                .chars()
-                                .any(|c| c.is_ascii_alphabetic() || "*/+^('\"".contains(c)) =>
-                        {
-                            (format!("= {}", units.format(field_kind(field), *v)), false)
-                        }
-                        Err(e) if !t.values[i].trim().is_empty() => (e.to_string(), true),
-                        _ => (String::new(), false),
-                    };
-                    info.fields.push(overlay::HudField {
-                        name: field.to_string(),
-                        value: t.values[i].clone(),
-                        note,
-                        active: i == t.active,
-                        error,
-                    });
-                }
-            }
-            overlay::cursor_hud(&painter, pos, &info, &colors);
         }
+        overlay::cursor_hud(painter, pos, &info, colors);
     }
 
     pub(crate) fn paint_annotations(

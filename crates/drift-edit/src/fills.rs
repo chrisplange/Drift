@@ -34,6 +34,20 @@ pub struct FillShape {
     pub parts: usize,
 }
 
+impl FillShape {
+    /// A fill found on one area, `region`, with `curves` moving with it: not lost, crossed
+    /// or divided.
+    fn found(region: Region, curves: Vec<EntityId>) -> Self {
+        Self {
+            region,
+            lost: false,
+            curves,
+            crossed: false,
+            parts: 0,
+        }
+    }
+}
+
 /// What an edit did to a fill beyond following its outline, for a notice and the agent's
 /// result.
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +258,7 @@ fn anchor(shape: &Shape) -> DVec2 {
 }
 
 /// Whether `now` is `was` moved by `by` (to rounding), turned or reshaped in no way.
-fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
+pub(crate) fn moved_by(was: &Shape, now: &Shape, by: DVec2) -> bool {
     let near = |a: DVec2, b: DVec2| {
         let e = a + by - b;
         e.x.abs().max(e.y.abs()) <= 1e-9 * (1.0 + a.x.abs().max(a.y.abs()) + by.length())
@@ -582,6 +596,11 @@ fn curve_ends(doc: &drift_core::Document, c: EntityId) -> Option<[EntityId; 2]> 
     doc.get(c).and_then(|e| e.kind.ends())
 }
 
+/// Whether fill `id` is a wall cluster's poché (`walls`: the drawing's, if it has walls).
+fn is_poche(walls: Option<&drift_core::walls::Owners>, id: FillId) -> bool {
+    walls.is_some_and(|w| w.fills.contains_key(&id))
+}
+
 /// A sorted, distinct copy of a path's curves: a fill's boundary.
 fn sorted(curves: &[EntityId]) -> Vec<EntityId> {
     let mut c = curves.to_vec();
@@ -596,6 +615,284 @@ fn outline_of(region: &Region, ids: &[EntityId]) -> Vec<EntityId> {
     c.sort_unstable();
     c.dedup();
     c
+}
+
+/// Whether offsets `a` and `b` are the same, for something of `size`.
+fn same_offset(a: DVec2, b: DVec2, size: f64) -> bool {
+    a.distance(b) <= drift_core::tolerance::same(size.max(a.abs().max_element()))
+}
+
+/// What the open transaction moved and how far, for [`Editor::moved_fill_shapes`].
+struct TransactionMoves<'a> {
+    ed: &'a Editor,
+    /// Everything the transaction touched.
+    touched: Vec<EntityId>,
+    /// How far each touched point moved (None: new).
+    points: HashMap<EntityId, Option<DVec2>>,
+    /// How far everything touched moved, if it all moved as one (and not by nothing): then
+    /// nothing touched moved otherwise.
+    common: Option<DVec2>,
+    /// ...and moved every point of the drawing: everything anywhere moved with any fill.
+    everything: bool,
+}
+
+impl<'a> TransactionMoves<'a> {
+    fn of(ed: &'a Editor) -> Self {
+        let touched = ed.doc.entities_touched_in_transaction();
+        // How far each touched point moved (None: new).
+        let mut points: HashMap<EntityId, Option<DVec2>> = HashMap::new();
+        // Whether everything touched moved as one (`common`, to well within rounding): every
+        // touched point by it, every touched curve unchanged with all its points touched.
+        // Then nothing touched moved otherwise.
+        let mut common: Option<DVec2> = None;
+        let mut as_one = true;
+        let mut moved_points = 0;
+        for &e in &touched {
+            if let Ok(now) = ed.doc.point(e) {
+                let was = match ed.doc.entity_before_transaction(e).map(|e| e.kind) {
+                    Some(drift_core::EntityKind::Point(p)) => Some(p),
+                    _ => None,
+                };
+                let d = was.map(|was| now - was);
+                points.insert(e, d);
+                moved_points += 1;
+                match (d, common) {
+                    (None, _) => as_one = false,
+                    (Some(d), None) => common = Some(d),
+                    (Some(d), Some(c)) => {
+                        as_one &= d.distance(c)
+                            <= 0.25 * drift_core::tolerance::same(c.abs().max_element())
+                    }
+                }
+            } else if as_one {
+                as_one = ed.doc.get(e).is_some_and(|entity| {
+                    ed.doc.entity_before_transaction(e).map(|b| b.kind) == Some(entity.kind)
+                        && entity
+                            .kind
+                            .points()
+                            .all(|p| ed.doc.touched_in_transaction(p))
+                });
+            }
+        }
+        let common = common.filter(|c| as_one && *c != DVec2::ZERO);
+        #[cfg(test)]
+        let common = common.filter(|_| !tests::GENERAL_ONLY.get());
+        // ...and moved every point of the drawing: everything anywhere moved with any fill.
+        let everything = common.is_some()
+            && moved_points == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count();
+        Self {
+            ed,
+            touched,
+            points,
+            common,
+            everything,
+        }
+    }
+
+    /// How far an entity moved as one: its points all by the same offset, nothing else of
+    /// it changed (None: reshaped or new).
+    fn offset_of(&self, e: EntityId, size: f64) -> Option<DVec2> {
+        let doc = &self.ed.doc;
+        let entity = doc.get(e)?;
+        if entity.kind.is_point() {
+            return self.points.get(&e).copied().unwrap_or(Some(DVec2::ZERO));
+        }
+        if doc.touched_in_transaction(e)
+            && doc.entity_before_transaction(e).map(|b| b.kind) != Some(entity.kind)
+        {
+            return None;
+        }
+        let mut offset = None;
+        for p in entity.kind.points() {
+            let d = self.points.get(&p).copied().unwrap_or(Some(DVec2::ZERO))?;
+            match offset {
+                None => offset = Some(d),
+                Some(o) if same_offset(o, d, size) => {}
+                Some(_) => return None,
+            }
+        }
+        offset
+    }
+
+    /// Whether an entity moved as one by `offset`.
+    fn moved_as(&self, e: EntityId, offset: DVec2, size: f64) -> bool {
+        self.offset_of(e, size)
+            .is_some_and(|d| same_offset(d, offset, size))
+    }
+
+    /// Where the touched geometry that didn't move by `offset` is and was (the box of all
+    /// its points then and now, grown by its size so a curve's bulge is in).
+    fn others_for(&self, offset: DVec2) -> drift_geom::BoxIndex {
+        let doc = &self.ed.doc;
+        let size = offset.abs().max_element();
+        let boxes: Vec<Bounds> = self
+            .touched
+            .iter()
+            .filter(|&&e| !self.moved_as(e, offset, size))
+            .filter_map(|&e| {
+                let entity = doc.get(e)?;
+                let before = doc.entity_before_transaction(e);
+                let mut at: Vec<DVec2> = Vec::new();
+                for p in entity
+                    .kind
+                    .points()
+                    .chain(entity.kind.is_point().then_some(e))
+                {
+                    at.extend(doc.point(p).ok());
+                    if let Some(drift_core::EntityKind::Point(was)) =
+                        doc.entity_before_transaction(p).map(|e| e.kind)
+                    {
+                        at.push(was);
+                    }
+                }
+                let mut b = Bounds::from_point(*at.first()?);
+                for &p in &at {
+                    b.include(p);
+                }
+                let mut grow = (b.max - b.min).max_element();
+                for kind in [Some(entity.kind), before.map(|b| b.kind)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let drift_core::EntityKind::Circle { radius, .. } = kind {
+                        grow = grow.max(radius);
+                    }
+                }
+                b.min -= DVec2::splat(grow);
+                b.max += DVec2::splat(grow);
+                Some(b)
+            })
+            .collect();
+        drift_geom::BoxIndex::new(boxes.into_iter())
+    }
+
+    /// How far the transaction carried a fill's `shape` (as it was when the transaction
+    /// began) along with everything round it: its curves and all else as far as its
+    /// outline's box reaches, where it was and where it is, by one offset. None if it didn't
+    /// move, or anything near was left behind, reshaped or moved otherwise.
+    ///
+    /// `others` is [`others_for`](Self::others_for) as last found, kept from fill to fill:
+    /// found once for the offset most fills share.
+    fn carried(
+        &self,
+        shape: &FillShape,
+        others: &mut Option<(DVec2, drift_geom::BoxIndex)>,
+    ) -> Option<DVec2> {
+        let ed = self.ed;
+        let b = &shape.region.bounds;
+        let size = b.min.abs().max(b.max.abs()).max_element();
+        let offset = shape
+            .curves
+            .first()
+            .and_then(|&c| self.offset_of(c, size))?;
+        if offset == DVec2::ZERO || !shape.curves.iter().all(|&c| self.moved_as(c, offset, size)) {
+            return None;
+        }
+        let pad = drift_core::tolerance::same(size + offset.abs().max_element());
+        let grown = |b: Bounds| Bounds {
+            min: b.min - DVec2::splat(pad),
+            max: b.max + DVec2::splat(pad),
+        };
+        let was = grown(shape.region.bounds);
+        let now = grown(Bounds {
+            min: was.min + offset,
+            max: was.max + offset,
+        });
+        // Everything there now moved with it (but points on no curve, which bound no
+        // area)...
+        let with_it = |b: Bounds| {
+            self.everything
+                || ed.index.query(b).all(|e| {
+                    self.moved_as(e, offset, size)
+                        || (ed.doc.get(e).is_some_and(|e| e.kind.is_point())
+                            && ed.index.users_of(e).next().is_none())
+                })
+        };
+        if !with_it(was) || !with_it(now) {
+            return None;
+        }
+        // ...and nothing that moved otherwise was there before (nothing did, if all moved
+        // as one by its offset).
+        let clear = self.common.is_some_and(|c| same_offset(c, offset, size)) || {
+            if others
+                .as_ref()
+                .is_none_or(|(o, _)| !same_offset(*o, offset, size))
+            {
+                *others = Some((offset, self.others_for(offset)));
+            }
+            let (_, index) = others.as_ref().expect("found above");
+            index.near(&was).is_empty() && index.near(&now).is_empty()
+        };
+        clear.then_some(offset)
+    }
+
+    /// How far the whole drawing moved as one: every point of a curve by the same offset.
+    /// None if any didn't.
+    fn whole_drawing_offset(&self) -> Option<DVec2> {
+        // (Points on no curve bound no area.)
+        let mut shared: Option<DVec2> = None;
+        for id in self.ed.doc.referenced_points() {
+            let d = self.points.get(&id).copied()??;
+            match shared {
+                None => shared = Some(d),
+                Some(o) if same_offset(o, d, d.abs().max_element()) => {}
+                Some(_) => return None,
+            }
+        }
+        shared
+    }
+}
+
+/// The inside of a closed shape's outline, the curves round its holes, and whether the edit
+/// cut one of those open (see [`Editor::shape_insides`]).
+type ShapeInside = (Region, Vec<EntityId>, bool);
+
+/// What an edit did to an area fill's outline, and what was known of the fill before it
+/// (see [`Editor::fill_edit`]).
+struct FillEdit {
+    /// The edit reshaped curves of its outline.
+    reshaped: bool,
+    /// The edit deleted curves of its outline.
+    deleted: bool,
+    /// Or its curves were moved: a point of theirs was.
+    shifted: bool,
+    /// Its area before the edit, if known.
+    before: Option<f64>,
+    /// A point inside its last shape: what it follows when its outline is gone.
+    near: Option<DVec2>,
+    /// Whether it was kept whole across curves before this edit (unknown for a fill not
+    /// looked at since it was made or opened).
+    was_crossed: Option<bool>,
+    /// The curves round its holes before this edit.
+    holes_before: Vec<EntityId>,
+}
+
+impl FillEdit {
+    /// Whether the edit cut one of the fill's holes open and the area `curves` bounds took
+    /// that hole in: the hole's area was never the fill's (#201).
+    fn floods_hole(&self, doc: &drift_core::Document, curves: &[EntityId]) -> bool {
+        self.holes_before.iter().any(|c| {
+            doc.reshaped_in_transaction(*c) && doc.contains(*c) && curves.binary_search(c).is_err()
+        })
+    }
+}
+
+/// What an edit made of an area fill (see [`Editor::area_fill_followed`]).
+/// (Made and matched at once, never kept: its size is no cost, a box would be.)
+#[allow(clippy::large_enum_variant)]
+enum AreaFollowed {
+    /// It is on `region`: `fill` is the fill as it is now, but for its seed. `crossed`: kept
+    /// whole across curves. `change`: what to tell of it.
+    Onto {
+        fill: Fill,
+        region: Region,
+        crossed: bool,
+        change: Option<FillChange>,
+    },
+    /// Curves of its outline were deleted and no area is left around it: it goes.
+    Gone,
+    /// No area was found for it: it is left as it is.
+    Left,
 }
 
 /// [`Editor::fill_shapes`] as last found, and what it was found for.
@@ -758,22 +1055,59 @@ impl Editor {
     /// lost when the outline can't be found. None if it never had one.
     fn poche_shape(&mut self, id: FillId) -> Option<FillShape> {
         let Some(region) = self.wall_fill_region(id) else {
-            return self.last_fill_shapes.get(&id).map(|last| FillShape {
-                lost: true,
-                ..last.clone()
-            });
+            return self.last_shape_lost(id);
         };
         let mut curves: Vec<EntityId> = region_curves_of(&self.doc, id);
         curves.sort_unstable();
-        let shape = FillShape {
-            region,
-            lost: false,
-            curves,
-            crossed: false,
-            parts: 0,
-        };
+        let shape = FillShape::found(region, curves);
         self.last_fill_shapes.insert(id, shape.clone());
         Some(shape)
+    }
+
+    /// Fill `id`'s last shape, marked lost. None if it never had one.
+    fn last_shape_lost(&self, id: FillId) -> Option<FillShape> {
+        self.last_fill_shapes.get(&id).map(|last| FillShape {
+            lost: true,
+            ..last.clone()
+        })
+    }
+
+    /// The drawing's areas and the entity of each of their curve indices, found only if
+    /// `needed`: none otherwise.
+    fn regions_if(&mut self, needed: bool) -> (crate::editor::Regions, Rc<Vec<EntityId>>) {
+        if needed {
+            (self.regions(), self.region_ids())
+        } else {
+            (Default::default(), Rc::new(Vec::new()))
+        }
+    }
+
+    /// [`Areas`] of what [`regions_if`](Self::regions_if) gave: the drawing's kept maps if
+    /// they were `needed`, else maps of none.
+    fn areas_if<'a>(
+        &self,
+        needed: bool,
+        regions: &'a crate::editor::Regions,
+        ids: &'a Rc<Vec<EntityId>>,
+    ) -> Areas<'a> {
+        if needed {
+            self.areas_of(regions, ids)
+        } else {
+            Areas::new(regions, ids)
+        }
+    }
+
+    /// Tell of what an edit did to fills: a notice, unless the edit already has one, and
+    /// the changes for the agent's result.
+    fn note_fill_changes(&mut self, changes: Vec<FillChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        if !self.out.has_message() {
+            let text = self.describe_fill_changes(&changes);
+            self.out.inform(text);
+        }
+        self.out.fill_changes.extend(changes);
     }
 
     /// Every fill's region, as of the current document revision.
@@ -861,26 +1195,18 @@ impl Editor {
         // and walls' pochés, which know their own).
         let needs_areas = fills.iter().any(|(id, f)| {
             f.path.is_none()
-                && !walls.as_ref().is_some_and(|w| w.fills.contains_key(id))
+                && !is_poche(walls.as_deref(), *id)
                 && !kept.contains_key(id)
                 && !none.contains(id)
         });
-        let (regions, ids) = if needs_areas {
-            (self.regions(), self.region_ids())
-        } else {
-            (Default::default(), Rc::new(Vec::new()))
-        };
-        let areas = if needs_areas {
-            self.areas_of(&regions, &ids)
-        } else {
-            Areas::new(&regions, &ids)
-        };
+        let (regions, ids) = self.regions_if(needs_areas);
+        let areas = self.areas_if(needs_areas, &regions, &ids);
         let mut solid = None;
         let mut out = BTreeMap::new();
         for (id, fill) in fills {
             // A wall cluster's poché: its outline and holes, known exactly (nothing else in
             // the drawing is looked at).
-            if walls.as_ref().is_some_and(|w| w.fills.contains_key(&id)) {
+            if is_poche(walls.as_deref(), id) {
                 if let Some(shape) = self.poche_shape(id) {
                     out.insert(id, shape);
                 }
@@ -898,13 +1224,7 @@ impl Editor {
                         if !self.doc.in_transaction() {
                             self.shape_holes.insert(id, holes);
                         }
-                        FillShape {
-                            region,
-                            lost: false,
-                            curves,
-                            crossed: false,
-                            parts: 0,
-                        }
+                        FillShape::found(region, curves)
                     });
                 if let Some(shape) = shape {
                     self.fill_crossed.insert(id, false);
@@ -926,15 +1246,9 @@ impl Editor {
                             parts: 0,
                         },
                     );
-                } else if let Some(last) = self.last_fill_shapes.get(&id) {
+                } else if let Some(last) = self.last_shape_lost(id) {
                     // (An outline open in more than one place: its last shape.)
-                    out.insert(
-                        id,
-                        FillShape {
-                            lost: true,
-                            ..last.clone()
-                        },
-                    );
+                    out.insert(id, last);
                 }
                 continue;
             }
@@ -960,13 +1274,9 @@ impl Editor {
                     .map(|s| crate::editor::interior_point(&s.region, s.region.centroid))
             };
             let found = uncrossed.or_else(|| {
-                areas.find(&fill, near).map(|r| FillShape {
-                    curves: curves_of(&fill, r, &ids),
-                    region: r.clone(),
-                    lost: false,
-                    crossed: false,
-                    parts: 0,
-                })
+                areas
+                    .find(&fill, near)
+                    .map(|r| FillShape::found(r.clone(), curves_of(&fill, r, &ids)))
             });
             if let Some(mut shape) = found {
                 if fill.divided {
@@ -975,14 +1285,8 @@ impl Editor {
                 self.fill_crossed.insert(id, shape.crossed);
                 self.last_fill_shapes.insert(id, shape.clone());
                 out.insert(id, shape);
-            } else if let Some(last) = self.last_fill_shapes.get(&id) {
-                out.insert(
-                    id,
-                    FillShape {
-                        lost: true,
-                        ..last.clone()
-                    },
-                );
+            } else if let Some(last) = self.last_shape_lost(id) {
+                out.insert(id, last);
             } else if let Some(r) = areas.at(fill.seed) {
                 out.insert(
                     id,
@@ -1070,191 +1374,48 @@ impl Editor {
         fills: &[(FillId, Fill)],
         kept: &mut BTreeMap<FillId, FillShape>,
     ) -> BTreeSet<FillId> {
-        let mut none = BTreeSet::new();
         let Some((serial, base)) = &self.fill_shapes_at_begin else {
-            return none;
+            return BTreeSet::new();
         };
         if !self.doc.in_transaction() || *serial != self.doc.transaction_serial() {
-            return none;
+            return BTreeSet::new();
         }
-        // (A fill whose outline, seed or shape the edit changed is found again; a hatch
-        // carried along with its outline only moved its pattern.)
-        let as_it_was = |id: FillId, fill: &Fill| {
-            self.doc.fill_before_transaction(id).is_some_and(|was| {
-                was.boundary == fill.boundary && was.seed == fill.seed && was.path == fill.path
-            })
-        };
-        let touched = self.doc.entities_touched_in_transaction();
-        // How far each touched point moved (None: new).
-        let mut points: HashMap<EntityId, Option<DVec2>> = HashMap::new();
-        // Whether everything touched moved as one (`common`, to well within rounding): every
-        // touched point by it, every touched curve unchanged with all its points touched.
-        // Then nothing touched moved otherwise.
-        let mut common: Option<DVec2> = None;
-        let mut as_one = true;
-        let mut moved_points = 0;
-        for &e in &touched {
-            if let Ok(now) = self.doc.point(e) {
-                let was = match self.doc.entity_before_transaction(e).map(|e| e.kind) {
-                    Some(drift_core::EntityKind::Point(p)) => Some(p),
-                    _ => None,
-                };
-                let d = was.map(|was| now - was);
-                points.insert(e, d);
-                moved_points += 1;
-                match (d, common) {
-                    (None, _) => as_one = false,
-                    (Some(d), None) => common = Some(d),
-                    (Some(d), Some(c)) => {
-                        as_one &= d.distance(c)
-                            <= 0.25 * drift_core::tolerance::same(c.abs().max_element())
-                    }
-                }
-            } else if as_one {
-                as_one = self.doc.get(e).is_some_and(|entity| {
-                    self.doc.entity_before_transaction(e).map(|b| b.kind) == Some(entity.kind)
-                        && entity
-                            .kind
-                            .points()
-                            .all(|p| self.doc.touched_in_transaction(p))
-                });
-            }
-        }
-        let common = common.filter(|c| as_one && *c != DVec2::ZERO);
-        #[cfg(test)]
-        let common = common.filter(|_| !tests::GENERAL_ONLY.get());
-        // ...and moved every point of the drawing: everything anywhere moved with any fill.
-        let everything = common.is_some()
-            && moved_points == self.doc.iter().filter(|(_, e)| e.kind.is_point()).count();
-        // How far an entity moved as one: its points all by the same offset, nothing else of
-        // it changed (None: reshaped or new).
-        let close = |a: DVec2, b: DVec2, size: f64| {
-            a.distance(b) <= drift_core::tolerance::same(size.max(a.abs().max_element()))
-        };
-        let moved_by = |e: EntityId, size: f64| -> Option<DVec2> {
-            let entity = self.doc.get(e)?;
-            if entity.kind.is_point() {
-                return points.get(&e).copied().unwrap_or(Some(DVec2::ZERO));
-            }
-            if self.doc.touched_in_transaction(e)
-                && self.doc.entity_before_transaction(e).map(|b| b.kind) != Some(entity.kind)
-            {
-                return None;
-            }
-            let mut offset = None;
-            for p in entity.kind.points() {
-                let d = points.get(&p).copied().unwrap_or(Some(DVec2::ZERO))?;
-                match offset {
-                    None => offset = Some(d),
-                    Some(o) if close(o, d, size) => {}
-                    Some(_) => return None,
-                }
-            }
-            offset
-        };
-        let extent = |b: &Bounds| b.min.abs().max(b.max.abs()).max_element();
-        // Where the touched geometry that didn't move by `offset` is and was (the box of all
-        // its points then and now, grown by its size so a curve's bulge is in), found once
-        // for the offset most fills share.
+        let moves = TransactionMoves::of(self);
+        self.keep_fills_carried(fills, base, &moves, kept);
+        self.keep_fills_until_areas_are_found(fills, base, kept);
+        self.keep_fills_without_area(fills, base, &moves, kept)
+    }
+
+    /// Whether the open transaction left a fill's outline, seed and shape as they were.
+    /// (A fill whose outline, seed or shape the edit changed is found again; a hatch
+    /// carried along with its outline only moved its pattern.)
+    fn fill_as_it_was(&self, id: FillId, fill: &Fill) -> bool {
+        self.doc.fill_before_transaction(id).is_some_and(|was| {
+            was.boundary == fill.boundary && was.seed == fill.seed && was.path == fill.path
+        })
+    }
+
+    /// [`moved_fill_shapes`](Self::moved_fill_shapes), first: the area fills the drag
+    /// [carried](TransactionMoves::carried) along with everything round them take the shape
+    /// they had when it began (`base`), moved as far.
+    fn keep_fills_carried(
+        &self,
+        fills: &[(FillId, Fill)],
+        base: &BTreeMap<FillId, FillShape>,
+        moves: &TransactionMoves<'_>,
+        kept: &mut BTreeMap<FillId, FillShape>,
+    ) {
         let mut others: Option<(DVec2, drift_geom::BoxIndex)> = None;
-        let others_for = |offset: DVec2| {
-            let size = offset.abs().max_element();
-            let boxes: Vec<Bounds> = touched
-                .iter()
-                .filter(|&&e| !moved_by(e, size).is_some_and(|d| close(d, offset, size)))
-                .filter_map(|&e| {
-                    let entity = self.doc.get(e)?;
-                    let before = self.doc.entity_before_transaction(e);
-                    let mut at: Vec<DVec2> = Vec::new();
-                    for p in entity
-                        .kind
-                        .points()
-                        .chain(entity.kind.is_point().then_some(e))
-                    {
-                        at.extend(self.doc.point(p).ok());
-                        if let Some(drift_core::EntityKind::Point(was)) =
-                            self.doc.entity_before_transaction(p).map(|e| e.kind)
-                        {
-                            at.push(was);
-                        }
-                    }
-                    let mut b = Bounds::from_point(*at.first()?);
-                    for &p in &at {
-                        b.include(p);
-                    }
-                    let mut grow = (b.max - b.min).max_element();
-                    for kind in [Some(entity.kind), before.map(|b| b.kind)]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let drift_core::EntityKind::Circle { radius, .. } = kind {
-                            grow = grow.max(radius);
-                        }
-                    }
-                    b.min -= DVec2::splat(grow);
-                    b.max += DVec2::splat(grow);
-                    Some(b)
-                })
-                .collect();
-            drift_geom::BoxIndex::new(boxes.into_iter())
-        };
         for (id, fill) in fills {
-            if fill.path.is_some() || kept.contains_key(id) || !as_it_was(*id, fill) {
+            if fill.path.is_some() || kept.contains_key(id) || !self.fill_as_it_was(*id, fill) {
                 continue;
             }
             let Some(shape) = base.get(id).filter(|s| !s.lost) else {
                 continue;
             };
-            let size = extent(&shape.region.bounds);
-            let Some(offset) = shape.curves.first().and_then(|&c| moved_by(c, size)) else {
+            let Some(offset) = moves.carried(shape, &mut others) else {
                 continue;
             };
-            if offset == DVec2::ZERO
-                || !shape
-                    .curves
-                    .iter()
-                    .all(|&c| moved_by(c, size).is_some_and(|d| close(d, offset, size)))
-            {
-                continue;
-            }
-            let pad = drift_core::tolerance::same(size + offset.abs().max_element());
-            let grown = |b: Bounds| Bounds {
-                min: b.min - DVec2::splat(pad),
-                max: b.max + DVec2::splat(pad),
-            };
-            let was = grown(shape.region.bounds);
-            let now = grown(Bounds {
-                min: was.min + offset,
-                max: was.max + offset,
-            });
-            // Everything there now moved with it (but points on no curve, which bound no
-            // area)...
-            let with_it = |b: Bounds| {
-                everything
-                    || self.index.query(b).all(|e| {
-                        moved_by(e, size).is_some_and(|d| close(d, offset, size))
-                            || (self.doc.get(e).is_some_and(|e| e.kind.is_point())
-                                && self.index.users_of(e).next().is_none())
-                    })
-            };
-            if !with_it(was) || !with_it(now) {
-                continue;
-            }
-            // ...and nothing that moved otherwise was there before (nothing did, if all moved
-            // as one by its offset).
-            let clear = common.is_some_and(|c| close(c, offset, size)) || {
-                if others
-                    .as_ref()
-                    .is_none_or(|(o, _)| !close(*o, offset, size))
-                {
-                    others = Some((offset, others_for(offset)));
-                }
-                let (_, index) = others.as_ref().expect("found above");
-                index.near(&was).is_empty() && index.near(&now).is_empty()
-            };
-            if !clear {
-                continue;
-            }
             kept.insert(
                 *id,
                 FillShape {
@@ -1263,52 +1424,57 @@ impl Editor {
                 },
             );
         }
-        // On a big drawing, whose areas are found off the edit path, a fill the drag reshapes
-        // round keeps the shape it had when the drag began until the drag ends: finding the
-        // drawing's areas takes far longer than a frame, and they are found (on a thread)
-        // once it is let go, as for any edit.
-        if self.areas_off_the_edit_path() {
-            for (id, fill) in fills {
-                if fill.path.is_none()
-                    && !kept.contains_key(id)
-                    && as_it_was(*id, fill)
-                    && let Some(shape) = base.get(id).filter(|s| !s.lost)
-                {
-                    kept.insert(*id, shape.clone());
-                }
+    }
+
+    /// [`moved_fill_shapes`](Self::moved_fill_shapes), second: on a big drawing, whose areas
+    /// are found off the edit path, a fill the drag reshapes round keeps the shape it had
+    /// when the drag began until the drag ends: finding the drawing's areas takes far longer
+    /// than a frame, and they are found (on a thread) once it is let go, as for any edit.
+    fn keep_fills_until_areas_are_found(
+        &self,
+        fills: &[(FillId, Fill)],
+        base: &BTreeMap<FillId, FillShape>,
+        kept: &mut BTreeMap<FillId, FillShape>,
+    ) {
+        if !self.areas_off_the_edit_path() {
+            return;
+        }
+        for (id, fill) in fills {
+            if fill.path.is_none()
+                && !kept.contains_key(id)
+                && self.fill_as_it_was(*id, fill)
+                && let Some(shape) = base.get(id).filter(|s| !s.lost)
+            {
+                kept.insert(*id, shape.clone());
             }
         }
-        // The rest (with no area when it began, or keeping a lost one's last shape) stay so
-        // if the whole drawing moved as one: every point of a curve by the same offset. On a
-        // big drawing, whose areas are found off the edit path, they stay so until the drag
-        // ends whatever moved: they are looked for again then.
+    }
+
+    /// [`moved_fill_shapes`](Self::moved_fill_shapes), last: the rest (with no area when the
+    /// drag began, or keeping a lost one's last shape) stay so if the whole drawing moved as
+    /// one: every point of a curve by the same offset. On a big drawing, whose areas are
+    /// found off the edit path, they stay so until the drag ends whatever moved: they are
+    /// looked for again then. Returns those with no area.
+    fn keep_fills_without_area(
+        &self,
+        fills: &[(FillId, Fill)],
+        base: &BTreeMap<FillId, FillShape>,
+        moves: &TransactionMoves<'_>,
+        kept: &mut BTreeMap<FillId, FillShape>,
+    ) -> BTreeSet<FillId> {
+        let mut none = BTreeSet::new();
         let rest: Vec<FillId> = fills
             .iter()
-            .filter(|(id, f)| f.path.is_none() && !kept.contains_key(id) && as_it_was(*id, f))
+            .filter(|(id, f)| {
+                f.path.is_none() && !kept.contains_key(id) && self.fill_as_it_was(*id, f)
+            })
             .filter(|(id, _)| base.get(id).is_none_or(|s| s.lost))
             .map(|(id, _)| *id)
             .collect();
         if rest.is_empty() {
             return none;
         }
-        // (Points on no curve bound no area.)
-        let mut common: Option<DVec2> = None;
-        let mut whole = true;
-        for id in self.doc.referenced_points() {
-            let Some(Some(d)) = points.get(&id).copied() else {
-                whole = false;
-                break;
-            };
-            match common {
-                None => common = Some(d),
-                Some(o) if close(o, d, d.abs().max_element()) => {}
-                Some(_) => {
-                    whole = false;
-                    break;
-                }
-            }
-        }
-        let offset = common.filter(|_| whole);
+        let offset = moves.whole_drawing_offset();
         if offset.is_none() && !self.areas_off_the_edit_path() {
             return none;
         }
@@ -1355,17 +1521,92 @@ impl Editor {
         }
         let fills: Vec<(FillId, Fill)> = self.doc.fills().map(|(id, f)| (id, f.clone())).collect();
         let walls = self.doc.has_walls().then(|| self.wall_owners());
-        // The inside of each closed shape's outline, with its holes, and whether the edit
-        // cut one of them open.
-        // (A shape the edit left alone, with nothing changed near it, is as last found:
-        // only the others are found again, among the drawing's solid curves found once.)
+        let insides = self.shape_insides(&fills, walls.as_deref());
+        // (Closed shapes' fills, unless the edit cut a hole of theirs open, and walls'
+        // pochés don't need the drawing's areas.)
+        let needs_areas = fills.iter().any(|(id, _)| {
+            !is_poche(walls.as_deref(), *id) && insides.get(id).is_none_or(|(_, _, opened)| *opened)
+        });
+        let (regions, ids) = self.regions_if(needs_areas);
+        let areas = self.areas_if(needs_areas, &regions, &ids);
+        let mut solid = None;
+        let mut created: Option<Vec<EntityId>> = None;
+        let mut changes = Vec::new();
+        // Fills whose outline this edit changed.
+        let mut moved: HashSet<FillId> = HashSet::new();
+        // Area fills the edit made or touched: they become shapes where their outline makes
+        // one (#202).
+        let mut touched: Vec<FillId> = Vec::new();
+        for (id, fill) in fills {
+            // (Walls keep their pochés themselves.)
+            if is_poche(walls.as_deref(), id) {
+                continue;
+            }
+            if let Some(pid) = fill.path
+                && let Some(curves) = self.doc.path(pid).map(|p| sorted(&p.curves))
+            {
+                let inside = insides.get(&id);
+                if self.follow_shape_fill(id, &fill, curves, inside, &areas, &mut changes) {
+                    moved.insert(id);
+                    touched.push(id);
+                }
+                continue;
+            }
+            let edit = self.fill_edit(id, &fill);
+            let followed =
+                self.area_fill_followed(id, &fill, &edit, &areas, &mut solid, &mut created);
+            let (mut followed, region, crossed) = match followed {
+                AreaFollowed::Onto {
+                    fill,
+                    region,
+                    crossed,
+                    change,
+                } => {
+                    changes.extend(change);
+                    (fill, region, crossed)
+                }
+                AreaFollowed::Gone => {
+                    self.doc.remove_fill(id);
+                    changes.push(FillChange::Dropped { id });
+                    continue;
+                }
+                AreaFollowed::Left => continue,
+            };
+            followed.seed = crate::editor::interior_point(&region, fill.seed);
+            if followed.boundary != fill.boundary {
+                moved.insert(id);
+            }
+            if edit.shifted
+                || edit.deleted
+                || followed.boundary != fill.boundary
+                || self.doc.fill_created_in_transaction(id)
+            {
+                touched.push(id);
+            }
+            self.doc.set_fill(id, followed);
+            self.fill_crossed.insert(id, crossed);
+        }
+        self.merge_fills_on_one_outline(&moved, &mut changes);
+        self.make_shapes(&touched, walls.as_deref(), &mut changes);
+        self.note_fill_changes(changes);
+    }
+
+    /// The inside of each closed shape's outline, with its holes, and whether the edit cut
+    /// one of them open, by the shape's fill (of `fills`; not `walls`' pochés).
+    /// (A shape the edit left alone, with nothing changed near it, is as last found:
+    /// only the others are found again, among the drawing's solid curves found once.)
+    fn shape_insides(
+        &self,
+        fills: &[(FillId, Fill)],
+        walls: Option<&drift_core::walls::Owners>,
+    ) -> HashMap<FillId, ShapeInside> {
         // (Found only if a shape's own curves are untouched: a drag of everything touches
         // every curve.)
         let boxes = std::cell::OnceCell::new();
         let mut shape_solid: Option<Rc<SolidCurves>> = None;
-        let mut insides: HashMap<FillId, (Region, Vec<EntityId>, bool)> = HashMap::new();
-        for (id, f) in &fills {
-            if walls.as_ref().is_some_and(|w| w.fills.contains_key(id)) {
+        let mut insides: HashMap<FillId, ShapeInside> = HashMap::new();
+        for (id, f) in fills {
+            if is_poche(walls, *id) {
                 continue;
             }
             let Some(path) = f
@@ -1391,131 +1632,95 @@ impl Editor {
                 insides.insert(*id, (region, holes, opened));
             }
         }
-        // (Closed shapes' fills, unless the edit cut a hole of theirs open, and walls'
-        // pochés don't need the drawing's areas.)
-        let needs_areas = fills.iter().any(|(id, _)| {
-            !walls.as_ref().is_some_and(|w| w.fills.contains_key(id))
-                && insides.get(id).is_none_or(|(_, _, opened)| *opened)
-        });
-        let (regions, ids) = if needs_areas {
-            (self.regions(), self.region_ids())
-        } else {
-            (Default::default(), Rc::new(Vec::new()))
-        };
-        let areas = if needs_areas {
-            self.areas_of(&regions, &ids)
-        } else {
-            Areas::new(&regions, &ids)
-        };
-        let mut solid = None;
-        let mut created: Option<Vec<EntityId>> = None;
-        let mut changes = Vec::new();
-        // Fills whose outline this edit changed.
-        let mut moved: HashSet<FillId> = HashSet::new();
-        // Area fills the edit made or touched: they become shapes where their outline makes
-        // one (#202).
-        let mut touched: Vec<FillId> = Vec::new();
-        for (id, fill) in fills {
-            // (Walls keep their pochés themselves.)
-            if walls.as_ref().is_some_and(|w| w.fills.contains_key(&id)) {
-                continue;
-            }
-            // A shape's fill keeps to its path: its outline is the path's curves, it is
-            // never divided, and its seed stays inside.
-            if let Some(pid) = fill.path
-                && let Some(curves) = self.doc.path(pid).map(|p| sorted(&p.curves))
-            {
-                let inside = insides.get(&id);
-                if let Some((_, holes, _)) = inside {
-                    self.shape_holes.insert(id, holes.clone());
-                }
-                let mut followed = fill.clone();
-                followed.divided = false;
-                let opened = inside.is_none_or(|(_, _, opened)| *opened);
-                // Its outline, or a hole's, cut open (a ring trimmed through, #201): no
-                // longer a shape, it is the area fill of the area that what is left still
-                // closes around it.
-                if opened && let Some(r) = self.open_shape_area(id, &fill, &curves, &regions, &ids)
-                {
-                    followed.path = None;
-                    followed.boundary = outline_of(r, &ids);
-                    followed.seed = crate::editor::interior_point(r, fill.seed);
-                    changes.push(FillChange::Refound {
-                        id,
-                        before: self.last_fill_shapes.get(&id).map(|s| s.region.area),
-                        after: r.area,
-                    });
-                    self.last_fill_shapes.insert(
-                        id,
-                        FillShape {
-                            curves: curves_of(&followed, r, &ids),
-                            region: r.clone(),
-                            lost: false,
-                            crossed: false,
-                            parts: 0,
-                        },
-                    );
-                    self.doc.set_fill(id, followed);
-                    self.fill_crossed.insert(id, false);
-                    moved.insert(id);
-                    touched.push(id);
-                    continue;
-                }
-                followed.boundary = curves.clone();
-                if let Some((region, _, _)) = inside {
-                    followed.seed = crate::editor::interior_point(region, fill.seed);
-                    // Kept for the next edit whether or not a frame is drawn in between
-                    // (the assistant's edits).
-                    self.last_fill_shapes.insert(
-                        id,
-                        FillShape {
-                            region: region.clone(),
-                            lost: false,
-                            curves,
-                            crossed: false,
-                            parts: 0,
-                        },
-                    );
-                } else if self
-                    .doc
-                    .path_before_transaction(pid)
-                    .is_some_and(|p| p.closed)
-                {
-                    // Cut open with nothing closed around it: it keeps its last shape until
-                    // the ends meet again, and says so.
-                    changes.push(FillChange::Opened { id });
-                }
-                self.doc.set_fill(id, followed);
-                self.fill_crossed.insert(id, false);
-                continue;
-            }
-            let reshaped = fill
-                .boundary
+        insides
+    }
+
+    /// [`follow_fills`](Self::follow_fills) for a shape's fill (`curves`: its path's,
+    /// sorted; `inside`: its [`shape_insides`](Self::shape_insides), if its path is closed).
+    /// A shape's fill keeps to its path: its outline is the path's curves, it is never
+    /// divided, and its seed stays inside.
+    ///
+    /// Returns whether it became an area fill: its outline, or a hole's, was cut open.
+    fn follow_shape_fill(
+        &mut self,
+        id: FillId,
+        fill: &Fill,
+        curves: Vec<EntityId>,
+        inside: Option<&ShapeInside>,
+        areas: &Areas<'_>,
+        changes: &mut Vec<FillChange>,
+    ) -> bool {
+        if let Some((_, holes, _)) = inside {
+            self.shape_holes.insert(id, holes.clone());
+        }
+        let mut followed = fill.clone();
+        followed.divided = false;
+        let opened = inside.is_none_or(|(_, _, opened)| *opened);
+        // Its outline, or a hole's, cut open (a ring trimmed through, #201): no
+        // longer a shape, it is the area fill of the area that what is left still
+        // closes around it.
+        if opened && let Some(r) = self.open_shape_area(id, fill, &curves, areas.regions, areas.ids)
+        {
+            followed.path = None;
+            followed.boundary = outline_of(r, areas.ids);
+            followed.seed = crate::editor::interior_point(r, fill.seed);
+            changes.push(FillChange::Refound {
+                id,
+                before: self.last_fill_shapes.get(&id).map(|s| s.region.area),
+                after: r.area,
+            });
+            self.last_fill_shapes.insert(
+                id,
+                FillShape::found(r.clone(), curves_of(&followed, r, areas.ids)),
+            );
+            self.doc.set_fill(id, followed);
+            self.fill_crossed.insert(id, false);
+            return true;
+        }
+        followed.boundary = curves.clone();
+        if let Some((region, _, _)) = inside {
+            followed.seed = crate::editor::interior_point(region, fill.seed);
+            // Kept for the next edit whether or not a frame is drawn in between
+            // (the assistant's edits).
+            self.last_fill_shapes
+                .insert(id, FillShape::found(region.clone(), curves));
+        } else if fill
+            .path
+            .and_then(|pid| self.doc.path_before_transaction(pid))
+            .is_some_and(|p| p.closed)
+        {
+            // Cut open with nothing closed around it: it keeps its last shape until
+            // the ends meet again, and says so.
+            changes.push(FillChange::Opened { id });
+        }
+        self.doc.set_fill(id, followed);
+        self.fill_crossed.insert(id, false);
+        false
+    }
+
+    /// What the open edit did to area fill `id`'s outline, and what was known of the fill
+    /// before it.
+    fn fill_edit(&self, id: FillId, fill: &Fill) -> FillEdit {
+        let reshaped = fill
+            .boundary
+            .iter()
+            .any(|e| self.doc.reshaped_in_transaction(*e));
+        let deleted = fill.boundary.iter().any(|e| !self.doc.contains(*e));
+        let shifted = reshaped
+            || self
+                .doc
+                .defining_points(fill.boundary.iter().copied())
                 .iter()
-                .any(|e| self.doc.reshaped_in_transaction(*e));
-            let deleted = fill.boundary.iter().any(|e| !self.doc.contains(*e));
-            // Or its curves were moved: a point of theirs was.
-            let shifted = reshaped
-                || self
-                    .doc
-                    .defining_points(fill.boundary.iter().copied())
-                    .iter()
-                    .any(|p| self.doc.reshaped_in_transaction(*p));
-            let before = self.last_fill_shapes.get(&id).map(|s| s.region.area);
-            // A point inside its last shape: what it follows when its outline is gone.
-            let near = self
-                .last_fill_shapes
-                .get(&id)
-                .map(|s| crate::editor::interior_point(&s.region, s.region.centroid));
-            // Whether it was kept whole across curves before this edit (unknown for a fill
-            // not looked at since it was made or opened).
-            let was_crossed = self.fill_crossed.get(&id).copied();
-            // The curves round its holes before this edit, and whether the edit cut one of
-            // them open and the area `curves` bounds took that hole in: the hole's area was
-            // never the fill's (#201).
-            let holes: Vec<EntityId> = self
-                .last_fill_shapes
-                .get(&id)
+                .any(|p| self.doc.reshaped_in_transaction(*p));
+        let last = self.last_fill_shapes.get(&id);
+        FillEdit {
+            reshaped,
+            deleted,
+            shifted,
+            before: last.map(|s| s.region.area),
+            near: last.map(|s| crate::editor::interior_point(&s.region, s.region.centroid)),
+            was_crossed: self.fill_crossed.get(&id).copied(),
+            holes_before: last
                 .map(|s| {
                     s.curves
                         .iter()
@@ -1523,143 +1728,181 @@ impl Editor {
                         .filter(|c| fill.boundary.binary_search(c).is_err())
                         .collect()
                 })
-                .unwrap_or_default();
-            let floods_hole = |curves: &[EntityId]| {
-                holes.iter().any(|c| {
-                    self.doc.reshaped_in_transaction(*c)
-                        && self.doc.contains(*c)
-                        && curves.binary_search(c).is_err()
-                })
-            };
-            let mut followed = fill.clone();
-            let mut crossed = false;
-            let region = if let Some(r) = areas.exact(&fill) {
-                followed.boundary = outline_of(r, &ids);
-                followed.divided = false;
-                r.clone()
-            } else if let Some((whole, outline)) = self
-                .uncrossed_region(id, &fill, solid.get_or_insert_with(|| self.solid_curves()))
-                .filter(|s| !floods_hole(&s.curves))
-                .map(|s| (s.region, None))
-                .or_else(|| {
-                    reshaped
-                        .then(|| {
-                            let created = created.get_or_insert_with(|| {
-                                self.doc
-                                    .created_in_transaction()
-                                    .into_iter()
-                                    .filter(|e| {
-                                        self.doc.get(*e).is_some_and(|e| !e.kind.is_point())
-                                    })
-                                    .collect()
-                            });
-                            let solid = solid.get_or_insert_with(|| self.solid_curves());
-                            self.reshaped_whole(&fill, solid, created)
-                        })
-                        .flatten()
-                        .map(|(r, o)| (r, Some(o)))
-                })
-            {
-                let at_seed = region_at(&regions, fill.seed)
-                    .filter(|r| r.area < whole.area * (1.0 - drift_core::tolerance::SAME));
-                let newly = at_seed.is_some()
-                    && was_crossed == Some(false)
-                    && !fill.divided
-                    && !self.doc.fill_created_in_transaction(id);
-                // A curve drawn across an intact outline never shrinks its fill: it keeps
-                // its whole area, marked as covering several. The preference to follow the
-                // seed applies only when the edit cut the outline itself (`reshaped`).
-                if newly
-                    && self.doc.rules().follow_divided_fills
-                    && reshaped
-                    && let Some(part) = at_seed
-                {
-                    followed.boundary = outline_of(part, &ids);
-                    changes.push(FillChange::Refound {
-                        id,
-                        before,
-                        after: part.area,
-                    });
-                    part.clone()
-                } else {
-                    if let Some(outline) = outline {
-                        followed.boundary = outline;
-                    }
-                    crossed = at_seed.is_some();
-                    if !crossed {
-                        followed.divided = false;
-                        if deleted {
-                            changes.push(FillChange::Refound {
-                                id,
-                                before,
-                                after: whole.area,
-                            });
-                        }
-                    } else if newly {
-                        followed.divided = true;
-                        changes.push(FillChange::Divided {
-                            id,
-                            parts: parts_of(&whole, &regions).len(),
-                        });
-                    }
-                    whole
-                }
-            } else if let Some(r) = areas
-                .successor(&fill)
-                // What is left of an outline the edit deleted curves of may bound another
-                // area (a shape in its corner): not one the fill's seed isn't in (#135).
-                .filter(|r| !deleted || r.contains(fill.seed))
-            {
-                followed.boundary = outline_of(r, &ids);
-                followed.divided = false;
-                r.clone()
-            } else if shifted && let Some(r) = near.and_then(|p| areas.sharing_at(p, &fill)) {
-                // Its outline is gone (a shape it was bounded by moved off the area, or it
-                // moved off another): it follows the shape it was in.
-                followed.boundary = outline_of(r, &ids);
-                followed.divided = false;
-                if deleted {
-                    changes.push(FillChange::Refound {
-                        id,
-                        before,
-                        after: r.area,
-                    });
-                }
-                r.clone()
-            } else if reshaped && let Some(r) = region_at(&regions, fill.seed) {
-                followed.boundary = outline_of(r, &ids);
-                followed.divided = false;
-                changes.push(FillChange::Refound {
-                    id,
-                    before,
-                    after: r.area,
-                });
-                r.clone()
-            } else {
-                if reshaped && deleted {
-                    // Curves of its outline were deleted and no area is left around it.
-                    self.doc.remove_fill(id);
-                    changes.push(FillChange::Dropped { id });
-                }
-                continue;
-            };
-            followed.seed = crate::editor::interior_point(&region, fill.seed);
-            if followed.boundary != fill.boundary {
-                moved.insert(id);
-            }
-            if shifted
-                || deleted
-                || followed.boundary != fill.boundary
-                || self.doc.fill_created_in_transaction(id)
-            {
-                touched.push(id);
-            }
-            self.doc.set_fill(id, followed);
-            self.fill_crossed.insert(id, crossed);
+                .unwrap_or_default(),
         }
-        // Fills the edit brought onto one area (two filled shapes trimmed into one outline,
-        // the wall between two filled rooms deleted): the one drawn on top keeps it, the
-        // others go.
+    }
+
+    /// The area an edit left area fill `id` on, and the fill as it is then: the one bounded
+    /// by exactly its curves; else its whole area across the curves that cross it, or the
+    /// part of that around its seed; else the one its outline became; else, its outline
+    /// gone, the one its last shape was in; else, its outline reshaped, the one around its
+    /// seed. Changes nothing: [`follow_fills`](Self::follow_fills) does, by what this gives.
+    fn area_fill_followed(
+        &self,
+        id: FillId,
+        fill: &Fill,
+        edit: &FillEdit,
+        areas: &Areas<'_>,
+        solid: &mut Option<Rc<SolidCurves>>,
+        created: &mut Option<Vec<EntityId>>,
+    ) -> AreaFollowed {
+        // It takes one area's outline: no longer divided.
+        let onto = |r: &Region, change: Option<FillChange>| AreaFollowed::Onto {
+            fill: Fill {
+                boundary: outline_of(r, areas.ids),
+                divided: false,
+                ..fill.clone()
+            },
+            region: r.clone(),
+            crossed: false,
+            change,
+        };
+        let refound = |r: &Region| FillChange::Refound {
+            id,
+            before: edit.before,
+            after: r.area,
+        };
+        if let Some(r) = areas.exact(fill) {
+            return onto(r, None);
+        }
+        if let Some((whole, outline)) = self.whole_across_curves(id, fill, edit, solid, created) {
+            return self.whole_or_part(id, fill, edit, areas, whole, outline);
+        }
+        if let Some(r) = areas
+            .successor(fill)
+            // What is left of an outline the edit deleted curves of may bound another
+            // area (a shape in its corner): not one the fill's seed isn't in (#135).
+            .filter(|r| !edit.deleted || r.contains(fill.seed))
+        {
+            return onto(r, None);
+        }
+        if edit.shifted
+            && let Some(r) = edit.near.and_then(|p| areas.sharing_at(p, fill))
+        {
+            // Its outline is gone (a shape it was bounded by moved off the area, or it
+            // moved off another): it follows the shape it was in.
+            return onto(r, edit.deleted.then(|| refound(r)));
+        }
+        if edit.reshaped
+            && let Some(r) = region_at(areas.regions, fill.seed)
+        {
+            return onto(r, Some(refound(r)));
+        }
+        if edit.reshaped && edit.deleted {
+            AreaFollowed::Gone
+        } else {
+            AreaFollowed::Left
+        }
+    }
+
+    /// Area fill `id`'s whole area when curves cross it: found without them, unless that
+    /// takes in a hole the edit cut open; else, its outline reshaped, found among what is
+    /// left of it and the curves the edit made (then with its new outline).
+    /// `solid` and `created` are the drawing's solid curves and the curves the edit made,
+    /// found when first needed.
+    fn whole_across_curves(
+        &self,
+        id: FillId,
+        fill: &Fill,
+        edit: &FillEdit,
+        solid: &mut Option<Rc<SolidCurves>>,
+        created: &mut Option<Vec<EntityId>>,
+    ) -> Option<(Region, Option<Vec<EntityId>>)> {
+        self.uncrossed_region(id, fill, solid.get_or_insert_with(|| self.solid_curves()))
+            .filter(|s| !edit.floods_hole(&self.doc, &s.curves))
+            .map(|s| (s.region, None))
+            .or_else(|| {
+                if !edit.reshaped {
+                    return None;
+                }
+                let created = created.get_or_insert_with(|| {
+                    self.doc
+                        .created_in_transaction()
+                        .into_iter()
+                        .filter(|e| self.doc.get(*e).is_some_and(|e| !e.kind.is_point()))
+                        .collect()
+                });
+                let solid = solid.get_or_insert_with(|| self.solid_curves());
+                self.reshaped_whole(fill, solid, created)
+                    .map(|(r, o)| (r, Some(o)))
+            })
+    }
+
+    /// What becomes of area fill `id` when curves cross its `whole` area (`outline`: its
+    /// new outline, if the edit reshaped it): it keeps the whole, flagged as divided if the
+    /// edit is what divided it, or takes the part around its seed.
+    fn whole_or_part(
+        &self,
+        id: FillId,
+        fill: &Fill,
+        edit: &FillEdit,
+        areas: &Areas<'_>,
+        whole: Region,
+        outline: Option<Vec<EntityId>>,
+    ) -> AreaFollowed {
+        let at_seed = region_at(areas.regions, fill.seed)
+            .filter(|r| r.area < whole.area * (1.0 - drift_core::tolerance::SAME));
+        let newly = at_seed.is_some()
+            && edit.was_crossed == Some(false)
+            && !fill.divided
+            && !self.doc.fill_created_in_transaction(id);
+        let mut followed = fill.clone();
+        // A curve drawn across an intact outline never shrinks its fill: it keeps
+        // its whole area, marked as covering several. The preference to follow the
+        // seed applies only when the edit cut the outline itself (`reshaped`).
+        if newly
+            && self.doc.rules().follow_divided_fills
+            && edit.reshaped
+            && let Some(part) = at_seed
+        {
+            followed.boundary = outline_of(part, areas.ids);
+            return AreaFollowed::Onto {
+                fill: followed,
+                region: part.clone(),
+                crossed: false,
+                change: Some(FillChange::Refound {
+                    id,
+                    before: edit.before,
+                    after: part.area,
+                }),
+            };
+        }
+        if let Some(outline) = outline {
+            followed.boundary = outline;
+        }
+        let crossed = at_seed.is_some();
+        let change = if !crossed {
+            followed.divided = false;
+            edit.deleted.then_some(FillChange::Refound {
+                id,
+                before: edit.before,
+                after: whole.area,
+            })
+        } else if newly {
+            followed.divided = true;
+            Some(FillChange::Divided {
+                id,
+                parts: parts_of(&whole, areas.regions).len(),
+            })
+        } else {
+            None
+        };
+        AreaFollowed::Onto {
+            fill: followed,
+            region: whole,
+            crossed,
+            change,
+        }
+    }
+
+    /// Fills the edit brought onto one area (two filled shapes trimmed into one outline,
+    /// the wall between two filled rooms deleted): the one drawn on top keeps it, the
+    /// others go. Only where the edit changed the outline of one of them (`moved`).
+    fn merge_fills_on_one_outline(
+        &mut self,
+        moved: &HashSet<FillId>,
+        changes: &mut Vec<FillChange>,
+    ) {
         let mut by_outline: BTreeMap<Vec<EntityId>, Vec<FillId>> = BTreeMap::new();
         for id in self.fills_in_order() {
             if let Some(f) = self.doc.fill(id)
@@ -1679,14 +1922,6 @@ impl Editor {
                 self.doc.remove_fill(id);
                 changes.push(FillChange::Merged { id, into });
             }
-        }
-        self.make_shapes(&touched, walls.as_deref(), &mut changes);
-        if !changes.is_empty() {
-            if !self.out.has_message() {
-                let text = self.describe_fill_changes(&changes);
-                self.out.inform(text);
-            }
-            self.out.fill_changes.extend(changes);
         }
     }
 
@@ -1795,16 +2030,8 @@ impl Editor {
             match self.path_region_and_holes(pid, &solid) {
                 Some((region, holes)) => {
                     self.shape_holes.insert(id, holes);
-                    self.last_fill_shapes.insert(
-                        id,
-                        FillShape {
-                            region,
-                            lost: false,
-                            curves,
-                            crossed: false,
-                            parts: 0,
-                        },
-                    );
+                    self.last_fill_shapes
+                        .insert(id, FillShape::found(region, curves));
                 }
                 None => {
                     self.last_fill_shapes.remove(&id);
@@ -2164,9 +2391,7 @@ impl Editor {
             })
             .filter_map(|e| self.doc.shape(e))
             .map(|s| s.bounds())
-            .any(|s| {
-                s.min.x >= b.min.x && s.min.y >= b.min.y && s.max.x <= b.max.x && s.max.y <= b.max.y
-            })
+            .any(|s| b.contains(&s))
     }
 
     /// The area a shape's fill takes when an edit cut the shape's outline (`curves`, sorted)
@@ -2465,13 +2690,9 @@ impl Editor {
                         .is_some_and(|l| l.visible && !l.locked)
             })
             .filter(|(id, f)| {
-                let inside = shapes.get(id).is_some_and(|s| {
-                    let b = &s.region.bounds;
-                    b.min.x >= rect.min.x
-                        && b.min.y >= rect.min.y
-                        && b.max.x <= rect.max.x
-                        && b.max.y <= rect.max.y
-                });
+                let inside = shapes
+                    .get(id)
+                    .is_some_and(|s| rect.contains(&s.region.bounds));
                 inside || f.boundary.iter().any(|c| touched.contains(c))
             })
             .map(|(id, _)| id)
@@ -3261,13 +3482,7 @@ impl Editor {
             };
             let _ = self.doc.set_path(*id, followed);
         }
-        if !changes.is_empty() {
-            if !self.out.has_message() {
-                let text = self.describe_fill_changes(&changes);
-                self.out.inform(text);
-            }
-            self.out.fill_changes.extend(changes);
-        }
+        self.note_fill_changes(changes);
     }
 
     /// Give a fill the boundary of the area around `p` (after its own boundary was lost).
@@ -3278,10 +3493,7 @@ impl Editor {
         let Some(mut fill) = self.doc.fill(id).cloned() else {
             return Err("That fill no longer exists".into());
         };
-        let mut sorted = boundary;
-        sorted.sort_unstable();
-        sorted.dedup();
-        fill.boundary = sorted;
+        fill.boundary = sorted(&boundary);
         fill.seed = p;
         fill.path = None;
         self.doc.begin();
@@ -3503,6 +3715,7 @@ pub struct FillGraphics {
     pub groups: Vec<FillGroup>,
 }
 
+#[cfg(test)]
 impl FillGraphics {
     /// Every fill's triangles, in draw order.
     pub fn meshes(&self) -> Vec<FillMesh> {

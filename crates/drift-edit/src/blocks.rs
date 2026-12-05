@@ -302,10 +302,7 @@ impl Editor {
                 if crossing {
                     b.intersects(rect)
                 } else {
-                    b.min.x >= rect.min.x
-                        && b.min.y >= rect.min.y
-                        && b.max.x <= rect.max.x
-                        && b.max.y <= rect.max.y
+                    rect.contains(&b)
                 }
             })
             .collect()
@@ -330,12 +327,7 @@ impl Editor {
         if self.block_edit.is_some() {
             return Err("Finish editing the block first".into());
         }
-        let referenced = self.doc.defining_points(
-            self.selection
-                .iter()
-                .copied()
-                .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
-        );
+        let referenced = self.points_of_curves(&self.selection);
         // Walls go in exploded: their faces (and poché), not their centrelines.
         let walls = self.selected_walls();
         let centrelines: std::collections::BTreeSet<EntityId> =
@@ -393,7 +385,7 @@ impl Editor {
             .flat_map(|w| self.wall_curves(w))
             .collect();
         let base = base.unwrap_or_else(|| bounds.center());
-        let place = Instance::new(BlockId(0), base);
+        let place = shifted(base);
         let layer = self.doc.get(ids[0]).map(|e| e.layer).unwrap_or_default();
         let same_layer = ids
             .iter()
@@ -519,12 +511,7 @@ impl Editor {
                 continue;
             };
             let created = self.explode_copy(id, &mut levels);
-            let referenced = self.doc.defining_points(
-                created
-                    .iter()
-                    .copied()
-                    .filter(|e| self.doc.get(*e).is_some_and(|e| !e.kind.is_point())),
-            );
+            let referenced = self.points_of_curves(&created);
             let members: BTreeSet<EntityId> = created
                 .into_iter()
                 .filter(|e| !referenced.contains(e))
@@ -1074,12 +1061,7 @@ impl Editor {
     /// Detach and Explode walls leave them, #318).
     fn edit_curves(&self, edit: &BlockEdit) -> Option<BTreeSet<EntityId>> {
         let scope = self.group_scope(edit.group)?;
-        let referenced = self.doc.defining_points(
-            scope
-                .iter()
-                .copied()
-                .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
-        );
+        let referenced = self.points_of_curves(&scope);
         let centrelines: HashSet<EntityId> = self
             .doc
             .walls()
@@ -1606,6 +1588,7 @@ impl Editor {
     }
 
     /// Delete the blocks that have no copies (but not one being edited). Returns how many.
+    #[cfg(test)]
     pub fn purge_unused_blocks(&mut self) -> usize {
         let counts = self.copy_counts();
         let unused: Vec<BlockId> = self

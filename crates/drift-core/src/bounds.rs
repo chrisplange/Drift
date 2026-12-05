@@ -68,6 +68,14 @@ impl Bounds {
             && self.max.y >= other.min.y
     }
 
+    /// Whether all of `other` is inside the box (touching its edge counts).
+    pub fn contains(&self, other: &Self) -> bool {
+        other.min.x >= self.min.x
+            && other.min.y >= self.min.y
+            && other.max.x <= self.max.x
+            && other.max.y <= self.max.y
+    }
+
     /// The `t` range of the line `base + t·d` inside the box (Liang–Barsky), or `None` when
     /// it misses. A line along an edge counts as inside.
     pub fn clip_line(&self, base: DVec2, d: DVec2) -> Option<(f64, f64)> {

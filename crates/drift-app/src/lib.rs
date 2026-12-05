@@ -152,6 +152,7 @@ const KEY_G_BASE_POINT: &str = "drift.g_base_point";
 const MAX_RECENT: usize = 10;
 
 /// The open file and whether it has unsaved changes.
+#[derive(Default)]
 struct FileState {
     name: String,
     path: Option<FilePath>,
@@ -289,6 +290,10 @@ struct Status {
 /// everything picked, typed into, dragged or shown of it, and the canvas view onto it.
 /// Everything here belongs to one drawing; a new field of that kind goes here, not on
 /// [`DriftApp`]. Preferences and view switches stay on the app.
+///
+/// Made by [`Drawing::new`], which takes everything but the editor and the file from
+/// `Default`: a new field needs no line there.
+#[derive(Default)]
 struct Drawing {
     editor: Editor,
     file: FileState,
@@ -544,82 +549,15 @@ impl Drawing {
         Self {
             editor,
             file,
-            scale_hint_closed: false,
-            scale_hint_seen: None,
-            live_profiles: None,
-            #[cfg(not(feature = "demo"))]
-            lossy_save: None,
-            #[cfg(not(feature = "demo"))]
-            saving: None,
-            dimension_text: Default::default(),
-            focus_dimension: None,
-            selected_constraint: None,
-            picked_relations: None,
-            hovered_constraint: None,
-            label_drag: None,
-            ext_drag: None,
-            dim_guide: None,
-            dimension_edit: None,
-            swap_prompt: None,
-            property_edit: None,
-            typing: None,
-            inference_points: Vec::new(),
-            params: Default::default(),
-            layer_names: Default::default(),
-            layer_counts: Default::default(),
-            document_colours: Default::default(),
-            pick_memo: Default::default(),
-            layer_drag: None,
-            renaming_layer: None,
-            layer_list: Default::default(),
-            fill_meshes: Default::default(),
-            sketch_items: Default::default(),
-            note_drag: None,
-            selected_leader: None,
-            pick_all_offer: None,
-            leader_grip: None,
-            adding_leader: None,
-            hatch_drag: None,
-            align_edge: None,
-            hatch_snap: None,
-            note_edit: None,
-            preview_cache: None,
-            glyph_cache: Default::default(),
-            finished_preview: None,
-            finished_previews_made: 0,
-            confirm_delete_set: false,
-            add_view_on: None,
-            add_view_back_to_sheet: false,
-            pdf_left_out: Default::default(),
-            #[cfg(not(feature = "demo"))]
-            output_dialog: None,
-            picked_view: None,
-            confirm_delete_view: None,
-            confirm_delete_sheet: None,
-            renaming: None,
-            type_picker: None,
-            types_table: None,
-            import_report: None,
-            sketch_check: None,
-            temp_dims: Default::default(),
-            wall_thickness_text: None,
-            offset_distance_text: None,
-            opening_text: None,
-            text_typing: None,
-            text_focused: None,
-            text_cursor: None,
-            text_set_cursor: None,
-            text_grip: false,
-            text_touched: false,
-            text_blink: 0.0,
-            view: CanvasView::new(),
+            ..Default::default()
         }
     }
 }
 
-impl CanvasView {
+impl Default for CanvasView {
     /// The model, not yet fitted, with no pointer on it and nothing picked on a sheet.
-    fn new() -> Self {
+    /// (Written out, not derived: `egui::Rect` has no `Default`.)
+    fn default() -> Self {
         Self {
             camera: Camera::default(),
             fit_target: None,
@@ -1212,7 +1150,6 @@ pub fn run_benchmark() -> Vec<String> {
         .collect()
 }
 
-/// A readable name for a constraint: a distance between a line's end points is its length.
 /// What a set of constraints is, by kind: "3 horizontal, 2 parallel, 1 fix".
 fn constraint_summary(doc: &Document, ids: &[ConstraintId]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
@@ -1230,6 +1167,7 @@ fn constraint_summary(doc: &Document, ids: &[ConstraintId]) -> String {
         .join(", ")
 }
 
+/// A readable name for a constraint: a distance between a line's end points is its length.
 fn constraint_label(doc: &Document, c: &Constraint) -> &'static str {
     if let Constraint::Distance { a, b, .. } = c {
         let is_line = doc.iter().any(|(_, e)| {
@@ -1243,7 +1181,6 @@ fn constraint_label(doc: &Document, c: &Constraint) -> &'static str {
     c.type_name()
 }
 
-/// Dimension values as shown in fields: up to 6 decimals, without trailing zeros.
 /// Where `button` was released this frame, from the raw input events.
 fn release_pos(ui: &egui::Ui, button: PointerButton) -> Option<egui::Pos2> {
     ui.input(|i| {

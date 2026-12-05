@@ -84,7 +84,8 @@ As you draw, the pointer snaps to what's near it, and a marker shows what it fou
 - **End points, centres, midpoints and quadrants** of curves.
 - **A point along a curve** (nearest-on-curve).
 - **The origin.**
-- **The grid**, if **Snap to grid** is on (Shift+G, or the status bar).
+- **The grid**, if **Snap to grid** is on (Shift+G, or the status bar). Along a curve the
+  pointer then goes in grid steps, to where the curve crosses the grid.
 
 Snapping onto an existing point with the **Line** or an arc tool connects to it: the two
 curves share that point. Snapping onto a curve or a midpoint keeps the new point there with

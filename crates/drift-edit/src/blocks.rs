@@ -242,7 +242,7 @@ impl Editor {
         self.doc.layer(i.layer).is_none_or(|l| l.snappable)
     }
 
-    fn instance_visible(&self, i: &Instance) -> bool {
+    pub(crate) fn instance_visible(&self, i: &Instance) -> bool {
         self.doc.layer(i.layer).is_none_or(|l| l.visible)
     }
 

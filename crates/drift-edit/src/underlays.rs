@@ -277,7 +277,8 @@ impl Editor {
     }
 
     /// Snap to the sketch, to copies of blocks and to underlays: the sketch wins ties, and a
-    /// grid snap only applies when nothing else is closer.
+    /// grid snap only applies when nothing else is closer. A snap along a curve goes in grid
+    /// steps while grid snapping is on ([`drift_geom::on_curve_to_grid`]).
     pub fn snap(
         &self,
         p: DVec2,
@@ -290,6 +291,58 @@ impl Editor {
     /// [`snap`](Self::snap), passing over the copies of blocks `exclude_copy` names too
     /// (those moving with the selection).
     pub fn snap_excluding(
+        &self,
+        p: DVec2,
+        options: SnapOptions,
+        exclude: impl Fn(EntityId) -> bool,
+        exclude_copy: impl Fn(drift_core::InstanceId) -> bool,
+    ) -> Option<Snap> {
+        let snap = self.snap_off_grid_too(p, options, exclude, exclude_copy)?;
+        let grid = options
+            .grid
+            .filter(|g| *g > 0.0 && self.prefs.snap_kinds.has(SnapKind::Grid));
+        match grid {
+            Some(g) if snap.kind == SnapKind::OnCurve => Some(
+                self.curve_snapped(snap)
+                    .map_or(snap, |s| drift_geom::on_curve_to_grid(snap, &s, p, g)),
+            ),
+            _ => Some(snap),
+        }
+    }
+
+    /// The curve an on-curve snap is on: the sketch's, or a block copy's or underlay's.
+    fn curve_snapped(&self, snap: Snap) -> Option<Shape> {
+        if let Some(id) = snap.entity {
+            return self.index.shape(id).copied();
+        }
+        let same = drift_core::tolerance::same(snap.at.abs().max_element());
+        let here = Bounds::from_center_half_size(snap.at, DVec2::splat(same));
+        let on = |s: &Shape| {
+            !matches!(s, Shape::Point(_))
+                && drift_geom::nearest_point(s, snap.at).distance(snap.at) <= same
+        };
+        let copies = self.doc.instances().filter(|(id, c)| {
+            self.instance_visible(c) && self.instance_bounds(*id).intersects(&here)
+        });
+        for (id, _) in copies {
+            if let Some(item) = self
+                .doc
+                .instance_items(id)
+                .into_iter()
+                .find(|i| on(&i.shape))
+            {
+                return Some(item.shape);
+            }
+        }
+        self.doc
+            .underlays()
+            .filter(|(_, u)| u.visible && u.snap)
+            .filter_map(|(id, _)| self.cached(id))
+            .find_map(|i| i.query(here).find(|s| on(s)).copied())
+    }
+
+    /// [`snap_excluding`](Self::snap_excluding), but anywhere along a curve.
+    fn snap_off_grid_too(
         &self,
         p: DVec2,
         options: SnapOptions,
@@ -864,6 +917,35 @@ mod tests {
         assert_eq!((s.kind, s.at), (SnapKind::Origin, DVec2::ZERO));
         ed.prefs.snap_kinds = points_off;
         assert!(snap(&ed, v(0.2, 0.1)).is_none());
+    }
+
+    /// With grid snapping on, a snap along a curve (the sketch's or an underlay's) goes in
+    /// grid steps; with it off, anywhere.
+    #[test]
+    fn a_snap_along_a_curve_keeps_to_the_grid() {
+        let mut ed = Editor::default();
+        ed.add_underlay(plan());
+        ed.update_underlays();
+        let a = ed.doc.add_point(v(-100.0, -20.0));
+        let b = ed.doc.add_point(v(-10.0, -20.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let snap = |ed: &Editor, at: DVec2, grid| {
+            let options = SnapOptions {
+                tolerance: 1.0,
+                grid,
+                from: None,
+            };
+            ed.snap(at, options, |_| false)
+                .map(|s| (s.kind, s.at, s.entity))
+        };
+        let want = |at, e| Some((SnapKind::OnCurve, at, e));
+        let p = v(-63.0, -20.4);
+        assert_eq!(snap(&ed, p, Some(10.0)), want(v(-60.0, -20.0), Some(line)));
+        assert_eq!(snap(&ed, p, None), want(v(-63.0, -20.0), Some(line)));
+        let p = v(100.2, 12.0);
+        assert_eq!(snap(&ed, p, Some(10.0)), want(v(100.0, 10.0), None));
+        assert_eq!(snap(&ed, p, None), want(v(100.0, 12.0), None));
     }
 
     #[test]

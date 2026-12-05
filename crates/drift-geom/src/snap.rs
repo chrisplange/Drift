@@ -270,6 +270,45 @@ fn on_circle(
         .collect()
 }
 
+/// An on-curve snap `on` with the pointer at `p` and grid snapping on, spacing `g`: the grid
+/// isn't lost where a curve passes. Along the curve the snap goes in grid steps, to where the
+/// curve crosses a grid line (nearest the pointer's place on it). A grid point the pointer is
+/// nearer to than to the curve comes first, unless the curve passes through it. Where no
+/// crossing is within a grid step or so, the snap stays.
+pub fn on_curve_to_grid(on: Snap, shape: &Shape, p: DVec2, g: f64) -> Snap {
+    let grid_point = |q: DVec2| (q / g).round() * g;
+    let same = crate::intersect::tolerance(p.abs().max_element() + g);
+    let at = grid_point(p);
+    if at.distance(p) < on.at.distance(p) && nearest_point(shape, at).distance(at) > same {
+        return Snap {
+            at,
+            kind: SnapKind::Grid,
+            entity: None,
+        };
+    }
+    let q = on.at;
+    let reach = DVec2::splat(1.5 * g);
+    let (lo, hi) = (q - reach, q + reach);
+    let (low, high) = ((q / g).floor() * g, (q / g).ceil() * g);
+    let line = |a, b| Shape::Line { a, b };
+    let across = [
+        line(DVec2::new(low.x, lo.y), DVec2::new(low.x, hi.y)),
+        line(DVec2::new(high.x, lo.y), DVec2::new(high.x, hi.y)),
+        line(DVec2::new(lo.x, low.y), DVec2::new(hi.x, low.y)),
+        line(DVec2::new(lo.x, high.y), DVec2::new(hi.x, high.y)),
+    ];
+    let nearest = across
+        .iter()
+        .flat_map(|l| crate::intersect::intersect(shape, l))
+        .map(|hit| hit.at)
+        .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)));
+    let Some(c) = nearest else { return on };
+    // Through a grid point: that point exactly.
+    let exact = grid_point(c);
+    let at = if exact.distance(c) <= same { exact } else { c };
+    Snap { at, ..on }
+}
+
 impl SceneIndex {
     /// Find the best snap target near `p`. Entities for which `exclude` returns true are
     /// ignored (e.g. the geometry being dragged).
@@ -578,6 +617,51 @@ mod tests {
         // Grid off: no grid either.
         let no_grid = SnapKinds::ALL.with(SnapKind::Grid, false);
         assert_eq!(index.snap_to(v(47.0, 52.0), grid, no_grid, |_| false), None);
+    }
+
+    #[test]
+    fn along_a_curve_the_grid_still_snaps() {
+        let on = |shape: &Shape, p: DVec2| {
+            let at = nearest_point(shape, p);
+            let snap = Snap {
+                at,
+                kind: SnapKind::OnCurve,
+                entity: None,
+            };
+            let s = on_curve_to_grid(snap, shape, p, 10.0);
+            (s.kind, s.at)
+        };
+        let line = |a, b| Shape::Line { a, b };
+        // A line on the grid: its grid points, from beside it too.
+        let level = line(v(0.0, 20.0), v(100.0, 20.0));
+        let want = (SnapKind::OnCurve, v(30.0, 20.0));
+        assert_eq!(on(&level, v(33.0, 20.5)), want);
+        assert_eq!(on(&level, v(30.1, 21.0)), want);
+        // One off the grid: across from the grid, unless a grid point is nearer.
+        let off = line(v(0.0, 24.0), v(100.0, 24.0));
+        assert_eq!(on(&off, v(32.0, 24.5)), (SnapKind::OnCurve, v(30.0, 24.0)));
+        assert_eq!(on(&off, v(30.5, 21.0)), (SnapKind::Grid, v(30.0, 20.0)));
+        // A sloped line: where it crosses either way, a grid point exactly.
+        let slope = line(v(0.0, 0.0), v(100.0, 50.0));
+        assert_eq!(
+            on(&slope, v(21.0, 10.2)),
+            (SnapKind::OnCurve, v(20.0, 10.0))
+        );
+        let (kind, at) = on(&slope, v(29.0, 14.6));
+        assert_eq!(kind, SnapKind::OnCurve);
+        assert!(at.distance(v(30.0, 15.0)) < 1e-9, "{at}");
+        // A circle: on it, in line with the grid.
+        let circle = Shape::Circle {
+            center: v(0.0, 0.0),
+            radius: 25.0,
+        };
+        let (kind, at) = on(&circle, v(14.5, 20.3));
+        assert_eq!(kind, SnapKind::OnCurve);
+        assert!((at.length() - 25.0).abs() < 1e-9, "{at}");
+        assert!(at.distance(v(15.0, 20.0)) < 1e-9, "{at}");
+        // Nothing crosses a short line inside one square: anywhere along it.
+        let short = line(v(4.0, 4.0), v(6.0, 4.0));
+        assert_eq!(on(&short, v(4.7, 4.1)), (SnapKind::OnCurve, v(4.7, 4.0)));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!
 //! The same flick-or-click model as the relations pie (Q, [`super::pie`]), and its geometry.
 
-use super::pie_style;
+use super::pie_style::{self, PieKeys, PieState};
 use crate::*;
 use drift_edit::editor::{PickFilter, PickKind};
 
@@ -39,17 +39,6 @@ pub(crate) const KEYS: [Key; 8] = [
     Key::N,
 ];
 
-/// The Selection filter pie, open.
-pub(crate) struct SelectPie {
-    pub center: egui::Pos2,
-    /// Where the pointer was when it opened: a flick counts once it has moved from there.
-    pub from: egui::Pos2,
-    /// Its key is still down: letting go towards a kind picks only that kind.
-    pub held: bool,
-    /// A kind has been clicked since it opened: letting go of the key no longer flicks.
-    pub clicked: bool,
-}
-
 /// Its name on the ring.
 fn place_label(kind: Option<PickKind>) -> &'static str {
     kind.map_or("All", PickKind::short_label)
@@ -77,54 +66,35 @@ impl DriftApp {
     /// ring is open the keys are its own. Returns true if the keyboard was used here.
     pub(crate) fn select_pie_keys(&mut self, ctx: &egui::Context) -> bool {
         // The pie's key, the user's (#499): Shift+Q unless changed.
-        let (pressed, released, escape, pointer, now, typed) = ctx.input(|i| {
-            let (pressed, released) =
-                crate::keymap::pressed_released(i, "edit.selection_filter_pie");
-            (
-                pressed,
-                released,
-                i.key_pressed(Key::Escape),
-                i.pointer.latest_pos(),
-                i.time,
-                KEYS.iter().position(|k| crate::keymap::fresh_press(i, *k)),
-            )
-        });
         let rects = self.pie_pills;
-        let Some(pie) = &mut self.select_pie else {
-            if !pressed || ctx.egui_wants_keyboard_input() {
-                return false;
+        let (step, now) = PieState::keys(
+            &mut self.select_pie,
+            ctx,
+            "edit.selection_filter_pie",
+            &KEYS,
+            &rects,
+        );
+        match step {
+            PieKeys::Unused => return false,
+            PieKeys::Open { at, held } => {
+                if self.tool.is_busy() {
+                    self.pie_waits_for_tool(crate::commands::Command::SelectionFilterPie, now);
+                    return true;
+                }
+                self.open_select_pie(ctx, at, held);
             }
-            if self.tool.is_busy() {
-                self.pie_waits_for_tool(crate::commands::Command::SelectionFilterPie, now);
-                return true;
+            PieKeys::Toggle(place) => {
+                self.select_pie_toggle(place);
+                let filter = self.drawing.editor.prefs.pick_filter;
+                self.set_status(
+                    format!("Selection filter: {}", filter.summary()),
+                    false,
+                    now,
+                );
             }
-            // Down and up in one frame, a tap, leaves the ring open to click.
-            self.open_select_pie(ctx, pointer, !released);
-            return true;
-        };
-        if escape || (pressed && !pie.held) {
-            self.select_pie = None;
-        } else if let Some(place) = typed {
-            // A kind's letter: as a click on it, and the ring stays.
-            self.select_pie_toggle(place);
-            let filter = self.drawing.editor.prefs.pick_filter;
-            self.set_status(
-                format!("Selection filter: {}", filter.summary()),
-                false,
-                now,
-            );
-        } else if released && pie.held {
-            pie.held = false;
-            if pie.clicked {
-                // Kinds were clicked with the key down: they stand, and the ring is done.
-                self.select_pie = None;
-            } else if let Some(place) =
-                pie_style::flick_place(&rects, pie.center, pie.from, pointer)
-            {
-                // A flick: let go towards a kind to pick only it. Let go in the middle and
-                // the ring stays, to click.
-                self.select_pie_flick(place, now);
-            }
+            // A flick: let go towards a kind to pick only it.
+            PieKeys::Flick(place) => self.select_pie_flick(place, now),
+            PieKeys::Used => {}
         }
         true
     }
@@ -138,14 +108,9 @@ impl DriftApp {
         held: bool,
     ) {
         let fallback = self.drawing.view.canvas_rect.center();
-        let center = pie_style::pie_center(ctx, at, fallback);
+        let pie = PieState::open(ctx, at, fallback, held);
         self.close_pies();
-        self.select_pie = Some(SelectPie {
-            center,
-            from: at.unwrap_or(center),
-            held,
-            clicked: false,
-        });
+        self.select_pie = Some(pie);
     }
 
     /// Let go towards `place`: pick only that kind, or everything for All.

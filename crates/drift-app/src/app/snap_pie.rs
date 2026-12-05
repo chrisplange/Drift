@@ -15,7 +15,7 @@
 //! The same flick-or-click model as the Selection filter pie ([`super::select_pie`]), and the
 //! relations pie's geometry.
 
-use super::pie_style;
+use super::pie_style::{self, PieKeys, PieState};
 use crate::*;
 use drift_geom::{SnapKind, SnapKinds};
 
@@ -48,17 +48,6 @@ pub(crate) const KEYS: [Key; 8] = [
     Key::R,
     Key::T,
 ];
-
-/// The snap pie, open.
-pub(crate) struct SnapPie {
-    pub center: egui::Pos2,
-    /// Where the pointer was when it opened: a flick counts once it has moved from there.
-    pub from: egui::Pos2,
-    /// Its key is still down: letting go towards a kind turns it on or off.
-    pub held: bool,
-    /// A kind has been clicked since it opened: letting go of the key no longer flicks.
-    pub clicked: bool,
-}
 
 /// The switches a place stands for, as the app holds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,44 +234,22 @@ impl DriftApp {
     /// The snap pie's key: down opens the ring at once. While it is down or the ring is open
     /// the keys are its own. Returns true if the keyboard was used here.
     pub(crate) fn snap_pie_keys(&mut self, ctx: &egui::Context) -> bool {
-        let (pressed, released, escape, pointer, now, typed) = ctx.input(|i| {
-            let (pressed, released) = crate::keymap::pressed_released(i, "edit.snap_pie");
-            (
-                pressed,
-                released,
-                i.key_pressed(Key::Escape),
-                i.pointer.latest_pos(),
-                i.time,
-                KEYS.iter().position(|k| crate::keymap::fresh_press(i, *k)),
-            )
-        });
         let rects = self.pie_pills;
-        let Some(pie) = &mut self.snap_pie else {
-            if !pressed || ctx.egui_wants_keyboard_input() {
-                return false;
+        let (step, now) = PieState::keys(&mut self.snap_pie, ctx, "edit.snap_pie", &KEYS, &rects);
+        match step {
+            PieKeys::Unused => return false,
+            PieKeys::Open { at, held } => self.open_snap_pie(ctx, at, held),
+            PieKeys::Toggle(place) => {
+                self.snap_pie_toggle(place);
+                self.snap_status(place, now);
             }
-            // Down and up in one frame, a tap, leaves the ring open to click.
-            self.open_snap_pie(ctx, pointer, !released);
-            return true;
-        };
-        if escape || (pressed && !pie.held) {
-            self.snap_pie = None;
-        } else if let Some(place) = typed {
-            // A kind's letter: on or off, and the ring stays, as for a click.
-            self.snap_pie_toggle(place);
-            self.snap_status(place, now);
-        } else if released && pie.held {
-            pie.held = false;
-            if pie.clicked {
-                self.snap_pie = None;
-            } else if let Some(place) =
-                pie_style::flick_place(&rects, pie.center, pie.from, pointer)
-            {
+            PieKeys::Flick(place) => {
                 // A flick: let go towards a kind to turn it on or off, and the ring closes.
                 self.snap_pie = None;
                 self.snap_pie_toggle(place);
                 self.snap_status(place, now);
             }
+            PieKeys::Used => {}
         }
         true
     }
@@ -306,14 +273,9 @@ impl DriftApp {
         held: bool,
     ) {
         let fallback = self.drawing.view.canvas_rect.center();
-        let center = pie_style::pie_center(ctx, at, fallback);
+        let pie = PieState::open(ctx, at, fallback, held);
         self.close_pies();
-        self.snap_pie = Some(SnapPie {
-            center,
-            from: at.unwrap_or(center),
-            held,
-            clicked: false,
-        });
+        self.snap_pie = Some(pie);
     }
 
     /// Turn `place` on or off. The ring, if open, stays.

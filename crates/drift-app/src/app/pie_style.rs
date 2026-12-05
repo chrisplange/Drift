@@ -64,6 +64,98 @@ pub(crate) fn pie_center(
     }
 }
 
+/// A pie of switches (the Selection filter pie, the snap pie), open.
+pub(crate) struct PieState {
+    pub center: egui::Pos2,
+    /// Where the pointer was when it opened: a flick counts once it has moved from there.
+    pub from: egui::Pos2,
+    /// Its key is still down: letting go towards a place flicks to it.
+    pub held: bool,
+    /// A place has been clicked since it opened: letting go of the key no longer flicks.
+    pub clicked: bool,
+}
+
+/// What a pie's owner has to do about this frame's keys (see [`PieState::keys`]).
+pub(crate) enum PieKeys {
+    /// The keyboard wasn't used here.
+    Unused,
+    /// Its key went down with the pie closed: open it at `at`. `held`: the key is still down.
+    Open { at: Option<egui::Pos2>, held: bool },
+    /// A place's letter was typed: as a click on it, and the ring stays.
+    Toggle(usize),
+    /// The key was let go towards a place.
+    Flick(usize),
+    /// The keys were the pie's, and there is nothing more to do (it may have closed).
+    Used,
+}
+
+impl PieState {
+    /// A pie opened around `at` (the pointer; `fallback` without one), kept clear of the
+    /// window's edges. `held`: its key is still down.
+    pub(crate) fn open(
+        ctx: &egui::Context,
+        at: Option<egui::Pos2>,
+        fallback: egui::Pos2,
+        held: bool,
+    ) -> Self {
+        let center = pie_center(ctx, at, fallback);
+        Self {
+            center,
+            from: at.unwrap_or(center),
+            held,
+            clicked: false,
+        }
+    }
+
+    /// This frame's keys for the pie stored in `pie`, whose key is the user's for `command`
+    /// and whose places have the letters `keys`: while its key is down or the ring is open
+    /// the keys are its own. Esc or the key again closes it, as does letting go of the key
+    /// after clicks; the rest is the owner's to act on. `rects`: its pills as last drawn.
+    /// Also returns the time now.
+    pub(crate) fn keys(
+        pie: &mut Option<Self>,
+        ctx: &egui::Context,
+        command: &str,
+        keys: &[Key; 8],
+        rects: &[egui::Rect; 8],
+    ) -> (PieKeys, f64) {
+        let (pressed, released, escape, pointer, now, typed) = ctx.input(|i| {
+            let (pressed, released) = crate::keymap::pressed_released(i, command);
+            (
+                pressed,
+                released,
+                i.key_pressed(Key::Escape),
+                i.pointer.latest_pos(),
+                i.time,
+                keys.iter().position(|k| crate::keymap::fresh_press(i, *k)),
+            )
+        });
+        let Some(open) = pie else {
+            if !pressed || ctx.egui_wants_keyboard_input() {
+                return (PieKeys::Unused, now);
+            }
+            // Down and up in one frame, a tap, leaves the ring open to click.
+            let held = !released;
+            return (PieKeys::Open { at: pointer, held }, now);
+        };
+        if escape || (pressed && !open.held) {
+            *pie = None;
+        } else if let Some(place) = typed {
+            return (PieKeys::Toggle(place), now);
+        } else if released && open.held {
+            open.held = false;
+            if open.clicked {
+                // Places were clicked with the key down: they stand, and the ring is done.
+                *pie = None;
+            } else if let Some(place) = flick_place(rects, open.center, open.from, pointer) {
+                // Let go in the middle and the ring stays, to click.
+                return (PieKeys::Flick(place), now);
+            }
+        }
+        (PieKeys::Used, now)
+    }
+}
+
 /// The place the pointer is towards, if it is clear of the middle: what a flick chooses.
 pub(crate) fn place_at(center: egui::Pos2, pointer: egui::Pos2) -> Option<usize> {
     let v = pointer - center;

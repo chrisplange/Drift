@@ -402,39 +402,8 @@ impl DriftApp {
         else {
             return;
         };
-        let field = egui::Id::new("temp_dim_edit_field");
-        let area = egui::Area::new(egui::Id::new("temp_dim_edit"))
-            .fixed_pos(at - egui::vec2(45.0, 11.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .id(field)
-                        .desired_width(90.0)
-                        .horizontal_align(egui::Align::Center),
-                );
-                if focus {
-                    response.request_focus();
-                    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(text.chars().count()),
-                        );
-                        state.cursor.set_char_range(Some(all));
-                        state.store(ctx, field);
-                    }
-                }
-            });
-        let (enter, escape, outside) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !area.response.rect.contains(p)),
-            )
-        });
+        let (enter, escape, outside) =
+            super::view::value_field(ctx, "temp_dim_edit", at, &mut text, focus, true, |_| {});
         if !focus && enter {
             let t = self.drawing.temp_dims.dims.get(index).copied();
             let result = match t {

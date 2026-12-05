@@ -626,8 +626,8 @@ pub struct DriftApp {
     /// The relations pie (Q), while it is open.
     pie: Option<app::pie::Pie>,
     /// The Selection filter pie (Shift+Q), open.
-    select_pie: Option<app::select_pie::SelectPie>,
-    snap_pie: Option<app::snap_pie::SnapPie>,
+    select_pie: Option<app::pie_style::PieState>,
+    snap_pie: Option<app::pie_style::PieState>,
     /// The open pie's pills as last drawn (one pie is open at a time).
     pie_pills: [egui::Rect; 8],
     /// Text filtering the shortcuts list.

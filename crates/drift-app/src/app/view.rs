@@ -25,6 +25,56 @@ struct AnnotationPicks<'a> {
     notes: std::borrow::Cow<'a, [crate::notes::NoteLayout]>,
 }
 
+/// An in-place value field, drawn this frame: a text field centred on `at`, in an area of its
+/// own above everything (ids `name` and `name`_field). `focus`: it has just opened, so it
+/// takes the keyboard, with its text picked if `select_all`. `below` draws what goes under
+/// the field, in the same area. Returns whether Enter and Esc were pressed, and whether the
+/// pointer was pressed outside the area; what those do is the caller's.
+pub(crate) fn value_field(
+    ctx: &egui::Context,
+    name: &str,
+    at: egui::Pos2,
+    text: &mut String,
+    focus: bool,
+    select_all: bool,
+    below: impl FnOnce(&mut egui::Ui),
+) -> (bool, bool, bool) {
+    let field = egui::Id::new(format!("{name}_field"));
+    let area = egui::Area::new(egui::Id::new(name))
+        .fixed_pos(at - egui::vec2(45.0, 11.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(field)
+                    .desired_width(90.0)
+                    .horizontal_align(egui::Align::Center),
+            );
+            if focus {
+                response.request_focus();
+                if select_all && let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
+                    let all = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(text.chars().count()),
+                    );
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ctx, field);
+                }
+            }
+            below(ui);
+        });
+    ctx.input(|i| {
+        (
+            i.key_pressed(Key::Enter),
+            i.key_pressed(Key::Escape),
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p)),
+        )
+    })
+}
+
 impl DriftApp {
     /// The grid setting: Auto, or the fixed spacing and divisions.
     pub(crate) fn grid_spec(&self) -> drift_render::GridSpec {
@@ -876,31 +926,8 @@ impl DriftApp {
         else {
             return;
         };
-        let field = egui::Id::new("property_edit_field");
-        let area = egui::Area::new(egui::Id::new("property_edit"))
-            .fixed_pos(at - egui::vec2(45.0, 11.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .id(field)
-                        .desired_width(90.0)
-                        .horizontal_align(egui::Align::Center),
-                );
-                if focus {
-                    response.request_focus();
-                }
-            });
-        let (enter, escape, outside) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !area.response.rect.contains(p)),
-            )
-        });
+        let (enter, escape, outside) =
+            value_field(ctx, "property_edit", at, &mut text, focus, false, |_| {});
         if !focus && enter {
             let target = match q {
                 crate::PropertyTarget::Dim(q) => self
@@ -949,7 +976,6 @@ impl DriftApp {
         else {
             return;
         };
-        let field = egui::Id::new("dimension_edit_field");
         let first = edit.focus;
         // The text around the value is edited here too: before and after it, and the
         // common notes (TYP, EQ…) a click away.
@@ -961,29 +987,16 @@ impl DriftApp {
             .cloned()
             .unwrap_or_default();
         let was = note.clone();
-        let area = egui::Area::new(egui::Id::new("dimension_edit"))
-            .fixed_pos(at - egui::vec2(45.0, 11.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut edit.text)
-                        .id(field)
-                        .desired_width(90.0)
-                        .horizontal_align(egui::Align::Center),
-                );
-                if edit.focus {
-                    response.request_focus();
-                    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(edit.text.chars().count()),
-                        );
-                        state.cursor.set_char_range(Some(all));
-                        state.store(ctx, field);
-                    }
-                    edit.focus = false;
-                }
-                if !edit.extras {
+        let extras = edit.extras;
+        let (enter, escape, outside) = value_field(
+            ctx,
+            "dimension_edit",
+            at,
+            &mut edit.text,
+            first,
+            true,
+            |ui| {
+                if !extras {
                     return;
                 }
                 ui.add_space(2.0);
@@ -1007,18 +1020,10 @@ impl DriftApp {
                         });
                         super::drafting_ui::dimension_chips(ui, &mut note);
                     });
-            });
+            },
+        );
+        edit.focus = false;
         // Enter applies the value and finishes; Esc, or a press anywhere else, finishes.
-        let (enter, escape, outside) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !area.response.rect.contains(p)),
-            )
-        });
         let mut keep = first || !(enter || escape || outside);
         // The value edit hit a bug: the text edit isn't made over what it left.
         let mut failed = false;

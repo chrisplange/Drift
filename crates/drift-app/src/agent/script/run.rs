@@ -917,7 +917,8 @@ impl<'s> Runner<'s> {
         let name = &path.root;
         match obj {
             Obj::Block { .. } if !path.parts.is_empty() => Some(format!(
-                "`{path}` is a block copy: copies take no relations or dimensions, so explode it                  first (`explode {path}`) to work with its curves"
+                "`{path}` is a block copy: copies take no relations or dimensions, so explode it \
+                 first (`explode {path}`) to work with its curves"
             )),
             Obj::Block { .. } => Some(format!(
                 "`{name}` is a block, not geometry: place a copy of it, or explode one"

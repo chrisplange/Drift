@@ -856,7 +856,8 @@ impl DriftApp {
     pub(crate) fn open_dimension_editor(&mut self, id: ConstraintId, extras: bool) {
         if self.drawing.editor.doc.measures_block_copy(id) {
             self.drawing.editor.out.notice = Some(
-                "A dimension to a block copy only measures: edit the block to change its                  size, or move the copy"
+                "A dimension to a block copy only measures: edit the block to change its \
+                 size, or move the copy"
                     .into(),
             );
             return;

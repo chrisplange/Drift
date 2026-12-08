@@ -107,9 +107,7 @@ impl DriftApp {
         leader: Option<usize>,
         now: f64,
     ) {
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         self.drawing.view.sheet_leader_aim = Some(SheetLeaderAim { sheet, id, leader });
         let what = match leader {
             None => "the new leader points to",

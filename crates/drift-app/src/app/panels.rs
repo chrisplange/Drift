@@ -523,7 +523,6 @@ impl DriftApp {
         true
     }
 
-    /// View → Relations: which relations show their symbols (Alt+R steps through them).
     /// View → Grid: Auto or a fixed spacing, and the divisions of a major square.
     fn grid_menu(&mut self, ui: &mut egui::Ui) {
         let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));
@@ -578,6 +577,7 @@ impl DriftApp {
         });
     }
 
+    /// View → Relations: which relations show their symbols (Alt+R steps through them).
     fn relations_menu(&mut self, ui: &mut egui::Ui) {
         let Some(spec) = commands::spec(Command::Relations) else {
             return;
@@ -1058,9 +1058,7 @@ impl DriftApp {
             self.set_status("Nothing overlaps".into(), false, now);
             return;
         }
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         self.drawing.editor.selection = found.iter().copied().collect();
         self.drawing.editor.selected_instances = copies.iter().copied().collect();
         // (Inside a block or group being edited, only its own.)
@@ -1105,9 +1103,7 @@ impl DriftApp {
             .filter_map(|id| ed.doc.constraint(*id))
             .flat_map(|c| c.entities())
             .collect();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         let ed = &mut self.drawing.editor;
         ed.selection = geometry;
         ed.selected_instances.clear();
@@ -2183,28 +2179,21 @@ impl DriftApp {
                                 theme::under_color(dark),
                             )
                         };
-                        let pill = theme::pill(ui, &text, color);
                         if conflicting {
                             // Like the overlaps pill: a click picks them (#305).
-                            let click = ui
-                                .interact(
-                                    pill.rect,
-                                    ui.id().with("conflicts"),
-                                    egui::Sense::click(),
-                                )
-                                .on_hover_text(
-                                    "Relations and dimensions that can't all hold at once. \
-                                     Click to pick them; delete or change one in the Relations \
-                                     list to free the sketch.",
-                                );
-                            click.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text)
-                            });
-                            if click.clicked() {
+                            if pill_button(
+                                ui,
+                                "conflicts",
+                                &text,
+                                color,
+                                "Relations and dimensions that can't all hold at once. \
+                                 Click to pick them; delete or change one in the Relations \
+                                 list to free the sketch.",
+                            ) {
                                 self.select_conflicts(_now);
                             }
                         } else {
-                            pill.on_hover_text(
+                            theme::pill(ui, &text, color).on_hover_text(
                                 "Degrees of freedom: how much the sketch can still move",
                             );
                         }
@@ -2221,19 +2210,16 @@ impl DriftApp {
                     if !overlaps.is_empty() || stacked > 0 {
                         let amber = crate::theme::amber(ui.visuals().dark_mode);
                         let text = format!("{} overlapping", overlaps.len() + stacked);
-                        let pill = theme::pill(ui, &text, amber);
-                        let click = ui
-                            .interact(pill.rect, ui.id().with("overlaps"), egui::Sense::click())
-                            .on_hover_text(
-                                "Curves drawn on top of other curves (the same line twice, or the \
+                        if pill_button(
+                            ui,
+                            "overlaps",
+                            &text,
+                            amber,
+                            "Curves drawn on top of other curves (the same line twice, or the \
                              touching sides of two shapes), and block copies placed exactly on \
                              another copy. Click to select the ones on top; Delete then removes \
                              them and leaves those underneath.",
-                            );
-                        click.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text)
-                        });
-                        if click.clicked() {
+                        ) {
                             self.select_overlapping(_now);
                         }
                     }
@@ -2251,16 +2237,8 @@ impl DriftApp {
                         if shown {
                             continue;
                         }
-                        let pill = theme::pill(ui, text, grey);
-                        let click =
-                            ui.interact(pill.rect, ui.id().with(text), egui::Sense::click());
-                        click.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text)
-                        });
-                        if click
-                            .on_hover_text(format!("Click (or {keys}) to show them again"))
-                            .clicked()
-                        {
+                        let hover = format!("Click (or {keys}) to show them again");
+                        if pill_button(ui, text, text, grey, hover) {
                             if text.starts_with("Rel") {
                                 self.show_relations = ShowRelations::All;
                             } else {
@@ -2279,20 +2257,14 @@ impl DriftApp {
                                 if hidden == 1 { "" } else { "s" }
                             )
                         };
-                        let pill = theme::pill(ui, &text, grey);
-                        let click =
-                            ui.interact(pill.rect, ui.id().with("hidden"), egui::Sense::click());
-                        click.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text)
-                        });
-                        let click = click.on_hover_text(if self.show_hidden_annotations {
+                        let hover = if self.show_hidden_annotations {
                             "Dimensions and annotations hidden on the canvas, shown faded. Click \
                              (or Alt+H) to leave them out again"
                         } else {
                             "Dimensions and annotations hidden on the canvas. Click (or Alt+H) \
                              to show them faded, so they can be picked and shown again"
-                        });
-                        if click.clicked() {
+                        };
+                        if pill_button(ui, "hidden", &text, grey, hover) {
                             self.show_hidden_annotations = !self.show_hidden_annotations;
                         }
                     }
@@ -2550,6 +2522,23 @@ impl DriftApp {
             );
         }
     }
+}
+
+/// A status-bar [`theme::pill`] that is a button: `hover` is its tooltip and `salt` tells
+/// it from the bar's other pills. True when clicked.
+fn pill_button(
+    ui: &mut egui::Ui,
+    salt: &str,
+    text: &str,
+    color: egui::Color32,
+    hover: impl Into<egui::WidgetText>,
+) -> bool {
+    let pill = theme::pill(ui, text, color);
+    let click = ui
+        .interact(pill.rect, ui.id().with(salt), egui::Sense::click())
+        .on_hover_text(hover);
+    click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    click.clicked()
 }
 
 /// The marker on a redundant relation's row (#305): an equals sign, already implied.

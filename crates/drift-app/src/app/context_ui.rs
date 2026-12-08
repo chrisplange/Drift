@@ -918,9 +918,7 @@ impl DriftApp {
                 .inform("Duplicate: point at the canvas and press Shift+D");
             return;
         };
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         let originals = self.drawing.editor.picked();
         if self.drawing.editor.duplicate_selection() == 0 {
             return;

@@ -954,7 +954,7 @@ impl DriftApp {
 
     /// Export DWG / DXF: first the dialog choosing the format.
     #[cfg(not(feature = "demo"))]
-    pub(crate) fn export_dxf(&mut self, _: &egui::Painter) {
+    pub(crate) fn export_dxf(&mut self) {
         self.cad_dialog = true;
     }
 
@@ -1325,7 +1325,7 @@ impl DriftApp {
     }
 
     #[cfg(feature = "demo")]
-    pub(crate) fn export_dxf(&mut self, _: &egui::Painter) {
+    pub(crate) fn export_dxf(&mut self) {
         self.not_in_demo("Exporting DWG or DXF");
     }
 

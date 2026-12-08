@@ -453,8 +453,6 @@ impl Editor {
         self.selection.len()
     }
 
-    /// While a group is open for editing, what's drawn joins it: curves and standalone points
-    /// created in the open transaction (a curve's own points ride along with it).
     /// Drawing construction geometry: the curves this transaction added become construction.
     pub(super) fn make_new_curves_construction(&mut self) {
         if !(self.prefs.draw_construction && self.drawing_curves) {
@@ -473,6 +471,8 @@ impl Editor {
         }
     }
 
+    /// While a group is open for editing, what's drawn joins it: curves and standalone points
+    /// created in the open transaction (a curve's own points ride along with it).
     pub(super) fn adopt_into_open_group(&mut self) {
         self.drop_lost_edit();
         let Some(g) = self.open_group else { return };

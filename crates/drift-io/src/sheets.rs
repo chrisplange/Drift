@@ -1,33 +1,21 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45).
 
-#[cfg(not(feature = "demo"))]
-use drift_core::LayerId;
 use drift_core::{
     Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
     TitleFields,
 };
 use drift_core::{
-    Constraint, NoteFrame, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader,
-    StyleOverride, TextAlign,
+    Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
+#[cfg(not(feature = "demo"))]
+use drift_core::{LayerId, NoteFrame, TextAlign};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
+use crate::preds::{is_false, is_true, yes};
 use crate::{LoadError, parse_prefixed};
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
-fn yes() -> bool {
-    true
-}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct FieldsRecord {
@@ -446,28 +434,17 @@ fn parse_sheet_annotation(
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
-            let positive = |v: Option<f64>, field| match v {
-                Some(v) if v.is_finite() && v > 0.0 => Ok(Some(v)),
-                Some(_) => Err(missing(&id, field)),
-                None => Ok(None),
-            };
             let note_style = NoteStyle {
-                align: match &align {
-                    Some(a) => TextAlign::ALL
-                        .into_iter()
-                        .find(|x| x.name() == a)
-                        .ok_or_else(|| missing(&id, "align"))?,
-                    None => TextAlign::Left,
-                },
-                wrap: positive(wrap, "wrap")?,
-                frame: match &frame {
-                    Some(f) => NoteFrame::parse(f).ok_or_else(|| missing(&id, "frame"))?,
-                    None => NoteFrame::None,
-                },
                 mask,
                 bold,
                 italic,
-                height: positive(height, "height")?,
+                ..crate::drafting::parse_note_style(
+                    &id,
+                    align.as_deref(),
+                    wrap,
+                    frame.as_deref(),
+                    height,
+                )?
             };
             let a = SheetAnnotation::Note {
                 text,

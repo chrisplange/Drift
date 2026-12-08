@@ -8,6 +8,7 @@ use drift_core::{EmbeddedFont, FontFile, FontSet};
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
+use crate::preds::is_zero_u32;
 
 #[cfg(not(feature = "demo"))]
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -57,16 +58,12 @@ pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn is_zero(i: &u32) -> bool {
-    *i == 0
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 struct FileRecord {
     /// The font file, base64.
     data: String,
     /// The face's index in it, for a font collection.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     index: u32,
 }
 

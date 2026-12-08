@@ -11,11 +11,8 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::preds::{is_false, is_zero_u32};
 use crate::{LoadError, Style, parse_layer_id, parse_prefixed};
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
 
 /// One curve of a block definition (angles in degrees).
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,15 +140,11 @@ pub(crate) struct SetRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<u32>,
     /// A type's place in the block's list of types.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     order: u32,
     /// Why the sketch couldn't take the values when it or they last changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 #[derive(Debug, Serialize, Deserialize)]

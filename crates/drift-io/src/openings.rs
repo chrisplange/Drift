@@ -16,6 +16,7 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::preds::{is_zero_f64, is_zero_u16};
 use crate::{LoadError, parse_id, parse_layer_id, parse_prefixed};
 
 fn is_left(s: &String) -> bool {
@@ -24,10 +25,6 @@ fn is_left(s: &String) -> bool {
 
 fn left() -> String {
     "left".to_owned()
-}
-
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
 }
 
 /// What an opening shows: a library family's symbol.
@@ -57,7 +54,7 @@ pub(crate) struct OpeningRecord {
     /// What the symbol draws (a door's leaf); absent: the width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     leaf: Option<f64>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     height: f64,
     /// Absent: a void (a plain cut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,10 +75,6 @@ pub(crate) struct OpeningRecord {
     curves: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     points: BTreeMap<String, String>,
-}
-
-fn is_zero_u16(v: &u16) -> bool {
-    *v == 0
 }
 
 #[cfg(not(feature = "demo"))]
@@ -130,14 +123,14 @@ pub(crate) fn opening_record(doc: &Document, id: OpeningId, o: &Opening) -> Open
             .curves
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (k.to_string(), crate::id_string(*e)))
+            .map(|(k, e)| (k.to_string(), e.to_string()))
             .collect(),
         points: o
             .made
             .points
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (k.to_string(), crate::id_string(*e)))
+            .map(|(k, e)| (k.to_string(), e.to_string()))
             .collect(),
     }
 }

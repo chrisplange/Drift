@@ -8,27 +8,8 @@ use std::sync::Arc;
 use drift_core::{DVec2, RefPrim, Rgb, Underlay, UnderlayId, UnderlayImage};
 use serde::{Deserialize, Serialize};
 
+use crate::preds::{is_false, is_true, is_zero_f64, is_zero_i32, yes};
 use crate::{LoadError, parse_layer_id, parse_prefixed};
-
-fn yes() -> bool {
-    true
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn is_zero(x: &f64) -> bool {
-    *x == 0.0
-}
-
-fn is_zero_i32(x: &i32) -> bool {
-    *x == 0
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum PrimRecord {
@@ -50,7 +31,7 @@ pub(crate) struct UnderlayRecord {
     source: String,
     at: [f64; 2],
     scale: f64,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     angle: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
@@ -124,27 +105,6 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-#[cfg(not(feature = "demo"))]
-fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(BASE64[(n >> (18 - 6 * i)) as usize & 63]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 fn unbase64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
@@ -213,7 +173,7 @@ pub(crate) fn underlay_record(id: UnderlayId, u: &Underlay) -> UnderlayRecord {
                 at: i.at.to_array(),
                 across: i.across.to_array(),
                 down: i.down.to_array(),
-                png: base64(&encode_png(i)),
+                png: crate::fonts::base64(&encode_png(i)),
             })
             .collect(),
         glyphs: prim_records(&u.glyphs),

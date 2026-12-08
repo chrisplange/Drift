@@ -3,15 +3,8 @@
 use drift_core::{DVec2, LayerId, Rgb, SketchText, TextAlign, TextFont, TextId};
 use serde::{Deserialize, Serialize};
 
+use crate::preds::{is_false, is_zero_f64};
 use crate::{LoadError, parse_layer_id, parse_prefixed};
-
-fn is_zero(x: &f64) -> bool {
-    *x == 0.0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
 
 fn is_sans(f: &String) -> bool {
     *f == TextFont::Sans.name()
@@ -27,7 +20,7 @@ pub(crate) struct TextRecord {
     text: String,
     at: [f64; 2],
     height: f64,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     angle: f64,
     #[serde(default = "sans", skip_serializing_if = "is_sans")]
     font: String,

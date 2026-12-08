@@ -96,9 +96,7 @@ impl DriftApp {
             return;
         }
         self.abort_operation();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         if clipboard::is_fragment(text) {
             let result = self
                 .drawing
@@ -131,9 +129,7 @@ impl DriftApp {
     /// Paste what was copied here.
     fn paste_fragment(&mut self, fragment: &drift_core::Document, in_place: bool, now: f64) {
         self.abort_operation();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         let at = (!in_place).then_some(self.paste_point());
         let result = self.drawing.editor.paste_fragment(fragment, at);
         self.pasted(result, in_place, now);

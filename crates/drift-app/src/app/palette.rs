@@ -275,7 +275,7 @@ impl DriftApp {
             Command::Import => self.pick_import_file(false),
             Command::ExportPdf => self.export_pdf(&painter),
             Command::ExportSvg => self.export_svg(&painter),
-            Command::ExportDxf => self.export_dxf(&painter),
+            Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
             Command::ExportModelSvg => self.export_model(&painter, false),
             Command::ExportModelPdf => self.export_model(&painter, true),
@@ -292,9 +292,7 @@ impl DriftApp {
             Command::MakePickedLayerCurrent => self.make_picked_layer_current(now),
             Command::CheckSketch => self.open_sketch_check(),
             Command::PickFilter(f) => {
-                if self.tool.kind() != ToolKind::Select {
-                    self.set_tool(ToolKind::Select);
-                }
+                self.ensure_select_tool();
                 self.set_pick_filter(f);
             }
             Command::ClearRelations => self.clear_selection_constraints(false, now),
@@ -420,9 +418,7 @@ impl DriftApp {
             Command::Move => self.start_transform(ToolKey::G, now),
             Command::Rotate => self.start_transform(ToolKey::R, now),
             Command::Scale => {
-                if self.tool.kind() != ToolKind::Select {
-                    self.set_tool(ToolKind::Select);
-                }
+                self.ensure_select_tool();
                 let text = "Scale: drag a handle of the selection's box · Shift keeps the \
                             shape, Ctrl scales about the middle";
                 self.set_status(text.into(), false, now);
@@ -497,11 +493,18 @@ impl DriftApp {
         true
     }
 
-    /// Move (G) or rotate (R) what is picked, as the keys do.
-    fn start_transform(&mut self, key: ToolKey, now: f64) {
+    /// Take up the select tool unless it is the tool already. (`set_tool` gives up a view
+    /// being added and a detail being called out even when the tool stays the same, so it is
+    /// not called then.)
+    pub(crate) fn ensure_select_tool(&mut self) {
         if self.tool.kind() != ToolKind::Select {
             self.set_tool(ToolKind::Select);
         }
+    }
+
+    /// Move (G) or rotate (R) what is picked, as the keys do.
+    fn start_transform(&mut self, key: ToolKey, now: f64) {
+        self.ensure_select_tool();
         // From a menu or the palette the pointer is off the canvas: start where it last was.
         let pointer = self.drawing.view.pointer.or(self.drawing.view.last_pointer);
         if !self

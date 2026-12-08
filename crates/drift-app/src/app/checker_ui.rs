@@ -223,9 +223,7 @@ impl DriftApp {
     /// Pick what an issue concerns and zoom to it.
     fn show_issue(&mut self, issue: &Issue) {
         self.abort_operation();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         self.drawing.editor.selection = issue
             .entities()
             .into_iter()

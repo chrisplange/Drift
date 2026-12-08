@@ -346,9 +346,7 @@ impl DriftApp {
             return;
         };
         self.abort_operation();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         if in_place {
             self.put_sheet_copies(&copies, DVec2::ZERO, "Paste", now);
         } else {
@@ -365,9 +363,7 @@ impl DriftApp {
             return;
         };
         self.abort_operation();
-        if self.tool.kind() != ToolKind::Select {
-            self.set_tool(ToolKind::Select);
-        }
+        self.ensure_select_tool();
         let at = self.paper_pointer(ctx);
         self.start_sheet_grab(ctx, copies, "Duplicate", at);
     }

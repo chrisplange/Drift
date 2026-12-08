@@ -84,108 +84,7 @@ impl DriftApp {
         // The sheet preview takes no drawing keys. Esc never leaves it for the model (Back
         // to model, the Sheet menu, the canvas tabs or Ctrl+PgDn / PgUp do).
         if self.drawing.view.sheet_preview {
-            // The pies work on the model: one left open when the sheet came up goes.
-            self.close_pies();
-            // Copies held by the pointer: Esc lets them go, and no other key acts.
-            if self.drawing.view.sheet_grab.is_some() {
-                if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    self.cancel_sheet_annotation_drag();
-                }
-                return;
-            }
-            self.sheet_edit_keys(ctx);
-            // Shift+V calls out a detail of a view on the sheet.
-            if ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::V))
-                && let Some(id) = self.current_sheet()
-            {
-                // (Again: the other shape.)
-                if self.drawing.view.detail_draft.is_some() {
-                    self.set_detail_shape(match self.drawing.view.detail_shape {
-                        drift_core::DetailShape::Circle => drift_core::DetailShape::Rectangle,
-                        drift_core::DetailShape::Rectangle => drift_core::DetailShape::Circle,
-                    });
-                    return;
-                }
-                self.start_detail(id);
-                return;
-            }
-            // V adds a view, by its region in the model.
-            if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::V))
-                && let Some(id) = self.current_sheet()
-            {
-                self.start_add_view(id);
-                return;
-            }
-            // S, N and D: the tools that work on paper, by the keys they have in the model.
-            for (id, tool) in [
-                ("edit.select", ToolKind::Select),
-                ("annotate.note", ToolKind::Note),
-                ("annotate.dimension", ToolKind::Dimension),
-            ] {
-                if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
-                    self.set_tool(tool);
-                    return;
-                }
-            }
-            // Esc gives up what the Note or Dimension tool has picked, then the tool, then
-            // a picked annotation, then several picked views. With nothing left it does
-            // nothing: one Esc too many never throws you out of the sheet (#487).
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if self.cancel_sheet_annotation_drag() {
-                    // (A note or label being dragged went back to where it was.)
-                } else if self.sheet_tool() {
-                    if self.tool.is_busy() {
-                        self.tool_cancel();
-                    } else {
-                        self.set_tool(ToolKind::Select);
-                    }
-                } else if self.picked_sheet_annotation().is_some() {
-                    self.pick_sheet_annotation(None);
-                } else if !self.picked_sheet_annotations().is_empty() {
-                    self.drawing.view.anno_set = None;
-                } else if self.drawing.view.view_set.take().is_some() {
-                    self.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
-                }
-            }
-            if ctx.input(|i| i.key_pressed(Key::F) && i.modifiers.shift_only()) {
-                self.drawing.view.preview.zoom = 0.0;
-            }
-            // Ctrl/⌘+A picks everything on the sheet.
-            if ctx.input(|i| i.modifiers.command_only() && i.key_pressed(Key::A)) {
-                self.pick_all_views();
-            }
-            // Delete deletes a picked annotation of the sheet's, or takes the picked views
-            // off the sheet (they stay in the model).
-            if ctx.input(|i| {
-                i.modifiers.is_none()
-                    && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
-            }) && let Some(id) = self.current_sheet()
-                && !self.delete_picked_on_sheet()
-                && self.drawing.view.sheet_pick != crate::app::sheet_editor::SheetPick::Annotation
-            {
-                self.remove_picked_views(id);
-            }
-            // Arrows nudge what is picked a millimetre of paper (ten with Shift).
-            let mut nudge = DVec2::ZERO;
-            ctx.input(|i| {
-                if i.modifiers.command || i.modifiers.alt {
-                    return;
-                }
-                for (key, dir) in [
-                    (Key::ArrowLeft, DVec2::NEG_X),
-                    (Key::ArrowRight, DVec2::X),
-                    (Key::ArrowUp, DVec2::Y),
-                    (Key::ArrowDown, DVec2::NEG_Y),
-                ] {
-                    nudge += dir * i.num_presses(key) as f64;
-                }
-                if i.modifiers.shift {
-                    nudge *= 10.0;
-                }
-            });
-            if nudge != DVec2::ZERO && self.drawing.view.view_drag.is_none() {
-                self.nudge_on_sheet(ctx, nudge);
-            }
+            self.sheet_keys(ctx);
             return;
         }
         // A pie's key with another pie open switches to it.
@@ -219,9 +118,7 @@ impl DriftApp {
             }
             // Nor move it to the next button (the File menu) as Tab otherwise does.
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-            if self.tool.kind() != ToolKind::Select {
-                self.set_tool(ToolKind::Select);
-            }
+            self.ensure_select_tool();
             let now = ctx.input(|i| i.time);
             match self.drawing.editor.preview_chain() {
                 // Over a curve: its chain is highlighted, for a click to pick.
@@ -332,6 +229,111 @@ impl DriftApp {
                 skip_tools: r_claimed,
             },
         );
+    }
+
+    /// The keys of a sheet on the canvas: all of them, as no drawing key acts there.
+    fn sheet_keys(&mut self, ctx: &egui::Context) {
+        // The pies work on the model: one left open when the sheet came up goes.
+        self.close_pies();
+        // Copies held by the pointer: Esc lets them go, and no other key acts.
+        if self.drawing.view.sheet_grab.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.cancel_sheet_annotation_drag();
+            }
+            return;
+        }
+        self.sheet_edit_keys(ctx);
+        // Shift+V calls out a detail of a view on the sheet.
+        if ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::V))
+            && let Some(id) = self.current_sheet()
+        {
+            // (Again: the other shape.)
+            if self.drawing.view.detail_draft.is_some() {
+                self.set_detail_shape(match self.drawing.view.detail_shape {
+                    drift_core::DetailShape::Circle => drift_core::DetailShape::Rectangle,
+                    drift_core::DetailShape::Rectangle => drift_core::DetailShape::Circle,
+                });
+                return;
+            }
+            self.start_detail(id);
+            return;
+        }
+        // V adds a view, by its region in the model.
+        if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::V))
+            && let Some(id) = self.current_sheet()
+        {
+            self.start_add_view(id);
+            return;
+        }
+        // S, N and D: the tools that work on paper, by the keys they have in the model.
+        for (id, tool) in [
+            ("edit.select", ToolKind::Select),
+            ("annotate.note", ToolKind::Note),
+            ("annotate.dimension", ToolKind::Dimension),
+        ] {
+            if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
+                self.set_tool(tool);
+                return;
+            }
+        }
+        // Esc gives up what the Note or Dimension tool has picked, then the tool, then
+        // a picked annotation, then several picked views. With nothing left it does
+        // nothing: one Esc too many never throws you out of the sheet (#487).
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.cancel_sheet_annotation_drag() {
+                // (A note or label being dragged went back to where it was.)
+            } else if self.sheet_tool() {
+                if self.tool.is_busy() {
+                    self.tool_cancel();
+                } else {
+                    self.set_tool(ToolKind::Select);
+                }
+            } else if self.picked_sheet_annotation().is_some() {
+                self.pick_sheet_annotation(None);
+            } else if !self.picked_sheet_annotations().is_empty() {
+                self.drawing.view.anno_set = None;
+            } else if self.drawing.view.view_set.take().is_some() {
+                self.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(Key::F) && i.modifiers.shift_only()) {
+            self.drawing.view.preview.zoom = 0.0;
+        }
+        // Ctrl/⌘+A picks everything on the sheet.
+        if ctx.input(|i| i.modifiers.command_only() && i.key_pressed(Key::A)) {
+            self.pick_all_views();
+        }
+        // Delete deletes a picked annotation of the sheet's, or takes the picked views
+        // off the sheet (they stay in the model).
+        if ctx.input(|i| {
+            i.modifiers.is_none() && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+        }) && let Some(id) = self.current_sheet()
+            && !self.delete_picked_on_sheet()
+            && self.drawing.view.sheet_pick != crate::app::sheet_editor::SheetPick::Annotation
+        {
+            self.remove_picked_views(id);
+        }
+        // Arrows nudge what is picked a millimetre of paper (ten with Shift).
+        let mut nudge = DVec2::ZERO;
+        ctx.input(|i| {
+            if i.modifiers.command || i.modifiers.alt {
+                return;
+            }
+            for (key, dir) in [
+                (Key::ArrowLeft, DVec2::NEG_X),
+                (Key::ArrowRight, DVec2::X),
+                (Key::ArrowUp, DVec2::Y),
+                (Key::ArrowDown, DVec2::NEG_Y),
+            ] {
+                nudge += dir * i.num_presses(key) as f64;
+            }
+            if i.modifiers.shift {
+                nudge *= 10.0;
+            }
+        });
+        if nudge != DVec2::ZERO && self.drawing.view.view_drag.is_none() {
+            self.nudge_on_sheet(ctx, nudge);
+        }
     }
 
     /// Run the registry's commands whose keys were pressed, in `phase`. True if the rest of

@@ -27,15 +27,8 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{LoadError, parse_id, parse_layer_id, parse_prefixed};
-
-fn yes() -> bool {
-    true
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
+use crate::preds::{is_true, yes};
+use crate::{LoadError, Maker, parse_id, parse_layer_id, parse_prefixed, take_made};
 
 fn is_centre(j: &String) -> bool {
     j == "centre"
@@ -143,7 +136,7 @@ pub(crate) struct PropertyDimRecord {
 
 // ----- Keys as strings ------------------------------------------------------------------------
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 fn station(s: Station) -> String {
     match s {
         Station::SegStart => "start".into(),
@@ -155,7 +148,7 @@ fn station(s: Station) -> String {
     }
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 fn dir(d: Dir) -> char {
     match d {
         Dir::Fwd => '>',
@@ -163,7 +156,7 @@ fn dir(d: Dir) -> char {
     }
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 fn part(p: Part) -> String {
     match p {
         Part::Left => "L".into(),
@@ -184,17 +177,17 @@ fn part(p: Part) -> String {
     }
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 pub(crate) fn face_key(k: FaceKey) -> String {
     format!("{}{}@{}", part(k.part), k.seg, station(k.from))
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 fn end_key(k: EndKey) -> String {
     format!("{}.{}@{}{}", k.wall, k.seg, station(k.at), dir(k.dir))
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 pub(crate) fn corner_key(k: CornerKey) -> String {
     match k {
         CornerKey::Pair(a, b) => format!("pair:{}|{}", end_key(a), end_key(b)),
@@ -205,10 +198,17 @@ pub(crate) fn corner_key(k: CornerKey) -> String {
     }
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 fn loop_key(k: LoopKey) -> String {
     format!("{}.{}", k.outer, k.hole)
 }
+
+/// How an error names a wall and what it made.
+const WALLS: Maker = Maker {
+    many: "walls",
+    curve: "a wall's face",
+    point: "a wall's corner",
+};
 
 fn bad(s: &str) -> LoadError {
     LoadError::BadId(s.to_owned())
@@ -384,7 +384,10 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
     let end = |e: &WallEnd| EndRecord {
         join: e.join,
         tee: e.tee.map(|(h, seg)| format!("{h}.{seg}")),
-        against: e.against.filter(|c| doc.contains(*c)).map(crate::id_string),
+        against: e
+            .against
+            .filter(|c| doc.contains(*c))
+            .map(|c| c.to_string()),
     };
     let live = |e: &EntityId| doc.contains(*e);
     WallRecord {
@@ -409,14 +412,14 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
             .curves
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (face_key(*k), crate::id_string(*e)))
+            .map(|(k, e)| (face_key(*k), e.to_string()))
             .collect(),
         corners: w
             .made
             .points
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (corner_key(*k), crate::id_string(*e)))
+            .map(|(k, e)| (corner_key(*k), e.to_string()))
             .collect(),
         outlines: w
             .made
@@ -540,28 +543,13 @@ pub(crate) fn insert_walls(
             })
         };
         let mut made = Made::default();
-        let mut take = |e: &str, point: bool| -> Result<Option<EntityId>, LoadError> {
-            let id = parse_id(e)?;
-            if !seen.insert(id) {
-                return Err(LoadError::BadId(format!("{e} is made by two walls")));
-            }
-            match doc.get(id) {
-                // Deleted by an older build: made again on opening.
-                None => Ok(None),
-                Some(x) if x.kind.is_point() != point => Err(LoadError::BadId(format!(
-                    "{e} is a wall's {}, but isn't one",
-                    if point { "corner" } else { "face" }
-                ))),
-                Some(_) => Ok(Some(id)),
-            }
-        };
         for (k, e) in &r.faces {
-            if let Some(id) = take(e, false)? {
+            if let Some(id) = take_made(doc, &mut seen, &WALLS, e, false)? {
                 made.curves.insert(parse_face_key(k)?, id);
             }
         }
         for (k, e) in &r.corners {
-            if let Some(id) = take(e, true)? {
+            if let Some(id) = take_made(doc, &mut seen, &WALLS, e, true)? {
                 made.points.insert(parse_corner_key(k)?, id);
             }
         }

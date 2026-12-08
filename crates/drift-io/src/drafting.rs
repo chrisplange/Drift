@@ -9,17 +9,8 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(feature = "demo"))]
-use crate::id_string;
+use crate::preds::{is_false, is_true, is_zero_i32, yes};
 use crate::{LENGTH_FORMATS, LoadError, parse_id, parse_layer_id, parse_prefixed};
-
-fn is_zero(v: &i32) -> bool {
-    *v == 0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
 
 fn parse_color(id: &str, c: &Option<String>) -> Result<Option<Rgb>, LoadError> {
     match c {
@@ -66,7 +57,7 @@ pub(crate) struct FillRecord {
     /// Hatch line weight in mm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     weight: Option<f64>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
     order: i32,
     /// An edit left it covering more than one area (v37).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -123,7 +114,7 @@ fn last_record(doc: &Document, last: &LastShape) -> LastRecord {
             .curves
             .iter()
             .filter(|e| doc.contains(**e))
-            .map(|e| id_string(*e))
+            .map(|e| e.to_string())
             .collect(),
         crossed: last.crossed,
         parts: last.parts,
@@ -182,7 +173,7 @@ pub(crate) fn fill_record(doc: &Document, id: FillId, f: &Fill) -> FillRecord {
         .boundary
         .iter()
         .filter(|e| doc.contains(**e))
-        .map(|e| id_string(*e))
+        .map(|e| e.to_string())
         .collect();
     r.path = f
         .path
@@ -350,11 +341,11 @@ pub(crate) fn leader_record(l: &Leader) -> LeaderRecord {
                 ..Default::default()
             },
             Anchor::Point(e) => AnchorRecord {
-                point: Some(id_string(e)),
+                point: Some(e.to_string()),
                 ..Default::default()
             },
             Anchor::Curve { curve, t } => AnchorRecord {
-                curve: Some(id_string(curve)),
+                curve: Some(curve.to_string()),
                 t: Some(t),
                 ..Default::default()
             },
@@ -524,22 +515,22 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
         },
         Annotation::CentreMark { curve } => AnnotationRecord::CentreMark {
             id,
-            curve: id_string(*curve),
+            curve: curve.to_string(),
         },
         Annotation::Centreline { a, b } => AnnotationRecord::Centreline {
             id,
-            a: id_string(*a),
-            b: id_string(*b),
+            a: a.to_string(),
+            b: b.to_string(),
         },
         Annotation::HoleCallout { curve, at, suffix } => AnnotationRecord::HoleCallout {
             id,
-            curve: id_string(*curve),
+            curve: curve.to_string(),
             at: at.to_array(),
             suffix: suffix.clone(),
         },
         Annotation::ChamferCallout { line, at } => AnnotationRecord::ChamferCallout {
             id,
-            line: id_string(*line),
+            line: line.to_string(),
             at: at.to_array(),
         },
         Annotation::Ordinate {
@@ -549,8 +540,8 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             at,
         } => AnnotationRecord::Ordinate {
             id,
-            origin: id_string(*origin),
-            point: id_string(*point),
+            origin: origin.to_string(),
+            point: point.to_string(),
             axis: match axis {
                 OrdinateAxis::X => "x",
                 OrdinateAxis::Y => "y",
@@ -591,6 +582,44 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
     }
 }
 
+/// The parts of a note's style a file can have wrong, for a drawing's notes and a sheet's
+/// alike. `mask`, `bold` and `italic` are plain flags: the caller sets them.
+pub(crate) fn parse_note_style(
+    id: &str,
+    align: Option<&str>,
+    wrap: Option<f64>,
+    frame: Option<&str>,
+    height: Option<f64>,
+) -> Result<NoteStyle, LoadError> {
+    let missing = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    let positive = |v: Option<f64>, field| match v {
+        Some(v) if v.is_finite() && v > 0.0 => Ok(Some(v)),
+        Some(_) => Err(missing(field)),
+        None => Ok(None),
+    };
+    Ok(NoteStyle {
+        align: match align {
+            Some(a) => TextAlign::ALL
+                .into_iter()
+                .find(|x| x.name() == a)
+                .ok_or_else(|| missing("align"))?,
+            None => TextAlign::Left,
+        },
+        wrap: positive(wrap, "wrap")?,
+        frame: match frame {
+            Some(f) => NoteFrame::parse(f).ok_or_else(|| missing("frame"))?,
+            None => NoteFrame::None,
+        },
+        mask: false,
+        bold: false,
+        italic: false,
+        height: positive(height, "height")?,
+    })
+}
+
 pub(crate) fn parse_annotation(
     r: AnnotationRecord,
 ) -> Result<(AnnotationId, Annotation), LoadError> {
@@ -627,28 +656,11 @@ pub(crate) fn parse_annotation(
                 .chain(&leaders)
                 .map(|l| parse_leader(&id, l))
                 .collect::<Result<Vec<_>, _>>()?;
-            let positive = |v: Option<f64>, field| match v {
-                Some(v) if v.is_finite() && v > 0.0 => Ok(Some(v)),
-                Some(_) => Err(missing(&id, field)),
-                None => Ok(None),
-            };
             let style = NoteStyle {
-                align: match &align {
-                    Some(a) => TextAlign::ALL
-                        .into_iter()
-                        .find(|x| x.name() == a)
-                        .ok_or_else(|| missing(&id, "align"))?,
-                    None => TextAlign::Left,
-                },
-                wrap: positive(wrap, "wrap")?,
-                frame: match &frame {
-                    Some(f) => NoteFrame::parse(f).ok_or_else(|| missing(&id, "frame"))?,
-                    None => NoteFrame::None,
-                },
                 mask,
                 bold,
                 italic,
-                height: positive(height, "height")?,
+                ..parse_note_style(&id, align.as_deref(), wrap, frame.as_deref(), height)?
             };
             let at = finite(&id, at)?;
             (
@@ -823,22 +835,13 @@ pub(crate) fn dim_note(
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ShownRecord {
     of: String,
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     canvas: bool,
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     sheets: bool,
     /// The views it is drawn in, if only some (v31).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     views: Vec<String>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_yes(b: &bool) -> bool {
-    *b
 }
 
 #[cfg(not(feature = "demo"))]

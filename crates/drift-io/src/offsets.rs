@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use drift_core::{Document, EntityId, Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};
 use serde::{Deserialize, Serialize};
 
-use crate::{LoadError, parse_id, parse_prefixed};
+use crate::{LoadError, Maker, parse_id, parse_prefixed, take_made};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct OffsetRecord {
@@ -37,7 +37,7 @@ pub(crate) struct OffsetRecord {
 
 // ----- Keys as strings ------------------------------------------------------------------------
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 pub(crate) fn piece_key(k: PieceKey) -> String {
     match k {
         PieceKey::Of { of, n } => format!("{of}.{n}"),
@@ -45,7 +45,7 @@ pub(crate) fn piece_key(k: PieceKey) -> String {
     }
 }
 
-#[cfg_attr(feature = "demo", allow(dead_code))]
+#[cfg(not(feature = "demo"))]
 pub(crate) fn point_key(k: PointKey) -> String {
     match k {
         PointKey::Start(p) => format!("start:{}", piece_key(p)),
@@ -53,6 +53,13 @@ pub(crate) fn point_key(k: PointKey) -> String {
         PointKey::Handle(p, h) => format!("h{h}:{}", piece_key(p)),
     }
 }
+
+/// How an error names an offset and what it made.
+const OFFSETS: Maker = Maker {
+    many: "offsets",
+    curve: "an offset's curve",
+    point: "an offset's point",
+};
 
 fn bad(s: &str) -> LoadError {
     LoadError::BadId(s.to_owned())
@@ -98,7 +105,7 @@ pub(crate) fn offset_record(doc: &Document, id: OffsetId, o: &Offset) -> OffsetR
             .source
             .iter()
             .filter(|c| live(c))
-            .map(|c| crate::id_string(*c))
+            .map(|c| c.to_string())
             .collect(),
         side: match o.side {
             Side::Left => "left",
@@ -112,14 +119,14 @@ pub(crate) fn offset_record(doc: &Document, id: OffsetId, o: &Offset) -> OffsetR
             .curves
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (piece_key(*k), crate::id_string(*e)))
+            .map(|(k, e)| (piece_key(*k), e.to_string()))
             .collect(),
         points: o
             .made
             .points
             .iter()
             .filter(|(_, e)| live(e))
-            .map(|(k, e)| (point_key(*k), crate::id_string(*e)))
+            .map(|(k, e)| (point_key(*k), e.to_string()))
             .collect(),
     }
 }
@@ -169,28 +176,13 @@ pub(crate) fn insert_all(
             continue;
         }
         let mut made = OffsetMade::default();
-        let mut take = |e: &str, point: bool| -> Result<Option<EntityId>, LoadError> {
-            let id = parse_id(e)?;
-            if !seen.insert(id) {
-                return Err(LoadError::BadId(format!("{e} is made by two offsets")));
-            }
-            match doc.get(id) {
-                // Deleted by an older build: made again on opening.
-                None => Ok(None),
-                Some(x) if x.kind.is_point() != point => Err(LoadError::BadId(format!(
-                    "{e} is an offset's {}, but isn't one",
-                    if point { "point" } else { "curve" }
-                ))),
-                Some(_) => Ok(Some(id)),
-            }
-        };
         for (k, e) in &r.curves {
-            if let Some(e) = take(e, false)? {
+            if let Some(e) = take_made(doc, &mut seen, &OFFSETS, e, false)? {
                 made.curves.insert(parse_piece_key(k)?, e);
             }
         }
         for (k, e) in &r.points {
-            if let Some(e) = take(e, true)? {
+            if let Some(e) = take_made(doc, &mut seen, &OFFSETS, e, true)? {
                 made.points.insert(parse_point_key(k)?, e);
             }
         }

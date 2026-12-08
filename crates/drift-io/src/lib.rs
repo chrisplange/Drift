@@ -73,6 +73,7 @@ mod pdf_glyphs;
 mod pdf_image;
 pub mod pdf_import;
 mod pdf_text;
+mod preds;
 #[cfg(not(feature = "demo"))]
 pub mod profiles;
 mod sheets;
@@ -87,6 +88,8 @@ mod texts;
 mod underlays;
 pub mod vector;
 mod walls;
+
+use preds::{is_true, yes};
 
 /// File extension, without the dot.
 pub const EXTENSION: &str = "drift";
@@ -640,14 +643,6 @@ struct LayerRecord {
     snap: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
 pub(crate) fn parse_layer_id(s: &str) -> Result<LayerId, LoadError> {
     s.strip_prefix('l')
         .and_then(|n| n.parse::<u32>().ok())
@@ -755,7 +750,7 @@ fn constraint_record(
     label: Option<DVec2>,
     driven: bool,
 ) -> ConstraintRecord {
-    let s = |e: EntityId| Some(id_string(e));
+    let s = |e: EntityId| Some(e.to_string());
     let mut r = ConstraintRecord {
         id: id.to_string(),
         label: label.map(|l| l.to_array()),
@@ -894,11 +889,7 @@ fn constraint_record(
 }
 
 fn parse_constraint_id(s: &str) -> Result<ConstraintId, LoadError> {
-    s.strip_prefix('c')
-        .and_then(|n| n.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-        .map(ConstraintId)
-        .ok_or_else(|| LoadError::BadId(s.to_owned()))
+    parse_prefixed(s, 'c').map(ConstraintId)
 }
 
 /// A parsed constraint, its label offset (if any) and whether it is driven.
@@ -1156,7 +1147,7 @@ fn figure_records(doc: &Document) -> Vec<FigureRecord> {
         if let Some(f) = e.figure
             && e.kind.ends().is_some()
         {
-            figures.entry(f).or_default().push(id_string(id));
+            figures.entry(f).or_default().push(id.to_string());
         }
     }
     figures
@@ -1199,23 +1190,44 @@ fn insert_figures(doc: &mut Document, figures: Vec<FigureRecord>) -> Result<(), 
     Ok(())
 }
 
-#[cfg(not(feature = "demo"))]
-fn id_string(id: EntityId) -> String {
-    id.to_string()
+fn parse_id(s: &str) -> Result<EntityId, LoadError> {
+    parse_prefixed(s, 'e').map(EntityId)
 }
 
-fn parse_id(s: &str) -> Result<EntityId, LoadError> {
-    s.strip_prefix('e')
-        .and_then(|n| n.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-        .map(EntityId)
-        .ok_or_else(|| LoadError::BadId(s.to_owned()))
+/// The words an error names a maker of entities by (walls, offsets) and what it made.
+struct Maker {
+    many: &'static str,
+    curve: &'static str,
+    point: &'static str,
+}
+
+/// An entity a file says `by` made: claimed once (`seen`), and of the kind it is listed as.
+/// `None` for one an older build deleted: it is made again on opening.
+fn take_made(
+    doc: &Document,
+    seen: &mut std::collections::HashSet<EntityId>,
+    by: &Maker,
+    e: &str,
+    point: bool,
+) -> Result<Option<EntityId>, LoadError> {
+    let id = parse_id(e)?;
+    if !seen.insert(id) {
+        return Err(LoadError::BadId(format!("{e} is made by two {}", by.many)));
+    }
+    match doc.get(id) {
+        None => Ok(None),
+        Some(x) if x.kind.is_point() != point => Err(LoadError::BadId(format!(
+            "{e} is {}, but isn't one",
+            if point { by.point } else { by.curve }
+        ))),
+        Some(_) => Ok(Some(id)),
+    }
 }
 
 #[cfg(not(feature = "demo"))]
 fn record(id: EntityId, entity: &Entity) -> EntityRecord {
     let style = entity.style.into();
-    let id = id_string(id);
+    let id = id.to_string();
     let Look {
         layer,
         color,
@@ -1234,8 +1246,8 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
         },
         EntityKind::Line { a, b } => EntityRecord::Line {
             id,
-            a: id_string(a),
-            b: id_string(b),
+            a: a.to_string(),
+            b: b.to_string(),
             style,
             layer,
             color,
@@ -1244,7 +1256,7 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
         },
         EntityKind::Circle { center, radius } => EntityRecord::Circle {
             id,
-            center: id_string(center),
+            center: center.to_string(),
             radius,
             style,
             layer,
@@ -1258,9 +1270,9 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
             minor,
         } => EntityRecord::Ellipse {
             id,
-            center: id_string(center),
-            major: id_string(major),
-            minor: id_string(minor),
+            center: center.to_string(),
+            major: major.to_string(),
+            minor: minor.to_string(),
             start: None,
             end: None,
             style,
@@ -1277,11 +1289,11 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
             end,
         } => EntityRecord::Ellipse {
             id,
-            center: id_string(center),
-            major: id_string(major),
-            minor: id_string(minor),
-            start: Some(id_string(start)),
-            end: Some(id_string(end)),
+            center: center.to_string(),
+            major: major.to_string(),
+            minor: minor.to_string(),
+            start: Some(start.to_string()),
+            end: Some(end.to_string()),
             style,
             layer,
             color,
@@ -1290,10 +1302,10 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
         },
         EntityKind::Bezier { a, c1, c2, b } => EntityRecord::Bezier {
             id,
-            a: id_string(a),
-            c1: id_string(c1),
-            c2: id_string(c2),
-            b: id_string(b),
+            a: a.to_string(),
+            c1: c1.to_string(),
+            c2: c2.to_string(),
+            b: b.to_string(),
             style,
             layer,
             color,
@@ -1302,9 +1314,9 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
         },
         EntityKind::Arc { center, start, end } => EntityRecord::Arc {
             id,
-            center: id_string(center),
-            start: id_string(start),
-            end: id_string(end),
+            center: center.to_string(),
+            start: start.to_string(),
+            end: end.to_string(),
             style,
             layer,
             color,
@@ -1609,14 +1621,14 @@ fn file_out_as_read<'a>(
             .map(|(id, g)| GroupRecord {
                 id: id.to_string(),
                 name: g.name.clone(),
-                members: g.members.iter().map(|e| id_string(*e)).collect(),
+                members: g.members.iter().map(|e| e.to_string()).collect(),
             })
             .collect(),
         paths: doc
             .paths()
             .map(|(id, p)| PathRecord {
                 id: id.to_string(),
-                curves: p.curves.iter().map(|e| id_string(*e)).collect(),
+                curves: p.curves.iter().map(|e| e.to_string()).collect(),
                 closed: p.closed,
             })
             .collect(),
@@ -1624,7 +1636,7 @@ fn file_out_as_read<'a>(
             .iter()
             .filter_map(|(id, e)| Some((id, e.order?)))
             .map(|(id, order)| StackRecord {
-                id: id_string(id),
+                id: id.to_string(),
                 order,
             })
             .collect(),
@@ -2715,7 +2727,7 @@ mod tests {
         })
         .unwrap();
         let text = save(&doc, &Metadata::default());
-        let (i, o) = (id_string(inner), id_string(outer));
+        let (i, o) = (inner.to_string(), outer.to_string());
         let spelled = format!(r#""a":"{i}","b":"{o}""#);
         assert!(text.contains(&spelled), "{text}");
         let swapped = text.replace(&spelled, &format!(r#""a":"{o}","b":"{i}""#));

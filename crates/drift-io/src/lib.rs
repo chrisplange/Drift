@@ -1772,6 +1772,9 @@ type Loaded = (
 
 /// [`load_value`], with the sheets whose own annotations were repaired on reading (v45), as
 /// the file had them.
+///
+/// The phases below run in this order and no other: each reads what the ones before it put
+/// in the drawing, and a file with several faults is refused for the first one met.
 fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     let older_rules = value
         .get("version")
@@ -1789,10 +1792,96 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         return Err(LoadError::UnsupportedUnits(file.meta.units));
     }
 
-    let mut entities = Vec::with_capacity(file.entities.len());
+    let entities = read_entities(file.entities)?;
+    let (constraints, mut aside) = read_constraints(file.constraints)?;
+    let block_points = read_block_points(file.block_points)?;
+    // Those on block copies wait for the copies.
+    let points: std::collections::HashSet<EntityId> =
+        block_points.iter().map(|(_, id, _)| *id).collect();
+    let (on_copies, constraints): (Vec<_>, Vec<_>) = constraints
+        .into_iter()
+        .partition(|(_, c): &(_, Constraint)| c.entities().any(|e| points.contains(&e)));
+    let (mut doc, dropped) = Document::from_parts_dropping_degenerate(entities, constraints)
+        .map_err(LoadError::Document)?;
+    let mut said: Vec<String> = Vec::new();
+    // Layers, blocks and copies first: a dimension may be on a copy's geometry.
+    read_layers(&mut doc, file.layers)?;
+    read_blocks(
+        &mut doc,
+        &mut said,
+        file.blocks,
+        file.instances,
+        block_points,
+    )?;
+    finish_constraints(&mut doc, &mut said, &mut aside, on_copies, dropped)?;
+    if let Some(display) = &file.display {
+        doc.set_units(display.to_units()?);
+    }
+    if let Some(rules) = &file.rules {
+        doc.set_rules(rules.to_rules()?);
+    }
+    check_entity_layers(&doc)?;
+    drafting::insert_all(&mut doc, file.fills, file.annotations)?;
+    let only_in = read_shown_and_styles(&mut doc, file.shown, file.styles)?;
+    if let Some(p) = file.patterns {
+        doc.set_custom_patterns(p);
+    }
+    if let Some(l) = file.logo {
+        doc.set_logo(l);
+    }
+    if let Some(f) = file.fonts {
+        doc.set_fonts(fonts::parse_fonts(f)?);
+    }
+    read_texts_and_underlays(&mut doc, file.texts, file.underlays)?;
+    read_groups_and_paths(&mut doc, file.groups, file.stack, file.paths)?;
+    insert_figures(&mut doc, file.figures)?;
+    said.extend(walls::insert_walls(&mut doc, file.walls)?);
+    said.extend(offsets::insert_all(&mut doc, file.offsets)?);
+    walls::insert_property_dims(&mut doc, file.property_dims)?;
+    said.extend(openings::insert_all(&mut doc, file.openings)?);
+    read_views(&mut doc, file.views, only_in)?;
+    let sheets_as_read = read_sheets(&mut doc, &mut said, file.sheets)?;
+    unpoint_marks(&mut doc)?;
+    if let Some(d) = file.drafting {
+        doc.set_draft_style(drafting::parse_draft(d)?);
+    }
+    // Label offsets, now the drawing scale, views and sheets are known.
+    for (id, label, paper) in aside.labels {
+        doc.set_placement(id, paper_placement(&doc, id, label, paper))
+            .map_err(LoadError::Document)?;
+    }
+    match file.project {
+        Some(p) => doc.set_project(sheets::parse_project(p)?),
+        None => lift_project(&mut doc),
+    }
+    if let Some(current) = &file.current_layer {
+        doc.set_current_layer(parse_layer_id(current)?)
+            .map_err(LoadError::Document)?;
+    }
+    read_variables(&mut doc, file.variables)?;
+    // Expressions, now the variables they name are there. `exprs` still lists the
+    // constraints the drawing left out (`finish_constraints` doesn't prune it): asking the
+    // drawing for the constraint is what passes over those.
+    for (id, e) in aside.exprs {
+        let is_dimension = doc.constraint(id).is_some_and(Constraint::is_dimension);
+        if is_dimension && !doc.is_driven(id) {
+            doc.set_expression(id, Some(e));
+        }
+    }
+    read_measurements(&mut doc, &mut said, file.measurements)?;
+    read_options(&mut doc, &mut said, file.options, &sections)?;
+    Ok((doc, file.meta, said, sheets_as_read))
+}
+
+/// The file's entities, each checked on its own (its ids, its look, a position or radius
+/// that is a number); what they refer to is checked when the drawing is made of them.
+fn read_entities(records: Vec<EntityRecord>) -> Result<Vec<(EntityId, Entity)>, LoadError> {
+    let mut entities = Vec::with_capacity(records.len());
     let mut seen = std::collections::HashSet::new();
-    for rec in file.entities {
-        let (id_text, mut entity, look) = match rec {
+    for rec in records {
+        // What differs by type is the geometry; a fault in it is reported before one in the
+        // look or the id, which every type has and are checked after, in that order.
+        let (id_text, kind, style, look) = match rec {
             EntityRecord::Point {
                 id,
                 at,
@@ -1801,23 +1890,17 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 color,
                 weight,
                 linetype,
-            } => {
-                let entity = Entity {
-                    kind: EntityKind::Point(at.into()),
-                    style: style.into(),
-                    ..Entity::new(EntityKind::Point(at.into()))
-                };
-                (
-                    id,
-                    entity,
-                    Look {
-                        layer,
-                        color,
-                        weight,
-                        linetype,
-                    },
-                )
-            }
+            } => (
+                id,
+                EntityKind::Point(at.into()),
+                style,
+                Look {
+                    layer,
+                    color,
+                    weight,
+                    linetype,
+                },
+            ),
             EntityRecord::Line {
                 id,
                 a,
@@ -1834,10 +1917,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 };
                 (
                     id,
-                    Entity {
-                        style: style.into(),
-                        ..Entity::new(kind)
-                    },
+                    kind,
+                    style,
                     Look {
                         layer,
                         color,
@@ -1862,10 +1943,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 };
                 (
                     id,
-                    Entity {
-                        style: style.into(),
-                        ..Entity::new(kind)
-                    },
+                    kind,
+                    style,
                     Look {
                         layer,
                         color,
@@ -1894,10 +1973,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 };
                 (
                     id,
-                    Entity {
-                        style: style.into(),
-                        ..Entity::new(kind)
-                    },
+                    kind,
+                    style,
                     Look {
                         layer,
                         color,
@@ -1940,10 +2017,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 };
                 (
                     id,
-                    Entity {
-                        style: style.into(),
-                        ..Entity::new(kind)
-                    },
+                    kind,
+                    style,
                     Look {
                         layer,
                         color,
@@ -1970,10 +2045,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 };
                 (
                     id,
-                    Entity {
-                        style: style.into(),
-                        ..Entity::new(kind)
-                    },
+                    kind,
+                    style,
                     Look {
                         layer,
                         color,
@@ -1982,6 +2055,10 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                     },
                 )
             }
+        };
+        let mut entity = Entity {
+            style: style.into(),
+            ..Entity::new(kind)
         };
         look.apply(&id_text, &mut entity)?;
         let id = parse_id(&id_text)?;
@@ -1998,14 +2075,33 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         entities.push((id, entity));
     }
-    let mut constraints = Vec::with_capacity(file.constraints.len());
-    let mut seen_constraints = std::collections::HashSet::new();
-    let mut labels = Vec::new();
-    let mut driven = Vec::new();
-    let mut exprs = Vec::new();
-    let mut notes = Vec::new();
-    let mut exts = Vec::new();
-    for mut rec in file.constraints {
+    Ok(entities)
+}
+
+/// What the constraint records hold beside the constraints themselves, set aside under the
+/// constraint's id as the records are read and applied once what each needs is in the
+/// drawing. The lists are parallel: a constraint the drawing leaves out has to be left out
+/// of them too, which [`finish_constraints`] does for all but `exprs`.
+#[derive(Default)]
+struct Aside {
+    /// Label offsets in world and in paper mm, placed once the drawing scale, the views and
+    /// the sheets are known.
+    labels: Vec<(ConstraintId, Option<DVec2>, Option<DVec2>)>,
+    driven: Vec<ConstraintId>,
+    /// Expressions, set once the variables are there. Never pruned: see where it is used.
+    exprs: Vec<(ConstraintId, String)>,
+    notes: Vec<(ConstraintId, drift_core::DimNote)>,
+    exts: Vec<(ConstraintId, [Option<f64>; 2])>,
+}
+
+/// The file's constraints, each checked on its own, and what their records hold beside them.
+fn read_constraints(
+    records: Vec<ConstraintRecord>,
+) -> Result<(Vec<(ConstraintId, Constraint)>, Aside), LoadError> {
+    let mut constraints = Vec::with_capacity(records.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut aside = Aside::default();
+    for mut rec in records {
         let expr = rec.expr.take();
         let ext = rec.ext.take();
         let paper_label = rec.paper_label.take().map(DVec2::from);
@@ -2021,46 +2117,52 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         );
         let (id, c, label, is_driven) = parse_constraint(rec)?;
         if let Some(e) = expr {
-            exprs.push((id, e));
+            aside.exprs.push((id, e));
         }
         if let Some(n) = note {
-            notes.push((id, n));
+            aside.notes.push((id, n));
         }
         if is_driven {
-            driven.push(id);
+            aside.driven.push(id);
         }
         if let Some(ext) = ext {
             if ext.iter().flatten().any(|s| !s.is_finite()) {
                 return Err(LoadError::NonFinite(id.to_string()));
             }
-            exts.push((id, ext));
+            aside.exts.push((id, ext));
         }
-        if !seen_constraints.insert(id) {
+        if !seen.insert(id) {
             return Err(LoadError::DuplicateId(id.to_string()));
         }
         constraints.push((id, c));
         if label.is_some() || paper_label.is_some() {
-            labels.push((id, label, paper_label));
+            aside.labels.push((id, label, paper_label));
         }
     }
-    // Those on block copies wait for the copies.
-    let points: std::collections::HashSet<EntityId> = file
-        .block_points
-        .iter()
-        .map(|r| Ok(blocks::parse_block_point(r)?.0))
-        .collect::<Result<_, LoadError>>()?;
-    let (on_copies, constraints): (Vec<_>, Vec<_>) = constraints
+    Ok((constraints, aside))
+}
+
+/// The ids dimensions name a block copy's geometry by, each as the file wrote it, as an id,
+/// and with what it stands for.
+fn read_block_points(
+    records: Vec<blocks::BlockPointRecord>,
+) -> Result<Vec<(String, EntityId, drift_core::BlockRef)>, LoadError> {
+    records
         .into_iter()
-        .partition(|(_, c): &(_, Constraint)| c.entities().any(|e| points.contains(&e)));
-    let (mut doc, mut dropped) = Document::from_parts_dropping_degenerate(entities, constraints)
-        .map_err(LoadError::Document)?;
-    let mut notes_out: Vec<String> = Vec::new();
-    // Layers, blocks and copies first: a dimension may be on a copy's geometry.
+        .map(|r| {
+            let (id, of) = blocks::parse_block_point(&r)?;
+            Ok((r.id, id, of))
+        })
+        .collect()
+}
+
+/// The file's layers, in draw order.
+fn read_layers(doc: &mut Document, layers: Vec<LayerRecord>) -> Result<(), LoadError> {
     // A file that doesn't list its first layer (`l0`) has it as layer "0": every build
     // before #423 gave a drawing one, and left it out of a file that had no other layer.
     // (A new drawing's first layer is "Layer 1", and is listed.)
     doc.set_layer(LayerId::DEFAULT, Layer::new(Layer::CAD_ZERO));
-    for (rank, l) in file.layers.into_iter().enumerate() {
+    for (rank, l) in layers.into_iter().enumerate() {
         let id = parse_layer_id(&l.id)?;
         let line_type = LineType::from_name(&l.linetype).ok_or(LoadError::MissingField {
             id: l.id.clone(),
@@ -2097,16 +2199,27 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             },
         );
     }
-    for b in file.blocks {
+    Ok(())
+}
+
+/// The file's blocks, their copies, and the ids that stand for the copies' geometry.
+fn read_blocks(
+    doc: &mut Document,
+    said: &mut Vec<String>,
+    records: Vec<blocks::BlockRecord>,
+    copies: Vec<blocks::InstanceRecord>,
+    block_points: Vec<(String, EntityId, drift_core::BlockRef)>,
+) -> Result<(), LoadError> {
+    for b in records {
         let id_text = b.id.clone();
-        let (id, block, said) = blocks::parse_block(b)?;
-        notes_out.extend(said);
+        let (id, block, notes) = blocks::parse_block(b)?;
+        said.extend(notes);
         if doc.block(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
         }
         doc.insert_block(id, block);
     }
-    for i in file.instances {
+    for i in copies {
         let id_text = i.id.clone();
         let (id, mut instance) = blocks::parse_instance(i)?;
         if doc.instance(id).is_some() {
@@ -2123,75 +2236,97 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         doc.insert_instance(id, instance)
             .map_err(LoadError::Document)?;
     }
-    for r in &file.block_points {
-        let (id, of) = blocks::parse_block_point(r)?;
+    for (id_text, id, of) in block_points {
         if !doc.insert_block_ref(id, of) {
-            return Err(LoadError::DuplicateId(r.id.clone()));
+            return Err(LoadError::DuplicateId(id_text));
         }
     }
+    Ok(())
+}
+
+/// Put in the constraints on block copies, now the copies are there; say which constraints
+/// the drawing left out (`dropped`, and those of `on_copies` that measure nothing); and
+/// apply what was set aside for the rest and needs nothing more: driven dimensions,
+/// extension line starts and notes. (`aside.labels` is pruned here and placed later.)
+fn finish_constraints(
+    doc: &mut Document,
+    said: &mut Vec<String>,
+    aside: &mut Aside,
+    on_copies: Vec<(ConstraintId, Constraint)>,
+    mut dropped: Vec<drift_core::document::Dropped>,
+) -> Result<(), LoadError> {
     for (id, c) in on_copies {
         // (Never a reason to refuse the file: what isn't there isn't measured.)
         if doc.insert_constraint(id, c).is_err() {
             dropped.push((id, "what it measures on a block copy isn't there"));
         }
     }
-    notes_out.splice(
+    said.splice(
         0..0,
         dropped.iter().map(|(id, why)| format!("{id} ({why})")),
     );
     let gone = |id: &ConstraintId| dropped.iter().any(|(d, _)| d == id);
-    labels.retain(|(id, ..)| !gone(id));
-    driven.retain(|id| !gone(id));
-    exts.retain(|(id, _)| !gone(id));
-    notes.retain(|(id, _)| !gone(id));
-    for id in driven {
+    aside.labels.retain(|(id, ..)| !gone(id));
+    aside.driven.retain(|id| !gone(id));
+    aside.exts.retain(|(id, _)| !gone(id));
+    aside.notes.retain(|(id, _)| !gone(id));
+    // `aside.exprs` is deliberately not pruned: an expression is only set on a dimension
+    // the drawing holds, which is checked where the expressions are set (after the
+    // variables), and that check is what passes over a constraint left out here.
+    for id in aside.driven.drain(..) {
         doc.set_driven(id, true).map_err(LoadError::Document)?;
     }
-    for (id, ext) in exts {
+    for (id, ext) in aside.exts.drain(..) {
         for (end, start) in ext.into_iter().enumerate() {
             doc.set_extension_start(id, end, start)
                 .map_err(LoadError::Document)?;
         }
     }
-    for (id, n) in notes {
+    for (id, n) in aside.notes.drain(..) {
         doc.set_dim_note(id, Some(n));
     }
-    if let Some(display) = &file.display {
-        doc.set_units(display.to_units()?);
-    }
-    if let Some(rules) = &file.rules {
-        doc.set_rules(rules.to_rules()?);
-    }
-    for (id, _) in doc.iter() {
-        let layer = doc.get(id).map(|e| e.layer).unwrap_or_default();
-        if doc.layer(layer).is_none() {
-            return Err(LoadError::Document(DocumentError::MissingLayer(layer)));
+    Ok(())
+}
+
+/// Every entity is on a layer the file has.
+fn check_entity_layers(doc: &Document) -> Result<(), LoadError> {
+    for (_, e) in doc.iter() {
+        if doc.layer(e.layer).is_none() {
+            return Err(LoadError::Document(DocumentError::MissingLayer(e.layer)));
         }
     }
-    drafting::insert_all(&mut doc, file.fills, file.annotations)?;
-    // (What is drawn in some views only waits for the views.)
+    Ok(())
+}
+
+/// Where dimensions and annotations show, and their own settings over the drafting style.
+/// Handed back: those drawn in some views only, which wait for the views.
+fn read_shown_and_styles(
+    doc: &mut Document,
+    shown: Vec<drafting::ShownRecord>,
+    styles: Vec<drafting::StyleRecord>,
+) -> Result<Vec<(drift_core::AnnotationRef, Vec<drift_core::ViewId>)>, LoadError> {
     let mut only_in = Vec::new();
-    for r in file.shown {
+    for r in shown {
         let (of, shown, views) = drafting::parse_shown(r)?;
         doc.set_shown(of, shown);
         if !views.is_empty() {
             only_in.push((of, views));
         }
     }
-    for r in file.styles {
+    for r in styles {
         let (of, style) = drafting::parse_override(r)?;
         doc.set_style_override(of, style);
     }
-    if let Some(p) = file.patterns {
-        doc.set_custom_patterns(p);
-    }
-    if let Some(l) = file.logo {
-        doc.set_logo(l);
-    }
-    if let Some(f) = file.fonts {
-        doc.set_fonts(fonts::parse_fonts(f)?);
-    }
-    for t in file.texts {
+    Ok(only_in)
+}
+
+/// Texts, each on a layer the file has, and underlays.
+fn read_texts_and_underlays(
+    doc: &mut Document,
+    text_records: Vec<texts::TextRecord>,
+    underlay_records: Vec<underlays::UnderlayRecord>,
+) -> Result<(), LoadError> {
+    for t in text_records {
         let id_text = t.id.clone();
         let (id, text) = texts::parse_text(t)?;
         if doc.text(id).is_some() {
@@ -2202,7 +2337,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_text(id, text);
     }
-    for u in file.underlays {
+    for u in underlay_records {
         let id_text = u.id.clone();
         let (id, underlay) = underlays::parse_underlay(u)?;
         if doc.underlay(id).is_some() {
@@ -2210,7 +2345,17 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_underlay(id, underlay);
     }
-    for g in file.groups {
+    Ok(())
+}
+
+/// Groups, where curves stack on their layers, and curves drawn as one shape.
+fn read_groups_and_paths(
+    doc: &mut Document,
+    groups: Vec<GroupRecord>,
+    stack: Vec<StackRecord>,
+    paths: Vec<PathRecord>,
+) -> Result<(), LoadError> {
+    for g in groups {
         let id = drift_core::GroupId(parse_prefixed(&g.id, 'g')?);
         if doc.group(id).is_some() {
             return Err(LoadError::DuplicateId(g.id));
@@ -2229,11 +2374,11 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         )
         .map_err(LoadError::Document)?;
     }
-    for s in file.stack {
+    for s in stack {
         doc.set_order(parse_id(&s.id)?, Some(s.order))
             .map_err(LoadError::Document)?;
     }
-    for p in file.paths {
+    for p in paths {
         let id = drift_core::PathId(parse_prefixed(&p.id, 'p')?);
         if doc.path(id).is_some() {
             return Err(LoadError::DuplicateId(p.id));
@@ -2252,13 +2397,17 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         )
         .map_err(LoadError::Document)?;
     }
-    insert_figures(&mut doc, file.figures)?;
-    let wall_notes = walls::insert_walls(&mut doc, file.walls)?;
-    notes_out.extend(wall_notes);
-    notes_out.extend(offsets::insert_all(&mut doc, file.offsets)?);
-    walls::insert_property_dims(&mut doc, file.property_dims)?;
-    notes_out.extend(openings::insert_all(&mut doc, file.openings)?);
-    for r in file.views {
+    Ok(())
+}
+
+/// The model's views, and what is drawn in some of them only (`only_in`, from
+/// [`read_shown_and_styles`]).
+fn read_views(
+    doc: &mut Document,
+    records: Vec<sheets::ViewRecord>,
+    only_in: Vec<(drift_core::AnnotationRef, Vec<drift_core::ViewId>)>,
+) -> Result<(), LoadError> {
+    for r in records {
         let id_text = r.id.clone();
         let (id, mut view) = sheets::parse_view(r)?;
         if doc.view(id).is_some() {
@@ -2296,10 +2445,20 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.set_only_in(of, views);
     }
+    Ok(())
+}
+
+/// The file's sheets, and the model views made of the views a sheet held itself before v27.
+/// Handed back: the sheets whose own annotations were repaired, as the file had them.
+fn read_sheets(
+    doc: &mut Document,
+    said: &mut Vec<String>,
+    records: Vec<sheets::SheetRecord>,
+) -> Result<Vec<(drift_core::SheetId, drift_core::Sheet)>, LoadError> {
     let mut old_views = Vec::new();
     let mut sheet_annotation_ids = std::collections::BTreeSet::new();
     let mut sheets_as_read = Vec::new();
-    for r in file.sheets {
+    for r in records {
         let id_text = r.id.clone();
         let (id, sheet, old) = sheets::parse_sheet(r)?;
         if doc.sheet(id).is_some() {
@@ -2323,7 +2482,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 .count();
             sheets_as_read.push((id, before));
             if changed > 0 {
-                notes_out.push(format!(
+                said.push(format!(
                     "Sheet {}: {changed} annotation{} tied to a view or geometry that is no \
                      longer there, or no longer fits, {} dropped or let go of it",
                     sheet.name,
@@ -2359,7 +2518,11 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_sheet(id, sheet);
     }
-    // A mark pointing at a view that isn't there points at nothing.
+    Ok(sheets_as_read)
+}
+
+/// A mark pointing at a view that isn't there points at nothing.
+fn unpoint_marks(doc: &mut Document) -> Result<(), LoadError> {
     let dead: Vec<_> = doc
         .annotations()
         .filter(|(_, a)| a.view().is_some_and(|v| doc.view(v).is_none()))
@@ -2372,23 +2535,12 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     for (id, a) in dead {
         doc.set_annotation(id, a).map_err(LoadError::Document)?;
     }
-    if let Some(d) = file.drafting {
-        doc.set_draft_style(drafting::parse_draft(d)?);
-    }
-    // Label offsets, now the drawing scale, views and sheets are known.
-    for (id, label, paper) in labels {
-        doc.set_placement(id, paper_placement(&doc, id, label, paper))
-            .map_err(LoadError::Document)?;
-    }
-    match file.project {
-        Some(p) => doc.set_project(sheets::parse_project(p)?),
-        None => lift_project(&mut doc),
-    }
-    if let Some(current) = &file.current_layer {
-        doc.set_current_layer(parse_layer_id(current)?)
-            .map_err(LoadError::Document)?;
-    }
-    for v in file.variables {
+    Ok(())
+}
+
+/// The file's variables.
+fn read_variables(doc: &mut Document, variables: Vec<VariableRecord>) -> Result<(), LoadError> {
+    for v in variables {
         let id = VariableId(parse_prefixed(&v.id, 'v')?);
         let kind = KINDS
             .iter()
@@ -2411,13 +2563,16 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         )
         .map_err(LoadError::Document)?;
     }
-    for (id, e) in exprs {
-        let is_dimension = doc.constraint(id).is_some_and(Constraint::is_dimension);
-        if is_dimension && !doc.is_driven(id) {
-            doc.set_expression(id, Some(e));
-        }
-    }
-    for mut rec in file.measurements {
+    Ok(())
+}
+
+/// Pinned, measured-only dimensions.
+fn read_measurements(
+    doc: &mut Document,
+    said: &mut Vec<String>,
+    measurements: Vec<ConstraintRecord>,
+) -> Result<(), LoadError> {
+    for mut rec in measurements {
         let id_text = std::mem::replace(&mut rec.id, "c1".to_owned());
         let id = MeasurementId(parse_prefixed(&id_text, 'm')?);
         // Parse as a dimension with a placeholder value (measurements store none).
@@ -2429,11 +2584,22 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         let (_, c, ..) = parse_constraint(rec)?;
         match doc.insert_measurement(id, c) {
             Ok(_) | Err(DocumentError::Degenerate(_)) => {}
-            Err(why) if doc.on_block_copy(&c) => notes_out.push(format!("{id} ({why})")),
+            Err(why) if doc.on_block_copy(&c) => said.push(format!("{id} ({why})")),
             Err(e) => return Err(LoadError::Document(e)),
         }
     }
-    for v in file.options {
+    Ok(())
+}
+
+/// Design options: sets of variable expressions, or whole sketches (each a file of its own,
+/// with the `sections` it has the same as the drawing put back in).
+fn read_options(
+    doc: &mut Document,
+    said: &mut Vec<String>,
+    options: Vec<OptionRecord>,
+    sections: &BTreeMap<&str, serde_json::Value>,
+) -> Result<(), LoadError> {
+    for v in options {
         let id = VariantId(parse_prefixed(&v.id, 'k')?);
         let mut values = BTreeMap::new();
         for (var, e) in v.values {
@@ -2453,7 +2619,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
                 }
             }
             let (sketch, _, notes) = load_value(sketch)?;
-            notes_out.extend(
+            said.extend(
                 notes
                     .into_iter()
                     .map(|n| format!("{n}, in option {}", option.name)),
@@ -2462,7 +2628,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.set_variant(id, option);
     }
-    Ok((doc, file.meta, notes_out, sheets_as_read))
+    Ok(())
 }
 
 /// A file without a project (from before v30): a title or company every sheet shares

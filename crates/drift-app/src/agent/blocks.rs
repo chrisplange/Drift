@@ -281,7 +281,8 @@ fn give_values(ed: &mut Editor, copies: BTreeSet<InstanceId>, a: &Value) -> Resu
             let names: Vec<&str> = known.iter().map(|v| v.name.as_str()).collect();
             if names.is_empty() {
                 return Err(
-                    "the block has no variables: it keeps its relations, but none of its                      dimensions follows a variable (give one a variable, then make the block)"
+                    "the block has no variables: it keeps its relations, but none of its \
+                     dimensions follows a variable (give one a variable, then make the block)"
                         .into(),
                 );
             }

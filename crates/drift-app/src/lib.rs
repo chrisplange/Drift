@@ -1571,6 +1571,51 @@ mod tests {
         assert_eq!(delay(&ctx), 0.6);
     }
 
+    /// A wrapped string that loses the `\` at the end of a line keeps the next line's indent
+    /// as part of its text, and the user reads a run of spaces in the middle of a sentence.
+    #[test]
+    fn no_string_carries_the_indent_of_a_lost_line_break() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    let indent = line.len() - line.trim_start().len();
+                    // rustfmt puts a continued line one column past the quote, so the lost
+                    // break leaves the space before it and that indent: `indent + 2` spaces,
+                    // with the sentence going on after them.
+                    let gap = " ".repeat(indent + 2);
+                    let lost = line.trim_start().starts_with('"')
+                        && line[indent..].match_indices(&gap).any(|(at, _)| {
+                            let before = line[indent..at + indent].chars().next_back();
+                            let after = line[indent + at + gap.len()..].chars().next();
+                            before.is_some_and(|c| c != ' ' && c != '"')
+                                && after.is_some_and(|c| c.is_alphanumeric() || c == '(')
+                        });
+                    if lost {
+                        found.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(
+            found.is_empty(),
+            "a string with a run of spaces in it: {found:?}"
+        );
+    }
+
     #[test]
     fn benchmark_sketches_solve() {
         let lines = super::run_benchmark();

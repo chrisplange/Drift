@@ -220,7 +220,7 @@ need to go back.
 ## Your settings
 
 - **Change any keyboard shortcut** in **Preferences → Keyboard**. Search for a command,
-  click its key and press a new one. Start from **Drift default** or **AutoCAD-style**; your
+  click its key and press a new one. Start from **Drift default**, **AutoCAD-style** or **Illustrator-style**; your
   changes become your own preset, which you can rename or reset.
 - **New drawings use your units.** Set **New drawings use** in **Preferences → General**. On
   first run Drift follows your computer's region.

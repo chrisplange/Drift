@@ -1,6 +1,6 @@
 //! The user's keys (#499): which shortcut runs each command, over the registry's defaults.
 //!
-//! A keymap is a preset (Drift default, AutoCAD-style) or one of the user's own presets: a
+//! A keymap is a preset (Drift default, AutoCAD-style, Illustrator-style) or one of the user's own presets: a
 //! built-in one with the user's changes on top. The keymap in use lives here, per thread (the
 //! UI is one thread; each test has its own), and every place that shows or dispatches a key
 //! reads it through [`crate::commands::Spec::shortcuts`]. It is saved with the app's settings
@@ -22,15 +22,17 @@ pub(crate) enum BuiltIn {
     #[default]
     Drift,
     AutoCad,
+    Illustrator,
 }
 
 impl BuiltIn {
-    pub(crate) const ALL: [BuiltIn; 2] = [BuiltIn::Drift, BuiltIn::AutoCad];
+    pub(crate) const ALL: [BuiltIn; 3] = [BuiltIn::Drift, BuiltIn::AutoCad, BuiltIn::Illustrator];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             BuiltIn::Drift => "Drift default",
             BuiltIn::AutoCad => "AutoCAD-style",
+            BuiltIn::Illustrator => "Illustrator-style",
         }
     }
 
@@ -38,6 +40,7 @@ impl BuiltIn {
         match self {
             BuiltIn::Drift => "drift",
             BuiltIn::AutoCad => "autocad",
+            BuiltIn::Illustrator => "illustrator",
         }
     }
 
@@ -50,6 +53,7 @@ impl BuiltIn {
         match self {
             BuiltIn::Drift => &[],
             BuiltIn::AutoCad => AUTOCAD,
+            BuiltIn::Illustrator => ILLUSTRATOR,
         }
     }
 }
@@ -89,6 +93,33 @@ const AUTOCAD: &[(&str, &[Shortcut])] = &[
         &[plain(Key::Delete), plain(Key::Backspace), plain(Key::E)],
     ),
     ("draw.text", &[plain(Key::T)]),
+];
+
+/// Illustrator-style: its tool letters (V and A select, \ line, M rectangle, L ellipse, T type,
+/// O reflect, S scale, C scissors, K paint bucket) and its view and window keys (Ctrl+0 fit,
+/// Ctrl+1 actual size, Ctrl+Shift+' snap to grid, Ctrl+U smart guides, Ctrl+K preferences, F7
+/// layers). P pen and R rotate (with a selection) are Drift's keys already. A command whose
+/// letter goes to another here (arc, point, polygon, offset, trim) is left without one.
+const ILLUSTRATOR: &[(&str, &[Shortcut])] = &[
+    ("edit.select", &[plain(Key::V), plain(Key::A)]),
+    ("draw.line", &[plain(Key::Backslash)]),
+    ("draw.rectangle", &[plain(Key::M)]),
+    ("draw.circle", &[plain(Key::L)]),
+    ("draw.text", &[plain(Key::T)]),
+    ("draw.fill", &[plain(Key::K)]),
+    ("modify.mirror", &[plain(Key::O)]),
+    ("modify.scale", &[plain(Key::S)]),
+    ("modify.split", &[plain(Key::C)]),
+    (
+        "view.zoom_fit",
+        &[cmd(Key::Num0), k(false, true, false, Key::F)],
+    ),
+    ("view.zoom_life_size", &[cmd(Key::Num1)]),
+    ("view.snap", &[k(true, true, false, Key::Quote)]),
+    ("view.perp_tangent", &[cmd(Key::U)]),
+    ("view.palette", &[k(true, true, false, Key::P)]),
+    ("edit.preferences", &[cmd(Key::K), cmd(Key::Comma)]),
+    ("layers.panel", &[plain(Key::F7), cmd(Key::L)]),
 ];
 
 /// One of the user's presets: a built-in one with changes.

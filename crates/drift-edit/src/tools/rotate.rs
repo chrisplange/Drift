@@ -146,7 +146,19 @@ impl SelectTool {
             {
                 return true;
             }
-            ed.without_offset_pieces(&picked)
+            // (What walls and openings make follows them: a wall turns by its centreline,
+            // and an opening only with its wall.)
+            let moved = ed.movable_ids(&picked);
+            if moved.ids.is_empty()
+                && !moved.slides.is_empty()
+                && instances.is_empty()
+                && riders.is_empty()
+            {
+                ed.out.notice =
+                    Some("An opening turns with its wall: flip it by its arrows".into());
+                return true;
+            }
+            moved.ids
         };
         let pivot = if ids.is_empty() {
             // Only copies of blocks: one turns about its insertion point, several about

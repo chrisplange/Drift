@@ -82,6 +82,9 @@ pub(super) struct Grab {
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
     pub(super) applied: DVec2,
+    /// Openings picked without their wall, sliding along it (as they were when the move
+    /// began).
+    pub(super) slides: Vec<crate::openings::Slide>,
     /// Copies of blocks moving too (as they were when the move began).
     pub(super) instances: Vec<(drift_core::InstanceId, drift_core::Instance)>,
     /// The picked sketch text and annotations moving too, as they were.
@@ -129,6 +132,7 @@ impl Grab {
             lock: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
+            slides: Vec::new(),
             instances: Vec::new(),
             riders: Default::default(),
             detach: false,
@@ -140,16 +144,20 @@ impl Grab {
         }
     }
 
-    /// A drag of the selection with the mouse, as [`new`](Self::new).
+    /// A drag of the selection with the mouse, as [`new`](Self::new): what of `picks` moves
+    /// ([`Editor::movable_ids`]).
     fn dragged_by_mouse(
-        ids: Vec<EntityId>,
+        picks: &[EntityId],
         base: DVec2,
         start: DVec2,
         point: Option<EntityId>,
         ed: &Editor,
     ) -> Self {
+        let moved = ed.movable_ids(picks);
+        let ids = moved.ids;
         let points = ed.doc.defining_points(ids.iter().copied());
         Self {
+            slides: slides_of(ed, &moved.slides),
             instances: ed.picked_instances(),
             riders: ed.riders(),
             by_mouse: Some(MouseMove { point }),
@@ -217,12 +225,18 @@ impl Grab {
             return;
         }
         if self.ids.is_empty() || ed.drag(&self.ids, step, &self.dragged()) {
+            ed.slide_openings(&self.slides, offset);
             ed.move_instances(&self.instances, offset);
             ed.place_riders(&self.riders, &|p| p + offset);
             self.applied = offset;
             ed.region_motion = Some(crate::editor::RegionMotion::Move(offset));
         }
     }
+}
+
+/// Where the openings `slides` are as a move sliding them begins.
+fn slides_of(ed: &Editor, slides: &[drift_core::OpeningId]) -> Vec<crate::openings::Slide> {
+    slides.iter().filter_map(|o| ed.slide_start(*o)).collect()
 }
 
 /// Where every point was, and every circle's radius, when the current move or turn began
@@ -403,14 +417,25 @@ impl SelectTool {
             return true;
         }
         // (An offset's pieces follow its source: alone they can't be moved; with more picked
-        // they are left out and follow.)
+        // they are left out and follow. So are what walls and openings make: a wall's parts
+        // follow its centreline, and an opening picked without its wall slides along it.)
         if instances.is_empty()
             && riders.is_empty()
             && !ed.guard_owned(&ids, crate::walls::Op::Move)
         {
             return true;
         }
-        let ids = ed.without_offset_pieces(&ids);
+        let moved = ed.movable_ids(&ids);
+        if moved.ids.is_empty()
+            && moved.slides.is_empty()
+            && instances.is_empty()
+            && riders.is_empty()
+        {
+            ed.out.notice = Some("That follows its wall: pick the wall to move it".into());
+            return true;
+        }
+        let slides = slides_of(ed, &moved.slides);
+        let ids = moved.ids;
         let area = region.is_some() || (!picked_geometry && !ed.selected_fills.is_empty());
         ed.doc.begin();
         if area {
@@ -418,6 +443,7 @@ impl SelectTool {
         }
         let points = ed.doc.defining_points(ids.iter().copied());
         self.grab = Some(Grab {
+            slides,
             instances,
             riders,
             detach: area,
@@ -519,6 +545,7 @@ impl SelectTool {
         if !grab.detach && !grab.ids.is_empty() {
             ed.move_instances(&grab.instances, offset);
             if ed.land_whole_move(&grab.ids, offset, &grab.dragged()) {
+                ed.slide_openings(&grab.slides, offset);
                 ed.place_riders(&grab.riders, &|p| p + offset);
                 ed.commit("Move");
                 return;
@@ -551,6 +578,7 @@ impl SelectTool {
                 ed.drag(&grab.ids, offset / f64::from(STEPS), &dragged);
             }
         }
+        ed.slide_openings(&grab.slides, offset);
         // After the geometry, so notes land where they're taken whatever their leaders did.
         ed.place_riders(&grab.riders, &|p| p + offset);
         ed.commit("Move");
@@ -1177,7 +1205,7 @@ impl SelectTool {
         let point = (is_point && ed.selection.len() == 1).then_some(id);
         let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
         let base = ed.move_base(&ids, p.raw, point.is_none());
-        let grab = Grab::dragged_by_mouse(ids, base, p.raw, point, ed);
+        let grab = Grab::dragged_by_mouse(&ids, base, p.raw, point, ed);
         ed.doc.begin();
         self.grab = Some(grab);
     }
@@ -1246,7 +1274,7 @@ impl SelectTool {
             });
         } else {
             let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
-            let grab = Grab::dragged_by_mouse(ids, from, p.raw, None, ed);
+            let grab = Grab::dragged_by_mouse(&ids, from, p.raw, None, ed);
             ed.doc.begin();
             self.grab = Some(grab);
         }
@@ -1268,7 +1296,7 @@ impl SelectTool {
         }
         let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
         let base = ed.doc.instance(c).map_or(p.raw, |i| i.at);
-        let grab = Grab::dragged_by_mouse(ids, base, p.raw, None, ed);
+        let grab = Grab::dragged_by_mouse(&ids, base, p.raw, None, ed);
         ed.doc.begin();
         self.grab = Some(grab);
     }

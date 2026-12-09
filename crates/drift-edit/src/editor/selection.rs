@@ -103,8 +103,9 @@ impl Editor {
 
     /// Copy the selection in place (Blender's Shift+D): the curves with their points, the
     /// relations and dimensions among them, fills and hatches of copied areas, and picked
-    /// block copies, text and annotations. The copies become the selection. Returns how many
-    /// things were copied.
+    /// block copies, text and annotations. The copies become the selection. Openings picked
+    /// without their wall are copied in it, alongside
+    /// ([`duplicate_openings`](Self::duplicate_openings)). Returns how many things were copied.
     pub fn duplicate_selection(&mut self) -> usize {
         let picked = self.picked();
         if picked.curves.is_empty()
@@ -113,6 +114,13 @@ impl Editor {
             && picked.annotations.is_empty()
         {
             return 0;
+        }
+        // Openings picked without their wall: copies in the same wall, alongside.
+        if picked.instances.is_empty() && picked.texts.is_empty() && picked.annotations.is_empty() {
+            let moved = self.movable_ids(&picked.curves);
+            if moved.ids.is_empty() && !moved.slides.is_empty() {
+                return self.duplicate_openings(&moved.slides);
+            }
         }
         let source = self.doc.clone();
         self.doc.begin();

@@ -262,8 +262,15 @@ impl Editor {
         if ids.iter().any(|id| self.is_locked(*id)) {
             return None;
         }
+        // The box is round what is picked; what turns or scales is what moves itself (a
+        // wall's centreline, not the faces and openings it makes, which follow it).
+        let picked = ids;
+        let ids = self.movable_ids(&picked).ids;
+        if ids.is_empty() {
+            return None;
+        }
         let mut bounds = Bounds::EMPTY;
-        for id in &ids {
+        for id in &picked {
             if let Some(shape) = self.doc.shape(*id) {
                 let b = shape.bounds();
                 bounds.include(b.min);
@@ -271,7 +278,7 @@ impl Editor {
             }
         }
         let size = bounds.max - bounds.min;
-        let lone = region.is_none() && ids.len() == 1;
+        let lone = region.is_none() && picked.len() == 1;
         let uniform = ids.len() == 1
             && matches!(
                 self.doc.get(ids[0]).map(|e| e.kind),

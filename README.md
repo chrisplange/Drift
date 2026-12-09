@@ -139,20 +139,21 @@ version tag and attaches them, with checksums, to a draft release.
 
 ## Licence
 
-Licensed under either of
+Drift is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See [LICENSE](LICENSE). The Blender add-on in
+`integrations/blender/drift_profiles` is under the same licence.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
+Drift is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 The open-source fonts and crates Drift is built with are listed, with their licences, in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The Blender add-on in
-`integrations/blender/drift_profiles` is GPL-3.0-or-later, as Blender add-ons must be.
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 Earlier versions keep the licence they were released under: up to 0.1.0-alpha.7, MIT or
 Apache-2.0; from then to 0.1.0-beta.1.5, the Functional Source License, Version 1.1, ALv2
 Future License (FSL-1.1-ALv2); 0.1.0-beta.1.6 to 0.1.0-beta.1.9, a draft end-user licence
-agreement.
+agreement. The main branch was MIT or Apache-2.0 from commit 3e1d511 until the change to the
+GPL.
 
 Copyright 2026 Christopher Lange.

@@ -48,8 +48,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\target\release\drift.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\drift-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

@@ -8,7 +8,8 @@ use drift_core::{
 
 use crate::*;
 
-/// A millimetre size field (paper sizes are always mm, whatever the display units).
+/// A millimetre size field for paper sizes other than text (arrows, gaps): mm whatever the
+/// display units. Text sizes use [`crate::theme::text_size`].
 fn mm_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
     crate::theme::drag(
         ui,
@@ -57,8 +58,10 @@ impl DriftApp {
             "The drawing scale: dimensions and notes show at their printed size for it, and \
              new text, drafting hatches and new views follow it",
         );
+        let unit = self.drawing.editor.doc.units().text_size_unit();
         theme::row(ui, "Text height", |ui| {
-            mm_field(ui, &mut style.text_height, 1.0..=20.0);
+            let w = ui.available_width();
+            crate::theme::text_size(ui, w, &mut style.text_height, unit, 1.0..=20.0, false);
         });
         self.drawing_font_row(ui);
         self.kept_fonts_note(ui);
@@ -516,8 +519,10 @@ impl DriftApp {
         });
         if !notes {
             let mut v = shown.text_height;
+            let unit = doc.units().text_size_unit();
             if style_row(ui, "Text height", set(|o| o.text_height.is_some()), |ui| {
-                if mm_field(ui, &mut v, 1.0..=20.0) {
+                let w = ui.available_width();
+                if crate::theme::text_size(ui, w, &mut v, unit, 1.0..=20.0, false).changed() {
                     edit = Some(Box::new(move |o| o.text_height = Some(v)));
                 }
             }) {

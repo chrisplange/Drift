@@ -37,7 +37,7 @@ import tier as tiers  # noqa: E402
 # Mirrors the push paths in .github/workflows/website.yml.
 WEBSITE_PREFIXES = (
     "website/", "docs/guide/", "apps/web/", "crates/", "Cargo.toml", "Cargo.lock",
-    "LICENSE.md", "THIRD-PARTY-NOTICES.txt", "scripts/check-demo-build.sh",
+    "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "scripts/check-demo-build.sh",
     ".github/workflows/website.yml",
 )
 PASSING = {"pass", "skipping"}

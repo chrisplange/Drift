@@ -139,12 +139,20 @@ version tag and attaches them, with checksums, to a draft release.
 
 ## Licence
 
-Drift is proprietary software, licensed to its users under the [Drift End-User Licence
-Agreement](LICENSE.md). This repository is private: its source code is not licensed to anyone
-else. The open-source fonts and crates Drift is built with are listed, with their licences,
-in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+Licensed under either of
 
-Versions up to and including 0.1.0-beta.1.5 were released under the Functional Source
-License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2), and those versions stay under it.
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-Copyright 2026 Christopher Lange. All rights reserved.
+at your option.
+
+The open-source fonts and crates Drift is built with are listed, with their licences, in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The Blender add-on in
+`integrations/blender/drift_profiles` is GPL-3.0-or-later, as Blender add-ons must be.
+
+Earlier versions keep the licence they were released under: up to 0.1.0-alpha.7, MIT or
+Apache-2.0; from then to 0.1.0-beta.1.5, the Functional Source License, Version 1.1, ALv2
+Future License (FSL-1.1-ALv2); 0.1.0-beta.1.6 to 0.1.0-beta.1.9, a draft end-user licence
+agreement.
+
+Copyright 2026 Christopher Lange.

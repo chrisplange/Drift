@@ -1,5 +1,5 @@
 # cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
-# Keeps every dependency under a licence that lets Drift, a proprietary application, ship it.
+# Keeps every dependency under a licence that lets Drift ship under MIT OR Apache-2.0.
 
 
 [graph]
@@ -56,7 +56,7 @@ exceptions = [
 ]
 
 [licenses.private]
-# Drift's own crates aren't published; they are proprietary (see LICENSE.md).
+# Drift's own crates aren't published to crates.io (MIT OR Apache-2.0, see the README).
 ignore = true
 
 [bans]

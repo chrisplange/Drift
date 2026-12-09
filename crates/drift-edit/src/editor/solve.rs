@@ -95,8 +95,11 @@ impl Editor {
     /// [`drag_offset`](Self::drag_offset)). An edit's solve is
     /// [`solve_commit`](Self::solve_commit).
     pub(crate) fn solve(&mut self, dragged: &[Param]) -> SolveReport {
+        // (A linked target held by an earlier commit stays out: see `solve_commit`.)
+        let scope = self.held_out_scope();
         let options = SolveOptions {
             dragged: dragged.to_vec(),
+            scope,
             lowering: self.lowering(),
             ..Default::default()
         };
@@ -106,10 +109,32 @@ impl Editor {
     /// An edit's solve: the relations met, and every shape kept where they leave room (see
     /// [`kept_shapes`](Self::kept_shapes)). From geometry where the relations already hold
     /// (the commit after a drag, or after a relation's own solve) it takes no step.
+    ///
+    /// While a linked target is held (decision 1 of docs/linked-views-design.md: a staged
+    /// commit left its relations unmet), the held parts are left out unless the edit touched
+    /// them, so a later edit elsewhere doesn't drag the target to a compromise.
     pub(crate) fn solve_commit(&mut self) -> SolveReport {
+        let scope = self.held_out_scope();
+        self.solve_commit_scoped(scope)
+    }
+
+    /// [`solve_commit`](Self::solve_commit) of `scope` alone (closed as
+    /// [`drift_solver::connected_parts_with`] closes it): a linked target's stage of a commit.
+    pub(crate) fn solve_commit_in(
+        &mut self,
+        scope: std::rc::Rc<std::collections::HashSet<EntityId>>,
+    ) -> SolveReport {
+        self.solve_commit_scoped(Some(scope))
+    }
+
+    fn solve_commit_scoped(
+        &mut self,
+        scope: Option<std::rc::Rc<std::collections::HashSet<EntityId>>>,
+    ) -> SolveReport {
         let kept = self.kept_shapes(&HashSet::new());
         let options = SolveOptions {
             lowering: self.lowering(),
+            scope,
             lengths: kept.lengths,
             length_ranks: kept.length_ranks,
             shapes_as_before: kept.as_before,
@@ -630,6 +655,10 @@ impl Editor {
         }
         // (After the walls: an offset's source may be a wall's face.)
         self.follow_offsets();
+        // Linked guides follow, and the targets they hold are solved (none: nothing runs).
+        if !self.links.is_empty() {
+            self.follow_links_staged();
+        }
         self.follow_paths();
         // On a big drawing the edit is done before the areas its fills follow are found:
         // they are found on a thread, and the fills then follow in this edit's step.

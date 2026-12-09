@@ -27,6 +27,10 @@ mod items;
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;
+mod links;
+pub use links::{GUIDES_LAYER, GuideMade, LinkSource, ProofLink};
+#[cfg(test)]
+mod links_proof_tests;
 mod muted_points;
 pub use muted_points::MutedKind;
 mod options;
@@ -432,6 +436,17 @@ pub struct Editor {
     pub(crate) build_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::build::Builds>)>>,
     /// Relations on walls' faces as the solver sees them, by document revision.
     pub(crate) lowering_cache: std::cell::RefCell<LoweringCache>,
+    /// Slice 0 of projected guides (see `links`): the hand-made links. Empty: every commit is
+    /// as it was without them.
+    pub(crate) links: Vec<links::ProofLink>,
+    /// Relations a staged commit left unmet in a target that couldn't follow (decision 1).
+    pub(crate) links_unmet: Vec<ConstraintId>,
+    /// How many target parts a staged commit refused to solve because they hold plan
+    /// geometry (for the tests).
+    pub(crate) links_refused: usize,
+    /// How many target solves moved a guide and were put back (for the tests: the cid-0 gap
+    /// slice 1 closes).
+    pub(crate) links_guides_moved: usize,
 }
 
 /// Walls' face relations lowered onto their centrelines (None: there are none), and the

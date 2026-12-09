@@ -535,9 +535,12 @@ impl Editor {
         }
         let focus = self.params_of(named);
         let carried = keep.map_or_else(Vec::new, |k| self.params_of([k].into()));
+        // (A linked target held by an earlier commit stays out: see `solve_commit`.)
+        let scope = self.held_out_scope();
         drift_solver::solve(
             &mut self.doc,
             &SolveOptions {
+                scope,
                 analyze: keep.is_none(),
                 focus,
                 carried,

@@ -2051,6 +2051,13 @@ fn click_wall_poche(ed: &mut Editor, p: &Pointer, mods: Modifiers, w: drift_core
     ed.set_picked_seg_near(w, p.raw, mods.shift || mods.command);
     if mods.shift || mods.command {
         ed.selection.extend(set);
+        // Another segment of a wall that was active: that one is now.
+        let active_here = ed.active().is_some_and(|a| ed.wall_curves(w).contains(&a));
+        if active_here {
+            let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
+            let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
+            ed.set_active(curve);
+        }
     } else {
         ed.selection = set;
         clear_fills_and_region(ed);

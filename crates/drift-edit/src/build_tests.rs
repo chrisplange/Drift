@@ -1162,3 +1162,64 @@ fn a_shown_centrelines_relations_are_its_own() {
     let vertical = relation(&ed, "Vertical").expect("Vertical offered");
     assert_eq!(vertical, vec![Constraint::Vertical { line: seg }]);
 }
+
+/// Select All, Select Layer and Tab pick walls with no segment clicked: they stay whole.
+#[test]
+fn select_all_layer_and_chain_forget_the_segments_clicked() {
+    for how in ["all", "layer", "chain"] {
+        let (mut ed, l, ..) = l_and_t();
+        click(&mut ed, FACE, PLAIN);
+        assert_eq!(ed.picked_segs(), [(l, 1)], "{how}");
+        match how {
+            "all" => ed.select_all(),
+            "layer" => {
+                let layer = ed.doc.get(ed.wall_curves(l)[0]).unwrap().layer;
+                ed.select_layer(layer);
+            }
+            _ => {
+                ed.hovered = None;
+                ed.select_chain();
+            }
+        }
+        ed.sync();
+        assert!(ed.picked_segs().is_empty(), "{how}");
+        for c in ed.wall_curves(l) {
+            assert!(ed.constraint_picks().contains(&c), "{how}");
+        }
+    }
+}
+
+/// The relations listed (and cleared) on a clicked wall are its clicked segment's.
+#[test]
+fn a_clicked_walls_listed_relations_are_its_segments() {
+    let (mut ed, l, ..) = l_and_t();
+    let [first, second] = [0, 1].map(|k| ed.wall_curves(l)[k]);
+    ed.doc.begin();
+    let h = ed
+        .doc
+        .add_constraint(Constraint::Horizontal { line: first })
+        .unwrap();
+    let vc = ed
+        .doc
+        .add_constraint(Constraint::Vertical { line: second })
+        .unwrap();
+    ed.commit("Relations");
+    click(&mut ed, FACE, PLAIN);
+    let (relations, _) = ed.selection_constraints();
+    assert!(relations.contains(&vc));
+    assert!(!relations.contains(&h), "the other segment's");
+}
+
+/// Shift in the poché on another segment of the active wall makes that segment active.
+#[test]
+fn shift_in_the_poche_moves_the_active_segment() {
+    let (mut ed, l, ..) = l_and_t();
+    click(&mut ed, POCHE, PLAIN);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[1]));
+    click(&mut ed, v(1000.0, 25.0), SHIFT);
+    assert_eq!(ed.picked_segs(), [(l, 0)]);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[0]));
+    // A plain face click makes its segment active too.
+    click(&mut ed, FACE, PLAIN);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[1]));
+}

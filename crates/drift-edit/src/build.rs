@@ -247,9 +247,12 @@ impl Editor {
         }
         let mut picks = self.selection.clone();
         for (w, seg) in segs {
-            let keep = self.seg_curve(w, seg);
+            // (A segment hidden or locked isn't picked: its wall stays whole.)
+            let Some(keep) = self.seg_curve(w, seg).filter(|c| picks.contains(c)) else {
+                continue;
+            };
             for c in self.wall_curves(w) {
-                if Some(c) != keep {
+                if c != keep {
                     picks.remove(&c);
                 }
             }

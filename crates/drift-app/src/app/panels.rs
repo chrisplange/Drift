@@ -120,9 +120,10 @@ pub(crate) fn picked_constraints(ed: &Editor) -> Vec<drift_core::ConstraintId> {
         ed.doc.constraints().map(|(id, _)| id).collect()
     } else {
         // Constraints on the selection's points too: a line's length is a distance between
-        // its end points.
-        let mut relevant = ed.doc.defining_points(ed.selection.iter().copied());
-        relevant.extend(ed.selection.iter().copied());
+        // its end points. (A wall picked by a click is its segment clicked.)
+        let picks = ed.constraint_picks();
+        let mut relevant = ed.doc.defining_points(picks.iter().copied());
+        relevant.extend(picks.iter().copied());
         relevant.extend(ed.selected_midpoints.iter().copied());
         ed.doc
             .constraints()

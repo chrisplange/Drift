@@ -1405,8 +1405,9 @@ impl DriftApp {
                         style.frame = f;
                     }
                 });
-                crate::theme::checkbox(ui, &mut style.mask, "Mask what's behind it")
-                    .on_hover_text("Paper behind the text, so it reads over hatches and lines");
+                crate::theme::checkbox(ui, &mut style.mask, "Fill background").on_hover_text(
+                    "Opaque: paper behind the text, so it reads over hatches and lines",
+                );
                 theme::section(ui, &format!("Leaders · {}", leaders.len()));
                 let doc = &self.drawing.editor.doc;
                 let pos = doc.note_text_pos(*at, leaders);

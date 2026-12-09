@@ -895,9 +895,11 @@ impl DriftApp {
                             crate::theme::checkbox(ui, &mut style.italic, "Italic");
                         });
                         ui.end_row();
-                        ui.label("Mask");
-                        crate::theme::checkbox(ui, &mut style.mask, "Paper behind the text")
-                            .on_hover_text("So it reads over lines and hatches");
+                        ui.label("Background");
+                        crate::theme::checkbox(ui, &mut style.mask, "Fill background")
+                            .on_hover_text(
+                                "Opaque: paper behind the text, so it reads over lines and hatches",
+                            );
                         ui.end_row();
                         if !leaders.is_empty() {
                             ui.label("Leader end");

@@ -195,7 +195,7 @@ impl DriftApp {
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Parametric 2D sketching · {VERSION}"
+                                        "Precision drawing · {VERSION}"
                                     ))
                                     .size(theme::size::LABEL)
                                     .color(n.secondary),
@@ -493,7 +493,7 @@ impl DriftApp {
                         wordmark(ui, 32.0, ink);
                         ui.add_space(4.0);
                         ui.label(format!("Version {VERSION}"));
-                        ui.label(egui::RichText::new("Parametric 2D sketching").weak());
+                        ui.label(egui::RichText::new("Parametric precision drawing for any discipline").weak());
                         ui.label(
                             egui::RichText::new(
                                 "© 2026 Christopher Lange. Free software under the GPL, version 3 or later.",

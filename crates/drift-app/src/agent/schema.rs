@@ -15,7 +15,7 @@ pub struct ToolSpec {
 
 /// How to work with the tools, for the assistant's instructions.
 pub const INSTRUCTIONS: &str = "\
-Drift is an illustration studio for precise, parametric design across all manner of disciplines. \
+Drift is a parametric studio for precision drawing in any discipline. \
 These tools create and edit one Drift drawing at a time.
 
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \

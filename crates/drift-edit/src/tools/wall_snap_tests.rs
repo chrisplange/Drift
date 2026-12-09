@@ -322,3 +322,154 @@ fn a_wall_drawn_from_a_face_corner_does_not_take_it() {
         .any(|p| ed.doc.point(*p).unwrap().distance(v(4000.0, 0.0)) < 1e-6);
     assert!(near_end, "the walls meet on the centreline");
 }
+
+/// The lines nothing makes that end (either way round) on `p`.
+fn own_lines_at(ed: &Editor, p: EntityId) -> usize {
+    own_lines(ed)
+        .into_iter()
+        .filter(|l| {
+            let (a, b) = line_ends(ed, *l);
+            a == p || b == p
+        })
+        .count()
+}
+
+#[test]
+fn strokes_snapped_to_one_face_corner_meet_in_one_point() {
+    let (mut ed, _) = l_wall_with_door();
+    let corner = made_point(&ed, v(0.0, 50.0));
+    let at = ed.doc.point(corner).unwrap();
+    let on_corner = || snapped(at, SnapKind::Endpoint, corner);
+    // Round and back to the corner: the outline closes on the point it started from.
+    let mut tool = LineTool::default();
+    click_with(&mut ed, &mut tool, on_corner());
+    click_with(&mut ed, &mut tool, Pointer::new(v(-1000.0, 50.0), TOL));
+    click_with(&mut ed, &mut tool, Pointer::new(v(-1000.0, 1000.0), TOL));
+    click_with(&mut ed, &mut tool, on_corner());
+    tool.handle(Input::Finish, &mut ed);
+    let lines = own_lines(&ed);
+    assert_eq!(lines.len(), 3);
+    let (start, _) = line_ends(&ed, lines[0]);
+    assert!(!ed.is_made(start));
+    assert_eq!(own_lines_at(&ed, start), 2, "the loop closed on its start");
+    // Another stroke from the corner starts from that point too.
+    let mut tool = LineTool::default();
+    click_with(&mut ed, &mut tool, on_corner());
+    click_with(&mut ed, &mut tool, Pointer::new(v(-500.0, -1000.0), TOL));
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(own_lines_at(&ed, start), 3, "joined at the corner");
+    // A point dropped there joins it as well.
+    ed.doc.begin();
+    let lone = ed.doc.add_point(v(-3000.0, -3000.0));
+    ed.commit("Point");
+    let mut sel = SelectTool::default();
+    let m = Modifiers::default();
+    ed.selection.clear();
+    sel.handle(
+        Input::DragStart(Pointer::new(v(-3000.0, -3000.0), TOL), m),
+        &mut ed,
+    );
+    sel.handle(Input::Drag(on_corner()), &mut ed);
+    sel.handle(Input::DragEnd(on_corner(), m), &mut ed);
+    assert!(!ed.doc.contains(lone), "merged into the corner's point");
+    assert!(ed.doc.contains(start) && ed.doc.contains(corner));
+    assert!(
+        !ed.doc
+            .constraints()
+            .any(|(_, c)| c.entities().any(|e| e == corner)),
+        "nothing holds the made corner"
+    );
+    assert_all_hold(&ed);
+}
+
+#[test]
+fn a_face_corner_on_another_layer_joins_the_point_already_there() {
+    let mut ed = editor();
+    let own = ed.doc.current_layer();
+    let mut tool = LineTool::default();
+    click_with(&mut ed, &mut tool, Pointer::new(v(4000.0, 1000.0), TOL));
+    click_with(&mut ed, &mut tool, Pointer::new(v(4000.0, 50.0), TOL));
+    tool.handle(Input::Finish, &mut ed);
+    let (_, p) = line_ends(&ed, own_lines(&ed)[0]);
+    let walls = ed.add_layer("Walls");
+    ed.set_current_layer(walls);
+    run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    ed.set_current_layer(own);
+    let corner = made_point(&ed, v(4000.0, 50.0));
+    assert!(ed.doc.point(corner).unwrap().distance(v(4000.0, 50.0)) < 1e-9);
+    let mut tool = LineTool::default();
+    click_with(
+        &mut ed,
+        &mut tool,
+        snapped(v(4000.0, 50.0), SnapKind::Endpoint, corner),
+    );
+    click_with(&mut ed, &mut tool, Pointer::new(v(5000.0, 50.0), TOL));
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(
+        own_lines_at(&ed, p),
+        2,
+        "the new line starts from the point there"
+    );
+    assert!(
+        !ed.doc
+            .constraints()
+            .any(|(_, c)| c.entities().any(|e| e == corner)),
+        "nothing holds the made corner"
+    );
+}
+
+#[test]
+fn arcs_through_or_tangent_to_a_wall_relate_to_nothing_it_makes() {
+    let (mut ed, _) = l_wall_with_door();
+    let arcs = |ed: &Editor| {
+        ed.doc
+            .iter()
+            .filter(|(_, e)| matches!(e.kind, EntityKind::Arc { .. }))
+            .count()
+    };
+    let before = arcs(&ed);
+    let corner = made_point(&ed, v(0.0, 50.0));
+    let at = ed.doc.point(corner).unwrap();
+    // A 3-point arc through the corner: not held on it.
+    let mut tool = ThreePointArcTool::default();
+    click_with(&mut ed, &mut tool, Pointer::new(v(-1000.0, 1050.0), TOL));
+    click_with(&mut ed, &mut tool, Pointer::new(v(1000.0, 1050.0), TOL));
+    click_with(&mut ed, &mut tool, snapped(at, SnapKind::Endpoint, corner));
+    assert_eq!(arcs(&ed), before + 1, "an arc");
+    assert!(
+        !ed.doc
+            .constraints()
+            .any(|(_, c)| c.entities().any(|e| e == corner)),
+        "nothing holds the made corner"
+    );
+    // A tangent arc leaving the corner along a face: no Tangent the face can't hold.
+    let mut tool = TangentArcTool::default();
+    click_with(&mut ed, &mut tool, snapped(at, SnapKind::Endpoint, corner));
+    assert!(tool.is_busy(), "started on the corner");
+    click_with(&mut ed, &mut tool, Pointer::new(v(-1000.0, -950.0), TOL));
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(arcs(&ed), before + 2, "a tangent arc");
+    assert_all_hold(&ed);
+}
+
+#[test]
+fn an_offsets_midpoint_is_picked_where_there_are_no_walls() {
+    let mut ed = editor();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(0.0, 0.0)),
+        ed.doc.add_point(v(1000.0, 0.0)),
+    );
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let x = ed.offset(line, 100.0, v(500.0, 100.0)).expect("an offset");
+    let piece = ed.offset_curves(x)[0];
+    assert!(ed.is_made(piece) && !ed.doc.has_walls());
+    let at = mid(&ed, piece);
+    let hit = super::picking::pick_target_with(
+        &ed,
+        &Pointer::new(at, TOL),
+        crate::editor::PickFilter::ALL,
+    );
+    assert_eq!(hit, Some(Target::Midpoint(piece)));
+}

@@ -85,8 +85,11 @@ impl ThreePointArcTool {
             return;
         };
         let radius = self.typed[0].map(f64::abs);
-        // A third point picked on an existing point stays on the arc.
-        let through = p.snapped_point().filter(|_| radius.is_none());
+        // A third point picked on an existing point stays on the arc (not one a wall,
+        // opening or offset makes: that is only snapped to).
+        let through = p
+            .snapped_point()
+            .filter(|t| radius.is_none() && !ed.is_made(*t));
         ed.doc.begin();
         let c = ed.doc.add_point(center);
         let s = ed.resolve_anchor(&start);

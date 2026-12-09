@@ -325,6 +325,16 @@ impl Editor {
         self.doc.add_constraint(c).ok()
     }
 
+    /// [`relate`](Self::relate) `c`, a relation a tool infers from what it drew onto, unless
+    /// it is on walls' generated geometry that can't hold it: then nothing is added. Call
+    /// inside a transaction.
+    pub(crate) fn relate_unless_refused(&mut self, c: Constraint) -> Option<ConstraintId> {
+        if self.refused_on_walls(&c).is_some() {
+            return None;
+        }
+        self.relate(c)
+    }
+
     /// The wall at `p` in a poché: of those whose poché it is, the one with the nearest
     /// centreline (where walls merge, and by id where they are as near), and its nearest
     /// segment. None in any other fill.

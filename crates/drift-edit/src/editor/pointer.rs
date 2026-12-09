@@ -245,8 +245,9 @@ impl Editor {
     /// wasn't; else a new point at `pos` (where it was snapped to), held to `point` by a
     /// Coincident relation when `hold` (automatic relations): geometry on one layer is
     /// snapped to, never joined to, geometry on another (#428). A point a wall, opening or
-    /// offset makes is never shared or held: a new point goes there, related to nothing (see
-    /// [`is_made`](Self::is_made)). Call inside a transaction.
+    /// offset makes is never shared or held (see [`is_made`](Self::is_made)): the point of
+    /// `layer` already placed on it, else a new point there, related to nothing. Call inside
+    /// a transaction.
     pub fn own_or_held(
         &mut self,
         point: EntityId,
@@ -255,6 +256,9 @@ impl Editor {
         hold: bool,
     ) -> EntityId {
         if self.is_made(point) {
+            if let Some(twin) = self.layer_twin(point, |q| self.is_point_on_layer(q, layer)) {
+                return twin;
+            }
             let at = self.doc.point(point).unwrap_or(pos);
             return self.doc.add_point(at);
         }

@@ -30,6 +30,8 @@ struct PickKey {
     make_up: u64,
     selection: std::collections::BTreeSet<drift_core::EntityId>,
     midpoints: std::collections::BTreeSet<drift_core::EntityId>,
+    /// The segment clicked of each wall picked by a click: relations are offered for it.
+    segs: Vec<(drift_core::WallId, u16)>,
 }
 
 /// The layer of the first picked curve (not a wall's), and whether the picked curves are on
@@ -45,6 +47,7 @@ impl PickMemo {
                 && k.make_up == ed.doc.make_up()
                 && k.selection == ed.selection
                 && k.midpoints == ed.selected_midpoints
+                && k.segs == ed.picked_segs()
         });
         if !current {
             *self = Self {
@@ -54,6 +57,7 @@ impl PickMemo {
                     make_up: ed.doc.make_up(),
                     selection: ed.selection.clone(),
                     midpoints: ed.selected_midpoints.clone(),
+                    segs: ed.picked_segs(),
                 }),
                 ..Default::default()
             };

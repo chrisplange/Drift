@@ -167,7 +167,7 @@ impl DimensionTool {
             (.., Some((l1, a1, _)), Some((l2, ..))) if l1 != l2 => {
                 // (From a wall's face itself, not its corner: a corner follows the joins, and
                 // the face is what the dimension is to hold.)
-                let face = ed.doc.has_walls() && ed.wall_owners().generated(l1);
+                let face = ed.build_at(l1).is_some_and(crate::build::BuildHit::is_face);
                 if alongside(ed, l1, l2) {
                     Some(DimBase::PointLine(if face { l1 } else { a1 }, l2))
                 } else {

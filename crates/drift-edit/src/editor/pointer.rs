@@ -218,7 +218,8 @@ impl Anchor {
 
 impl Editor {
     /// The point entity for `anchor`, creating it if needed (with its Midpoint or On curve
-    /// relation, if it was snapped to a midpoint or curve): lines and arcs drawn from a
+    /// relation, if it was snapped to a midpoint or curve and walls' generated geometry can
+    /// take it): lines and arcs drawn from a
     /// point continue from it. A point on another layer than the one drawn on isn't shared
     /// (see [`own_or_held`](Self::own_or_held), #428). Call inside a transaction.
     pub fn resolve_anchor(&mut self, anchor: &Anchor) -> EntityId {
@@ -228,12 +229,11 @@ impl Editor {
                 self.own_or_held(id, anchor.pos, layer, anchor.hold)
             }
             _ => {
-                let doc = &mut self.doc;
-                let point = doc.add_point(anchor.pos);
+                let point = self.doc.add_point(anchor.pos);
                 if let Some(line) = anchor.midpoint_of {
-                    let _ = doc.add_constraint(Constraint::Midpoint { point, line });
+                    self.add_snap_relation(Constraint::Midpoint { point, line });
                 } else if let Some(curve) = anchor.on_curve {
-                    let _ = doc.add_constraint(Constraint::PointOnCurve { point, curve });
+                    self.add_snap_relation(Constraint::PointOnCurve { point, curve });
                 }
                 point
             }
@@ -244,7 +244,9 @@ impl Editor {
     /// placed on it (see [`layer_twin`](Self::layer_twin)), tied to it now if `hold` and it
     /// wasn't; else a new point at `pos` (where it was snapped to), held to `point` by a
     /// Coincident relation when `hold` (automatic relations): geometry on one layer is
-    /// snapped to, never joined to, geometry on another (#428). Call inside a transaction.
+    /// snapped to, never joined to, geometry on another (#428). A point a wall, opening or
+    /// offset makes is never shared or held: a new point goes there, related to nothing (see
+    /// [`is_made`](Self::is_made)). Call inside a transaction.
     pub fn own_or_held(
         &mut self,
         point: EntityId,
@@ -252,6 +254,10 @@ impl Editor {
         layer: drift_core::LayerId,
         hold: bool,
     ) -> EntityId {
+        if self.is_made(point) {
+            let at = self.doc.point(point).unwrap_or(pos);
+            return self.doc.add_point(at);
+        }
         if self.is_point_on_layer(point, layer) {
             return point;
         }

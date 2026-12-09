@@ -529,12 +529,11 @@ impl Editor {
     pub fn expand_groups(&mut self) {
         // (Walls' faces picked by a box are their walls; an offset's pieces, the offset.)
         if self.doc.has_walls() || self.doc.has_offsets() {
-            let owners = self.wall_owners();
             let faces: Vec<EntityId> = self
                 .selection
                 .iter()
                 .copied()
-                .filter(|id| owners.generated(*id))
+                .filter(|id| self.is_made(*id))
                 .collect();
             for f in &faces {
                 self.selection.remove(f);

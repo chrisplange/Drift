@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use drift_core::{
-    CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId, Owner, Owners, Part, Wall,
-    WallId,
+    Constraint, ConstraintId, CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId,
+    Owner, Owners, Part, Wall, WallId,
 };
 
 use crate::editor::Editor;
@@ -97,6 +97,17 @@ impl BuildHit {
     /// is). A centreline's curves and points are sketch geometry.
     pub fn generated(self) -> bool {
         self.centre().is_none()
+    }
+
+    /// Whether it is a piece of a wall's face: what a dimension to the wall holds.
+    pub fn is_face(self) -> bool {
+        matches!(
+            self,
+            BuildHit::Wall {
+                part: WallPart::Face,
+                ..
+            }
+        )
     }
 }
 
@@ -296,6 +307,22 @@ impl Editor {
             return None;
         }
         self.builds().at(id)
+    }
+
+    /// Whether a wall, an opening or an offset makes `id`: it is snapped to and measured as a
+    /// reference, never joined (a point snapped there is a new one of its own).
+    pub fn is_made(&self, id: EntityId) -> bool {
+        self.build_at(id).is_some_and(BuildHit::generated) || self.offset_of(id).is_some()
+    }
+
+    /// Add `c`, a relation a snap implies, unless it is on walls' generated geometry that
+    /// can't hold it (see [`refused_on_walls`](Self::refused_on_walls)): then the point stays
+    /// where it was snapped, related to nothing. Call inside a transaction.
+    pub(crate) fn add_snap_relation(&mut self, c: Constraint) -> Option<ConstraintId> {
+        if self.refused_on_walls(&c).is_some() {
+            return None;
+        }
+        self.doc.add_constraint(c).ok()
     }
 
     /// The wall at `p` in a poché: of those whose poché it is, the one with the nearest

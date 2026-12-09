@@ -29,6 +29,10 @@
 //!   - Grab bars: the left end, on the wall.
 //! - Swings are thin lines; things above the cut plane (wall cabinets, headers) are
 //!   hidden lines; countertops have a light solid fill.
+//! - What stands on the floor (kitchen, bath, furniture, laundry and utility, floor and
+//!   table lamps) is opaque: a paper fill in every area its curves enclose hides a floor's
+//!   hatch, the grid, or what is under it, as a dining table's top hides its chairs.
+//!   Doors, windows, ceiling lights and what is drawn only in hidden lines are not.
 
 mod bath;
 mod doors;
@@ -77,6 +81,14 @@ impl Category {
         Category::Utility,
     ];
 
+    /// Whether its blocks stand on the floor, and so are opaque (see the module's notes).
+    fn stands_on_floor(self) -> bool {
+        matches!(
+            self,
+            Category::Kitchen | Category::Bath | Category::Furniture | Category::Utility
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Category::Doors => "Doors",
@@ -124,6 +136,15 @@ impl Entry {
     ) -> Self {
         let type_name = type_name.into();
         let name = format!("{family} – {type_name}");
+        let mut sketch = sketch;
+        if category.stands_on_floor()
+            && sketch
+                .items
+                .iter()
+                .any(|i| i.appearance.line_type != Some(LineType::Hidden))
+        {
+            sketch.opaque();
+        }
         let block = sketch.block(name.clone());
         Self {
             category,
@@ -424,6 +445,19 @@ impl Sketch {
         self
     }
 
+    /// A paper fill in every area the curves enclose, under the sketch's own fills: what is
+    /// beneath a copy doesn't show through it.
+    fn opaque(&mut self) {
+        let shapes = BlockItem::outlines(&self.items);
+        let regions = drift_geom::regions::regions(&shapes);
+        let papers: Vec<Fill> = regions
+            .iter()
+            .filter_map(|r| inside(&regions, r))
+            .map(|seed| Fill::new(Vec::new(), seed, FillKind::Paper))
+            .collect();
+        self.fills.splice(0..0, papers);
+    }
+
     /// Another sketch's curves and fills, turned by `angle` degrees about its base point
     /// and moved to `at`.
     pub fn place(&mut self, other: &Sketch, at: (f64, f64), angle: f64) -> &mut Self {
@@ -450,6 +484,56 @@ impl Sketch {
             ..Default::default()
         }
     }
+}
+
+/// A point well inside `region`, one of `regions`: of a grid over its box, the point that
+/// finds it (as a fill's seed finds its area) farthest from its outline.
+fn inside(
+    regions: &[drift_geom::regions::Region],
+    region: &drift_geom::regions::Region,
+) -> Option<DVec2> {
+    const STEPS: usize = 32;
+    // (Coarser than a region's own outline: the point found is checked against that.)
+    let rings: Vec<Vec<DVec2>> = std::iter::once(&region.outer)
+        .chain(&region.holes)
+        .map(|l| l.polygon(0.5))
+        .collect();
+    let clearance = |q: DVec2| {
+        rings
+            .iter()
+            .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+            .map(|(&a, &b)| {
+                let ab = b - a;
+                let t = ((q - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                q.distance(a + ab * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let in_rings = |q: DVec2| {
+        drift_core::polygon::winding(&rings[0], q) != 0
+            && rings[1..]
+                .iter()
+                .all(|h| drift_core::polygon::winding(h, q) == 0)
+    };
+    let b = region.bounds;
+    let size = b.max - b.min;
+    let mut best: Option<(f64, DVec2)> = None;
+    for i in 0..STEPS {
+        for j in 0..STEPS {
+            let f = DVec2::new(i as f64 + 0.5, j as f64 + 0.5) / STEPS as f64;
+            let q = b.min + size * f;
+            if !in_rings(q) {
+                continue;
+            }
+            let c = clearance(q);
+            if best.is_none_or(|(bc, _)| c > bc) {
+                best = Some((c, q));
+            }
+        }
+    }
+    best.map(|(_, q)| q).filter(|&q| {
+        drift_geom::regions::region_at(regions, q).is_some_and(|r| std::ptr::eq(r, region))
+    })
 }
 
 #[cfg(test)]
@@ -529,6 +613,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_stands_on_the_floor_is_opaque() {
+        // Every area of every size of what stands on the floor has a paper fill of its own,
+        // and nothing else has one but a countertop's light fill.
+        let mut opaque = 0;
+        for e in all() {
+            let (items, fills) = e.drawn();
+            let name = &e.name;
+            let papers: Vec<&Fill> = fills.iter().filter(|f| f.kind == FillKind::Paper).collect();
+            let floor = (e.category.stands_on_floor() && e.family != "Wall Cabinet")
+                || e.family.contains("Lamp");
+            if !floor {
+                assert!(papers.is_empty(), "{name}");
+                continue;
+            }
+            opaque += 1;
+            let regions = drift_geom::regions::regions(&BlockItem::outlines(items));
+            assert!(!regions.is_empty(), "{name}");
+            for (k, r) in regions.iter().enumerate() {
+                let filled = papers.iter().filter(|f| {
+                    drift_geom::regions::region_at(&regions, f.seed)
+                        .is_some_and(|at| std::ptr::eq(at, r))
+                });
+                assert_eq!(
+                    filled.count(),
+                    1,
+                    "{name}: area {k} at {:?} has no paper fill, or more than one",
+                    r.centroid / INCH
+                );
+            }
+            // Under its other fills.
+            let first_other = fills.iter().position(|f| f.kind != FillKind::Paper);
+            assert!(
+                first_other.is_none_or(|i| fills[i..].iter().all(|f| f.kind != FillKind::Paper)),
+                "{name}"
+            );
+        }
+        assert!(opaque > 80, "{opaque}");
     }
 
     #[test]

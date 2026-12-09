@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use drift_core::{EntityKind, Station};
+use drift_core::{EntityKind, OpeningAt, SegEnd, Station};
 
 use super::*;
 use crate::editor::Pointer;
@@ -1190,6 +1190,118 @@ fn a_chamfer_on_a_walls_corner_cuts_its_centreline() {
     assert_near(got[1], v(3500.0, 0.0));
     assert_near(got[2], v(4000.0, 500.0));
     assert_clean(&mut ed);
+}
+
+/// Give opening `o` the measure `at` (one undo step).
+fn place_at(ed: &mut Editor, o: OpeningId, at: OpeningAt) {
+    let mut op = ed.doc.opening(o).unwrap().clone();
+    op.at = at;
+    ed.doc.begin();
+    ed.doc.set_opening(o, op).unwrap();
+    ed.commit("Opening");
+    ed.sync();
+}
+
+#[test]
+fn a_chamfer_into_a_door_is_refused() {
+    let (mut ed, l, _, o) = l_and_t();
+    let (len, recorded, was) = (ed.doc.len(), ed.history.recorded(), door_at(&ed, o));
+    for d in [1200.0, 1500.0, 1600.0] {
+        round_corner(&mut ed, ToolKind::Chamfer, OUTER, [Some(d), Some(d)]);
+        let notice = ed.out.notice.clone().unwrap_or_default();
+        assert!(
+            notice.contains(&format!("cuts through opening {o}")),
+            "{d}: {notice}"
+        );
+        assert_eq!(ed.wall_curves(l).len(), 2);
+        assert_eq!((ed.doc.len(), ed.history.recorded()), (len, recorded));
+        assert_eq!(door_at(&ed, o), was);
+    }
+}
+
+#[test]
+fn a_walls_fillet_resized_keeps_to_the_same_rules() {
+    let (mut ed, l, _, o) = l_and_t();
+    round_corner(&mut ed, ToolKind::Fillet, OUTER, [Some(500.0), None]);
+    let arc = ed.wall_curves(l)[1];
+    assert!(ed.fillet_at(arc).is_some());
+    let (len, was) = (ed.doc.len(), door_at(&ed, o));
+    let err = ed.refillet(arc, 40.0).unwrap_err().to_string();
+    assert!(err.contains("its inner face would vanish"), "{err}");
+    let err = ed.refillet(arc, 1200.0).unwrap_err().to_string();
+    assert!(err.contains(&format!("cuts through opening {o}")), "{err}");
+    // A drag of the arc stops short of both.
+    ed.doc.begin();
+    assert!(!ed.drag_fillet(arc, 40.0));
+    assert!(!ed.drag_fillet(arc, 1200.0));
+    ed.doc.rollback();
+    ed.sync();
+    assert_eq!(ed.doc.len(), len);
+    assert_eq!(door_at(&ed, o), was);
+    // One that fits is fine.
+    ed.refillet(arc, 600.0).unwrap();
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(face_radii(&ed, l), vec![550.0, 650.0]);
+    assert_clean(&mut ed);
+}
+
+#[test]
+fn a_cut_away_from_a_door_keeps_its_measure() {
+    let (mut ed, _, _, o) = l_and_t();
+    // An offset by expression, from the segment's start.
+    let from_start = OpeningAt::From {
+        end: SegEnd::Start,
+        offset: 1000.0,
+        expr: Some("500*2".into()),
+    };
+    place_at(&mut ed, o, from_start.clone());
+    let was = door_at(&ed, o);
+    // Split past the door: its start stays, and so does its measure.
+    tool_click(&mut ed, ToolKind::Split, v(4000.0 + T / 2.0, 2500.0));
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(ed.doc.opening(o).unwrap().at, from_start);
+    assert_eq!(door_at(&ed, o), was);
+}
+
+#[test]
+fn a_cut_at_a_doors_far_end_keeps_it_centred() {
+    let (mut ed, _, _, o) = l_and_t();
+    place_at(&mut ed, o, OpeningAt::Centred);
+    let was = door_at(&ed, o);
+    assert_near(was.0, v(4000.0, 1050.0));
+    // The round moves the segment's start, not its end: the door, measured from the end
+    // that stayed, stays where it was.
+    round_corner(&mut ed, ToolKind::Fillet, OUTER, [Some(500.0), None]);
+    assert_eq!(ed.out.notice, None);
+    let now = door_at(&ed, o);
+    assert_near(now.0, was.0);
+    assert_near(now.1, was.1);
+    assert!(matches!(
+        ed.doc.opening(o).unwrap().at,
+        OpeningAt::From {
+            end: SegEnd::End,
+            expr: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_door_measured_from_the_end_that_stays_keeps_its_measure() {
+    let (mut ed, _, _, o) = l_and_t();
+    // 3000 long, 900 wide, its first jamb at 1000: 1100 from the end.
+    let from_end = OpeningAt::From {
+        end: SegEnd::End,
+        offset: 1100.0,
+        expr: Some("1100".into()),
+    };
+    place_at(&mut ed, o, from_end.clone());
+    let was = door_at(&ed, o);
+    assert_near(was.0, v(4000.0, 1000.0));
+    round_corner(&mut ed, ToolKind::Fillet, OUTER, [Some(500.0), None]);
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(ed.doc.opening(o).unwrap().at, from_end);
+    assert_eq!(door_at(&ed, o), was);
 }
 
 #[test]

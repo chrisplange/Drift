@@ -100,7 +100,7 @@ impl ServerHandler for Drift {
             .with_server_info(
                 Implementation::new("drift", drift_platform::VERSION)
                     .with_title("Drift")
-                    .with_description("Parametric 2D CAD drawings: sketch, constrain, dimension, render and analyse"),
+                    .with_description("Precise parametric design: sketch, constrain, dimension, render and analyse"),
             )
             .with_instructions(format!("{}\n\n{}", agent::INSTRUCTIONS, LIVE_INSTRUCTIONS))
     }

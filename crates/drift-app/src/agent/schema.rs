@@ -15,7 +15,8 @@ pub struct ToolSpec {
 
 /// How to work with the tools, for the assistant's instructions.
 pub const INSTRUCTIONS: &str = "\
-Drift is a parametric 2D CAD sketcher. These tools create and edit one Drift drawing at a time.
+Drift is an illustration studio for precise, parametric design across all manner of disciplines. \
+These tools create and edit one Drift drawing at a time.
 
 Coordinates and lengths are millimetres with y up; angles are degrees counter-clockwise from +x. \
 Ids: entities e12 (points and curves), constraints c3, layers l1, fills f2, texts t4, \

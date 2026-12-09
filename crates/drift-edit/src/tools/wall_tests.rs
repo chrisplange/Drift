@@ -739,20 +739,49 @@ fn a_trim_click_on_a_rooms_centreline_opens_the_room() {
     assert_eq!(got.0, 1);
 }
 
-/// A single click on a wall face with the Trim tool still says why it can't trim it.
+/// A click on a wall's face with the Trim tool trims its centreline (#589): here up to a
+/// line across it, which the wall then stops against. The faces, which the line crosses too,
+/// play no part.
 #[test]
-fn a_trim_click_on_a_wall_face_says_to_trim_the_centreline() {
+fn a_trim_click_on_a_wall_face_trims_the_centreline() {
     let mut ed = editor();
     ed.show_centrelines = false;
     run(&mut ed, &[v(0.0, 0.0), v(100.0, 0.0)]);
-    let before = wall_summary(&mut ed);
+    let w = ed.doc.walls().next().unwrap().0;
+    let across = ed.doc.add_point(v(50.0, -30.0));
+    let to = ed.doc.add_point(v(50.0, 30.0));
+    ed.doc.add_line(across, to).unwrap();
+    ed.sync();
     let mut tool = ToolKind::Trim.create();
-    click(&mut ed, tool.as_mut(), v(50.0, -5.0));
-    assert_eq!(wall_summary(&mut ed), before);
-    assert_eq!(
-        ed.out.notice.as_deref(),
-        Some("Trim: Wall faces follow the wall: trim its centreline, or Explode it")
+    click(&mut ed, tool.as_mut(), v(80.0, -5.0));
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(run_points(&ed, w), vec![v(0.0, 0.0), v(50.0, 0.0)]);
+    assert_eq!(wall_summary(&mut ed).0, 1);
+    assert_rebuilt(&mut ed);
+}
+
+/// A Trim drag across walls passes over their faces (#589): it trims the centrelines it
+/// crosses, and says nothing of faces it couldn't trim.
+#[test]
+fn a_trim_drag_skips_wall_faces() {
+    let mut ed = editor();
+    ed.show_centrelines = false;
+    run(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(100.0, 0.0),
+            v(100.0, 60.0),
+            v(0.0, 60.0),
+            v(0.0, 0.0),
+        ],
     );
+    trim_drag(&mut ed, &[v(-30.0, 30.0), v(130.0, 30.0)]);
+    assert_eq!(ed.doc.walls().count(), 2);
+    let said = format!("{:?} {:?}", ed.out.notice, ed.out.info);
+    assert!(!said.contains("trimmed:"), "{said}");
+    assert!(!said.contains("Wall faces"), "{said}");
+    assert_rebuilt(&mut ed);
 }
 
 /// A run's centreline points, start to end, as regeneration walks it.

@@ -482,6 +482,52 @@ impl Editor {
         }
     }
 
+    /// The opening on centreline curve `curve` that cutting it between `from` and `to` (at
+    /// one place, when they are the same) would run into: one whose span, kept `CLEARANCE`
+    /// clear, reaches theirs. A split, trim or fillet there is refused, so an opening keeps
+    /// its place in the drawing.
+    pub(crate) fn opening_cut_by(
+        &self,
+        curve: EntityId,
+        from: DVec2,
+        to: DVec2,
+    ) -> Option<OpeningId> {
+        if !self.doc.has_openings() {
+            return None;
+        }
+        let hit = self.build_at(curve)?;
+        let wall = hit.centre()?;
+        let crate::build::BuildHit::Wall { seg, .. } = hit else {
+            return None;
+        };
+        let host = self.opening_host(wall, seg)?;
+        let (a, b) = (host.seg.param(from), host.seg.param(to));
+        let (u0, u1) = (a.min(b), a.max(b));
+        let len = host.seg.length();
+        self.doc
+            .openings()
+            .find(|(_, o)| {
+                let (s0, s1) = o.span_on(len);
+                o.wall == wall && o.seg == seg && u1 > s0 - CLEARANCE && u0 < s1 + CLEARANCE
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// [`opening_cut_by`](Self::opening_cut_by) as an edit's refusal.
+    pub(crate) fn refuse_opening_cut(
+        &self,
+        curve: EntityId,
+        from: DVec2,
+        to: DVec2,
+    ) -> Result<(), EditError> {
+        match self.opening_cut_by(curve, from, to) {
+            Some(o) => Err(EditError::Invalid(format!(
+                "that cuts through opening {o}: move or delete it first"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Openings a dimension measures: to a point or curve of its symbol, or to a corner of
     /// its jambs.
     fn dimensioned_openings(&self) -> BTreeSet<OpeningId> {
@@ -540,14 +586,20 @@ impl Editor {
                 .and_then(|w| self.doc.path_before_transaction(w.centre))
                 .and_then(|p| p.curves.get(usize::from(op.seg)).copied());
             let here = was.and_then(|c| now.get(&c).copied());
-            if here == Some((op.wall, op.seg)) {
+            // A curve split, trimmed or rounded may no longer run where the opening is, or
+            // starts elsewhere: then its jambs say where it goes, as when it was cut.
+            let reshaped = was.is_some_and(|c| self.doc.reshaped_in_transaction(c));
+            if here == Some((op.wall, op.seg)) && !reshaped {
                 continue;
             }
             // Where its jambs were (as the walls last made them), on what runs there now.
             let jambs = self.jamb_middles(op.wall, id);
+            let through =
+                |ed: &Self, (p0, p1): (DVec2, DVec2)| ed.segment_through((p0 + p1) / 2.0, op.wall);
             let host = match (here, jambs) {
+                (Some(_), Some(j)) if reshaped => through(self, j),
                 (Some(h), _) => Some(h),
-                (None, Some((p0, p1))) => self.segment_through((p0 + p1) / 2.0, op.wall),
+                (None, Some(j)) => through(self, j),
                 (None, None) => None,
             };
             let Some((w, k)) = host else {

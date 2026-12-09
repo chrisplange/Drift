@@ -466,7 +466,23 @@ impl Editor {
     fn fillet_in(&mut self, p: EntityId, r: f64, said: &mut Said) -> Result<EntityId, EditError> {
         let [(l1, a1), (l2, a2)] = self.fillet_corner(p)?;
         let at = self.doc.point(p).unwrap_or_default();
+        // A wall's corner is rounded on its centreline: its faces round with radii half its
+        // thickness either side, and the inner one needs some left.
+        let wall = self.build_at(p).and_then(|h| h.centre());
+        if let Some(w) = wall.and_then(|w| self.doc.wall(w)) {
+            let (left, right) = w.offsets();
+            let face = left.abs().max(right.abs());
+            if r <= face + tolerance::TINY_MM {
+                return Err(invalid(format!(
+                    "a wall's corner needs a radius over {}: its inner face would vanish",
+                    self.doc.units().format_length(face)
+                )));
+            }
+        }
         let (t1, t2, c, ccw) = fillet_geometry(at, [a1, a2], r, Reach::Whole)?;
+        // Nor may the round run into an opening.
+        self.refuse_opening_cut(l1, t1, at)?;
+        self.refuse_opening_cut(l2, t2, at)?;
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         // On a curve the fillet takes whole, the arc ends on its far end, joining whatever
         // is there.

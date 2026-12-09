@@ -1,6 +1,7 @@
 # Drift: notes for Claude Code sessions
 
-Drift is a Rust 2D parametric CAD sketcher. How work is run: [WORKFLOW.md](WORKFLOW.md).
+Drift is an illustration studio for precise design across all manner of disciplines, written in
+Rust and parametric; not just a 2D sketcher. How work is run: [WORKFLOW.md](WORKFLOW.md).
 What Drift does: [FEATURES.md](FEATURES.md). Plan (only §1–3 current): [PLAN.md](PLAN.md).
 
 ## Start every task

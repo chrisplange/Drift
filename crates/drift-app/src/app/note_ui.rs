@@ -1354,13 +1354,9 @@ impl DriftApp {
                             own.then(|| self.drawing.editor.doc.draft_style().text_height);
                     }
                     if let Some(h) = &mut style.height {
-                        crate::theme::drag(
-                            ui,
-                            egui::DragValue::new(h)
-                                .speed(0.05)
-                                .range(0.5..=50.0)
-                                .suffix(" mm"),
-                        );
+                        let unit = self.drawing.editor.doc.units().text_size_unit();
+                        let w = ui.available_width();
+                        crate::theme::text_size(ui, w, h, unit, 0.5..=50.0, false);
                     } else {
                         ui.label(egui::RichText::new("Drafting style").weak());
                     }
@@ -1667,13 +1663,9 @@ impl DriftApp {
         let mut change: Option<(&str, crate::app::text_ui::Change<NoteStyle>)> = None;
         theme::section(ui, &format!("{} notes", notes.len()));
         let size = crate::app::text_ui::shared(styles.iter().map(|s| s.height));
+        let unit = doc.units().text_size_unit();
         theme::row(ui, "Size", |ui| {
             let mut h = size.flatten().unwrap_or(drafting);
-            let value = egui::DragValue::new(&mut h).speed(0.05).range(0.5..=50.0);
-            let value = match size {
-                Some(_) => value.suffix(" mm"),
-                None => value.custom_formatter(|_, _| "Mixed".to_owned()),
-            };
             // The field leaves room for the reset button beside it, so the row (and the
             // dock) doesn't grow wider.
             let reset = size != Some(None);
@@ -1689,7 +1681,7 @@ impl DriftApp {
                 0.0
             };
             let width = (ui.available_width() - room).max(40.0);
-            if crate::theme::drag_sized(ui, width, value)
+            if crate::theme::text_size(ui, width, &mut h, unit, 0.5..=50.0, size.is_none())
                 .on_hover_text("Text height on paper, for every picked note")
                 .changed()
             {

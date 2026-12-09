@@ -1690,6 +1690,47 @@ pub fn drag(ui: &mut egui::Ui, value: egui::DragValue<'_>) -> egui::Response {
     drag_sized(ui, ui.available_width(), value)
 }
 
+/// A paper text size (`mm`, stored in paper mm) as a [`drag_sized`] number in the drawing's
+/// text-size unit: shown in it (`1/8"`, `2.5 mm`, `10 pt`), dragged in steps that suit it,
+/// and typed in any of in, mm and pt (a bare number is in `unit`). `range` is in paper mm.
+/// `mixed` shows "Mixed" (several values) until it is changed.
+pub fn text_size(
+    ui: &mut egui::Ui,
+    width: f32,
+    mm: &mut f64,
+    unit: drift_core::TextSizeUnit,
+    range: std::ops::RangeInclusive<f64>,
+    mixed: bool,
+) -> egui::Response {
+    use drift_core::TextSizeUnit;
+    let per = unit.mm_per_unit();
+    let mut shown = *mm / per;
+    let speed = match unit {
+        TextSizeUnit::Inch => 0.002,
+        TextSizeUnit::Millimetre => 0.05,
+        TextSizeUnit::Point => 0.1,
+    };
+    let value = egui::DragValue::new(&mut shown)
+        .speed(speed)
+        .range(range.start() / per..=range.end() / per)
+        .custom_formatter(move |v, _| {
+            if mixed {
+                "Mixed".to_owned()
+            } else {
+                unit.format(v * per)
+            }
+        })
+        .custom_parser(move |text| unit.parse(text).ok().map(|mm| mm / per));
+    let response = drag_sized(ui, width, value).on_hover_text(format!(
+        "Type it in {}, or with in, mm or pt (1/8\", 3mm, 10pt)",
+        unit.label().to_lowercase()
+    ));
+    if response.changed() {
+        *mm = shown * per;
+    }
+    response
+}
+
 /// [`drag`] at a width.
 pub fn drag_sized(ui: &mut egui::Ui, width: f32, value: egui::DragValue<'_>) -> egui::Response {
     let n = neutrals(ui.visuals().dark_mode);

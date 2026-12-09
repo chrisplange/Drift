@@ -154,7 +154,8 @@ pub const EXTENSION: &str = "drift";
 /// `curve_ids`. Breaking: `reader` is 49 too. An addition at 49 (fixture v49.2): a block curve
 /// drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the paper's
 /// colour). An older build draws the curve over the fill, and the fill as a plain translucent
-/// one.
+/// one. Another at 49 (fixture v49.3): `display.text_size`, the unit paper text sizes are shown
+/// in (#645); an older build passes over it and the drawing's units decide.
 pub const FORMAT_VERSION: u32 = 49;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -563,6 +564,10 @@ struct DisplayRecord {
     zero_feet: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     angle_decimals: Option<u8>,
+    /// The unit paper text sizes are shown in (`in`, `mm`, `pt`); absent, the drawing's
+    /// length unit decides (an addition at 49, fixture v49.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_size: Option<String>,
 }
 
 const LENGTH_FORMATS: [(LengthFormat, &str); 7] = [
@@ -595,6 +600,7 @@ impl DisplayRecord {
             fraction: diff(u.fraction, d.fraction),
             zero_feet: diff(u.zero_feet, d.zero_feet),
             angle_decimals: diff(u.angle_decimals, d.angle_decimals),
+            text_size: u.text_size.map(|t| t.symbol().to_owned()),
         }
     }
 
@@ -617,6 +623,11 @@ impl DisplayRecord {
                 .unwrap_or(d.fraction),
             zero_feet: self.zero_feet.unwrap_or(d.zero_feet),
             angle_decimals: self.angle_decimals.unwrap_or(d.angle_decimals).min(10),
+            // (A unit this build doesn't know leaves it to follow the drawing's units.)
+            text_size: self
+                .text_size
+                .as_deref()
+                .and_then(drift_core::TextSizeUnit::from_symbol),
         })
     }
 }

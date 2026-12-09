@@ -72,7 +72,7 @@ pub use sheets::{
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};
-pub use units::{Kind, LengthFormat, Quantity, Units};
+pub use units::{Kind, LengthFormat, Quantity, TextSizeUnit, Units};
 pub use walls::{
     CornerKey, Dir, EndKey, FaceKey, Justify, LoopKey, Made, Owner, Owners, Part, PropertyDim,
     PropertyDimId, PropertyRef, Station, Turn, Wall, WallEnd, WallId,

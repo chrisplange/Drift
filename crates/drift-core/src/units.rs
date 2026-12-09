@@ -193,6 +193,9 @@ pub struct Units {
     pub zero_feet: bool,
     /// Decimal places for angles.
     pub angle_decimals: u8,
+    /// The unit paper text sizes are shown in; `None` follows [`length`](Self::length) (see
+    /// [`Units::text_size_unit`]).
+    pub text_size: Option<TextSizeUnit>,
 }
 
 impl Default for Units {
@@ -203,7 +206,141 @@ impl Default for Units {
             fraction: 16,
             zero_feet: false,
             angle_decimals: 2,
+            text_size: None,
         }
+    }
+}
+
+/// Millimetres per typographic point (1/72 inch).
+pub const MM_PER_POINT: f64 = MM_PER_INCH / 72.0;
+
+/// The unit paper text sizes (cap heights on the sheet) are shown and typed in. They are
+/// stored in paper mm whatever this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSizeUnit {
+    Inch,
+    Millimetre,
+    Point,
+}
+
+impl TextSizeUnit {
+    pub const ALL: [TextSizeUnit; 3] = [
+        TextSizeUnit::Inch,
+        TextSizeUnit::Millimetre,
+        TextSizeUnit::Point,
+    ];
+
+    pub fn mm_per_unit(self) -> f64 {
+        match self {
+            TextSizeUnit::Inch => MM_PER_INCH,
+            TextSizeUnit::Millimetre => 1.0,
+            TextSizeUnit::Point => MM_PER_POINT,
+        }
+    }
+
+    /// Its short name, as typed after a number and as saved (`in`, `mm`, `pt`).
+    pub fn symbol(self) -> &'static str {
+        match self {
+            TextSizeUnit::Inch => "in",
+            TextSizeUnit::Millimetre => "mm",
+            TextSizeUnit::Point => "pt",
+        }
+    }
+
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|u| u.symbol() == symbol)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TextSizeUnit::Inch => "Inches",
+            TextSizeUnit::Millimetre => "Millimetres",
+            TextSizeUnit::Point => "Points",
+        }
+    }
+
+    /// A paper size (mm) as shown in this unit: inches as a fraction where one of 1/64 is
+    /// exact (`1/8"`), else decimals (`0.1"`); `2.5 mm`; `10 pt`.
+    pub fn format(self, mm: f64) -> String {
+        let trim = |v: f64, places: usize| {
+            let s = format!("{v:.places$}");
+            let s = if s.contains('.') {
+                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+            } else {
+                s
+            };
+            if s == "-0" { "0".to_owned() } else { s }
+        };
+        let v = mm / self.mm_per_unit();
+        match self {
+            TextSizeUnit::Inch => {
+                let sixty_fourths = v * 64.0;
+                let n = sixty_fourths.round();
+                if n > 0.0 && (sixty_fourths - n).abs() < 1e-6 {
+                    let whole = (n / 64.0).floor();
+                    let mut num = n as i64 - whole as i64 * 64;
+                    let mut den = 64;
+                    while num > 0 && num % 2 == 0 {
+                        num /= 2;
+                        den /= 2;
+                    }
+                    match (whole as i64, num) {
+                        (w, 0) => format!("{w}\""),
+                        (0, n) => format!("{n}/{den}\""),
+                        (w, n) => format!("{w} {n}/{den}\""),
+                    }
+                } else {
+                    format!("{}\"", trim(v, 3))
+                }
+            }
+            TextSizeUnit::Millimetre => format!("{} mm", trim(v, 2)),
+            TextSizeUnit::Point => format!("{} pt", trim(v, 1)),
+        }
+    }
+
+    /// A typed paper size, in paper mm: a length in any unit the expressions know (`3mm`,
+    /// `1/8"`, `0.125 in`), a number of points (`10pt`), or a bare number or expression in this
+    /// unit. Must come out above zero.
+    pub fn parse(self, text: &str) -> Result<f64, String> {
+        let text = text.trim();
+        // (Points are read here, not by the expressions: there `pt` would be a reserved name,
+        // and a drawing's variable called `pt` would stop working.)
+        let lower = text.to_ascii_lowercase();
+        let (text, points) = match lower.strip_suffix("pt") {
+            Some(rest) => (&text[..rest.len()], true),
+            None => (text, false),
+        };
+        let unit = if points { TextSizeUnit::Point } else { self };
+        let expr = crate::expr::parse(text).map_err(|e| e.to_string())?;
+        let none = |_: &str| None;
+        let default = match unit {
+            TextSizeUnit::Inch => LengthFormat::Inch,
+            _ => LengthFormat::Millimetre,
+        };
+        let q = expr.eval(&none, default).map_err(|e| e.to_string())?;
+        let mm = if q.dim.is_none() {
+            q.value * unit.mm_per_unit()
+        } else if q.dim == Dim::LENGTH && !points {
+            q.value
+        } else {
+            return Err(format!("A text size is a length, not {}", q.dim.name()));
+        };
+        if !(mm.is_finite() && mm > 0.0) {
+            return Err("A text size must be above zero".into());
+        }
+        Ok(mm)
+    }
+}
+
+impl Units {
+    /// The unit paper text sizes are shown in: the drawing's choice, else inches for an
+    /// imperial drawing and millimetres for a metric one.
+    pub fn text_size_unit(&self) -> TextSizeUnit {
+        self.text_size.unwrap_or(if self.length.is_metric() {
+            TextSizeUnit::Millimetre
+        } else {
+            TextSizeUnit::Inch
+        })
     }
 }
 
@@ -583,5 +720,63 @@ mod tests {
         ] {
             assert_eq!(tidy_expression(same), same);
         }
+    }
+}
+
+#[cfg(test)]
+mod text_size_tests {
+    use super::*;
+
+    #[test]
+    fn text_sizes_show_in_their_unit() {
+        assert_eq!(TextSizeUnit::Inch.format(MM_PER_INCH / 8.0), "1/8\"");
+        assert_eq!(
+            TextSizeUnit::Inch.format(MM_PER_INCH * 3.0 / 32.0),
+            "3/32\""
+        );
+        assert_eq!(TextSizeUnit::Inch.format(MM_PER_INCH * 1.25), "1 1/4\"");
+        assert_eq!(TextSizeUnit::Inch.format(2.5), "0.098\"");
+        assert_eq!(TextSizeUnit::Millimetre.format(2.5), "2.5 mm");
+        assert_eq!(TextSizeUnit::Millimetre.format(3.176), "3.18 mm");
+        assert_eq!(TextSizeUnit::Point.format(MM_PER_POINT * 10.0), "10 pt");
+    }
+
+    #[test]
+    fn text_sizes_are_typed_in_any_unit() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        for unit in TextSizeUnit::ALL {
+            assert!(close(unit.parse("3mm").unwrap(), 3.0), "{unit:?}");
+            assert!(close(unit.parse("1/8\"").unwrap(), 3.175), "{unit:?}");
+            assert!(close(unit.parse("0.125 in").unwrap(), 3.175), "{unit:?}");
+            assert!(
+                close(unit.parse("9pt").unwrap(), 9.0 * MM_PER_POINT),
+                "{unit:?}"
+            );
+            assert!(
+                close(unit.parse("9 PT").unwrap(), 9.0 * MM_PER_POINT),
+                "{unit:?}"
+            );
+        }
+        // A bare number, or a bare fraction, is in the unit shown.
+        assert!(close(TextSizeUnit::Inch.parse("3/32").unwrap(), 2.38125));
+        assert!(close(TextSizeUnit::Millimetre.parse("2.5").unwrap(), 2.5));
+        assert!(close(
+            TextSizeUnit::Point.parse("12").unwrap(),
+            12.0 * MM_PER_POINT
+        ));
+        assert!(TextSizeUnit::Millimetre.parse("0").is_err());
+        assert!(TextSizeUnit::Millimetre.parse("-2").is_err());
+        assert!(TextSizeUnit::Millimetre.parse("30deg").is_err());
+        assert!(TextSizeUnit::Millimetre.parse("3mm pt").is_err());
+    }
+
+    #[test]
+    fn text_sizes_follow_the_drawing_until_chosen() {
+        let mut u = Units::default();
+        assert_eq!(u.text_size_unit(), TextSizeUnit::Millimetre);
+        u.length = LengthFormat::Architectural;
+        assert_eq!(u.text_size_unit(), TextSizeUnit::Inch);
+        u.text_size = Some(TextSizeUnit::Point);
+        assert_eq!(u.text_size_unit(), TextSizeUnit::Point);
     }
 }

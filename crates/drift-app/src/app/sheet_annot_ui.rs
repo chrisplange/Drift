@@ -859,13 +859,8 @@ impl DriftApp {
                     .show(ui, |ui| {
                         ui.label("Text height");
                         let mut h = style.height.unwrap_or(draft.text_height);
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut h)
-                                    .range(0.5..=100.0)
-                                    .speed(0.1)
-                                    .suffix(" mm"),
-                            )
+                        let unit = self.drawing.editor.doc.units().text_size_unit();
+                        if crate::theme::text_size(ui, 90.0, &mut h, unit, 0.5..=100.0, false)
                             .on_hover_text("The height of its capitals on the paper")
                             .changed()
                         {
@@ -999,13 +994,8 @@ impl DriftApp {
                         }
                         ui.label("Text height");
                         let mut h = look.text_height.unwrap_or(draft.text_height);
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut h)
-                                    .range(0.5..=100.0)
-                                    .speed(0.1)
-                                    .suffix(" mm"),
-                            )
+                        let unit = self.drawing.editor.doc.units().text_size_unit();
+                        if crate::theme::text_size(ui, 90.0, &mut h, unit, 0.5..=100.0, false)
                             .changed()
                         {
                             look.text_height = Some(h);

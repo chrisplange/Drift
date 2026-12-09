@@ -246,25 +246,28 @@ fn typing_after_an_undo_starts_a_new_step() {
     assert_eq!((name(&h, a), name(&h, b)), ("A".into(), "B2".into()));
 }
 
-/// The right edge of the mixed Inspector's hint: as wide as the dock lets it be.
-fn hint_right(h: &Harness<'_, DriftApp>) -> f32 {
-    use egui_kittest::kittest::NodeT as _;
-    h.query_all(egui_kittest::kittest::by().role(Role::Label))
-        .find(|n| {
-            n.accesskit_node()
-                .value()
-                .is_some_and(|v| v.starts_with("Delete, Move (G)"))
-        })
-        .expect("the mixed Inspector's hint")
+/// The number field on the Inspector row named `row`.
+fn number_on_row_rect(h: &Harness<'_, DriftApp>, row: &str) -> egui::Rect {
+    let y = h
+        .query_all_by_label(row)
+        .next()
+        .unwrap_or_else(|| panic!("a {row} row"))
         .rect()
-        .right()
+        .center()
+        .y;
+    h.get_all_by_role(Role::SpinButton)
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - y).abs() < 8.0)
+        .unwrap_or_else(|| panic!("the {row} number"))
 }
 
 #[test]
 fn several_notes_dont_widen_the_inspector() {
     let Some(mut h) = inspector() else { return };
     two_texts(&mut h);
-    let texts = hint_right(&h);
+    // A full-width field's right edge: the dock's right edge inside its margin. (Not the
+    // hint's: wrapped text ends where its words do, which differs with the platform's fonts.)
+    let texts = number_on_row_rect(&h, "Height").right();
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     let ids: Vec<_> = [Some(3.0), Some(4.0)]
@@ -300,7 +303,8 @@ fn several_notes_dont_widen_the_inspector() {
         "{} past {texts}",
         style.right()
     );
-    assert!((hint_right(&h) - texts).abs() < 0.5, "the dock grew");
+    // The notes' own size field ends before it: the dock didn't grow.
+    assert!(number_on_row_rect(&h, "Size").right() < style.left());
 }
 
 #[test]

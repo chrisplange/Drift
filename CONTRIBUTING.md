@@ -46,5 +46,6 @@ graphics adapter.
 
 ## Licence
 
-By contributing, you agree that your contributions will be dual licensed under the MIT and
-Apache-2.0 licences, as described in the [README](README.md#licence).
+By contributing, you agree that your contributions are licensed under the GNU General Public
+License, version 3 or (at your option) any later version, as described in the
+[README](README.md#licence).

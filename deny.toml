@@ -1,5 +1,5 @@
 # cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
-# Keeps every dependency under a licence that lets Drift ship under MIT OR Apache-2.0.
+# Keeps every dependency under a licence compatible with Drift's GPL-3.0-or-later.
 
 
 [graph]
@@ -51,12 +51,13 @@ exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
     # DWG import (drift-io's `dwg` feature). MPL-2.0 is copyleft per file: Drift may link it
     # under any licence, but changes to acadrust's own files must be published under MPL-2.0.
+    # Its files carry no "Incompatible With Secondary Licenses" notice, so the GPL may cover it.
     # It is ported from ACadSharp (MIT), whose notice scripts/notices.py adds.
     { allow = ["MPL-2.0"], crate = "acadrust" },
 ]
 
 [licenses.private]
-# Drift's own crates aren't published to crates.io (MIT OR Apache-2.0, see the README).
+# Drift's own crates aren't published to crates.io (GPL-3.0-or-later, see the README).
 ignore = true
 
 [bans]

@@ -61,7 +61,7 @@ done
 iconutil -c icns -o "$APP/Contents/Resources/Drift.icns" "$ICONSET"
 
 sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" installer/macos/Info.plist > "$APP/Contents/Info.plist"
-cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
+cp LICENSE THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
 
 # drift-mcp first: it runs on its own, outside the app, so it needs a signature of its own.
 codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" "$APP/Contents/MacOS/drift-mcp"

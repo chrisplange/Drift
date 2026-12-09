@@ -117,9 +117,9 @@ jobs:
           rm -f "$key"
           # The app checks with the key it was built with: refuse a release it would refuse.
           minisign -V -p ../crates/drift-app/src/update/release-key.pub -m SHA256SUMS.txt
-      # The notes list the pull requests since the previous release by title only: links into
-      # this repository would lead nowhere for the public, and "#97" would link to the releases
-      # repository's own issue 97. Edit them before publishing.
+      # The notes list the pull requests since the previous release by title only: "#97" would
+      # link to the releases repository's own issue 97. Edit them before publishing. They end
+      # with a link to the tag's source, which the GPL asks to offer beside the downloads.
       - name: Release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,6 +131,8 @@ jobs:
             | sed -E -e 's/ by @[^ ]+ in https:[^ ]+$//' -e 's/ \(#[0-9]+[^)]*\)//g' \
               -e '/^\*\*Full Changelog\*\*/d' -e '/^## New Contributors/,$d' \
             > "$RUNNER_TEMP/notes.md"
+          printf '\n**Source code** (GPL-3.0-or-later): %s/%s/tree/%s\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Draft the release
         env:

@@ -302,3 +302,58 @@ fn several_notes_dont_widen_the_inspector() {
     );
     assert!((hint_right(&h) - texts).abs() < 0.5, "the dock grew");
 }
+
+#[test]
+fn a_leaders_row_is_one_line_with_its_delete_at_the_end() {
+    let Some(mut h) = inspector() else { return };
+    let leader = |x: f64| drift_core::Leader {
+        to: drift_core::Anchor::Free(DVec2::new(x, -10.0)),
+        end: drift_core::LeaderEnd::Arrow,
+        shape: drift_core::LeaderShape::Straight,
+        shoulder: true,
+        shoulder_len: drift_core::Leader::SHOULDER,
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let id = ed
+        .doc
+        .add_annotation(Annotation::Note {
+            text: "NOTE".into(),
+            at: DVec2::new(10.0, 10.0),
+            leaders: vec![leader(0.0), leader(30.0)],
+            style: NoteStyle::default(),
+        })
+        .unwrap();
+    ed.commit("Note");
+    ed.selection.clear();
+    ed.selected_annotation = Some(id);
+    for _ in 0..3 {
+        h.run();
+    }
+    let deletes: Vec<egui::Rect> = h.query_all_by_label("×").map(|n| n.rect()).collect();
+    let shoulders: Vec<egui::Rect> = h.query_all_by_label("Shoulder").map(|n| n.rect()).collect();
+    assert_eq!((deletes.len(), shoulders.len()), (2, 2));
+    for (d, s) in deletes.iter().zip(&shoulders) {
+        assert!(
+            (d.center().y - s.center().y).abs() < 2.0,
+            "on one line: {d:?} {s:?}"
+        );
+        assert!(d.left() > s.right(), "the delete at the end of the line");
+    }
+    // The end menu shows icons; picking Dot from it changes that leader only.
+    h.get_all_by_role(Role::ComboBox)
+        .find(|n| (n.rect().center().y - shoulders[0].center().y).abs() < 2.0)
+        .expect("the first leader's end menu")
+        .click();
+    h.run();
+    h.get_by_label("Dot").click();
+    h.run();
+    h.run();
+    let Some(Annotation::Note { leaders, .. }) = h.state().drawing.editor.doc.annotation(id) else {
+        panic!("the note");
+    };
+    assert_eq!(
+        (leaders[0].end, leaders[1].end),
+        (drift_core::LeaderEnd::Dot, drift_core::LeaderEnd::Arrow)
+    );
+}

@@ -1413,53 +1413,69 @@ impl DriftApp {
                 let pos = doc.note_text_pos(*at, leaders);
                 let mut remove = None;
                 for (k, l) in leaders.iter_mut().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
+                    // One line each: its number, its end and shape as icons, the shoulder,
+                    // and its delete button at the end of the line.
+                    ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("{}", k + 1)).weak());
-                        // The two menus share what the shoulder's box and the delete button
-                        // leave (in a narrow pane those two go on a line of their own).
-                        let gap = ui.spacing().item_spacing.x;
-                        let tail = ui.spacing().interact_size.x + 20.0 + 3.0 * gap;
-                        let width = ((ui.available_width() - tail - gap) / 2.0)
-                            .floor()
-                            .max(88.0);
-                        egui::ComboBox::from_id_salt(("leader_end", k))
+                        let end = l.end;
+                        let menu = egui::ComboBox::from_id_salt(("leader_end", k))
                             .icon(crate::theme::combo_icon)
-                            .width(width)
-                            .selected_text(l.end.label())
+                            .width(LEADER_MENU_WIDTH)
+                            .selected_text("")
                             .show_ui(ui, |ui| {
                                 for e in LeaderEnd::ALL {
-                                    ui.selectable_value(&mut l.end, e, e.label());
+                                    if icon_choice(ui, l.end == e, e.label(), |p, r, c| {
+                                        leader_end_icon(p, r, e, c)
+                                    })
+                                    .clicked()
+                                    {
+                                        l.end = e;
+                                    }
                                 }
-                            });
-                        egui::ComboBox::from_id_salt(("leader_shape", k))
+                            })
+                            .response;
+                        paint_in_menu(ui, &menu, |p, r, c| leader_end_icon(p, r, end, c));
+                        menu.on_hover_text(format!("End: {}", end.label()));
+                        let tip = doc.anchor_pos(&l.to);
+                        // A new bend sits halfway to the text, a little to the side.
+                        let bend = match (tip, pos) {
+                            (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
+                            _ => drift_core::DVec2::new(5.0, 5.0),
+                        };
+                        let shape = l.shape;
+                        let menu = egui::ComboBox::from_id_salt(("leader_shape", k))
                             .icon(crate::theme::combo_icon)
-                            .width(width)
-                            .selected_text(l.shape.label())
+                            .width(LEADER_MENU_WIDTH)
+                            .selected_text("")
                             .show_ui(ui, |ui| {
-                                let tip = doc.anchor_pos(&l.to);
-                                // A new bend sits halfway to the text, a little to the side.
-                                let bend = match (tip, pos) {
-                                    (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
-                                    _ => drift_core::DVec2::new(5.0, 5.0),
-                                };
-                                for shape in [
+                                for choice in [
                                     LeaderShape::Straight,
                                     LeaderShape::Bent(bend),
                                     LeaderShape::Curved(0.25),
                                 ] {
                                     let same = std::mem::discriminant(&l.shape)
-                                        == std::mem::discriminant(&shape);
-                                    if ui.selectable_label(same, shape.label()).clicked() && !same {
-                                        l.shape = shape;
+                                        == std::mem::discriminant(&choice);
+                                    if icon_choice(ui, same, choice.label(), |p, r, c| {
+                                        leader_shape_icon(p, r, choice, c)
+                                    })
+                                    .clicked()
+                                        && !same
+                                    {
+                                        l.shape = choice;
                                     }
                                 }
-                            });
-                        crate::theme::checkbox(ui, &mut l.shoulder, "")
+                            })
+                            .response;
+                        paint_in_menu(ui, &menu, |p, r, c| leader_shape_icon(p, r, shape, c));
+                        menu.on_hover_text(format!("Line: {}", shape.label()));
+                        crate::icons::toggle(ui, 22.0, &mut l.shoulder, "Shoulder", shoulder_icon)
                             .on_hover_text("A short level shoulder into the text");
-                        let tip = "Remove this leader (the text stays)";
-                        if theme::delete_button(ui, "×", tip).clicked() {
-                            remove = Some(k);
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let tip = "Remove this leader (the text stays)";
+                            if theme::delete_button(ui, "×", tip).clicked() {
+                                remove = Some(k);
+                            }
+                        });
                     });
                 }
                 if let Some(k) = remove {
@@ -1740,5 +1756,128 @@ impl DriftApp {
             let key = format!("notes {} {field}", list.join(","));
             self.commit_typing("Edit notes", Some(&key));
         }
+    }
+}
+
+/// The width of a leader's end and shape menus: an icon and the chevron.
+const LEADER_MENU_WIDTH: f32 = 44.0;
+
+/// Paint `draw` (an icon) in a menu button with no text, left of its chevron.
+fn paint_in_menu(
+    ui: &egui::Ui,
+    menu: &egui::Response,
+    draw: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) {
+    let r = menu.rect;
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(r.left() + 6.0 + 8.0, r.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    draw(ui.painter(), icon, ui.visuals().text_color());
+}
+
+/// A row of an icon menu: the icon, then its name; picked when `selected`.
+fn icon_choice(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    draw: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, label)
+    });
+    let visuals = ui.style().interact_selectable(&response, selected);
+    if selected || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, crate::theme::radius::CONTROL, visuals.weak_bg_fill);
+    }
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    draw(ui.painter(), icon, visuals.text_color());
+    ui.painter().text(
+        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::TextStyle::Button.resolve(ui.style()),
+        visuals.text_color(),
+    );
+    response
+}
+
+/// A leader's end: a line from the right, its end at the left as it is drawn.
+fn leader_end_icon(p: &egui::Painter, r: egui::Rect, end: LeaderEnd, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.3, c);
+    let y = r.center().y;
+    let tip = egui::pos2(r.left() + 1.0, y);
+    let line_from = match end {
+        LeaderEnd::Arrow | LeaderEnd::OpenArrow => tip + egui::vec2(6.0, 0.0),
+        LeaderEnd::Dot => tip + egui::vec2(3.0, 0.0),
+        LeaderEnd::None => tip,
+    };
+    p.line_segment([line_from, egui::pos2(r.right() - 1.0, y)], stroke);
+    let back = tip + egui::vec2(7.0, 0.0);
+    let (up, down) = (back - egui::vec2(0.0, 3.5), back + egui::vec2(0.0, 3.5));
+    match end {
+        LeaderEnd::Arrow => {
+            p.add(egui::Shape::convex_polygon(
+                vec![tip, down, up],
+                c,
+                egui::Stroke::NONE,
+            ));
+        }
+        LeaderEnd::OpenArrow => {
+            p.line_segment([up, tip], stroke);
+            p.line_segment([tip, down], stroke);
+            p.line_segment([tip, back], stroke);
+        }
+        LeaderEnd::Dot => {
+            p.circle_filled(tip + egui::vec2(2.5, 0.0), 2.5, c);
+        }
+        LeaderEnd::None => {}
+    }
+}
+
+/// A leader's line: straight, bent, or curved, from the bottom left to the top right.
+fn leader_shape_icon(p: &egui::Painter, r: egui::Rect, shape: LeaderShape, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.3, c);
+    let r = r.shrink(1.5);
+    let (a, b) = (r.left_bottom(), r.right_top());
+    match shape {
+        LeaderShape::Straight => {
+            p.line_segment([a, b], stroke);
+        }
+        LeaderShape::Bent(_) => {
+            let bend = egui::pos2(r.left() + r.width() * 0.35, r.top() + r.height() * 0.3);
+            p.line_segment([a, bend], stroke);
+            p.line_segment([bend, b], stroke);
+        }
+        LeaderShape::Curved(_) => {
+            p.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                [
+                    a,
+                    r.left_top() + egui::vec2(r.width() * 0.1, r.height() * 0.1),
+                    b,
+                ],
+                false,
+                egui::Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+    }
+}
+
+/// The shoulder toggle: a leader rising into a short level line (faint when off).
+fn shoulder_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32, on: bool) {
+    let c = if on { c } else { c.gamma_multiply(0.45) };
+    let stroke = egui::Stroke::new(1.3, c);
+    let knee = egui::pos2(r.left() + r.width() * 0.55, r.top() + r.height() * 0.3);
+    p.line_segment([r.left_bottom(), knee], stroke);
+    if on {
+        p.line_segment([knee, egui::pos2(r.right(), knee.y)], stroke);
     }
 }

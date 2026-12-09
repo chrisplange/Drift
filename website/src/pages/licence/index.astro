@@ -1,30 +1,33 @@
 ---
 import Base from "../../layouts/Base.astro";
+
+// The GPL asks that whoever gets Drift can get its source; this page and every release say where.
+const source = "https://github.com/chrisplange/Drift";
 ---
 
 <Base
   title="Licence"
-  description="Drift's licence in plain words: open source, under MIT or Apache-2.0, at your option."
+  description="Drift's licence in plain words: free software under the GNU GPL, version 3 or later."
 >
   <div class="wrap page prose">
     <p class="eyebrow">Licence</p>
     <h1>Drift's licence <em>in plain words</em></h1>
     <p class="lede">
-      Drift is open source. You may use it under either the MIT licence or the Apache License
-      2.0, whichever you prefer. The drawings you make are yours.
+      Drift is free software under the GNU General Public License, version 3 or (at your
+      option) any later version. The drawings you make are yours.
     </p>
 
     <h2>What you can do</h2>
     <ul>
       <li>Install Drift anywhere and use it for anything: your own projects, your firm's drawings, client work, teaching.</li>
-      <li>Copy it, share it, change it and build on it, in your own products too.</li>
-      <li>Keep everything you draw with it. Drift claims no rights in your drawings and doesn't send them anywhere.</li>
+      <li>Read its <a href={source}>source code</a>, change it, and share it, changed or not.</li>
+      <li>Keep everything you draw with it. Drift claims no rights in your drawings and doesn't send them anywhere. The GPL covers Drift itself, not what you make with it.</li>
     </ul>
 
     <h2>What you need to do</h2>
     <ul>
-      <li>When you pass on Drift or code from it, keep its copyright notice and the licence text you chose.</li>
-      <li>Under Apache-2.0, also say which files you changed.</li>
+      <li>If you share Drift, or a program built from its code, share it under the same licence, with its source code, and keep its copyright and licence notices.</li>
+      <li>Using Drift, or changing it for yourself or inside your firm, asks nothing of you.</li>
     </ul>
 
     <h2>Check your drawings</h2>
@@ -49,16 +52,17 @@ import Base from "../../layouts/Base.astro";
       Drift and are shown under <strong>About Drift → Licences…</strong>
     </p>
 
-    <h2>The licence texts</h2>
+    <h2>The licence text</h2>
     <p>
-      Both come with every copy of Drift, as <code>LICENSE-MIT</code> and
-      <code>LICENSE-APACHE</code> next to the program.
+      The full GNU GPL comes with every copy of Drift, as <code>LICENSE</code> next to the
+      program, and is also at <a href="https://www.gnu.org/licenses/gpl-3.0.html">gnu.org</a>.
+      Each release links to the source code it was built from.
     </p>
 
     <blockquote>
       <p>
         This page is a summary to help you understand the licence. It isn't legal advice, and
-        if it ever differs from the licence texts, the texts are what count.
+        if it ever differs from the licence text, the text is what counts.
       </p>
     </blockquote>
   </div>

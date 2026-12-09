@@ -83,17 +83,19 @@ study and benchmark against.
 
 ### 2.1 Licence
 
-Drift is open source under **MIT OR Apache-2.0** (copyright Christopher Lange; decided
-2026-12-09, after the closed-source move of 2026-10-19 was reversed on 2026-12-02). Earlier
-versions keep their licence: MIT OR Apache-2.0 up to alpha 7, FSL-1.1-ALv2 to beta 1.5, a
-draft EULA for betas 1.6 to 1.9. Releases, public issues and the roadmap live in
+Drift is free software under **GPL-3.0-or-later** (copyright Christopher Lange; decided
+2026-12-09, after the closed-source move of 2026-10-19 was reversed on 2026-12-02 and a few
+hours under MIT OR Apache-2.0). Earlier versions keep their licence: MIT OR Apache-2.0 up to
+alpha 7, FSL-1.1-ALv2 to beta 1.5, a draft EULA for betas 1.6 to 1.9. Releases, public issues and the roadmap live in
 `chrisplange/drift-releases`.
-- Every dependency must stay compatible with permissive distribution (all permissive, or MPL
-  with its file-level duties; `cargo-deny` checks).
-- We cannot copy or port GPL code (SolveSpace) into the permissive crates. We can still
-  implement the same *algorithms* from papers and documentation, which are not copyrightable.
+- Every dependency must be GPL-3.0-compatible (permissive, or MPL-2.0 without the
+  "Incompatible With Secondary Licenses" notice; `cargo-deny` checks).
+- GPL-3.0-compatible code (GPL-3.0, LGPL-3.0, and permissive code) may be used, with its
+  notices kept. GPL-2.0-only code may not. AGPL-3.0 code can be combined, but its network
+  clause comes with it: only by decision.
+- Every binary release links to its exact source (the tag in this repository).
 
-Repo hygiene: `LICENSE-MIT`, `LICENSE-APACHE`, `CONTRIBUTING.md`, issue templates, and
+Repo hygiene: `LICENSE`, `CONTRIBUTING.md`, issue templates, and
 `cargo-deny` in CI for licence and advisory checks.
 
 ---

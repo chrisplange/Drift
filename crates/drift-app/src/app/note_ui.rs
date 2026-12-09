@@ -1604,7 +1604,9 @@ impl DriftApp {
         if edited != a {
             self.drawing.editor.doc.begin();
             let _ = self.drawing.editor.doc.set_annotation(id, edited);
-            self.drawing.editor.commit("Edit note");
+            // A value dragged or typed is one undo step.
+            let key = format!("notes {}", id.0);
+            self.commit_typing("Edit note", Some(&key));
         }
         self.visibility_section(ui);
         self.style_section(ui);
@@ -1613,5 +1615,114 @@ impl DriftApp {
             self.drawing.editor.delete_selection();
         }
         true
+    }
+}
+
+impl DriftApp {
+    /// With several notes picked (alone or with other things): their size, type and align,
+    /// set on all of them at once, as [`DriftApp::multi_text_section`] does for texts. A
+    /// note's size is on paper, so it has its own section.
+    pub(crate) fn multi_note_section(&mut self, ui: &mut egui::Ui) {
+        let doc = &self.drawing.editor.doc;
+        let mut notes: Vec<(AnnotationId, Annotation)> = self
+            .picked_annotations()
+            .into_iter()
+            .filter_map(|r| match r {
+                drift_core::AnnotationRef::Annotation(id) => doc
+                    .annotation(id)
+                    .filter(|a| matches!(a, Annotation::Note { .. }))
+                    .map(|a| (id, a.clone())),
+                drift_core::AnnotationRef::Dimension(_) => None,
+            })
+            .collect();
+        if notes.len() < 2 {
+            return;
+        }
+        notes.sort_by_key(|(id, _)| id.0);
+        let styles: Vec<NoteStyle> = notes
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Annotation::Note { style, .. } => Some(*style),
+                _ => None,
+            })
+            .collect();
+        let drafting = doc.draft_style().text_height;
+        let mut change: Option<(&str, crate::app::text_ui::Change<NoteStyle>)> = None;
+        theme::section(ui, &format!("{} notes", notes.len()));
+        let size = crate::app::text_ui::shared(styles.iter().map(|s| s.height));
+        theme::row(ui, "Size", |ui| {
+            let mut h = size.flatten().unwrap_or(drafting);
+            let value = egui::DragValue::new(&mut h).speed(0.05).range(0.5..=50.0);
+            let value = match size {
+                Some(_) => value.suffix(" mm"),
+                None => value.custom_formatter(|_, _| "Mixed".to_owned()),
+            };
+            if crate::theme::drag(ui, value)
+                .on_hover_text("Text height on paper, for every picked note")
+                .changed()
+            {
+                change = Some(("size", Box::new(move |s| s.height = Some(h))));
+            }
+            if size != Some(None)
+                && ui
+                    .small_button("Style")
+                    .on_hover_text("Back to the drafting style's text height")
+                    .clicked()
+            {
+                change = Some(("size", Box::new(|s| s.height = None)));
+            }
+        });
+        let bold = styles.iter().all(|s| s.bold);
+        let italic = styles.iter().all(|s| s.italic);
+        theme::row(ui, "Type", |ui| {
+            let mut b = bold;
+            if ui
+                .toggle_value(&mut b, egui::RichText::new("B").strong())
+                .on_hover_text("Bold, for every picked note")
+                .changed()
+            {
+                change = Some(("bold", Box::new(move |s| s.bold = b)));
+            }
+            let mut i = italic;
+            if ui
+                .toggle_value(&mut i, egui::RichText::new("I").italics())
+                .on_hover_text("Italic, for every picked note")
+                .changed()
+            {
+                change = Some(("italic", Box::new(move |s| s.italic = i)));
+            }
+        });
+        let align = crate::app::text_ui::shared(styles.iter().map(|s| s.align));
+        theme::row(ui, "Align", |ui| {
+            let options: Vec<(Option<TextAlign>, &str)> = TextAlign::ALL
+                .iter()
+                .map(|a| (Some(*a), theme::us(a.label())))
+                .collect();
+            if let Some(Some(a)) = theme::segmented(ui, align, &options) {
+                change = Some(("align", Box::new(move |s| s.align = a)));
+            }
+        });
+        let Some((field, f)) = change else {
+            return;
+        };
+        let mut changed = false;
+        for (id, mut a) in notes.iter().cloned() {
+            if let Annotation::Note { style, .. } = &mut a {
+                f(style);
+            }
+            if self.drawing.editor.doc.annotation(id) == Some(&a) {
+                continue;
+            }
+            if !changed {
+                self.drawing.editor.doc.begin();
+                changed = true;
+            }
+            let _ = self.drawing.editor.doc.set_annotation(id, a);
+        }
+        if changed {
+            let list: Vec<String> = notes.iter().map(|(id, _)| id.0.to_string()).collect();
+            let key = format!("notes {} {field}", list.join(","));
+            self.commit_typing("Edit notes", Some(&key));
+        }
     }
 }

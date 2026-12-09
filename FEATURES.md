@@ -102,6 +102,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Dimensions to block copies: the Dimension tool picks a copy's ends, midpoints, centres, lines, circles and arcs (model and sheets); reference only, they follow the copy and block edits. `crates/drift-edit/src/block_dims.rs`, `crates/drift-core/src/document/block_refs.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
 - Single and multi-line text, edited in place (Ctrl+B / Ctrl+I or the Inspector: whole-text bold, italic). `crates/drift-edit/src/tools/text.rs`
+- Several texts picked (with or without other things): the Inspector sets height, angle, align, spacing, font, bold and italic on all of them; a value they don't share reads Mixed, and the others stay as each has them. Several notes picked: size, bold, italic and align the same way. One change, a dragged value included, is one undo step. `crates/drift-app/src/app/text_ui.rs`, `crates/drift-app/src/app/note_ui.rs`
+- Typing or dragging in a field is one undo step for that field and that thing: a second view, sheet, group or block, another field, or coming back to the field later is a step of its own. `crates/drift-app/src/app/typing.rs`
 - Leaders and notes, typed straight onto the canvas or sheet (Ctrl+B / Ctrl+I: whole-note bold, italic). `crates/drift-app/src/app/note_ui.rs`
 - Centre marks. `crates/drift-edit/src/tools/annotate.rs`
 - Annotation scale with auto-scale. `crates/drift-app/src/app/scale_menu.rs`

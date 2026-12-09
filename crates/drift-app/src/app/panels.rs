@@ -1366,6 +1366,8 @@ impl DriftApp {
             &summary.join(" · "),
         );
         self.inspector_layer_row(ui);
+        self.multi_text_section(ui);
+        self.multi_note_section(ui);
         theme::hint(
             ui,
             "Delete, Move (G), Rotate (R), Mirror, Array and Copy act on all of it. \

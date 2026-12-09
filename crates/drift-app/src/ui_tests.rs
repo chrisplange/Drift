@@ -52,6 +52,8 @@ mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
+/// Several texts and notes at once; typing as one undo step (#643, #604).
+mod multi_text;
 /// Kept corners and fillet centres drawn as muted crosses (#501).
 mod muted_points;
 /// What new drawings start with: Preferences → New drawings use (#495).

@@ -174,12 +174,8 @@ impl DriftApp {
         b.name = name.to_owned();
         ed.doc.begin();
         ed.doc.set_block(block, b);
-        let tx = ed.doc.commit("Rename block");
-        if ed.history.undo_label() == Some("Rename block") {
-            ed.history.merge_into_last(tx);
-        } else {
-            ed.history.push(tx);
-        }
+        let key = format!("block {}", block.0);
+        self.commit_typing("Rename block", Some(&key));
     }
 
     /// Make a block from a group, saying why not if it can't be.

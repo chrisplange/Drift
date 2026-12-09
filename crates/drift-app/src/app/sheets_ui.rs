@@ -701,18 +701,6 @@ impl DriftApp {
             .update(self.drawing.editor.doc.custom_patterns());
     }
 
-    /// Close the open step as `label`. With `merge`, it joins the last undo step when that one
-    /// has the same label, so typing into a field is one step.
-    pub(crate) fn commit_typing(&mut self, label: &str, merge: bool) {
-        let tx = self.drawing.editor.doc.commit(label);
-        if merge && self.drawing.editor.history.undo_label() == Some(label) {
-            self.drawing.editor.history.merge_into_last(tx);
-        } else {
-            self.drawing.editor.history.push(tx);
-        }
-        self.drawing.editor.sync();
-    }
-
     /// `View n`, for the first `n` no view is called.
     pub(crate) fn next_view_name(&self) -> String {
         drift_edit::tools::view::next_view_name(&self.drawing.editor.doc)
@@ -781,7 +769,8 @@ impl DriftApp {
         if let Some((i, v)) = view {
             self.drawing.editor.doc.set_placed_view(id, i, &v);
         }
-        self.commit_typing(label, typing);
+        let key = format!("sheet {}", id.0);
+        self.commit_typing(label, typing.then_some(key.as_str()));
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -2100,7 +2089,7 @@ impl DriftApp {
             };
             self.drawing.editor.doc.begin();
             self.drawing.editor.doc.set_project(p);
-            self.commit_typing(label, typing);
+            self.commit_typing(label, typing.then_some("project"));
         }
     }
 

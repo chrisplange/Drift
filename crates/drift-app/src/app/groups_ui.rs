@@ -123,12 +123,8 @@ impl DriftApp {
                 // Typing merges into one undo step.
                 self.drawing.editor.doc.begin();
                 self.drawing.editor.doc.rename_group(g, &name);
-                let tx = self.drawing.editor.doc.commit("Rename group");
-                if self.drawing.editor.history.undo_label() == Some("Rename group") {
-                    self.drawing.editor.history.merge_into_last(tx);
-                } else {
-                    self.drawing.editor.history.push(tx);
-                }
+                let key = format!("group {}", g.0);
+                self.commit_typing("Rename group", Some(&key));
             }
         });
         theme::row(ui, "Members", |ui| {

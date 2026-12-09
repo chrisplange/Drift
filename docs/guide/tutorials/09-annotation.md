@@ -54,7 +54,7 @@ The **Inspector**'s **Leaders** section has a row for each leader, with:
 
 The **Inspector**'s **Style** section sets the note's text: a **Size** of its own (or the
 drafting style's), **B**old and *I*talic, **Align** (left, centre or right), **Wrap** to a
-width, a **Frame** (a box or a rounded box) and **Mask what's behind it**, which puts paper
+width, a **Frame** (a box or a rounded box) and **Fill background**, which makes it opaque: paper
 behind the text so it reads over hatches and lines. Double-click a note to edit its text.
 
 ## 2. A centre mark

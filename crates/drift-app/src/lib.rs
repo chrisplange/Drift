@@ -428,6 +428,8 @@ struct Drawing {
     opening_text: Option<(drift_core::OpeningId, u8, String)>,
     /// The text being typed into (its edits merge into one undo step).
     text_typing: Option<drift_core::TextId>,
+    /// The run of typing (or dragging) in a field that the last undo step came from.
+    field_typing: Option<app::typing::FieldTyping>,
     /// The text whose in-place field has been given the keyboard.
     text_focused: Option<drift_core::TextId>,
     /// The caret in the text being typed on the canvas: the gap it is at, and the gap the
@@ -1302,6 +1304,7 @@ impl eframe::App for DriftApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(15));
         }
         let before = self.ui_signature();
+        self.end_stale_typing(&ctx);
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));

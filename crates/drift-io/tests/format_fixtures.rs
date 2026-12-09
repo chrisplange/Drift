@@ -779,6 +779,11 @@ fn fixture_drawing() -> Document {
         scale: 50.0,
         ..doc.draft_style()
     });
+    // Text sizes shown in points (49.3).
+    doc.set_units(drift_core::Units {
+        text_size: Some(drift_core::TextSizeUnit::Point),
+        ..doc.units()
+    });
     let walls = doc.add_layer(Layer {
         color: Some(Rgb([0x30, 0x30, 0x30])),
         fill_color: Some(Rgb([0xd0, 0xc0, 0xa0])),

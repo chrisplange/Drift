@@ -403,7 +403,8 @@ impl DriftApp {
         };
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_view(id, view);
-        self.commit_typing(label, typing);
+        let key = format!("view {}", id.0);
+        self.commit_typing(label, typing.then_some(key.as_str()));
     }
 
     /// The context bar for a view picked on the canvas: its name and scale, whether its crop

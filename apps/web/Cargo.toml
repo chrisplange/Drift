@@ -1,6 +1,6 @@
 [package]
 name = "drift-web"
-description = "Drift: parametric 2D sketching (browser)"
+description = "Drift: precision drawing in any discipline (browser)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

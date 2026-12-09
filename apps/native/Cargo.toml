@@ -1,6 +1,6 @@
 [package]
 name = "drift"
-description = "Drift: parametric 2D sketching (desktop)"
+description = "Drift: precision drawing in any discipline (desktop)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

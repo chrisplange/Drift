@@ -1,8 +1,8 @@
 # Drift user guide
 
-Drift is a parametric 2D CAD sketcher. You draw lines, arcs and curves, then hold them in
-shape with relations (horizontal, tangent, equal…) and dimensions, as in a SolidWorks sketch.
-Change a dimension and the drawing follows. The same drawing then goes onto sheets with a
+Drift is a tool for precision drawing in any discipline. You draw lines, arcs and curves, then
+hold them in shape with relations (horizontal, tangent, equal…) and dimensions, as in a
+SolidWorks sketch. Change a dimension and the drawing follows. The same drawing then goes onto sheets with a
 title block and out as PDF, SVG or DXF.
 
 It runs on Windows and macOS, with a browser demo.

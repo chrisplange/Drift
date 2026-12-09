@@ -8,11 +8,10 @@
 **[User guide](https://drift-website-c9y.pages.dev/guide/)** ·
 **[Release notes](https://drift-website-c9y.pages.dev/releases/)**
 
-Drift is a parametric studio for precision drawing in any discipline. It is built around
-geometric relations and driving dimensions, for technical drawings, floor plans and design
-exploration. It is written in Rust, renders on the
-GPU with [wgpu](https://wgpu.rs), and runs natively on Windows, macOS and Linux and in the
-browser (WebGPU, with a WebGL2 fallback).
+Drift is a tool for precision drawing in any discipline. It incorporates geometric relations
+and driving dimensions, for technical drawings, floor plans and design exploration. It is
+written in Rust, renders on the GPU with [wgpu](https://wgpu.rs), and runs natively on
+Windows, macOS and Linux and in the browser (WebGPU, with a WebGL2 fallback).
 
 > **Status: beta (0.1.0-beta.1.9).** Expect rough edges, and save often. Files saved by a
 > newer build don't open in an older one.

@@ -3,7 +3,7 @@ name: Website
 # Builds the website (website/, with the user guide from docs/guide and the web app at /app/)
 # and deploys it to Cloudflare Pages. It runs on merges to main that change what the site is
 # built from: the site, the guide, the web app and every crate it builds in, the workspace
-# files, and LICENSE.md and THIRD-PARTY-NOTICES.txt, which the licence pages read. Add a path
+# files, and THIRD-PARTY-NOTICES.txt, which the licence pages read. Add a path
 # here when the site or the web app starts reading something new. Releases are published in
 # the public releases repository, where this workflow can't hear them, so the release steps in
 # docs/releasing.md run it by hand afterwards (`gh workflow run website.yml`) for the download
@@ -20,7 +20,6 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "LICENSE.md"
       - "THIRD-PARTY-NOTICES.txt"
       - "scripts/check-demo-build.sh"
       - ".github/workflows/website.yml"

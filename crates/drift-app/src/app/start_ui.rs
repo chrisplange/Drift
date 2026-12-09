@@ -495,9 +495,11 @@ impl DriftApp {
                         ui.label(format!("Version {VERSION}"));
                         ui.label(egui::RichText::new("Parametric 2D sketching").weak());
                         ui.label(
-                            egui::RichText::new("© 2026 Christopher Lange. All rights reserved.")
-                                .small()
-                                .weak(),
+                            egui::RichText::new(
+                                "© 2026 Christopher Lange. MIT or Apache-2.0 license.",
+                            )
+                            .small()
+                            .weak(),
                         );
                     });
                 });
@@ -547,7 +549,7 @@ impl DriftApp {
                     ui.hyperlink_to("Website", crate::links::WEBSITE);
                     ui.hyperlink_to("User guide", crate::links::GUIDE);
                     ui.hyperlink_to("License", crate::links::LICENCE)
-                        .on_hover_text("Drift's end-user license agreement");
+                        .on_hover_text("Drift's license: MIT or Apache-2.0");
                 });
             });
         if close {

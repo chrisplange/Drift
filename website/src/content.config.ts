@@ -14,9 +14,4 @@ const guide = defineCollection({
   }),
 });
 
-// Drift's end-user licence agreement, from LICENSE.md at the repository root (id "license").
-const legal = defineCollection({
-  loader: glob({ pattern: "LICENSE.md", base: ".." }),
-});
-
-export const collections = { guide, legal };
+export const collections = { guide };

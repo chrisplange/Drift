@@ -46,7 +46,8 @@ Cargo.toml
 Cargo.lock
 **/Cargo.toml
 scripts/package-*
-LICENSE.md
+LICENSE-MIT
+LICENSE-APACHE
 THIRD-PARTY-NOTICES.txt
 # CI and the process itself.
 .github/**

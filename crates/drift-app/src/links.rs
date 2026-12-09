@@ -1,5 +1,5 @@
 //! Drift's addresses on the web: the website (with the user guide) and the public repository
-//! for releases and issue reports. The source repository is private, so nothing links there.
+//! for releases and issue reports.
 
 /// An address on Drift's website. Keep the host in step with the `SITE_URL` repository variable.
 macro_rules! site {

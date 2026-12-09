@@ -1354,13 +1354,9 @@ impl DriftApp {
                             own.then(|| self.drawing.editor.doc.draft_style().text_height);
                     }
                     if let Some(h) = &mut style.height {
-                        crate::theme::drag(
-                            ui,
-                            egui::DragValue::new(h)
-                                .speed(0.05)
-                                .range(0.5..=50.0)
-                                .suffix(" mm"),
-                        );
+                        let unit = self.drawing.editor.doc.units().text_size_unit();
+                        let w = ui.available_width();
+                        crate::theme::text_size(ui, w, h, unit, 0.5..=50.0, false);
                     } else {
                         ui.label(egui::RichText::new("Drafting style").weak());
                     }
@@ -1405,60 +1401,77 @@ impl DriftApp {
                         style.frame = f;
                     }
                 });
-                crate::theme::checkbox(ui, &mut style.mask, "Mask what's behind it")
-                    .on_hover_text("Paper behind the text, so it reads over hatches and lines");
+                crate::theme::checkbox(ui, &mut style.mask, "Fill background").on_hover_text(
+                    "Opaque: paper behind the text, so it reads over hatches and lines",
+                );
                 theme::section(ui, &format!("Leaders · {}", leaders.len()));
                 let doc = &self.drawing.editor.doc;
                 let pos = doc.note_text_pos(*at, leaders);
                 let mut remove = None;
                 for (k, l) in leaders.iter_mut().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
+                    // One line each: its number, its end and shape as icons, the shoulder,
+                    // and its delete button at the end of the line.
+                    ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("{}", k + 1)).weak());
-                        // The two menus share what the shoulder's box and the delete button
-                        // leave (in a narrow pane those two go on a line of their own).
-                        let gap = ui.spacing().item_spacing.x;
-                        let tail = ui.spacing().interact_size.x + 20.0 + 3.0 * gap;
-                        let width = ((ui.available_width() - tail - gap) / 2.0)
-                            .floor()
-                            .max(88.0);
-                        egui::ComboBox::from_id_salt(("leader_end", k))
+                        let end = l.end;
+                        let menu = egui::ComboBox::from_id_salt(("leader_end", k))
                             .icon(crate::theme::combo_icon)
-                            .width(width)
-                            .selected_text(l.end.label())
+                            .width(LEADER_MENU_WIDTH)
+                            .selected_text("")
                             .show_ui(ui, |ui| {
                                 for e in LeaderEnd::ALL {
-                                    ui.selectable_value(&mut l.end, e, e.label());
+                                    if icon_choice(ui, l.end == e, e.label(), |p, r, c| {
+                                        leader_end_icon(p, r, e, c)
+                                    })
+                                    .clicked()
+                                    {
+                                        l.end = e;
+                                    }
                                 }
-                            });
-                        egui::ComboBox::from_id_salt(("leader_shape", k))
+                            })
+                            .response;
+                        paint_in_menu(ui, &menu, |p, r, c| leader_end_icon(p, r, end, c));
+                        menu.on_hover_text(format!("End: {}", end.label()));
+                        let tip = doc.anchor_pos(&l.to);
+                        // A new bend sits halfway to the text, a little to the side.
+                        let bend = match (tip, pos) {
+                            (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
+                            _ => drift_core::DVec2::new(5.0, 5.0),
+                        };
+                        let shape = l.shape;
+                        let menu = egui::ComboBox::from_id_salt(("leader_shape", k))
                             .icon(crate::theme::combo_icon)
-                            .width(width)
-                            .selected_text(l.shape.label())
+                            .width(LEADER_MENU_WIDTH)
+                            .selected_text("")
                             .show_ui(ui, |ui| {
-                                let tip = doc.anchor_pos(&l.to);
-                                // A new bend sits halfway to the text, a little to the side.
-                                let bend = match (tip, pos) {
-                                    (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
-                                    _ => drift_core::DVec2::new(5.0, 5.0),
-                                };
-                                for shape in [
+                                for choice in [
                                     LeaderShape::Straight,
                                     LeaderShape::Bent(bend),
                                     LeaderShape::Curved(0.25),
                                 ] {
                                     let same = std::mem::discriminant(&l.shape)
-                                        == std::mem::discriminant(&shape);
-                                    if ui.selectable_label(same, shape.label()).clicked() && !same {
-                                        l.shape = shape;
+                                        == std::mem::discriminant(&choice);
+                                    if icon_choice(ui, same, choice.label(), |p, r, c| {
+                                        leader_shape_icon(p, r, choice, c)
+                                    })
+                                    .clicked()
+                                        && !same
+                                    {
+                                        l.shape = choice;
                                     }
                                 }
-                            });
-                        crate::theme::checkbox(ui, &mut l.shoulder, "")
+                            })
+                            .response;
+                        paint_in_menu(ui, &menu, |p, r, c| leader_shape_icon(p, r, shape, c));
+                        menu.on_hover_text(format!("Line: {}", shape.label()));
+                        crate::icons::toggle(ui, 22.0, &mut l.shoulder, "Shoulder", shoulder_icon)
                             .on_hover_text("A short level shoulder into the text");
-                        let tip = "Remove this leader (the text stays)";
-                        if theme::delete_button(ui, "×", tip).clicked() {
-                            remove = Some(k);
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let tip = "Remove this leader (the text stays)";
+                            if theme::delete_button(ui, "×", tip).clicked() {
+                                remove = Some(k);
+                            }
+                        });
                     });
                 }
                 if let Some(k) = remove {
@@ -1604,7 +1617,9 @@ impl DriftApp {
         if edited != a {
             self.drawing.editor.doc.begin();
             let _ = self.drawing.editor.doc.set_annotation(id, edited);
-            self.drawing.editor.commit("Edit note");
+            // A value dragged or typed is one undo step.
+            let key = format!("notes {}", id.0);
+            self.commit_typing("Edit note", Some(&key));
         }
         self.visibility_section(ui);
         self.style_section(ui);
@@ -1613,5 +1628,248 @@ impl DriftApp {
             self.drawing.editor.delete_selection();
         }
         true
+    }
+}
+
+impl DriftApp {
+    /// With several notes picked (alone or with other things): their size, type and align,
+    /// set on all of them at once, as [`DriftApp::multi_text_section`] does for texts. A
+    /// note's size is on paper, so it has its own section.
+    pub(crate) fn multi_note_section(&mut self, ui: &mut egui::Ui) {
+        let doc = &self.drawing.editor.doc;
+        let mut notes: Vec<(AnnotationId, Annotation)> = self
+            .picked_annotations()
+            .into_iter()
+            .filter_map(|r| match r {
+                drift_core::AnnotationRef::Annotation(id) => doc
+                    .annotation(id)
+                    .filter(|a| matches!(a, Annotation::Note { .. }))
+                    .map(|a| (id, a.clone())),
+                drift_core::AnnotationRef::Dimension(_) => None,
+            })
+            .collect();
+        if notes.len() < 2 {
+            return;
+        }
+        notes.sort_by_key(|(id, _)| id.0);
+        let styles: Vec<NoteStyle> = notes
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Annotation::Note { style, .. } => Some(*style),
+                _ => None,
+            })
+            .collect();
+        let drafting = doc.draft_style().text_height;
+        let mut change: Option<(&str, crate::app::text_ui::Change<NoteStyle>)> = None;
+        theme::section(ui, &format!("{} notes", notes.len()));
+        let size = crate::app::text_ui::shared(styles.iter().map(|s| s.height));
+        let unit = doc.units().text_size_unit();
+        theme::row(ui, "Size", |ui| {
+            let mut h = size.flatten().unwrap_or(drafting);
+            // The field leaves room for the reset button beside it, so the row (and the
+            // dock) doesn't grow wider.
+            let reset = size != Some(None);
+            let room = if reset {
+                let label = egui::WidgetText::from("Style").into_galley(
+                    ui,
+                    None,
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                );
+                label.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+            let width = (ui.available_width() - room).max(40.0);
+            if crate::theme::text_size(ui, width, &mut h, unit, 0.5..=50.0, size.is_none())
+                .on_hover_text("Text height on paper, for every picked note")
+                .changed()
+            {
+                change = Some(("size", Box::new(move |s| s.height = Some(h))));
+            }
+            if reset
+                && ui
+                    .button("Style")
+                    .on_hover_text("Back to the drafting style's text height")
+                    .clicked()
+            {
+                change = Some(("size", Box::new(|s| s.height = None)));
+            }
+        });
+        let bold = styles.iter().all(|s| s.bold);
+        let italic = styles.iter().all(|s| s.italic);
+        theme::row(ui, "Type", |ui| {
+            let mut b = bold;
+            if ui
+                .toggle_value(&mut b, egui::RichText::new("B").strong())
+                .on_hover_text("Bold, for every picked note")
+                .changed()
+            {
+                change = Some(("bold", Box::new(move |s| s.bold = b)));
+            }
+            let mut i = italic;
+            if ui
+                .toggle_value(&mut i, egui::RichText::new("I").italics())
+                .on_hover_text("Italic, for every picked note")
+                .changed()
+            {
+                change = Some(("italic", Box::new(move |s| s.italic = i)));
+            }
+        });
+        let align = crate::app::text_ui::shared(styles.iter().map(|s| s.align));
+        theme::row(ui, "Align", |ui| {
+            let options: Vec<(Option<TextAlign>, &str)> = TextAlign::ALL
+                .iter()
+                .map(|a| (Some(*a), theme::us(a.label())))
+                .collect();
+            if let Some(Some(a)) = theme::segmented(ui, align, &options) {
+                change = Some(("align", Box::new(move |s| s.align = a)));
+            }
+        });
+        let Some((field, f)) = change else {
+            return;
+        };
+        let mut changed = false;
+        for (id, mut a) in notes.iter().cloned() {
+            if let Annotation::Note { style, .. } = &mut a {
+                f(style);
+            }
+            if self.drawing.editor.doc.annotation(id) == Some(&a) {
+                continue;
+            }
+            if !changed {
+                self.drawing.editor.doc.begin();
+                changed = true;
+            }
+            let _ = self.drawing.editor.doc.set_annotation(id, a);
+        }
+        if changed {
+            let list: Vec<String> = notes.iter().map(|(id, _)| id.0.to_string()).collect();
+            let key = format!("notes {} {field}", list.join(","));
+            self.commit_typing("Edit notes", Some(&key));
+        }
+    }
+}
+
+/// The width of a leader's end and shape menus: an icon and the chevron.
+const LEADER_MENU_WIDTH: f32 = 44.0;
+
+/// Paint `draw` (an icon) in a menu button with no text, left of its chevron.
+fn paint_in_menu(
+    ui: &egui::Ui,
+    menu: &egui::Response,
+    draw: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) {
+    let r = menu.rect;
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(r.left() + 6.0 + 8.0, r.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    draw(ui.painter(), icon, ui.visuals().text_color());
+}
+
+/// A row of an icon menu: the icon, then its name; picked when `selected`.
+fn icon_choice(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    draw: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, label)
+    });
+    let visuals = ui.style().interact_selectable(&response, selected);
+    if selected || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, crate::theme::radius::CONTROL, visuals.weak_bg_fill);
+    }
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    draw(ui.painter(), icon, visuals.text_color());
+    ui.painter().text(
+        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::TextStyle::Button.resolve(ui.style()),
+        visuals.text_color(),
+    );
+    response
+}
+
+/// A leader's end: a line from the right, its end at the left as it is drawn.
+fn leader_end_icon(p: &egui::Painter, r: egui::Rect, end: LeaderEnd, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.3, c);
+    let y = r.center().y;
+    let tip = egui::pos2(r.left() + 1.0, y);
+    let line_from = match end {
+        LeaderEnd::Arrow | LeaderEnd::OpenArrow => tip + egui::vec2(6.0, 0.0),
+        LeaderEnd::Dot => tip + egui::vec2(3.0, 0.0),
+        LeaderEnd::None => tip,
+    };
+    p.line_segment([line_from, egui::pos2(r.right() - 1.0, y)], stroke);
+    let back = tip + egui::vec2(7.0, 0.0);
+    let (up, down) = (back - egui::vec2(0.0, 3.5), back + egui::vec2(0.0, 3.5));
+    match end {
+        LeaderEnd::Arrow => {
+            p.add(egui::Shape::convex_polygon(
+                vec![tip, down, up],
+                c,
+                egui::Stroke::NONE,
+            ));
+        }
+        LeaderEnd::OpenArrow => {
+            p.line_segment([up, tip], stroke);
+            p.line_segment([tip, down], stroke);
+            p.line_segment([tip, back], stroke);
+        }
+        LeaderEnd::Dot => {
+            p.circle_filled(tip + egui::vec2(2.5, 0.0), 2.5, c);
+        }
+        LeaderEnd::None => {}
+    }
+}
+
+/// A leader's line: straight, bent, or curved, from the bottom left to the top right.
+fn leader_shape_icon(p: &egui::Painter, r: egui::Rect, shape: LeaderShape, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.3, c);
+    let r = r.shrink(1.5);
+    let (a, b) = (r.left_bottom(), r.right_top());
+    match shape {
+        LeaderShape::Straight => {
+            p.line_segment([a, b], stroke);
+        }
+        LeaderShape::Bent(_) => {
+            let bend = egui::pos2(r.left() + r.width() * 0.35, r.top() + r.height() * 0.3);
+            p.line_segment([a, bend], stroke);
+            p.line_segment([bend, b], stroke);
+        }
+        LeaderShape::Curved(_) => {
+            p.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                [
+                    a,
+                    r.left_top() + egui::vec2(r.width() * 0.1, r.height() * 0.1),
+                    b,
+                ],
+                false,
+                egui::Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+    }
+}
+
+/// The shoulder toggle: a leader rising into a short level line (faint when off).
+fn shoulder_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32, on: bool) {
+    let c = if on { c } else { c.gamma_multiply(0.45) };
+    let stroke = egui::Stroke::new(1.3, c);
+    let knee = egui::pos2(r.left() + r.width() * 0.55, r.top() + r.height() * 0.3);
+    p.line_segment([r.left_bottom(), knee], stroke);
+    if on {
+        p.line_segment([knee, egui::pos2(r.right(), knee.y)], stroke);
     }
 }

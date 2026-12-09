@@ -52,6 +52,8 @@ mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
+/// Several texts and notes at once; typing as one undo step (#643, #604).
+mod multi_text;
 /// Kept corners and fillet centres drawn as muted crosses (#501).
 mod muted_points;
 /// What new drawings start with: Preferences → New drawings use (#495).
@@ -90,6 +92,8 @@ mod solve_motion;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 #[cfg(not(feature = "demo"))]
 mod stacking;
+/// Text sizes in in, mm or pt (#645).
+mod text_size_units;
 /// The types table: a block's types edited, pasted and replaced (#610).
 mod types_table;
 /// The update notice and Preferences → Updates.

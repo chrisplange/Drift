@@ -929,6 +929,18 @@ impl DriftApp {
                     };
                     self.float_header(&mut child, p, role, folded[j]);
                     if !folded[j] {
+                        // Only the header moves the window: a drag on the body's empty space
+                        // or its text is caught here (behind what the body holds, which
+                        // still gets its own drags) instead of reaching the window's move.
+                        let body = egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), child.cursor().top()),
+                            rect.max,
+                        );
+                        child.interact(
+                            body,
+                            child.id().with(("float_body", p)),
+                            egui::Sense::drag(),
+                        );
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 bottom: 8,

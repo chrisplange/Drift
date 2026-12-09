@@ -18,6 +18,31 @@ fn line_width(t: &SketchText, line: &str) -> f64 {
     drift_draft::outline::styled_line_width(line.trim_end(), &t.font, t.bold, t.height)
 }
 
+/// A text aligned to another side, staying where it is: its anchor moves to the new side
+/// of the first line (or of its wrap width).
+fn realigned(t: &SketchText, align: TextAlign) -> SketchText {
+    let width =
+        drift_draft::outline::styled_paragraph_lines(&t.text, &t.font, t.bold, t.height, t.wrap)
+            .first()
+            .map_or(0.0, |line| line_width(t, line));
+    let span = t.wrap.unwrap_or(width);
+    let along = DVec2::from_angle(t.angle.to_radians());
+    SketchText {
+        at: t.at + along * span * (align.factor() - t.align.factor()),
+        align,
+        ..t.clone()
+    }
+}
+
+/// What one field of the Inspector does to each picked thing.
+pub(crate) type Change<T> = Box<dyn Fn(&mut T)>;
+
+/// The one value all of `values` share, or `None` when they differ (or there are none).
+pub(crate) fn shared<T: PartialEq + Clone>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
+}
+
 /// The field a text on the canvas is typed through.
 fn text_field(words: &mut String, id: egui::Id) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(words)
@@ -621,16 +646,8 @@ impl DriftApp {
                 .map(|a| (*a, theme::us(a.label())))
                 .collect();
             if let Some(align) = theme::segmented(ui, t.align, &options) {
-                // The text stays where it is: its anchor moves to the new side of the
-                // first line.
-                let width = drift_draft::outline::styled_paragraph_lines(
-                    &t.text, &t.font, t.bold, t.height, t.wrap,
-                )
-                .first()
-                .map_or(0.0, |line| line_width(&t, line));
-                let span = t.wrap.unwrap_or(width);
-                let along = DVec2::from_angle(t.angle.to_radians());
-                edited.at = t.at + along * span * (align.factor() - t.align.factor());
+                let moved = realigned(&t, align);
+                edited.at = moved.at;
                 edited.align = align;
             }
         });
@@ -718,8 +735,15 @@ impl DriftApp {
                 .color(crate::theme::amber(ui.visuals().dark_mode)),
             );
         }
-        if edited != t {
-            self.drawing.editor.update_text(id, |x| *x = edited);
+        if edited != t
+            && self
+                .drawing
+                .editor
+                .set_texts(&[id], |x| *x = edited.clone())
+        {
+            // A value dragged or typed is one undo step.
+            let key = format!("texts {}", id.0);
+            self.commit_typing("Edit text", Some(&key));
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -738,5 +762,148 @@ impl DriftApp {
             self.drawing.editor.remove_text(id);
         }
         true
+    }
+}
+
+impl DriftApp {
+    /// With several texts picked (alone or with other things): their size, angle, align,
+    /// spacing, font and type, set on all of them at once. A value they don't share reads
+    /// Mixed; setting it sets it on each, and leaves their other values as they are. One
+    /// change (a drag included) is one undo step.
+    pub(crate) fn multi_text_section(&mut self, ui: &mut egui::Ui) {
+        let ed = &self.drawing.editor;
+        let mut ids: Vec<drift_core::TextId> = ed.selected_texts.iter().copied().collect();
+        ids.sort_by_key(|id| id.0);
+        let texts: Vec<SketchText> = ids
+            .iter()
+            .filter_map(|id| ed.doc.text(*id).cloned())
+            .collect();
+        if texts.len() < 2 {
+            return;
+        }
+        let units = ed.doc.units();
+        let unit = units.length.mm_per_unit();
+        let symbol = units.length.symbol();
+        let key = |field: &str| {
+            let list: Vec<String> = ids.iter().map(|id| id.0.to_string()).collect();
+            format!("texts {} {field}", list.join(","))
+        };
+        // What to do to each text, from the one field changed this frame.
+        let mut change: Option<(&str, Change<SketchText>)> = None;
+        theme::section(ui, &format!("{} texts", texts.len()));
+        let height = shared(texts.iter().map(|t| t.height));
+        theme::row(ui, "Height", |ui| {
+            let mut shown = height.unwrap_or(texts[0].height) / unit;
+            let value = egui::DragValue::new(&mut shown)
+                .speed(0.1)
+                .range(0.001..=1e6)
+                .max_decimals(4);
+            let value = match height {
+                Some(_) => value.suffix(format!(" {symbol}")),
+                None => value.custom_formatter(|_, _| "Mixed".to_owned()),
+            };
+            if crate::theme::drag(ui, value)
+                .on_hover_text("Height of capital letters, for every picked text")
+                .changed()
+            {
+                let h = shown * unit;
+                change = Some(("height", Box::new(move |t| t.height = h)));
+            }
+        });
+        let angle = shared(texts.iter().map(|t| t.angle));
+        theme::row(ui, "Angle", |ui| {
+            let mut a = angle.unwrap_or(texts[0].angle);
+            let value = egui::DragValue::new(&mut a).speed(0.5);
+            let value = match angle {
+                Some(_) => value.suffix("°"),
+                None => value.custom_formatter(|_, _| "Mixed".to_owned()),
+            };
+            if crate::theme::drag(ui, value).changed() {
+                let a = a.rem_euclid(360.0);
+                change = Some(("angle", Box::new(move |t| t.angle = a)));
+            }
+        });
+        if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
+            let a = 90.0 * k as f64;
+            change = Some(("angle", Box::new(move |t| t.angle = a)));
+        }
+        let align = shared(texts.iter().map(|t| t.align));
+        theme::row(ui, "Align", |ui| {
+            let options: Vec<(Option<TextAlign>, &str)> = TextAlign::ALL
+                .iter()
+                .map(|a| (Some(*a), theme::us(a.label())))
+                .collect();
+            if let Some(Some(a)) = theme::segmented(ui, align, &options) {
+                // Each stays where it is: its anchor moves to the new side.
+                change = Some(("align", Box::new(move |t| *t = realigned(t, a))));
+            }
+        });
+        let spacing = shared(texts.iter().map(|t| t.spacing));
+        theme::row(ui, "Spacing", |ui| {
+            let mut s = spacing.unwrap_or(texts[0].spacing);
+            let value = egui::DragValue::new(&mut s)
+                .speed(0.02)
+                .range(0.5..=10.0)
+                .max_decimals(2);
+            let value = match spacing {
+                Some(_) => value.prefix("× "),
+                None => value.custom_formatter(|_, _| "Mixed".to_owned()),
+            };
+            if crate::theme::drag(ui, value)
+                .on_hover_text("From one line to the next, in letter heights")
+                .changed()
+            {
+                change = Some(("spacing", Box::new(move |t| t.spacing = s)));
+            }
+        });
+        let font = shared(texts.iter().map(|t| t.font.clone()));
+        let mut picked = None;
+        theme::row(ui, "Font", |ui| {
+            let shown = font.as_ref().map_or("Mixed".to_owned(), |f| f.label());
+            picked = self.font_menu(ui, "multi_text_font", &shown, font.as_ref());
+        });
+        let bold = texts.iter().all(|t| t.bold);
+        let italic = texts.iter().all(|t| t.italic);
+        theme::row(ui, "Type", |ui| {
+            let mut b = bold;
+            if ui
+                .toggle_value(&mut b, egui::RichText::new("B").strong())
+                .on_hover_text("Bold, for every picked text")
+                .changed()
+            {
+                change = Some(("bold", Box::new(move |t| t.bold = b)));
+            }
+            let mut i = italic;
+            if ui
+                .toggle_value(&mut i, egui::RichText::new("I").italics())
+                .on_hover_text("Italic, for every picked text")
+                .changed()
+            {
+                change = Some(("italic", Box::new(move |t| t.italic = i)));
+            }
+        });
+        match picked {
+            Some(FontPick::BuiltIn(f)) => {
+                change = Some(("font", Box::new(move |t| t.font = f.clone())));
+            }
+            Some(FontPick::Family(family)) => {
+                // Kept in the drawing where its licence and size allow, so it travels.
+                if let Err(why) = self.drawing.editor.embed_font(&family)
+                    && drift_platform::fonts::load(&family).is_some()
+                {
+                    let now = ui.input(|i| i.time);
+                    self.set_status(why, false, now);
+                }
+                let f = TextFont::System(family);
+                change = Some(("font", Box::new(move |t| t.font = f.clone())));
+            }
+            Some(FontPick::AddFile) => self.pick_file(crate::app::document::Picking::Font),
+            Some(FontPick::Standard) | None => {}
+        }
+        if let Some((field, f)) = change
+            && self.drawing.editor.set_texts(&ids, f)
+        {
+            self.commit_typing("Edit texts", Some(&key(field)));
+        }
     }
 }

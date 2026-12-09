@@ -353,3 +353,30 @@ fn a_fit_already_shown_is_made_again_when_the_window_resizes() {
         camera.scale
     );
 }
+
+#[test]
+fn a_floating_panel_moves_by_its_header_only() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut()
+        .layout
+        .move_to(Panel::Inspector, Place::Float, None);
+    h.run_steps(3);
+    let (_, was) = h.state().floating_rects(Panel::Inspector).unwrap();
+    let header = h.state().header_rect(Panel::Inspector).unwrap();
+    // A drag on the body's empty space leaves the window where it is.
+    let body = egui::pos2(was.center().x, (header.bottom() + was.bottom()) / 2.0);
+    drag_steps(&mut h, body, body + egui::vec2(-200.0, 60.0), 8, None);
+    let (_, now) = h.state().floating_rects(Panel::Inspector).unwrap();
+    assert!(
+        (now.min - was.min).length() < 1.0,
+        "moved by its body: {now:?}"
+    );
+    // Its header still moves it.
+    let from = header.left_center() + egui::vec2(60.0, 0.0);
+    drag_steps(&mut h, from, from + egui::vec2(-200.0, 60.0), 8, None);
+    let (_, moved) = h.state().floating_rects(Panel::Inspector).unwrap();
+    assert!(
+        (moved.min - was.min).length() > 100.0,
+        "not moved by its header"
+    );
+}

@@ -186,6 +186,27 @@ impl Editor {
         self.commit("Edit text");
     }
 
+    /// Change several texts the same way, in the open step (begun here if any changes): the
+    /// caller commits it, so they undo together. Returns whether any changed.
+    pub fn set_texts(&mut self, ids: &[TextId], f: impl Fn(&mut SketchText)) -> bool {
+        let mut changed = false;
+        for &id in ids {
+            let Some(mut t) = self.doc.text(id).cloned() else {
+                continue;
+            };
+            f(&mut t);
+            if self.doc.text(id) == Some(&t) {
+                continue;
+            }
+            if !self.doc.in_transaction() {
+                self.doc.begin();
+            }
+            changed = true;
+            self.doc.set_text(id, t);
+        }
+        changed
+    }
+
     /// Type into a text; `continuing` folds the change into the previous undo step.
     pub fn type_text(&mut self, id: TextId, words: &str, continuing: bool) {
         let Some(mut t) = self.doc.text(id).cloned() else {

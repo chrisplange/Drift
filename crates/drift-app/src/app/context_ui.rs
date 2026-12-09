@@ -638,19 +638,13 @@ impl DriftApp {
                 }
             }
             ToolKind::Text => {
-                // A paper height (always mm, as the drafting sizes), at the drawing scale.
+                // A paper height (in the drawing's text-size unit), at the drawing scale.
                 caption(ui, "Height");
                 let style = self.drawing.editor.doc.draft_style();
                 let set = self.drawing.editor.prefs.text_height;
                 let mut paper = if set > 0.0 { set } else { style.text_height };
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut paper)
-                            .speed(0.05)
-                            .range(0.1..=100.0)
-                            .max_decimals(3)
-                            .suffix(" mm"),
-                    )
+                let unit = units.text_size_unit();
+                if crate::theme::text_size(ui, 72.0, &mut paper, unit, 0.1..=100.0, false)
                     .on_hover_text(
                         "Cap height of new text on paper; in the model it is this at the \
                          drawing scale",

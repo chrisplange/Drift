@@ -153,6 +153,17 @@ impl DriftApp {
                 crate::theme::drag(ui, egui::DragValue::new(&mut units.decimals).range(0..=8));
             });
         }
+        crate::theme::row(ui, "Text sizes", |ui| {
+            let options = drift_core::TextSizeUnit::ALL.map(|u| (u, u.symbol()));
+            if let Some(u) = crate::theme::segmented(ui, units.text_size_unit(), &options) {
+                units.text_size = Some(u);
+            }
+        })
+        .response
+        .on_hover_text(
+            "What paper text sizes are shown in: the drafting text height, notes and the \
+             Text tool. Any of them can be typed whatever this is",
+        );
         crate::theme::row(ui, "Angles", |ui| {
             crate::theme::drag(
                 ui,

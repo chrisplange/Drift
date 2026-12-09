@@ -1657,15 +1657,30 @@ impl DriftApp {
                 Some(_) => value.suffix(" mm"),
                 None => value.custom_formatter(|_, _| "Mixed".to_owned()),
             };
-            if crate::theme::drag(ui, value)
+            // The field leaves room for the reset button beside it, so the row (and the
+            // dock) doesn't grow wider.
+            let reset = size != Some(None);
+            let room = if reset {
+                let label = egui::WidgetText::from("Style").into_galley(
+                    ui,
+                    None,
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                );
+                label.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+            let width = (ui.available_width() - room).max(40.0);
+            if crate::theme::drag_sized(ui, width, value)
                 .on_hover_text("Text height on paper, for every picked note")
                 .changed()
             {
                 change = Some(("size", Box::new(move |s| s.height = Some(h))));
             }
-            if size != Some(None)
+            if reset
                 && ui
-                    .small_button("Style")
+                    .button("Style")
                     .on_hover_text("Back to the drafting style's text height")
                     .clicked()
             {

@@ -245,3 +245,60 @@ fn typing_after_an_undo_starts_a_new_step() {
     // The undo of A3 leaves B2: it didn't fold into B's step.
     assert_eq!((name(&h, a), name(&h, b)), ("A".into(), "B2".into()));
 }
+
+/// The right edge of the mixed Inspector's hint: as wide as the dock lets it be.
+fn hint_right(h: &Harness<'_, DriftApp>) -> f32 {
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all(egui_kittest::kittest::by().role(Role::Label))
+        .find(|n| {
+            n.accesskit_node()
+                .value()
+                .is_some_and(|v| v.starts_with("Delete, Move (G)"))
+        })
+        .expect("the mixed Inspector's hint")
+        .rect()
+        .right()
+}
+
+#[test]
+fn several_notes_dont_widen_the_inspector() {
+    let Some(mut h) = inspector() else { return };
+    two_texts(&mut h);
+    let texts = hint_right(&h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ids: Vec<_> = [Some(3.0), Some(4.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, height)| {
+            let note = Annotation::Note {
+                text: "NOTE".into(),
+                at: DVec2::new(60.0, 20.0 * i as f64),
+                leaders: Vec::new(),
+                style: NoteStyle {
+                    height,
+                    ..NoteStyle::default()
+                },
+            };
+            ed.doc.add_annotation(note).unwrap()
+        })
+        .collect();
+    ed.commit("Notes");
+    ed.selected_texts.clear();
+    ed.selected_annotation = Some(ids[0]);
+    ed.annotation_picks = ids
+        .iter()
+        .map(|id| drift_core::AnnotationRef::Annotation(*id))
+        .collect();
+    for _ in 0..4 {
+        h.run();
+    }
+    // The size field and its reset button share the row, as wide as the texts' rows.
+    let style = h.get_by_label("Style").rect();
+    assert!(
+        style.right() <= texts + 0.5,
+        "{} past {texts}",
+        style.right()
+    );
+    assert!((hint_right(&h) - texts).abs() < 0.5, "the dock grew");
+}

@@ -17,9 +17,6 @@ AppVersion={#AppVersion}
 AppVerName=Drift {#AppVersion}
 AppPublisher=Drift
 AppPublisherURL=https://drift-website-c9y.pages.dev/
-; The end-user licence agreement, which the installer asks the user to accept. A silent
-; install (the in-app updater) accepts it without the page.
-LicenseFile=..\..\LICENSE.md
 DefaultDirName={autopf}\Drift
 DisableProgramGroupPage=yes
 DisableDirPage=auto
@@ -51,7 +48,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\target\release\drift.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\drift-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

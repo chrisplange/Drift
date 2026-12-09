@@ -12,10 +12,7 @@ fn main() {
             .set("ProductName", "Drift")
             .set("FileDescription", "Drift")
             .set("CompanyName", "Drift")
-            .set(
-                "LegalCopyright",
-                "Copyright 2026 Christopher Lange. All rights reserved.",
-            )
+            .set("LegalCopyright", "Copyright 2026 Christopher Lange")
             .set("OriginalFilename", "drift.exe");
         // Without the Windows SDK's resource compiler the app still builds, just without
         // an icon of its own.

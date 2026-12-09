@@ -83,17 +83,18 @@ study and benchmark against.
 
 ### 2.1 Licence
 
-Drift is **closed source and proprietary** (copyright Christopher Lange), to become a paid app
-(decided 2026-10-19). `LICENSE.md` is an end-user licence agreement, still a DRAFT awaiting
-legal review; packaging refuses to release while it says DRAFT. Betas up to 1.5 shipped under
-FSL-1.1-ALv2. Releases, public issues and the roadmap live in `chrisplange/drift-releases`.
-- Every dependency must stay compatible with closed distribution (all permissive or MPL with
-  its file-level duties; `cargo-deny` checks).
-- We cannot copy or port GPL code (SolveSpace). We can still implement the same *algorithms*
-  from papers and documentation, which are not copyrightable.
+Drift is open source under **MIT OR Apache-2.0** (copyright Christopher Lange; decided
+2026-12-09, after the closed-source move of 2026-10-19 was reversed on 2026-12-02). Earlier
+versions keep their licence: MIT OR Apache-2.0 up to alpha 7, FSL-1.1-ALv2 to beta 1.5, a
+draft EULA for betas 1.6 to 1.9. Releases, public issues and the roadmap live in
+`chrisplange/drift-releases`.
+- Every dependency must stay compatible with permissive distribution (all permissive, or MPL
+  with its file-level duties; `cargo-deny` checks).
+- We cannot copy or port GPL code (SolveSpace) into the permissive crates. We can still
+  implement the same *algorithms* from papers and documentation, which are not copyrightable.
 
-Repo hygiene: `LICENSE.md`, `CONTRIBUTING.md`, issue templates, and `cargo-deny` in CI for
-licence and advisory checks.
+Repo hygiene: `LICENSE-MIT`, `LICENSE-APACHE`, `CONTRIBUTING.md`, issue templates, and
+`cargo-deny` in CI for licence and advisory checks.
 
 ---
 

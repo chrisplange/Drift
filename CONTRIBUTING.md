@@ -46,6 +46,5 @@ graphics adapter.
 
 ## Licence
 
-Drift is proprietary software, released to its users under the [Drift End-User Licence
-Agreement](LICENSE.md), as described in the [README](README.md#licence). The repository is
-private and takes no outside contributions.
+By contributing, you agree that your contributions will be dual licensed under the MIT and
+Apache-2.0 licences, as described in the [README](README.md#licence).

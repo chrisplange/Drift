@@ -1138,10 +1138,7 @@ impl Editor {
                 return Some(false);
             }
         }
-        let mut slid = false;
-        for o in &moved.slides {
-            slid |= self.slide_opening_along(*o, delta);
-        }
+        let slid = self.slide_openings_by(&moved.slides, delta);
         if !others && !slid {
             self.doc.rollback();
             self.sync();

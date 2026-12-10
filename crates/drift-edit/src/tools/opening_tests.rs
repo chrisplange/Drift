@@ -1325,6 +1325,89 @@ fn nudging_two_doors_slides_each_along_its_wall() {
     assert_wall_whole(&ed, w, "nudged");
 }
 
+/// Two doors picked on one segment, close together: a nudge or a G move along it slides both
+/// the whole way, keeping the gap between them, whichever way it goes and whichever door was
+/// made first (the door ahead slides first, so the one behind never stops against it).
+#[test]
+fn nudging_two_doors_on_one_wall_slides_both() {
+    for (made, along, way) in [[1000.0, 2200.0], [2200.0, 1000.0]]
+        .into_iter()
+        .flat_map(|m| [300.0_f64, -300.0].map(move |a| (m, a)))
+        .flat_map(|(m, a)| ["nudge", "grab"].map(move |w| (m, a, w)))
+    {
+        let mut ed = editor();
+        let w = run(
+            &mut ed,
+            &[
+                v(0.0, 0.0),
+                v(4000.0, 0.0),
+                v(4000.0, 3000.0),
+                v(0.0, 3000.0),
+                v(0.0, 0.0),
+            ],
+        );
+        let doors: Vec<OpeningId> = made
+            .iter()
+            .map(|x| place(&mut ed, v(*x, 0.0)).unwrap())
+            .collect();
+        let before: Vec<(f64, f64)> = doors.iter().map(|o| span(&ed, *o)).collect();
+        let gap = |s: &[(f64, f64)]| (s[0].0 - s[1].1).max(s[1].0 - s[0].1);
+        assert!(gap(&before) < along.abs(), "{before:?}");
+        ed.selection.clear();
+        for o in &doors {
+            ed.selection.extend(box_picked_door(&ed, w, *o));
+        }
+        let what = format!("made at {made:?}, {way} by {along}");
+        assert_eq!(ed.opening_moved_alone(), None, "{what}");
+        assert!(ed.moves_only_openings(), "{what}");
+        if way == "nudge" {
+            assert_eq!(ed.nudge(v(along, 0.0)), Some(true), "{what}");
+        } else {
+            let from = v(made[0], 0.0);
+            let mut tool = ToolKind::Select.create();
+            g_move(&mut ed, tool.as_mut(), from, from + v(along, -800.0));
+        }
+        let after: Vec<(f64, f64)> = doors.iter().map(|o| span(&ed, *o)).collect();
+        for (b, a) in before.iter().zip(&after) {
+            assert!(
+                (a.0 - b.0 - along).abs() < 1e-6,
+                "{what}: {before:?} -> {after:?}"
+            );
+        }
+        assert!((gap(&after) - gap(&before)).abs() < 1e-6, "{what}");
+        assert_eq!(jambs(&ed, w), 4, "{what}");
+        assert_wall_whole(&ed, w, &what);
+    }
+}
+
+/// A door picked with a text: the selection is more than openings, and a nudge moves the
+/// text by the whole of it and slides the door by as much as runs along its wall.
+#[test]
+fn nudging_a_door_with_a_text_moves_both() {
+    let (mut ed, w, o) = room_with_door();
+    let t = ed.add_text(drift_core::SketchText::new(
+        "Hall",
+        v(2000.0, 1500.0),
+        100.0,
+    ));
+    ed.selected_texts.clear();
+    ed.selection = box_picked_door(&ed, w, o);
+    assert!(ed.moves_only_openings());
+    ed.selected_texts.insert(t);
+    assert!(!ed.moves_only_openings());
+    let (u0, _) = span(&ed, o);
+    let at = ed.doc.text(t).unwrap().at;
+    assert_eq!(ed.nudge(v(300.0, -100.0)), Some(true));
+    let (u1, _) = span(&ed, o);
+    assert!((u1 - u0 - 300.0).abs() < 1e-6, "{u0} -> {u1}");
+    let now = ed.doc.text(t).unwrap().at;
+    assert!(
+        now.distance(at + v(300.0, -100.0)) < 1e-6,
+        "{at:?} -> {now:?}"
+    );
+    assert_wall_whole(&ed, w, "nudged");
+}
+
 /// A wall nudged with its door picked too carries the door where it is along it.
 #[test]
 fn nudging_a_wall_and_its_door_keeps_the_doors_place() {

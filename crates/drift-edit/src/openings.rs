@@ -280,6 +280,21 @@ impl Editor {
         }
     }
 
+    /// Whether a move of the selection only slides openings picked without their walls:
+    /// nothing else picked (curves, block copies, texts) moves. A nudge such openings can't
+    /// take is refused for want of room along the wall, not for relations.
+    pub fn moves_only_openings(&self) -> bool {
+        if !self.doc.has_openings() || self.selection.is_empty() {
+            return false;
+        }
+        let picks: Vec<EntityId> = self.selection.iter().copied().collect();
+        let moved = self.movable_ids(&picks);
+        !moved.slides.is_empty()
+            && moved.ids.is_empty()
+            && self.picked_instances().is_empty()
+            && self.riders().is_empty()
+    }
+
     /// Whether an opening is picked without its wall. Such an opening doesn't copy to the
     /// clipboard (its wall makes it), so a cut refuses it.
     pub fn openings_picked_alone(&self) -> bool {
@@ -341,11 +356,43 @@ impl Editor {
     }
 
     /// Slide openings to where a move by `offset` from where their slides began takes
-    /// them (see [`slide_moved`](Self::slide_moved)).
-    pub(crate) fn slide_openings(&mut self, slides: &[Slide], offset: DVec2) {
-        for s in slides {
-            self.slide_moved(s, offset);
+    /// them (see [`slide_moved`](Self::slide_moved)). Openings on one segment go leading
+    /// one first, so one still in its old place never blocks another. Whether any moved.
+    pub(crate) fn slide_openings(&mut self, slides: &[Slide], offset: DVec2) -> bool {
+        let mut order: Vec<(Slide, (WallId, u16, f64))> = slides
+            .iter()
+            .filter_map(|s| Some((*s, self.slide_order(s, offset)?)))
+            .collect();
+        order.sort_by(|(_, x), (_, y)| (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2)));
+        let mut slid = false;
+        for (s, _) in &order {
+            slid |= self.slide_moved(s, offset);
         }
+        slid
+    }
+
+    /// Where a slide comes in the order [`slide_openings`](Self::slide_openings) slides in:
+    /// by its wall and segment, then the one furthest along the way it goes first.
+    fn slide_order(&self, slide: &Slide, offset: DVec2) -> Option<(WallId, u16, f64)> {
+        let op = self.doc.opening(slide.opening)?;
+        let host = self.opening_host(op.wall, op.seg)?;
+        let along = host.seg.param(slide.at + offset) - host.seg.param(slide.at);
+        let now = self
+            .opening_span(slide.opening)
+            .map_or(slide.u0, |(u0, _)| u0);
+        let to = slide.u0 + along;
+        Some((op.wall, op.seg, if to >= now { -now } else { now }))
+    }
+
+    /// Slide openings along their walls by as much of `delta` as runs along each, inside
+    /// the open transaction (see [`slide_openings`](Self::slide_openings)). Whether any
+    /// moved.
+    pub(crate) fn slide_openings_by(&mut self, openings: &[OpeningId], delta: DVec2) -> bool {
+        let slides: Vec<Slide> = openings
+            .iter()
+            .filter_map(|o| self.slide_start(*o))
+            .collect();
+        self.slide_openings(&slides, delta)
     }
 
     /// Copies of openings picked without their wall, inside the open transaction: each in

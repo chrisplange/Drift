@@ -1063,3 +1063,179 @@ fn the_rule_reads_code_and_not_tests_or_comments() {
     assert!(only_tests("drift-app/src/ui_tests/smoke/walls.rs"));
     assert!(!only_tests("drift-edit/src/tools/wall.rs"));
 }
+
+/// The relation offered as `label`, as it would be applied.
+fn relation(ed: &Editor, label: &str) -> Option<Vec<Constraint>> {
+    let options = ed.relation_options();
+    options
+        .into_iter()
+        .find(|o| o.label == label)
+        .map(|o| o.constraints)
+}
+
+/// The curves the drawing's relations are on.
+fn related(ed: &Editor) -> BTreeSet<EntityId> {
+    let all = ed.doc.constraints().flat_map(|(_, c)| c.entities());
+    all.filter(|e| ed.doc.get(*e).is_some_and(|e| !e.kind.is_point()))
+        .collect()
+}
+
+/// #589: a relation on a wall picked by a click is on the segment clicked, not every
+/// segment of its run.
+#[test]
+fn a_clicked_walls_relations_are_its_segments() {
+    for at in [FACE, POCHE, CENTRE] {
+        let (mut ed, l, ..) = l_and_t();
+        click(&mut ed, at, PLAIN);
+        assert_eq!(
+            ed.selection,
+            ed.wall_pick_set(l),
+            "{at}: the wall is picked whole"
+        );
+        let seg = ed.wall_curves(l)[1];
+        assert_eq!(*ed.constraint_picks(), [seg].into(), "{at}");
+        let labels: Vec<_> = ed.relation_options().iter().map(|o| o.label).collect();
+        for two in ["Parallel", "Perpendicular", "Collinear", "Equal"] {
+            assert!(
+                !labels.contains(&two),
+                "{at}: {two} offered for one segment"
+            );
+        }
+        let vertical = relation(&ed, "Vertical").expect("Vertical offered");
+        assert_eq!(vertical, vec![Constraint::Vertical { line: seg }], "{at}");
+        ed.add_picked_constraints("Vertical", &vertical)
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(related(&ed), [seg].into(), "{at}");
+        // Fix pins that segment's points only.
+        let fix = relation(&ed, "Fix").expect("Fix offered");
+        let pinned: BTreeSet<_> = fix.iter().flat_map(|c| c.entities()).collect();
+        let points: BTreeSet<_> = ed.doc.defining_points([seg]).into_iter().collect();
+        assert_eq!(pinned, points, "{at}");
+        // Its temporary dimensions' segment is the same one, and so is its Length.
+        assert_eq!(ed.picked_seg(), Some((l, 1)));
+        let dims: Vec<_> = ed.dimension_options().iter().map(|o| o.label).collect();
+        assert_eq!(dims, ["Length"], "{at}");
+    }
+}
+
+/// A wall picked whole by a box keeps today's relations: on every segment.
+#[test]
+fn a_boxed_walls_relations_are_on_its_run() {
+    let (mut ed, l, ..) = l_and_t();
+    let mut tool = ToolKind::Select.create();
+    let corners = [v(-500.0, 3500.0), v(4500.0, -2500.0)].map(|at| Pointer::new(at, 5.0));
+    tool.handle(Input::DragStart(corners[0], PLAIN), &mut ed);
+    tool.handle(Input::Drag(corners[1]), &mut ed);
+    tool.handle(Input::DragEnd(corners[1], PLAIN), &mut ed);
+    ed.sync();
+    assert!(ed.selected_walls().contains(&l));
+    assert!(ed.picked_segs().is_empty());
+    assert_eq!(*ed.constraint_picks(), ed.selection);
+    // Fix pins every segment's points.
+    let fix = relation(&ed, "Fix").expect("Fix offered");
+    let pinned: BTreeSet<_> = fix.iter().flat_map(|c| c.entities()).collect();
+    for point in ed.doc.defining_points(ed.wall_curves(l)) {
+        assert!(pinned.contains(&point));
+    }
+}
+
+/// Segments of two walls, clicked and Shift-clicked: a relation between them is between
+/// those two segments.
+#[test]
+fn a_relation_between_two_clicked_walls_is_between_their_segments() {
+    for (first, second) in [(FACE, v(2050.0, -1500.0)), (POCHE, v(2025.0, -1500.0))] {
+        let (mut ed, l, t, _) = l_and_t();
+        click(&mut ed, first, PLAIN);
+        click(&mut ed, second, SHIFT);
+        assert_eq!(ed.picked_segs(), [(l, 1), (t, 0)], "{first}");
+        assert_eq!(ed.picked_seg(), Some((t, 0)), "the last clicked");
+        let (a, b) = (ed.wall_curves(l)[1], ed.wall_curves(t)[0]);
+        assert_eq!(*ed.constraint_picks(), [a, b].into(), "{first}");
+        let parallel = relation(&ed, "Parallel").expect("Parallel offered");
+        let on: BTreeSet<_> = parallel.iter().flat_map(|c| c.entities()).collect();
+        assert_eq!(on, [a, b].into(), "{first}");
+        ed.add_picked_constraints("Parallel", &parallel)
+            .unwrap_or_else(|e| panic!("{first}: {e:?}"));
+        assert_eq!(related(&ed), [a, b].into(), "{first}");
+        // Ctrl-click the second wall away: the first's segment stays.
+        click(&mut ed, second, CTRL);
+        assert_eq!(ed.picked_segs(), [(l, 1)]);
+        assert_eq!(*ed.constraint_picks(), [a].into());
+        // Shift-click the first wall's other segment: it takes the place of the first.
+        click(&mut ed, v(1000.0, 50.0), SHIFT);
+        assert_eq!(ed.picked_segs(), [(l, 0)]);
+    }
+}
+
+/// Shown centrelines: a click on one still picks and relates that curve alone.
+#[test]
+fn a_shown_centrelines_relations_are_its_own() {
+    let (mut ed, l, ..) = l_and_t();
+    ed.show_centrelines = true;
+    click(&mut ed, CENTRE, PLAIN);
+    let seg = ed.wall_curves(l)[1];
+    assert_eq!(*ed.constraint_picks(), [seg].into());
+    let vertical = relation(&ed, "Vertical").expect("Vertical offered");
+    assert_eq!(vertical, vec![Constraint::Vertical { line: seg }]);
+}
+
+/// Select All, Select Layer and Tab pick walls with no segment clicked: they stay whole.
+#[test]
+fn select_all_layer_and_chain_forget_the_segments_clicked() {
+    for how in ["all", "layer", "chain"] {
+        let (mut ed, l, ..) = l_and_t();
+        click(&mut ed, FACE, PLAIN);
+        assert_eq!(ed.picked_segs(), [(l, 1)], "{how}");
+        match how {
+            "all" => ed.select_all(),
+            "layer" => {
+                let layer = ed.doc.get(ed.wall_curves(l)[0]).unwrap().layer;
+                ed.select_layer(layer);
+            }
+            _ => {
+                ed.hovered = None;
+                ed.select_chain();
+            }
+        }
+        ed.sync();
+        assert!(ed.picked_segs().is_empty(), "{how}");
+        for c in ed.wall_curves(l) {
+            assert!(ed.constraint_picks().contains(&c), "{how}");
+        }
+    }
+}
+
+/// The relations listed (and cleared) on a clicked wall are its clicked segment's.
+#[test]
+fn a_clicked_walls_listed_relations_are_its_segments() {
+    let (mut ed, l, ..) = l_and_t();
+    let [first, second] = [0, 1].map(|k| ed.wall_curves(l)[k]);
+    ed.doc.begin();
+    let h = ed
+        .doc
+        .add_constraint(Constraint::Horizontal { line: first })
+        .unwrap();
+    let vc = ed
+        .doc
+        .add_constraint(Constraint::Vertical { line: second })
+        .unwrap();
+    ed.commit("Relations");
+    click(&mut ed, FACE, PLAIN);
+    let (relations, _) = ed.selection_constraints();
+    assert!(relations.contains(&vc));
+    assert!(!relations.contains(&h), "the other segment's");
+}
+
+/// Shift in the poché on another segment of the active wall makes that segment active.
+#[test]
+fn shift_in_the_poche_moves_the_active_segment() {
+    let (mut ed, l, ..) = l_and_t();
+    click(&mut ed, POCHE, PLAIN);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[1]));
+    click(&mut ed, v(1000.0, 25.0), SHIFT);
+    assert_eq!(ed.picked_segs(), [(l, 0)]);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[0]));
+    // A plain face click makes its segment active too.
+    click(&mut ed, FACE, PLAIN);
+    assert_eq!(ed.active(), Some(ed.wall_curves(l)[1]));
+}

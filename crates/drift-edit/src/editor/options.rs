@@ -12,7 +12,8 @@ pub struct ConstraintOption {
 impl Editor {
     /// Relations that fit the current selection.
     pub fn relation_options(&self) -> Vec<ConstraintOption> {
-        let sel = self.classify_selection();
+        let picks = self.constraint_picks();
+        let sel = self.classify(&picks);
         let mut out = Vec::new();
         let opt = |label, constraints: Vec<Constraint>| ConstraintOption { label, constraints };
         if let ([point], [line], [], []) | ([point], [], [], [line]) = (
@@ -202,8 +203,8 @@ impl Editor {
         }
         // A relation that already holds across the whole selection isn't offered again.
         out.retain(|o| !o.constraints.is_empty());
-        if !self.selection.is_empty() {
-            let fixes = self.fix_constraints();
+        if !picks.is_empty() {
+            let fixes = self.fix_constraints(&picks);
             if !fixes.is_empty() {
                 out.push(opt("Fix", fixes));
             }
@@ -315,7 +316,10 @@ impl Editor {
     /// What the active element means for a relation between what is picked, for the hint
     /// under the relation options (#333): none while fewer than two things are picked.
     pub fn active_hint(&self) -> Option<&'static str> {
-        if self.selection.len() + self.selected_midpoints.len() < 2 {
+        // (Counted first on the selection: a clicked wall's other segments only lower it.)
+        if self.selection.len() + self.selected_midpoints.len() < 2
+            || self.constraint_picks().len() + self.selected_midpoints.len() < 2
+        {
             return None;
         }
         Some(if self.active().is_some() {
@@ -431,15 +435,16 @@ impl Editor {
         out
     }
 
-    /// Fix constraints that pin the selection where it is.
-    pub(super) fn fix_constraints(&self) -> Vec<Constraint> {
+    /// Fix constraints that pin `picks` where they are (see
+    /// [`constraint_picks`](Self::constraint_picks)).
+    pub(super) fn fix_constraints(&self, picks: &BTreeSet<EntityId>) -> Vec<Constraint> {
         let mut out = Vec::new();
-        for point in self.doc.defining_points(self.selection.iter().copied()) {
+        for point in self.doc.defining_points(picks.iter().copied()) {
             if let Ok(at) = self.doc.point(point) {
                 out.push(Constraint::Fix { point, at });
             }
         }
-        for id in &self.selection {
+        for id in picks.iter() {
             if let Some(EntityKind::Circle { radius, .. }) = self.doc.get(*id).map(|e| e.kind) {
                 out.push(Constraint::FixRadius { curve: *id, radius });
             }
@@ -447,12 +452,18 @@ impl Editor {
         out
     }
 
+    /// The picks relations and dimensions are offered for, by kind (a wall picked by a
+    /// click, its segment clicked: see [`constraint_picks`](Self::constraint_picks)).
     pub(super) fn classify_selection(&self) -> SelectionKinds {
+        self.classify(&self.constraint_picks())
+    }
+
+    fn classify(&self, picks: &BTreeSet<EntityId>) -> SelectionKinds {
         let mut kinds = SelectionKinds {
             midpoints: self.selected_midpoints.iter().copied().collect(),
             ..Default::default()
         };
-        for id in &self.selection {
+        for id in picks {
             match self.doc.get(*id).map(|e| e.kind) {
                 Some(EntityKind::Point(_)) => kinds.points.push(*id),
                 Some(EntityKind::Line { .. }) => kinds.lines.push(*id),

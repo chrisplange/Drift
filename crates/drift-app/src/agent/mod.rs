@@ -86,10 +86,12 @@ pub enum LiveChange {
         path: Option<PathBuf>,
         meta: drift_io::Metadata,
     },
-    /// The drawing was written to `path`.
+    /// The drawing was written to `path`, as it was at `revision` (taken when it was saved,
+    /// so a later change in the same call still reads as unsaved, #596).
     Saved {
         path: PathBuf,
         meta: drift_io::Metadata,
+        revision: u64,
     },
 }
 
@@ -210,6 +212,15 @@ impl Session {
         let mut image = None;
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
+        // A misspelled argument is refused, not quietly ignored (#602). (Checked here and
+        // for each call in a batch: Drift script's own calls are its to make.)
+        if let Err(e) = schema::check(name, args) {
+            return ToolOutput {
+                json: json!({ "error": e }),
+                image: None,
+                is_error: true,
+            };
+        }
         if name == "run_script" {
             return script::call(self, args);
         }
@@ -389,7 +400,8 @@ impl Session {
                 .ok_or(format!("calls[{i}] needs a `tool`"))?;
             let empty = json!({});
             let args = call.get("args").unwrap_or(&empty);
-            match self.run_call(tool, args, image) {
+            let checked = schema::check(tool, args).and_then(|()| self.run_call(tool, args, image));
+            match checked {
                 Ok(v) => results.push(json!({ "tool": tool, "result": v })),
                 Err(e) => return Err(format!("calls[{i}] ({tool}): {e}")),
             }
@@ -398,12 +410,21 @@ impl Session {
     }
 
     /// One call within a batch or a script (which can't nest, or start another drawing).
+    /// Nor can it save: a file written part way through would keep what a later failure
+    /// undoes (#596). (An export inside one is written as it is then, and isn't undone.)
     fn run_call(&mut self, tool: &str, args: &Value, image: &mut Option<Vec<u8>>) -> Res {
         if matches!(
             tool,
             "batch" | "run_script" | "undo" | "redo" | "new_drawing" | "open_drawing"
         ) {
             return Err(format!("`{tool}` can't be used inside a batch or a script"));
+        }
+        if tool == "save_drawing" {
+            return Err(
+                "`save_drawing` can't be used inside a batch or a script: save after it, once \
+                 it has succeeded"
+                    .into(),
+            );
         }
         let mut v = self.dispatch(tool, args, image)?;
         if let Some(o) = v.as_object_mut() {

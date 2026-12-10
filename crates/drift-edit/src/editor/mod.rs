@@ -221,8 +221,9 @@ pub struct Editor {
     /// The active element: the one picked last, by a click, which a relation added between
     /// picked elements keeps (#333). Editor state, not saved; see [`active`](Self::active).
     active: Option<EntityId>,
-    /// The wall segment clicked last (see [`picked_seg`](Self::picked_seg)).
-    pub(crate) seg_pick: Option<crate::build::SegPick>,
+    /// The segment clicked of each wall picked by a click, last clicked last (see
+    /// [`picked_seg`](Self::picked_seg) and [`picked_segs`](Self::picked_segs)).
+    pub(crate) seg_pick: Vec<crate::build::SegPick>,
     pub hovered: Option<EntityId>,
     /// A curve hovered last whose centre stays shown and pickable while the pointer stays
     /// within its circle and over nothing else, on its way to the centre (#259).

@@ -2048,9 +2048,16 @@ fn click_wall_poche(ed: &mut Editor, p: &Pointer, mods: Modifiers, w: drift_core
         return;
     }
     // (Of that wall, where another's poché is as near.)
-    ed.set_picked_seg_near(w, p.raw);
+    ed.set_picked_seg_near(w, p.raw, mods.shift || mods.command);
     if mods.shift || mods.command {
         ed.selection.extend(set);
+        // Another segment of a wall that was active: that one is now.
+        let active_here = ed.active().is_some_and(|a| ed.wall_curves(w).contains(&a));
+        if active_here {
+            let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
+            let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
+            ed.set_active(curve);
+        }
     } else {
         ed.selection = set;
         clear_fills_and_region(ed);
@@ -2136,8 +2143,17 @@ fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Mo
             ed.selection.extend(set);
         }
         ed.set_active((alone || plain && centre).then_some(id));
-        if whole.is_some_and(|w| matches!(w, BuildHit::Wall { .. })) {
-            ed.set_picked_seg(whole);
+        if let Some(BuildHit::Wall { wall, seg, .. }) = whole {
+            if plain {
+                ed.set_picked_seg(whole);
+                // The segment clicked is the active one, as in the poché.
+                if !centre {
+                    let curve = ed.seg_curve(wall, seg);
+                    ed.set_active(curve);
+                }
+            } else {
+                ed.add_picked_seg(whole);
+            }
         }
     }
 }

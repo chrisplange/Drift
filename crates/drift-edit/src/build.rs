@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use drift_core::{
-    CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId, Owner, Owners, Part, Wall,
-    WallId,
+    CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId, Owner, Owners, Part, Station,
+    Wall, WallId,
 };
 
 use crate::editor::Editor;
@@ -370,6 +370,76 @@ impl Editor {
                 seg,
                 part: WallPart::Poche,
             })
+    }
+
+    /// A click at `at` on a wall's face, end or corner `id`, lowered to its centreline: the
+    /// segment's curve, and the point on it across from `at` (along the radius, on an arc).
+    /// What Trim, Extend and Split work on, as the faces follow the centreline. None for a
+    /// centreline's own curve, an opening's part, or anything that isn't a wall's.
+    pub fn lower_to_centre(&self, id: EntityId, at: DVec2) -> Option<(EntityId, DVec2)> {
+        let BuildHit::Wall { wall, seg, part } = self.build_at(id)? else {
+            return None;
+        };
+        if part == WallPart::Centre {
+            return None;
+        }
+        let curve = *self.wall_curves(wall).get(usize::from(seg))?;
+        let shape = self.doc.shape(curve)?;
+        Some((curve, shape.point_at(drift_geom::param_of(&shape, at))))
+    }
+
+    /// The centreline corner a wall's generated corner point `id` stands for: the node
+    /// between two of its own segments that a fillet or chamfer rounds. None when `id` is no
+    /// wall's corner, or its corner has none.
+    pub fn centre_corner(&self, id: EntityId) -> Option<EntityId> {
+        self.centre_corner_or(id)?.ok()
+    }
+
+    /// [`centre_corner`](Self::centre_corner), or why a wall's corner has none: it is at a
+    /// free end, between two walls, or at a tee, a crossing or an opening.
+    pub(crate) fn centre_corner_or(&self, id: EntityId) -> Option<Result<EntityId, &'static str>> {
+        let Some(BuildHit::Wall {
+            wall,
+            part: WallPart::Corner,
+            ..
+        }) = self.build_at(id)
+        else {
+            return None;
+        };
+        let w = self.doc.wall(wall)?;
+        let key = w
+            .made
+            .points
+            .iter()
+            .find(|(_, p)| **p == id)
+            .map(|(k, _)| k);
+        let node = |e: &EndKey| matches!(e.at, Station::SegStart | Station::SegEnd);
+        let ends = match key {
+            Some(CornerKey::Pair(a, b) | CornerKey::PairB(a, b)) => [a, b],
+            Some(CornerKey::Own(e, _)) if node(e) => {
+                return Some(Err("a wall's free end has no corner"));
+            }
+            _ => return Some(Err("that is no corner of a wall's centreline")),
+        };
+        if ends.iter().any(|e| e.wall != wall) {
+            return Some(Err("the corner is between two walls"));
+        }
+        if !ends.iter().all(|e| node(e)) || ends[0].seg == ends[1].seg {
+            return Some(Err("that is no corner of a wall's centreline"));
+        }
+        // The segment's end nearest the corner: the node.
+        let at = self.doc.point(id).ok()?;
+        let curve = *self.wall_curves(wall).get(usize::from(ends[0].seg))?;
+        let node = self
+            .doc
+            .get(curve)?
+            .kind
+            .ends()?
+            .into_iter()
+            .filter_map(|p| Some((self.doc.point(p).ok()?.distance(at), p)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        Some(Ok(node))
     }
 
     /// What picking a build object selects: a wall's centreline curves (with its closed

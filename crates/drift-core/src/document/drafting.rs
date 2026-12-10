@@ -22,6 +22,8 @@ impl Document {
     /// Add a fill on the current layer, on top of the others there.
     pub fn add_fill(&mut self, mut fill: Fill) -> FillId {
         fill.layer = self.current_layer;
+        // (Only a block's fill is under its curves.)
+        fill.under = false;
         fill.order = self
             .fills
             .values()
@@ -60,7 +62,8 @@ impl Document {
             .collect()
     }
 
-    pub fn set_fill(&mut self, id: FillId, fill: Fill) {
+    pub fn set_fill(&mut self, id: FillId, mut fill: Fill) {
+        fill.under = false;
         if self.fills.get(&id).is_some_and(|f| *f != fill) {
             self.touch_key(Key::Fill(id));
             self.fills.insert(id, fill);

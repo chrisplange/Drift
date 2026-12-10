@@ -2793,14 +2793,13 @@ impl Editor {
             let regions = match known {
                 Some(regions) => regions,
                 None => {
-                    let shapes = drift_core::BlockItem::outlines(items);
-                    let regions = Rc::new(drift_geom::regions::regions(&shapes));
+                    let regions = Rc::new(crate::blocks::ItemAreas::of(items));
                     areas.insert(key, (items.to_vec(), regions.clone()));
                     regions
                 }
             };
             for (index, f) in fills.iter().enumerate() {
-                if let Some(region) = region_at(&regions, f.seed) {
+                if let Some(region) = regions.at(f) {
                     out.push(CopyFill {
                         instance: id,
                         index,

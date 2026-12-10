@@ -306,8 +306,9 @@ fn copies(
                     k: 1.0,
                     ..*s
                 };
-                // In the block: the curves under its fills, then (for CAD) the fills, then
-                // the rest of its curves over them. What an item takes from its layer is
+                // In the block (for CAD): the fills under the curves under its fills,
+                // those curves, then the other fills, then the rest of its curves over
+                // them. What an item takes from its layer is
                 // "by block", so each copy shows its own layer's look (the pens here are
                 // this first copy's, for formats that explode copies).
                 let curves = |under: bool| {
@@ -327,17 +328,23 @@ fn copies(
                             Some(item("0", pen, prim, None))
                         })
                 };
-                let mut items: Vec<Item> = curves(true).collect();
-                if s.cad {
-                    items.extend(block_fills(
+                let fills = |under: bool| {
+                    if !s.cad {
+                        return Vec::new();
+                    }
+                    block_fills(
                         ed,
                         patterns,
                         &local,
                         drawn_items,
                         drawn_fills,
                         copy.layer,
-                    ));
-                }
+                        under,
+                    )
+                };
+                let mut items: Vec<Item> = fills(true);
+                items.extend(curves(true));
+                items.extend(fills(false));
                 items.extend(curves(false));
                 d.blocks.push(drift_draft::page::BlockDef {
                     name: name.clone(),
@@ -566,14 +573,19 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
             fill(ed, patterns, s, f, &shape.region, d);
         }
     }
+    let copy_fills = |under: bool, d: &mut Drawing| {
+        for c in copies
+            .iter()
+            .filter(|c| c.fill.under == under && !(s.cad && s.inserts))
+            .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
+        {
+            fill(ed, patterns, s, &c.fill, &c.region, d);
+        }
+    };
+    // (Those under the curves under copies' fills beneath those curves.)
+    copy_fills(true, d);
     under_curves(ed, s, ed.doc.instances().map(|(id, _)| id), d);
-    for c in copies
-        .iter()
-        .filter(|_| !(s.cad && s.inserts))
-        .filter(|c| s.only.is_none_or(|o| o.instances.contains(&c.instance)))
-    {
-        fill(ed, patterns, s, &c.fill, &c.region, d);
-    }
+    copy_fills(false, d);
 }
 
 /// A fill or hatch as printed.
@@ -756,17 +768,18 @@ fn block_fills(
     items: &[drift_core::BlockItem],
     fills: &[drift_core::Fill],
     layer: LayerId,
+    under: bool,
 ) -> Vec<Item> {
-    if fills.is_empty() {
+    if !fills.iter().any(|f| f.under == under) {
         return Vec::new();
     }
-    let areas = drift_geom::regions::regions(&drift_core::BlockItem::outlines(items));
+    let areas = drift_edit::blocks::ItemAreas::of(items);
     // A fill in its layer's colour takes its copy's ("by block"), when the layer has no
     // fill colour of its own.
     let follows = ed.doc.layer(layer).is_some_and(|l| l.fill_color.is_none());
     let mut out = Vec::new();
-    for f in fills {
-        if let Some(region) = drift_geom::regions::region_at(&areas, f.seed) {
+    for f in fills.iter().filter(|f| f.under == under) {
+        if let Some(region) = areas.at(f) {
             let mut d = Drawing::new(DVec2::ZERO);
             let by_block = follows && f.color.is_none() && f.kind != FillKind::Paper;
             let f = drift_core::Fill { layer, ..f.clone() };
@@ -1857,7 +1870,9 @@ mod tests {
     use super::*;
 
     /// Two tables with their chairs tucked in, as the drawing's rules stack them or not.
-    fn tables(stacked: bool) -> (Editor, usize, usize) {
+    /// Two tables with their chairs tucked in, and the number of one's chair curves, of
+    /// its other curves, and of its chairs' fills.
+    fn tables(stacked: bool) -> (Editor, usize, usize, usize) {
         let e = drift_edit::library::all()
             .iter()
             .find(|e| e.name.starts_with("Dining Table – "))
@@ -1877,7 +1892,14 @@ mod tests {
         let under = items.iter().filter(|i| i.under).count();
         let over = items.len() - under;
         assert!(under > 0 && over == 4);
-        (ed, under, over)
+        let seats = ed
+            .doc
+            .drawn_block(ed.doc.instance(copy).unwrap())
+            .unwrap()
+            .1;
+        let seats = seats.iter().filter(|f| f.under).count();
+        assert!(seats > 0);
+        (ed, under, over, seats)
     }
 
     fn paper_patches(items: &[Item]) -> Vec<usize> {
@@ -1893,31 +1915,43 @@ mod tests {
             .collect()
     }
 
-    /// Printed, every table's chairs come first, then the paper tops, then their outlines
-    /// (each copy's own, or with fills stacked each top with what is over it).
+    /// Printed, every table's chairs' paper fills come first, then the chairs, then the
+    /// paper tops, then their outlines (each copy's own, or with fills stacked each top with
+    /// what is over it).
     #[test]
     fn chairs_print_under_the_table_tops() {
         for stacked in [true, false] {
-            let (mut ed, under, over) = tables(stacked);
+            let (mut ed, under, over, seats) = tables(stacked);
             let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
             let paper = paper_patches(&d.items);
-            assert_eq!(paper.len(), 2, "stacked {stacked}");
-            assert_eq!(paper[0], 2 * under, "stacked {stacked}: the chairs first");
-            assert_eq!(d.items.len(), 2 * (under + over + 1), "stacked {stacked}");
+            let mut want: Vec<usize> = (0..2 * seats).collect();
+            want.extend([2 * (seats + under), 2 * (seats + under) + 1]);
+            assert_eq!(
+                paper, want,
+                "stacked {stacked}: the chairs' fills, the chairs, the tops"
+            );
+            assert_eq!(
+                d.items.len(),
+                2 * (seats + under + over + 1),
+                "stacked {stacked}"
+            );
         }
     }
 
-    /// For CAD, each block definition holds its chairs, its top, then its outline.
+    /// For CAD, each block definition holds its chairs' fills, its chairs, its top, then
+    /// its outline.
     #[cfg(feature = "dwg")]
     #[test]
     fn a_cad_block_holds_its_chairs_under_its_top() {
         for stacked in [true, false] {
-            let (mut ed, under, over) = tables(stacked);
+            let (mut ed, under, over, seats) = tables(stacked);
             let d = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
             assert_eq!(d.blocks.len(), 1, "stacked {stacked}");
             let items = &d.blocks[0].items;
-            assert_eq!(paper_patches(items), [under], "stacked {stacked}");
-            assert_eq!(items.len(), under + 1 + over, "stacked {stacked}");
+            let mut want: Vec<usize> = (0..seats).collect();
+            want.push(seats + under);
+            assert_eq!(paper_patches(items), want, "stacked {stacked}");
+            assert_eq!(items.len(), seats + under + 1 + over, "stacked {stacked}");
             // Nothing of the copies is drawn loose.
             assert_eq!(d.items.len(), 2, "stacked {stacked}: two inserts");
         }

@@ -10,7 +10,9 @@
 //! of underlays not placed on a layer are beneath the whole drawing.
 //!
 //! A copy whose block draws curves under its fills (a chair tucked under a table top) puts
-//! those curves just beneath its fills, over every copy's such curves at the same order.
+//! those curves just beneath its fills, over every copy's such curves at the same order; and
+//! the block's fills [under](drift_core::Fill::under) those curves (the chair's seat) just
+//! beneath them.
 //!
 //! Without the rule, every fill is beneath every curve (a CAD overlay): the canvas and the
 //! outputs draw all fills first, then all curves, and this order isn't used.
@@ -80,6 +82,8 @@ impl Stack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Unit {
     Fill(FillId),
+    /// A copy's fill under its block's curves under its other fills.
+    UnderFill(InstanceId, usize),
     /// A copy's curves under its block's fills.
     Under(InstanceId),
     Copy(InstanceId, usize),
@@ -166,19 +170,31 @@ impl Editor {
         for (id, fill) in doc.fills() {
             put(fill.layer, fill.order.into(), Unit::Fill(id));
         }
-        for c in copies.iter() {
+        for c in copies.iter().filter(|c| !c.fill.under) {
             put(
                 c.fill.layer,
                 c.fill.order.into(),
                 Unit::Copy(c.instance, c.index),
             );
         }
-        // (A copy's curves under its block's fills go just below the lowest of them.)
+        // (A copy's curves under its block's fills go just below the lowest of them, and its
+        // fills under those curves just below them.)
         if !tucked.is_empty() {
             let mut lowest: HashMap<InstanceId, i32> = HashMap::new();
-            for c in copies.iter().filter(|c| tucked.contains(&c.instance)) {
+            for c in copies
+                .iter()
+                .filter(|c| !c.fill.under && tucked.contains(&c.instance))
+            {
                 let order = lowest.entry(c.instance).or_insert(c.fill.order);
                 *order = (*order).min(c.fill.order);
+            }
+            for c in copies.iter().filter(|c| c.fill.under) {
+                let order = lowest.get(&c.instance).copied().unwrap_or(0);
+                put(
+                    c.fill.layer,
+                    order.into(),
+                    Unit::UnderFill(c.instance, c.index),
+                );
             }
             for id in tucked.iter() {
                 if let Some(copy) = doc.instance(*id) {
@@ -232,7 +248,7 @@ impl Editor {
                         fill: Some(FillRef::Fill(id)),
                         ..StackGroup::default()
                     }),
-                    Unit::Copy(i, k) => stack.groups.push(StackGroup {
+                    Unit::Copy(i, k) | Unit::UnderFill(i, k) => stack.groups.push(StackGroup {
                         layer: Some(layer),
                         fill: Some(FillRef::Copy(i, k)),
                         ..StackGroup::default()
@@ -488,7 +504,7 @@ impl Editor {
                         .doc
                         .set_order(id, (order != TOP).then_some(order as i32));
                 }
-                Unit::Under(_) | Unit::Copy(..) => {}
+                Unit::Under(_) | Unit::UnderFill(..) | Unit::Copy(..) => {}
             }
         }
         self.commit(how.label())

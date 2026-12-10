@@ -138,9 +138,13 @@ fn dining_chair() -> Par {
     for side in [-1.0, 1.0] {
         let m = |p: (f64, f64)| (p.0 * side, p.1);
         arc_through(&mut s, m(toe), m((7.94, -21.13)), m(front));
-        // The post's inner edge and the seat's side.
+        // The post's inner edge and the seat's side, in two at the heel of the front foot
+        // (which ends there, so the frame's side closes round an area).
+        let along = (shoulder.1 + 20.0) / (shoulder.1 - toe.1);
+        let heel = (shoulder.0 + (toe.0 - shoulder.0) * along, -20.0);
         line(&mut s, m(head), m(shoulder));
-        line(&mut s, m(shoulder), m(toe));
+        line(&mut s, m(shoulder), m(heel));
+        line(&mut s, m(heel), m(toe));
         // The post's top and the frame's outer edge, down to where the front foot flares.
         let (top, rear, flare) = ((7.4, -0.7), (8.2, -5.65), (9.0, -18.6));
         let run = |s: &mut Par, points: &[(f64, f64)]| {
@@ -149,7 +153,6 @@ fn dining_chair() -> Par {
         };
         run(&mut s, &[head, top, rear, flare]);
         // The splayed front foot, back to the seat's side.
-        let heel = (8.066, -20.0);
         run(
             &mut s,
             &[flare, (10.0, -20.3), (9.9, -21.15), (9.4, -21.25), heel],
@@ -160,7 +163,13 @@ fn dining_chair() -> Par {
             &mut s,
             &[rear, (9.0, -1.4), (8.85, -0.5), (8.35, -0.35), knee],
         );
+        // Opaque (at a table): the post's cap, and the frame's side.
+        s.paper(pt(8.24 * side, -2.09));
+        s.paper(pt(8.724 * side, -19.645));
     }
+    // The back with the gap, and the seat.
+    s.paper(pt(3.03, -2.93));
+    s.paper(pt(0.0, -14.0));
     s
 }
 

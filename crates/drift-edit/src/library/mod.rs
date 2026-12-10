@@ -448,7 +448,7 @@ impl Sketch {
     /// A paper fill in every area the curves enclose, under the sketch's own fills: what is
     /// beneath a copy doesn't show through it.
     fn opaque(&mut self) {
-        let shapes = BlockItem::outlines(&self.items);
+        let shapes = BlockItem::outlines(&self.items, false);
         let regions = drift_geom::regions::regions(&shapes);
         let papers: Vec<Fill> = regions
             .iter()
@@ -605,11 +605,13 @@ mod tests {
             );
             // Every fill finds its area among the block's curves.
             if !fills.is_empty() {
-                let shapes = BlockItem::outlines(items);
-                let regions = drift_geom::regions::regions(&shapes);
+                let areas = crate::blocks::ItemAreas::of(items);
                 for f in fills {
-                    let r = drift_geom::regions::region_at(&regions, f.seed);
-                    assert!(r.is_some(), "{name}: fill at {:?} finds no area", f.seed);
+                    assert!(
+                        areas.at(f).is_some(),
+                        "{name}: fill at {:?} finds no area",
+                        f.seed
+                    );
                 }
             }
         }
@@ -618,8 +620,11 @@ mod tests {
     #[test]
     fn what_stands_on_the_floor_is_opaque() {
         // Every area of every size of what stands on the floor has a paper fill of its own,
-        // and nothing else has one but a countertop's light fill.
+        // and nothing else has one but a countertop's light fill. The chairs tucked under a
+        // table's top too: each of their areas, among their own curves, has a paper fill
+        // under the top's.
         let mut opaque = 0;
+        let mut tucked = 0;
         for e in all() {
             let (items, fills) = e.drawn();
             let name = &e.name;
@@ -631,21 +636,29 @@ mod tests {
                 continue;
             }
             opaque += 1;
-            let regions = drift_geom::regions::regions(&BlockItem::outlines(items));
-            assert!(!regions.is_empty(), "{name}");
-            for (k, r) in regions.iter().enumerate() {
-                let filled = papers.iter().filter(|f| {
-                    drift_geom::regions::region_at(&regions, f.seed)
-                        .is_some_and(|at| std::ptr::eq(at, r))
-                });
-                assert_eq!(
-                    filled.count(),
-                    1,
-                    "{name}: area {k} at {:?} has no paper fill, or more than one",
-                    r.centroid / INCH
-                );
+            let areas = crate::blocks::ItemAreas::of(items);
+            assert!(!areas.over.is_empty(), "{name}");
+            for under in [false, true] {
+                let regions = areas.for_fill(under);
+                tucked += usize::from(under && !regions.is_empty());
+                for (k, r) in regions.iter().enumerate() {
+                    let filled = papers.iter().filter(|f| {
+                        f.under == under && areas.at(f).is_some_and(|at| std::ptr::eq(at, r))
+                    });
+                    assert_eq!(
+                        filled.count(),
+                        1,
+                        "{name}: area {k} (under: {under}) at {:?} has no paper fill, or                          more than one",
+                        r.centroid / INCH
+                    );
+                }
             }
-            // Under its other fills.
+            // Those under come first, then the rest, under its other fills.
+            let first_over = fills.iter().position(|f| !f.under);
+            assert!(
+                first_over.is_none_or(|i| fills[i..].iter().all(|f| !f.under)),
+                "{name}"
+            );
             let first_other = fills.iter().position(|f| f.kind != FillKind::Paper);
             assert!(
                 first_other.is_none_or(|i| fills[i..].iter().all(|f| f.kind != FillKind::Paper)),
@@ -653,6 +666,8 @@ mod tests {
             );
         }
         assert!(opaque > 80, "{opaque}");
+        // (Every size of the dining and round tables.)
+        assert!(tucked >= 10, "{tucked}");
     }
 
     #[test]

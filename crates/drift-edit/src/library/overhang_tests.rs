@@ -61,6 +61,63 @@ fn flags(items: &[BlockItem]) -> Vec<bool> {
     items.iter().map(|i| i.under).collect()
 }
 
+/// A table's fills: the top's (the last), and each chair's areas' under it.
+fn top_and_chairs(fills: &[Fill], name: &str) -> usize {
+    let (top, chairs) = fills.split_last().expect("fills");
+    assert_eq!(top.kind, FillKind::Paper, "{name}");
+    assert_eq!(top.path, Some(SHAPE_FILL), "{name}");
+    assert!(!top.under, "{name}");
+    assert!(!chairs.is_empty(), "{name}: no chair fills");
+    for f in chairs {
+        assert!(
+            f.under && f.kind == FillKind::Paper && f.path.is_none(),
+            "{name}"
+        );
+    }
+    chairs.len()
+}
+
+/// Every fill of the copy (the top's and every chair area's) finds its area: one
+/// covering the top only, the others each part of a chair.
+fn every_area_filled(ed: &mut Editor, copy: InstanceId, items: &[BlockItem], name: &str) {
+    let (_, fills) = drawn(ed, copy);
+    let areas = ed.copy_fills();
+    assert_eq!(areas.len(), fills.len(), "{name}");
+    let tops: Vec<_> = areas.iter().filter(|c| !c.fill.under).collect();
+    assert_eq!(tops.len(), 1, "{name}");
+    // The fill covers the top, and only the top: the chairs don't cut it up.
+    let area = extent(&tops[0].region);
+    assert!((area.max.y - reach(items, false)).abs() < 0.5, "{name}");
+    assert!((area.min.y + reach(items, false)).abs() < 0.5, "{name}");
+    // Each chair's fills lie within the chairs, and between them cover them.
+    let chairs = items
+        .iter()
+        .filter(|i| i.under)
+        .map(|i| i.shape.bounds())
+        .reduce(|a, b| a.union(b))
+        .unwrap();
+    for c in areas.iter().filter(|c| c.fill.under) {
+        let b = extent(&c.region);
+        assert!(
+            b.min.x >= chairs.min.x - 0.5
+                && b.min.y >= chairs.min.y - 0.5
+                && b.max.x <= chairs.max.x + 0.5
+                && b.max.y <= chairs.max.y + 0.5,
+            "{name}: {b:?}"
+        );
+    }
+    let reach_of = |up: bool| {
+        areas
+            .iter()
+            .filter(|c| c.fill.under)
+            .map(|c| extent(&c.region))
+            .map(|b| if up { b.max.y } else { -b.min.y })
+            .fold(f64::MIN, f64::max)
+    };
+    assert!((reach_of(true) - chairs.max.y).abs() < 0.5, "{name}");
+    assert!((reach_of(false) + chairs.min.y).abs() < 0.5, "{name}");
+}
+
 #[test]
 fn every_table_tucks_its_chairs_in_by_the_overhang() {
     let tables = tables();
@@ -69,28 +126,24 @@ fn every_table_tucks_its_chairs_in_by_the_overhang() {
         let name = &e.name;
         let (mut ed, copy) = placed(e);
         let (flush, fills) = drawn(&ed, copy);
-        assert_eq!(fills.len(), 1, "{name}");
-        assert_eq!(fills[0].kind, FillKind::Paper, "{name}");
-        assert_eq!(fills[0].path, Some(SHAPE_FILL), "{name}");
+        let chair_fills = top_and_chairs(&fills, name);
         assert!(flush.iter().any(|i| i.under), "{name}: no chairs under");
         assert!(flush.iter().any(|i| !i.under), "{name}: no top over");
+        every_area_filled(&mut ed, copy, &flush, name);
         let var = overhang(&ed);
-        ed.set_copy_value(var, "8 in").unwrap();
-        let (tucked, fills) = drawn(&ed, copy);
-        assert_eq!(flags(&tucked), flags(&flush), "{name}");
-        let moved = (reach(&flush, true) - reach(&tucked, true)) / INCH;
-        assert!((moved - 8.0).abs() < 1e-6, "{name}: moved {moved}");
-        assert!(
-            (reach(&flush, false) - reach(&tucked, false)).abs() < 1e-6,
-            "{name}: the top moved"
-        );
-        // The fill covers the top, and only the top: the chairs don't cut it up.
-        let areas = ed.copy_fills();
-        assert_eq!(areas.len(), 1, "{name}");
-        let area = extent(&areas[0].region);
-        assert!((area.max.y - reach(&tucked, false)).abs() < 0.5, "{name}");
-        assert!((area.min.y + reach(&tucked, false)).abs() < 0.5, "{name}");
-        assert_eq!(fills.len(), 1, "{name}");
+        for (value, inches) in [("4 in", 4.0), ("8 in", 8.0)] {
+            ed.set_copy_value(var, value).unwrap();
+            let (tucked, fills) = drawn(&ed, copy);
+            assert_eq!(flags(&tucked), flags(&flush), "{name}");
+            let moved = (reach(&flush, true) - reach(&tucked, true)) / INCH;
+            assert!((moved - inches).abs() < 1e-6, "{name}: moved {moved}");
+            assert!(
+                (reach(&flush, false) - reach(&tucked, false)).abs() < 1e-6,
+                "{name}: the top moved"
+            );
+            assert_eq!(top_and_chairs(&fills, name), chair_fills, "{name}");
+            every_area_filled(&mut ed, copy, &tucked, name);
+        }
     }
 }
 
@@ -132,28 +185,36 @@ fn stacked_chairs_lie_under_every_table_top() {
         .map(|(id, _)| id)
         .find(|id| *id != a)
         .unwrap();
+    let tops = drawn(&ed, a).1.len() - 1;
     let stack = ed.stack();
-    let fill = |copy| {
+    let fill = |copy, k| {
         stack
             .groups
             .iter()
-            .position(|g| g.fill == Some(FillRef::Copy(copy, 0)))
-            .expect("the top's fill")
+            .position(|g| g.fill == Some(FillRef::Copy(copy, k)))
+            .expect("the fill")
     };
     for chairs in [a, b] {
         for top in [a, b] {
-            assert!(stack.under[&chairs] < fill(top));
+            assert!(stack.under[&chairs] < fill(top, tops));
+            // (The chairs' own fills beneath every chair's curves.)
+            for k in 0..tops {
+                assert!(fill(top, k) < stack.under[&chairs]);
+            }
         }
     }
 }
 
-/// The number of the exploded drawing's curves ordered under and over its fill, with the
-/// fill checked: the paper one, a shape's, whole.
-fn exploded(ed: &mut Editor, size: DVec2) {
+/// The exploded drawing's curves ordered under and over its top's fill, with the fill
+/// checked: the paper one, a shape's, whole; and the chairs' fills at the chairs' level,
+/// each outlined by chair curves only. The number of the chairs' fills.
+fn exploded(ed: &mut Editor, size: DVec2) -> usize {
     let fills: Vec<(drift_core::FillId, Fill)> =
         ed.doc.fills().map(|(id, f)| (id, f.clone())).collect();
-    assert_eq!(fills.len(), 1);
-    let (id, fill) = &fills[0];
+    let (tops, chairs): (Vec<_>, Vec<_>) = fills.iter().partition(|(_, f)| f.path.is_some());
+    assert_eq!(tops.len(), 1);
+    assert!(!chairs.is_empty());
+    let (id, fill) = tops[0];
     assert_eq!(fill.kind, FillKind::Paper);
     assert!(fill.path.is_some() && !fill.divided);
     let shape = ed.fill_shapes()[id].clone();
@@ -171,14 +232,26 @@ fn exploded(ed: &mut Editor, size: DVec2) {
             .iter()
             .any(|(_, o)| o.is_some_and(|o| o < fill.order))
     );
-    for (curve, order) in curves {
-        let outline = shape.curves.contains(&curve);
+    for (curve, order) in &curves {
+        let outline = shape.curves.contains(curve);
         assert_eq!(
             !outline,
             order.is_some_and(|o| o < fill.order),
             "{curve:?}: {order:?}"
         );
     }
+    let level = curves.iter().find_map(|(_, o)| *o).unwrap();
+    for (id, chair) in &chairs {
+        assert_eq!(chair.kind, FillKind::Paper);
+        assert!(!chair.under && !chair.divided);
+        assert_eq!(chair.order, level);
+        assert!(!ed.fill_shapes()[id].lost);
+        for c in &chair.boundary {
+            let order = curves.iter().find(|(id, _)| id == c).unwrap().1;
+            assert_eq!(order, Some(level));
+        }
+    }
+    chairs.len()
 }
 
 #[test]
@@ -191,7 +264,7 @@ fn an_exploded_table_keeps_its_top_over_the_chairs() {
         let (mut ed, copy) = placed(e);
         let var = overhang(&ed);
         ed.set_copy_value(var, "8 in").unwrap();
-        let (items, _) = drawn(&ed, copy);
+        let (items, fills) = drawn(&ed, copy);
         let top = items
             .iter()
             .filter(|i| !i.under)
@@ -199,17 +272,21 @@ fn an_exploded_table_keeps_its_top_over_the_chairs() {
             .reduce(|a, b| a.union(b))
             .unwrap();
         ed.explode_selected();
-        exploded(&mut ed, top.max - top.min);
-        // Made into a block again, the chairs are under its fill again.
+        let chairs = exploded(&mut ed, top.max - top.min);
+        assert_eq!(chairs + 1, fills.len());
+        // Made into a block again, the chairs are under its fill again, and their fills
+        // under them.
         ed.select_all();
         let again = ed.make_block("Mine").unwrap();
-        let (made, fills) = drawn(&ed, again);
-        assert_eq!(fills.len(), 1);
-        assert_eq!(fills[0].kind, FillKind::Paper);
+        let (made, made_fills) = drawn(&ed, again);
+        assert_eq!(made_fills.len(), fills.len());
+        assert!(made_fills.iter().all(|f| f.kind == FillKind::Paper));
+        assert_eq!(made_fills.iter().filter(|f| f.under).count(), chairs);
         assert_eq!(
             made.iter().filter(|i| i.under).count(),
             items.iter().filter(|i| i.under).count()
         );
+        assert_eq!(ed.copy_fills().len(), fills.len());
     }
 }
 
@@ -228,8 +305,13 @@ fn a_table_survives_edit_block_and_saving() {
         ed.finish_block_edit();
         let after = ed.doc.block(block).unwrap();
         assert_eq!(flags(&after.items), flags(&before.items), "{name}");
-        assert_eq!(after.fills.len(), 1, "{name}");
-        assert_eq!(after.fills[0].kind, FillKind::Paper, "{name}");
+        assert_eq!(after.fills.len(), before.fills.len(), "{name}");
+        assert!(
+            after.fills.iter().all(|f| f.kind == FillKind::Paper),
+            "{name}"
+        );
+        let under = |fills: &[Fill]| fills.iter().filter(|f| f.under).count();
+        assert_eq!(under(&after.fills), under(&before.fills), "{name}");
         for (id, set) in &after.sets {
             assert_eq!(flags(&set.items), flags(&before.sets[id].items), "{name}");
         }
@@ -300,11 +382,20 @@ fn tables_exploded_together_share_their_levels() {
     let (mut ed, _) = placed(e);
     ed.place_library(e, DVec2::new(3000.0, 0.0), 0.0, false);
     ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+    let fills = drawn(&ed, ed.doc.instances().next().unwrap().0).1.len();
     ed.explode_selected();
-    let tops: std::collections::BTreeSet<i32> = ed.doc.fills().map(|(_, f)| f.order).collect();
+    let level = |top: bool| -> std::collections::BTreeSet<i32> {
+        ed.doc
+            .fills()
+            .filter(|(_, f)| f.path.is_some() == top)
+            .map(|(_, f)| f.order)
+            .collect()
+    };
+    let (tops, chair_fills) = (level(true), level(false));
     let chairs: std::collections::BTreeSet<i32> =
         ed.doc.iter().filter_map(|(_, e)| e.order).collect();
-    assert_eq!(ed.doc.fills().count(), 2);
+    assert_eq!(ed.doc.fills().count(), 2 * fills);
     assert_eq!((chairs.len(), tops.len()), (1, 1));
+    assert_eq!(chair_fills, chairs);
     assert!(chairs.first() < tops.first());
 }

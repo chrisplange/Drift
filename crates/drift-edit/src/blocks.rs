@@ -10,6 +10,40 @@ use drift_core::{
 
 use crate::editor::Editor;
 
+/// The areas a block's fills fill: those among its curves drawn over its fills, and those
+/// among the curves drawn [under](BlockItem::under) them, where the fills that are
+/// [under](Fill::under) too find theirs.
+#[derive(Clone, Debug, Default)]
+pub struct ItemAreas {
+    pub over: Vec<drift_geom::regions::Region>,
+    pub under: Vec<drift_geom::regions::Region>,
+}
+
+impl ItemAreas {
+    /// The areas among `items` (those under them only if some are drawn under).
+    pub fn of(items: &[BlockItem]) -> Self {
+        let regions = |under| drift_geom::regions::regions(&BlockItem::outlines(items, under));
+        ItemAreas {
+            over: regions(false),
+            under: if items.iter().any(|i| i.under) {
+                regions(true)
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// The areas a fill under them (or one over them) finds its own among.
+    pub fn for_fill(&self, under: bool) -> &[drift_geom::regions::Region] {
+        if under { &self.under } else { &self.over }
+    }
+
+    /// The area `fill` fills.
+    pub fn at(&self, fill: &Fill) -> Option<&drift_geom::regions::Region> {
+        drift_geom::regions::region_at(self.for_fill(fill.under), fill.seed)
+    }
+}
+
 /// A block being edited in place: a copy turned into ordinary geometry (in a group that's
 /// open, so whatever is drawn joins it) until editing finishes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -391,8 +425,9 @@ impl Editor {
             .iter()
             .all(|id| self.doc.get(*id).is_some_and(|e| e.layer == layer));
         let curves: BTreeSet<EntityId> = ids.iter().copied().collect();
-        let (fills, filled) = self.capture_fills(&curves, &place);
+        let (mut fills, filled) = self.capture_fills(&curves, &place);
         let under = self.curves_under(&ids, &filled);
+        self.mark_fills_under(&mut fills, &filled, &under);
         let items: Vec<BlockItem> = ids
             .iter()
             .filter_map(|id| {
@@ -764,8 +799,7 @@ impl Editor {
         if fills.is_empty() {
             return;
         }
-        let shapes = BlockItem::outlines(items);
-        let regions = drift_geom::regions::regions(&shapes);
+        let areas = ItemAreas::of(items);
         // Curves drawn under the block's fills stack the same way on the layer: over the
         // fills already there, with the block's fills over them.
         let beneath: Vec<EntityId> = items
@@ -790,7 +824,7 @@ impl Editor {
         }
         for f in fills {
             let mut fill = copy.apply_fill(f);
-            let Some(region) = drift_geom::regions::region_at(&regions, fill.seed) else {
+            let Some(region) = areas.at(&fill) else {
                 continue;
             };
             let mut boundary: Vec<EntityId> = region
@@ -832,8 +866,9 @@ impl Editor {
             // On the copy's layer, over what is there.
             if let Some(mut added) = self.doc.fill(fid).cloned() {
                 added.layer = copy.layer;
+                // (One under the curves under the fills goes beneath them, at their order.)
                 if let Some(at) = under_at {
-                    added.order = at.saturating_add(1);
+                    added.order = if f.under { at } else { at.saturating_add(1) };
                 }
                 self.doc.set_fill(fid, added);
             }
@@ -868,32 +903,38 @@ impl Editor {
         (fills, ids)
     }
 
-    /// Those of `curves` that stack beneath one of `fills` on their layer (and outline none
-    /// of them): what a block made of them draws [`under`](BlockItem::under) its fills.
+    /// Those of `curves` that stack beneath one of `fills` on their layer that they don't
+    /// outline: what a block made of them draws [`under`](BlockItem::under) its fills. (A
+    /// fill they outline beneath it is then [under](Fill::under) too.)
     fn curves_under(&self, curves: &[EntityId], fills: &[FillId]) -> BTreeSet<EntityId> {
-        let mut outlines: BTreeSet<EntityId> = BTreeSet::new();
-        // The highest of the fills on each layer.
-        let mut top: BTreeMap<drift_core::LayerId, i32> = BTreeMap::new();
-        for f in fills.iter().filter_map(|f| self.doc.fill(*f)) {
-            outlines.extend(f.boundary.iter().copied());
-            let order = top.entry(f.layer).or_insert(f.order);
-            *order = (*order).max(f.order);
-        }
-        if top.is_empty() {
+        let fills: Vec<&Fill> = fills.iter().filter_map(|f| self.doc.fill(*f)).collect();
+        if fills.is_empty() {
             return BTreeSet::new();
         }
         curves
             .iter()
             .copied()
             .filter(|id| {
-                !outlines.contains(id)
-                    && self.doc.get(*id).is_some_and(|e| {
-                        e.order
-                            .zip(top.get(&e.layer))
-                            .is_some_and(|(o, top)| *top > o)
+                self.doc.get(*id).is_some_and(|e| {
+                    e.order.is_some_and(|o| {
+                        fills
+                            .iter()
+                            .any(|f| f.layer == e.layer && f.order > o && !f.boundary.contains(id))
                     })
+                })
             })
             .collect()
+    }
+
+    /// Mark [under](Fill::under) those of a block's `fills` (made of the drawing's `filled`,
+    /// one for one) whose outline is all among the curves `under` the others.
+    fn mark_fills_under(&self, fills: &mut [Fill], filled: &[FillId], under: &BTreeSet<EntityId>) {
+        for (fill, id) in fills.iter_mut().zip(filled) {
+            fill.under = !under.is_empty()
+                && self.doc.fill(*id).is_some_and(|f| {
+                    !f.boundary.is_empty() && f.boundary.iter().all(|c| under.contains(c))
+                });
+        }
     }
 
     /// Replace the picked copies with ordinary geometry (picked afterwards).
@@ -1170,6 +1211,7 @@ impl Editor {
         block.fills = fills;
         let all: Vec<EntityId> = curves.iter().copied().collect();
         let under = self.curves_under(&all, &filled);
+        self.mark_fills_under(&mut block.fills, &filled, &under);
         let items = self.edited_curves(edit, &under)?;
         let mut edited: Vec<EntityId> = items.iter().map(|(id, _)| *id).collect();
         block.items = items.into_iter().map(|(_, item)| item).collect();

@@ -725,3 +725,153 @@ fn smoke_project_wall_face() {
     assert!(h.query_by_label("Following its source").is_some());
     save_png("drift_smoke_project_wall_inspector.png", &mut h);
 }
+
+/// J. Drawing curves as sources: a circle and a line in plan, an elevation mark below them,
+/// Draw linked view, placed; the circle hovered previews its two silhouette edges' guides;
+/// the click makes both; the line's body gives both its ends; the radius changed as the
+/// Inspector changes it, the edge guides move with it; a picked edge guide's Inspector says
+/// which edge of which circle.
+#[test]
+fn smoke_project_curve() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, MIN, MAX);
+    let c = circle(&mut h, DVec2::new(30.0, 20.0), 12.0);
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, DVec2::new(60.0, 10.0));
+    click_world(&mut h, DVec2::new(90.0, 30.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    h.state_mut().switch_tool(ToolKind::Elevation);
+    h.run();
+    click_world(&mut h, DVec2::new(50.0, -40.0));
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    let flag = screen(&h, DVec2::new(50.0, -40.0));
+    right_click(&mut h, flag);
+    h.get_by_label("Draw linked view").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    click_world(&mut h, DVec2::new(50.3, 130.0));
+    assert_eq!(h.state().tool.stage(), Some("pick"));
+    // The circle's body, at its top.
+    let top = DVec2::new(30.0, 32.0);
+    let at_top = screen(&h, top);
+    h.hover_at(at_top);
+    h.run();
+    let previewed: Vec<f64> = h
+        .state()
+        .tool
+        .editor_preview(&h.state().drawing.editor)
+        .iter()
+        .filter(|i| i.emphasis == drift_core::Emphasis::Preview && i.kind == LineKind::Solid)
+        .filter_map(|i| match i.shape {
+            Shape::Line { a, b } if (a.x - b.x).abs() < 1e-9 => Some(a.x),
+            _ => None,
+        })
+        .collect();
+    // (Where the Circle tool put it, to the bit: its centre and radius as drawn.)
+    let (cx, r) = {
+        let ed = &h.state().drawing.editor;
+        match ed.doc.get(c).map(|e| e.kind) {
+            Some(EntityKind::Circle { center, radius }) => {
+                (ed.doc.point(center).unwrap().x, radius)
+            }
+            _ => panic!("a circle"),
+        }
+    };
+    assert!((r - 12.0).abs() < 1e-3 && (cx - 30.0).abs() < 1e-3);
+    assert_eq!(
+        previewed.len(),
+        2,
+        "two edge guides previewed: {previewed:?}"
+    );
+    assert!(
+        previewed.iter().any(|x| (x - (cx - r)).abs() < 1e-6),
+        "{previewed:?}"
+    );
+    assert!(
+        previewed.iter().any(|x| (x - (cx + r)).abs() < 1e-6),
+        "{previewed:?}"
+    );
+    big_png(
+        &mut h,
+        "drift_smoke_project_curve_1_hover.png",
+        (MIN, MAX),
+        top,
+    );
+    click_world(&mut h, top);
+    assert_eq!(live(&h), 2, "{}", status(&h));
+    big_png(
+        &mut h,
+        "drift_smoke_project_curve_2_picked.png",
+        (MIN, MAX),
+        top,
+    );
+    // The line's body: both its ends.
+    click_world(&mut h, DVec2::new(75.0, 20.0));
+    assert_eq!(live(&h), 4, "{}", status(&h));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    let xs = |h: &Harness<'_, DriftApp>| -> Vec<f64> {
+        (0..4).map(|i| at(h, guide(h, i).a).x).collect()
+    };
+    let before = xs(&h);
+    assert!(
+        (before[0] - (cx - r)).abs() < 1e-6 && (before[1] - (cx + r)).abs() < 1e-6,
+        "{before:?}"
+    );
+    assert!((before[2] - 60.0).abs() < 1e-3 && (before[3] - 90.0).abs() < 1e-3);
+    // The radius, 12 to 15, as the Inspector's radius field sets it.
+    h.state_mut()
+        .drawing
+        .editor
+        .set_size(
+            Constraint::Radius {
+                curve: c,
+                value: 0.0,
+            },
+            "15",
+        )
+        .unwrap();
+    h.run();
+    let after = xs(&h);
+    assert!(
+        (after[0] - (cx - 15.0)).abs() < 1e-6 && (after[1] - (cx + 15.0)).abs() < 1e-6,
+        "{after:?}"
+    );
+    assert_eq!(after[2..], before[2..], "the line's guides stay");
+    assert!(h.state().drawing.editor.broken_guides().is_empty());
+    big_png(
+        &mut h,
+        "drift_smoke_project_curve_3_radius.png",
+        (MIN, MAX),
+        DVec2::new(120.0, 170.0),
+    );
+    save_png("drift_smoke_project_curve.png", &mut h);
+    // The left edge's guide picked: the Inspector names the circle's edge.
+    let g = guide(&h, 0);
+    let mid = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let at_mid = screen(&h, mid);
+    h.hover_at(at_mid);
+    h.run();
+    click_world(&mut h, mid);
+    assert_eq!(h.state().drawing.picked_guides, [0].into(), "picked");
+    assert!(
+        h.query_by_label(&format!("Circle {c}, left edge"))
+            .is_some(),
+        "the Inspector names the edge"
+    );
+    assert!(
+        h.state().drawing.editor.highlight.contains(&c),
+        "the circle is lit with its guide"
+    );
+    save_png("drift_smoke_project_curve_inspector.png", &mut h);
+}

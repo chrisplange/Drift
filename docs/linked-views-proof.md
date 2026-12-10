@@ -119,6 +119,56 @@ source lookups 0.3 ms (was 268 ms).
 now also refuses a guide-held part with a curve on a plan point or a relation (not a reference
 dimension) to plan geometry. A dimension to a wall corner is a reference already, and allowed.
 
+## Drawing curves and offsets as sources
+
+The Project tool also takes the user's own drawing (block copies, text, hatches and underlays
+never).
+
+**Lines and pen segments.** Hovering a line's body offers both its ends at once, one click and
+one undo step, as a wall face does; seen end on it gives one guide. On a pen path the hovered
+segment's two nodes are offered, not the whole path's ends: the path is many segments, and the
+one under the pointer is what the user means.
+
+**Circles, arcs, ellipses.** A new source, `LinkSource::Edge { curve, toward }`: the point of
+the curve furthest along `toward` (the link's `u` for the right edge as the view sees it, `-u`
+for the left), worked out from the curve on every follow. It is no point in the drawing, so it
+follows radius, centre and sweep edits. A circle or ellipse offers its two edges. An arc or
+elliptical arc offers an edge only where its sweep reaches it; else the end point that lies
+furthest that way (a plain point source). The centre is not offered by the body: it is picked
+at the centre point itself ("Circle e3, centre"), as a line's body gives its ends and not its
+middle; three guides through every circle picked would be noise. Pen curves (Béziers) give
+their ends only. When an edge leaves an arc's sweep, or the curve is deleted, the guide breaks
+where it was (dashed red, pill, notice); undo mends it.
+
+**Offsets.** An offset's points were refused. Now each is named by what lasts:
+`LinkSource::OffsetVertex { offset, at, leaving }`, the offset, the source chain's point it
+stands opposite, and whether it is the start of the piece leaving that point or the end of the
+piece arriving there (one point unless the corner opened a gap; at a chain end, the one there
+is). The name is resolved from the offset's record and its source chain in travel order on
+every follow, so a guide follows the offset distance, the source's edits and a rebuild after a
+cut between old curves. A name that stops resolving (the source point left the chain: a cut of
+the last curve, whose far piece the offset never adopts; the source point deleted) breaks the
+guide; it never moves onto the offset's new end. An offset curve's body offers its ends; an
+offset circle or arc offers edges (an offset piece keeps its entity id while its key lasts).
+Points along a fitted offset curve and handles stay refused.
+
+**Words.** The Inspector names each kind by one point: "Line e12, start", "Arc e7, right
+edge", "Circle e3, centre", "Offset of e5, end" (also "start", "corner"), as before "Door o1,
+first jamb" and "Wall w1, corner". The words come from `Editor::link_source_label`.
+
+**Cycles (decision 11).** A source's place may come through a curve or an offset, so the cycle
+check now looks at its roots (`source_roots`: the point, an edge's curve and points, an
+offset's source curves and points, through offsets of offsets): a part holding a link's guide
+and any root of its source is refused. The tool also refuses, with a note, anything drawn on
+the view's own guides, or offset from what is ("This is drawn on this view's guides: it can't
+be projected into it"), and `add_proof_links` refuses it too. Geometry offset from a guide-held
+part may still be projected into another view; a relation that would then make that view's
+guide hold the offset's source is refused as a tie.
+
+**Cost.** The parts the guides hold, by view, are found once per make-up (`guide_held`, keyed
+with the link count), so a hover reads a cached set. Edges and offset names are worked out
+from a few records per follow; nothing is rebuilt per frame.
+
 ## Open, for the design review
 
 1. **A refused target later drags the plan.** After check F refuses a target tied to the plan,

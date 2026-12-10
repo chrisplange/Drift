@@ -268,9 +268,9 @@ impl DriftApp {
             return false;
         }
         let ed = &self.drawing.editor;
-        let Some(link) = ed.proof_links().get(first) else {
+        if ed.proof_links().get(first).is_none() {
             return false;
-        };
+        }
         let name = if picked.len() == 1 {
             "Guide".to_owned()
         } else {
@@ -283,34 +283,7 @@ impl DriftApp {
             "Projected into a linked view",
         );
         theme::section(ui, "Guide");
-        let from = match link.source {
-            drift_edit::editor::LinkSource::Point(_) => "Point".to_owned(),
-            drift_edit::editor::LinkSource::Jamb { opening, n, .. } => {
-                let what = ed
-                    .doc
-                    .opening(opening)
-                    .map_or("Opening", |o| match &o.symbol {
-                        drift_core::Symbol::Library { family, .. }
-                            if family.starts_with("window") =>
-                        {
-                            "Window"
-                        }
-                        drift_core::Symbol::Library { .. } => "Door",
-                        drift_core::Symbol::Void => "Opening",
-                    });
-                format!(
-                    "{what} {opening}, {} jamb",
-                    if n == 0 { "first" } else { "second" }
-                )
-            }
-            drift_edit::editor::LinkSource::Corner(c) => {
-                let what = if c.is_end() { "end" } else { "corner" };
-                match ed.corner_wall(&c) {
-                    Some(w) => format!("Wall {w}, {what}"),
-                    None => format!("Wall {what}"),
-                }
-            }
-        };
+        let from = ed.link_source_label(first);
         if picked.len() == 1 {
             theme::row(ui, "Projected from", |ui| {
                 ui.label(from);
@@ -338,7 +311,7 @@ impl DriftApp {
                     picked.len() == 1 && broken == 0,
                     egui::Button::new("Zoom to source"),
                 )
-                .on_hover_text("Zoom to the point or jamb this guide is projected from")
+                .on_hover_text("Zoom to the point, edge or jamb this guide is projected from")
                 .clicked()
             {
                 self.go_to_guide_source(first, now);

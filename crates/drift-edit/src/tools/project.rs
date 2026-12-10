@@ -55,7 +55,8 @@ struct Hovered {
     taken: Vec<LinkSource>,
     /// Why nothing is offered, for the hint.
     note: Option<&'static str>,
-    /// The wall face (or end edge) whose two ends are offered: lit alone by the tool.
+    /// The wall face (or end edge), or the drawing curve, whose ends or edges are offered:
+    /// lit alone by the tool.
     face: Option<EntityId>,
 }
 
@@ -263,9 +264,28 @@ impl ProjectTool {
             && let ends @ [_, ..] = &ed.centreline_sources(id, f)[..]
         {
             out.sources = ends.to_vec();
+        } else if let Some(id) = curve
+            && !Self::built(ed, id)
+        {
+            // A drawing curve: a line's or pen segment's two ends, a circle's or arc's
+            // silhouette edges as the view sees them, as one pick.
+            out.sources = ed.curve_sources(id, f);
+            if out.sources.is_empty() {
+                out.note = Some("This curve can't be projected: pick another");
+            } else {
+                out.face = Some(id);
+            }
         } else {
             out.guide = entity_at(ed, p.raw, p.tolerance, Rule::ANY, is_guide)
                 .and_then(|id| ed.guide_link(id));
+        }
+        // What is drawn on this view's guides (directly, or offset from what is) can't be
+        // projected into the view: its guides would follow themselves.
+        let before = out.sources.len();
+        out.sources.retain(|(s, _)| !ed.follows_view(*s, f));
+        if before > 0 && out.sources.is_empty() {
+            out.face = None;
+            out.note = Some("This is drawn on this view's guides: it can't be projected into it");
         }
         // A source that has a guide in this frame already offers nothing. Judged by the
         // point each is now, not by name: a cut or a join can give one corner a new name.
@@ -399,8 +419,8 @@ impl Tool for ProjectTool {
             ),
             Stage::Pick { .. } => match self.picked.note {
                 Some(note) => note.into(),
-                None => "Click points, line ends, wall faces or door jambs to add guides · \
-                         Backspace: undo last guide · Enter: finish"
+                None => "Click points, lines, circles, arcs, wall faces or door jambs to add \
+                         guides · Backspace: undo last guide · Enter: finish"
                     .into(),
             },
         }
@@ -503,12 +523,16 @@ impl Tool for ProjectTool {
                         // the face and its two ends, in its preview.)
                         ed.hovered = match self.picked.guide {
                             Some(i) => ed.proof_links().get(i).map(|l| l.guide.line),
-                            None => self
-                                .picked
-                                .sources
-                                .first()
-                                .and_then(|(s, _)| ed.source_point(*s))
-                                .filter(|id| !Self::built(ed, *id)),
+                            // (A drawing curve whose ends or edges are offered: the curve.)
+                            None => match self.picked.face.filter(|id| !Self::built(ed, *id)) {
+                                Some(curve) => Some(curve),
+                                None => self
+                                    .picked
+                                    .sources
+                                    .first()
+                                    .and_then(|(s, _)| ed.source_point(*s))
+                                    .filter(|id| !Self::built(ed, *id)),
+                            },
                         };
                     }
                     Stage::Aim { first: None, .. } => {
@@ -709,7 +733,12 @@ impl Tool for ProjectTool {
                     out.push(SketchItem::new(shape).with_emphasis(Emphasis::Hovered));
                 }
                 for (s, at) in &self.picked.sources {
-                    if ed.source_point(*s).is_some_and(|id| Self::built(ed, id)) {
+                    // (A silhouette edge is no point in the drawing: marked, as a wall's are.)
+                    let marked = match ed.source_point(*s) {
+                        Some(id) => Self::built(ed, id),
+                        None => true,
+                    };
+                    if marked {
                         out.push(
                             SketchItem::new(Shape::Point(*at))
                                 .as_vertex()

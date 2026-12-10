@@ -441,6 +441,9 @@ pub struct Editor {
     /// Walls' centrelines and corners by lasting names, for corner guides, by make-up.
     pub(crate) centre_index_cache:
         std::cell::RefCell<Option<(u64, std::rc::Rc<links::CentreIndex>)>>,
+    /// Each guide view's frame and what its guides hold, by make-up and link count (for the
+    /// Project tool's refusal of sources that follow the view they'd be projected into).
+    pub(crate) guide_held_cache: std::cell::RefCell<Option<GuideHeld>>,
     /// Relations on walls' faces as the solver sees them, by document revision.
     pub(crate) lowering_cache: std::cell::RefCell<LoweringCache>,
     /// Slice 0 of projected guides (see `links`): the hand-made links. Empty: every commit is
@@ -462,6 +465,12 @@ pub struct Editor {
     /// The locked layer this editor made for guides (see [`Editor::guides_layer`]).
     pub(crate) guides_layer_id: Option<drift_core::LayerId>,
 }
+
+/// What follows each guide view, by (make-up, link count): see `links`.
+pub(crate) type GuideHeld = (
+    (u64, usize),
+    std::rc::Rc<Vec<(links::LinkFrame, std::collections::HashSet<EntityId>)>>,
+);
 
 /// Walls' face relations lowered onto their centrelines (None: there are none), and the
 /// revision they were lowered at.

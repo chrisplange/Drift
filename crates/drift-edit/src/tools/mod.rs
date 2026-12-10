@@ -51,6 +51,8 @@ mod point;
 mod polygon;
 mod project;
 #[cfg(test)]
+mod project_curve_tests;
+#[cfg(test)]
 mod project_tests;
 mod rectangle;
 #[cfg(test)]

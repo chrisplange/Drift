@@ -22,7 +22,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use drift_core::{
-    Annotation, CornerKey, Dir, EndKey, Layer, LayerId, OpeningId, Station, WallFace, WallId,
+    Annotation, CornerKey, Dir, EndKey, Layer, LayerId, Offset, OffsetId, OpeningId, PieceKey,
+    PointKey, Station, WallFace, WallId,
 };
 
 use super::*;
@@ -47,6 +48,22 @@ pub enum LinkSource {
     /// named by what lasts: its centreline curves and points, never the wall's id or a
     /// segment number, which a cut changes (design note §4).
     Corner(CornerAt),
+    /// A silhouette edge of a circle, arc, ellipse or elliptical arc: the point of the curve
+    /// furthest along `toward` (the link's `u` for the edge on the looker's right, `-u` for
+    /// the left one), worked out from the curve on every follow. Not a point in the drawing:
+    /// it follows the curve's centre, radius and sweep, and is gone (the guide breaks) when
+    /// that point leaves an arc's sweep or the curve is gone.
+    Edge { curve: EntityId, toward: DVec2 },
+    /// A point an offset made, named by what lasts: the offset, the point of its source
+    /// chain it stands opposite (a sketch point the chain runs through), and whether it is
+    /// where the piece leaving that point starts or where the piece arriving there ends (one
+    /// point unless the corner opened a gap). A cut or an edit of the source that rebuilds
+    /// the offset keeps the name; when it no longer names a point the guide breaks.
+    OffsetVertex {
+        offset: OffsetId,
+        at: EntityId,
+        leaving: bool,
+    },
 }
 
 /// A wall corner by lasting names: [`CornerKey`] with each end named by its centreline curve
@@ -569,6 +586,12 @@ impl Editor {
             let p = self
                 .source_pos(*source)
                 .ok_or_else(|| EditError::Invalid("No such source".into()))?;
+            // (Its guide would follow the view's own guides: a cycle.)
+            if self.follows_view(*source, &f) {
+                return Err(EditError::Invalid(
+                    "it is drawn on this view's guides".into(),
+                ));
+            }
             let (pa, pb) = f.guide_ends(p);
             if !(pa.is_finite() && pb.is_finite()) || pa == pb {
                 return Err(EditError::Invalid("That guide can't be".into()));
@@ -651,16 +674,77 @@ impl Editor {
 
     /// Where a source is now, or None if it is gone.
     pub fn source_pos(&self, source: LinkSource) -> Option<DVec2> {
-        self.doc.point(self.source_point(source)?).ok()
+        match source {
+            LinkSource::Edge { curve, toward } => curve_extreme(&self.doc, curve, toward),
+            _ => self.doc.point(self.source_point(source)?).ok(),
+        }
     }
 
-    /// The point a source is now: the sketch point, or the point a wall made at the jamb.
+    /// The point a source is now: the sketch point, the point a wall made at the jamb or
+    /// corner, or the point an offset made. None for a silhouette edge, which is no point in
+    /// the drawing (see [`source_entity`](Self::source_entity)).
     pub fn source_point(&self, source: LinkSource) -> Option<EntityId> {
         match source {
-            LinkSource::Point(id) => self.doc.contains(id).then_some(id),
+            LinkSource::Point(id) => self
+                .doc
+                .get(id)
+                .is_some_and(|e| e.kind.is_point())
+                .then_some(id),
             LinkSource::Jamb { opening, n, face } => self.jamb_point(opening, n, face),
             LinkSource::Corner(c) => self.corner_point(&c),
+            LinkSource::Edge { .. } => None,
+            LinkSource::OffsetVertex {
+                offset,
+                at,
+                leaving,
+            } => offset_vertex(&self.doc, offset, at, leaving),
         }
+    }
+
+    /// What stands for a source on the canvas (lit with its guides, framed by Zoom to
+    /// source): its point, or a silhouette edge's curve while the edge is on it.
+    pub fn source_entity(&self, source: LinkSource) -> Option<EntityId> {
+        match source {
+            LinkSource::Edge { curve, .. } => self.source_pos(source).map(|_| curve),
+            _ => self.source_point(source),
+        }
+    }
+
+    /// The entities a source's place comes from, as the solver sees them: the point, a
+    /// silhouette edge's curve and its points, an offset's source curves and their points
+    /// (and theirs, for an offset of an offset). A part holding one of these moves the
+    /// source when it is solved. Empty for wall geometry (plan: never solved in a target).
+    pub(crate) fn source_roots(&self, source: LinkSource) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        let mut curves: Vec<EntityId> = Vec::new();
+        match source {
+            LinkSource::Point(id) => out.push(id),
+            LinkSource::Jamb { .. } | LinkSource::Corner(_) => return out,
+            LinkSource::Edge { curve, .. } => curves.push(curve),
+            LinkSource::OffsetVertex { offset, at, .. } => {
+                out.push(at);
+                if let Some(o) = self.doc.offset(offset) {
+                    curves.extend(o.source.iter().copied());
+                }
+            }
+        }
+        // (Through offsets of offsets, each offset once.)
+        let mut seen: HashSet<OffsetId> = HashSet::new();
+        while let Some(c) = curves.pop() {
+            if out.contains(&c) {
+                continue;
+            }
+            out.push(c);
+            if let Some(e) = self.doc.get(c) {
+                out.extend(e.kind.points());
+            }
+            for (x, o) in self.doc.offsets() {
+                if o.made.curves.values().any(|m| *m == c) && seen.insert(x) {
+                    curves.extend(o.source.iter().copied());
+                }
+            }
+        }
+        out
     }
 
     /// The walls' centrelines and corners by lasting names, made once per make-up of the
@@ -746,6 +830,57 @@ impl Editor {
             }),
             f,
         )
+    }
+
+    /// The sources a drawing curve under the pointer offers, as the view sees it: a line's or
+    /// pen curve's two end points (the hovered segment's nodes, for a path); a circle's or
+    /// ellipse's two silhouette edges (left, then right); an arc's or elliptical arc's
+    /// silhouette edges where its sweep reaches them, else the end point that is furthest
+    /// that way. Those whose guides would coincide in `f` give one. Empty for anything else,
+    /// and for points no name can give back (a fitted offset curve's inner points).
+    pub fn curve_sources(&self, curve: EntityId, f: &LinkFrame) -> Vec<(LinkSource, DVec2)> {
+        let Some(kind) = self.doc.get(curve).map(|e| e.kind) else {
+            return Vec::new();
+        };
+        let u = f.u.normalize_or_zero();
+        let point = |p: EntityId| {
+            let s = self.point_source(p)?;
+            Some((s, self.source_pos(s)?))
+        };
+        let edge = |toward: DVec2| {
+            let s = LinkSource::Edge { curve, toward };
+            Some((s, self.source_pos(s)?))
+        };
+        let found: Vec<(LinkSource, DVec2)> = match kind {
+            EntityKind::Line { a, b } | EntityKind::Bezier { a, b, .. } => {
+                [a, b].into_iter().filter_map(point).collect()
+            }
+            EntityKind::Circle { .. } | EntityKind::Ellipse { .. } => {
+                [-u, u].into_iter().filter_map(edge).collect()
+            }
+            EntityKind::Arc { start, end, .. } | EntityKind::EllipseArc { start, end, .. } => {
+                [-u, u]
+                    .into_iter()
+                    .filter_map(|toward| {
+                        edge(toward).or_else(|| {
+                            // (Its sweep stops short: the end furthest that way is the edge.)
+                            let along = |p: EntityId| {
+                                self.doc
+                                    .point(p)
+                                    .map_or(f64::NEG_INFINITY, |q| q.dot(toward))
+                            };
+                            point(if along(start) >= along(end) {
+                                start
+                            } else {
+                                end
+                            })
+                        })
+                    })
+                    .collect()
+            }
+            EntityKind::Point(_) => Vec::new(),
+        };
+        self.dedup_along(found.into_iter(), f)
     }
 
     /// Whether `id` is a wall's face or end edge (what a face pick takes both ends of).
@@ -883,12 +1018,74 @@ impl Editor {
     /// could move the source, and with it the guide it is solved against. (Longer cycles,
     /// through other parts, are caught by the round cap of
     /// [`follow_links_staged`](Self::follow_links_staged); the full walk of §5.3 is slice 3.)
+    ///
+    /// A source's place may come through a curve (a silhouette edge) or an offset (an
+    /// offset's point follows its source chain): the part holds the source when it holds
+    /// any of [`source_roots`](Self::source_roots). (Wall geometry is plan: a part holding
+    /// it is refused anyway.)
     fn feeds_itself(&self, scope: &HashSet<EntityId>) -> bool {
-        self.links.iter().any(|l| match l.source {
-            LinkSource::Point(id) => scope.contains(&id) && scope.contains(&l.guide.line),
-            // (Wall geometry is plan: a part holding it is refused anyway.)
-            LinkSource::Jamb { .. } | LinkSource::Corner(_) => false,
+        self.links.iter().any(|l| {
+            scope.contains(&l.guide.line)
+                && self
+                    .source_roots(l.source)
+                    .iter()
+                    .any(|e| scope.contains(e))
         })
+    }
+
+    /// Each live guide's frame and the solver part its line is in (what follows that
+    /// guide), made once per make-up of the drawing.
+    fn guide_held(&self) -> Rc<Vec<(LinkFrame, HashSet<EntityId>)>> {
+        let key = (self.doc.make_up(), self.links.len());
+        if let Some((k, held)) = &*self.guide_held_cache.borrow()
+            && *k == key
+        {
+            return held.clone();
+        }
+        let lines: Vec<(LinkFrame, EntityId)> = self
+            .live_links()
+            .map(|(_, l)| (l.frame(), l.guide.line))
+            .collect();
+        let mut out: Vec<(LinkFrame, HashSet<EntityId>)> = Vec::new();
+        if !lines.is_empty() {
+            let lowering = self.lowering();
+            let parts = drift_solver::connected_parts_with(
+                &self.doc,
+                lines.iter().map(|(_, l)| *l),
+                lowering.as_deref(),
+            );
+            for (f, line) in &lines {
+                let Some(part) = parts.iter().find(|p| p.contains(line)) else {
+                    continue;
+                };
+                // (A guide nothing is drawn against holds only itself.)
+                let part: HashSet<EntityId> = part.iter().copied().collect();
+                match out.iter_mut().find(|(g, _)| g.same(f)) {
+                    Some((_, held)) => held.extend(part),
+                    None => out.push((*f, part)),
+                }
+            }
+        }
+        let out = Rc::new(out);
+        *self.guide_held_cache.borrow_mut() = Some((key, out.clone()));
+        out
+    }
+
+    /// Whether `source` follows a guide of frame `f` (it, or what it comes from, is in a
+    /// part a guide of that view holds, directly or through an offset): projecting it into
+    /// that view would feed the view's guides from themselves.
+    pub fn follows_view(&self, source: LinkSource, f: &LinkFrame) -> bool {
+        if self.links.is_empty() {
+            return false;
+        }
+        let held = self.guide_held();
+        let Some((_, part)) = held.iter().find(|(g, _)| g.same(f)) else {
+            return false;
+        };
+        let guides = self.guide_ids();
+        self.source_roots(source)
+            .iter()
+            .any(|e| part.contains(e) && !guides.contains(e))
     }
 
     /// The commit's link stages (§5.2, stages 3 to 5), inside the open transaction, after the
@@ -1221,9 +1418,10 @@ impl Editor {
         self.source_pos(self.links.get(i)?.source)
     }
 
-    /// The point link `i`'s source is now (a sketch point, or a jamb's generated point).
+    /// What stands for link `i`'s source now: a sketch point, a jamb's, corner's or offset's
+    /// generated point, or a silhouette edge's curve.
     pub fn link_source_id(&self, i: usize) -> Option<EntityId> {
-        self.source_point(self.links.get(i)?.source)
+        self.source_entity(self.links.get(i)?.source)
     }
 
     /// An opening's four jamb sources (jambs 0 and 1 at each face), with where each is.
@@ -1246,11 +1444,21 @@ impl Editor {
 
     /// The source a point under the pointer is: an opening's jamb if a wall made it there, a
     /// wall's corner for its other corners, a sketch point if it is one; None for other
-    /// generated points (an opening's symbol, an offset's).
+    /// generated points (an opening's symbol, an offset's handles and fitted points). An
+    /// offset's point at a corner or end of its chain is named by the offset.
     pub fn point_source(&self, id: EntityId) -> Option<LinkSource> {
         let at = self.doc.point(id).ok()?;
         if self.opening_of(id).is_none() && !self.doc.generated_entities().contains(&id) {
             return Some(LinkSource::Point(id));
+        }
+        // An offset's point, by the offset and the source point it stands opposite.
+        if self.doc.has_offsets()
+            && self
+                .doc
+                .offsets()
+                .any(|(_, o)| o.made.points.values().any(|p| *p == id))
+        {
+            return offset_vertex_name(&self.doc, id);
         }
         // (A wall's point at a jamb and the opening's own point there are two points in one
         // place: either is the jamb.)
@@ -1312,8 +1520,9 @@ impl Editor {
             .collect()
     }
 
-    /// What lights up with `ids` (hovered or picked): a guide's source, a source's guides, an
-    /// opening's jamb guides, and the guides of a wall face's two ends.
+    /// What lights up with `ids` (hovered or picked): a guide's source (a silhouette edge's
+    /// curve), a source's guides, an opening's jamb guides, the guides of a wall face's or a
+    /// drawing curve's two ends, and a curve's edge guides.
     pub fn link_partners(&self, ids: impl IntoIterator<Item = EntityId>) -> BTreeSet<EntityId> {
         let mut out = BTreeSet::new();
         if self.links.is_empty() {
@@ -1322,18 +1531,22 @@ impl Editor {
         let live: Vec<(usize, &ProofLink)> = self.live_links().collect();
         let sources: Vec<Option<EntityId>> = live
             .iter()
-            .map(|(_, l)| self.source_point(l.source))
+            .map(|(_, l)| self.source_entity(l.source))
             .collect();
+        let guides = self.guide_ids();
         for id in ids {
             let opening = self.opening_of(id);
-            let face_ends: Vec<EntityId> = if matches!(
-                self.build_at(id),
-                Some(crate::build::BuildHit::Wall {
-                    part: crate::build::WallPart::Face | crate::build::WallPart::End,
-                    ..
-                })
-            ) {
-                self.curve_end_points(id)
+            // (A wall's face, or a drawing curve: not a guide, nor the rest of a wall.)
+            let face_ends: Vec<EntityId> = if guides.contains(&id) {
+                Vec::new()
+            } else if self.is_wall_face(id)
+                || (self.wall_of(id).is_none() && self.opening_of(id).is_none())
+            {
+                self.doc
+                    .get(id)
+                    .and_then(|e| e.kind.ends())
+                    .map(Vec::from)
+                    .unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -1496,5 +1709,321 @@ impl Editor {
                 let ids: Vec<EntityId> = c.entities().collect();
                 ids.iter().any(|e| scope.contains(e)) && ids.iter().any(|e| plan.contains(e))
             })
+    }
+}
+
+/// How far, in radians, a silhouette point may lie outside an arc's sweep and still be on it.
+const SWEEP_SLACK: f64 = 1e-9;
+
+/// Whether angle `a` lies on the counter-clockwise sweep from `from` to `to` (with slack).
+fn in_sweep(a: f64, from: f64, to: f64) -> bool {
+    let tau = std::f64::consts::TAU;
+    let sweep = (to - from).rem_euclid(tau);
+    let rel = (a - from).rem_euclid(tau);
+    rel <= sweep + SWEEP_SLACK || rel >= tau - SWEEP_SLACK
+}
+
+/// The point of a circle, arc, ellipse or elliptical arc furthest along `toward`, if it is on
+/// the curve (an arc's or elliptical arc's sweep may not reach it). None for other curves and
+/// for curves that are gone.
+pub(crate) fn curve_extreme(doc: &Document, curve: EntityId, toward: DVec2) -> Option<DVec2> {
+    let t = toward.normalize_or_zero();
+    if t == DVec2::ZERO {
+        return None;
+    }
+    let pt = |id: EntityId| doc.point(id).ok();
+    let out = match doc.get(curve)?.kind {
+        EntityKind::Circle { center, radius } => pt(center)? + radius * t,
+        EntityKind::Arc { center, start, end } => {
+            let (c, s, e) = (pt(center)?, pt(start)?, pt(end)?);
+            let r = s.distance(c);
+            let ang = |p: DVec2| (p - c).y.atan2((p - c).x);
+            if r.is_nan() || r <= 0.0 || !in_sweep(t.y.atan2(t.x), ang(s), ang(e)) {
+                return None;
+            }
+            c + r * t
+        }
+        EntityKind::Ellipse {
+            center,
+            major,
+            minor,
+        } => ellipse_extreme(pt(center)?, pt(major)?, pt(minor)?, t)?.0,
+        EntityKind::EllipseArc {
+            center,
+            major,
+            minor,
+            start,
+            end,
+        } => {
+            let (c, m, n) = (pt(center)?, pt(major)?, pt(minor)?);
+            let (p, theta, a, b) = ellipse_extreme(c, m, n, t)?;
+            // (Each end's angle in the ellipse's own terms, counter-clockwise.)
+            let param = |q: DVec2| {
+                let d = q - c;
+                (d.dot(b) / b.length_squared()).atan2(d.dot(a) / a.length_squared())
+            };
+            if !in_sweep(theta, param(pt(start)?), param(pt(end)?)) {
+                return None;
+            }
+            p
+        }
+        _ => return None,
+    };
+    out.is_finite().then_some(out)
+}
+
+/// The point of the ellipse round `c` with semi-axis ends `m` and `n` furthest along unit `t`,
+/// its angle in the ellipse's own counter-clockwise terms, and the semi-axes those terms are
+/// in (the minor turned to the major's left).
+fn ellipse_extreme(c: DVec2, m: DVec2, n: DVec2, t: DVec2) -> Option<(DVec2, f64, DVec2, DVec2)> {
+    let a = m - c;
+    let mut b = n - c;
+    if a.perp_dot(b) < 0.0 {
+        b = -b;
+    }
+    let (ta, tb) = (a.dot(t), b.dot(t));
+    let len = ta.hypot(tb);
+    if len.is_nan() || len <= 0.0 {
+        return None;
+    }
+    Some((c + a * (ta / len) + b * (tb / len), tb.atan2(ta), a, b))
+}
+
+/// An offset's source chain in travel order: each curve with the points it starts and ends
+/// at as the chain runs. None when a curve has no ends (a whole circle or ellipse) or the
+/// chain doesn't run through shared points.
+fn offset_travel(doc: &Document, o: &Offset) -> Option<Vec<(EntityId, EntityId, EntityId)>> {
+    let ends = |c: EntityId| doc.get(c)?.kind.ends();
+    let mut out: Vec<(EntityId, EntityId, EntityId)> = Vec::with_capacity(o.source.len());
+    for (i, &c) in o.source.iter().enumerate() {
+        let [a, b] = ends(c)?;
+        let (s, e) = match out.last() {
+            Some(&(_, _, prev_end)) if a == prev_end => (a, b),
+            Some(&(_, _, prev_end)) if b == prev_end => (b, a),
+            Some(_) => return None,
+            // The first curve: as stored alone (a lone open curve runs as stored), else
+            // ending where the next one starts.
+            None => match o.source.get(i + 1).and_then(|n| ends(*n)) {
+                Some(next) if next.contains(&b) => (a, b),
+                Some(next) if next.contains(&a) => (b, a),
+                Some(_) => return None,
+                None => (a, b),
+            },
+        };
+        out.push((c, s, e));
+    }
+    Some(out)
+}
+
+/// The point offset `offset` made opposite its source chain's point `at`: where the piece
+/// leaving `at` starts (`leaving`), else where the piece arriving there ends; the other when
+/// there is no such piece (an end of the chain). None when nothing does.
+fn offset_vertex(
+    doc: &Document,
+    offset: OffsetId,
+    at: EntityId,
+    leaving: bool,
+) -> Option<EntityId> {
+    let o = doc.offset(offset)?;
+    let travel = offset_travel(doc, o)?;
+    let made = &o.made;
+    let start_of = |c: EntityId| {
+        made.points
+            .get(&PointKey::Start(PieceKey::Of { of: c, n: 0 }))
+            .copied()
+    };
+    // Where the last piece of curve `k` ends: its own end, else the start of what follows
+    // (the bridge after it, or the next curve's first piece).
+    let end_of = |k: usize| -> Option<EntityId> {
+        let c = travel[k].0;
+        let last = made
+            .curves
+            .keys()
+            .filter_map(|p| match p {
+                PieceKey::Of { of, n } if *of == c => Some(*n),
+                _ => None,
+            })
+            .max()?;
+        if let Some(p) = made
+            .points
+            .get(&PointKey::End(PieceKey::Of { of: c, n: last }))
+        {
+            return Some(*p);
+        }
+        if let Some(p) = made
+            .points
+            .get(&PointKey::Start(PieceKey::Bridge { after: c }))
+        {
+            return Some(*p);
+        }
+        // (Round to the first only on a closed chain: never to an open chain's other end.)
+        let closed = travel.len() > 1 && travel[travel.len() - 1].2 == travel[0].1;
+        let next = match travel.get(k + 1) {
+            Some(n) => n,
+            None if closed => travel.first()?,
+            None => return None,
+        };
+        start_of(next.0)
+    };
+    let leave = || {
+        travel
+            .iter()
+            .find(|t| t.1 == at)
+            .and_then(|t| start_of(t.0))
+    };
+    let arrive = || travel.iter().position(|t| t.2 == at).and_then(end_of);
+    let id = if leaving {
+        leave().or_else(arrive)
+    } else {
+        arrive().or_else(leave)
+    }?;
+    doc.contains(id).then_some(id)
+}
+
+/// The lasting name of a point an offset made, if it stands opposite a point of its source
+/// chain (a piece's start, a piece's end, a bridge's start) and the name gives it back. None
+/// for points along a fitted curve and for handles.
+fn offset_vertex_name(doc: &Document, id: EntityId) -> Option<LinkSource> {
+    let (offset, o, key) = doc.offsets().find_map(|(x, o)| {
+        o.made
+            .points
+            .iter()
+            .find(|(_, p)| **p == id)
+            .map(|(k, _)| (x, o, *k))
+    })?;
+    let travel = offset_travel(doc, o)?;
+    let of = |c: EntityId| travel.iter().find(|t| t.0 == c).copied();
+    let (at, leaving) = match key {
+        PointKey::Start(PieceKey::Of { of: c, n: 0 }) => (of(c)?.1, true),
+        PointKey::End(PieceKey::Of { of: c, .. }) => (of(c)?.2, false),
+        PointKey::Start(PieceKey::Bridge { after }) => (of(after)?.2, false),
+        _ => return None,
+    };
+    let name = LinkSource::OffsetVertex {
+        offset,
+        at,
+        leaving,
+    };
+    (offset_vertex(doc, offset, at, leaving) == Some(id)).then_some(name)
+}
+
+impl Editor {
+    /// What link `i` is projected from, for the Inspector: "Door o1, first jamb", "Wall w1,
+    /// corner", "Line e12, start", "Circle e3, left edge", "Offset of e5, end".
+    pub fn link_source_label(&self, i: usize) -> String {
+        match self.links.get(i) {
+            Some(l) => self.source_label(l.source, l.u),
+            None => String::new(),
+        }
+    }
+
+    /// What `source` is, in words; `u` is the frame's looker's right (for an edge's side).
+    pub fn source_label(&self, source: LinkSource, u: DVec2) -> String {
+        match source {
+            LinkSource::Point(id) => self.point_label(id),
+            LinkSource::Jamb { opening, n, .. } => {
+                let what = self
+                    .doc
+                    .opening(opening)
+                    .map_or("Opening", |o| match &o.symbol {
+                        drift_core::Symbol::Library { family, .. }
+                            if family.starts_with("window") =>
+                        {
+                            "Window"
+                        }
+                        drift_core::Symbol::Library { .. } => "Door",
+                        drift_core::Symbol::Void => "Opening",
+                    });
+                format!(
+                    "{what} {opening}, {} jamb",
+                    if n == 0 { "first" } else { "second" }
+                )
+            }
+            LinkSource::Corner(c) => {
+                let what = if c.is_end() { "end" } else { "corner" };
+                match self.corner_wall(&c) {
+                    Some(w) => format!("Wall {w}, {what}"),
+                    None => format!("Wall {what}"),
+                }
+            }
+            LinkSource::Edge { curve, toward } => {
+                let side = if toward.dot(u) < 0.0 { "left" } else { "right" };
+                format!("{} {curve}, {side} edge", self.curve_noun(curve))
+            }
+            LinkSource::OffsetVertex { offset, at, .. } => {
+                let Some(o) = self.doc.offset(offset) else {
+                    return "Offset".into();
+                };
+                let travel = offset_travel(&self.doc, o).unwrap_or_default();
+                let closed = travel.len() > 1 && travel[travel.len() - 1].2 == travel[0].1;
+                let first = travel.first().filter(|t| !closed && t.1 == at);
+                let last = travel.last().filter(|t| !closed && t.2 == at);
+                let (of, what) = match (first, last) {
+                    (Some(t), _) => (Some(t.0), "start"),
+                    (_, Some(t)) => (Some(t.0), "end"),
+                    _ => (travel.iter().find(|t| t.1 == at).map(|t| t.0), "corner"),
+                };
+                match of.or(o.source.first().copied()) {
+                    Some(c) => format!("Offset of {c}, {what}"),
+                    None => format!("Offset, {what}"),
+                }
+            }
+        }
+    }
+
+    /// A curve's kind in words.
+    fn curve_noun(&self, curve: EntityId) -> &'static str {
+        match self.doc.get(curve).map(|e| e.kind) {
+            Some(EntityKind::Line { .. }) => "Line",
+            Some(EntityKind::Circle { .. }) => "Circle",
+            Some(EntityKind::Arc { .. }) => "Arc",
+            Some(EntityKind::Ellipse { .. }) => "Ellipse",
+            Some(EntityKind::EllipseArc { .. }) => "Elliptical arc",
+            Some(EntityKind::Bezier { .. }) => "Curve",
+            Some(EntityKind::Point(_)) => "Point",
+            None => "Curve",
+        }
+    }
+
+    /// A sketch point by the first curve it is part of (not a guide): "Line e12, start",
+    /// "Circle e3, centre"; "Point e4" when it is on none.
+    fn point_label(&self, id: EntityId) -> String {
+        let guides = self.guide_ids();
+        let mut users: Vec<EntityId> = self
+            .doc
+            .users_of(id)
+            .filter(|c| !guides.contains(c))
+            .collect();
+        users.sort_unstable();
+        for c in users {
+            let Some(kind) = self.doc.get(c).map(|e| e.kind) else {
+                continue;
+            };
+            let role = match kind {
+                EntityKind::Line { a, .. } | EntityKind::Bezier { a, .. } if a == id => "start",
+                EntityKind::Line { b, .. } | EntityKind::Bezier { b, .. } if b == id => "end",
+                EntityKind::Bezier { .. } => "handle",
+                EntityKind::Arc { center, .. }
+                | EntityKind::Circle { center, .. }
+                | EntityKind::Ellipse { center, .. }
+                | EntityKind::EllipseArc { center, .. }
+                    if center == id =>
+                {
+                    "centre"
+                }
+                EntityKind::Arc { start, .. } | EntityKind::EllipseArc { start, .. }
+                    if start == id =>
+                {
+                    "start"
+                }
+                EntityKind::Arc { end, .. } | EntityKind::EllipseArc { end, .. } if end == id => {
+                    "end"
+                }
+                EntityKind::Ellipse { .. } | EntityKind::EllipseArc { .. } => "axis end",
+                _ => continue,
+            };
+            return format!("{} {c}, {role}", self.curve_noun(c));
+        }
+        format!("Point {id}")
     }
 }

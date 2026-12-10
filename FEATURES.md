@@ -50,7 +50,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Find overlapping curves. `crates/drift-app/src/commands.rs`
 - Check sketch: gaps and short ends. `crates/drift-app/src/app/checker_ui.rs`
 - Undo / redo. `crates/drift-core/src/document/journal.rs`
-- Cut, copy, paste, paste in place. `crates/drift-app/src/commands.rs`
+- Cut, copy, paste, paste in place. Pasted dimensions keep their value, not their formula; wall, opening and offset formulas stay linked only where the drawing's variables give the same size, otherwise dropped with a message. `crates/drift-app/src/commands.rs`, `crates/drift-edit/src/clipboard.rs`
 
 ## Offsets
 - Offset curves. `crates/drift-edit/src/tools/offset_mirror.rs`

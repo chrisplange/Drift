@@ -184,6 +184,9 @@ fn in_model(items: Vec<Recorded>, map: &ScreenMap, em_to_cap: f64) -> Vec<Drawn>
             Recorded::Line(p, _) => Drawn::Points("line", p.into_iter().map(w).collect()),
             Recorded::Polygon(p) => Drawn::Points("polygon", p.into_iter().map(w).collect()),
             Recorded::Mask(p) => Drawn::Points("mask", p.into_iter().map(w).collect()),
+            Recorded::Band { outer, .. } => {
+                Drawn::Points("band", outer.into_iter().map(w).collect())
+            }
             Recorded::Dot(at, r) => Drawn::Dot(w(at), mm(r)),
             Recorded::Text {
                 baseline,
@@ -403,9 +406,11 @@ fn canvas_draws_what_the_sheet_prints(painter: &egui::Painter) {
     let screen_cap = crate::fonts::screen_cap_ratio();
     for n in [1.0, 50.0, 0.5] {
         let doc = drawing(n);
-        // Zoomed so the text stands from 6 to 300 points: set, never greeked.
+        // Zoomed so the text stands from 7 to 300 points: set, never greeked. (A flag's sheet
+        // number is set at about 0.6 of the text, ranking under its label: with the text at
+        // 6 points it would stand under GREEK_PT, and be greeked on the canvas.)
         let print_text = f64::from(crate::annotations::paper_font(3.5)) / PT_PER_MM as f64;
-        for text_pt in [6.0, 24.0, 300.0] {
+        for text_pt in [7.0, 24.0, 300.0] {
             let zoom = text_pt / (print_text * n);
             let map = canvas(zoom);
             let on_canvas = in_model(

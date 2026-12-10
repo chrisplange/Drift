@@ -81,6 +81,67 @@ pub fn circle(c: Pos2, r: f32) -> Vec<Pos2> {
         .collect()
 }
 
+/// Triangles that fill the band between `outer` and `hole`, two convex outlines round a
+/// common middle with `hole` inside `outer` (a ring flag's teardrop less its paper): for
+/// outputs that fill with triangles and can't leave a hole (DXF R12's solids).
+pub fn band_triangles(outer: &[Pos2], hole: &[Pos2]) -> Vec<[Pos2; 3]> {
+    let (n, m) = (outer.len(), hole.len());
+    if n < 3 || m < 3 {
+        return Vec::new();
+    }
+    let c = hole.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / m as f32;
+    let c = c.to_pos2();
+    // Each outline in order of angle round the middle, from its lowest, the angles unwrapped
+    // so they rise through one turn (whichever way round the outline was given).
+    let sorted = |points: &[Pos2]| -> Vec<(f32, Pos2)> {
+        let mut v: Vec<(f32, Pos2)> = points
+            .iter()
+            .map(|p| ((p.y - c.y).atan2(p.x - c.x), *p))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    // The outline's long sides (a wedge's) in steps no longer than the hole's, so each
+    // triangle joins near neighbours (one corner far along a side would reach over the hole's
+    // curve, into its neighbours).
+    let step = (0..m)
+        .map(|k| (hole[(k + 1) % m] - hole[k]).length())
+        .sum::<f32>()
+        / m as f32;
+    let mut dense = Vec::with_capacity(n * 2);
+    for k in 0..n {
+        let (a, b) = (outer[k], outer[(k + 1) % n]);
+        let pieces = ((b - a).length() / step.max(1e-6))
+            .ceil()
+            .clamp(1.0, 1000.0) as usize;
+        dense.extend((0..pieces).map(|q| a + (b - a) * (q as f32 / pieces as f32)));
+    }
+    let n = dense.len();
+    let (o, h) = (sorted(&dense), sorted(hole));
+    let angle = |v: &[(f32, Pos2)], k: usize| {
+        if k < v.len() {
+            v[k].0
+        } else {
+            v[k - v.len()].0 + std::f32::consts::TAU
+        }
+    };
+    let mut triangles = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0, 0);
+    // March round both at once, each step a triangle with an edge on one outline and its
+    // third corner on the other.
+    while i < n || j < m {
+        let step_outer = j == m || (i < n && angle(&o, i + 1) <= angle(&h, j + 1));
+        if step_outer {
+            triangles.push([o[i].1, o[(i + 1) % n].1, h[j % m].1]);
+            i += 1;
+        } else {
+            triangles.push([o[i % n].1, h[j].1, h[(j + 1) % m].1]);
+            j += 1;
+        }
+    }
+    triangles
+}
+
 /// Which side of the ring a caption goes: away from the wedge, so right unless the wedge
 /// points mostly right. `true` for the right.
 pub fn caption_on_right(look: Vec2) -> bool {
@@ -124,6 +185,15 @@ fn fit(painter: &egui::Painter, text: &str, size: f32, bold: bool, width: f32) -
     }
 }
 
+/// How far below the top of its box laid-out text's baseline is.
+fn baseline(galley: &egui::Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
+        .unwrap_or(galley.size().y * 0.8)
+}
+
 /// Upright text whose capitals are centred on `at`'s height (so a label sits optically in the
 /// middle of its circle, whatever the font's descent), anchored across by `anchor`.
 fn caps_at(
@@ -136,11 +206,7 @@ fn caps_at(
 ) -> NoteText {
     let galley = set(painter, text, size, bold);
     let box_size = galley.size();
-    let baseline = galley
-        .rows
-        .first()
-        .and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
-        .unwrap_or(box_size.y * 0.8);
+    let baseline = baseline(&galley);
     let cap = size * drift_draft::font::cap_ratio() as f32;
     // The box's top, so the capitals' middle (baseline less half their height) is at `at`.
     let top = at.y - (baseline - cap / 2.0);
@@ -164,9 +230,58 @@ fn caps_at(
     }
 }
 
+/// How thick a ring is: a solid band inside the circle, as heavy as a bold label's stems,
+/// so ring and wedge read as one teardrop (a hairline circle looks pencilled next to the
+/// solid wedge).
+pub fn ring_width(r: f32) -> f32 {
+    (0.08 * r).max(1.0)
+}
+
+/// How thick the rule between a ring's label and sheet is.
+fn rule_width(r: f32) -> f32 {
+    (0.045 * r).max(1.0)
+}
+
+/// The clear margin between text and the inside of its circle.
+fn margin(r: f32) -> f32 {
+    0.08 * r
+}
+
+/// How wide text whose capitals reach `reach` from the centre (above or below it) can be in
+/// a circle of radius `inner`, keeping [`margin`] clear of it at the capitals' corners.
+fn room(inner: f32, reach: f32, r: f32) -> f32 {
+    let half = (inner * inner - reach * reach).max(0.0).sqrt();
+    (2.0 * (half - margin(r))).max(0.0)
+}
+
+/// The size, no larger than `size`, at which `text`'s capitals centred `y` from a circle's
+/// middle (radius `inner`) fit inside it: the capitals' corners stay [`margin`] clear of
+/// the circle. (Smaller text is also lower: the fit is found by a few steps.)
+fn fit_in(
+    painter: &egui::Painter,
+    text: &str,
+    size: f32,
+    bold: bool,
+    y: f32,
+    inner: f32,
+    r: f32,
+) -> f32 {
+    let cap = drift_draft::font::cap_ratio() as f32;
+    let mut s = size;
+    for _ in 0..4 {
+        let reach = y.abs() + s * cap / 2.0;
+        s = fit(painter, text, size, bold, room(inner, reach, r)).min(s);
+    }
+    s
+}
+
 /// Lay out a flag at `c` looking along `look` (a unit vector on screen), reading `label` and,
 /// if not empty, `sheet`, for text of size `font`: its pieces in drawing order. `line` is
 /// the way from the flag to its cutting line (a section's), which a caption keeps clear of.
+///
+/// Text inside the circle always fits inside it: the label is as large as the circle holds
+/// (smaller when long), and the sheet under it no more than [`SHEET_TO_LABEL`] of the
+/// label's size, smaller only as a long sheet needs to stay inside.
 #[allow(clippy::too_many_arguments)]
 pub fn flag(
     painter: &egui::Painter,
@@ -185,13 +300,22 @@ pub fn flag(
         l => l,
     };
     let sheet = sheet.trim();
-    marks.push(Mark::Solid(teardrop(c, r, look)));
-    if style != MarkStyle::Solid {
-        // Paper inside the ring: the solid teardrop shows only as the wedge.
-        let ring = circle(c, r);
-        marks.push(Mark::Blank(ring[..ring.len() - 1].to_vec()));
-        marks.push(Mark::Stroke(ring));
-    }
+    let outline = teardrop(c, r, look);
+    // The inside of the circle the text has.
+    let inner = if style == MarkStyle::Solid {
+        marks.push(Mark::Solid(outline));
+        r
+    } else {
+        // The teardrop with paper inside a band round the circle: the ring and the wedge are
+        // one shape, so they meet along the tangents with nothing to hide.
+        let inner = r - ring_width(r);
+        let hole = circle(c, inner);
+        marks.push(Mark::Band {
+            outer: outline,
+            hole: hole[..hole.len() - 1].to_vec(),
+        });
+        inner
+    };
     // Text in the ring's ink, or cut out of the solid teardrop.
     let ink = |t: NoteText| {
         let size = t.size;
@@ -201,17 +325,15 @@ pub fn flag(
             Mark::Text(t, size)
         }
     };
-    // The sheet never smaller than this, however long: no smaller than the mark's text is
-    // set at less a quarter, so it stays as readable as other annotation text at any zoom.
-    let smallest = (0.42 * r).max(0.72 * font);
     if sheet.is_empty() || style == MarkStyle::Caption {
         // The label alone, as large as the ring holds with a margin.
-        let size = fit(painter, label, 0.95 * r, true, 1.4 * r);
+        let size = fit_in(painter, label, 0.95 * r, true, 0.0, inner, r);
         marks.push(ink(caps_at(painter, label, c, Anchor::Middle, size, true)));
         if !sheet.is_empty() {
-            // The sheet beside the ring, away from the wedge, level with its middle.
+            // The sheet beside the ring, away from the wedge, level with its middle: outside
+            // it, so as large as other annotation text whatever its length.
             let gap = (0.35 * r).max(6.0);
-            let size = (0.5 * r).max(smallest);
+            let size = (0.5 * r).max(sheet_size(r, font));
             let (at, anchor) = if caption_side(look, line) {
                 (c + vec2(r + gap, 0.0), Anchor::Left)
             } else {
@@ -225,17 +347,32 @@ pub fn flag(
     // The label over the sheet: over a short rule inside the ring, or (cut out of the solid
     // teardrop) with no rule, a little closer.
     let (up, down) = if style == MarkStyle::Ring {
-        let half = 0.55 * r;
-        marks.push(Mark::Stroke(vec![c - vec2(half, 0.0), c + vec2(half, 0.0)]));
-        (0.36 * r, 0.36 * r)
+        let (half, t) = (0.55 * r, rule_width(r) / 2.0);
+        marks.push(Mark::Solid(vec![
+            c + vec2(-half, -t),
+            c + vec2(half, -t),
+            c + vec2(half, t),
+            c + vec2(-half, t),
+        ]));
+        (0.38 * r, 0.3 * r)
     } else {
-        (0.3 * r, 0.36 * r)
+        (0.3 * r, 0.3 * r)
     };
-    let size = fit(painter, label, 0.62 * r, true, 1.3 * r);
+    let label_size = fit_in(painter, label, 0.7 * r, true, -up, inner, r);
     let at = c - vec2(0.0, up);
-    marks.push(ink(caps_at(painter, label, at, Anchor::Middle, size, true)));
-    // (Lower in the ring, where it is wider.)
-    let size = fit(painter, sheet, 0.5 * r, false, 1.45 * r).max(smallest);
+    marks.push(ink(caps_at(
+        painter,
+        label,
+        at,
+        Anchor::Middle,
+        label_size,
+        true,
+    )));
+    // The sheet ranks under the label by size as well as weight, and is no smaller than
+    // the mark's text less a quarter where the label leaves room (zoomed out, so it is set
+    // rather than greeked as long as other annotation text is).
+    let nominal = sheet_size(r, font).min(SHEET_TO_LABEL * label_size);
+    let size = fit_in(painter, sheet, nominal, false, down, inner, r);
     let at = c + vec2(0.0, down);
     marks.push(ink(caps_at(
         painter,
@@ -245,6 +382,16 @@ pub fn flag(
         size,
         false,
     )));
+}
+
+/// The largest a sheet inside the circle is set, as a share of its label's size.
+const SHEET_TO_LABEL: f32 = 0.65;
+
+/// The size a sheet is set at, inside the circle or beside it, before it ranks under its
+/// label or shrinks to fit: about two fifths of the radius, and no smaller than the mark's
+/// text less a quarter.
+fn sheet_size(r: f32, font: f32) -> f32 {
+    (0.42 * r).max(0.72 * font)
 }
 
 /// A small picture of a mark in `style` (for choosing one): a flag pointing left, reading
@@ -417,36 +564,70 @@ mod tests {
         assert!(!caption_side(vec2(1.0, 0.0), Some(vec2(0.0, -1.0))));
     }
 
+    /// The box laid-out text's capitals cover: as wide as the text, from its baseline up
+    /// a capital's height.
+    fn caps_box(painter: &egui::Painter, t: &NoteText) -> Rect {
+        let galley = set(painter, &t.text, t.size, t.bold);
+        let base = t.rect.top() + baseline(&galley);
+        let cap = t.size * drift_draft::font::cap_ratio() as f32;
+        Rect::from_min_max(
+            egui::pos2(t.rect.left(), base - cap),
+            egui::pos2(t.rect.right(), base),
+        )
+    }
+
+    /// The texts a flag lays out, label first.
+    fn texts(marks: &[Mark]) -> Vec<&NoteText> {
+        marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Text(t, _) | Mark::PaperText(t, _) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether every corner of the capitals of `t` is inside the circle at `c` of radius
+    /// `inner`.
+    fn inside(painter: &egui::Painter, t: &NoteText, c: Pos2, inner: f32) -> bool {
+        let b = caps_box(painter, t);
+        [
+            b.left_top(),
+            b.right_top(),
+            b.left_bottom(),
+            b.right_bottom(),
+        ]
+        .iter()
+        .all(|p| (*p - c).length() <= inner)
+    }
+
     #[test]
     fn text_stays_upright_and_inside_the_circle() {
         let painter = painter();
         let (c, font) = (egui::pos2(100.0, 50.0), 14.0);
         let r = flag_radius(font);
         for style in MarkStyle::ALL {
+            let inner = if style == MarkStyle::Solid {
+                r
+            } else {
+                r - ring_width(r)
+            };
             for look in looks() {
                 for sheet in ["", "A-301"] {
                     let mut marks = Vec::new();
                     flag(
                         &painter, style, c, look, None, "12", sheet, font, &mut marks,
                     );
-                    let texts: Vec<&NoteText> = marks
-                        .iter()
-                        .filter_map(|m| match m {
-                            Mark::Text(t, _) | Mark::PaperText(t, _) => Some(t),
-                            _ => None,
-                        })
-                        .collect();
+                    let texts = texts(&marks);
                     assert_eq!(texts.len(), 1 + usize::from(!sheet.is_empty()));
                     for t in texts {
                         assert_eq!(t.angle, 0.0, "{style:?} {look:?}");
-                        if t.text == "12" {
-                            assert!(t.bold, "the label is bold");
-                            // Inside the circle (its box's middle well within it).
-                            assert!((t.center - c).length() < 0.6 * r, "{style:?}");
-                        } else {
-                            assert!(!t.bold);
-                            assert!(t.size >= 0.42 * r - 1e-4, "readable: {}", t.size);
+                        let caption = style == MarkStyle::Caption && t.text == "A-301";
+                        assert_eq!(t.bold, t.text == "12", "the label is bold");
+                        if caption {
                             assert!(t.size >= 0.72 * font - 1e-4, "readable: {}", t.size);
+                        } else {
+                            assert!(inside(&painter, t, c, inner), "{style:?} {}", t.text);
                         }
                     }
                     // Only the solid teardrop cuts its text out.
@@ -457,28 +638,151 @@ mod tests {
         }
     }
 
+    /// Sheet numbers of any usual length stay inside the circle, at every size, and rank
+    /// under the label by size as well as weight. (A floor on the sheet's size once let a
+    /// long one run out of the ring, and out of sight past a solid teardrop's edge.)
     #[test]
-    fn long_labels_shrink_to_fit_the_ring() {
+    fn long_sheets_stay_inside_and_under_the_label() {
         let painter = painter();
-        let (c, font) = (egui::pos2(0.0, 0.0), 12.0);
-        let r = flag_radius(font);
-        let mut marks = Vec::new();
-        flag(
-            &painter,
-            MarkStyle::Ring,
-            c,
-            vec2(1.0, 0.0),
-            None,
-            "A-12B",
-            "A-301",
-            font,
-            &mut marks,
-        );
-        for m in &marks {
-            if let Mark::Text(t, _) = m {
-                // The label in its band, the sheet in the wider one under it.
-                let room = if t.bold { 1.3 * r } else { 1.45 * r };
-                assert!(t.rect.width() <= room + 0.5, "{}: {:?}", t.text, t.rect);
+        let c = egui::pos2(0.0, 0.0);
+        for style in [MarkStyle::Ring, MarkStyle::Solid] {
+            for font in [4.0, 8.0, 12.0, 24.0, 60.0, 120.0] {
+                let r = flag_radius(font);
+                let inner = if style == MarkStyle::Solid {
+                    r
+                } else {
+                    r - ring_width(r)
+                };
+                for (label, sheet) in [
+                    ("A", "A-301"),
+                    ("12", "A-2101"),
+                    ("3", "SK-1001"),
+                    ("A", "A2.101.1"),
+                    ("A-12B", "A-301"),
+                    ("W", "M-401.12"),
+                ] {
+                    let mut marks = Vec::new();
+                    flag(
+                        &painter,
+                        style,
+                        c,
+                        vec2(0.0, -1.0),
+                        None,
+                        label,
+                        sheet,
+                        font,
+                        &mut marks,
+                    );
+                    let texts = texts(&marks);
+                    let (l, s) = (texts[0], texts[1]);
+                    for t in [l, s] {
+                        assert!(
+                            inside(&painter, t, c, inner),
+                            "{style:?} at {font}: {} {:?}",
+                            t.text,
+                            caps_box(&painter, t)
+                        );
+                    }
+                    assert!(
+                        s.size <= SHEET_TO_LABEL * l.size + 1e-3,
+                        "{style:?} at {font}: {sheet} {} against {}",
+                        s.size,
+                        l.size
+                    );
+                    // The label stays clearly bigger than the sheet's caps.
+                    let (lc, sc) = (caps_box(&painter, l), caps_box(&painter, s));
+                    assert!(lc.height() > 1.3 * sc.height(), "{style:?} {font} {sheet}");
+                    // Each in its own band: the label above the middle, the sheet below.
+                    assert!(lc.bottom() < c.y && sc.top() > c.y, "{style:?} {font}");
+                }
+                // A short sheet under a short label keeps its full size.
+                let mut marks = Vec::new();
+                flag(
+                    &painter,
+                    style,
+                    c,
+                    vec2(1.0, 0.0),
+                    None,
+                    "A",
+                    "A-301",
+                    font,
+                    &mut marks,
+                );
+                let texts = texts(&marks);
+                assert!(texts[0].size >= 0.6 * r, "{style:?} {font}");
+                let want = sheet_size(r, font).min(SHEET_TO_LABEL * texts[0].size);
+                assert!(
+                    (texts[1].size - want).abs() < 1e-3,
+                    "{style:?} {font}: {}",
+                    texts[1].size / r
+                );
+                assert!(texts[1].size >= 0.42 * r - 1e-3, "{style:?} {font}");
+            }
+        }
+    }
+
+    /// A ring and its wedge are one shape: the teardrop less a hole a ring's width inside
+    /// its circle, so the ring is as heavy at any size as the flag is big.
+    #[test]
+    fn a_ring_is_the_teardrop_less_its_inside() {
+        let painter = painter();
+        let c = egui::pos2(10.0, 20.0);
+        for font in [6.0, 14.0, 100.0] {
+            let r = flag_radius(font);
+            for style in [MarkStyle::Ring, MarkStyle::Caption] {
+                let mut marks = Vec::new();
+                flag(
+                    &painter,
+                    style,
+                    c,
+                    vec2(0.6, 0.8),
+                    None,
+                    "1",
+                    "A-401",
+                    font,
+                    &mut marks,
+                );
+                let Mark::Band { outer, hole } = &marks[0] else {
+                    panic!("{style:?}: {:?}", marks[0]);
+                };
+                assert_eq!(outer, &teardrop(c, r, vec2(0.6, 0.8)));
+                for p in hole {
+                    assert!(((*p - c).length() - (r - ring_width(r))).abs() < 1e-3);
+                }
+                assert!(ring_width(r) >= 1.0 && ring_width(r) >= 0.08 * r - 1e-4);
+                // No thin strokes: everything of the flag scales with it.
+                assert!(!marks.iter().any(|m| matches!(m, Mark::Stroke(_))));
+            }
+        }
+    }
+
+    /// The band's triangles cover the teardrop less its hole exactly: no gaps, no overlaps.
+    #[test]
+    fn band_triangles_fill_the_ring_exactly() {
+        let area = |p: &[Pos2]| {
+            let n = p.len();
+            (0..n)
+                .map(|i| p[i].x * p[(i + 1) % n].y - p[(i + 1) % n].x * p[i].y)
+                .sum::<f32>()
+                .abs()
+                / 2.0
+        };
+        let c = egui::pos2(5.0, -3.0);
+        for (r, look) in [4.0, 30.0, 400.0]
+            .into_iter()
+            .flat_map(|r| looks().map(move |l| (r, l)))
+        {
+            let outer = teardrop(c, r, look);
+            let hole = circle(c, r - ring_width(r));
+            let hole = &hole[..hole.len() - 1];
+            let triangles = band_triangles(&outer, hole);
+            let sum: f32 = triangles.iter().map(|t| area(t)).sum();
+            let want = area(&outer) - area(hole);
+            assert!((sum - want).abs() < 1e-3 * want, "{look:?}: {sum} {want}");
+            // None reaches into the hole.
+            for t in &triangles {
+                let mid = (t[0].to_vec2() + t[1].to_vec2() + t[2].to_vec2()) / 3.0;
+                assert!((mid.to_pos2() - c).length() >= r - ring_width(r) - 1e-3);
             }
         }
     }

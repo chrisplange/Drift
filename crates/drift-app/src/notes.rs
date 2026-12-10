@@ -213,8 +213,9 @@ pub enum Mark {
     Stroke(Vec<Pos2>),
     /// A filled convex shape (a flag's teardrop, a cutting line's heavy end).
     Solid(Vec<Pos2>),
-    /// A paper-coloured convex patch (the inside of a flag's ring).
-    Blank(Vec<Pos2>),
+    /// A filled convex shape with a convex hole in it, paper showing in the hole (a ring
+    /// flag: its teardrop less the inside of its ring).
+    Band { outer: Vec<Pos2>, hole: Vec<Pos2> },
     /// Text at a size (logical points), in the mark's colour (bold if the text is).
     Text(NoteText, f32),
     /// Text in the paper's colour, cut out of a solid shape under it (a solid flag's label).
@@ -272,7 +273,7 @@ impl NoteLayout {
         // A flag picks anywhere on its teardrop (or a caption beside it), not just its edge.
         let on_mark = |m: &Mark| match m {
             Mark::Stroke(points) => points.windows(2).any(|w| near(w[0], w[1])),
-            Mark::Solid(points) | Mark::Blank(points) => {
+            Mark::Solid(points) | Mark::Band { outer: points, .. } => {
                 in_polygon(points, p)
                     || points
                         .iter()
@@ -719,6 +720,10 @@ pub fn layout_annotations(
             marks: Vec::new(),
         };
         let (label, sheet) = mark_reference(doc, a).unwrap_or_default();
+        let mark = match style.mark {
+            drift_core::MarkStyle::Solid if !space.knockout => drift_core::MarkStyle::Ring,
+            m => m,
+        };
         match a {
             Annotation::Note {
                 text,
@@ -773,7 +778,7 @@ pub fn layout_annotations(
                 for (end, out) in [(sa, -along), (sb, along)] {
                     crate::flags::flag(
                         painter,
-                        style.mark,
+                        mark,
                         end + out * reach,
                         look,
                         Some(-out),
@@ -789,7 +794,7 @@ pub fn layout_annotations(
                 let look = vec2(d.x as f32, -d.y as f32);
                 crate::flags::flag(
                     painter,
-                    style.mark,
+                    mark,
                     s(*at),
                     look,
                     None,
@@ -892,6 +897,13 @@ pub fn paint_annotation(
         AnnotationState::Conflict => colors.conflict,
         AnnotationState::Preview => colors.preview,
     };
+    // A mark's text is ink on paper, or paper cut out of ink: either way the colour must
+    // read against the paper (a light highlight on light paper doesn't).
+    let color = if layout.marks.is_empty() {
+        color
+    } else {
+        crate::annotations::legible(color, colors.text_background)
+    };
     let stroke = Stroke::new(1.0, color);
     paint_marks(pen, &layout.marks, color, colors.text_background);
     // Paper behind a masked note's text (and frame), under its leaders.
@@ -943,7 +955,7 @@ pub fn paint_marks(pen: &dyn Pen, marks: &[Mark], color: Color32, paper: Color32
         match mark {
             Mark::Stroke(points) => pen.line(points, stroke),
             Mark::Solid(points) => pen.polygon(points.clone(), color),
-            Mark::Blank(points) => pen.mask(points.clone(), paper),
+            Mark::Band { outer, hole } => pen.band(outer.clone(), hole.clone(), color, paper),
             Mark::Text(t, size) => {
                 let galley = pen.painter().layout(
                     t.text.clone(),
@@ -1061,7 +1073,10 @@ impl Mark {
         match self {
             Mark::Stroke(v) => Mark::Stroke(ps(v)),
             Mark::Solid(v) => Mark::Solid(ps(v)),
-            Mark::Blank(v) => Mark::Blank(ps(v)),
+            Mark::Band { outer, hole } => Mark::Band {
+                outer: ps(outer),
+                hole: ps(hole),
+            },
             Mark::Text(t, size) => Mark::Text(t.mapped(z), z.len(size)),
             Mark::PaperText(t, size) => Mark::PaperText(t.mapped(z), z.len(size)),
         }
@@ -1182,7 +1197,7 @@ mod tests {
             .iter()
             .filter_map(|m| match m {
                 // A teardrop: the tip, then points round its circle.
-                Mark::Solid(points) if points.len() > 8 => {
+                Mark::Solid(points) | Mark::Band { outer: points, .. } if points.len() > 8 => {
                     // The circle through three of its points.
                     let (a, b, c) = (
                         points[1],
@@ -1239,8 +1254,8 @@ mod tests {
                     );
                     // Close enough to read as the line's: under a radius away.
                     assert!(gap < r);
-                    // Nor do the heavy ends reach the circle.
-                    for m in &section.marks {
+                    // Nor do the heavy ends (drawn next after the line) reach the circle.
+                    for m in &section.marks[1..3] {
                         if let Mark::Solid(points) = m
                             && points.len() == 4
                         {

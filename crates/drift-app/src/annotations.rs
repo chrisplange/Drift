@@ -128,6 +128,46 @@ impl AnnotationColors {
     }
 }
 
+/// The relative luminance of an opaque colour (WCAG 2).
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// The contrast ratio of two opaque colours (1 to 21, WCAG 2).
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The contrast text needs against its background: WCAG AA for body text.
+pub const LEGIBLE: f32 = 4.5;
+
+/// `color`, darkened on light paper or lightened on dark paper just as far as it takes to
+/// read as text against `paper` ([`LEGIBLE`]); as it is if it already does. A faded
+/// (translucent) colour is left faded.
+pub fn legible(color: Color32, paper: Color32) -> Color32 {
+    if color.a() < 255 || contrast_ratio(color, paper) >= LEGIBLE {
+        return color;
+    }
+    let toward = if luminance(paper) > 0.18 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    (1..=20)
+        .map(|k| crate::theme::mix(color, toward, k as f32 / 20.0))
+        .find(|c| contrast_ratio(*c, paper) >= LEGIBLE)
+        .unwrap_or(toward)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Dimensions
 
@@ -510,6 +550,10 @@ pub struct AnnoSpace {
     pub sizing: Sizing,
     pub zoom: Option<Zoom>,
     pub world_per_paper: f64,
+    /// Whether text can be cut out of a solid shape in the paper's colour. Not in CAD model
+    /// space, which has no paper: its background is the CAD program's own, black or white,
+    /// so solid flags are drawn as rings there.
+    pub knockout: bool,
 }
 
 impl AnnoSpace {
@@ -520,6 +564,7 @@ impl AnnoSpace {
             sizing: Sizing::Screen,
             zoom: None,
             world_per_paper: positive_scale(n),
+            knockout: true,
         }
     }
 
@@ -530,6 +575,7 @@ impl AnnoSpace {
             sizing: Sizing::Paper,
             zoom: None,
             world_per_paper: positive_scale(n),
+            knockout: true,
         }
     }
 
@@ -552,6 +598,7 @@ impl AnnoSpace {
                 k: (map.camera.scale / paper) as f32,
             }),
             world_per_paper: n,
+            knockout: true,
         }
     }
 
@@ -995,6 +1042,11 @@ impl Pen for ZoomPen<'_> {
 
     fn mask(&self, points: Vec<Pos2>, color: Color32) {
         self.inner.mask(self.pts(&points), color);
+    }
+
+    fn band(&self, outer: Vec<Pos2>, hole: Vec<Pos2>, color: Color32, paper: Color32) {
+        self.inner
+            .band(self.pts(&outer), self.pts(&hole), color, paper);
     }
 
     fn text(
@@ -1464,6 +1516,13 @@ pub trait Pen {
     fn dot(&self, at: Pos2, radius: f32, color: Color32);
     /// A paper-coloured patch behind text.
     fn mask(&self, points: Vec<Pos2>, color: Color32);
+    /// The convex shape `outer` filled less the convex `hole` inside it, paper (`paper`)
+    /// showing in the hole: the outer shape filled with the hole masked over it, here; a
+    /// recorder keeps the hole as a hole.
+    fn band(&self, outer: Vec<Pos2>, hole: Vec<Pos2>, color: Color32, paper: Color32) {
+        self.polygon(outer, color);
+        self.mask(hole, paper);
+    }
     /// Text laid out in `galley`, its top-left corner at `top_left`, rotated by `angle`.
     fn text(
         &self,
@@ -1555,6 +1614,11 @@ pub enum Recorded {
     Line(Vec<Pos2>, f32),
     Polygon(Vec<Pos2>),
     Mask(Vec<Pos2>),
+    /// A filled shape with a hole in it (paper in the hole), see [`Pen::band`].
+    Band {
+        outer: Vec<Pos2>,
+        hole: Vec<Pos2>,
+    },
     Dot(Pos2, f32),
     /// One line of text: the left end of its baseline, rotation and font size (multi-line
     /// notes give one per line).
@@ -1610,6 +1674,10 @@ impl Pen for Recorder<'_> {
 
     fn mask(&self, points: Vec<Pos2>, _color: Color32) {
         self.items.borrow_mut().push(Recorded::Mask(points));
+    }
+
+    fn band(&self, outer: Vec<Pos2>, hole: Vec<Pos2>, _color: Color32, _paper: Color32) {
+        self.items.borrow_mut().push(Recorded::Band { outer, hole });
     }
 
     fn text(
@@ -5150,5 +5218,38 @@ mod tests {
             glyphs[0].rect,
             glyphs[1].rect
         );
+    }
+
+    /// A mark's colour reads against the paper in every state and both themes: as ink on
+    /// paper (a ring's text) and as paper cut out of it (a solid flag's). The light theme's
+    /// highlights alone are too pale for text on light paper (under 3 : 1).
+    #[test]
+    fn mark_colours_read_against_the_paper() {
+        for dark in [false, true] {
+            let colors = AnnotationColors::drafting(dark, None);
+            for state in [
+                AnnotationState::Normal,
+                AnnotationState::Hovered,
+                AnnotationState::Selected,
+                AnnotationState::Conflict,
+                AnnotationState::Preview,
+            ] {
+                let raw = colors.color(state);
+                let c = legible(raw, colors.text_background);
+                let ratio = contrast_ratio(c, colors.text_background);
+                assert!(ratio >= LEGIBLE, "dark {dark} {state:?}: {ratio}");
+                // Only as far as it takes: a colour that reads already is kept.
+                if contrast_ratio(raw, colors.text_background) >= LEGIBLE {
+                    assert_eq!(c, raw);
+                } else {
+                    // Still its hue, darker (or lighter): not black or white.
+                    assert!(c != Color32::BLACK && c != Color32::WHITE, "{state:?}");
+                }
+            }
+        }
+        assert!(contrast_ratio(AnnotationColors::new(false).hovered, Color32::WHITE) < 3.0);
+        // A faded colour is left faded.
+        let faded = AnnotationColors::new(false).faded().hovered;
+        assert_eq!(legible(faded, Color32::WHITE), faded);
     }
 }

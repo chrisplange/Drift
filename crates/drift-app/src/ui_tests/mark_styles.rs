@@ -80,7 +80,9 @@ fn flag_centre(h: &Harness<'_, DriftApp>, label: &str) -> Pos2 {
         })
         .expect("the mark is laid out");
     // The teardrop's points round its circle (after its tip) average near its middle.
-    let crate::notes::Mark::Solid(points) = &l.marks[0] else {
+    let (crate::notes::Mark::Solid(points) | crate::notes::Mark::Band { outer: points, .. }) =
+        &l.marks[0]
+    else {
         panic!("a flag starts with its teardrop");
     };
     let ring = &points[1..];

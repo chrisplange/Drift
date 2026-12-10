@@ -865,7 +865,9 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
         },
     };
     // Laid out as on paper: text at its cap height, labels at their paper distance.
-    let space = annotations::AnnoSpace::sheet(&map, s.n);
+    let mut space = annotations::AnnoSpace::sheet(&map, s.n);
+    // CAD model space (written with inserts) has no paper to cut text out of.
+    space.knockout = !s.inserts;
     let recorder = Recorder::new(painter);
     let colors = print_colors();
     for (id, c) in doc.constraints() {
@@ -1040,6 +1042,29 @@ fn push_recorded(
                 triangles: Vec::new(),
                 mask: true,
             },
+            Recorded::Band { outer, hole } => {
+                // Paper in the hole (over what is under it), and the band round it filled
+                // with the hole left open: a ring of rings for outputs that fill by rule, and
+                // its triangles for those that can't leave a hole.
+                let triangles = crate::flags::band_triangles(&outer, &hole)
+                    .into_iter()
+                    .map(|t| t.map(to_page))
+                    .collect();
+                let hole: Vec<DVec2> = hole.into_iter().map(to_page).collect();
+                let paper = Prim::Fill {
+                    rings: vec![hole.clone()],
+                    triangles: Vec::new(),
+                    mask: true,
+                };
+                if prim_is_finite(&paper) {
+                    d.items.push(item(ANNOTATION_LAYER, pen, paper, clip));
+                }
+                Prim::Fill {
+                    rings: vec![outer.into_iter().map(to_page).collect(), hole],
+                    triangles,
+                    mask: false,
+                }
+            }
             Recorded::Dot(at, r) => {
                 let c = to_page(at);
                 let r = len(r);
@@ -2635,6 +2660,72 @@ mod tests {
             // A ring has paper inside it; the solid teardrop has none.
             let masks = paper_patches(&d.items).len();
             assert_eq!(masks, usize::from(style != drift_core::MarkStyle::Solid));
+        }
+    }
+
+    /// CAD model space has no paper (its background is the program's, black or white), so
+    /// nothing is cut out there: a solid flag is written as a ring, every text in ink, and
+    /// a ring's band as solids round an open hole (DXF R12 skips paper patches, so a filled
+    /// teardrop would hide its own text).
+    #[test]
+    fn marks_in_cad_model_space_need_no_paper() {
+        for style in drift_core::MarkStyle::ALL {
+            let mut doc = Document::new();
+            doc.set_draft_style(drift_core::DraftStyle {
+                mark: style,
+                ..drift_core::DraftStyle::default()
+            });
+            doc.add_annotation(drift_core::Annotation::Elevation {
+                at: DVec2::ZERO,
+                angle: 30.0,
+                label: "1".into(),
+                sheet: "A-401".into(),
+                view: None,
+            })
+            .unwrap();
+            let mut ed = Editor::new(doc);
+            let d = model_drawing(&mut ed, &PatternLibrary::default(), &painter());
+            let texts: Vec<(&str, drift_core::Rgb)> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { text, .. } => Some((text.as_str(), i.pen.color)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                texts,
+                vec![("1", Pen::BLACK), ("A-401", Pen::BLACK)],
+                "{style:?}"
+            );
+            // The flag's band: the teardrop and its hole, filled by rule or by triangles
+            // that cover the band alone (none over the hole's middle).
+            let bands: Vec<_> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Fill {
+                        rings,
+                        triangles,
+                        mask: false,
+                    } if rings.len() == 2 => Some((rings, triangles)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bands.len(), 1, "{style:?}");
+            let (rings, triangles) = bands[0];
+            let hole = &rings[1];
+            let c = hole.iter().fold(DVec2::ZERO, |a, p| a + *p) / hole.len() as f64;
+            let inner = (hole[0] - c).length();
+            assert!(!triangles.is_empty());
+            for t in triangles {
+                let mid = (t[0] + t[1] + t[2]) / 3.0;
+                assert!((mid - c).length() > inner * 0.99, "{style:?}");
+            }
+            // And as DXF: solids and ink text (ACI 7), nothing white.
+            let dxf = drift_io::dxf::write(&d, drift_io::dxf::DxfUnits::of(&ed.doc.units()));
+            assert!(dxf.contains("SOLID"));
+            assert!(!dxf.contains("\n 62\n255\n") && !dxf.contains("\n62\n255\n"));
         }
     }
 }

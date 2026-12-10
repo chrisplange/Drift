@@ -194,7 +194,8 @@ settings… → Drafting**:
   solid pointer, the label over a short rule and the sheet under it), **Solid teardrop**
   (one solid shape with the label and sheet cut out of it; the default) or **Ring with
   caption** (the label alone in the ring, the sheet written beside it). Every mark in the
-  drawing follows, on the canvas, on sheets and in exports.
+  drawing follows, on the canvas, on sheets and in exports. (DXF and DWG have no paper
+  to cut text out of, so a solid teardrop is written there as a teardrop ring.)
 - **Colour** on the canvas (paper output isn't affected), and a **Font** for all
   annotation and title-block text. A font you pick is kept inside the drawing, where its
   licence allows, so it looks the same on another computer and in PDFs.

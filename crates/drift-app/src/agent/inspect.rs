@@ -106,6 +106,7 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
     o.insert("type".into(), json!(type_name(c)));
     // (A block copy's geometry has no id of its own here: it is said as what it is.)
     let e = |id: EntityId| match doc.block_ref_of(id) {
+        Some(of) if of.spot.of_copy() => json!(format!("{}.{}", of.copy, of.spot.name())),
         Some(of) => json!(format!("{}:curve{}.{}", of.copy, of.curve, of.spot.name())),
         None => args::id(id),
     };

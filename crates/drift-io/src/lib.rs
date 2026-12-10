@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 49,
-//!   "reader": 49,
+//!   "version": 50,
+//!   "reader": 50,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -148,8 +148,11 @@ pub const EXTENSION: &str = "drift";
 /// drawn `under` its block's fills, and a solid fill that is `paper` (opaque, in the paper's
 /// colour). An older build draws the curve over the fill, and the fill as a plain translucent
 /// one. Another at 49 (fixture v49.3): `display.text_size`, the unit paper text sizes are shown
-/// in (#645); an older build passes over it and the drawing's units decide.
-pub const FORMAT_VERSION: u32 = 49;
+/// in (#645); an older build passes over it and the drawing's units decide; 50 = a block
+/// copy's box points and insertion point can be `block_points` too (#485): `spot` `corner1`
+/// to `corner4`, `side1` to `side4`, `box_centre` or `insert`, with no `curve`. Breaking:
+/// `reader` is 50 too.
+pub const FORMAT_VERSION: u32 = 50;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -169,8 +172,10 @@ pub const FORMAT_VERSION: u32 = 49;
 /// without them: the sketch kept would no longer be the block that is drawn, and every copy
 /// with values of its own would show the block as drawn. An addition that can't survive an
 /// older build's edits is breaking, so a 47 reader refuses the file; 49 = dimensions on block
-/// copies (#485): a 48 reader refuses a dimension on an id that is no entity.
-pub const READER_VERSION: u32 = 49;
+/// copies (#485): a 48 reader refuses a dimension on an id that is no entity; 50 = dimensions
+/// on a block copy's box points and insertion point (#485): a 49 reader refuses a
+/// `block_points` record with a `spot` it doesn't know, or with no `curve`.
+pub const READER_VERSION: u32 = 50;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -2822,8 +2827,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 49,
-  "reader": 49,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -3381,9 +3386,10 @@ mod tests {
         // A 45 build refuses a relation type it doesn't know (`radial_gap`), and a 44 build
         // would re-tie a sheet's annotations to another view (#432), so neither may open the
         // file; and a 47 build would edit a parametric block's curves without its sketch
-        // (#607), and a 48 build refuses a dimension on an id that is no entity (#485). Every
-        // file this build writes says so: its `reader` is 49, and by the rule every build
-        // reads by, a build at 48 refuses that.
+        // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
+        // 49 build refuses a dimension on a copy's box point (#485). Every file this build
+        // writes says so: its `reader` is 50, and by the rule every build reads by, a build
+        // at 49 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3414,8 +3420,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 49, "{text}");
-            assert!(refuses(reader, 48), "a 48 build refuses it");
+            assert_eq!(reader, 50, "{text}");
+            assert!(refuses(reader, 49), "a 49 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".

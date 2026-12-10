@@ -835,13 +835,14 @@ fn carry_into(
 }
 
 #[cfg(test)]
+#[path = "clipboard_formula_tests.rs"]
+mod formula_tests;
+
+#[cfg(test)]
 mod tests {
     use drift_core::{LineKind, SketchText};
 
     use super::*;
-
-    #[path = "../../clipboard_formula_tests.rs"]
-    mod formulas;
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)

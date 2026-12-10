@@ -8,6 +8,10 @@ use super::*;
 use crate::editor::Pointer;
 use crate::tools::{Input, Modifiers, ToolKind};
 
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
 /// A wall drawn with the wall tool through `pts`.
 fn run(ed: &mut Editor, pts: &[DVec2]) -> WallId {
     let mut tool = ToolKind::Wall.create();

@@ -1,7 +1,6 @@
 //! File records for blocks and their placed copies (format 10; a block's `fills`, 22; its
 //! `profile` flag, 36; what dimensions measure on copies, 49).
 
-#[cfg(not(feature = "demo"))]
 use drift_core::LayerId;
 use std::collections::BTreeMap;
 
@@ -99,7 +98,6 @@ pub(crate) struct BlockPointRecord {
     spot: String,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn block_point_record(id: EntityId, of: BlockRef) -> BlockPointRecord {
     BlockPointRecord {
         id: id.to_string(),
@@ -165,7 +163,6 @@ pub(crate) struct InstanceRecord {
     set: Option<u32>,
 }
 
-#[cfg(not(feature = "demo"))]
 fn item_records(items: &[BlockItem]) -> Vec<ItemRecord> {
     items
         .iter()
@@ -221,7 +218,6 @@ fn item_records(items: &[BlockItem]) -> Vec<ItemRecord> {
         .collect()
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
     let fill_records = |fills: &[drift_core::Fill]| {
         fills
@@ -421,7 +417,6 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
     ))
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn instance_record(id: InstanceId, i: &Instance) -> InstanceRecord {
     InstanceRecord {
         id: id.to_string(),

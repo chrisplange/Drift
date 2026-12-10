@@ -30,7 +30,7 @@ pub fn rules_pref(rules: &mut drift_core::DrawingRules, key: &str, value: &str) 
 }
 
 /// The rules new drawings start with, from saved preferences (see `view_prefs`).
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 fn rules_from_prefs(text: &str) -> drift_core::DrawingRules {
     let mut rules = drift_core::DrawingRules::default();
     for (key, value) in text.split(';').filter_map(|p| p.split_once('=')) {
@@ -42,7 +42,7 @@ fn rules_from_prefs(text: &str) -> drift_core::DrawingRules {
 /// The rules Drift starts new drawings with on this computer, read from its saved settings
 /// (for the assistant's server, which runs apart from the app). The defaults if there are
 /// none.
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn saved_new_rules() -> drift_core::DrawingRules {
     let text = drift_platform::storage_dir("Drift")
         .and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok())

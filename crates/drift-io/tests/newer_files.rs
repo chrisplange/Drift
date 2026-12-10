@@ -1,7 +1,6 @@
 //! A file from a newer Drift: what this build doesn't know is passed over when reading and
 //! written back when saving (`carry.rs`), and a file this build can't read correctly (its
 //! `reader` is newer) is refused. See `docs/file-format.md`, section 4.
-#![cfg(not(feature = "demo"))]
 
 use std::path::PathBuf;
 

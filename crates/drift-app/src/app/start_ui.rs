@@ -715,7 +715,6 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Updates => {
                 self.updates_section(ui);
-                #[cfg(not(feature = "demo"))]
                 self.link_prefs(ui);
             }
         }

@@ -5,7 +5,6 @@
 //!
 //! (A new drawing's own layer is tested in drift-core, and the app's exports of one in
 //! drift-app.)
-#![cfg(not(feature = "demo"))]
 
 use drift_core::{DVec2, Document, LayerId, LineType, Rgb, Units};
 use drift_draft::page::{Drawing, LayerInfo, Pen};

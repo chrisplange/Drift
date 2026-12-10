@@ -58,10 +58,6 @@ egui-wgpu = { version = "0.36.2", default-features = false, features = ["fragile
 default = ["dwg"]
 # Reading DWG drawings (File > Import, Import underlay).
 dwg = ["drift-edit/dwg", "drift-io/dwg"]
-# The browser demo: everything but saving, exporting and printing, whose code (and the file
-# writers in drift-io and drift-platform) is left out of the build. The menu items stay and
-# say where to download Drift. Copies stay inside the app, and the session isn't kept.
-demo = ["drift-edit/demo", "drift-io/demo", "drift-platform/demo"]
 
 [lints]
 workspace = true

@@ -7,7 +7,8 @@
 //! [`Document::shape`] answer for them, and nothing that goes through the drawing's entities
 //! (drawing, picking, areas, exports, counts, the solver) ever meets one.
 //!
-//! - An id stands for a [`BlockRef`]: a curve of a copy, or one of its points. It is handed
+//! - An id stands for a [`BlockRef`]: a curve of a copy, one of its points, or a point of
+//!   the copy's box or its insertion point (the points snapping offers on it). It is handed
 //!   out when the Dimension tool first points there ([`Document::block_ref`]), always the
 //!   same one for the same spot, and never reused. One that nothing measures means nothing:
 //!   it isn't saved and isn't part of what the drawing is equal to, so handing one out is
@@ -19,6 +20,7 @@
 //!   it can't measure goes in the same step.
 
 use super::*;
+use crate::Bounds;
 
 /// A part of a block's curve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,10 +38,26 @@ pub enum BlockSpot {
     /// A Bézier's handles.
     Handle1,
     Handle2,
+    /// The corners of the copy's box (its extent, square to the drawing, as snapping offers
+    /// it): lower left, lower right, upper right, upper left. With the rest below, a point
+    /// of the copy rather than of one of its curves: see [`BlockRef::BOX`].
+    Corner1,
+    Corner2,
+    Corner3,
+    Corner4,
+    /// The middles of the box's sides: bottom, right, top, left.
+    Side1,
+    Side2,
+    Side3,
+    Side4,
+    /// The middle of the box.
+    BoxCentre,
+    /// The copy's insertion point. (Last, so that it ends a copy's range of spots.)
+    Insert,
 }
 
 impl BlockSpot {
-    pub const ALL: [BlockSpot; 8] = [
+    pub const ALL: [BlockSpot; 18] = [
         BlockSpot::Curve,
         BlockSpot::Start,
         BlockSpot::End,
@@ -48,7 +66,22 @@ impl BlockSpot {
         BlockSpot::Minor,
         BlockSpot::Handle1,
         BlockSpot::Handle2,
+        BlockSpot::Corner1,
+        BlockSpot::Corner2,
+        BlockSpot::Corner3,
+        BlockSpot::Corner4,
+        BlockSpot::Side1,
+        BlockSpot::Side2,
+        BlockSpot::Side3,
+        BlockSpot::Side4,
+        BlockSpot::BoxCentre,
+        BlockSpot::Insert,
     ];
+
+    /// Whether it is a point of the copy (its box or its insertion point), not of a curve.
+    pub fn of_copy(self) -> bool {
+        self >= BlockSpot::Corner1
+    }
 
     /// As files write it.
     pub fn name(self) -> &'static str {
@@ -61,6 +94,16 @@ impl BlockSpot {
             BlockSpot::Minor => "minor",
             BlockSpot::Handle1 => "handle1",
             BlockSpot::Handle2 => "handle2",
+            BlockSpot::Corner1 => "corner1",
+            BlockSpot::Corner2 => "corner2",
+            BlockSpot::Corner3 => "corner3",
+            BlockSpot::Corner4 => "corner4",
+            BlockSpot::Side1 => "side1",
+            BlockSpot::Side2 => "side2",
+            BlockSpot::Side3 => "side3",
+            BlockSpot::Side4 => "side4",
+            BlockSpot::BoxCentre => "box_centre",
+            BlockSpot::Insert => "insert",
         }
     }
 
@@ -73,9 +116,24 @@ impl BlockSpot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockRef {
     pub copy: InstanceId,
-    /// Which of the block's curves, by its lasting id ([`Block::curve_id`]).
+    /// Which of the block's curves, by its lasting id ([`Block::curve_id`]); [`Self::BOX`]
+    /// for a point of the copy itself.
     pub curve: u32,
     pub spot: BlockSpot,
+}
+
+impl BlockRef {
+    /// `curve` for a point of the copy itself: its box's or its insertion point.
+    pub const BOX: u32 = u32::MAX;
+
+    /// A point of copy `copy` itself (`spot` one of its box's, or its insertion point).
+    pub fn of_copy(copy: InstanceId, spot: BlockSpot) -> BlockRef {
+        BlockRef {
+            copy,
+            curve: Self::BOX,
+            spot,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -241,9 +299,53 @@ impl Document {
         b.drawn(i.set).0.get(b.curve_index(curve)?)
     }
 
+    /// Where a point of copy `copy` itself is, in the world: a corner, side middle or the
+    /// middle of its box (the extent of its curves as placed, square to the drawing), or its
+    /// insertion point. `None` for a spot of a curve, or a box with nothing in it.
+    pub fn copy_point(&self, copy: InstanceId, spot: BlockSpot) -> Option<DVec2> {
+        let i = self.instances.get(&copy)?;
+        if spot == BlockSpot::Insert {
+            return Some(i.at);
+        }
+        let mut b = Bounds::EMPTY;
+        for item in self.instance_items(copy) {
+            let s = item.shape.bounds();
+            b.include(s.min);
+            b.include(s.max);
+        }
+        if b.is_empty() {
+            return None;
+        }
+        let (lo, hi, c) = (b.min, b.max, b.center());
+        Some(match spot {
+            BlockSpot::Corner1 => lo,
+            BlockSpot::Corner2 => DVec2::new(hi.x, lo.y),
+            BlockSpot::Corner3 => hi,
+            BlockSpot::Corner4 => DVec2::new(lo.x, hi.y),
+            BlockSpot::Side1 => DVec2::new(c.x, lo.y),
+            BlockSpot::Side2 => DVec2::new(hi.x, c.y),
+            BlockSpot::Side3 => DVec2::new(c.x, hi.y),
+            BlockSpot::Side4 => DVec2::new(lo.x, c.y),
+            BlockSpot::BoxCentre => c,
+            _ => return None,
+        })
+    }
+
     /// The id standing for a block copy's geometry, handed out now if nothing has asked for
     /// it before. Not an edit. `None` if the copy has no such geometry.
     pub fn block_ref(&mut self, of: BlockRef) -> Option<EntityId> {
+        if of.spot.of_copy() || of.curve == BlockRef::BOX {
+            if of.curve != BlockRef::BOX || self.copy_point(of.copy, of.spot).is_none() {
+                return None;
+            }
+            if self.block_refs.id(of).is_none() {
+                let id = EntityId(self.next_id);
+                self.next_id += 1;
+                self.block_refs.insert(id, of);
+                self.place_block_refs(of.copy);
+            }
+            return self.block_refs.id(of);
+        }
         let shape = self.block_curve(of.copy, of.curve)?.shape;
         let points = points_of(&shape);
         if of.spot != BlockSpot::Curve && !points.iter().any(|(s, _)| *s == of.spot) {
@@ -331,11 +433,7 @@ impl Document {
             curve: 0,
             spot: BlockSpot::Curve,
         };
-        let last = BlockRef {
-            copy,
-            curve: u32::MAX,
-            spot: BlockSpot::Handle2,
-        };
+        let last = BlockRef::of_copy(copy, BlockSpot::Insert);
         let held: Vec<(BlockRef, Vec<EntityId>)> = self
             .block_refs
             .ids
@@ -364,11 +462,31 @@ impl Document {
 
     fn place_block_ref(&self, of: BlockRef) -> Option<Entity> {
         let i = self.instances.get(&of.copy)?;
+        if of.curve == BlockRef::BOX {
+            let at = of
+                .spot
+                .of_copy()
+                .then(|| self.copy_point(of.copy, of.spot))??;
+            return Some(Entity {
+                layer: i.layer,
+                ..Entity::new(EntityKind::Point(at))
+            });
+        }
         let item = self.block_curve(of.copy, of.curve)?;
         let kind = match of.spot {
             BlockSpot::Curve => kind_of(&item.shape, i, |spot| {
                 self.block_refs.id(BlockRef { spot, ..of })
             })?,
+            BlockSpot::Corner1
+            | BlockSpot::Corner2
+            | BlockSpot::Corner3
+            | BlockSpot::Corner4
+            | BlockSpot::Side1
+            | BlockSpot::Side2
+            | BlockSpot::Side3
+            | BlockSpot::Side4
+            | BlockSpot::BoxCentre
+            | BlockSpot::Insert => return None,
             spot => EntityKind::Point(
                 points_of(&item.shape)
                     .into_iter()
@@ -438,13 +556,17 @@ impl Document {
         self.settle_sheets();
     }
 
-    /// Remove every dimension on copy `copy`'s geometry, on sheets too: it is to show
-    /// another block, whose curves are not those measured.
+    /// Remove every dimension on copy `copy`'s curves, on sheets too: it is to show another
+    /// block, whose curves are not those measured. (Those only on its box and insertion
+    /// point stay: the other block has them too.)
     pub fn remove_copy_dimensions(&mut self, copy: InstanceId) {
         if self.block_refs.by_id.is_empty() {
             return;
         }
-        let on = |e: EntityId| self.block_ref_of(e).is_some_and(|r| r.copy == copy);
+        let on = |e: EntityId| {
+            self.block_ref_of(e)
+                .is_some_and(|r| r.copy == copy && !r.spot.of_copy())
+        };
         let dims: Vec<ConstraintId> = self
             .constraints
             .iter()
@@ -514,6 +636,44 @@ impl Document {
                 if let Some(of) = self.block_ref_of(old) {
                     pair(of, new);
                 }
+            }
+        }
+        // A point of the copy itself goes onto a point of what is made that is where it is,
+        // if one is (a box's corner on the corner of a drawn outline, the insertion point
+        // on a drawn point); one with none has nothing left to measure, and goes with the
+        // copy.
+        let made_points: Vec<(EntityId, DVec2)> = made
+            .iter()
+            .flatten()
+            .filter_map(|e| self.entities.get(e))
+            .flat_map(|e| e.kind.points())
+            .chain(made.iter().flatten().copied())
+            .filter_map(|p| Some((p, self.point(p).ok()?)))
+            .collect();
+        for (of, ids) in &self.block_refs.ids {
+            if of.copy != copy || of.curve != BlockRef::BOX {
+                continue;
+            }
+            let Some(at) = ids
+                .first()
+                .and_then(|id| self.block_refs.get(*id))
+                .and_then(|e| match e.kind {
+                    EntityKind::Point(p) => Some(p),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            let near = crate::tolerance::same(at.abs().max_element());
+            let Some((new, _)) = made_points
+                .iter()
+                .filter(|(_, p)| p.distance(at) <= near)
+                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
+            else {
+                continue;
+            };
+            for id in ids {
+                to.insert(*id, *new);
             }
         }
         let map = |e: EntityId| to.get(&e).copied().unwrap_or(e);

@@ -158,5 +158,7 @@ half a file.
 Ctrl+C copies the selection as a small Drift document on the system clipboard (curves with
 their relations and dimensions, fills, notes, block copies with their blocks, text, groups
 copied whole, walls, and offsets whose source is copied too), so you can
-paste between Drift windows. Layers and blocks are matched by name. Plain text pasted into
+paste between Drift windows. Layers and blocks are matched by name. Dimensions paste as
+their values; formulas on walls, openings and offsets stay only where this drawing's
+variables give the same size (see [Editing](../tutorials/04-editing.md)). Plain text pasted into
 Drift becomes sketch text.

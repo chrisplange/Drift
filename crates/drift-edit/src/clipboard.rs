@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
     AnnotationId, AnnotationRef, BlockId, Bounds, Constraint, ConstraintId, DVec2, Document,
-    EntityId, EntityKind, FillId, Group, GroupId, InstanceId, LayerId, TextId,
+    EntityId, EntityKind, FillId, Group, GroupId, InstanceId, LayerId, OffsetId, OpeningId, TextId,
+    WallId,
 };
 
 use crate::editor::Editor;
@@ -602,10 +603,19 @@ impl Editor {
             }
             None => DVec2::ZERO,
         };
+        let before = Records::of(&self.doc);
         self.doc.begin();
         let made = copy_into(fragment, &mut self.doc, &picked, offset, false);
+        let unlinked = unlink_unmatched_formulas(&mut self.doc, &before);
         if !self.commit("Paste") {
             return Err("the pasted geometry could not be solved".into());
+        }
+        if !unlinked.is_empty() {
+            self.out.inform(format!(
+                "Kept the copied sizes and unlinked formulas this drawing's variables don't \
+                 match: {}",
+                unlinked.join(", ")
+            ));
         }
         self.selection = picked
             .curves
@@ -627,6 +637,101 @@ impl Editor {
             + made.texts.len()
             + made.annotations.len())
     }
+}
+
+/// The walls, openings and offsets a document has (to tell the ones a paste made).
+struct Records {
+    walls: BTreeSet<WallId>,
+    openings: BTreeSet<OpeningId>,
+    offsets: BTreeSet<OffsetId>,
+}
+
+impl Records {
+    fn of(doc: &Document) -> Self {
+        Records {
+            walls: doc.walls().map(|(id, _)| id).collect(),
+            openings: doc.openings().map(|(id, _)| id).collect(),
+            offsets: doc.offsets().map(|(id, _)| id).collect(),
+        }
+    }
+}
+
+/// The formulas of walls, openings and offsets pasted into `doc` (those not in `before`)
+/// that its variables don't give the size copied, unlinked: the size copied stays (#605).
+/// That is a formula naming a variable the drawing lacks (it would refuse every later
+/// variable change) or one of the same name with another value (it would resize the copy
+/// at the next change without saying so). Formulas giving the size copied, as within the
+/// drawing they were copied from, stay linked. Returns those unlinked, described.
+fn unlink_unmatched_formulas(doc: &mut Document, before: &Records) -> Vec<String> {
+    let eval = drift_core::params::evaluate(doc);
+    let gives = |e: &str, size: f64| {
+        drift_core::params::evaluate_text(doc, &eval, e, drift_core::Kind::Length)
+            .is_ok_and(|v| (v.value - size).abs() <= 1e-9 * size.abs().max(1.0))
+    };
+    let mut unlinked = Vec::new();
+    let mut walls = Vec::new();
+    for (id, w) in doc.walls().filter(|(id, _)| !before.walls.contains(id)) {
+        if let Some(e) = w
+            .thickness_expr
+            .as_deref()
+            .filter(|e| !gives(e, w.thickness))
+        {
+            unlinked.push(format!("wall thickness `{e}`"));
+            walls.push(id);
+        }
+    }
+    let mut openings = Vec::new();
+    for (id, o) in doc
+        .openings()
+        .filter(|(id, _)| !before.openings.contains(id))
+    {
+        let mut o = o.clone();
+        let mut changed = false;
+        if let Some(e) = o.width_expr.take() {
+            if gives(&e, o.width) {
+                o.width_expr = Some(e);
+            } else {
+                unlinked.push(format!("opening width `{e}`"));
+                changed = true;
+            }
+        }
+        if let drift_core::OpeningAt::From { offset, expr, .. } = &mut o.at
+            && let Some(e) = expr.take()
+        {
+            if gives(&e, *offset) {
+                *expr = Some(e);
+            } else {
+                unlinked.push(format!("opening position `{e}`"));
+                changed = true;
+            }
+        }
+        if changed {
+            openings.push((id, o));
+        }
+    }
+    let mut offsets = Vec::new();
+    for (id, o) in doc.offsets().filter(|(id, _)| !before.offsets.contains(id)) {
+        if let Some(e) = o.distance_expr.as_deref().filter(|e| !gives(e, o.distance)) {
+            unlinked.push(format!("offset distance `{e}`"));
+            offsets.push(id);
+        }
+    }
+    for id in walls {
+        if let Some(mut w) = doc.wall(id).cloned() {
+            w.thickness_expr = None;
+            let _ = doc.set_wall(id, w);
+        }
+    }
+    for (id, o) in openings {
+        let _ = doc.set_opening(id, o);
+    }
+    for id in offsets {
+        if let Some(mut o) = doc.offset(id).cloned() {
+            o.distance_expr = None;
+            let _ = doc.set_offset(id, o);
+        }
+    }
+    unlinked
 }
 
 /// The set of `to` (a block of `dst`) that shows what `set` of `from` (a block of `src`)
@@ -734,6 +839,9 @@ mod tests {
     use drift_core::{LineKind, SketchText};
 
     use super::*;
+
+    #[path = "../../clipboard_formula_tests.rs"]
+    mod formulas;
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)

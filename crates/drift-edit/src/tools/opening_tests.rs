@@ -1179,7 +1179,10 @@ fn moving_a_picked_door_never_breaks_its_wall() {
         let (u0, _) = span(&ed, o);
         match way {
             "nudge" => {
-                ed.nudge(v(0.0, -800.0));
+                // Straight across its wall it can't slide: nothing changes.
+                let before = drawn(&ed);
+                assert_eq!(ed.nudge(v(0.0, -800.0)), Some(false));
+                assert_eq!(drawn(&ed), before, "nothing nudged");
             }
             "drag" => {
                 let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
@@ -1254,6 +1257,132 @@ fn box_picked_door(ed: &Editor, w: WallId, o: OpeningId) -> BTreeSet<EntityId> {
         .map(|(id, _)| *id)
         .chain(jambs)
         .collect()
+}
+
+/// Everything drawn and every opening, to tell whether anything changed.
+fn drawn(ed: &Editor) -> String {
+    let shapes: Vec<_> = ed
+        .doc
+        .iter()
+        .map(|(id, _)| (id, ed.doc.shape(id)))
+        .collect();
+    let points: Vec<_> = ed.doc.iter().map(|(id, _)| ed.doc.point(id)).collect();
+    let openings: Vec<_> = ed.doc.openings().collect();
+    format!("{shapes:?} {points:?} {openings:?}")
+}
+
+/// The selection's points, by id.
+fn points_of(ed: &Editor, ids: &[EntityId]) -> Vec<(EntityId, DVec2)> {
+    ed.doc
+        .defining_points(ids.iter().copied())
+        .into_iter()
+        .map(|p| (p, ed.doc.point(p).unwrap()))
+        .collect()
+}
+
+/// An arrow nudge of a box-picked door slides it along its wall (by as much of the nudge as
+/// runs along it), as one undo step. Straight across its wall it can't slide, and nothing
+/// changes.
+#[test]
+fn nudging_a_box_picked_door_slides_it() {
+    let (mut ed, w, o) = room_with_door();
+    ed.selection = box_picked_door(&ed, w, o);
+    let (u0, _) = span(&ed, o);
+    assert_eq!(ed.nudge(v(300.0, 0.0)), Some(true));
+    let (u1, _) = span(&ed, o);
+    assert!((u1 - u0 - 300.0).abs() < 1e-6, "{u0} -> {u1}");
+    assert_eq!(jambs(&ed, w), 2);
+    assert_wall_whole(&ed, w, "nudged");
+    assert_eq!(ed.history.undo_label(), Some("Nudge"));
+
+    let before = drawn(&ed);
+    assert_eq!(ed.nudge(v(0.0, -100.0)), Some(false));
+    assert_eq!(drawn(&ed), before, "nothing nudged");
+    assert_eq!(ed.history.undo_label(), Some("Nudge"));
+
+    assert!(ed.undo());
+    let (back, _) = span(&ed, o);
+    assert!((back - u0).abs() < 1e-6, "{u0} -> {back}");
+    assert_wall_whole(&ed, w, "undone");
+}
+
+/// Two doors picked, in segments at right angles: one nudge slides each along its own
+/// segment.
+#[test]
+fn nudging_two_doors_slides_each_along_its_wall() {
+    let (mut ed, w, o) = room_with_door();
+    let o2 = place(&mut ed, v(4000.0, 1500.0)).unwrap();
+    ed.selection = box_picked_door(&ed, w, o);
+    ed.selection.extend(box_picked_door(&ed, w, o2));
+    let (a0, _) = span(&ed, o);
+    let (b0, _) = span(&ed, o2);
+    assert_eq!(ed.nudge(v(300.0, 200.0)), Some(true));
+    let (a1, _) = span(&ed, o);
+    let (b1, _) = span(&ed, o2);
+    assert!((a1 - a0 - 300.0).abs() < 1e-6, "{a0} -> {a1}");
+    assert!((b1 - b0 - 200.0).abs() < 1e-6, "{b0} -> {b1}");
+    assert_eq!(jambs(&ed, w), 4);
+    assert_wall_whole(&ed, w, "nudged");
+}
+
+/// A wall nudged with its door picked too carries the door where it is along it.
+#[test]
+fn nudging_a_wall_and_its_door_keeps_the_doors_place() {
+    let (mut ed, w, o) = room_with_door();
+    let at = ed.doc.opening(o).unwrap().at.clone();
+    let (u0, _) = span(&ed, o);
+    let jamb = ed.opening_host(w, 0).unwrap().seg.at(u0);
+    ed.selection = ed.wall_curves(w).into_iter().collect();
+    ed.selection.extend(box_picked_door(&ed, w, o));
+    assert_eq!(ed.nudge(v(500.0, 700.0)), Some(true));
+    assert_eq!(
+        ed.doc.opening(o).unwrap().at,
+        at,
+        "the door keeps its place"
+    );
+    let host = ed.opening_host(w, 0).unwrap();
+    assert!(
+        host.seg.at(u0).distance(jamb + v(500.0, 700.0)) < 1e-6,
+        "the door went with its wall"
+    );
+    assert_eq!(jambs(&ed, w), 2);
+    assert_wall_whole(&ed, w, "nudged");
+}
+
+/// A door nudged with a free line: the line moves by the whole nudge and the door slides by
+/// as much as runs along its wall. Straight across the wall only the line moves.
+#[test]
+fn nudging_a_door_with_a_free_line_moves_both() {
+    let (mut ed, w, o) = room_with_door();
+    let line = square(&mut ed, v(0.0, -2000.0), 500.0)[0];
+    ed.selection = box_picked_door(&ed, w, o);
+    ed.selection.insert(line);
+    let (u0, _) = span(&ed, o);
+    let ends = points_of(&ed, &[line]);
+    assert_eq!(ed.nudge(v(300.0, 0.0)), Some(true));
+    let (u1, _) = span(&ed, o);
+    assert!((u1 - u0 - 300.0).abs() < 1e-6, "{u0} -> {u1}");
+    for (p, was) in &ends {
+        let now = ed.doc.point(*p).unwrap();
+        assert!(
+            now.distance(*was + v(300.0, 0.0)) < 1e-6,
+            "{was:?} -> {now:?}"
+        );
+    }
+    assert_wall_whole(&ed, w, "nudged");
+
+    let ends = points_of(&ed, &[line]);
+    assert_eq!(ed.nudge(v(0.0, -100.0)), Some(true));
+    let (u2, _) = span(&ed, o);
+    assert!((u2 - u1).abs() < 1e-6, "{u1} -> {u2}");
+    for (p, was) in &ends {
+        let now = ed.doc.point(*p).unwrap();
+        assert!(
+            now.distance(*was + v(0.0, -100.0)) < 1e-6,
+            "{was:?} -> {now:?}"
+        );
+    }
+    assert_wall_whole(&ed, w, "nudged across");
 }
 
 /// Every face of a wall runs along its centreline segment, half its thickness off it, and

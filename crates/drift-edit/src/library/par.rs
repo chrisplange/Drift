@@ -221,8 +221,9 @@ pub struct Par {
     /// Each with its pen, and whether it is drawn under the fill.
     curves: Vec<(Curve, Pen, bool)>,
     pen: Option<Pen>,
-    /// Where its paper fills are: a point inside each area, of the curves not under them.
-    paper: Vec<Pt>,
+    /// Where its paper fills are: a point inside each area, of the curves not under them
+    /// (false) or of those under them (true).
+    paper: Vec<(Pt, bool)>,
 }
 
 impl Par {
@@ -334,8 +335,15 @@ impl Par {
         self.placed(other, at, angle, false)
     }
 
-    /// [`place`](Self::place), drawn under the [paper](Self::paper) fill.
+    /// [`place`](Self::place), drawn under the [paper](Self::paper) fill, with the other
+    /// drawing's own paper fills: beneath its curves there, so what sticks out past this
+    /// drawing's fill is opaque too (a chair at a table).
     pub fn place_under(&mut self, other: &Par, at: Pt, angle: f64) -> &mut Self {
+        let u = unit(angle);
+        for (p, _) in &other.paper {
+            let p = (at.0 + p.0 * u.x - p.1 * u.y, at.1 + p.0 * u.y + p.1 * u.x);
+            self.paper.push((p, true));
+        }
         self.placed(other, at, angle, true)
     }
 
@@ -344,21 +352,24 @@ impl Par {
     /// under](Self::place_under) it, and a floor's hatch or the grid under a copy. A piece
     /// whose curves part it into several areas has one in each.
     pub fn paper(&mut self, at: Pt) -> &mut Self {
-        self.paper.push(at);
+        self.paper.push((at, false));
         self
     }
 
-    /// The block's fills with `values`.
+    /// The block's fills with `values`: those under its curves under them first.
     fn fills(&self, values: &[f64]) -> Vec<Fill> {
         // (Exploded, one area's outline is a shape again; several areas share curves,
         // which a curve can't do in two shapes.)
-        let shape = self.paper.len() == 1;
-        self.paper
-            .iter()
-            .map(|p| {
+        let shape = self.paper.iter().filter(|(_, under)| !under).count() == 1;
+        let (under, over): (Vec<_>, Vec<_>) = self.paper.iter().partition(|(_, under)| *under);
+        under
+            .into_iter()
+            .chain(over)
+            .map(|(p, under)| {
                 let seed = DVec2::new(p.0.eval(values), p.1.eval(values)) * INCH;
                 let mut fill = Fill::new(Vec::new(), seed, FillKind::Paper);
-                fill.path = shape.then_some(SHAPE_FILL);
+                fill.path = (shape && !under).then_some(SHAPE_FILL);
+                fill.under = under;
                 fill
             })
             .collect()

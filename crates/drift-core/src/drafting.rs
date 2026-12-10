@@ -90,6 +90,10 @@ pub struct Fill {
     /// or written to a file: an editor takes it out on opening the drawing
     /// ([`Document::take_last_shapes`]), keeps it itself, and writes it again when it saves.
     pub last: Option<std::sync::Arc<LastShape>>,
+    /// In a block: it fills an area of the curves drawn [under](crate::BlockItem::under)
+    /// the block's other fills, found among those curves alone, and draws beneath them (a
+    /// chair's seat, part of it tucked under a table top). Always false in a drawing.
+    pub under: bool,
 }
 
 /// A piece of a lost fill's [`LastShape`].
@@ -137,6 +141,7 @@ impl Fill {
             divided: false,
             path: None,
             last: None,
+            under: false,
         }
     }
 }

@@ -60,15 +60,17 @@ pub struct BlockItem {
 
 impl BlockItem {
     /// The curves as the block's fills find their areas among them, curve for curve: those
-    /// drawn [`under`](Self::under) the fills are left out (as points, which bound nothing).
-    pub fn outlines(items: &[BlockItem]) -> Vec<Shape> {
+    /// drawn [`under`](Self::under) the fills when `under` (where the fills that are
+    /// [under](Fill::under) too find theirs), else the rest. The others are left out (as
+    /// points, which bound nothing).
+    pub fn outlines(items: &[BlockItem], under: bool) -> Vec<Shape> {
         items
             .iter()
             .map(|item| {
-                if item.under {
-                    Shape::Point(DVec2::ZERO)
-                } else {
+                if item.under == under {
                     item.shape
+                } else {
+                    Shape::Point(DVec2::ZERO)
                 }
             })
             .collect()

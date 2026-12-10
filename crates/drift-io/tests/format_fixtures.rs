@@ -253,7 +253,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .flat_map(|(_, b)| &b.fills)
             .filter(|f| f.kind == FillKind::Paper)
             .count();
-        assert_eq!(paper, tucked, "{}", at("paper fill"));
+        // 49.4: a block fill under the curves under its other fills (the stool's seat).
+        let seat = usize::from((version, addition) >= (49, 4));
+        assert_eq!(paper, tucked + seat, "{}", at("paper fill"));
+        let under_fills = doc
+            .blocks()
+            .flat_map(|(_, b)| &b.fills)
+            .filter(|f| f.under)
+            .count();
+        assert_eq!(under_fills, seat, "{}", at("fills under"));
         // 48: a block's sketch and sets, and a copy's set (#607).
         let table = doc.blocks().find(|(_, b)| b.is_parametric());
         assert_eq!(table.is_some(), version >= 48, "{}", at("parametric block"));
@@ -1200,7 +1208,8 @@ fn fixture_drawing() -> Document {
     doc
 }
 
-/// A counter top 600 by 400 filled with paper, and a stool's round seat under it.
+/// A counter top 600 by 400 filled with paper, and a stool's round seat under it, filled
+/// with paper beneath it (49.4).
 fn tucked_counter() -> drift_core::Block {
     let c = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)].map(DVec2::from);
     let item = |shape, under| drift_core::BlockItem {
@@ -1225,10 +1234,12 @@ fn tucked_counter() -> drift_core::Block {
     items.push(item(seat, true));
     let mut top = Fill::new(Vec::new(), DVec2::new(300.0, 200.0), FillKind::Paper);
     top.path = Some(drift_core::blocks::SHAPE_FILL);
+    let mut seat = Fill::new(Vec::new(), DVec2::new(300.0, -100.0), FillKind::Paper);
+    seat.under = true;
     drift_core::Block {
         name: "Counter".into(),
         items,
-        fills: vec![top],
+        fills: vec![seat, top],
         ..Default::default()
     }
 }

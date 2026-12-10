@@ -599,6 +599,7 @@ impl Editor {
     /// editing, if one is).
     pub fn select_layer(&mut self, layer: LayerId) {
         let referenced = self.doc.referenced_points();
+        self.seg_pick.clear();
         self.selection = self
             .doc
             .iter()

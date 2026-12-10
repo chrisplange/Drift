@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use drift_core::{
     Constraint, ConstraintId, CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId,
-    Owner, Owners, Part, Wall, WallId,
+    Owner, Owners, Part, Station, Wall, WallId,
 };
 
 use crate::editor::Editor;
@@ -205,8 +205,8 @@ fn nearest_seg(doc: &Document, wall: &Wall, p: DVec2) -> Option<(f64, u16)> {
 /// Moving it leaves this as it is.
 type CentreChain = (bool, Vec<(EntityId, Vec<EntityId>)>);
 
-/// The wall segment clicked last, and its wall's centreline as it was then: the segment's
-/// number means nothing once that has changed.
+/// A wall segment clicked, and its wall's centreline as it was then: the segment's number
+/// means nothing once that has changed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SegPick {
     wall: WallId,
@@ -223,12 +223,52 @@ impl Editor {
         Some((path.closed, curves))
     }
 
+    /// Whether a remembered segment still holds: its wall is picked and its centreline hasn't
+    /// gained, lost or joined curves since.
+    fn seg_holds(&self, pick: &SegPick) -> bool {
+        self.wall_picked(pick.wall) && self.centre_chain(pick.wall).as_ref() == Some(&pick.chain)
+    }
+
     /// The picked wall's segment clicked last: what its temporary dimensions are about. None
     /// once its wall isn't picked, or its centreline gains, loses or joins curves otherwise.
     pub fn picked_seg(&self) -> Option<(WallId, u16)> {
-        let pick = self.seg_pick.as_ref()?;
-        let chain = self.centre_chain(pick.wall)?;
-        (self.wall_picked(pick.wall) && chain == pick.chain).then_some((pick.wall, pick.seg))
+        let pick = self.seg_pick.last()?;
+        self.seg_holds(pick).then_some((pick.wall, pick.seg))
+    }
+
+    /// The segment clicked of each picked wall that was picked by a click (one each, in the
+    /// order clicked): what relations and dimensions on the picks are about.
+    pub fn picked_segs(&self) -> Vec<(WallId, u16)> {
+        let holds = self.seg_pick.iter().filter(|p| self.seg_holds(p));
+        holds.map(|p| (p.wall, p.seg)).collect()
+    }
+
+    /// The centreline curve of segment `seg` of wall `w`.
+    pub fn seg_curve(&self, w: WallId, seg: u16) -> Option<EntityId> {
+        self.wall_curves(w).get(usize::from(seg)).copied()
+    }
+
+    /// The picks relations and dimensions are made on: the selection, with a wall picked by
+    /// a click on it standing for the segment clicked (as its temporary dimensions do). A
+    /// wall picked by a box, or with Select All, stays whole.
+    pub fn constraint_picks(&self) -> std::borrow::Cow<'_, BTreeSet<EntityId>> {
+        let segs = self.picked_segs();
+        if segs.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.selection);
+        }
+        let mut picks = self.selection.clone();
+        for (w, seg) in segs {
+            // (A segment hidden or locked isn't picked: its wall stays whole.)
+            let Some(keep) = self.seg_curve(w, seg).filter(|c| picks.contains(c)) else {
+                continue;
+            };
+            for c in self.wall_curves(w) {
+                if c != keep {
+                    picks.remove(&c);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(picks)
     }
 
     /// Whether the whole wall is picked: every curve of its centreline that can be (a hidden
@@ -241,33 +281,48 @@ impl Editor {
         can.peek().is_some() && can.all(|c| self.selection.contains(&c))
     }
 
-    /// Remember the segment of `wall` nearest `p`, clicked in its poché.
-    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2) {
+    /// Remember the segment of `wall` nearest `p`, clicked in its poché (with `add`, as well
+    /// as the other walls' segments: a Shift or Ctrl click).
+    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2, add: bool) {
         let near = self
             .doc
             .wall(wall)
             .and_then(|w| nearest_seg(&self.doc, w, p));
-        self.set_picked_seg(near.map(|(_, seg)| BuildHit::Wall {
+        let hit = near.map(|(_, seg)| BuildHit::Wall {
             wall,
             seg,
             part: WallPart::Poche,
-        }));
+        });
+        if add {
+            self.add_picked_seg(hit);
+        } else {
+            self.set_picked_seg(hit);
+        }
     }
 
-    /// Remember the segment a click on a wall was on (an opening's or None clears it).
+    /// Remember only the segment a click on a wall was on (an opening's or None forgets
+    /// them all).
     pub(crate) fn set_picked_seg(&mut self, hit: Option<BuildHit>) {
-        self.seg_pick = match hit {
-            Some(BuildHit::Wall { wall, seg, .. }) => self
-                .centre_chain(wall)
-                .map(|chain| SegPick { wall, seg, chain }),
-            _ => None,
-        };
+        self.seg_pick.clear();
+        self.add_picked_seg(hit);
     }
 
-    /// Forget the segment clicked last for good once it no longer holds.
+    /// Remember the segment a Shift or Ctrl click on a wall was on, in place of its wall's
+    /// earlier one and with the other walls' (anything else changes nothing).
+    pub(crate) fn add_picked_seg(&mut self, hit: Option<BuildHit>) {
+        if let Some(BuildHit::Wall { wall, seg, .. }) = hit
+            && let Some(chain) = self.centre_chain(wall)
+        {
+            self.seg_pick.retain(|p| p.wall != wall);
+            self.seg_pick.push(SegPick { wall, seg, chain });
+        }
+    }
+
+    /// Forget for good the segments clicked that no longer hold.
     pub(crate) fn drop_stale_seg(&mut self) {
-        if self.seg_pick.is_some() && self.picked_seg().is_none() {
-            self.seg_pick = None;
+        if self.seg_pick.iter().any(|p| !self.seg_holds(p)) {
+            let picks = std::mem::take(&mut self.seg_pick);
+            self.seg_pick = picks.into_iter().filter(|p| self.seg_holds(p)).collect();
         }
     }
 
@@ -352,6 +407,76 @@ impl Editor {
                 seg,
                 part: WallPart::Poche,
             })
+    }
+
+    /// A click at `at` on a wall's face, end or corner `id`, lowered to its centreline: the
+    /// segment's curve, and the point on it across from `at` (along the radius, on an arc).
+    /// What Trim, Extend and Split work on, as the faces follow the centreline. None for a
+    /// centreline's own curve, an opening's part, or anything that isn't a wall's.
+    pub fn lower_to_centre(&self, id: EntityId, at: DVec2) -> Option<(EntityId, DVec2)> {
+        let BuildHit::Wall { wall, seg, part } = self.build_at(id)? else {
+            return None;
+        };
+        if part == WallPart::Centre {
+            return None;
+        }
+        let curve = *self.wall_curves(wall).get(usize::from(seg))?;
+        let shape = self.doc.shape(curve)?;
+        Some((curve, shape.point_at(drift_geom::param_of(&shape, at))))
+    }
+
+    /// The centreline corner a wall's generated corner point `id` stands for: the node
+    /// between two of its own segments that a fillet or chamfer rounds. None when `id` is no
+    /// wall's corner, or its corner has none.
+    pub fn centre_corner(&self, id: EntityId) -> Option<EntityId> {
+        self.centre_corner_or(id)?.ok()
+    }
+
+    /// [`centre_corner`](Self::centre_corner), or why a wall's corner has none: it is at a
+    /// free end, between two walls, or at a tee, a crossing or an opening.
+    pub(crate) fn centre_corner_or(&self, id: EntityId) -> Option<Result<EntityId, &'static str>> {
+        let Some(BuildHit::Wall {
+            wall,
+            part: WallPart::Corner,
+            ..
+        }) = self.build_at(id)
+        else {
+            return None;
+        };
+        let w = self.doc.wall(wall)?;
+        let key = w
+            .made
+            .points
+            .iter()
+            .find(|(_, p)| **p == id)
+            .map(|(k, _)| k);
+        let node = |e: &EndKey| matches!(e.at, Station::SegStart | Station::SegEnd);
+        let ends = match key {
+            Some(CornerKey::Pair(a, b) | CornerKey::PairB(a, b)) => [a, b],
+            Some(CornerKey::Own(e, _)) if node(e) => {
+                return Some(Err("a wall's free end has no corner"));
+            }
+            _ => return Some(Err("that is no corner of a wall's centreline")),
+        };
+        if ends.iter().any(|e| e.wall != wall) {
+            return Some(Err("the corner is between two walls"));
+        }
+        if !ends.iter().all(|e| node(e)) || ends[0].seg == ends[1].seg {
+            return Some(Err("that is no corner of a wall's centreline"));
+        }
+        // The segment's end nearest the corner: the node.
+        let at = self.doc.point(id).ok()?;
+        let curve = *self.wall_curves(wall).get(usize::from(ends[0].seg))?;
+        let node = self
+            .doc
+            .get(curve)?
+            .kind
+            .ends()?
+            .into_iter()
+            .filter_map(|p| Some((self.doc.point(p).ok()?.distance(at), p)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        Some(Ok(node))
     }
 
     /// What picking a build object selects: a wall's centreline curves (with its closed

@@ -273,21 +273,16 @@ fn typed_text_goes_into_the_focused_field() {
         // The field takes the focus on the palette's first frame.
         s.call("ui.inspect", json!({}));
         s.call("ui.type", json!({ "text": "REC" }));
-        s.call("ui.inspect", json!({}))
+        s.call("ui.inspect", json!({ "value": "REC" }))
     });
     assert_eq!(field["text_focused"], true);
-    let typed = field["widgets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|w| w["value"] == "REC");
-    let all: Vec<_> = field["widgets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|w| w["role"] == "TextInput")
-        .collect();
-    assert!(typed, "the palette's field holds the typed text: {all:?}");
+    let fields = field["widgets"].as_array().unwrap();
+    assert_eq!(
+        fields.len(),
+        1,
+        "the palette's field holds the typed text: {field}"
+    );
+    assert_eq!(fields[0]["role"], "TextInput");
 }
 
 #[test]

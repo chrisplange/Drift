@@ -26,10 +26,12 @@
 //!   its outer position on screen in pixels), brought to the front; `on_top` keeps it above
 //!   other windows (false lets go), so a screen recording sees it uncovered. Answers at once;
 //!   `ui.inspect` shows when it has applied.
-//! - `ui.inspect` `{name?, contains?, world?}`: the window (size, place on screen in points
-//!   of `native_pixels_per_point`), `pixels_per_point`, the canvas's rectangle, the pointer, and the widgets that have a
-//!   name in the accessibility tree: `name` exactly, else names containing `contains`, else
-//!   all of them, each `{name, role, rect: [x, y, w, h]}`. `world` (a list of `[x, y]` drawing
+//! - `ui.inspect` `{name?, contains?, value?, world?}`: the window (size, and its place on
+//!   screen in points of `native_pixels_per_point`), `pixels_per_point`, the canvas's
+//!   rectangle, the pointer, and the widgets in the accessibility tree: those named `name`
+//!   exactly, else those whose names contain `contains`, else all of them (fields too, which
+//!   may have no name), each `{name, role, value, rect: [x, y, w, h]}`; `value` keeps only
+//!   those whose value (a field's text) is exactly that. `world` (a list of `[x, y]` drawing
 //!   points in mm) adds where each is on screen.
 //! - `ui.pointer` `{action, x, y | world, button?, dx?, dy?}`: `move`, `down`, `up`, `click`
 //!   (move, press, release, one frame each), `double` (two clicks), `scroll` (by `dx`, `dy`
@@ -540,6 +542,7 @@ impl ControlPlugin {
         let rect = |r: Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         let name = p["name"].as_str();
         let contains = p["contains"].as_str();
+        let value = p["value"].as_str();
         let mut widgets = Vec::new();
         if let Some(update) = &output.platform_output.accesskit_update {
             for (_, node) in &update.nodes {
@@ -552,7 +555,7 @@ impl ControlPlugin {
                     (Some(n), _) => label == n,
                     (None, Some(c)) => label.contains(c),
                     (None, None) => true,
-                };
+                } && value.is_none_or(|v| node.value() == Some(v));
                 let Some(b) = node.bounds().filter(|_| keep) else {
                     continue;
                 };

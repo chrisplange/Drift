@@ -12,6 +12,14 @@ pub(super) fn curve_under(ed: &Editor, p: &Pointer) -> Option<EntityId> {
     })
 }
 
+/// What a click at `p` cuts: the curve under it, and where. A wall's face, end or corner is
+/// lowered to its centreline, which the faces follow (an opening's part isn't: it stays
+/// refused).
+pub(super) fn target_under(ed: &Editor, p: &Pointer) -> Option<(EntityId, DVec2)> {
+    let id = curve_under(ed, p)?;
+    Some(ed.lower_to_centre(id, p.raw).unwrap_or((id, p.raw)))
+}
+
 fn report(ed: &mut Editor, what: &str, result: Result<(), crate::editor::EditError>) {
     if let Err(e) = result {
         ed.out.notice = Some(format!("{what}: {e}"));
@@ -153,7 +161,8 @@ impl TrimTool {
         // Where the path crosses each curve, nearest the start first.
         let mut crossed: Vec<(f64, EntityId, DVec2)> = Vec::new();
         for id in ed.index.query(bounds) {
-            if ed.is_locked(id) {
+            // (A wall's faces follow its centreline, which the path crosses too.)
+            if ed.is_locked(id) || ed.build_at(id).is_some_and(|h| h.generated()) {
                 continue;
             }
             let Some(shape) = ed
@@ -191,12 +200,12 @@ impl Tool for TrimTool {
         match input {
             Input::Hover(p) => {
                 // The removal preview is the highlight; the whole curve isn't hovered.
-                self.hover = curve_under(ed, &p).map(|id| (id, p.raw));
+                self.hover = target_under(ed, &p);
                 self.tolerance = p.tolerance;
             }
             Input::Click(p, _) => {
-                if let Some(id) = curve_under(ed, &p) {
-                    let r = self.trim(ed, id, p.raw);
+                if let Some((id, at)) = target_under(ed, &p) {
+                    let r = self.trim(ed, id, at);
                     report(ed, "Trim", r);
                 }
                 self.hover = None;
@@ -212,8 +221,8 @@ impl Tool for TrimTool {
                     warned: false,
                     skipped: Vec::new(),
                 });
-                if let Some(id) = curve_under(ed, &p) {
-                    let _ = self.trim(ed, id, p.raw);
+                if let Some((id, at)) = target_under(ed, &p) {
+                    let _ = self.trim(ed, id, at);
                 }
                 self.hover = None;
             }
@@ -286,8 +295,8 @@ pub struct ExtendTool {
 
 impl ExtendTool {
     fn target(ed: &Editor, p: &Pointer) -> Option<Shape> {
-        let id = curve_under(ed, p)?;
-        let (end, at, ..) = ed.extend_target_against(id, p.raw, None).ok()?;
+        let (id, click) = target_under(ed, p)?;
+        let (end, at, ..) = ed.extend_target_against(id, click, None).ok()?;
         let from = ed.doc.point(end).ok()?;
         Some(match ed.doc.shape(id)? {
             Shape::Arc { center, .. } => {
@@ -323,8 +332,8 @@ impl Tool for ExtendTool {
                 ed.hovered = curve_under(ed, &p);
             }
             Input::Click(p, _) => {
-                if let Some(id) = curve_under(ed, &p) {
-                    let r = ed.extend_at_against(id, p.raw, None);
+                if let Some((id, at)) = target_under(ed, &p) {
+                    let r = ed.extend_at_against(id, at, None);
                     report(ed, "Extend", r);
                 }
                 self.preview = None;
@@ -368,8 +377,9 @@ impl Tool for SplitTool {
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         let place = |p: &Pointer, ed: &Editor| {
             let id = curve_under(ed, p)?;
+            let (id, at) = ed.lower_to_centre(id, p.pos()).unwrap_or((id, p.pos()));
             let shape = ed.doc.shape(id)?;
-            let t = drift_geom::param_of(&shape, p.pos());
+            let t = drift_geom::param_of(&shape, at);
             Some((id, shape.point_at(t)))
         };
         match input {

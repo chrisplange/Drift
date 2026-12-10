@@ -141,7 +141,7 @@ pub(crate) type DragParts = std::rc::Rc<Vec<std::rc::Rc<std::collections::HashSe
 /// The curves of a block as drawn with one set of values, and the areas among them.
 pub(crate) type BlockAreas = (
     Vec<drift_core::BlockItem>,
-    std::rc::Rc<Vec<drift_geom::regions::Region>>,
+    std::rc::Rc<crate::blocks::ItemAreas>,
 );
 
 #[derive(Default)]

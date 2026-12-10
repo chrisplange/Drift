@@ -56,6 +56,13 @@ impl Editor {
         if chain.iter().any(|(c, _)| self.offset_of(*c).is_some()) {
             return Err(invalid("Detach the offset first"));
         }
+        // (A guide's offset would land on the locked guides layer and follow the guide: draw
+        // a line on the guide and offset that.)
+        if chain.iter().any(|(c, _)| self.guide_link(*c).is_some()) {
+            return Err(invalid(
+                "A guide can't be offset: draw a line on it and offset that",
+            ));
+        }
         let side = drift_geom::offsets::side_of(&self.doc, &chain, at);
         // (Checked now, so an offset that can't be made is refused rather than made empty.)
         self.offset_shapes(&chain, closed, side.sign() * distance)?;

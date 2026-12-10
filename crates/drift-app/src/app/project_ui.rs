@@ -298,7 +298,10 @@ impl DriftApp {
             if broken == 0 {
                 ui.label("Following its source");
             } else if picked.len() == 1 {
-                ui.colored_label(theme::error_color(dark), "Broken: its source is gone");
+                ui.colored_label(
+                    theme::error_color(dark),
+                    format!("Broken: {}", ed.link_broken_why(first)),
+                );
             } else {
                 ui.colored_label(theme::error_color(dark), format!("{broken} broken"));
             }
@@ -334,7 +337,8 @@ impl DriftApp {
     /// Zoom to source (the menu, the Inspector): the view framed on the guide's source.
     pub(crate) fn go_to_guide_source(&mut self, i: usize, now: f64) {
         let Some(p) = self.drawing.editor.link_source_pos(i) else {
-            self.set_status("This guide's source is gone".into(), true, now);
+            let why = self.drawing.editor.link_broken_why(i);
+            self.set_status(format!("Can't zoom to it: {why}"), true, now);
             return;
         };
         let pad = self.grid().major.max(1e-6) * 2.0;
@@ -356,7 +360,8 @@ impl DriftApp {
                 "broken_guides",
                 &text,
                 theme::error_color(dark),
-                "Guides whose source is gone. Click to pick them.",
+                "Guides whose source is gone, or whose arc no longer reaches their edge. Click to \
+                 pick them.",
             ) {
                 let ed = &self.drawing.editor;
                 let mut bounds = drift_core::Bounds::EMPTY;

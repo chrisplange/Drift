@@ -788,3 +788,184 @@ fn the_guide_held_parts_are_reused() {
     assert_eq!(k1, k2);
     assert!(std::rc::Rc::ptr_eq(&r1, &r2), "reused, not rebuilt");
 }
+
+// ----- Review findings -------------------------------------------------------------------------
+
+/// An arc whose extreme is one of its ends (a quarter arc) offers that end, a point: turning
+/// the end inwards a little keeps the guide on it, never breaks it. Picked by its point first,
+/// the body doesn't offer the same spot again.
+#[test]
+fn an_arc_extreme_on_an_end_is_that_end() {
+    let mut ed = editor();
+    let c = v(1000.0, 1000.0);
+    let [a, _, s, e] = arc(&mut ed, c, 100.0, 0.0, 90.0);
+    let mut tool = picking(&mut ed);
+    let mid = c + 100.0 * DVec2::from_angle(45f64.to_radians());
+    hover(&mut ed, &mut tool, mid);
+    assert_eq!(
+        tool.offered(),
+        vec![LinkSource::Point(e), LinkSource::Point(s)],
+        "no edge on an end"
+    );
+    click(&mut ed, &mut tool, mid);
+    assert_xs(&ed, &[1000.0, 1100.0]);
+    ed.out.notice = None;
+    // A nudge of 1e-5 mm, then 1° counter-clockwise: the start is still the rightmost point.
+    set_point(&mut ed, s, v(1100.0, 1000.00001));
+    assert!(ed.broken_guides().is_empty(), "{:?}", ed.out.notice);
+    let p1 = c + 100.0 * DVec2::from_angle(1f64.to_radians());
+    set_point(&mut ed, s, p1);
+    assert!(ed.broken_guides().is_empty(), "{:?}", ed.out.notice);
+    assert_eq!(ed.out.notice, None);
+    assert_xs(&ed, &[1000.0, p1.x]);
+    // Another quarter arc: its start picked as a point first, then its body.
+    let [_, _, s2, e2] = arc(&mut ed, v(3000.0, 1000.0), 100.0, 0.0, 90.0);
+    click(&mut ed, &mut tool, v(3100.0, 1000.0));
+    let mid2 = v(3000.0, 1000.0) + 100.0 * DVec2::from_angle(45f64.to_radians());
+    hover(&mut ed, &mut tool, mid2);
+    assert_eq!(tool.offered(), vec![LinkSource::Point(e2)]);
+    click(&mut ed, &mut tool, mid2);
+    let xs = guide_xs(&ed);
+    assert_eq!(
+        xs.iter().filter(|x| close(**x, 3100.0)).count(),
+        1,
+        "one guide at the start: {xs:?}"
+    );
+    let _ = (a, s2);
+}
+
+/// An edge is judged taken by where it is: a circle's edge and a line's end that meet have
+/// one guide, whichever is picked first.
+#[test]
+fn an_edge_and_a_point_in_one_place_are_guided_once() {
+    let mut ed = editor();
+    let (c, _) = circle(&mut ed, v(500.0, 500.0), 100.0);
+    let (_, end, _) = line(&mut ed, v(600.0, 500.0), v(900.0, 800.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(500.0, 400.0));
+    assert_xs(&ed, &[400.0, 600.0]);
+    hover(&mut ed, &mut tool, v(600.0, 500.0));
+    assert!(tool.offered().is_empty(), "{:?}", tool.offered());
+    assert_eq!(tool.hint(), "This point already has a guide in this view");
+    // The other way round: the line's end first, then the circle offers its left edge only.
+    let mut ed = editor();
+    let (c2, _) = circle(&mut ed, v(500.0, 500.0), 100.0);
+    line(&mut ed, v(600.0, 500.0), v(900.0, 800.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(600.0, 500.0));
+    hover(&mut ed, &mut tool, v(500.0, 400.0));
+    assert_eq!(tool.offered(), vec![edge(c2, -DVec2::X)]);
+    let _ = (c, end);
+}
+
+/// A guide can't be offset (its offset would land on the locked guides layer and follow the
+/// guide), and nothing that comes from a guide of a view is offered in that view.
+#[test]
+fn a_guide_cant_be_offset_nor_fed_back_into_its_view() {
+    let mut ed = editor();
+    let (_, a, _) = line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(100.0, 200.0));
+    let f = frame(&tool);
+    let g = ed.proof_links()[0].guide;
+    let n = ed.doc.offsets().count();
+    assert!(ed.offset(g.line, 100.0, v(300.0, -4000.0)).is_err());
+    assert_eq!(ed.doc.offsets().count(), n, "nothing made");
+    assert!(ed.follows_view(LinkSource::Point(g.a), &f));
+    assert!(ed.add_proof_links(&[LinkSource::Point(g.a)], f).is_err());
+    assert!(!ed.follows_view(LinkSource::Point(a), &f));
+}
+
+/// Zoomed out, a small circle's outline under the pointer beats its centre within reach: the
+/// two edges are offered. A point lying on the hovered curve (a tee's end) still wins.
+#[test]
+fn a_small_circles_outline_beats_its_centre() {
+    let mut ed = editor();
+    let (c, centre) = circle(&mut ed, v(500.0, 500.0), 20.0);
+    ed.doc.begin();
+    let p0 = ed.doc.add_point(v(0.0, 300.0));
+    let p1 = ed.doc.add_point(v(1000.0, 300.0));
+    ed.doc.add_line(p0, p1).unwrap();
+    let t = ed.doc.add_point(v(700.0, 300.0));
+    let t2 = ed.doc.add_point(v(700.0, 0.0));
+    ed.doc.add_line(t, t2).unwrap();
+    assert!(ed.commit("Lines"));
+    let mut tool = picking(&mut ed);
+    hover_tol(&mut ed, &mut tool, v(500.0, 520.0), 25.0);
+    assert_eq!(tool.offered(), vec![edge(c, -DVec2::X), edge(c, DVec2::X)]);
+    hover_tol(&mut ed, &mut tool, v(500.0, 501.0), 25.0);
+    assert_eq!(tool.offered(), vec![LinkSource::Point(centre)]);
+    hover_tol(&mut ed, &mut tool, v(705.0, 301.0), 25.0);
+    assert_eq!(tool.offered(), vec![LinkSource::Point(t)]);
+}
+
+/// A point two lines share is named by the line whose body was picked.
+#[test]
+fn a_shared_end_is_named_by_the_picked_line() {
+    let mut ed = editor();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 300.0));
+    let b = ed.doc.add_point(v(400.0, 300.0));
+    let c = ed.doc.add_point(v(900.0, 600.0));
+    let first = ed.doc.add_line(a, b).unwrap();
+    let second = ed.doc.add_line(b, c).unwrap();
+    assert!(ed.commit("Lines"));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(650.0, 450.0));
+    let words: Vec<String> = (0..ed.proof_links().len())
+        .map(|i| ed.link_source_label(i))
+        .collect();
+    assert_eq!(
+        words,
+        vec![
+            format!("Line {second}, start"),
+            format!("Line {second}, end")
+        ]
+    );
+    // The shared point picked alone is named by the first line, as before.
+    click(&mut ed, &mut tool, v(0.0, 300.0));
+    assert_eq!(ed.link_source_label(2), format!("Line {first}, start"));
+}
+
+/// The linked view's band reaches a circle's edges, not just its centre.
+#[test]
+fn the_band_reaches_a_circles_edges() {
+    let mut ed = editor();
+    circle(&mut ed, v(500.0, 500.0), 100.0);
+    line(&mut ed, v(800.0, 200.0), v(900.0, 200.0));
+    let x = ed.plan_extent(&START).expect("a plan");
+    assert!(close(x.first.x, 400.0), "{:?}", x.first);
+    assert!(close(x.last.x, 900.0), "{:?}", x.last);
+    assert!(close(x.far, 600.0), "{}", x.far);
+}
+
+/// An edge whose arc no longer reaches it says so, not that its source is gone.
+#[test]
+fn an_arc_edge_off_its_sweep_says_so() {
+    let mut ed = editor();
+    let c = v(1000.0, 1000.0);
+    let [a, _, _, e] = arc(&mut ed, c, 100.0, -90.0, 90.0);
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(1100.0, 1000.0));
+    let i = ed
+        .live_links()
+        .find(|(_, l)| l.source == edge(a, DVec2::X))
+        .map(|(i, _)| i)
+        .expect("the right edge");
+    ed.out.notice = None;
+    set_point(
+        &mut ed,
+        e,
+        c + 100.0 * DVec2::from_angle((-30f64).to_radians()),
+    );
+    assert!(ed.proof_links()[i].broken);
+    assert_eq!(
+        ed.out.notice.as_deref(),
+        Some("1 guide broken: its arc no longer reaches that edge")
+    );
+    assert_eq!(ed.link_broken_why(i), "its arc no longer reaches this edge");
+    // Gone with its arc: its source is gone.
+    ed.selection = [a].into();
+    ed.delete_selection();
+    assert_eq!(ed.link_broken_why(i), "its source is gone");
+}

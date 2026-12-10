@@ -384,6 +384,9 @@ pub struct ProofLink {
     /// The source is gone (an opening that no longer fits its wall, a deleted point): the
     /// guide stays where it was.
     pub broken: bool,
+    /// The curve the pick was made on (a line's body, for its two ends), if any: what the
+    /// Inspector names a point source by while that curve still has the point.
+    pub on: Option<EntityId>,
 }
 
 impl ProofLink {
@@ -569,6 +572,18 @@ impl Editor {
         sources: &[LinkSource],
         f: LinkFrame,
     ) -> Result<Vec<usize>, EditError> {
+        self.add_proof_links_on(sources, f, None)
+    }
+
+    /// [`add_proof_links`](Self::add_proof_links), picked on curve `on` (a line's body for
+    /// its two ends): the Inspector names a point source by that curve, not by whichever
+    /// curve sharing the point came first.
+    pub fn add_proof_links_on(
+        &mut self,
+        sources: &[LinkSource],
+        f: LinkFrame,
+        on: Option<EntityId>,
+    ) -> Result<Vec<usize>, EditError> {
         let f = LinkFrame {
             u: f.u.normalize_or_zero(),
             v: f.v.normalize_or_zero(),
@@ -626,6 +641,7 @@ impl Editor {
                 reach: f.reach,
                 guide: GuideMade { line, a, b },
                 broken: false,
+                on,
             });
         }
         if !self.commit("Project") {
@@ -862,18 +878,30 @@ impl Editor {
                 [-u, u]
                     .into_iter()
                     .filter_map(|toward| {
-                        edge(toward).or_else(|| {
-                            // (Its sweep stops short: the end furthest that way is the edge.)
-                            let along = |p: EntityId| {
+                        // An extreme on an end (a quarter arc, a half arc, a door's swing) is
+                        // that end, a point that lasts: an edge there would break on the
+                        // least turn of the end inwards, though the end is still the extreme.
+                        if let Some((s, q)) = edge(toward) {
+                            let on_end = [start, end].into_iter().find(|p| {
                                 self.doc
-                                    .point(p)
-                                    .map_or(f64::NEG_INFINITY, |q| q.dot(toward))
+                                    .point(*p)
+                                    .is_ok_and(|e| e.distance(q) <= drift_core::tolerance::NEAR)
+                            });
+                            return match on_end {
+                                Some(p) => point(p),
+                                None => Some((s, q)),
                             };
-                            point(if along(start) >= along(end) {
-                                start
-                            } else {
-                                end
-                            })
+                        }
+                        // (Its sweep stops short: the end furthest that way is the edge.)
+                        let along = |p: EntityId| {
+                            self.doc
+                                .point(p)
+                                .map_or(f64::NEG_INFINITY, |q| q.dot(toward))
+                        };
+                        point(if along(start) >= along(end) {
+                            start
+                        } else {
+                            end
                         })
                     })
                     .collect()
@@ -1078,12 +1106,21 @@ impl Editor {
         if self.links.is_empty() {
             return false;
         }
+        let roots = self.source_roots(source);
+        // (A guide of this view itself, or what comes from one: an offset of a guide.)
+        if self
+            .live_links()
+            .filter(|(_, l)| l.frame().same(f))
+            .any(|(_, l)| l.guide.ids().iter().any(|e| roots.contains(e)))
+        {
+            return true;
+        }
         let held = self.guide_held();
         let Some((_, part)) = held.iter().find(|(g, _)| g.same(f)) else {
             return false;
         };
         let guides = self.guide_ids();
-        self.source_roots(source)
+        roots
             .iter()
             .any(|e| part.contains(e) && !guides.contains(e))
     }
@@ -1185,16 +1222,21 @@ impl Editor {
             }
         }
         // Guides whose source this edit took away (§6: the notice gives the number).
-        let broke = self
+        let broke: Vec<usize> = self
             .links
             .iter()
             .zip(was_broken)
-            .filter(|(l, was)| {
+            .enumerate()
+            .filter(|(_, (l, was))| {
                 l.broken && !was && l.guide.ids().iter().all(|id| self.doc.contains(*id))
             })
-            .count();
+            .map(|(i, _)| i)
+            .collect();
+        // (Those whose arc is still there but no longer reaches the edge are told so.)
+        let off_arc = broke.iter().filter(|i| self.edge_off_curve(**i)).count();
         LinksTold {
-            broke,
+            broke: broke.len() - off_arc,
+            off_arc,
             held: held_now,
             refused,
             cycle,
@@ -1210,6 +1252,16 @@ impl Editor {
                 "1 guide broken: its source is gone".to_owned()
             } else {
                 format!("{} guides broken: their sources are gone", t.broke)
+            });
+        }
+        if t.off_arc > 0 {
+            told.push(if t.off_arc == 1 {
+                "1 guide broken: its arc no longer reaches that edge".to_owned()
+            } else {
+                format!(
+                    "{} guides broken: their arcs no longer reach those edges",
+                    t.off_arc
+                )
             });
         }
         let unmet = self.links_unmet.len();
@@ -1373,6 +1425,7 @@ impl Editor {
 /// What a commit's link stages found, to tell once the held relations are pruned.
 pub(super) struct LinksTold {
     broke: usize,
+    off_arc: usize,
     held: bool,
     refused: usize,
     cycle: bool,
@@ -1512,6 +1565,26 @@ impl Editor {
             .map(|(i, _)| i)
     }
 
+    /// Whether link `i` is a silhouette edge whose curve is still there but no longer
+    /// reaches the edge (an arc's sweep turned off it).
+    fn edge_off_curve(&self, i: usize) -> bool {
+        self.links.get(i).is_some_and(|l| {
+            matches!(l.source, LinkSource::Edge { curve, .. }
+                if self.doc.get(curve).is_some_and(|e| !e.kind.is_point()))
+                && self.source_pos(l.source).is_none()
+        })
+    }
+
+    /// Why link `i` is broken, for the Inspector, the pill and Zoom to source: "its source is
+    /// gone", or "its arc no longer reaches this edge" while the arc is still there.
+    pub fn link_broken_why(&self, i: usize) -> &'static str {
+        if self.edge_off_curve(i) {
+            "its arc no longer reaches this edge"
+        } else {
+            "its source is gone"
+        }
+    }
+
     /// The live links that are broken (their source is gone).
     pub fn broken_guides(&self) -> Vec<usize> {
         self.live_links()
@@ -1598,17 +1671,30 @@ impl Editor {
     }
 
     /// The span of the source's points along `start`'s frame (guides and points on no curve
-    /// but guides left out), or None for an empty drawing.
+    /// but guides left out), and of its circles', arcs' and ellipses' silhouette edges both
+    /// ways (a circle reaches past its centre), or None for an empty drawing.
     pub fn plan_extent(&self, start: &ProjectStart) -> Option<PlanExtent> {
         let guides = self.guide_ids();
         let mut out: Option<(PlanExtent, f64, f64)> = None;
+        let mut at: Vec<DVec2> = Vec::new();
         for (id, e) in self.doc.iter() {
-            let EntityKind::Point(p) = e.kind else {
-                continue;
-            };
             if guides.contains(&id) {
                 continue;
             }
+            match e.kind {
+                EntityKind::Point(p) => at.push(p),
+                EntityKind::Circle { .. }
+                | EntityKind::Arc { .. }
+                | EntityKind::Ellipse { .. }
+                | EntityKind::EllipseArc { .. } => at.extend(
+                    [start.u, -start.u, start.look, -start.look]
+                        .into_iter()
+                        .filter_map(|t| curve_extreme(&self.doc, id, t)),
+                ),
+                _ => {}
+            }
+        }
+        for p in at {
             let (s, d) = ((p - start.s).dot(start.u), (p - start.s).dot(start.look));
             match &mut out {
                 None => {
@@ -1912,7 +1998,10 @@ impl Editor {
     /// corner", "Line e12, start", "Circle e3, left edge", "Offset of e5, end".
     pub fn link_source_label(&self, i: usize) -> String {
         match self.links.get(i) {
-            Some(l) => self.source_label(l.source, l.u),
+            Some(l) => match (l.source, l.on) {
+                (LinkSource::Point(id), Some(on)) => self.point_label_on(id, Some(on)),
+                _ => self.source_label(l.source, l.u),
+            },
             None => String::new(),
         }
     }
@@ -1988,6 +2077,12 @@ impl Editor {
     /// A sketch point by the first curve it is part of (not a guide): "Line e12, start",
     /// "Circle e3, centre"; "Point e4" when it is on none.
     fn point_label(&self, id: EntityId) -> String {
+        self.point_label_on(id, None)
+    }
+
+    /// A sketch point by curve `on` if that curve has it (the curve it was picked on), else
+    /// by the first curve it is part of.
+    fn point_label_on(&self, id: EntityId, on: Option<EntityId>) -> String {
         let guides = self.guide_ids();
         let mut users: Vec<EntityId> = self
             .doc
@@ -1995,6 +2090,10 @@ impl Editor {
             .filter(|c| !guides.contains(c))
             .collect();
         users.sort_unstable();
+        if let Some(k) = on.and_then(|c| users.iter().position(|u| *u == c)) {
+            let c = users.remove(k);
+            users.insert(0, c);
+        }
         for c in users {
             let Some(kind) = self.doc.get(c).map(|e| e.kind) else {
                 continue;

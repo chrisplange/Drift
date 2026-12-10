@@ -134,11 +134,25 @@ the curve furthest along `toward` (the link's `u` for the right edge as the view
 for the left), worked out from the curve on every follow. It is no point in the drawing, so it
 follows radius, centre and sweep edits. A circle or ellipse offers its two edges. An arc or
 elliptical arc offers an edge only where its sweep reaches it; else the end point that lies
-furthest that way (a plain point source). The centre is not offered by the body: it is picked
+furthest that way (a plain point source). An extreme that falls on an end (a quarter arc,
+a half arc, a door's swing) is offered as that end, a point: an edge there would break on the
+least inward turn of the end, though the end is still the extreme. The two kinds then behave
+differently on purpose: an edge guide breaks when the sweep shrinks off it; an end guide stays
+on its end even when the sweep later grows past the edge (it was picked as that point). The
+centre is not offered by the body: it is picked
 at the centre point itself ("Circle e3, centre"), as a line's body gives its ends and not its
 middle; three guides through every circle picked would be noise. Pen curves (Béziers) give
 their ends only. When an edge leaves an arc's sweep, or the curve is deleted, the guide breaks
-where it was (dashed red, pill, notice); undo mends it.
+where it was (dashed red, pill, notice); undo mends it. An edge whose arc is still there
+says so ("its arc no longer reaches that edge") rather than that its source is gone.
+
+**Picking.** A body under the pointer beats a point within reach that is farther away, isn't
+one of its ends and doesn't lie on it: zoomed out, a small circle's outline gives its two edges,
+not its centre (a tee's end lying on the hovered line still wins). A source counts as taken in
+a view when an existing guide's source is the same, is the same point, or is in the same place:
+an edge on another curve's point is guided once. A point two lines share is named by the line
+whose body was picked (the link keeps that curve, `ProofLink::on`). The view's band takes in
+circles', arcs' and ellipses' edges, not just their centres.
 
 **Offsets.** An offset's points were refused. Now each is named by what lasts:
 `LinkSource::OffsetVertex { offset, at, leaving }`, the offset, the source chain's point it
@@ -163,7 +177,9 @@ and any root of its source is refused. The tool also refuses, with a note, anyth
 the view's own guides, or offset from what is ("This is drawn on this view's guides: it can't
 be projected into it"), and `add_proof_links` refuses it too. Geometry offset from a guide-held
 part may still be projected into another view; a relation that would then make that view's
-guide hold the offset's source is refused as a tie.
+guide hold the offset's source is refused as a tie. A guide can't be offset (its offset would
+land on the locked guides layer and follow the guide; draw a line on it and offset that), and a
+source whose roots include one of the view's own guides is refused in that view.
 
 **Cost.** The parts the guides hold, by view, are found once per make-up (`guide_held`, keyed
 with the link count), so a hover reads a cached set. Edges and offset names are worked out

@@ -231,17 +231,27 @@ impl ProjectTool {
         let curve = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| {
             !is_guide(id) && ed.doc.get(id).is_some_and(|e| !e.kind.is_point())
         });
-        let face = curve.filter(|id| ed.is_wall_face(*id));
-        // (Zoomed out, a point within reach can be a corner on the other face: the face
-        // right under the pointer wins over a point that isn't one of its ends and is
-        // farther away than it.)
-        if let (Some(pt), Some(fc)) = (point, face) {
-            let dist = |id: EntityId| {
+        // A wall face, or a drawing curve: what a body pick takes the ends or edges of.
+        let body = curve.filter(|id| ed.is_wall_face(*id) || !Self::built(ed, *id));
+        // (Zoomed out, a point within reach can be a corner on the other face, or a small
+        // circle's centre: the body right under the pointer wins over a point that isn't one
+        // of its ends, isn't on it, and is farther away than it.)
+        if let (Some(pt), Some(fc)) = (point, body) {
+            let dist = |id: EntityId, to: DVec2| {
                 ed.doc
                     .shape(id)
-                    .map_or(f64::INFINITY, |s| drift_geom::distance(&s, p.raw))
+                    .map_or(f64::INFINITY, |s| drift_geom::distance(&s, to))
             };
-            if !ed.curve_end_points(fc).contains(&pt) && dist(fc) < dist(pt) {
+            let on_body = ed
+                .doc
+                .point(pt)
+                .is_ok_and(|q| dist(fc, q) <= drift_core::tolerance::NEAR);
+            let an_end = ed
+                .doc
+                .get(fc)
+                .and_then(|e| e.kind.ends())
+                .is_some_and(|e| e.contains(&pt));
+            if !an_end && !on_body && dist(fc, p.raw) < dist(pt, p.raw) {
                 point = None;
             }
         }
@@ -288,17 +298,23 @@ impl ProjectTool {
             out.note = Some("This is drawn on this view's guides: it can't be projected into it");
         }
         // A source that has a guide in this frame already offers nothing. Judged by the
-        // point each is now, not by name: a cut or a join can give one corner a new name.
-        let taken: Vec<(LinkSource, Option<EntityId>)> = ed
+        // point each is now, not by name: a cut or a join can give one corner a new name,
+        // and an arc's edge can lie on its end or on another curve's point (an edge is no
+        // point in the drawing: judged by where it is).
+        let taken: Vec<(LinkSource, Option<EntityId>, Option<DVec2>)> = ed
             .live_links()
             .filter(|(_, l)| l.frame().same(f))
-            .map(|(_, l)| (l.source, ed.source_point(l.source)))
+            .map(|(_, l)| (l.source, ed.source_point(l.source), ed.source_pos(l.source)))
             .collect();
         let has_guide = |s: &LinkSource| {
             let at = ed.source_point(*s);
-            taken
-                .iter()
-                .any(|(t, tp)| t == s || (at.is_some() && *tp == at))
+            let pos = ed.source_pos(*s);
+            taken.iter().any(|(t, tp, tq)| {
+                t == s
+                    || (at.is_some() && *tp == at)
+                    || matches!((pos, tq), (Some(a), Some(b))
+                        if a.distance(*b) <= drift_core::tolerance::NEAR)
+            })
         };
         out.taken = out
             .sources
@@ -603,7 +619,7 @@ impl Tool for ProjectTool {
                         }
                         let sources: Vec<LinkSource> =
                             picked.sources.iter().map(|(s, _)| *s).collect();
-                        match ed.add_proof_links(&sources, f) {
+                        match ed.add_proof_links_on(&sources, f, picked.face) {
                             Ok(new) => {
                                 let n = new.len();
                                 made.extend(new);

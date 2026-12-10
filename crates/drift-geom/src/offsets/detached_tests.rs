@@ -1,7 +1,8 @@
 //! Offsets whose pieces no longer join up are refused (#597): neighbours that have passed
-//! each other, a gap left at a notch, an arc grown back into a corner as a spur, sides of a
-//! narrow stretch offset past each other, and an arc grown round to cross its neighbour.
-//! Self-crossing sources still offset.
+//! each other, a gap left at a notch, sides of a narrow stretch offset past each other, an
+//! arc grown round to cross its neighbour or wrapped past its other end, and grown up
+//! against the chain. Where an arc would fold back into a corner as a spur, the corner is
+//! cut straight. Self-crossing sources still offset.
 
 use super::*;
 
@@ -94,25 +95,139 @@ fn a_gap_left_at_a_notch_is_refused() {
 }
 
 #[test]
-fn an_arc_grown_back_into_a_corner_as_a_spur_is_refused() {
+fn a_corner_where_an_arc_would_fold_back_is_cut_straight() {
     let (doc, first) = bump();
     // Under the bump by 0.4 the lines and the arc (radius 0.6) meet only grown past the
-    // corners, at (±0.45, −0.4): the arc then runs back up into each corner, a spur.
-    assert_eq!(
-        offset(&doc, first, v(-5.0, -3.0), 0.4),
-        Err(OffsetError::TooLarge)
-    );
-    // Grown to meet where the arc bends the way the corner turns, it is an offset: a
-    // segment's chord and arc, outwards.
+    // corners, at (±0.45, −0.4): the arc would run back up into each corner, a spur. Each
+    // corner is cut straight across instead, from the line's end to the arc's.
+    let p = offset(&doc, first, v(-5.0, -3.0), 0.4).unwrap();
+    assert!(joined(&doc, first, &p), "{p:?}");
+    let bridges: Vec<Shape> = p.iter().filter(|p| p.bridge).map(|p| p.shape).collect();
+    assert_eq!(bridges.len(), 2, "{p:?}");
+    let Shape::Line { a, b } = bridges[0] else {
+        panic!("a straight cut: {:?}", bridges[0])
+    };
+    assert!(a.distance(v(-1.0, -0.4)) < 1e-9 && b.distance(v(-0.6, 0.0)) < 1e-9);
+    // As little as you like: the bay keeps its offset, cut at the corners.
+    assert!(offset(&doc, first, v(-5.0, -3.0), 0.001).is_ok());
+    // Grown to meet where the arc bends the way the corner turns, it is a mitre with no
+    // cut: a segment's chord and arc, outwards, and two lines.
     let (doc, chord) = segment();
     let p = offset(&doc, chord, v(0.0, 5.0), 1.0).unwrap();
-    assert!(joined(&doc, chord, &p), "{p:?}");
-    // And lines grown to a mitre.
+    assert!(
+        joined(&doc, chord, &p) && p.iter().all(|p| !p.bridge),
+        "{p:?}"
+    );
     let mut doc = Document::default();
     let ids = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)].map(|p| doc.add_point(p));
     let first = doc.add_line(ids[0], ids[1]).unwrap();
     doc.add_line(ids[1], ids[2]).unwrap();
-    assert!(offset(&doc, first, v(5.0, -5.0), 2.0).is_ok());
+    let p = offset(&doc, first, v(5.0, -5.0), 2.0).unwrap();
+    assert!(p.iter().all(|p| !p.bridge), "{p:?}");
+}
+
+#[test]
+fn a_join_a_hair_off_tangent_still_offsets() {
+    // A line into an arc whose start is off tangent by 1e-4 rad (0.006°), bending the
+    // other way: offset towards its centre at any of these distances.
+    for d in [0.01, 0.1, 1.0] {
+        let mut doc = Document::default();
+        let e = 1e-4_f64;
+        let [a, b, c] =
+            [v(-10.0, 0.0), v(0.0, 0.0), v(5.0 * e.sin(), 5.0 * e.cos())].map(|p| doc.add_point(p));
+        let first = doc.add_line(a, b).unwrap();
+        let end = doc.add_point(
+            v(5.0 * e.sin(), 5.0 * e.cos())
+                + DVec2::from_angle(-std::f64::consts::FRAC_PI_2 - e + 1.0) * 5.0,
+        );
+        doc.add_arc(c, b, end).unwrap();
+        let p = offset(&doc, first, v(1.0, 2.0), d).unwrap();
+        assert!(joined(&doc, first, &p), "{d}: {p:?}");
+    }
+}
+
+/// An arc through `from` and `to` turning `sweep` (counter-clockwise if positive) between.
+fn arc_by(doc: &mut Document, from: EntityId, to: EntityId, sweep: f64) -> EntityId {
+    let (p, q) = (doc.point(from).unwrap(), doc.point(to).unwrap());
+    let half = (q - p) / 2.0;
+    let centre = p + half + half.perp() / (sweep / 2.0).tan();
+    let c = doc.add_point(centre);
+    if sweep > 0.0 {
+        doc.add_arc(c, from, to).unwrap()
+    } else {
+        doc.add_arc(c, to, from).unwrap()
+    }
+}
+
+#[test]
+fn an_arc_trimmed_round_past_its_other_end_is_refused() {
+    // Two arcs whose offset trims the first past its own start: it would wrap to 344°.
+    let mut doc = Document::default();
+    let [a, b, c] = [v(7.287, 3.175), v(6.223, 7.264), v(-6.238, -0.550)].map(|p| doc.add_point(p));
+    let first = arc_by(&mut doc, a, b, 0.3753);
+    arc_by(&mut doc, b, c, -1.5768);
+    let (chain, closed) = chain_through(&doc, first);
+    assert_eq!(chain.len(), 2);
+    assert_eq!(
+        pieces(&doc, &chain, closed, 2.23),
+        Err(OffsetError::TooLarge)
+    );
+    // The other way the corner opens, and is cut straight.
+    let p = pieces(&doc, &chain, closed, -2.23).unwrap();
+    assert!(p.iter().any(|p| p.bridge), "{p:?}");
+}
+
+#[test]
+fn an_arc_grown_up_against_the_chain_is_refused() {
+    // Three arcs and a line, closed: offset in, the line is trimmed short and the next arc
+    // grows 63° past it, to 0.013 from the source line, which no offset comes nearer than
+    // its distance.
+    let mut doc = Document::default();
+    let ps = [
+        v(5.915, 6.002),
+        v(-7.966, 1.588),
+        v(-3.214, -5.241),
+        v(6.158, -3.118),
+    ]
+    .map(|p| doc.add_point(p));
+    let first = arc_by(&mut doc, ps[0], ps[1], -0.3450);
+    arc_by(&mut doc, ps[1], ps[2], -0.4080);
+    arc_by(&mut doc, ps[2], ps[3], 1.6858);
+    doc.add_line(ps[3], ps[0]).unwrap();
+    let (chain, closed) = chain_through(&doc, first);
+    assert!(closed);
+    assert_eq!(
+        pieces(&doc, &chain, closed, -0.359),
+        Err(OffsetError::TooLarge)
+    );
+    assert!(pieces(&doc, &chain, closed, 0.359).is_ok());
+}
+
+#[test]
+fn walls_offset_past_each_other_without_meeting_are_refused() {
+    // A plate with a narrow notch up from its bottom (1 from the floor, 4 wide): in by
+    // 0.6, the bottom's offset and the notch floor's cross, with nothing else to stop it.
+    let mut doc = Document::default();
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 10.0),
+        (12.0, 10.0),
+        (12.0, 1.0),
+        (8.0, 1.0),
+        (8.0, 10.0),
+        (0.0, 10.0),
+    ]
+    .map(|(x, y)| doc.add_point(v(x, y)));
+    let first = doc.add_line(pts[0], pts[1]).unwrap();
+    for k in 1..pts.len() {
+        doc.add_line(pts[k], pts[(k + 1) % pts.len()]).unwrap();
+    }
+    assert!(offset(&doc, first, v(5.0, 5.0), 0.4).is_ok());
+    assert_eq!(
+        offset(&doc, first, v(5.0, 5.0), 0.6),
+        Err(OffsetError::TooLarge)
+    );
 }
 
 #[test]

@@ -221,6 +221,13 @@ pub fn pieces(
             Shape::Point(_) => return Err(OffsetError::NotACurve),
         }
     }
+    // Each line and arc as offset, before its ends move to meet its neighbours'.
+    let mut untrimmed: Vec<Option<Shape>> = vec![None; chain.len()];
+    for p in &pieces {
+        if matches!(p.shape, Shape::Line { .. } | Shape::Arc { .. }) {
+            untrimmed[p.source] = Some(p.shape);
+        }
+    }
     // Rejoin the offsets of neighbouring curves at their corners (pieces fitted to one
     // curve already run on from each other).
     let mut k = 0;
@@ -259,42 +266,42 @@ pub fn pieces(
                 // Whether both had to grow to meet: a corner that opened.
                 let opened = (h.at - end_i).dot(tangent(&pieces[k].shape, fk, true, true)) > 0.0
                     && (start_j - h.at).dot(tangent(&pieces[j].shape, fj, false, true)) > 0.0;
-                set_piece_end(&mut pieces[k].shape, fk, true, h.at);
-                set_piece_end(&mut pieces[j].shape, fj, false, h.at);
+                let (mut into, mut out) = (pieces[k].shape, pieces[j].shape);
+                set_piece_end(&mut into, fk, true, h.at);
+                set_piece_end(&mut out, fj, false, h.at);
                 // There, the offset turns as the chain does (lines grown to a mitre) or less
                 // (arcs bending the way it turns). An arc bending against the turn grown to
-                // meet turns more, then folds back into the corner as a spur: no offset.
-                if opened && !curved(&pieces[k].shape) && !curved(&pieces[j].shape) {
-                    let (next, next_forward) = chain[pieces[j].source];
-                    if let (Some(a), Some(b)) = (doc.shape(orig), doc.shape(next)) {
-                        let chain_turn = turn(
-                            tangent(&a, orig_forward, true, false),
-                            tangent(&b, next_forward, false, false),
-                        );
-                        let offset_turn = turn(
-                            tangent(&pieces[k].shape, fk, true, true),
-                            tangent(&pieces[j].shape, fj, false, true),
-                        );
-                        if offset_turn * chain_turn < 0.0
-                            || offset_turn.abs() > chain_turn.abs() + TURN_SLACK
-                        {
-                            return Err(OffsetError::TooLarge);
+                // meet turns more, then folds back into the corner as a spur: the corner is
+                // cut straight across instead, as for fitted curves.
+                let spur = opened
+                    && !curved(&into)
+                    && !curved(&out)
+                    && match (doc.shape(orig), doc.shape(chain[pieces[j].source].0)) {
+                        (Some(a), Some(b)) => {
+                            let chain_turn = turn(
+                                tangent(&a, orig_forward, true, false),
+                                tangent(&b, chain[pieces[j].source].1, false, false),
+                            );
+                            let offset_turn = turn(
+                                tangent(&into, fk, true, true),
+                                tangent(&out, fj, false, true),
+                            );
+                            offset_turn * chain_turn < 0.0
+                                || offset_turn.abs() > chain_turn.abs() + TURN_SLACK
                         }
-                    }
+                        _ => false,
+                    };
+                if spur {
+                    pieces.insert(k + 1, bridge(end_i, start_j, pieces[k].source));
+                    k += 1;
+                } else {
+                    pieces[k].shape = into;
+                    pieces[j].shape = out;
                 }
             }
             // Fitted curves can't be extended to meet: bridge the opened corner.
             None if curved(&pieces[k].shape) || curved(&pieces[j].shape) => {
-                let bridge = OffsetPiece {
-                    shape: Shape::Line {
-                        a: end_i,
-                        b: start_j,
-                    },
-                    source: pieces[k].source,
-                    forward: true,
-                    bridge: true,
-                };
-                pieces.insert(k + 1, bridge);
+                pieces.insert(k + 1, bridge(end_i, start_j, pieces[k].source));
                 k += 1;
             }
             // Lines and arcs that no longer cross have passed each other (#597): there is
@@ -313,6 +320,43 @@ pub fn pieces(
             if (ob - oa).dot(dir) <= 0.0 {
                 return Err(OffsetError::TooLarge);
             }
+        }
+    }
+    // Arcs whose ends passed each other as they moved: what is left wraps the other way
+    // round its circle. And what a line or arc grew by to meet its neighbour may come no
+    // nearer the chain round that corner than the distance (a true offset never does).
+    for piece in pieces.iter().filter(|p| !p.bridge) {
+        let Some(before) = untrimmed[piece.source] else {
+            continue;
+        };
+        if let (
+            Shape::Arc { start, sweep, .. },
+            Shape::Arc {
+                start: s0,
+                sweep: w0,
+                ..
+            },
+        ) = (piece.shape, before)
+        {
+            let kept = w0 - wrap(start - s0) + wrap(start + sweep - (s0 + w0));
+            if kept <= 0.0 || (kept - sweep).abs() > 1e-6 * TAU {
+                return Err(OffsetError::TooLarge);
+            }
+        }
+        let near = |p: DVec2| {
+            let n = chain.len() as isize;
+            (-1..=1).any(|step| {
+                let at = piece.source as isize + step;
+                let at = if closed { at.rem_euclid(n) } else { at };
+                (0..n).contains(&at)
+                    && curve_shape(doc, chain[at as usize].0).is_some_and(|c| {
+                        crate::distance(&c, p)
+                            < d.abs() * (1.0 - GROWN_SLACK) - tol_for(&c).max(tolerance::SAME)
+                    })
+            })
+        };
+        if grown_points(&before, &piece.shape).into_iter().any(near) {
+            return Err(OffsetError::TooLarge);
         }
     }
     // Pieces that cross each other where the chain doesn't: sides of a narrow stretch
@@ -356,12 +400,19 @@ fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
         })
         .collect();
     let join = |i: usize| piece_end(&curves[i].0, curves[i].1, true);
-    for i in 0..n {
-        for j in i + 1..n {
-            let ((a0, a1), (b0, b1)) = (boxes[i], boxes[j]);
-            if a1.x < b0.x || b1.x < a0.x || a1.y < b0.y || b1.y < a0.y {
+    // Swept left to right by box: only curves whose boxes overlap are compared.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| boxes[*a].0.x.total_cmp(&boxes[*b].0.x));
+    let mut active: Vec<usize> = Vec::new();
+    for &b in &order {
+        let (b0, b1) = boxes[b];
+        active.retain(|&a| boxes[a].1.x >= b0.x);
+        for &a in &active {
+            let (a0, a1) = boxes[a];
+            if a1.y < b0.y || b1.y < a0.y {
                 continue;
             }
+            let (i, j) = (a.min(b), a.max(b));
             // Where the two join, if they are neighbours.
             let mut joins = Vec::new();
             if j == i + 1 {
@@ -377,6 +428,7 @@ fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
                 return true;
             }
         }
+        active.push(b);
     }
     false
 }
@@ -443,6 +495,77 @@ pub fn side_of(doc: &Document, chain: &[(EntityId, bool)], at: DVec2) -> Side {
 
 /// How far a corner's turn at an opened join may exceed the chain's (radians).
 const TURN_SLACK: f64 = 1e-6;
+
+/// How much nearer than the distance a piece's grown part may come to the chain, as a
+/// share of the distance.
+const GROWN_SLACK: f64 = 1e-6;
+
+/// Points sampled along each part a piece grew by from `before` (its untrimmed self).
+const GROWN_SAMPLES: usize = 8;
+
+/// An angle difference brought into (−π, π].
+fn wrap(a: f64) -> f64 {
+    let w = (a + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI;
+    if w <= -std::f64::consts::PI {
+        w + TAU
+    } else {
+        w
+    }
+}
+
+/// A straight piece across an opened corner, from `a` to `b`.
+fn bridge(a: DVec2, b: DVec2, source: usize) -> OffsetPiece {
+    OffsetPiece {
+        shape: Shape::Line { a, b },
+        source,
+        forward: true,
+        bridge: true,
+    }
+}
+
+/// Points along what `after` (a line in travel order, or an arc) grew by beyond `before`,
+/// its untrimmed self, at either end; none where it was only trimmed.
+fn grown_points(before: &Shape, after: &Shape) -> Vec<DVec2> {
+    let mut out = Vec::new();
+    let mut sample = |from: &dyn Fn(f64) -> DVec2| {
+        out.extend((1..=GROWN_SAMPLES).map(|i| from(i as f64 / GROWN_SAMPLES as f64)));
+    };
+    match (*before, *after) {
+        (Shape::Line { a: a0, b: b0 }, Shape::Line { a, b }) => {
+            let dir = b0 - a0;
+            if (a0 - a).dot(dir) > 0.0 {
+                sample(&|t| a0.lerp(a, t));
+            }
+            if (b - b0).dot(dir) > 0.0 {
+                sample(&|t| b0.lerp(b, t));
+            }
+        }
+        (
+            Shape::Arc {
+                start: s0,
+                sweep: w0,
+                ..
+            },
+            Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            },
+        ) => {
+            let at = |angle: f64| center + DVec2::from_angle(angle) * radius;
+            let (grow_start, grow_end) = (wrap(start - s0), wrap(start + sweep - (s0 + w0)));
+            if grow_start < 0.0 {
+                sample(&|t| at(s0 + grow_start * t));
+            }
+            if grow_end > 0.0 {
+                sample(&|t| at(s0 + w0 + grow_end * t));
+            }
+        }
+        _ => {}
+    }
+    out
+}
 
 /// The signed angle from direction `a` to `b` (positive = turning left).
 fn turn(a: DVec2, b: DVec2) -> f64 {

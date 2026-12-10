@@ -48,6 +48,12 @@ pub(super) enum SelectDrag {
         press: f64,
         from: f64,
     },
+    /// Dragging a handle of a linked view's range (its mark or one of its guides picked): the
+    /// depth or a crop end follows the pointer; the release commits it.
+    ViewRange {
+        view: u32,
+        handle: crate::editor::RangeHandle,
+    },
     /// Dragging a transform handle: the geometry scales (a corner) or stretches (a side).
     Scale {
         frame: crate::transform::TransformBox,
@@ -423,6 +429,26 @@ impl SelectTool {
             detach: area,
             ..Grab::new(ids, points, base, p.raw)
         });
+        true
+    }
+
+    /// A drag that starts on a handle of the active linked view's range moves the depth or a
+    /// crop end. True when it did.
+    fn start_view_range_drag(&mut self, p: &Pointer, ed: &mut Editor) -> bool {
+        let Some(v) = ed.active_view() else {
+            return false;
+        };
+        let reach = p.tolerance;
+        let Some((handle, _)) = v
+            .handles(&v.range)
+            .into_iter()
+            .filter(|(_, at)| at.distance(p.raw) <= reach)
+            .min_by(|a, b| a.1.distance(p.raw).total_cmp(&b.1.distance(p.raw)))
+        else {
+            return false;
+        };
+        ed.view_range_drag = Some((v.id, v.range));
+        self.drag = Some(SelectDrag::ViewRange { view: v.id, handle });
         true
     }
 
@@ -848,6 +874,14 @@ impl Tool for SelectTool {
                 "Drag right for window selection, left for crossing selection".into()
             }
             Some(SelectDrag::Text { .. }) => "Moving text · Esc to cancel".into(),
+            Some(SelectDrag::ViewRange {
+                handle: crate::editor::RangeHandle::Depth,
+                ..
+            }) => "Changing the view's depth: its guides follow when you let go · Esc to cancel"
+                .into(),
+            Some(SelectDrag::ViewRange { .. }) => {
+                "Changing the view's crop: its guides follow when you let go · Esc to cancel".into()
+            }
             Some(SelectDrag::Opening { .. }) => {
                 "Sliding the opening along its wall (it keeps clear of corners; snaps to \
                  centred) · Esc to cancel"
@@ -906,6 +940,10 @@ impl Tool for SelectTool {
                 true
             }
             Some(SelectDrag::Box { .. }) => true,
+            Some(SelectDrag::ViewRange { .. }) => {
+                ed.view_range_drag = None;
+                true
+            }
             // Esc first leaves an open group.
             None if ed.open_group.is_some() => {
                 ed.close_open_group();
@@ -953,7 +991,9 @@ impl Tool for SelectTool {
     fn wants_snap(&self) -> bool {
         // Moving, and rotating: a new pivot snaps to geometry and the grid; while turning,
         // a snap onto geometry gives an exact angle.
-        self.grab.is_some() || self.spin.is_some()
+        self.grab.is_some()
+            || self.spin.is_some()
+            || matches!(self.drag, Some(SelectDrag::ViewRange { .. }))
     }
 
     fn snap_excludes(&self, ed: &Editor, id: EntityId) -> bool {
@@ -1117,7 +1157,7 @@ impl SelectTool {
     /// A drag began: on a transform handle, on something to resize, slide or move, or on
     /// nothing (a selection box).
     fn drag_start(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
-        if self.start_handle_drag(p, ed) {
+        if self.start_view_range_drag(p, ed) || self.start_handle_drag(p, ed) {
             return;
         }
         // From the spot of a click again: what that click picked (the drag moves it,
@@ -1307,6 +1347,11 @@ impl SelectTool {
     fn drag_to(&mut self, p: &Pointer, ed: &mut Editor) {
         match &mut self.drag {
             Some(SelectDrag::Box { current, .. }) => *current = p.raw,
+            Some(SelectDrag::ViewRange { view, handle }) => {
+                if let Some(v) = ed.proof_view(*view) {
+                    ed.view_range_drag = Some((v.id, v.dragged(*handle, p.pos())));
+                }
+            }
             Some(SelectDrag::Opening { id, press, from }) => {
                 drag_opening(ed, p, *id, *press, *from);
             }
@@ -1353,6 +1398,12 @@ impl SelectTool {
     fn drag_end(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
         match self.drag.take() {
             Some(SelectDrag::Box { start, .. }) => box_pick(ed, start, p, mods),
+            Some(SelectDrag::ViewRange { view, handle }) => {
+                ed.view_range_drag = None;
+                if let Some(v) = ed.proof_view(view) {
+                    ed.set_view_range(view, v.dragged(handle, p.pos()));
+                }
+            }
             Some(SelectDrag::Radius { .. }) => {
                 ed.commit("Resize circle");
             }

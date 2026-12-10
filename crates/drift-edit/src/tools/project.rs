@@ -33,6 +33,9 @@ enum Stage {
         from_mark: bool,
         turn: u8,
         extent: Option<PlanExtent>,
+        /// The mark it came from (Draw linked view): placing records the view, with its
+        /// range and automatic guides.
+        mark: Option<drift_core::AnnotationId>,
     },
     /// Picking sources; `made` are the links made so far, last last (an undone one stays
     /// listed: a redo brings it back). `handed`: the frame came from the app (a mark's Draw
@@ -118,16 +121,24 @@ impl ProjectTool {
             return;
         }
         if let Some(start) = ed.project_from.take() {
-            self.place(ed, start, true);
+            let mark = ed.project_mark.take();
+            self.place(ed, start, true, mark);
         }
     }
 
-    fn place(&mut self, ed: &Editor, start: ProjectStart, from_mark: bool) {
+    fn place(
+        &mut self,
+        ed: &Editor,
+        start: ProjectStart,
+        from_mark: bool,
+        mark: Option<drift_core::AnnotationId>,
+    ) {
         self.stage = Stage::Place {
             start,
             from_mark,
             turn: 0,
             extent: ed.plan_extent(&start),
+            mark,
         };
     }
 
@@ -589,14 +600,41 @@ impl Tool for ProjectTool {
                             return;
                         }
                         if let Some(start) = ProjectStart::two_point(a, b) {
-                            self.place(ed, start, false);
+                            self.place(ed, start, false, None);
                         }
                     }
                     Stage::Place { .. } => {
                         if let Some(f) = self.placing() {
-                            let Stage::Place { from_mark, .. } = self.stage else {
+                            let Stage::Place {
+                                from_mark, mark, ..
+                            } = self.stage
+                            else {
                                 return;
                             };
+                            // From a mark: the view is recorded with its range, and its
+                            // automatic guides made, as one undo step.
+                            if let Some(mark) = mark {
+                                let auto = !ed.view_auto_off;
+                                match ed.add_view(f, Some(mark), auto) {
+                                    Ok(id) => {
+                                        let n = ed
+                                            .proof_view(id)
+                                            .map_or(0, |v| ed.view_guide_counts(&v).0);
+                                        if auto {
+                                            ed.out.inform(match n {
+                                                0 => "Linked view placed: it sees nothing in \
+                                                      its range yet"
+                                                    .to_owned(),
+                                                1 => "Linked view placed with 1 guide".into(),
+                                                n => format!("Linked view placed with {n} guides"),
+                                            });
+                                        }
+                                    }
+                                    Err(e) => {
+                                        ed.out.notice = Some(format!("Can't place the view: {e}"))
+                                    }
+                                }
+                            }
                             self.stage = Stage::Pick {
                                 f,
                                 made: Vec::new(),
@@ -743,6 +781,16 @@ impl Tool for ProjectTool {
                     look: f.look(),
                 };
                 out = Self::frame_lines(f, ed.plan_extent(&start).as_ref());
+                // The view's range, faint with the frame.
+                if let Some(v) = ed.proof_views().iter().find(|v| v.frame.same(f)) {
+                    for (a, b) in ed.view_range_lines(v, &v.range) {
+                        out.push(
+                            preview(Shape::Line { a, b })
+                                .with_kind(LineKind::Construction)
+                                .with_emphasis(Emphasis::Normal),
+                        );
+                    }
+                }
                 // The face whose ends are offered, lit alone (not the whole wall), and each
                 // offered wall or opening point.
                 if let Some(shape) = self.picked.face.and_then(|id| ed.doc.shape(id)) {

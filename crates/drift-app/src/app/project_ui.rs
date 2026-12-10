@@ -26,6 +26,7 @@ impl DriftApp {
         self.switch_tool(ToolKind::Project);
         // (After the switch: the tool is made fresh, and takes this up.)
         self.drawing.editor.project_from = Some(start);
+        self.drawing.editor.project_mark = Some(id);
         self.drawing.editor.project_from_link = None;
         self.drawing.picked_guides.clear();
         // (The mark is let go: Esc then ends the tool, not the mark's pick.)
@@ -38,6 +39,7 @@ impl DriftApp {
         self.switch_tool(ToolKind::Project);
         self.drawing.editor.project_from_link = Some(i);
         self.drawing.editor.project_from = None;
+        self.drawing.editor.project_mark = None;
         self.drawing.picked_guides.clear();
     }
 
@@ -119,6 +121,121 @@ impl DriftApp {
         let ed = &self.drawing.editor;
         let live: BTreeSet<usize> = ed.live_links().map(|(i, _)| i).collect();
         self.drawing.picked_guides.retain(|i| live.contains(i));
+        // (A picked guide's view shows its range, with handles.)
+        let ed = &self.drawing.editor;
+        let pick = self
+            .drawing
+            .picked_guides
+            .iter()
+            .next()
+            .and_then(|i| ed.view_of_link(*i))
+            .map(|v| v.id);
+        self.drawing.editor.view_pick = pick;
+    }
+
+    /// The linked view whose range shows (the select tool, its mark or a guide of it picked),
+    /// and the range as drawn now (mid-drag, where the handle is).
+    fn shown_view_range(
+        &self,
+    ) -> Option<(drift_edit::editor::ProofView, drift_edit::editor::ViewRange)> {
+        if self.tool.kind() != ToolKind::Select {
+            return None;
+        }
+        let ed = &self.drawing.editor;
+        let v = ed.active_view()?;
+        let range = match ed.view_range_drag {
+            Some((id, r)) if id == v.id => r,
+            _ => v.range,
+        };
+        Some((v, range))
+    }
+
+    /// The active view's range under the drawing, in the frame colour: the near plane a
+    /// little heavier (what nothing behind counts from), the far plane and the crop's edges.
+    pub(crate) fn view_range_items(&self, items: &mut Vec<SketchItem>, dark: bool) {
+        let Some((v, range)) = self.shown_view_range() else {
+            return;
+        };
+        let rgb = drift_edit::editor::frame_rgb(dark);
+        let lines = self.drawing.editor.view_range_lines(&v, &range);
+        let drawn = lines.iter().enumerate().map(|(k, (a, b))| {
+            SketchItem::new(Shape::Line { a: *a, b: *b }).with_look(
+                Some(rgb),
+                if k == 0 { 50 } else { 0 },
+                drift_core::LineType::Continuous,
+            )
+        });
+        items.splice(0..0, drawn);
+    }
+
+    /// The active view's range handles: squares as the transform box's, outlined in the
+    /// guide colour.
+    pub(crate) fn paint_view_range_handles(
+        &self,
+        painter: &egui::Painter,
+        map: &ScreenMap,
+        dark: bool,
+    ) {
+        let Some((v, range)) = self.shown_view_range() else {
+            return;
+        };
+        // (The near plane heavier, as the sketch has it: nothing behind it counts.)
+        let [r, g, b] = drift_edit::editor::frame_rgb(dark);
+        let [near, _, _, _] = self.drawing.editor.view_range_lines(&v, &range);
+        painter.line_segment(
+            [map.to_screen(near.0), map.to_screen(near.1)],
+            egui::Stroke::new(2.5, egui::Color32::from_rgb(r, g, b)),
+        );
+        let stroke = egui::Stroke::new(1.0, theme::guide_color(dark));
+        let fill = theme::canvas(dark);
+        for (_, at) in v.handles(&range) {
+            let square = egui::Rect::from_center_size(map.to_screen(at), egui::vec2(7.0, 7.0));
+            painter.rect_filled(square, 0.0, fill);
+            painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
+        }
+    }
+
+    /// The Inspector's Linked view section for view `v` (its mark or a guide of it picked):
+    /// the range's depth and crop as lengths, Automatic guides, and the guide count.
+    pub(crate) fn linked_view_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        v: drift_edit::editor::ProofView,
+    ) {
+        theme::section(ui, "Linked view");
+        let ed = &self.drawing.editor;
+        let mut range = v.range;
+        if let Some(d) = length_row(ui, ed, "Depth", ("view depth", v.id), v.range.depth) {
+            range.depth = d;
+        }
+        if let Some(d) = length_row(ui, ed, "Crop left", ("view crop l", v.id), -v.range.crop[0]) {
+            range.crop[0] = -d;
+        }
+        if let Some(d) = length_row(ui, ed, "Crop right", ("view crop r", v.id), v.range.crop[1]) {
+            range.crop[1] = d;
+        }
+        if range != v.range && !self.drawing.editor.set_view_range(v.id, range) {
+            self.drawing.editor.out.notice =
+                Some("That range can't be: it needs some depth and width".into());
+        }
+        let mut auto = v.auto;
+        if theme::checkbox(ui, &mut auto, "Automatic guides")
+            .on_hover_text(
+                "Keep a guide for every wall corner, jamb, line end and edge the view sees in its \
+                 range, as the plan changes. Off: guides nothing is drawn on go; the rest stay.",
+            )
+            .changed()
+        {
+            self.drawing.editor.set_view_auto(v.id, auto);
+        }
+        let (a, h) = self.drawing.editor.view_guide_counts(&v);
+        theme::row(ui, "Guides", |ui| {
+            ui.label(match (a, h) {
+                (a, 0) => format!("{} from the range", a),
+                (0, h) => format!("{} picked by hand", h),
+                (a, h) => format!("{a} from the range · {h} by hand"),
+            });
+        });
     }
 
     /// The guide picked for the menu: the one hovered when the menu opens, else the one
@@ -288,6 +405,14 @@ impl DriftApp {
             theme::row(ui, "Projected from", |ui| {
                 ui.label(from);
             });
+            let made = if ed.proof_links()[first].auto {
+                "Made by the view range"
+            } else {
+                "Picked by hand"
+            };
+            theme::row(ui, "Made", |ui| {
+                ui.label(made);
+            });
         }
         let broken = picked
             .iter()
@@ -331,6 +456,9 @@ impl DriftApp {
                 self.delete_picked_guides();
             }
         });
+        if let Some(v) = self.drawing.editor.view_of_link(first) {
+            self.linked_view_section(ui, v);
+        }
         true
     }
 
@@ -394,6 +522,40 @@ impl DriftApp {
             }
         }
     }
+}
+
+/// A row with a length field (drawing units): the value typed, in mm, once the field is let
+/// go with a value that reads and differs.
+fn length_row(
+    ui: &mut egui::Ui,
+    ed: &drift_edit::editor::Editor,
+    label: &str,
+    salt: (&str, u32),
+    mm: f64,
+) -> Option<f64> {
+    let units = ed.doc.units();
+    let mut out = None;
+    theme::row(ui, label, |ui| {
+        let id = ui.id().with(salt);
+        let shown = units.format_readout(mm);
+        let mut text = ui
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_else(|| shown.clone());
+        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()));
+        if r.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        if r.lost_focus() && text != shown {
+            out = ed
+                .evaluate_text(&text, drift_core::Kind::Length)
+                .ok()
+                .map(|e| e.value)
+                .filter(|v| v.is_finite());
+        }
+    });
+    out
 }
 
 /// `n` and a noun, plural when it isn't one: "1 guide", "3 guides".

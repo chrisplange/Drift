@@ -387,6 +387,13 @@ pub struct ProofLink {
     /// The curve the pick was made on (a line's body, for its two ends), if any: what the
     /// Inspector names a point source by while that curve still has the point.
     pub on: Option<EntityId>,
+    /// Made by its view's range (an automatic guide), not picked by hand.
+    pub auto: bool,
+    /// The linked view it belongs to ([`super::ProofView`]), if one was recorded.
+    pub view: Option<u32>,
+    /// An automatic guide its view no longer sees, kept (broken, where it was) because
+    /// relations hold geometry on it: why. Found again after undo and redo.
+    pub unseen: Option<super::view_range::Unseen>,
 }
 
 impl ProofLink {
@@ -615,40 +622,57 @@ impl Editor {
         }
         let first = self.links.len();
         self.doc.begin();
-        let layer = self.guides_layer_for_new();
+        // (The view these guides go in is recorded with the first of them: one step.)
+        let view = self.view_for_frame(&f);
         for (source, (pa, pb)) in sources.iter().zip(ends) {
-            let a = self.doc.add_point(pa);
-            let b = self.doc.add_point(pb);
-            let line = match self.doc.add_line(a, b) {
-                Ok(l) => l,
-                Err(e) => {
-                    self.doc.rollback();
-                    self.links.truncate(first);
-                    self.sync();
-                    return Err(EditError::Invalid(e.to_string()));
-                }
-            };
-            self.doc.set_style(line, LineKind::Construction);
-            for id in [line, a, b] {
-                let _ = self.doc.set_entity_layer(id, layer);
+            if let Err(e) = self.push_guide(*source, &f, (pa, pb), on, false, Some(view)) {
+                self.doc.rollback();
+                self.links.truncate(first);
+                self.sync();
+                return Err(EditError::Invalid(e));
             }
-            self.links.push(ProofLink {
-                source: *source,
-                s_origin: f.s_origin,
-                u: f.u,
-                t_origin: f.t_origin,
-                v: f.v,
-                reach: f.reach,
-                guide: GuideMade { line, a, b },
-                broken: false,
-                on,
-            });
         }
         if !self.commit("Project") {
             self.links.truncate(first);
             return Err(EditError::Conflict);
         }
         Ok((first..self.links.len()).collect())
+    }
+
+    /// Make a guide for `source` with ends `ends` in frame `f` and its link, inside the open
+    /// transaction: a construction line on the locked guides layer. Returns the link's index.
+    pub(crate) fn push_guide(
+        &mut self,
+        source: LinkSource,
+        f: &LinkFrame,
+        (pa, pb): (DVec2, DVec2),
+        on: Option<EntityId>,
+        auto: bool,
+        view: Option<u32>,
+    ) -> Result<usize, String> {
+        let layer = self.guides_layer_for_new();
+        let a = self.doc.add_point(pa);
+        let b = self.doc.add_point(pb);
+        let line = self.doc.add_line(a, b).map_err(|e| e.to_string())?;
+        self.doc.set_style(line, LineKind::Construction);
+        for id in [line, a, b] {
+            let _ = self.doc.set_entity_layer(id, layer);
+        }
+        self.links.push(ProofLink {
+            source,
+            s_origin: f.s_origin,
+            u: f.u,
+            t_origin: f.t_origin,
+            v: f.v,
+            reach: f.reach,
+            guide: GuideMade { line, a, b },
+            broken: false,
+            on,
+            auto,
+            view,
+            unseen: None,
+        });
+        Ok(self.links.len() - 1)
     }
 
     /// The links (for the tests and the proof's report).
@@ -664,7 +688,7 @@ impl Editor {
 
     /// The locked layer guides go on (made, inside the open transaction, if there is none).
     /// Only a layer this editor made for guides is used, never one found by its name.
-    fn guides_layer_for_new(&mut self) -> LayerId {
+    pub(crate) fn guides_layer_for_new(&mut self) -> LayerId {
         if let Some(id) = self.guides_layer() {
             return id;
         }
@@ -787,7 +811,7 @@ impl Editor {
 
     /// The wall corner source a point a wall made is (an arc piece's centre is its
     /// centreline arc's centre point); None for a point no lasting name can give back.
-    fn wall_corner_source(&self, id: EntityId) -> Option<LinkSource> {
+    pub(crate) fn wall_corner_source(&self, id: EntityId) -> Option<LinkSource> {
         if !self.doc.has_walls() {
             return None;
         }
@@ -976,6 +1000,11 @@ impl Editor {
             if !g.ids().iter().all(|id| self.doc.contains(*id)) {
                 continue;
             }
+            // (An automatic guide its view no longer sees stays where it is.)
+            if self.links[i].unseen.is_some() {
+                self.links[i].broken = true;
+                continue;
+            }
             let Some(p) = self.link_source_at(&self.links[i]) else {
                 self.links[i].broken = true;
                 continue;
@@ -1001,7 +1030,7 @@ impl Editor {
     }
 
     /// Every guide's entities.
-    fn guide_ids(&self) -> HashSet<EntityId> {
+    pub(crate) fn guide_ids(&self) -> HashSet<EntityId> {
         self.links.iter().flat_map(|l| l.guide.ids()).collect()
     }
 
@@ -1228,7 +1257,10 @@ impl Editor {
             .zip(was_broken)
             .enumerate()
             .filter(|(_, (l, was))| {
-                l.broken && !was && l.guide.ids().iter().all(|id| self.doc.contains(*id))
+                l.broken
+                    && !was
+                    && l.unseen.is_none()
+                    && l.guide.ids().iter().all(|id| self.doc.contains(*id))
             })
             .map(|(i, _)| i)
             .collect();
@@ -1329,6 +1361,8 @@ impl Editor {
     /// commit leaves held, found again from the geometry, so an undo of the edit that held a
     /// target frees it and a redo holds it again).
     pub(super) fn links_after_history(&mut self) {
+        // (Which automatic guides their views no longer see, as the drawing now has it.)
+        self.refresh_unseen();
         let mut lines = Vec::new();
         for i in 0..self.links.len() {
             let g = self.links[i].guide;
@@ -1338,7 +1372,8 @@ impl Editor {
             let ends = self
                 .link_source_at(&self.links[i])
                 .map(|p| self.links[i].guide_ends(p));
-            self.links[i].broken = !ends.is_some_and(|(a, b)| a.is_finite() && b.is_finite());
+            self.links[i].broken = self.links[i].unseen.is_some()
+                || !ends.is_some_and(|(a, b)| a.is_finite() && b.is_finite());
             lines.push(g.line);
         }
         self.links_unmet.clear();
@@ -1578,6 +1613,14 @@ impl Editor {
     /// Why link `i` is broken, for the Inspector, the pill and Zoom to source: "its source is
     /// gone", or "its arc no longer reaches this edge" while the arc is still there.
     pub fn link_broken_why(&self, i: usize) -> &'static str {
+        if let Some(l) = self.links.get(i)
+            && let Some(u) = l.unseen
+        {
+            return u.why(matches!(
+                l.source,
+                LinkSource::Corner(_) | LinkSource::Jamb { .. }
+            ));
+        }
         if self.edge_off_curve(i) {
             "its arc no longer reaches this edge"
         } else {
@@ -1646,7 +1689,21 @@ impl Editor {
     /// Take the guides of links `of` out as one undo step ("Remove guide"), with the
     /// relations drawn on them. Returns how many went (0: none was live, or the edit failed).
     pub fn remove_guides(&mut self, of: &[usize]) -> usize {
-        let ids: Vec<EntityId> = of
+        // (A guide its view's range makes, and still sees, would come back on the next edit:
+        // it is refused, and the range or the view's Automatic guides is what to change.)
+        let kept: Vec<usize> = of
+            .iter()
+            .copied()
+            .filter(|i| !self.auto_guide_wanted(*i))
+            .collect();
+        if kept.len() < of.len() {
+            self.out.notice = Some(
+                "A guide the view range makes can't be removed: change the range, or turn the \
+                 view's Automatic guides off"
+                    .into(),
+            );
+        }
+        let ids: Vec<EntityId> = kept
             .iter()
             .filter_map(|i| self.links.get(*i))
             .map(|l| l.guide.ids())
@@ -1802,7 +1859,7 @@ impl Editor {
 const SWEEP_SLACK: f64 = 1e-9;
 
 /// Whether angle `a` lies on the counter-clockwise sweep from `from` to `to` (with slack).
-fn in_sweep(a: f64, from: f64, to: f64) -> bool {
+pub(crate) fn in_sweep(a: f64, from: f64, to: f64) -> bool {
     let tau = std::f64::consts::TAU;
     let sweep = (to - from).rem_euclid(tau);
     let rel = (a - from).rem_euclid(tau);
@@ -1969,7 +2026,7 @@ fn offset_vertex(
 /// The lasting name of a point an offset made, if it stands opposite a point of its source
 /// chain (a piece's start, a piece's end, a bridge's start) and the name gives it back. None
 /// for points along a fitted curve and for handles.
-fn offset_vertex_name(doc: &Document, id: EntityId) -> Option<LinkSource> {
+pub(crate) fn offset_vertex_name(doc: &Document, id: EntityId) -> Option<LinkSource> {
     let (offset, o, key) = doc.offsets().find_map(|(x, o)| {
         o.made
             .points

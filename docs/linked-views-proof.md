@@ -185,6 +185,125 @@ source whose roots include one of the view's own guides is refused in that view.
 with the link count), so a hover reads a cached set. Edges and offset names are worked out
 from a few records per follow; nothing is rebuilt per frame.
 
+## View range and automatic guides
+
+*2026-12-10.* The owner asked for a Revit-style view range whose guides are made for what the
+view sees. Code: `crates/drift-edit/src/editor/view_range.rs`; tests `view_range_tests.rs`;
+smoke `smoke_view_range_auto_guides`.
+
+**Model.** A placed linked view keeps a `ProofView`: its id, its `LinkFrame` (as its links
+have it), the mark it came from, a `ViewRange { near, depth, crop: [lo, hi] }` in the frame's
+terms (`s` along `u`, `d` along the look from `S`) and `auto` (Automatic guides). The near
+plane is through `S`: the elevation mark, a section's cut line, or a two-point Project's first
+point. Far = near + depth. A link gains `auto` (made by the range), `view` (its view's id) and
+`unseen` (an automatic guide its view no longer sees, kept, and why).
+
+- **Draw linked view → Place** records the view with the default range and makes its guides,
+  one undo step ("Draw linked view"). Default: the crop is the plan's span along `u` ahead of
+  the near plane, 2% wider each side (a section: exactly its cut line's span); the depth is
+  the plan's reach ahead, 2% deeper. Guides are left out of the plan's extent.
+- **Two-point Project, and a mark's view with automatic guides off,** get their record with
+  the first guide picked by hand (in that guide's step), automatic guides **off**. The plan
+  said two-point views get a record; it didn't say auto. Off keeps hand picking as it was
+  (every Project test picks by hand) and avoids an extra undo step; turn it on in the
+  Inspector.
+
+**Where views are kept (differs from the plan).** The plan kept them in the editor like links.
+Links can be, because everything about a link that changes is journalled geometry; a view's
+range is not geometry, and "Change view range" has to be its own undo step even when no guide
+changes. So views are written into the locked guides layer's name (after a `\u{1}`, each float
+as its bits in hex), which no panel shows. Every range change is a journalled layer change in
+the edit's own step, and undo/redo give the range back exactly, with no editor-side history.
+Read once per make-up (`proof_views`). Slice 2 gives views a document record of their own.
+
+**Visibility rule.** Only walls hide: every curve a wall made (faces, ends, seams; lines and
+arcs, arcs exactly). Candidates inside the range (edges included, 1e-6):
+
+- every wall corner and jamb (jambs named by their opening and the face they're on);
+- the user's drawing: line and pen-curve ends, circle and ellipse silhouette edges, arc edges
+  or end points (as the Project tool offers them), offset corners, lone points. Never wall
+  centrelines, guides, construction curves, hidden layers, text, hatches, underlays, block
+  copies, or anything drawn on this view's own guides (`follows_view`, decision 11).
+
+A candidate is seen when no wall curve crosses its line of sight (at its `s`, from the near
+plane to it) strictly between the two. A curve never hides at its own ends: a corner is not
+hidden by the faces that meet there, and the line of sight that grazes a corner passes. A face
+seen end on (along the look) hides nothing. Where what is seen passes from one face to a
+farther one, the nearer face's corner is seen, so its guide marks the change, as the plan
+said. Seen candidates at the same `s` (1e-6) give one guide: a wall corner or jamb first, then
+a point, then an edge; of two alike, the nearer. So a face seen end on gives one guide.
+
+**Openings.** A door or window is a gap in its wall's made outline (the faces stop at the
+jambs, the jamb returns run along the look), and opening-made geometry (leaf, swing, sill) is
+not an occluder: what is behind a door shows through it. Tested.
+
+**Live update and undo.** In `commit`, after walls and offsets follow and before
+`follow_links_staged` (`update_auto_views`, only when a guides layer exists). For each auto
+view: work out the wanted set, and match it against the view's live guides by place along `u`
+(or the same source): a wanted source with a guide there (automatic or by hand) is had; else a
+guide is made. An automatic guide no longer wanted:
+
+- nothing tied to it (no relation or dimension on its line or points, no curve on its points):
+  deleted;
+- tied: kept, broken where it was (`unseen`: "its face is hidden from this view", "it is hidden
+  behind a wall in this view", or "it is outside the view range"), dashed red, in the broken
+  pill, the Inspector's Status, and a notice ("1 guide kept, broken: hidden from its view, and
+  drawn on"). When its source is seen again, it is matched again and follows.
+
+All of it is inside the edit's transaction, so one undo restores plan and guide set to the bit,
+and redo brings both back (tests compare every point's bits and the live guide set). `unseen`
+isn't journalled: after undo and redo it is found again from the drawing (`refresh_unseen`, the
+same matching without making or removing). Hand-picked guides are never touched; the range
+never adds a second guide where one is. A guide the range still wants can't be removed by hand
+(it would come back on the next edit): Remove guide says to change the range or turn Automatic
+guides off. An unseen or broken one can be removed.
+
+**Automatic guides off** (Inspector, one step): untied automatic guides go; tied ones stay and
+follow their sources as hand-picked guides do (still marked "Made by the view range"). On
+again: the set is made afresh. A new wall while off makes nothing.
+
+**Range editing.** With the select tool, when the view's mark is picked or a guide of it is
+picked (`active_view`; the app sets `view_pick` from the picked guide), the range draws under
+the drawing in `frame_rgb` (near plane heavier, far plane, crop edges) with five handles
+(transform-box squares outlined in `guide_color`): the far plane's middle (depth), its two
+ends and the near plane's two ends (crop). A drag previews the range (`view_range_drag`) and
+commits on release as one step ("Change view range"); the pointer snaps as other drags do. The
+Project tool draws the range faint while picking in a recorded view (no handles there). The
+Inspector's **Linked view** section (mark or guide picked): Depth, Crop left, Crop right (text
+fields in drawing units, expressions allowed), Automatic guides, and the guide count ("4 from
+the range · 1 by hand"). The guide Inspector says "Made by the view range" or "Picked by hand".
+
+**Cost.** Nothing runs without a guides layer (tested: the view cache is never read). 150
+walls (50 rooms as three walls each), 40 automatic guides:
+
+| | release | debug |
+|---|---|---|
+| visibility sweep (`view_wanted`) | 0.31 ms | 4.0 ms |
+| Draw linked view (placing) | 2.4 ms | 26 ms |
+| a line's commit, with the view | 1.7 ms | 17 ms |
+| a line's commit, no view | 0.36 ms | 6.5 ms |
+
+Most of the commit difference is the locked-layer stage-1 solve any guide brings (open 3
+above), not the sweep. Candidates are bucketed along `u`; wall corners are named straight from
+their keys (going through `point_source` made it 8 ms in release: it builds the generated set
+per call). Only on commits, undo and redo; never per frame.
+
+**Open questions.**
+
+1. **Crop and section cuts make no guides.** A face that runs out of the crop, or a wall a
+   section's cut line passes through, has no corner there, so no guide. Revit draws both. They
+   need a new source kind (a face's crossing with the crop edge or the cut line).
+2. **A curved wall's silhouette** (where an arc face turns away) makes no guide: it isn't a
+   corner. Would need an `Edge` source on a wall-made arc.
+3. **The mark and the view don't follow each other.** Moving or turning the mark leaves the
+   view's frame and range as they were (frames are fixed for links too).
+4. **Hidden-line guides** (owner: visible only) aren't made; a dashed hidden set could come from
+   the same sweep.
+5. **Doors don't hide** what's behind their leaf (an open door in elevation is a judgement).
+6. **The views in the layer name** are a stand-in: export writes that layer's name to DXF as is.
+7. **Removing a wanted automatic guide by hand** is refused; Revit-like "hide in view" would
+   need a per-view exclusion list kept with the view.
+
 ## Open, for the design review
 
 1. **A refused target later drags the plan.** After check F refuses a target tied to the plan,

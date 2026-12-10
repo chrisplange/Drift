@@ -1221,6 +1221,7 @@ impl DriftApp {
         items.extend_from_slice(&self.drawing.sketch_items.lists()[top]);
         items.extend(lit);
         self.guide_items(&mut items, dark);
+        self.view_range_items(&mut items, dark);
         // Without a stack, but with curves tucked under copies' fills (their list before
         // the top one): drawn as groups, to put those between the sketch's fills and the
         // copies'.
@@ -1472,6 +1473,7 @@ impl DriftApp {
         let colors = OverlayColors::new(dark);
         self.paint_tool_overlay(&painter, &map, &colors);
         self.paint_guide_sources(&painter, &map, dark);
+        self.paint_view_range_handles(&painter, &map, dark);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
         // Drawn where the handles are now (a drag this frame has moved them).
         if let Some(h) = self.hatch_handles(&map) {

@@ -35,7 +35,11 @@ pub use links::{
 };
 #[cfg(test)]
 mod links_proof_tests;
+mod view_range;
+pub use view_range::{ProofView, RangeHandle, Unseen, ViewRange};
 mod muted_points;
+#[cfg(test)]
+mod view_range_tests;
 pub use muted_points::MutedKind;
 mod options;
 mod outbox;
@@ -464,6 +468,21 @@ pub struct Editor {
     pub(crate) links_guides_moved: usize,
     /// The locked layer this editor made for guides (see [`Editor::guides_layer`]).
     pub(crate) guides_layer_id: Option<drift_core::LayerId>,
+    /// The linked views read from the guides layer, by make-up (see `view_range`).
+    pub(crate) views_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<ProofView>>)>>,
+    /// The highest linked-view id given out, so an id is never given twice.
+    pub(crate) last_view_id: u32,
+    /// The mark the Project tool's start came from (Draw linked view): placing the view
+    /// records it with a range, its automatic guides on.
+    pub project_mark: Option<drift_core::AnnotationId>,
+    /// Draw linked view records its view with Automatic guides off (tests of hand picking).
+    pub view_auto_off: bool,
+    /// The linked view a picked guide belongs to (set by the app each frame): its range shows
+    /// with handles, as when its mark is picked.
+    pub view_pick: Option<u32>,
+    /// A range handle being dragged: the view and the range it would have (a preview; the
+    /// release commits it).
+    pub view_range_drag: Option<(u32, ViewRange)>,
 }
 
 /// What follows each guide view, by (make-up, link count): see `links`.

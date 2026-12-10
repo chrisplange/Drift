@@ -1621,6 +1621,10 @@ impl DriftApp {
             let key = format!("notes {}", id.0);
             self.commit_typing("Edit note", Some(&key));
         }
+        // A mark's linked view: its range and automatic guides.
+        if let Some(v) = self.drawing.editor.view_of_mark(id) {
+            self.linked_view_section(ui, v);
+        }
         self.visibility_section(ui);
         self.style_section(ui);
         ui.add_space(10.0);

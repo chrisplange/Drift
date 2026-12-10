@@ -662,12 +662,20 @@ impl Editor {
         }
         // (After the walls: an offset's source may be a wall's face.)
         self.follow_offsets();
+        // Each linked view whose range makes its guides keeps them in step with the plan
+        // (none: nothing runs), in this edit's own step.
+        let auto = if self.guides_layer().is_some() {
+            self.update_auto_views()
+        } else {
+            Default::default()
+        };
         // Linked guides follow, and the targets they hold are solved (none: nothing runs).
         if !self.links.is_empty() {
             let told = self.follow_links_staged();
             self.prune_links_unmet();
             self.tell_links(told);
         }
+        self.tell_auto_views(auto);
         self.follow_paths();
         // On a big drawing the edit is done before the areas its fills follow are found:
         // they are found on a thread, and the fills then follow in this edit's step.

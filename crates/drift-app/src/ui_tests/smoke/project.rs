@@ -130,6 +130,8 @@ fn smoke_project_mark_jamb_demo() {
     // Its menu: Draw linked view.
     let flag = screen(&h, DVec2::new(50.0, -40.0));
     right_click(&mut h, flag);
+    // (These pick by hand: the view's automatic guides off.)
+    h.state_mut().drawing.editor.view_auto_off = true;
     h.get_by_label("Draw linked view").click();
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Project);
@@ -602,6 +604,8 @@ fn smoke_project_wall_face() {
     }
     let flag = screen(&h, DVec2::new(50.0, -40.0));
     right_click(&mut h, flag);
+    // (These pick by hand: the view's automatic guides off.)
+    h.state_mut().drawing.editor.view_auto_off = true;
     h.get_by_label("Draw linked view").click();
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Project);
@@ -755,6 +759,8 @@ fn smoke_project_curve() {
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
     let flag = screen(&h, DVec2::new(50.0, -40.0));
     right_click(&mut h, flag);
+    // (These pick by hand: the view's automatic guides off.)
+    h.state_mut().drawing.editor.view_auto_off = true;
     h.get_by_label("Draw linked view").click();
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Project);
@@ -874,4 +880,163 @@ fn smoke_project_curve() {
         "the circle is lit with its guide"
     );
     save_png("drift_smoke_project_curve_inspector.png", &mut h);
+}
+
+/// A chain of walls through `pts` drawn with the Wall tool, 2 thick; back to Select.
+fn walls_through(h: &mut Harness<'_, DriftApp>, pts: &[DVec2]) {
+    h.state_mut().drawing.editor.prefs.wall_thickness = 2.0;
+    h.state_mut().drawing.editor.prefs.wall_justify = drift_core::Justify::Centre;
+    h.state_mut().drawing.editor.prefs.wall_arc = false;
+    h.key_press(Key::W);
+    h.run();
+    for p in pts {
+        click_world(h, *p);
+    }
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+}
+
+/// Each live guide's x (square to x here), sorted; and those not broken.
+fn guide_xs(h: &Harness<'_, DriftApp>) -> Vec<f64> {
+    let ed = &h.state().drawing.editor;
+    let mut out: Vec<f64> = ed
+        .live_links()
+        .map(|(_, l)| ed.doc.point(l.guide.a).unwrap().x)
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+fn assert_guides_at(h: &Harness<'_, DriftApp>, want: &[f64]) {
+    let got = guide_xs(h);
+    assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}: {}", status(h));
+    // (Clicked points land within a hair of where they were aimed.)
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-3, "{got:?} vs {want:?}");
+    }
+}
+
+/// The view range with automatic guides, as the owner sketched it: an L of walls in front
+/// partly hiding a room behind, an elevation mark looking up at them, Draw linked view,
+/// placed: guides at the L's free end (seen end on), its leg's two sides, and the room's
+/// right corner, none at the room's hidden corners. The mark picked shows the range with
+/// handles; the far handle dragged in past the L drops the room's guide, one undo step.
+#[test]
+fn smoke_view_range_auto_guides() {
+    let Some(mut h) = harness() else { return };
+    let (min, max) = (DVec2::new(-70.0, -90.0), DVec2::new(80.0, 115.0));
+    view(&mut h, min, max);
+    // The L: a run along x from -40 to 10 at y 30, its leg back down to y 15.
+    walls_through(
+        &mut h,
+        &[
+            DVec2::new(-40.0, 30.0),
+            DVec2::new(10.0, 30.0),
+            DVec2::new(10.0, 15.0),
+        ],
+    );
+    // The room behind: -30 to 50 along x, 60 to 100 along y.
+    walls_through(
+        &mut h,
+        &[
+            DVec2::new(-30.0, 60.0),
+            DVec2::new(50.0, 60.0),
+            DVec2::new(50.0, 100.0),
+            DVec2::new(-30.0, 100.0),
+            DVec2::new(-30.0, 60.0),
+        ],
+    );
+    assert!(h.state().drawing.editor.doc.walls().count() >= 2, "walls");
+    // An elevation mark below, looking up.
+    h.state_mut().switch_tool(ToolKind::Elevation);
+    h.run();
+    click_world(&mut h, DVec2::new(0.0, -10.0));
+    click_world(&mut h, DVec2::new(0.0, 10.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let mark = h.state().drawing.editor.doc.annotations().next().unwrap().0;
+    let flag = screen(&h, DVec2::new(0.0, -10.0));
+    right_click(&mut h, flag);
+    h.get_by_label("Draw linked view").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    // Placed below the mark, square to it.
+    click_world(&mut h, DVec2::new(0.3, -45.0));
+    assert_eq!(h.state().tool.stage(), Some("pick"));
+    // The L's free end (one guide, seen end on), its leg's sides at 9 and 11 (where the
+    // room's face starts to show), the room's right corner at 51; not its left corner (-31,
+    // behind the L) nor its inner ones.
+    assert_guides_at(&h, &[-40.0, 9.0, 11.0, 51.0]);
+    {
+        let ed = &h.state().drawing.editor;
+        let v = ed
+            .view_of_mark(mark)
+            .expect("the view is recorded with its mark");
+        assert!(v.auto);
+        assert!(ed.live_links().all(|(_, l)| l.auto));
+    }
+    big_png(
+        &mut h,
+        "drift_smoke_view_range_1_auto.png",
+        (min, max),
+        DVec2::new(60.0, -80.0),
+    );
+    // Back to Select, the mark picked: its range shows, with handles.
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    click_world(&mut h, DVec2::new(0.0, -10.0));
+    assert_eq!(
+        h.state().drawing.editor.selected_annotation,
+        Some(mark),
+        "the mark picked"
+    );
+    let v = h
+        .state()
+        .drawing
+        .editor
+        .active_view()
+        .expect("its view active");
+    let far = v
+        .handles(&v.range)
+        .into_iter()
+        .find(|(k, _)| *k == drift_edit::editor::RangeHandle::Depth)
+        .unwrap()
+        .1;
+    big_png(
+        &mut h,
+        "drift_smoke_view_range_2_handles.png",
+        (min, max),
+        far,
+    );
+    // The far handle dragged in to y 45, between the L and the room: the room drops out.
+    let steps = h.state().drawing.editor.history.undo_depth();
+    drag(&mut h, far, DVec2::new(far.x, 45.0), 6);
+    let v = h
+        .state()
+        .drawing
+        .editor
+        .active_view()
+        .expect("still active");
+    assert!(
+        (v.range.far() - 55.0).abs() < 0.5,
+        "the far plane at y 45: {:?} {}",
+        v.range,
+        status(&h)
+    );
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
+    assert_guides_at(&h, &[-40.0, 9.0, 11.0]);
+    big_png(
+        &mut h,
+        "drift_smoke_view_range_3_depth.png",
+        (min, max),
+        DVec2::new(far.x, 45.0),
+    );
+    save_png("drift_smoke_view_range.png", &mut h);
+    undo(&mut h);
+    assert_guides_at(&h, &[-40.0, 9.0, 11.0, 51.0]);
 }

@@ -177,7 +177,8 @@ impl TangentArcTool {
             ed.out.notice = Some("The three points are in line: move off the line".into());
             return;
         };
-        let through = p.snapped_point();
+        // (A point a wall, opening or offset makes is only snapped to, never related.)
+        let through = p.snapped_point().filter(|t| !ed.is_made(*t));
         ed.doc.begin();
         let point = start_point(ed, point, from);
         let c = ed.doc.add_point(center);
@@ -247,7 +248,9 @@ impl TangentArcTool {
             ed.sync();
             return;
         };
-        ed.relate(tangent_relation(&ed.doc, arc, curve));
+        // (Left out where it is a wall's face, which can't hold it.)
+        let tangent = tangent_relation(&ed.doc, arc, curve);
+        ed.relate_unless_refused(tangent);
         if let Some(value) = radius {
             ed.add_typed_dimension(0, Constraint::Radius { curve: arc, value });
         }

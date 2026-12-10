@@ -86,13 +86,12 @@ impl WallTool {
     /// by where they are. The run being drawn counts too (in its start's corner, or next to
     /// it, it closes; along it, a T into itself), except its last segment.
     fn join_at(&self, ed: &mut Editor, p: &Pointer, at: DVec2) -> (Anchor, Option<Join>) {
-        let owners = ed.wall_owners();
         // A point on another layer is only snapped to, not taken (#428).
         let layer = ed.doc.current_layer();
         let on_layer =
             |ed: &Editor, pt: EntityId| crate::editor::point_on_layer(&ed.doc, pt, layer);
         if let Some(pt) = p.snapped_point()
-            && !owners.generated(pt)
+            && !ed.is_made(pt)
             && let Ok(pos) = ed.doc.point(pt)
         {
             if !on_layer(ed, pt) {
@@ -385,7 +384,7 @@ impl WallTool {
                 .hover
                 .as_ref()
                 .and_then(Pointer::snapped_point)
-                .filter(|p| !ed.wall_owners().generated(*p)),
+                .filter(|p| !ed.is_made(*p)),
         };
         let offsets = ed.prefs.wall_justify.offsets(ed.wall_thickness_now());
         Some(ed.wall_preview(next, offsets, from, to))

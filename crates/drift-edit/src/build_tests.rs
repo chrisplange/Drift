@@ -948,23 +948,39 @@ fn a_plain_line_still_measures_to_a_walls_face() {
 
 /// What only these may decide by: who owns an entity, and what a pick of a wall or an opening
 /// selects.
-const DECIDES: [&str; 6] = [
+const DECIDES: [&str; 9] = [
     "Owner::Centre",
     "Owner::Wall",
     "Owner::Opening",
     ".by_wall(",
     "wall_pick_set(",
     "opening_pick_set(",
+    // (Whether walls or offsets make something: ask `Editor::is_made`.)
+    "wall_owners().generated(",
+    "owners.generated(",
+    "o.generated(",
 ];
 
 /// The files that may, and why. Anything else asks [`Editor::build_at`] (#589).
-const MAY: [(&str, &str); 6] = [
+const MAY: [(&str, &str); 9] = [
     ("drift-edit/src/build.rs", "the query itself"),
     ("drift-edit/src/walls.rs", "what a wall is"),
     ("drift-edit/src/openings.rs", "what an opening is"),
     ("drift-edit/src/editor/items.rs", "rendering"),
     ("drift-edit/src/frame_items.rs", "rendering"),
     ("drift-app/src/app/view.rs", "rendering: relation glyphs"),
+    (
+        "drift-edit/src/offsets.rs",
+        "drags: on the owners every frame",
+    ),
+    (
+        "drift-edit/src/editor/constraints.rs",
+        "lowering, and what it refuses",
+    ),
+    (
+        "drift-app/src/agent/constrain.rs",
+        "the AI link: its own PR (#589)",
+    ),
 ];
 
 /// Whether a file holds only tests.

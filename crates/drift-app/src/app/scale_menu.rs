@@ -97,7 +97,7 @@ pub(crate) fn scale_menu(
     // channel finds controls by name).
     let label = scale_label(*scale, imperial);
     ui.ctx().accesskit_node_builder(shown.response.id, |node| {
-        node.set_label("Scale");
+        node.set_label("Scale menu");
         node.set_value(label);
     });
     shown

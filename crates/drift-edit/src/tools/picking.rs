@@ -111,7 +111,7 @@ fn geometry_at(ed: &Editor, p: &Pointer, rule: Rule, midpoints: bool) -> Option<
             .index
             // (A wall's faces have no midpoints of their own: a click there picks the wall.)
             .pick_midpoint(p.raw, MIDPOINT_PICK * p.tolerance, |id| {
-                rule.allows(ed, id) && (!ed.doc.has_walls() || !ed.wall_owners().generated(id))
+                rule.allows(ed, id) && !ed.build_at(id).is_some_and(|h| h.generated())
             })
     {
         return Some(Target::Midpoint(line));

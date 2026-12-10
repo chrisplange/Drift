@@ -66,6 +66,8 @@ pub mod view;
 pub(crate) use annotate::leader_target;
 mod wall;
 #[cfg(test)]
+mod wall_snap_tests;
+#[cfg(test)]
 mod wall_tests;
 
 pub use self::{
@@ -684,13 +686,17 @@ fn exact(p: &Pointer, at: DVec2) -> Pointer {
 /// The point a click or drop on point `onto` joins (with Auto merge): `onto` itself if it is
 /// on the layer of `from` (the point dropped; else the current layer, drawn on), else the
 /// point of that layer held to it or placed on it, else none: a point on another layer is
-/// only snapped to (#428).
+/// only snapped to (#428). Never a point a wall, opening or offset makes: that is only
+/// snapped to too, but the point of that layer already placed on it is joined.
 pub(crate) fn join_target(ed: &Editor, from: Option<EntityId>, onto: EntityId) -> Option<EntityId> {
     let layer = ed.doc.current_layer();
     let ours = |q: EntityId| match from {
         Some(from) => q != from && ed.points_share_a_layer(from, q),
         None => ed.is_point_on_layer(q, layer),
     };
+    if ed.is_made(onto) {
+        return ed.layer_twin(onto, ours);
+    }
     if ours(onto) || from == Some(onto) {
         return Some(onto);
     }
@@ -787,7 +793,7 @@ fn add_auto_relation(
         Some(GuideKind::Tangent(curve)) => Constraint::Tangent { a: line, b: curve },
         _ => return None,
     };
-    ed.doc.add_constraint(constraint).ok()
+    ed.add_snap_relation(constraint)
 }
 
 /// Which curves use a point the open transaction made: only entities it touched can (one

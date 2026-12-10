@@ -103,10 +103,10 @@ impl Editor {
             q != point
                 && accept(q)
                 && scope.as_ref().is_none_or(|s| s.contains(&q))
-                && owners.as_ref().is_none_or(|o| {
-                    !o.generated(q)
-                        && (o.wall(q).is_none() || !self.hidden_centrelines().contains(&q))
-                })
+                && !self.is_made(q)
+                && owners
+                    .as_ref()
+                    .is_none_or(|o| o.wall(q).is_none() || !self.hidden_centrelines().contains(&q))
         };
         let tied = doc
             .constraints_on(point)

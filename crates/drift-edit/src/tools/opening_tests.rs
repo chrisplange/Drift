@@ -1531,3 +1531,167 @@ fn duplicating_a_lone_door_copies_it_alongside_in_its_wall() {
     assert_eq!(ed.doc.openings().count(), 1);
     assert_eq!(ed.history.undo_label().map(str::to_owned), label);
 }
+
+/// A closed square of lines, its corner at `at`, `size` across. Its four lines.
+fn square(ed: &mut Editor, at: DVec2, size: f64) -> Vec<EntityId> {
+    ed.doc.begin();
+    let p: Vec<EntityId> = [v(0.0, 0.0), v(size, 0.0), v(size, size), v(0.0, size)]
+        .into_iter()
+        .map(|c| ed.doc.add_point(at + c))
+        .collect();
+    let lines = (0..4)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    ed.commit("Square");
+    lines
+}
+
+/// Copy and Cut of a door picked without its wall: it doesn't copy (its wall makes it), so
+/// Copy has nothing and Cut refuses rather than delete it. With a line of its own Copy takes
+/// the line, and Cut still refuses. With its wall picked too both copy, and Cut takes both.
+#[test]
+fn copy_and_cut_of_a_lone_door_keep_it() {
+    let (mut ed, w, o) = room_with_door();
+    ed.selection = box_picked_door(&ed, w, o);
+    assert!(ed.openings_picked_alone());
+    assert!(ed.copy_fragment().is_none());
+    let before = ed.doc.revision();
+    assert!(ed.cut_fragment().is_none());
+    assert_eq!(ed.doc.revision(), before, "nothing cut");
+    assert_eq!(ed.doc.openings().count(), 1);
+
+    let line = square(&mut ed, v(0.0, -2000.0), 500.0)[0];
+    ed.selection = box_picked_door(&ed, w, o);
+    ed.selection.insert(line);
+    let fragment = ed.copy_fragment().expect("the line copies");
+    assert_eq!(fragment.openings().count(), 0);
+    let before = ed.doc.revision();
+    assert!(ed.cut_fragment().is_none());
+    assert_eq!(ed.doc.revision(), before, "nothing cut");
+    assert!(ed.doc.get(line).is_some());
+
+    ed.selection = ed.wall_curves(w).into_iter().collect();
+    ed.selection.extend(box_picked_door(&ed, w, o));
+    assert!(!ed.openings_picked_alone());
+    let fragment = ed.copy_fragment().expect("the wall copies");
+    assert_eq!(fragment.walls().count(), 1);
+    assert_eq!(fragment.openings().count(), 1);
+    assert!(ed.cut_fragment().is_some());
+    assert_eq!(ed.doc.walls().count(), 0);
+    assert_eq!(ed.doc.openings().count(), 0);
+}
+
+/// The fills drawn, not those walls make.
+fn own_fills(ed: &Editor) -> usize {
+    let owners = ed.wall_owners();
+    let fills = ed.doc.fills();
+    fills
+        .filter(|(id, _)| !owners.fills.contains_key(id))
+        .count()
+}
+
+/// Duplicate of a lone door with other things picked (a square of lines and its fill)
+/// copies the door alongside in its wall and the rest in place, as one undo step.
+#[test]
+fn duplicating_a_lone_door_with_other_things_copies_them_all() {
+    let (mut ed, w, o) = room_with_door();
+    let lines = square(&mut ed, v(0.0, -2000.0), 500.0);
+    let fill = ed.add_fill_at(v(250.0, -1750.0)).expect("filled");
+    ed.selection = box_picked_door(&ed, w, o);
+    ed.selection.extend(lines.iter().copied());
+    ed.selected_fills = [fill].into_iter().collect();
+    let fills = own_fills(&ed);
+    let curves = ed.doc.len();
+    assert_eq!(ed.duplicate_selection(), 5, "the door and the four lines");
+    assert_eq!(ed.history.undo_label(), Some("Duplicate"));
+    assert_eq!(ed.doc.openings().count(), 2);
+    assert_eq!(own_fills(&ed), fills + 1, "the fill too");
+    assert!(ed.doc.len() > curves);
+    assert_eq!(ed.selected_openings().len(), 1);
+    assert!(
+        lines.iter().all(|l| !ed.selection.contains(l)),
+        "the copies are picked"
+    );
+    assert_eq!(ed.selected_fills.len(), 1);
+    assert!(
+        !ed.selected_fills.contains(&fill),
+        "the fill's copy is picked"
+    );
+    assert_wall_whole(&ed, w, "copied");
+    assert!(ed.undo());
+    assert_eq!(ed.doc.openings().count(), 1);
+    assert_eq!(own_fills(&ed), fills);
+}
+
+/// Duplicate of two lone doors, one in a wall with no room left: the other is copied, and a
+/// notice says one had no room.
+#[test]
+fn duplicating_lone_doors_says_which_had_no_room() {
+    let (mut ed, w, o) = room_with_door();
+    let full = run(&mut ed, &[v(0.0, -3000.0), v(1200.0, -3000.0)]);
+    let tight = place(&mut ed, v(600.0, -3000.0)).unwrap();
+    ed.selection = box_picked_door(&ed, w, o);
+    ed.selection.extend(box_picked_door(&ed, full, tight));
+    assert_eq!(ed.duplicate_selection(), 1);
+    let notice = ed.out.notice.take().unwrap_or_default();
+    assert!(
+        notice.contains("no room") && notice.contains("1 other"),
+        "{notice}"
+    );
+    assert_eq!(ed.doc.openings().filter(|(_, op)| op.wall == w).count(), 2);
+    assert_eq!(
+        ed.doc.openings().filter(|(_, op)| op.wall == full).count(),
+        1
+    );
+    assert_wall_whole(&ed, w, "copied");
+    assert_wall_whole(&ed, full, "left");
+}
+
+/// R, G or a mouse drag on a fill inside a walled room: its outline is the walls' faces,
+/// which follow their walls, so nothing moves and a notice says so.
+#[test]
+fn a_fill_bounded_by_walls_neither_turns_nor_moves() {
+    let mut ed = editor();
+    let w = run(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(4000.0, 0.0),
+            v(4000.0, 3000.0),
+            v(0.0, 3000.0),
+            v(0.0, 0.0),
+        ],
+    );
+    let fill = ed.add_fill_at(v(2000.0, 1500.0)).expect("filled");
+    ed.selection.clear();
+    ed.selected_fills = [fill].into_iter().collect();
+    let (outline, _) = ed.selected_fill_curves().expect("its outline");
+    assert!(
+        outline.iter().all(|id| ed
+            .build_at(*id)
+            .is_some_and(crate::build::BuildHit::generated)),
+        "the fill is bounded by the walls' faces"
+    );
+    let before = ed.doc.revision();
+    let p = Pointer::new(v(2000.0, 1500.0), TOL);
+    for (key, what) in [(ToolKey::R, "turn"), (ToolKey::G, "move")] {
+        let mut tool = ToolKind::Select.create();
+        assert!(tool.key(key, Some(&p), &mut ed));
+        assert!(!tool.is_busy(), "{what}");
+        let notice = ed.out.notice.take().unwrap_or_default();
+        assert!(notice.contains("follows its wall"), "{what}: {notice}");
+        assert_eq!(ed.doc.revision(), before, "{what}");
+    }
+    // A mouse drag inside it says so too.
+    let mut tool = ToolKind::Select.create();
+    tool.handle(Input::DragStart(p, Modifiers::default()), &mut ed);
+    tool.handle(Input::Drag(Pointer::new(v(2500.0, 1500.0), TOL)), &mut ed);
+    tool.handle(
+        Input::DragEnd(Pointer::new(v(2500.0, 1500.0), TOL), Modifiers::default()),
+        &mut ed,
+    );
+    let notice = ed.out.notice.take().unwrap_or_default();
+    assert!(notice.contains("follows its wall"), "drag: {notice}");
+    assert_eq!(ed.doc.revision(), before, "drag");
+    assert_wall_whole(&ed, w, "left");
+}

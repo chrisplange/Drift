@@ -2,6 +2,10 @@
 
 use crate::*;
 
+/// Why Copy or Cut of an opening picked without its wall does nothing.
+const OPENING_CLIPBOARD: &str =
+    "An opening copies only with its wall: pick the wall too, or Shift+D to copy it along";
+
 impl DriftApp {
     /// Alt+C: a drawing tool's line type (geometry or construction), or else the picked
     /// curves'.
@@ -55,7 +59,14 @@ impl DriftApp {
                 self.clipboard = Some(fragment);
                 self.set_status("Copied".into(), false, now);
             }
-            None => self.set_status("Select something to copy first".into(), false, now),
+            None => {
+                let status = if self.drawing.editor.openings_picked_alone() {
+                    OPENING_CLIPBOARD
+                } else {
+                    "Select something to copy first"
+                };
+                self.set_status(status.into(), false, now);
+            }
         }
     }
 
@@ -67,7 +78,14 @@ impl DriftApp {
                 self.clipboard = Some(fragment);
                 self.set_status("Cut".into(), false, now);
             }
-            None => self.set_status("Select something to cut first".into(), false, now),
+            None => {
+                let status = if self.drawing.editor.openings_picked_alone() {
+                    OPENING_CLIPBOARD
+                } else {
+                    "Select something to cut first"
+                };
+                self.set_status(status.into(), false, now);
+            }
         }
     }
 

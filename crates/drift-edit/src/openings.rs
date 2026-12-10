@@ -280,6 +280,16 @@ impl Editor {
         }
     }
 
+    /// Whether an opening is picked without its wall. Such an opening doesn't copy to the
+    /// clipboard (its wall makes it), so a cut refuses it.
+    pub fn openings_picked_alone(&self) -> bool {
+        if !self.doc.has_openings() || self.selection.is_empty() {
+            return false;
+        }
+        let picks: Vec<EntityId> = self.selection.iter().copied().collect();
+        !self.movable_ids(&picks).slides.is_empty()
+    }
+
     /// Slide an opening along its wall by as much of `delta` as runs along it (one undo
     /// step). Whether it moved.
     pub fn slide_opening_by(&mut self, o: OpeningId, delta: DVec2) -> bool {
@@ -338,58 +348,51 @@ impl Editor {
         }
     }
 
-    /// Duplicate openings picked without their wall: a copy of each in its own wall, at the
-    /// nearest place along its segment with room for it (a copy in place would sit on the
-    /// original), as Revit copies a door along its host. The copies become the selection
-    /// (one undo step). Returns how many were copied.
-    pub(crate) fn duplicate_openings(&mut self, openings: &[OpeningId]) -> usize {
-        self.doc.begin();
-        let mut made = Vec::new();
-        for &o in openings {
-            let Some(op) = self.doc.opening(o).cloned() else {
-                continue;
-            };
-            let (Some(host), Some((u0, u1))) =
-                (self.opening_host(op.wall, op.seg), self.opening_span(o))
-            else {
-                continue;
-            };
-            let Some(start) =
-                self.opening_start_near(op.wall, op.seg, (u0 + u1) / 2.0, op.width, None)
-            else {
-                continue;
-            };
-            let mut copy = op.clone();
-            copy.made = Default::default();
-            copy.at = match op.at {
-                OpeningAt::From {
-                    end: SegEnd::End, ..
-                } => OpeningAt::From {
-                    end: SegEnd::End,
-                    offset: host.seg.length() - start - op.width,
-                    expr: None,
-                },
-                _ => OpeningAt::from_start(start),
-            };
-            if let Ok(id) = self.doc.add_opening(copy) {
-                made.push(id);
-            }
-        }
-        if made.is_empty() {
-            self.doc.rollback();
-            self.sync();
-            self.out.notice = Some("No room in the wall for a copy".into());
-            return 0;
-        }
-        if !self.commit("Duplicate") {
-            return 0;
-        }
-        self.selection = made
+    /// Copies of openings picked without their wall, inside the open transaction: each in
+    /// its own wall, at the nearest place along its segment with room for it (a copy in
+    /// place would sit on the original), as Revit copies a door along its host. Those with
+    /// no room aren't copied, and a notice says so.
+    pub(crate) fn duplicate_openings_in(&mut self, openings: &[OpeningId]) -> Vec<OpeningId> {
+        let made: Vec<OpeningId> = openings
             .iter()
-            .flat_map(|o| self.opening_pick_set(*o))
+            .filter_map(|o| self.duplicate_opening(*o))
             .collect();
-        self.selected_region = None;
-        made.len()
+        let left = openings.len() - made.len();
+        if left > 0 {
+            self.out.notice = Some(if made.is_empty() {
+                "No room in the wall for a copy".into()
+            } else {
+                let plural = if left == 1 { "" } else { "s" };
+                format!(
+                    "Copied {} opening{}; no room in the wall for {left} other{plural}",
+                    made.len(),
+                    if made.len() == 1 { "" } else { "s" }
+                )
+            });
+        }
+        made
+    }
+
+    /// A copy of an opening in its own wall, at the nearest place along its segment with
+    /// room for it, inside the open transaction. None where there is no room.
+    fn duplicate_opening(&mut self, o: OpeningId) -> Option<OpeningId> {
+        let op = self.doc.opening(o).cloned()?;
+        let host = self.opening_host(op.wall, op.seg)?;
+        let (u0, u1) = self.opening_span(o)?;
+        let start = self.opening_start_near(op.wall, op.seg, (u0 + u1) / 2.0, op.width, None)?;
+        let mut copy = op.clone();
+        copy.made = Default::default();
+        copy.at = match op.at {
+            OpeningAt::From {
+                end: SegEnd::End, ..
+            } => OpeningAt::From {
+                end: SegEnd::End,
+                offset: host.seg.length() - start - op.width,
+                expr: None,
+            },
+            _ => OpeningAt::from_start(start),
+        };
+        self.doc.add_opening(copy).ok()
     }
 
     /// The opening an entity is part of (its symbol, or a jamb of its cut).

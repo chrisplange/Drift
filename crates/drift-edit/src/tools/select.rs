@@ -1308,7 +1308,15 @@ impl SelectTool {
             .is_some_and(|f| ed.selected_fills.contains(&f));
         match picked_fill.then(|| ed.selected_fill_curves()).flatten() {
             Some((ids, _)) if ed.refuse_locked(&ids) => {}
-            Some((ids, centre)) => self.grab_area(ids, centre, p, ed),
+            // (A wall's faces round the fill follow its centreline, as with G.)
+            Some((ids, centre)) => {
+                let ids = ed.movable_ids(&ids).ids;
+                if ids.is_empty() {
+                    ed.out.notice = Some("That follows its wall: pick the wall to move it".into());
+                } else {
+                    self.grab_area(ids, centre, p, ed);
+                }
+            }
             None => {
                 self.drag = Some(SelectDrag::Box {
                     start: p.raw,

@@ -59,5 +59,5 @@ python -c "import sys; sys.path.insert(0, 'scripts/demo'); from control import C
 
 ## Credits
 
-`control.py`, `story.py` and `record.ps1` are adapted from SolidCraft's `examples/demo` (Copyright (c) 2026 SolidCraft contributors, Apache License 2.0);
-each file's header says what changed, and THIRD-PARTY-NOTICES.txt lists them.
+`control.py`, `story.py` and `record.ps1` are adapted from SolidCraft's `examples/demo`
+(Copyright (c) 2026 SolidCraft contributors, Apache License 2.0); each file's header says what changed, and THIRD-PARTY-NOTICES.txt lists them.

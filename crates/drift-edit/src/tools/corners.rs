@@ -13,14 +13,20 @@ use crate::modify::{Arm, Run, corner_angle};
 use drift_core::tolerance;
 
 /// The corner point under the pointer, if two lines meet there (or, for a fillet, two lines
-/// or arcs).
+/// or arcs). A wall's corner (outside or inside) is its centreline's, which the faces follow.
 fn corner_under(ed: &Editor, p: &Pointer, arcs: bool) -> Option<EntityId> {
     let is_corner = |id: EntityId| {
-        if arcs {
+        let id = match ed.centre_corner_or(id) {
+            Some(Ok(node)) => node,
+            Some(Err(_)) => return None,
+            None => id,
+        };
+        let ok = if arcs {
             ed.fillet_corner(id).is_ok()
         } else {
             ed.corner(id).is_ok()
-        }
+        };
+        ok.then_some(id)
     };
     // The point snapped to may not be the corner but another on top of it (an arc's centre
     // where a rectangle's corner happens to land): then the corner there.
@@ -28,10 +34,11 @@ fn corner_under(ed: &Editor, p: &Pointer, arcs: bool) -> Option<EntityId> {
         .snapped_point()
         .and_then(|id| ed.doc.point(id).ok())
         .unwrap_or(p.raw);
-    p.snapped_point().filter(|id| is_corner(*id)).or_else(|| {
+    p.snapped_point().and_then(is_corner).or_else(|| {
         entity_at(ed, at, p.tolerance, Rule::ANY, |id| {
-            ed.doc.get(id).is_some_and(|e| e.kind.is_point()) && is_corner(id)
+            ed.doc.get(id).is_some_and(|e| e.kind.is_point()) && is_corner(id).is_some()
         })
+        .and_then(is_corner)
     })
 }
 
@@ -54,7 +61,12 @@ fn no_corner_notice(ed: &Editor, p: &Pointer, arcs: bool) -> String {
             ed.doc.get(id).is_some_and(|e| e.kind.is_point())
         })
     });
+    // A wall's corner that stands for none of its centreline's says why.
+    if let Some(Err(why)) = point.and_then(|q| ed.centre_corner_or(q)) {
+        return format!("{tool}: {why}");
+    }
     let why = point.and_then(|q| {
+        let q = ed.centre_corner(q).unwrap_or(q);
         if arcs {
             ed.fillet_corner(q).err()
         } else {

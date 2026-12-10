@@ -4,11 +4,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use drift_core::{EntityKind, Station};
+use drift_core::{EntityKind, OpeningAt, SegEnd, Station};
 
 use super::*;
 use crate::editor::Pointer;
 use crate::tools::{Input, Modifiers, ToolKind};
+
+// (Each #589 step's tests in a file of its own, so that steps made side by side don't meet
+// at the end of this one.)
+#[path = "build_modify_tests.rs"]
+mod modify;
+#[path = "build_move_tests.rs"]
+mod moves;
 
 const T: f64 = 100.0;
 

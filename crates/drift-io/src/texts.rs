@@ -45,7 +45,6 @@ pub(crate) struct TextRecord {
     color: Option<String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn text_record(id: TextId, t: &SketchText) -> TextRecord {
     TextRecord {
         id: id.to_string(),
@@ -119,7 +118,6 @@ pub(crate) fn parse_text(r: TextRecord) -> Result<(TextId, SketchText), LoadErro
 mod tests {
     use super::*;
 
-    #[cfg(not(feature = "demo"))]
     #[test]
     fn bold_and_italic_are_kept_and_left_out_when_off() {
         let mut t = SketchText::new("A", DVec2::ZERO, 3.0);

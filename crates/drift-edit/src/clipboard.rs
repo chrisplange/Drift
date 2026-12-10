@@ -40,6 +40,17 @@ pub struct Copied {
     pub annotations: Vec<AnnotationId>,
 }
 
+impl Copied {
+    /// Whether the copy made nothing.
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+            && self.instances.is_empty()
+            && self.texts.is_empty()
+            && self.fills.is_empty()
+            && self.annotations.is_empty()
+    }
+}
+
 /// The layer in `dst` named like `layer` of `src` (made, with the same look, if missing).
 fn layer_in(
     src: &Document,
@@ -517,7 +528,9 @@ impl Editor {
             .collect();
     }
 
-    /// The selection as a small document of its own (`None` with nothing to copy).
+    /// The selection as a small document of its own (`None` with nothing to copy: what
+    /// walls and openings make copies only with them, so a door picked without its wall
+    /// copies nothing; see [`openings_picked_alone`](Self::openings_picked_alone)).
     pub fn copy_fragment(&self) -> Option<Document> {
         let picked = self.picked();
         if picked.curves.is_empty()
@@ -530,28 +543,34 @@ impl Editor {
         let mut fragment = Document::new();
         fragment.set_units(self.doc.units());
         fragment.begin();
-        copy_into(&self.doc, &mut fragment, &picked, DVec2::ZERO, false);
+        let made = copy_into(&self.doc, &mut fragment, &picked, DVec2::ZERO, false);
         fragment.commit("Copy");
-        Some(fragment)
+        (!made.is_empty()).then_some(fragment)
     }
 
     /// The selection as clipboard text (`None` with nothing to copy).
-    #[cfg(not(feature = "demo"))]
     pub fn copy_selection(&self) -> Option<String> {
         let fragment = self.copy_fragment()?;
         Some(drift_io::save(&fragment, &drift_io::Metadata::default()))
     }
 
-    /// Copy the selection and delete it.
+    /// Copy the selection and delete it. `None`, and nothing deleted, with nothing to copy
+    /// or with openings picked without their wall: they don't copy, so a cut would lose them.
     pub fn cut_fragment(&mut self) -> Option<Document> {
+        if self.openings_picked_alone() {
+            return None;
+        }
         let fragment = self.copy_fragment()?;
         self.delete_selection();
         Some(fragment)
     }
 
     /// Copy the selection as clipboard text and delete it.
-    #[cfg(all(test, not(feature = "demo")))]
+    #[cfg(test)]
     pub fn cut_selection(&mut self) -> Option<String> {
+        if self.openings_picked_alone() {
+            return None;
+        }
         let text = self.copy_selection()?;
         self.delete_selection();
         Some(text)

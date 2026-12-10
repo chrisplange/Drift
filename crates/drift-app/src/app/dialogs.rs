@@ -23,10 +23,6 @@ const WINDOWS: [&str; 12] = [
 impl DriftApp {
     /// A modal prompt is up (it takes the keyboard and closes itself on Esc).
     fn modal_open(&self) -> bool {
-        #[cfg(feature = "demo")]
-        if self.demo.note_open() {
-            return true;
-        }
         self.pending.is_some()
             || self.drawing.editor.out.pending_driven.is_some()
             || self.drawing.swap_prompt.is_some()
@@ -40,19 +36,12 @@ impl DriftApp {
             || self.files.picker_open()
     }
 
-    #[cfg(not(feature = "demo"))]
     fn lossy_save_open(&self) -> bool {
         self.drawing.lossy_save.is_some()
     }
 
-    #[cfg(feature = "demo")]
-    fn lossy_save_open(&self) -> bool {
-        false
-    }
-
     /// Saving would leave out things from a newer Drift: ask first. Cancel saves nothing (and
     /// whatever was to follow the save, such as closing, doesn't happen).
-    #[cfg(not(feature = "demo"))]
     fn lossy_save_prompt(&mut self, ctx: &egui::Context) {
         let Some(as_new) = self.drawing.lossy_save else {
             return;
@@ -96,11 +85,8 @@ impl DriftApp {
             "About Drift" => self.show_about,
             "Keyboard shortcuts" => self.show_shortcuts,
             "Solver benchmark" => self.benchmark.is_some(),
-            #[cfg(not(feature = "demo"))]
             "output_sheets" => self.drawing.output_dialog.is_some(),
-            #[cfg(not(feature = "demo"))]
             "cad_export" => self.cad_dialog,
-            #[cfg(not(feature = "demo"))]
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
@@ -117,11 +103,8 @@ impl DriftApp {
             "About Drift" => self.show_about = false,
             "Keyboard shortcuts" => self.show_shortcuts = false,
             "Solver benchmark" => self.benchmark = None,
-            #[cfg(not(feature = "demo"))]
             "output_sheets" => self.drawing.output_dialog = None,
-            #[cfg(not(feature = "demo"))]
             "cad_export" => self.cad_dialog = false,
-            #[cfg(not(feature = "demo"))]
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
@@ -185,7 +168,7 @@ impl DriftApp {
         self.about_window(ctx);
         self.report_window(ctx);
         self.unrestored_window(ctx);
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+        #[cfg(not(target_arch = "wasm32"))]
         self.left_behind_window(ctx);
         self.licences_window(ctx);
         self.settings_window(ctx);
@@ -198,14 +181,9 @@ impl DriftApp {
         self.types_table_window(ctx);
         self.delete_confirm_dialog(ctx);
         self.import_report_window(ctx);
-        #[cfg(not(feature = "demo"))]
         self.output_window(ctx);
-        #[cfg(not(feature = "demo"))]
         self.cad_window(ctx);
-        #[cfg(not(feature = "demo"))]
         self.pdf_place_window(ctx);
-        #[cfg(feature = "demo")]
-        self.demo_note(ctx);
         self.sketch_check_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
@@ -274,7 +252,6 @@ impl DriftApp {
             }
         }
 
-        #[cfg(not(feature = "demo"))]
         self.lossy_save_prompt(ctx);
 
         let mut open = self.benchmark.is_some();

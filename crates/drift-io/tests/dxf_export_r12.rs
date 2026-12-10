@@ -2,7 +2,6 @@
 //! AC1009 file at the first newer entity (it refused ELLIPSE and SPLINE: "Invalid or
 //! incomplete DXF input -- drawing discarded"). Curves R12 lacks are written as polylines
 //! close to them, and text outside ASCII as `\U+XXXX` escapes.
-#![cfg(not(feature = "demo"))]
 
 use std::f64::consts::{PI, TAU};
 

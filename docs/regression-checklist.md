@@ -12,8 +12,8 @@ would: clicks, keys, files dropped or handed over as the system's file dialog wo
 cargo test -p drift-app smoke_
 ```
 
-Run it before reporting any change, together with the usual checks (format, clippy for native,
-wasm32 and the demo, `cargo test --workspace`). With the test build already compiled, the 76
+Run it before reporting any change, together with the usual checks (format, clippy for native
+and wasm32, `cargo test --workspace`). With the test build already compiled, the 76
 tests take about 10 seconds run in parallel on an idle machine (82 seconds one at a time, and up
 to a minute and a half when other builds share the GPU and CPU). Compiling the test build after a
 change to `drift-app` takes several minutes more.

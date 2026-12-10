@@ -134,7 +134,17 @@ impl SelectTool {
         let ids: Vec<EntityId> = if ed.selection.is_empty() {
             match ed.selected_fill_curves() {
                 Some((ids, _)) if ed.refuse_locked(&ids) => return false,
-                Some((ids, _)) => ids,
+                // (A wall's faces round a fill turn with its centreline, as a move takes
+                // them.)
+                Some((ids, _)) => {
+                    let moved = ed.movable_ids(&ids).ids;
+                    if moved.is_empty() && instances.is_empty() && riders.is_empty() {
+                        ed.out.notice =
+                            Some("That follows its wall: pick the wall to turn it".into());
+                        return true;
+                    }
+                    moved
+                }
                 None if !instances.is_empty() || !riders.is_empty() => Vec::new(),
                 None => return false,
             }
@@ -146,7 +156,19 @@ impl SelectTool {
             {
                 return true;
             }
-            ed.without_offset_pieces(&picked)
+            // (What walls and openings make follows them: a wall turns by its centreline,
+            // and an opening only with its wall.)
+            let moved = ed.movable_ids(&picked);
+            if moved.ids.is_empty()
+                && !moved.slides.is_empty()
+                && instances.is_empty()
+                && riders.is_empty()
+            {
+                ed.out.notice =
+                    Some("An opening turns with its wall: flip it by its arrows".into());
+                return true;
+            }
+            moved.ids
         };
         let pivot = if ids.is_empty() {
             // Only copies of blocks: one turns about its insertion point, several about

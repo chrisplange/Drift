@@ -314,7 +314,8 @@ fn fills_and_hatches_across_the_edge_are_cut_to_it() {
         .map(|r| drift_core::polygon::area(r).abs())
         .sum();
     assert!((area - 200.0).abs() < 0.2, "{area}");
-    // The hatch's lines: each where it was, cut at the edge, fewer than in the whole hatch.
+    // The hatch's lines: each where it was, cut at the edge. (Since #345 the hatch is made
+    // only where the view shows it, so the uncropped sheet holds no lines beyond it either.)
     let cut: Vec<_> = fills
         .iter()
         .filter_map(|i| match i.prim {
@@ -331,7 +332,11 @@ fn fills_and_hatches_across_the_edge_are_cut_to_it() {
             _ => None,
         })
         .collect();
-    assert!(!cut.is_empty() && cut.len() < all.len());
+    assert!(!cut.is_empty() && cut.len() <= all.len());
+    assert!(
+        all.iter()
+            .all(|(a, b)| within(*a, window) && within(*b, window))
+    );
     for (a, b) in cut {
         assert!(within(a, window) && within(b, window));
         // On a whole hatch line, in the same direction: the pattern stays put.

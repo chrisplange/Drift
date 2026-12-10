@@ -320,8 +320,7 @@ impl Editor {
     /// Slide an opening along its wall by as much of `delta` as runs along it, inside the
     /// open transaction. Whether it moved.
     pub(crate) fn slide_opening_along(&mut self, o: OpeningId, delta: DVec2) -> bool {
-        self.slide_start(o)
-            .is_some_and(|s| self.slide_moved(&s, delta))
+        self.slide_openings(&self.slide_start(o).into_iter().collect::<Vec<_>>(), delta)
     }
 
     /// Where an opening is as a slide of it begins.
@@ -338,8 +337,9 @@ impl Editor {
 
     /// Slide an opening to where a move by `offset` from where `slide` began takes it: as
     /// far along its segment as the offset runs (round an arc, as far round), kept in the
-    /// room there is. Inside the open transaction. Whether it moved.
-    pub(crate) fn slide_moved(&mut self, slide: &Slide, offset: DVec2) -> bool {
+    /// room there is. Inside the open transaction; the walls are left to follow (see
+    /// [`slide_openings`](Self::slide_openings)). Whether it moved.
+    fn slide_moved(&mut self, slide: &Slide, offset: DVec2) -> bool {
         let o = slide.opening;
         let Some(op) = self.doc.opening(o).cloned() else {
             return false;
@@ -352,7 +352,7 @@ impl Editor {
         if (to - now).abs() <= drift_core::tolerance::NEAR {
             return false;
         }
-        self.slide_opening(o, to) && self.doc.opening(o) != Some(&op)
+        self.place_slid(o, to).is_some_and(|moved| moved)
     }
 
     /// Slide openings to where a move by `offset` from where their slides began takes
@@ -364,9 +364,23 @@ impl Editor {
             .filter_map(|s| Some((*s, self.slide_order(s, offset)?)))
             .collect();
         order.sort_by(|(_, x), (_, y)| (x.0, x.1).cmp(&(y.0, y.1)).then(x.2.total_cmp(&y.2)));
+        // The walls follow once for them all, but before a slide on a segment one already
+        // slid on: the room there is read off its cut faces. (A wall rebuild apiece made many
+        // lone doors nudged together slow.)
+        let mut pending: BTreeSet<(WallId, u16)> = BTreeSet::new();
         let mut slid = false;
-        for (s, _) in &order {
-            slid |= self.slide_moved(s, offset);
+        for (s, (wall, seg, _)) in &order {
+            if pending.contains(&(*wall, *seg)) {
+                self.follow_walls();
+                pending.clear();
+            }
+            if self.slide_moved(s, offset) {
+                slid = true;
+                pending.insert((*wall, *seg));
+            }
+        }
+        if !pending.is_empty() {
+            self.follow_walls();
         }
         slid
     }
@@ -629,9 +643,18 @@ impl Editor {
                 offset,
                 expr: None,
             };
-            // (One something else moved in this edit, a slide, keeps where that put it: kept
-            // is the same each time this runs in an edit, so that isn't it.)
-            if op.at != before.at && op.at != kept.at {
+            // (One something else moved in this edit, a slide, keeps where that put it. What
+            // this keeps it at, from either end (which end stays can change within an edit),
+            // comes out the same each time it runs, so that isn't it.)
+            let kept_from = |end, offset| OpeningAt::From {
+                end,
+                offset,
+                expr: None,
+            };
+            if op.at != before.at
+                && op.at != kept_from(SegEnd::Start, u0)
+                && op.at != kept_from(SegEnd::End, len0 - u0 - before.width)
+            {
                 continue;
             }
             if kept != op {
@@ -1048,18 +1071,24 @@ impl Editor {
     /// Slide an opening along its segment so its first jamb is at `u0` (kept in the room
     /// there is), inside the open transaction (a drag), keeping the end it is measured from.
     pub fn slide_opening(&mut self, o: OpeningId, u0: f64) -> bool {
-        let Some(op) = self.doc.opening(o).cloned() else {
-            return false;
-        };
-        let Some(host) = self.opening_host(op.wall, op.seg) else {
-            return false;
-        };
+        match self.place_slid(o, u0) {
+            None => false,
+            Some(moved) => {
+                if moved {
+                    self.follow_walls();
+                }
+                true
+            }
+        }
+    }
+
+    /// [`slide_opening`](Self::slide_opening) without the walls following: whether it moved,
+    /// none if there is no room there.
+    fn place_slid(&mut self, o: OpeningId, u0: f64) -> Option<bool> {
+        let op = self.doc.opening(o).cloned()?;
+        let host = self.opening_host(op.wall, op.seg)?;
         let len = host.seg.length();
-        let Some((a, b)) =
-            self.opening_room(op.wall, op.seg, u0 + op.width / 2.0, op.width, Some(o))
-        else {
-            return false;
-        };
+        let (a, b) = self.opening_room(op.wall, op.seg, u0 + op.width / 2.0, op.width, Some(o))?;
         let u0 = first_jamb_in(u0, (a, b), op.width);
         let mut moved = op.clone();
         moved.at = match op.at {
@@ -1073,11 +1102,9 @@ impl Editor {
             _ => OpeningAt::from_start(u0),
         };
         if moved == op {
-            return true;
+            return Some(false);
         }
-        let _ = self.doc.set_opening(o, moved);
-        self.follow_walls();
-        true
+        Some(self.doc.set_opening(o, moved).is_ok())
     }
 
     /// The snaps a slid opening's first jamb takes: centred on its segment, and the offset

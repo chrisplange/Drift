@@ -1985,3 +1985,35 @@ fn a_door_picked_with_its_own_wall_of_an_l_goes_with_it() {
     assert!(now.distance(at + v(0.0, 200.0)) < 1e-6, "{at:?} -> {now:?}");
     assert_eq!(ed.doc.opening(in_a).unwrap().at, was);
 }
+
+/// An unpicked door stays where it is through one edit that first moves one end of its
+/// wall out and back and then only the other end: which end stays changes within the edit,
+/// and the door keeps its place from the end that stays each time (final-653's case).
+#[test]
+fn a_door_stays_when_the_end_that_stays_changes_within_an_edit() {
+    let mut ed = editor();
+    let w = run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    let o = place(&mut ed, v(3200.0, 0.0)).unwrap();
+    assert!(matches!(
+        ed.doc.opening(o).unwrap().at,
+        OpeningAt::From {
+            end: SegEnd::End,
+            ..
+        }
+    ));
+    let centre = ed.wall_curves(w)[0];
+    let Some(EntityKind::Line { a, b }) = ed.doc.get(centre).map(|e| e.kind) else {
+        panic!("a line");
+    };
+    let (at, _) = frame_at(&ed, o);
+    ed.doc.begin();
+    for (end, by) in [(b, 300.0), (b, -300.0), (a, -300.0)] {
+        let _ = ed.drag(&[end], v(by, 0.0), &[]);
+        ed.sync();
+        let (now, _) = frame_at(&ed, o);
+        assert!(now.distance(at) < 1e-6, "{at:?} -> {now:?}");
+    }
+    ed.commit("Drag");
+    let (now, _) = frame_at(&ed, o);
+    assert!(now.distance(at) < 1e-6, "{at:?} -> {now:?}");
+}

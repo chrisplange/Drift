@@ -1312,6 +1312,26 @@ fn perf_walls_openings() {
     ed.doc.rollback();
     ed.sync();
     report("drag frame sliding a door", slide_frame);
+    // Lone doors picked by a box (no walls) nudged by an arrow key: each slides along its
+    // wall, the walls following once for all of them (#653).
+    let owners = ed.doc.wall_owners();
+    let doors: Vec<drift_core::OpeningId> = ed.doc.openings().map(|(id, _)| id).collect();
+    for n in [1usize, 10, 100, 1000] {
+        let picked: Vec<drift_core::OpeningId> = doors.iter().copied().take(n).collect();
+        ed.selection = owners
+            .of
+            .iter()
+            .filter(|(_, ow)| matches!(ow, drift_core::Owner::Opening(o, _) if picked.contains(o)))
+            .map(|(id, _)| *id)
+            .collect();
+        let runs = if n >= 1000 { 3 } else { 5 };
+        let nudge = time(runs, |k| {
+            let way = if k % 2 == 0 { 5.0 } else { -5.0 };
+            assert_eq!(ed.nudge(v(way, 0.0)), Some(true));
+        });
+        report(&format!("nudge {n} lone doors (one arrow key)"), nudge);
+    }
+    ed.selection.clear();
     let text = drift_io::save(&ed.doc, &drift_io::Metadata::default());
     report(
         "open the file (read, check walls and openings)",

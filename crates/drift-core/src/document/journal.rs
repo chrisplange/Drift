@@ -398,6 +398,31 @@ impl Document {
         ids
     }
 
+    /// The entities named by the relations the open transaction added, removed or changed
+    /// (a value, an expression, driven or not), as they are now and as they were (sorted,
+    /// without repeats).
+    pub fn constraint_entities_touched_in_transaction(&self) -> Vec<EntityId> {
+        let Some(journal) = &self.journal else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for (k, before) in journal.iter() {
+            let id = match k {
+                Key::Constraint(id) | Key::Expression(id) | Key::Driven(id) => *id,
+                _ => continue,
+            };
+            if let Some(now) = self.constraints.get(&id) {
+                ids.extend(now.entities());
+            }
+            if let Some(Record::Constraint(was)) = before {
+                ids.extend(was.entities());
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// The walls the open transaction added, changed or removed, and the paths it touched
     /// (sorted).
     pub fn walls_and_paths_touched_in_transaction(&self) -> (Vec<WallId>, Vec<PathId>) {

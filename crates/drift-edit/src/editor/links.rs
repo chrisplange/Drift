@@ -13,9 +13,10 @@
 //! relations are reported (decision 1); the source edit stands.
 //!
 //! The links live in the editor, not the document, for the proof: only guide and target
-//! points change in a follow, and those are journalled, so undo is exact. `broken` is
-//! recomputed on every follow. Undoing the step that made a link leaves the link without its
-//! guide, and it is then skipped (slice 2 moves links into the document).
+//! points change in a follow, and those are journalled, so undo is exact. `broken` and the
+//! held relations are found again on every follow and after every undo and redo
+//! ([`Editor::links_after_history`]). Undoing the step that made a link leaves the link
+//! without its guide, and it is then skipped (slice 2 moves links into the document).
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -236,9 +237,11 @@ impl Editor {
         self.links.iter().flat_map(|l| l.guide.ids()).collect()
     }
 
-    /// What a target part must never hold (the critique's F): a link's source point, or
-    /// anything of a wall (its centreline, what it and its openings made). A part holding one
-    /// would let the target's solve move the plan.
+    /// What a target part must never hold (the critique's F): anything of a wall (its
+    /// centreline, what it and its openings made). A part holding one would let the target's
+    /// solve move the plan. (A link's source point is refused only in the part that holds
+    /// that link's own guide, a cycle: see [`Self::feeds_itself`]. A part holding the source
+    /// of another link is a chain, and that link follows in the next round, §5.2 stage 5.)
     fn plan_entities(&self) -> HashSet<EntityId> {
         let mut out: HashSet<EntityId> = self.doc.generated_entities();
         for (_, w) in self.doc.walls() {
@@ -247,11 +250,18 @@ impl Editor {
                 out.extend(self.doc.defining_points(path.curves.iter().copied()));
             }
         }
-        out.extend(self.links.iter().filter_map(|l| match l.source {
-            LinkSource::Point(id) => Some(id),
-            LinkSource::Jamb { .. } => None,
-        }));
         out
+    }
+
+    /// Whether `scope` holds both a link's guide and that link's source point: solving it
+    /// could move the source, and with it the guide it is solved against. (Longer cycles,
+    /// through other parts, are caught by the round cap of
+    /// [`follow_links_staged`](Self::follow_links_staged); the full walk of §5.3 is slice 3.)
+    fn feeds_itself(&self, scope: &HashSet<EntityId>) -> bool {
+        self.links.iter().any(|l| match l.source {
+            LinkSource::Point(id) => scope.contains(&id) && scope.contains(&l.guide.line),
+            LinkSource::Jamb { .. } => false,
+        })
     }
 
     /// The commit's link stages (§5.2, stages 3 to 5), inside the open transaction, after the
@@ -261,13 +271,16 @@ impl Editor {
     /// as it was and its unmet relations reported (decision 1).
     pub(super) fn follow_links_staged(&mut self) {
         let rounds = self.links.len();
+        // (Every failure is told: a later part's doesn't hide an earlier one's.)
+        let (mut refused, mut cycle) = (0usize, false);
+        let mut held_now = false;
         for round in 0..=rounds {
             let moved = self.follow_links();
             if moved.is_empty() {
                 break;
             }
             if round == rounds {
-                self.out.notice = Some("Links go round in a cycle: some guides are stale".into());
+                cycle = true;
                 break;
             }
             let lowering = self.lowering();
@@ -286,14 +299,10 @@ impl Editor {
                         .constraint(*c)
                         .is_some_and(|k| !k.entities().any(|e| scope.contains(&e)))
                 });
-                if scope.iter().any(|e| plan.contains(e)) {
+                if scope.iter().any(|e| plan.contains(e)) || self.feeds_itself(&scope) {
                     // Refused, never solved: the target would move its own source.
                     self.links_refused += 1;
-                    self.out.notice = Some(
-                        "A linked drawing is tied to the plan its guides come from: it wasn't \
-                         solved"
-                            .into(),
-                    );
+                    refused += 1;
                     continue;
                 }
                 let reasons = drift_solver::solve_reasons_with(
@@ -339,10 +348,7 @@ impl Editor {
                             self.links_unmet.push(c);
                         }
                     }
-                    self.out.notice = Some(format!(
-                        "A linked drawing can't follow: {} relations unmet",
-                        self.links_unmet.len()
-                    ));
+                    held_now = true;
                 }
             }
             self.refresh_driven();
@@ -352,6 +358,79 @@ impl Editor {
                 self.follow_offsets();
             }
         }
+        let mut told = Vec::new();
+        if held_now {
+            told.push(format!(
+                "A linked drawing can't follow: {} relations unmet",
+                self.links_unmet.len()
+            ));
+        }
+        if refused > 0 {
+            told.push(format!(
+                "{refused} linked drawing{} tied to the plan {} guides come from: not solved",
+                if refused == 1 { " is" } else { "s are" },
+                if refused == 1 { "its" } else { "their" }
+            ));
+        }
+        if cycle {
+            told.push("Links go round in a cycle: some guides are stale".into());
+        }
+        if !told.is_empty() {
+            self.out.notice = Some(told.join(". "));
+        }
+    }
+
+    /// At the end of a commit that stands: drop the held relations that are met now (the edit
+    /// removed, changed or met them), so the target is no longer held.
+    pub(super) fn prune_links_unmet(&mut self) {
+        if self.links_unmet.is_empty() {
+            return;
+        }
+        let lowering = self.lowering();
+        let found = drift_solver::unmet_with(&self.doc, LINK_SLACK, lowering.as_deref());
+        self.links_unmet
+            .retain(|c| found.contains(c) && self.doc.constraint(*c).is_some());
+    }
+
+    /// After an undo or a redo: the links' state as the drawing now has it. `broken` where the
+    /// source is gone; held, the unmet relations of the parts the guides hold (what a staged
+    /// commit leaves held, found again from the geometry, so an undo of the edit that held a
+    /// target frees it and a redo holds it again).
+    pub(super) fn links_after_history(&mut self) {
+        let mut lines = Vec::new();
+        for i in 0..self.links.len() {
+            let g = self.links[i].guide;
+            if !g.ids().iter().all(|id| self.doc.contains(*id)) {
+                continue;
+            }
+            let ends = self
+                .link_source_at(&self.links[i])
+                .map(|p| self.links[i].guide_ends(p));
+            self.links[i].broken = !ends.is_some_and(|(a, b)| a.is_finite() && b.is_finite());
+            lines.push(g.line);
+        }
+        self.links_unmet.clear();
+        if lines.is_empty() {
+            return;
+        }
+        let lowering = self.lowering();
+        let found = drift_solver::unmet_with(&self.doc, LINK_SLACK, lowering.as_deref());
+        if found.is_empty() {
+            return;
+        }
+        let plan = self.plan_entities();
+        let held: HashSet<EntityId> =
+            drift_solver::connected_parts_with(&self.doc, lines, lowering.as_deref())
+                .into_iter()
+                .filter(|part| !part.iter().any(|e| plan.contains(e)))
+                .flatten()
+                .collect();
+        self.links_unmet = self
+            .doc
+            .constraints()
+            .filter(|(id, c)| found.contains(id) && c.entities().any(|e| held.contains(&e)))
+            .map(|(id, _)| id)
+            .collect();
     }
 
     /// The scope an edit's whole-drawing solve takes while a target is held (decision 1):
@@ -364,22 +443,27 @@ impl Editor {
             return None;
         }
         let lowering = self.lowering();
-        // Held while still unmet: an undo, or an edit of the target, may have met them.
+        // Held while still unmet: the edit may have met them. (Only read here: the list is
+        // pruned when a commit stands, so an edit rolled back leaves it as it was.)
         let found = drift_solver::unmet_with(&self.doc, LINK_SLACK, lowering.as_deref());
-        self.links_unmet.retain(|c| found.contains(c));
-        if self.links_unmet.is_empty() {
-            return None;
-        }
         let seeds: Vec<EntityId> = self
             .links_unmet
             .iter()
+            .filter(|c| found.contains(c))
             .filter_map(|c| self.doc.constraint(*c))
             .flat_map(|c| c.entities().collect::<Vec<_>>())
             .collect();
+        if seeds.is_empty() {
+            return None;
+        }
+        // Touched: an entity the edit moved, added or removed, or one a relation it added,
+        // removed or changed names (deleting the relation in the way, or typing a value the
+        // target can meet, solves the target again).
         let touched: HashSet<EntityId> = self
             .doc
             .entities_touched_in_transaction()
             .into_iter()
+            .chain(self.doc.constraint_entities_touched_in_transaction())
             .collect();
         let guides = self.guide_ids();
         let held: HashSet<EntityId> =

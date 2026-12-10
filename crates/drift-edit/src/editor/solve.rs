@@ -658,6 +658,7 @@ impl Editor {
         // Linked guides follow, and the targets they hold are solved (none: nothing runs).
         if !self.links.is_empty() {
             self.follow_links_staged();
+            self.prune_links_unmet();
         }
         self.follow_paths();
         // On a big drawing the edit is done before the areas its fills follow are found:
@@ -1047,6 +1048,10 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         self.settle_areas();
         let done = self.history.undo(&mut self.doc);
+        // (Links live in the editor for the proof: their state is found again.)
+        if !self.links.is_empty() {
+            self.links_after_history();
+        }
         // (Past the start of a block edit or a group's making, nothing is open any more;
         // back past its end, the block edit is open again.)
         self.drop_lost_edit();
@@ -1063,6 +1068,10 @@ impl Editor {
     pub fn redo(&mut self) -> bool {
         self.settle_areas();
         let done = self.history.redo(&mut self.doc);
+        // (Links live in the editor for the proof: their state is found again.)
+        if !self.links.is_empty() {
+            self.links_after_history();
+        }
         // (Past the start of a block edit or a group's making, nothing is open any more;
         // back past its end, the block edit is open again.)
         self.drop_lost_edit();

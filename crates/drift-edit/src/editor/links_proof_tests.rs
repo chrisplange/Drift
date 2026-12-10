@@ -460,7 +460,7 @@ fn no_plan_coordinate_changes_because_of_a_link() {
 /// point: when the guide moves, the target can't follow. (The editor refuses that distance
 /// as redundant while the guide is where it is, so it goes in as a file or a script could
 /// have it: consistent now, over-defining the target once the guide moves.)
-fn held_demo() -> (Demo, EntityId) {
+fn held_demo() -> (Demo, ConstraintId) {
     let mut d = demo();
     d.ed.doc.begin();
     let fixed = d.ed.doc.add_point(v(1000.0, -3500.0));
@@ -470,16 +470,17 @@ fn held_demo() -> (Demo, EntityId) {
             at: v(1000.0, -3500.0),
         })
         .unwrap();
-    d.ed.doc
-        .add_constraint(Constraint::HorizontalDistance {
-            a: fixed,
-            b: d.l.1,
-            value: 1485.0,
-        })
-        .unwrap();
+    let hd =
+        d.ed.doc
+            .add_constraint(Constraint::HorizontalDistance {
+                a: fixed,
+                b: d.l.1,
+                value: 1485.0,
+            })
+            .unwrap();
     assert!(d.ed.commit("Over-define the target"));
     assert!(d.ed.analysis().conflicts.is_empty());
-    (d, fixed)
+    (d, hd)
 }
 
 /// Test 6: Decision 1: a source edit its target can't follow stands; the guide moves; the target
@@ -574,6 +575,338 @@ fn a_later_edit_leaves_a_held_target_alone() {
     assert_eq!(bits(&ed), start);
 }
 
+/// Whether `p` is on the guide's line (to 1e-6).
+fn on_guide(ed: &Editor, g: GuideMade, p: DVec2) -> bool {
+    let (ga, gb) = (at(ed, g.a), at(ed, g.b));
+    (p - ga).perp_dot((gb - ga).normalize()).abs() < 1e-6
+}
+
+/// Test 7b: After decision 1, deleting the relation in the way frees the target: it follows
+/// its guide in that step, is no longer held, and nothing conflicts. Undo holds it again.
+#[test]
+fn deleting_the_relation_in_the_way_frees_the_target() {
+    let (
+        Demo {
+            mut ed,
+            o,
+            l,
+            guide,
+            ..
+        },
+        hd,
+    ) = held_demo();
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(!ed.links_unmet().is_empty());
+    let held = bits(&ed);
+    ed.remove_constraint(hd);
+    assert!(ed.doc.constraint(hd).is_none());
+    assert!(
+        on_guide(&ed, guide, at(&ed, l.1)) && on_guide(&ed, guide, at(&ed, l.2)),
+        "the target didn't follow: {} {}",
+        at(&ed, l.1),
+        at(&ed, l.2)
+    );
+    assert!((at(&ed, l.1).x - 2600.0).abs() < 1e-6);
+    assert!(ed.links_unmet().is_empty(), "{:?}", ed.links_unmet());
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+    guides_at_formula(&ed).unwrap();
+    assert!(ed.undo());
+    assert_eq!(bits(&ed), held, "undo restores every bit");
+    assert!(!ed.links_unmet().is_empty(), "undo holds the target again");
+}
+
+/// Test 7c: After decision 1, typing a value into the held target's own dimension that it can
+/// meet moves it onto its guide (not an Ok that moves nothing).
+#[test]
+fn typing_a_value_the_held_target_can_meet_moves_it() {
+    let (
+        Demo {
+            mut ed,
+            o,
+            l,
+            guide,
+            ..
+        },
+        hd,
+    ) = held_demo();
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(!ed.links_unmet().is_empty());
+    ed.set_dimension(hd, 1600.0).unwrap();
+    assert_eq!(ed.doc.constraint(hd).and_then(|c| c.value()), Some(1600.0));
+    assert!(
+        (at(&ed, l.1).x - 2600.0).abs() < 1e-6 && on_guide(&ed, guide, at(&ed, l.2)),
+        "the target didn't take the value: {} {}",
+        at(&ed, l.1),
+        at(&ed, l.2)
+    );
+    assert!(ed.links_unmet().is_empty(), "{:?}", ed.links_unmet());
+    assert!(ed.analysis().conflicts.is_empty());
+}
+
+/// The demo with its decision-1 hold made by a point on a locked layer instead of a fixed
+/// one: moving that point (an entity edit, no relation touched) can free the target.
+fn pinned_held_demo() -> (Demo, EntityId) {
+    let mut d = demo();
+    d.ed.doc.begin();
+    let pins = d.ed.doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Pins")
+    });
+    let q = d.ed.doc.add_point(v(1000.0, -3500.0));
+    d.ed.doc.set_entity_layer(q, pins).unwrap();
+    d.ed.doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a: q,
+            b: d.l.1,
+            value: 1485.0,
+        })
+        .unwrap();
+    assert!(d.ed.commit("Over-define the target"));
+    assert!(d.ed.analysis().conflicts.is_empty());
+    (d, q)
+}
+
+/// Test 7d: A held part the edit touched (here a point of it moved, no relation touched) is
+/// solved again: the target follows its guide.
+#[test]
+fn moving_a_point_of_the_held_part_solves_it_again() {
+    let (
+        Demo {
+            mut ed,
+            o,
+            l,
+            guide,
+            ..
+        },
+        q,
+    ) = pinned_held_demo();
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(!ed.links_unmet().is_empty(), "held");
+    assert!((at(&ed, l.1).x - 2485.0).abs() < 1e-9);
+    ed.doc.begin();
+    ed.doc.set_point(q, v(1115.0, -3500.0)).unwrap();
+    assert!(ed.commit("Move the pin"));
+    assert!(
+        (at(&ed, l.1).x - 2600.0).abs() < 1e-6 && on_guide(&ed, guide, at(&ed, l.2)),
+        "the held target wasn't solved: {} {}",
+        at(&ed, l.1),
+        at(&ed, l.2)
+    );
+    assert!(ed.links_unmet().is_empty(), "{:?}", ed.links_unmet());
+}
+
+/// Test 7e: While a target is held, an edit elsewhere that runs the editor's whole-drawing
+/// solve (resizing a circle) leaves it alone too.
+#[test]
+fn resizing_a_circle_leaves_a_held_target_alone() {
+    let (Demo { mut ed, o, l, .. }, _) = held_demo();
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(!ed.links_unmet().is_empty());
+    ed.doc.begin();
+    let c0 = ed.doc.add_point(v(8000.0, -2000.0));
+    let circle = ed.doc.add_circle(c0, 100.0).unwrap();
+    assert!(ed.commit("Circle"));
+    let target = (at(&ed, l.1), at(&ed, l.2));
+    ed.doc.begin();
+    assert!(ed.drag_radius(circle, 300.0));
+    assert!(ed.commit("Resize"));
+    assert!(
+        same_bits(at(&ed, l.1), target.0) && same_bits(at(&ed, l.2), target.1),
+        "the held target moved: {} {} from {} {}",
+        at(&ed, l.1),
+        at(&ed, l.2),
+        target.0,
+        target.1
+    );
+    assert!(!ed.links_unmet().is_empty(), "still held");
+}
+
+/// Test 7f: Undo and redo give the links' state back with the drawing: a redo of the edit that
+/// held a target holds it again, an undo of it frees it.
+#[test]
+fn undo_and_redo_give_back_the_hold() {
+    let (Demo { mut ed, o, l, .. }, _) = held_demo();
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(!ed.links_unmet().is_empty());
+    assert!(ed.undo());
+    assert!(ed.links_unmet().is_empty(), "{:?}", ed.links_unmet());
+    assert!(ed.redo());
+    assert!(!ed.links_unmet().is_empty(), "redo holds it again");
+    // And held, it stays put through an edit elsewhere.
+    let target = (at(&ed, l.1), at(&ed, l.2));
+    let m = line(&mut ed, v(6000.0, 0.0), v(7000.0, 30.0));
+    ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: m.0 }])
+        .unwrap();
+    assert!(same_bits(at(&ed, l.1), target.0) && same_bits(at(&ed, l.2), target.1));
+}
+
+/// Test 8b: Undo and redo give `broken` back with the drawing: undoing the mend leaves the
+/// guide broken again, redoing it mends it.
+#[test]
+fn undo_gives_back_a_broken_guide() {
+    let Demo { mut ed, o, .. } = demo();
+    let var = ed
+        .add_variable("dw", "970", drift_core::Kind::Length)
+        .unwrap();
+    ed.set_opening_width(o, "dw").unwrap();
+    ed.set_variable(var, "5000").unwrap();
+    assert!(ed.proof_links()[0].broken);
+    ed.set_variable(var, "1200").unwrap();
+    assert!(!ed.proof_links()[0].broken);
+    assert!(ed.undo());
+    assert!(ed.link_source_at(&ed.proof_links()[0]).is_none());
+    assert!(ed.proof_links()[0].broken, "undo breaks it again");
+    guides_at_formula(&ed).unwrap();
+    assert!(ed.undo());
+    assert!(!ed.proof_links()[0].broken, "undo of the break mends it");
+    guides_at_formula(&ed).unwrap();
+    assert!(ed.redo());
+    assert!(ed.proof_links()[0].broken);
+    guides_at_formula(&ed).unwrap();
+    assert!(ed.redo());
+    assert!(!ed.proof_links()[0].broken);
+    guides_at_formula(&ed).unwrap();
+}
+
+/// Test 9b: A chained link (§5.2 stage 5): a guide projected from a point of the first target
+/// follows it in the next round, and the second target follows that guide; nothing is refused.
+#[test]
+fn a_chained_link_follows_in_the_next_round() {
+    let Demo { mut ed, o, l, .. } = demo();
+    let g2 = ed
+        .add_proof_link(
+            LinkSource::Point(l.1),
+            S,
+            (DVec2::new(0.0, -8000.0), DVec2::X),
+            REACH,
+        )
+        .unwrap();
+    let x = at(&ed, g2.a).x;
+    let m = line(&mut ed, v(x, -7500.0), v(x, -5500.0));
+    ed.add_constraints("Collinear", &[Constraint::Collinear { a: g2.line, b: m.0 }])
+        .unwrap();
+    let before = bits(&ed);
+    ed.out.notice = None;
+    ed.set_opening_width(o, "1200").unwrap();
+    assert_eq!(ed.links_refused, 0, "{:?}", ed.out.notice);
+    assert!(ed.out.notice.is_none(), "{:?}", ed.out.notice);
+    guides_at_formula(&ed).unwrap();
+    assert!((at(&ed, l.1).x - 2600.0).abs() < 1e-6, "{}", at(&ed, l.1));
+    assert!((at(&ed, g2.a).x - 2600.0).abs() < 1e-6, "{}", at(&ed, g2.a));
+    for p in [m.1, m.2] {
+        assert!(
+            on_guide(&ed, g2, at(&ed, p)),
+            "the chained target didn't follow: {}",
+            at(&ed, p)
+        );
+    }
+    assert!(ed.links_unmet().is_empty());
+    assert!(ed.undo());
+    assert_eq!(bits(&ed), before);
+}
+
+/// Test 9c: A refusal and a failure in one commit are both told: one part's notice doesn't
+/// hide the other's.
+#[test]
+fn a_refusal_and_a_failure_are_both_told() {
+    let (Demo { mut ed, w, o, .. }, _) = held_demo();
+    let g2 = ed
+        .add_proof_link(
+            LinkSource::Jamb {
+                opening: o,
+                n: 0,
+                face: WallFace::Left,
+            },
+            S,
+            (DVec2::new(0.0, -8000.0), DVec2::X),
+            REACH,
+        )
+        .unwrap();
+    let x = at(&ed, g2.a).x;
+    let m = line(&mut ed, v(x, -7500.0), v(x, -5500.0));
+    ed.add_constraints("Collinear", &[Constraint::Collinear { a: g2.line, b: m.0 }])
+        .unwrap();
+    let c = ed.doc.wall(w).unwrap().centre;
+    let centre = ed.doc.path(c).unwrap().curves[0];
+    let EntityKind::Line { a, .. } = ed.doc.get(centre).unwrap().kind else {
+        panic!()
+    };
+    dim(
+        &mut ed,
+        Constraint::Distance {
+            a,
+            b: m.2,
+            value: 0.0,
+        },
+    );
+    ed.out.notice = None;
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(ed.links_refused > 0);
+    assert!(!ed.links_unmet().is_empty());
+    let notice = ed.out.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("can't follow") && notice.contains("tied to the plan"),
+        "{notice}"
+    );
+}
+
+/// Test 4c: The guard for the cid-0 gap: when a target's solve moves a guide (a merge relation
+/// on it, test 4b), the part is put back as it was and reported as unmet, not left solved
+/// against a moved guide.
+#[test]
+fn a_solve_that_moves_a_guide_is_put_back() {
+    let (mut ed, _, o) = plan();
+    let tilt = 1e-9f64;
+    let g = ed
+        .add_proof_link(
+            LinkSource::Jamb {
+                opening: o,
+                n: 1,
+                face: WallFace::Left,
+            },
+            S,
+            (TF.0, DVec2::new(tilt.cos(), tilt.sin())),
+            REACH,
+        )
+        .unwrap();
+    let (ga, gb) = (at(&ed, g.a), at(&ed, g.b));
+    let l = line(&mut ed, ga + v(0.0, 500.0), ga + (gb - ga) * 0.8);
+    ed.add_constraints("Collinear", &[Constraint::Collinear { a: g.line, b: l.0 }])
+        .unwrap();
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::Vertical { line: g.line })
+        .unwrap();
+    assert!(ed.commit("Vertical"));
+    let moved_before = ed.links_guides_moved;
+    let target = (at(&ed, l.1), at(&ed, l.2));
+    ed.out.notice = None;
+    ed.set_opening_width(o, "1200").unwrap();
+    assert!(
+        ed.links_guides_moved > moved_before,
+        "the case wasn't reached"
+    );
+    guides_at_formula(&ed).unwrap();
+    assert!(
+        same_bits(at(&ed, l.1), target.0) && same_bits(at(&ed, l.2), target.1),
+        "the target was left solved against a moved guide: {} {} from {} {}",
+        at(&ed, l.1),
+        at(&ed, l.2),
+        target.0,
+        target.1
+    );
+    assert!(!ed.links_unmet().is_empty());
+    let notice = ed.out.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("can't follow") && !notice.contains("cycle"),
+        "{notice}"
+    );
+}
+
 /// Test 8: An opening driven past its wall's room (a variable, which doesn't check room) has no
 /// jamb: its guide stays where it was and is marked broken; a width that fits mends it.
 #[test]
@@ -665,6 +998,53 @@ type Case = (
 
 /// How many links the cases made (so a run that makes none shows up).
 static LINKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many broken links the edits left, summed over edits (so a run that never breaks one
+/// shows up).
+static BROKE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A target in the property: its guide, the line on it and their Collinear, and a point held
+/// 50 from the guide with its distance.
+struct Target {
+    guide: GuideMade,
+    l: (EntityId, EntityId, EntityId),
+    collinear: ConstraintId,
+    held: Option<(EntityId, ConstraintId)>,
+}
+
+/// Every target follows its guide (its line on it, its held point 50 from it), or its
+/// relations are reported unmet (decision 1).
+fn targets_follow(ed: &Editor, targets: &[Target]) -> Result<(), String> {
+    for (i, t) in targets.iter().enumerate() {
+        if !t.guide.ids().iter().all(|id| ed.doc.contains(*id)) {
+            continue;
+        }
+        let unmet = |c: ConstraintId| ed.links_unmet().contains(&c);
+        if !unmet(t.collinear) {
+            for p in [t.l.1, t.l.2] {
+                if !on_guide(ed, t.guide, at(ed, p)) {
+                    return Err(format!("target {i}: {} is off its guide", at(ed, p)));
+                }
+            }
+        }
+        if let Some((p, d)) = t.held
+            && !unmet(d)
+        {
+            let now = drift_solver::measure(
+                &ed.doc,
+                &Constraint::PointLineDistance {
+                    point: p,
+                    line: t.guide.line,
+                    value: 0.0,
+                },
+            )
+            .unwrap_or(f64::NAN);
+            if (now - 50.0).abs() >= 1e-6 {
+                return Err(format!("target {i}: held {now} from its guide, not 50"));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A fixed case: two walls in an L, a door on each, links from both, every kind of edit.
 #[test]
@@ -678,10 +1058,21 @@ fn links_props_link_some() {
         net,
         vec![(0, 0, 0.5), (0, 1, 0.5)],
         vec![(0, 1, true, true), (1, 0, false, false)],
-        vec![(0, 0, 200.0), (1, 1, -120.0), (2, 2, 150.0), (0, 1, -50.0)],
+        vec![
+            (0, 0, 200.0),
+            (1, 1, -120.0),
+            (2, 2, 150.0),
+            (0, 1, -50.0),
+            (3, 0, 300.0),
+            (0, 0, 100.0),
+        ],
     )
     .unwrap();
     assert!(LINKED.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+    assert!(
+        BROKE.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+        "the case broke no link"
+    );
 }
 
 /// Place `tries` doors on the network, the same way in a linked and a bare editor.
@@ -733,6 +1124,8 @@ fn links_follow_edits(
     }
     // Targets in an elevation below the plan (the grid is within 0..4 m and ±60 mm).
     let below = DVec2::new(0.0, -10_000.0);
+    // Each target: its guide, its line and Collinear, and its held line and distance.
+    let mut targets: Vec<Target> = Vec::new();
     for (i, &(door, n, left, dimensioned)) in links.iter().enumerate() {
         let o = placed[door % placed.len()];
         let face = if left {
@@ -752,20 +1145,30 @@ fn links_follow_edits(
         let x = at(&ed, g.a).x;
         let y = below.y + 200.0 * i as f64;
         let l = line(&mut ed, v(x, y + 500.0), v(x, y + 2500.0));
-        ed.add_constraints("Collinear", &[Constraint::Collinear { a: g.line, b: l.0 }])
-            .map_err(|e| TestCaseError::fail(format!("collinear: {e}")))?;
+        let collinear = ed
+            .add_constraints("Collinear", &[Constraint::Collinear { a: g.line, b: l.0 }])
+            .map_err(|e| TestCaseError::fail(format!("collinear: {e}")))?[0];
+        let mut held = None;
         if dimensioned {
             let l2 = line(&mut ed, v(x + 50.0, y + 1000.0), v(x + 400.0, y + 1000.0));
-            ed.add_dimension(
-                Constraint::PointLineDistance {
-                    point: l2.1,
-                    line: g.line,
-                    value: 50.0,
-                },
-                None,
-            )
-            .map_err(|e| TestCaseError::fail(format!("distance: {e}")))?;
+            let d = ed
+                .add_dimension(
+                    Constraint::PointLineDistance {
+                        point: l2.1,
+                        line: g.line,
+                        value: 50.0,
+                    },
+                    None,
+                )
+                .map_err(|e| TestCaseError::fail(format!("distance: {e}")))?;
+            held = Some((l2.1, d));
         }
+        targets.push(Target {
+            guide: g,
+            l,
+            collinear,
+            held,
+        });
     }
     prop_assert_eq!(plan_state(&ed), plan_state(&bare), "after linking");
     let start = bits(&ed);
@@ -781,7 +1184,29 @@ fn links_follow_edits(
     for (k, &(kind, which, amount)) in edits.iter().enumerate() {
         let o = placed[which % placed.len()];
         let what = format!("edit {k} ({kind}, {which}, {amount})");
-        match kind % 3 {
+        match kind % 4 {
+            3 => {
+                // A width through a variable, which doesn't check room: wide enough, the
+                // jamb is gone and its guide breaks.
+                // (Made at the width it has, then widened: an opening's width is checked
+                // for room when it is set, not when its variable changes.)
+                let name = format!("w{k}");
+                let Some(now) = bare.doc.opening(o).map(|x| x.width) else {
+                    continue;
+                };
+                let text = format!("{}", 300.0 + amount.abs() * 20.0);
+                let mut done = Vec::new();
+                for e in [&mut ed, &mut bare] {
+                    let var = e
+                        .add_variable(&name, &format!("{now}"), drift_core::Kind::Length)
+                        .map_err(|x| TestCaseError::fail(format!("{what}: {x}")))?;
+                    // (An earlier drag may have left it without room as it is.)
+                    let set = e.set_opening_width(o, &name).is_ok();
+                    let widened = set && e.set_variable(var, &text).is_ok();
+                    done.push((set, widened));
+                }
+                prop_assert_eq!(done[0], done[1], "{}", what);
+            }
             0 => {
                 let text = format!("{}", 300.0 + amount.abs() * 3.0);
                 let a = ed.set_opening_width(o, &text);
@@ -808,6 +1233,11 @@ fn links_follow_edits(
             }
         }
         guides_at_formula(&ed).map_err(|e| TestCaseError::fail(format!("{what}: {e}")))?;
+        targets_follow(&ed, &targets).map_err(|e| TestCaseError::fail(format!("{what}: {e}")))?;
+        BROKE.fetch_add(
+            ed.proof_links().iter().filter(|l| l.broken).count(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         prop_assert_eq!(
             plan_state(&ed),
             plan_state(&bare),
@@ -827,7 +1257,7 @@ fn net_doors_links_edits() -> impl Strategy<Value = Case> {
         crate::walls_props::network(),
         prop::collection::vec((0usize..8, 0usize..6, 0.3f64..0.7), 1..4),
         prop::collection::vec((0usize..4, 0u8..2, any::<bool>(), any::<bool>()), 1..4),
-        prop::collection::vec((0u8..3, 0usize..16, -300.0f64..300.0), 1..6),
+        prop::collection::vec((0u8..4, 0usize..16, -300.0f64..300.0), 1..6),
     )
 }
 

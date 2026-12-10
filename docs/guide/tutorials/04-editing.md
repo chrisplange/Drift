@@ -156,6 +156,13 @@ Other ways to move:
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste. Paste lands under the pointer and goes
   straight into a move. Ctrl+Shift+V pastes in place. Copies keep their relations and
   dimensions, and the clipboard works between Drift windows.
+- A dimension set by a formula (`w`, `W/2`) is pasted or duplicated as its value, no longer
+  linked, as in SolidWorks: the copy is a dimension of its own. Mirror and the arrays keep
+  the formula, so their copies follow the original.
+- A wall's thickness, an opening's width or position and an offset's distance keep their
+  formula when this drawing's variables give the same size, as in the drawing it came
+  from. Otherwise (the variable is missing here, or has another value) the copy keeps the
+  size it had and drops the link, and Drift says which formulas it dropped.
 - Esc (or a right-click) during that move removes the copy again instead of leaving it
   stacked on the original; Redo brings it back. A click or Enter places it.
 

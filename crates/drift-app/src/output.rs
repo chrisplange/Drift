@@ -134,6 +134,18 @@ impl Space<'_> {
         self.page + (w - self.world) * self.k
     }
 
+    /// The window the view is seen through, in world coordinates (`None` with none).
+    fn world_window(&self) -> Option<Bounds> {
+        let back = |p: DVec2| self.world + (p - self.page) / self.k;
+        self.clip.map(|c| {
+            let (a, b) = (back(c.min), back(c.max));
+            Bounds {
+                min: a.min(b),
+                max: a.max(b),
+            }
+        })
+    }
+
     /// Whether `layer` is drawn: shown and printable, and not left out of the view.
     fn draws(&self, id: LayerId, layer: &drift_core::Layer) -> bool {
         layer.visible && layer.printable && !self.hidden.contains(&id)
@@ -666,7 +678,10 @@ fn fill(
                 angle: h.angle,
                 origin: h.origin,
             };
-            let hatching = drift_draft::hatch(region, pattern, &placement, None, HATCH_LIMIT);
+            // Only the part the view shows (#345): the limit counts what will be drawn, so
+            // a big hatch seen in part isn't a tint. The window still crops it (#258).
+            let hatching =
+                drift_draft::hatch(region, pattern, &placement, s.world_window(), HATCH_LIMIT);
             if hatching.truncated {
                 solid(on_paper(color, LIGHT_FILL), d);
                 return;
@@ -2069,6 +2084,55 @@ mod tests {
             .filter(|i| i.pen.line_type == LineType::Dashed && i.pen.width == HAIRLINE)
             .cloned()
             .collect()
+    }
+
+    /// A hatch far too big to hatch whole, seen in part by a view, prints its lines where
+    /// the view shows it, not a light tint (#345).
+    #[test]
+    fn a_big_hatch_seen_in_part_prints_its_lines() {
+        let mut doc = Document::new();
+        let slab = doc.add_layer(Layer::new("Slab"));
+        // 2 km square: ANSI31 at 3.175 apart needs some 890,000 lines for all of it.
+        let k = 2_000_000.0;
+        let c = [[0.0, 0.0], [k, 0.0], [k, k], [0.0, k]];
+        let edges: Vec<EntityId> = (0..4)
+            .map(|i| line(&mut doc, c[i], c[(i + 1) % 4], slab))
+            .collect();
+        let mut hatch = drift_core::Hatch::new("ANSI31");
+        hatch.model = true;
+        doc.add_fill(Fill::new(
+            edges,
+            DVec2::new(10.0, 10.0),
+            FillKind::Hatch(hatch),
+        ));
+        // A view of a 200 mm corner of it.
+        let corner = Bounds {
+            min: DVec2::new(-20.0, -20.0),
+            max: DVec2::new(180.0, 180.0),
+        };
+        let id = doc.add_view(View::new("Corner", corner, 1.0));
+        let mut sheet = Sheet::new("S-1");
+        sheet
+            .viewports
+            .push(Viewport::new(id, DVec2::new(200.0, 150.0)));
+        doc.add_sheet(sheet.clone());
+        let views = doc.placed_views(&sheet);
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let d = sheet_drawing(&mut ed, &patterns, &painter(), &sheet, &views, (1, 1));
+        // (The fill on a layer of its own, apart from the slab's outline.)
+        let (_, f) = ed.doc.fills().next().unwrap();
+        let layer = ed.doc.layer(f.layer).unwrap().name.clone();
+        assert_ne!(layer, "Slab");
+        let lines = on(&d, &layer)
+            .filter(|i| matches!(i.prim, Prim::Line(..)))
+            .count();
+        let tints = on(&d, &layer)
+            .filter(|i| matches!(i.prim, Prim::Fill { .. }))
+            .count();
+        assert_eq!(tints, 0, "no tint for the hatch");
+        // About 180·√2 / 3.175 ≈ 80 lines cross the 180 mm square in the corner.
+        assert!((40..400).contains(&lines), "{lines} lines");
     }
 
     #[test]

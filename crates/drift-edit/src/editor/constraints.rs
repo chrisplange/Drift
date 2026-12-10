@@ -1746,10 +1746,13 @@ impl Editor {
     }
 
     /// The relations and the dimensions on the selection: on its curves, their points, and
-    /// picked midpoints (so also those holding it to geometry that isn't picked).
+    /// picked midpoints (so also those holding it to geometry that isn't picked). A wall
+    /// picked by a click is its segment clicked (see
+    /// [`constraint_picks`](Self::constraint_picks)).
     pub fn selection_constraints(&self) -> (Vec<ConstraintId>, Vec<ConstraintId>) {
-        let mut on = self.doc.defining_points(self.selection.iter().copied());
-        on.extend(self.selection.iter().copied());
+        let picks = self.constraint_picks();
+        let mut on = self.doc.defining_points(picks.iter().copied());
+        on.extend(picks.iter().copied());
         on.extend(self.selected_midpoints.iter().copied());
         if on.is_empty() {
             return (Vec::new(), Vec::new());

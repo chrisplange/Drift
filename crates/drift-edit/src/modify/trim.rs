@@ -259,6 +259,14 @@ impl Editor {
             .collect()
     }
 
+    /// Whether a curve is one that cutting or extending `id` passes over: what walls make
+    /// (faces, ends, openings), when `id` is a wall's centreline. That ends on the other
+    /// wall's centreline instead, where the walls make a tee.
+    fn made_by_walls_skipped(&self, id: EntityId) -> impl Fn(EntityId) -> bool + '_ {
+        let centre = self.build_at(id).is_some_and(|h| h.centre().is_some());
+        move |other| centre && self.build_at(other).is_some_and(|h| h.generated())
+    }
+
     fn curve_shape(&self, id: EntityId) -> Option<Shape> {
         self.doc
             .get(id)
@@ -296,10 +304,12 @@ impl Editor {
         bounds.include(bounds.max + DVec2::splat(tol));
         let mut cuts: Vec<Cut> = Vec::new();
         let scope = self.edit_scope();
+        let made = self.made_by_walls_skipped(id);
         for other in self.index.query(bounds) {
             if other == id
                 || against.is_some_and(|s| !s.contains(&self.doc, other))
                 || scope.as_ref().is_some_and(|s| !s.contains(&other))
+                || made(other)
             {
                 continue;
             }
@@ -444,6 +454,10 @@ impl Editor {
         self.refuse_outside(&[id])?;
         self.refuse_owned(&[id], crate::walls::Op::Cut)?;
         let (lo, hi) = self.trim_span_against(id, click, against.as_deref())?;
+        // A cut through a wall's opening is refused (one on the piece that goes goes with it).
+        for cut in [lo, hi].into_iter().flatten() {
+            self.refuse_opening_cut(id, cut.at, cut.at)?;
+        }
         let cutting = against
             .as_deref()
             .is_some_and(|s| s.contains(&self.doc, id));
@@ -1042,10 +1056,12 @@ impl Editor {
         // (Every curve, not the index's near ones: an extension can reach any distance. Only
         // those of a group or block open for editing.)
         let scope = self.edit_scope();
+        let made = self.made_by_walls_skipped(id);
         for (other, _) in self.doc.iter() {
             if other == id
                 || against.is_some_and(|s| !s.contains(&self.doc, other))
                 || scope.as_ref().is_some_and(|s| !s.contains(&other))
+                || made(other)
             {
                 continue;
             }
@@ -1151,6 +1167,7 @@ impl Editor {
         if near_end {
             return Err(invalid("that's an end already"));
         }
+        self.refuse_opening_cut(id, p, p)?;
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         let before = self.constraint_state();
         self.doc.begin();

@@ -319,7 +319,10 @@ fn smoke_guide_light_pick_remove() {
         "the source lights its guide"
     );
     right_click(&mut h, at_mid);
-    h.get_by_label("Remove guide").click();
+    // (The Inspector has a Remove guide too: the menu's is the one in the popup, last.)
+    let n = h.query_all_by_label("Remove guide").count();
+    assert_eq!(n, 2, "the menu's and the Inspector's");
+    h.query_all_by_label("Remove guide").last().unwrap().click();
     h.run();
     assert_eq!(live(&h), 0, "removed");
     assert_eq!(status(&h), "Removed guide");
@@ -416,8 +419,133 @@ fn smoke_project_unmet_notice() {
     assert!((at(&h, g.a).x - 50.0).abs() < 1e-6, "the guide moved");
     assert!(status(&h).contains("can't follow"), "{}", status(&h));
     assert!(
-        h.query_by_label_contains("Linked drawing held").is_some(),
+        h.query_by_label_contains("Linked view held").is_some(),
         "the unmet pill"
     );
     save_png("drift_smoke_project_unmet.png", &mut h);
+}
+
+/// F. Backspace while picking takes back the last guide and nothing else: geometry picked
+/// before the tool was started isn't deleted with it (review). One Backspace, one undo step.
+#[test]
+fn smoke_backspace_in_pick_keeps_the_picked_geometry() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, SKETCH_MIN, SKETCH_MAX);
+    let before = ids(&h);
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, DVec2::new(10.0, 10.0));
+    click_world(&mut h, DVec2::new(40.0, 10.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let line = curves(&h, &added(&h, &before))[0];
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    assert!(h.state().drawing.editor.selection.contains(&line), "picked");
+    palette(&mut h, "Project");
+    click_world(&mut h, DVec2::new(0.0, -10.0));
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    click_world(&mut h, DVec2::new(0.1, -50.0));
+    click_world(&mut h, DVec2::new(40.0, 10.0));
+    assert_eq!(live(&h), 1, "{}", status(&h));
+    h.key_press(Key::Backspace);
+    h.run();
+    assert_eq!(live(&h), 0, "the guide taken back");
+    assert!(
+        h.state().drawing.editor.doc.contains(line),
+        "the picked line wasn't deleted too"
+    );
+    undo(&mut h);
+    assert_eq!(live(&h), 1, "one undo brings the guide back");
+    assert!(h.state().drawing.editor.doc.contains(line));
+}
+
+/// G. Right-click and Enter never throw the frame away (review): placing from two points, a
+/// right-click steps back to aiming, the tool still in hand; Enter while picking aims anew;
+/// Add guides then Finish on the bar goes back to Select. The bar's buttons act only in
+/// their stage.
+#[test]
+fn smoke_project_right_click_and_finish() {
+    use egui_kittest::kittest::NodeT as _;
+    let Some(mut h) = harness() else { return };
+    let (_, _) = sketch_and_guide(&mut h);
+    palette(&mut h, "Project");
+    click_world(&mut h, DVec2::new(0.0, -10.0));
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    assert_eq!(h.state().tool.stage(), Some("place"));
+    let rotate = h.get_by_label("Rotate 90°");
+    assert!(
+        !rotate.accesskit_node().is_disabled(),
+        "Rotate acts placing"
+    );
+    assert!(
+        h.get_by_label("Finish").accesskit_node().is_disabled(),
+        "Finish doesn't act placing"
+    );
+    let at_place = screen(&h, DVec2::new(0.1, -60.0));
+    right_click(&mut h, at_place);
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    assert_eq!(h.state().tool.stage(), Some("aim"), "a step back");
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    click_world(&mut h, DVec2::new(0.1, -60.0));
+    assert_eq!(h.state().tool.stage(), Some("pick"));
+    assert!(h.get_by_label("Rotate 90°").accesskit_node().is_disabled());
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    assert_eq!(h.state().tool.stage(), Some("aim"));
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    // Add guides from a guide's menu, then Finish: back to Select.
+    let g = guide(&h, 0);
+    let world = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let mid = screen(&h, world);
+    h.hover_at(mid);
+    h.run();
+    click_world(&mut h, world);
+    right_click(&mut h, mid);
+    h.get_by_label("Add guides").click();
+    h.run();
+    assert_eq!(h.state().tool.stage(), Some("pick"));
+    h.get_by_label("Finish").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select, "done");
+}
+
+/// H. A picked guide shows in the Inspector (what it is projected from, its status, Zoom to
+/// source and Remove guide), and Delete removes it as Remove guide does (review).
+#[test]
+fn smoke_picked_guide_inspector_and_delete() {
+    let Some(mut h) = harness() else { return };
+    let (line, _) = sketch_and_guide(&mut h);
+    let g = guide(&h, 0);
+    let mid = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let at_mid = screen(&h, mid);
+    h.hover_at(at_mid);
+    h.run();
+    click_world(&mut h, mid);
+    assert_eq!(h.state().drawing.picked_guides, [0].into(), "picked");
+    assert!(
+        h.query_by_label("Projected from").is_some(),
+        "the Inspector"
+    );
+    assert!(h.query_by_label("Following its source").is_some());
+    assert!(h.query_by_label("Zoom to source").is_some());
+    assert!(h.query_by_label("Nothing selected").is_none());
+    save_png("drift_smoke_guide_inspector.png", &mut h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(live(&h), 0, "removed");
+    assert!(
+        h.state().drawing.editor.doc.contains(line),
+        "its source stays"
+    );
+    undo(&mut h);
+    assert_eq!(live(&h), 1, "back");
 }

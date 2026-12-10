@@ -25,8 +25,9 @@ use drift_core::{Annotation, CornerKey, Layer, LayerId, OpeningId, Station, Wall
 
 use super::*;
 
-/// The name of the locked layer guides are made on.
-pub const GUIDES_LAYER: &str = "Guides";
+/// The name the locked layer guides are made on is given. The layer is known by its id
+/// ([`Editor::guides_layer`]), never by this name: a user's own layer called this is theirs.
+pub const GUIDES_LAYER: &str = "Projection guides";
 
 /// What a guide follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,7 +272,7 @@ impl Editor {
         }
         let first = self.links.len();
         self.doc.begin();
-        let layer = self.guides_layer();
+        let layer = self.guides_layer_for_new();
         for (source, (pa, pb)) in sources.iter().zip(ends) {
             let a = self.doc.add_point(pa);
             let b = self.doc.add_point(pb);
@@ -318,18 +319,24 @@ impl Editor {
     }
 
     /// The locked layer guides go on (made, inside the open transaction, if there is none).
-    fn guides_layer(&mut self) -> LayerId {
-        if let Some((id, _)) = self
-            .doc
-            .layers()
-            .find(|(_, l)| l.name == GUIDES_LAYER && l.locked)
-        {
+    /// Only a layer this editor made for guides is used, never one found by its name.
+    fn guides_layer_for_new(&mut self) -> LayerId {
+        if let Some(id) = self.guides_layer() {
             return id;
         }
-        self.doc.add_layer(Layer {
+        let id = self.doc.add_layer(Layer {
             locked: true,
             ..Layer::new(GUIDES_LAYER)
-        })
+        });
+        self.guides_layer_id = Some(id);
+        id
+    }
+
+    /// The layer this editor makes guides on, if it is in the drawing: kept out of the Layers
+    /// panel and the layer pickers, so it can't be unlocked or drawn on.
+    pub fn guides_layer(&self) -> Option<LayerId> {
+        self.guides_layer_id
+            .filter(|id| self.doc.layer(*id).is_some())
     }
 
     /// Where a link's source is now, or None if it is gone.
@@ -405,16 +412,37 @@ impl Editor {
     }
 
     /// What a target part must never hold (the critique's F): anything of a wall (its
-    /// centreline, what it and its openings made). A part holding one would let the target's
-    /// solve move the plan. (A link's source point is refused only in the part that holds
-    /// that link's own guide, a cycle: see [`Self::feeds_itself`]. A part holding the source
-    /// of another link is a chain, and that link follows in the next round, §5.2 stage 5.)
+    /// centreline, what it and its openings made, and offsets of those). A part holding one
+    /// would let the target's solve move the plan. (A link's source point is refused only in
+    /// the part that holds that link's own guide, a cycle: see [`Self::feeds_itself`]. A
+    /// part holding the source of another link is a chain, and that link follows in the next
+    /// round, §5.2 stage 5.) An offset of the user's own curves isn't plan: an offset drawn
+    /// in the linked view (a ceiling from its floor) is part of the view.
     fn plan_entities(&self) -> HashSet<EntityId> {
-        let mut out: HashSet<EntityId> = self.doc.generated_entities();
+        let mut out: HashSet<EntityId> = self
+            .doc
+            .walls()
+            .flat_map(|(_, w)| w.made.entities())
+            .chain(self.doc.openings().flat_map(|(_, o)| o.made.entities()))
+            .collect();
         for (_, w) in self.doc.walls() {
             if let Some(path) = self.doc.path(w.centre) {
                 out.extend(path.curves.iter().copied());
                 out.extend(self.doc.defining_points(path.curves.iter().copied()));
+            }
+        }
+        // Offsets of the plan are plan too (and offsets of those).
+        loop {
+            let mut grew = false;
+            for (_, o) in self.doc.offsets() {
+                if o.source.iter().any(|c| out.contains(c)) {
+                    for e in o.made.entities() {
+                        grew |= out.insert(e);
+                    }
+                }
+            }
+            if !grew {
+                break;
             }
         }
         out
@@ -435,8 +463,9 @@ impl Editor {
     /// walls and offsets have followed: follow the links, solve only the parts that the
     /// moved guides hold, each judged against its own start, and again for links fed by those
     /// parts, until no guide moves. Never rolls back: a part that can't follow is put back
-    /// as it was and its unmet relations reported (decision 1).
-    pub(super) fn follow_links_staged(&mut self) {
+    /// as it was and its unmet relations reported (decision 1). Returns what to tell, once
+    /// the held relations are pruned ([`Self::tell_links`]).
+    pub(super) fn follow_links_staged(&mut self) -> LinksTold {
         let rounds = self.links.len();
         let was_broken: Vec<bool> = self.links.iter().map(|l| l.broken).collect();
         // (Every failure is told: a later part's doesn't hide an earlier one's.)
@@ -526,7 +555,6 @@ impl Editor {
                 self.follow_offsets();
             }
         }
-        let mut told = Vec::new();
         // Guides whose source this edit took away (§6: the notice gives the number).
         let broke = self
             .links
@@ -536,32 +564,71 @@ impl Editor {
                 l.broken && !was && l.guide.ids().iter().all(|id| self.doc.contains(*id))
             })
             .count();
-        if broke > 0 {
-            told.push(if broke == 1 {
+        LinksTold {
+            broke,
+            held: held_now,
+            refused,
+            cycle,
+        }
+    }
+
+    /// Tell what a commit's link stages did, after [`Self::prune_links_unmet`]: the held
+    /// count is the one the status bar's pill shows.
+    pub(super) fn tell_links(&mut self, t: LinksTold) {
+        let mut told = Vec::new();
+        if t.broke > 0 {
+            told.push(if t.broke == 1 {
                 "1 guide broken: its source is gone".to_owned()
             } else {
-                format!("{broke} guides broken: their sources are gone")
+                format!("{} guides broken: their sources are gone", t.broke)
             });
         }
-        if held_now {
+        let unmet = self.links_unmet.len();
+        if t.held && unmet > 0 {
             told.push(format!(
-                "A linked drawing can't follow: {} relations unmet",
-                self.links_unmet.len()
+                "A linked view can't follow: {unmet} relation{} unmet",
+                if unmet == 1 { "" } else { "s" }
             ));
         }
-        if refused > 0 {
+        if t.refused > 0 {
             told.push(format!(
-                "{refused} linked drawing{} tied to the plan {} guides come from: not solved",
-                if refused == 1 { " is" } else { "s are" },
-                if refused == 1 { "its" } else { "their" }
+                "{} linked view{} tied to the plan {} guides come from: not solved",
+                t.refused,
+                if t.refused == 1 { " is" } else { "s are" },
+                if t.refused == 1 { "its" } else { "their" }
             ));
         }
-        if cycle {
+        if t.cycle {
             told.push("Links go round in a cycle: some guides are stale".into());
         }
         if !told.is_empty() {
             self.out.notice = Some(told.join(". "));
         }
+    }
+
+    /// Whether every one of `conflicts` lies in a part held by guides that can't follow (the
+    /// held pill then says it all; a second "conflicting" pill would count the same thing).
+    pub fn conflicts_all_held(&self, conflicts: &[ConstraintId]) -> bool {
+        if self.links_unmet.is_empty() || conflicts.is_empty() {
+            return false;
+        }
+        let lowering = self.lowering();
+        let seeds: Vec<EntityId> = self
+            .links_unmet
+            .iter()
+            .filter_map(|c| self.doc.constraint(*c))
+            .flat_map(|c| c.entities().collect::<Vec<_>>())
+            .collect();
+        let held: HashSet<EntityId> =
+            drift_solver::connected_parts_with(&self.doc, seeds, lowering.as_deref())
+                .into_iter()
+                .flatten()
+                .collect();
+        conflicts.iter().all(|c| {
+            self.doc
+                .constraint(*c)
+                .is_some_and(|k| k.entities().any(|e| held.contains(&e)))
+        })
     }
 
     /// At the end of a commit that stands: drop the held relations that are met now (the edit
@@ -672,6 +739,14 @@ impl Editor {
                 .collect(),
         ))
     }
+}
+
+/// What a commit's link stages found, to tell once the held relations are pruned.
+pub(super) struct LinksTold {
+    broke: usize,
+    held: bool,
+    refused: usize,
+    cycle: bool,
 }
 
 /// How far off a relation may be and still count as met, when the proof looks for unmet ones
@@ -828,16 +903,34 @@ impl Editor {
     /// Take link `i`'s guide out as one undo step ("Remove guide"): relations drawn on it go
     /// with it (decision 5). The link stays, without its guide, so undo brings both back.
     pub fn remove_guide(&mut self, i: usize) -> bool {
-        let Some(l) = self.links.get(i) else {
-            return false;
-        };
-        let ids = l.guide.ids();
-        if !ids.iter().all(|id| self.doc.contains(*id)) {
-            return false;
+        self.remove_guides(&[i]) == 1
+    }
+
+    /// Take the guides of links `of` out as one undo step ("Remove guide"), with the
+    /// relations drawn on them. Returns how many went (0: none was live, or the edit failed).
+    pub fn remove_guides(&mut self, of: &[usize]) -> usize {
+        let ids: Vec<EntityId> = of
+            .iter()
+            .filter_map(|i| self.links.get(*i))
+            .map(|l| l.guide.ids())
+            .filter(|ids| ids.iter().all(|id| self.doc.contains(*id)))
+            .flatten()
+            .collect();
+        if ids.is_empty() {
+            return 0;
         }
+        let n = ids.len() / 3;
         self.doc.begin();
         self.doc.delete(ids);
-        self.commit("Remove guide")
+        if self.commit(if n == 1 {
+            "Remove guide"
+        } else {
+            "Remove guides"
+        }) {
+            n
+        } else {
+            0
+        }
     }
 
     /// The span of the source's points along `start`'s frame (guides and points on no curve

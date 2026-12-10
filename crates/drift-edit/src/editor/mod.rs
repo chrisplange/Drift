@@ -455,6 +455,8 @@ pub struct Editor {
     /// How many target solves moved a guide and were put back (for the tests: the cid-0 gap
     /// slice 1 closes).
     pub(crate) links_guides_moved: usize,
+    /// The locked layer this editor made for guides (see [`Editor::guides_layer`]).
+    pub(crate) guides_layer_id: Option<drift_core::LayerId>,
 }
 
 /// Walls' face relations lowered onto their centrelines (None: there are none), and the

@@ -1288,9 +1288,11 @@ impl DriftApp {
         } else {
             ed.doc.layer(first).map_or("?".into(), |l| l.name.clone())
         };
+        let hidden = ed.guides_layer();
         let layers: Vec<(drift_core::LayerId, String)> = ed
             .doc
             .layers()
+            .filter(|(id, _)| Some(*id) != hidden)
             .map(|(id, l)| (id, l.name.clone()))
             .collect();
         let mut target = None;
@@ -1387,6 +1389,7 @@ impl DriftApp {
         self.block_edit_banner(ui);
         self.walls_from_lines_report(ui);
         if self.fill_tool_inspector(ui)
+            || self.guide_inspector(ui)
             || self.opening_inspector(ui)
             || self.wall_inspector(ui)
             || self.offset_inspector(ui)
@@ -1461,10 +1464,13 @@ impl DriftApp {
                 };
                 theme::hint(ui, hint);
                 theme::section(ui, "Sketch");
-                self.drawing.layer_counts.update(&self.drawing.editor.doc);
+                self.drawing
+                    .layer_counts
+                    .update(&self.drawing.editor.doc, ed.guides_layer());
                 let curves = self.drawing.layer_counts.total;
                 let relations = ed.doc.constraint_count();
-                let layers = ed.doc.layers().count();
+                // (The guides' own layer isn't the user's: it isn't counted.)
+                let layers = self.drawing.layer_counts.layers.len();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ((ui.available_width() - 12.0) / 3.0).floor().max(40.0);
@@ -2167,7 +2173,13 @@ impl DriftApp {
                     if !self.drawing.editor.doc.is_empty() {
                         let analysis = self.drawing.editor.analysis();
                         let dark = ui.visuals().dark_mode;
-                        let conflicting = !analysis.converged;
+                        // (Conflicts that all come from a linked view held by its guides
+                        // are told by the held pill alone: one cause, one pill.)
+                        let conflicting = !analysis.converged
+                            && !self
+                                .drawing
+                                .editor
+                                .conflicts_all_held(&analysis.conflicts);
                         let (text, color) = if conflicting {
                             (
                                 format!("{} conflicting", analysis.conflicts.len()),

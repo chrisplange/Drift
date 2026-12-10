@@ -293,9 +293,11 @@ impl DriftApp {
         let mixed = curves
             .iter()
             .any(|id| ed.doc.get(*id).is_some_and(|e| e.layer != layer_id));
+        let hidden = ed.guides_layer();
         let layers: Vec<(drift_core::LayerId, String)> = ed
             .doc
             .layers()
+            .filter(|(id, _)| Some(*id) != hidden)
             .map(|(id, l)| (id, l.name.clone()))
             .collect();
 
@@ -950,16 +952,8 @@ impl DriftApp {
             let title = if broken { "Guide (broken)" } else { "Guide" };
             ui.label(egui::RichText::new(title).small().weak());
             if ui
-                .button("Remove guide")
-                .on_hover_text("Delete this guide and the relations drawn on it")
-                .clicked()
-            {
-                self.remove_picked_guide(i, now);
-                ui.close();
-            }
-            if ui
-                .add_enabled(!broken, egui::Button::new("Go to source"))
-                .on_hover_text("Frame the point or jamb this guide is projected from")
+                .add_enabled(!broken, egui::Button::new("Zoom to source"))
+                .on_hover_text("Zoom to the point or jamb this guide is projected from")
                 .clicked()
             {
                 self.go_to_guide_source(i, now);
@@ -967,10 +961,20 @@ impl DriftApp {
             }
             if ui
                 .button("Add guides")
-                .on_hover_text("Project more points into this guide's linked drawing")
+                .on_hover_text("Project more points into this guide's linked view")
                 .clicked()
             {
                 self.start_add_guides(i);
+                ui.close();
+            }
+            ui.separator();
+            // (Destructive last, as Delete is in the canvas menu.)
+            if ui
+                .button("Remove guide")
+                .on_hover_text("Delete this guide and the relations drawn on it")
+                .clicked()
+            {
+                self.remove_picked_guide(i, now);
                 ui.close();
             }
             ui.separator();
@@ -1057,7 +1061,7 @@ impl DriftApp {
                 if ui
                     .button("Draw linked view")
                     .on_hover_text(
-                        "Place the linked drawing, then pick the points and jambs to project",
+                        "Place the linked view, then click the points and jambs to add guides",
                     )
                     .clicked()
                 {

@@ -151,7 +151,11 @@ impl DriftApp {
         // chained arc: Space steps tangent, reverse tangent, free (#500).
         // Placing a block: Space steps through its types.
         let space_claimed = claimed(Key::Space, ToolKey::Space);
-        claimed(Key::Backspace, ToolKey::Backspace);
+        // (Taken by the tool, Backspace is used up: the Project tool's taking a guide back
+        // isn't a Delete of what is picked too.)
+        if claimed(Key::Backspace, ToolKey::Backspace) {
+            ctx.input_mut(|i| i.consume_key(EguiModifiers::NONE, Key::Backspace));
+        }
         if space_claimed && self.tool.kind() == ToolKind::Block {
             let now = ctx.input(|i| i.time);
             self.placing_type_stepped(now);
@@ -507,6 +511,10 @@ impl DriftApp {
     pub(crate) fn delete_picked(&mut self) {
         // On a sheet: its own picked annotation.
         if self.drawing.view.sheet_preview && self.delete_picked_on_sheet() {
+            return;
+        }
+        // Picked guides (and nothing else): Remove guide.
+        if !self.drawing.view.sheet_preview && self.delete_picked_guides() {
             return;
         }
         if let Some((id, k)) = self.drawing.selected_leader.take()

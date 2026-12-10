@@ -1397,3 +1397,42 @@ fn perf_links_100_guides() {
     );
     guides_at_formula(&ed).unwrap();
 }
+
+/// Review: a guide of a view that can't follow keeps its own look (a continuous teal line),
+/// not the conflict red that would make it look like a broken guide; the toast counts the
+/// held relations as the status bar's pill does; and the generic conflicts are all the held
+/// view's (so the status bar shows one pill for them).
+#[test]
+fn a_held_guide_keeps_its_look_and_one_count() {
+    let (
+        Demo {
+            mut ed, o, guide, ..
+        },
+        _,
+    ) = held_demo();
+    ed.out.notice = None;
+    ed.set_opening_width(o, "1200").unwrap();
+    let unmet = ed.links_unmet().len();
+    assert!(unmet > 0);
+    let notice = ed.out.notice.clone().unwrap_or_default();
+    let want = if unmet == 1 {
+        "1 relation unmet".to_owned()
+    } else {
+        format!("{unmet} relations unmet")
+    };
+    assert!(notice.contains(&want), "{notice} / {unmet}");
+    let conflicts = ed.analysis().conflicts.clone();
+    assert!(ed.conflicts_all_held(&conflicts), "{conflicts:?}");
+    for status_colors in [true, false] {
+        let item = ed
+            .items_tagged(status_colors, true)
+            .into_iter()
+            .find(|t| t.entity == Some(guide.line))
+            .expect("the guide is drawn")
+            .item;
+        assert_eq!(item.kind, LineKind::Solid);
+        assert_ne!(item.dof, drift_core::DofState::Over, "not in conflict red");
+        assert_eq!(item.color, Some(guide_rgb(true)));
+        assert_eq!(item.line_type, drift_core::LineType::Continuous);
+    }
+}

@@ -34,8 +34,14 @@ enum Stage {
         turn: u8,
         extent: Option<PlanExtent>,
     },
-    /// Picking sources; `made` are the links made so far, last last.
-    Pick { f: LinkFrame, made: Vec<usize> },
+    /// Picking sources; `made` are the links made so far, last last (an undone one stays
+    /// listed: a redo brings it back). `handed`: the frame came from the app (a mark's Draw
+    /// linked view, a guide's Add guides), so Finish ends the tool rather than aiming anew.
+    Pick {
+        f: LinkFrame,
+        made: Vec<usize>,
+        handed: bool,
+    },
 }
 
 /// What the pointer is over while picking sources.
@@ -45,6 +51,8 @@ struct Hovered {
     sources: Vec<(LinkSource, DVec2)>,
     /// A guide under the pointer (its link).
     guide: Option<usize>,
+    /// Sources under the pointer that have a guide in this view already.
+    taken: Vec<LinkSource>,
     /// Why nothing is offered, for the hint.
     note: Option<&'static str>,
 }
@@ -53,6 +61,9 @@ pub struct ProjectTool {
     stage: Stage,
     hover: Option<Pointer>,
     picked: Hovered,
+    /// The sources the last click made guides from: while the pointer stays on them, the
+    /// hint doesn't say they have a guide already (it was just made).
+    quiet: Vec<LinkSource>,
 }
 
 impl Default for ProjectTool {
@@ -64,6 +75,7 @@ impl Default for ProjectTool {
             },
             hover: None,
             picked: Hovered::default(),
+            quiet: Vec::new(),
         }
     }
 }
@@ -96,6 +108,7 @@ impl ProjectTool {
             self.stage = Stage::Pick {
                 f: l.frame(),
                 made: Vec::new(),
+                handed: true,
             };
             self.picked = Hovered::default();
             ed.project_from = None;
@@ -210,7 +223,10 @@ impl ProjectTool {
         if let Some(id) = point {
             match ed.point_source(id) {
                 Some(s) => out.sources = ed.source_pos(s).map(|at| (s, at)).into_iter().collect(),
-                None => out.note = Some("Wall corners can't be projected yet: pick a jamb"),
+                None => {
+                    out.note =
+                        Some("Wall corners can't be projected: pick a door jamb or a sketch point")
+                }
             }
         } else if let Some(id) = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| !is_guide(id))
             && let Some(o) = ed.opening_of(id)
@@ -221,13 +237,85 @@ impl ProjectTool {
                 .and_then(|id| ed.guide_link(id));
         }
         // A source that has a guide in this frame already offers nothing.
-        let had = !out.sources.is_empty();
-        out.sources.retain(|(s, _)| {
-            !ed.live_links()
+        let has_guide = |s: &LinkSource| {
+            ed.live_links()
                 .any(|(_, l)| l.source == *s && l.frame().same(f))
-        });
-        if had && out.sources.is_empty() {
-            out.note = Some("Already has a guide");
+        };
+        out.taken = out
+            .sources
+            .iter()
+            .map(|(s, _)| *s)
+            .filter(|s| has_guide(s))
+            .collect();
+        out.sources.retain(|(s, _)| !has_guide(s));
+        if out.sources.is_empty() && !out.taken.is_empty() {
+            out.note = Some(if out.taken.len() > 1 {
+                "These jambs already have guides in this view"
+            } else {
+                "This point already has a guide in this view"
+            });
+        }
+        out
+    }
+
+    /// What is under the pointer while picking, with the note on sources just made quiet.
+    fn rehover(&mut self, ed: &Editor, f: &LinkFrame, p: &Pointer) {
+        self.picked = Self::hovered_sources(ed, f, p);
+        // (Quiet until the pointer is over another source: passing over empty canvas
+        // on the way doesn't make the guide just made read as an error.)
+        let over_quiet = !self.picked.taken.is_empty()
+            && self.picked.sources.is_empty()
+            && self.picked.taken.iter().all(|s| self.quiet.contains(s));
+        if over_quiet {
+            self.picked.note = None;
+        } else if !self.picked.sources.is_empty() || !self.picked.taken.is_empty() {
+            self.quiet.clear();
+        }
+    }
+
+    /// The linked view's frame as lines (decision 3): its baseline, the projection lines
+    /// from the plan's ends to it, and the band the guides fill. Drawn while placing and
+    /// for the whole of picking, so the view stays readable.
+    fn frame_lines(f: &LinkFrame, extent: Option<&PlanExtent>) -> Vec<SketchItem> {
+        let mut out = Vec::new();
+        let Some(x) = extent else {
+            out.push(preview_vertex(f.t_origin));
+            return out;
+        };
+        let across = f.v.perp();
+        let (fa, fb) = (f.foot(x.first), f.foot(x.last));
+        let pad = 0.05 * fa.distance(fb).max(1e-9);
+        let along = if fa.distance(fb) > 1e-9 {
+            (fb - fa).normalize()
+        } else {
+            f.v
+        };
+        out.push(
+            preview(Shape::Line {
+                a: fa - along * pad,
+                b: fb + along * pad,
+            })
+            .with_kind(LineKind::Center),
+        );
+        for (from, to) in [(x.first, fa), (x.last, fb)] {
+            if from.distance(to) > 1e-9 {
+                out.push(preview(Shape::Line { a: from, b: to }).with_kind(LineKind::Center));
+            }
+        }
+        let corners = [
+            fa + across * f.reach[0],
+            fb + across * f.reach[0],
+            fb + across * f.reach[1],
+            fa + across * f.reach[1],
+        ];
+        for k in 0..4 {
+            out.push(
+                preview(Shape::Line {
+                    a: corners[k],
+                    b: corners[(k + 1) % 4],
+                })
+                .with_kind(LineKind::Construction),
+            );
         }
         out
     }
@@ -241,14 +329,20 @@ impl Tool for ProjectTool {
     fn hint(&self) -> String {
         match &self.stage {
             Stage::Aim { first: None, .. } => {
-                "Pick the first point of the direction, or click a guide to add to its view".into()
+                "Click the start of the view line, or a guide to add to its view".into()
             }
-            Stage::Aim { .. } => "Pick the second point · X / Y: along an axis".into(),
-            Stage::Place { .. } => "Click where the linked drawing goes · R: turn 90°".into(),
+            Stage::Aim { .. } => "Click the end of the view line · the tick shows which way it \
+                                  looks · X / Y: lock to an axis"
+                .into(),
+            Stage::Place { from_mark, .. } => format!(
+                "Click to place the linked view (snaps square to the plan) · R: rotate 90° · \
+                 Esc: {}",
+                if *from_mark { "cancel" } else { "back" }
+            ),
             Stage::Pick { .. } => match self.picked.note {
                 Some(note) => note.into(),
-                None => "Pick points, line ends or jambs to project · Backspace: take back the \
-                         last · Enter: done"
+                None => "Click points, line ends or door jambs to add guides · Backspace: undo \
+                         last guide · Enter: finish"
                     .into(),
             },
         }
@@ -318,11 +412,17 @@ impl Tool for ProjectTool {
                 true
             }
             (Stage::Pick { made, .. }, ToolKey::Backspace) => {
-                let Some(i) = made.pop() else {
-                    return false;
-                };
-                if ed.remove_guide(i) {
-                    ed.out.inform("Removed guide");
+                // The last guide made here that is still there (Undo may have taken some
+                // back already, and Redo brought some back). Always claimed while picking:
+                // Backspace here never deletes what is picked.
+                let live: Vec<usize> = ed.live_links().map(|(i, _)| i).collect();
+                match made.iter().rev().find(|i| live.contains(i)) {
+                    Some(&i) => {
+                        if ed.remove_guide(i) {
+                            ed.out.inform("Removed guide");
+                        }
+                    }
+                    None => ed.out.inform("No guide to undo"),
                 }
                 true
             }
@@ -338,7 +438,8 @@ impl Tool for ProjectTool {
                 self.picked = Hovered::default();
                 match &self.stage {
                     Stage::Pick { f, .. } => {
-                        self.picked = Self::hovered_sources(ed, f, &p);
+                        let f = *f;
+                        self.rehover(ed, &f, &p);
                         ed.hovered = match self.picked.guide {
                             Some(i) => ed.proof_links().get(i).map(|l| l.guide.line),
                             None => self
@@ -370,6 +471,7 @@ impl Tool for ProjectTool {
                             self.stage = Stage::Pick {
                                 f: ed.proof_links()[i].frame(),
                                 made: Vec::new(),
+                                handed: false,
                             };
                         } else {
                             self.stage = Stage::Aim {
@@ -390,14 +492,22 @@ impl Tool for ProjectTool {
                     }
                     Stage::Place { .. } => {
                         if let Some(f) = self.placing() {
+                            let Stage::Place { from_mark, .. } = self.stage else {
+                                return;
+                            };
                             self.stage = Stage::Pick {
                                 f,
                                 made: Vec::new(),
+                                handed: from_mark,
                             };
                             self.picked = Hovered::default();
                         }
                     }
-                    Stage::Pick { f, mut made } => {
+                    Stage::Pick {
+                        f,
+                        mut made,
+                        handed,
+                    } => {
                         let picked = Self::hovered_sources(ed, &f, &p);
                         if picked.sources.is_empty() {
                             if let Some(note) = picked.note {
@@ -411,7 +521,9 @@ impl Tool for ProjectTool {
                             Ok(new) => {
                                 let n = new.len();
                                 made.extend(new);
-                                self.stage = Stage::Pick { f, made };
+                                self.stage = Stage::Pick { f, made, handed };
+                                // (Just made: the hint doesn't call them taken.)
+                                self.quiet = sources.clone();
                                 ed.out.inform(if n == 1 {
                                     "Added guide".to_owned()
                                 } else {
@@ -420,19 +532,47 @@ impl Tool for ProjectTool {
                             }
                             Err(e) => ed.out.notice = Some(format!("Can't project that: {e}")),
                         }
-                        self.picked = Self::hovered_sources(ed, &f, &p);
+                        self.rehover(ed, &f, &p);
                     }
                 }
             }
+            // Finish (Enter, the bar's Finish) ends picking: back to Select when the app
+            // handed the frame over (a mark, a guide), else back to aiming for another view.
+            // Placing and aiming have nothing to finish: their frame isn't thrown away.
             Input::Finish => {
-                self.stage = Stage::Aim {
-                    first: None,
-                    lock: None,
-                };
-                self.picked = Hovered::default();
+                if let Stage::Pick { handed, .. } = self.stage {
+                    if handed {
+                        ed.out.tool_done = true;
+                    }
+                    self.stage = Stage::Aim {
+                        first: None,
+                        lock: None,
+                    };
+                    self.picked = Hovered::default();
+                    self.quiet.clear();
+                }
             }
             _ => {}
         }
+    }
+
+    /// A right-click: steps back while aiming or placing, as Esc does (but never ends the
+    /// tool, and a mark's frame is kept); finishes picking, as Enter does.
+    fn secondary_click(&mut self, ed: &mut Editor) {
+        self.adopt(ed);
+        match self.stage {
+            Stage::Pick { .. } => self.handle(Input::Finish, ed),
+            Stage::Place {
+                from_mark: true, ..
+            } => {}
+            _ => {
+                self.cancel(ed);
+            }
+        }
+    }
+
+    fn stage(&self) -> Option<&'static str> {
+        Some(self.stage_name())
     }
 
     fn cancel(&mut self, ed: &mut Editor) -> bool {
@@ -489,59 +629,21 @@ impl Tool for ProjectTool {
         let mut out = Vec::new();
         match &self.stage {
             Stage::Place { extent, .. } => {
-                let Some(f) = self.placing() else {
-                    return out;
-                };
-                let across = f.v.perp();
-                match extent {
-                    Some(x) => {
-                        let (fa, fb) = (f.foot(x.first), f.foot(x.last));
-                        let pad = 0.05 * fa.distance(fb).max(1e-9);
-                        let along = if fa.distance(fb) > 1e-9 {
-                            (fb - fa).normalize()
-                        } else {
-                            f.v
-                        };
-                        // The baseline, the projection lines to it, and the band the guides
-                        // will fill.
-                        out.push(
-                            preview(Shape::Line {
-                                a: fa - along * pad,
-                                b: fb + along * pad,
-                            })
-                            .with_kind(LineKind::Center),
-                        );
-                        for (from, to) in [(x.first, fa), (x.last, fb)] {
-                            if from.distance(to) > 1e-9 {
-                                out.push(
-                                    preview(Shape::Line { a: from, b: to })
-                                        .with_kind(LineKind::Center),
-                                );
-                            }
-                        }
-                        let corners = [
-                            fa + across * f.reach[0],
-                            fb + across * f.reach[0],
-                            fb + across * f.reach[1],
-                            fa + across * f.reach[1],
-                        ];
-                        for k in 0..4 {
-                            out.push(
-                                preview(Shape::Line {
-                                    a: corners[k],
-                                    b: corners[(k + 1) % 4],
-                                })
-                                .with_kind(LineKind::Construction),
-                            );
-                        }
-                    }
-                    None => out.push(preview_vertex(f.t_origin)),
+                if let Some(f) = self.placing() {
+                    out = Self::frame_lines(&f, extent.as_ref());
                 }
             }
             Stage::Pick { f, .. } => {
+                // The view's frame stays drawn while picking.
+                let start = ProjectStart {
+                    s: f.s_origin,
+                    u: f.u,
+                    look: f.look(),
+                };
+                out = Self::frame_lines(f, ed.plan_extent(&start).as_ref());
                 for (_, at) in &self.picked.sources {
                     let (a, b) = f.guide_ends(*at);
-                    out.push(preview(Shape::Line { a, b }).with_kind(LineKind::Construction));
+                    out.push(preview(Shape::Line { a, b }));
                     // From the source to the nearer end of its guide.
                     let to = if at.distance(a) <= at.distance(b) {
                         a
@@ -555,7 +657,6 @@ impl Tool for ProjectTool {
                     }
                     out.push(preview_vertex(*at));
                 }
-                let _ = ed;
             }
             Stage::Aim { .. } => {}
         }

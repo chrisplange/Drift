@@ -186,8 +186,8 @@ impl Touched {
 /// changes (an imported DWG can have a hundred thousand entities).
 #[derive(Default)]
 pub(crate) struct LayerCounts {
-    /// The document revision, entity count and layer count these were taken at.
-    key: Option<(u64, usize, usize)>,
+    /// The document revision, entity count, layer count and hidden layer these were taken at.
+    key: Option<(u64, usize, usize, Option<LayerId>)>,
     /// The layers, bottom up.
     pub layers: Vec<(LayerId, Layer)>,
     /// Curves on each layer.
@@ -201,23 +201,24 @@ const DOCUMENT_COLOURS: usize = 16;
 
 impl LayerCounts {
     /// Bring the counts up to date with `doc`.
-    pub fn update(&mut self, doc: &drift_core::Document) {
-        let key = (doc.revision(), doc.len(), doc.layers().count());
+    /// `hidden`: the layer the editor made for guides (`Editor::guides_layer`), kept out of
+    /// the list (unlocked, its guides would no longer hold still) and the counts. Known by
+    /// its id, never its name: a user's own "Guides" layer is listed as any other.
+    pub fn update(&mut self, doc: &drift_core::Document, hidden: Option<LayerId>) {
+        let key = (doc.revision(), doc.len(), doc.layers().count(), hidden);
         if self.key == Some(key) {
             return;
         }
         self.key = Some(key);
-        // (The locked layer guides are made on stays out of the list: unlocked, its guides
-        // would no longer hold still.)
         self.layers = doc
             .layers()
-            .filter(|(_, l)| !(l.locked && l.name == drift_edit::editor::GUIDES_LAYER))
+            .filter(|(id, _)| Some(*id) != hidden)
             .map(|(id, l)| (id, l.clone()))
             .collect();
         self.curves.clear();
         self.total = 0;
         for (_, e) in doc.iter() {
-            if !e.kind.is_point() {
+            if !e.kind.is_point() && Some(e.layer) != hidden {
                 *self.curves.entry(e.layer).or_default() += 1;
                 self.total += 1;
             }
@@ -706,7 +707,10 @@ impl DriftApp {
 
     pub(crate) fn layers_panel(&mut self, ui: &mut egui::Ui, now: f64) {
         self.end_stale_isolate();
-        self.drawing.layer_counts.update(&self.drawing.editor.doc);
+        let hidden = self.drawing.editor.guides_layer();
+        self.drawing
+            .layer_counts
+            .update(&self.drawing.editor.doc, hidden);
         let counts = std::mem::take(&mut self.drawing.layer_counts.curves);
         let layers = std::mem::take(&mut self.drawing.layer_counts.layers);
         let current = self.drawing.editor.doc.current_layer();

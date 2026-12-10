@@ -664,8 +664,9 @@ impl Editor {
         self.follow_offsets();
         // Linked guides follow, and the targets they hold are solved (none: nothing runs).
         if !self.links.is_empty() {
-            self.follow_links_staged();
+            let told = self.follow_links_staged();
             self.prune_links_unmet();
+            self.tell_links(told);
         }
         self.follow_paths();
         // On a big drawing the edit is done before the areas its fills follow are found:

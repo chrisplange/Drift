@@ -384,7 +384,9 @@ impl When {
             When::Picked if app.drawing.view.sheet_preview => {
                 !app.picked_sheet_annotations().is_empty()
             }
-            When::Picked => selection || ed.picks_annotations(),
+            When::Picked => {
+                selection || ed.picks_annotations() || !app.drawing.picked_guides.is_empty()
+            }
             When::Selection => selection,
             When::Curves => curves,
             When::ConstructionTarget => curves || app.tool.kind().draws_curves(),

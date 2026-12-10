@@ -210,10 +210,10 @@ fn project_door_offers_both_jambs() {
     assert_eq!(
         tool.editor_preview(&ed)
             .iter()
-            .filter(|i| i.kind == LineKind::Construction)
+            .filter(|i| i.kind == LineKind::Solid && !matches!(i.shape, Shape::Point(_)))
             .count(),
         2,
-        "two guides previewed"
+        "two guides previewed (the band and baseline drawn too)"
     );
     click(&mut ed, &mut tool, v(1515.0, 10.0));
     assert_eq!(live(&ed), 2);
@@ -544,4 +544,194 @@ fn link_frame_matches_the_link() {
     let f: LinkFrame = link.frame();
     let p = ed.link_source_pos(0).unwrap();
     assert_eq!(f.guide_ends(p), link.guide_ends(p));
+}
+
+/// Review: after Undo took back a guide, Backspace takes back the guide still there (not the
+/// undone one, doing nothing); after Backspace and Undo, the revived guide is the last again.
+#[test]
+fn backspace_after_undo_takes_back_the_live_guide() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(100.0, 200.0));
+    click(&mut ed, &mut tool, v(900.0, 200.0));
+    assert_eq!(live(&ed), 2);
+    assert!(ed.undo());
+    assert_eq!(live(&ed), 1);
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(live(&ed), 0, "the guide still there went");
+    assert!(ed.undo());
+    assert_eq!(live(&ed), 1, "back");
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(live(&ed), 0, "the revived guide is the last again");
+    // Nothing left to take back: still claimed (Backspace never deletes what is picked
+    // while picking), and said.
+    ed.out.info = None;
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    assert_eq!(ed.out.info.as_deref(), Some("No guide to undo"));
+}
+
+/// Review: right-click, Enter and Finish never throw the frame away. Placing from a mark, a
+/// right-click and Finish leave it placing; from two points a right-click steps back as Esc
+/// does. Finish while picking a mark's view ends the tool (back to Select).
+#[test]
+fn right_click_and_finish_keep_the_frame() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    ed.project_from = Some(START);
+    let mut tool = ProjectTool::default();
+    hover(&mut ed, &mut tool, v(0.0, -2000.0));
+    assert_eq!(tool.stage_name(), "place");
+    tool.secondary_click(&mut ed);
+    assert_eq!(
+        tool.stage_name(),
+        "place",
+        "right-click kept the mark's frame"
+    );
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(tool.stage_name(), "place", "Enter kept the mark's frame");
+    assert!(!ed.out.tool_done);
+    // Picking a mark's view: right-click (as Enter) finishes, and the tool is done.
+    click(&mut ed, &mut tool, v(0.2, -4000.0));
+    assert_eq!(tool.stage_name(), "pick");
+    tool.secondary_click(&mut ed);
+    assert!(std::mem::take(&mut ed.out.tool_done), "back to Select");
+    // From two points: right-click while placing steps back to aiming, the first point kept.
+    let mut tool = ProjectTool::default();
+    click(&mut ed, &mut tool, v(0.0, 0.0));
+    click(&mut ed, &mut tool, v(1000.0, 0.0));
+    assert_eq!(tool.stage_name(), "place");
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(tool.stage_name(), "place", "Enter kept the frame");
+    tool.secondary_click(&mut ed);
+    assert_eq!(tool.stage_name(), "aim");
+    assert_eq!(tool.snap_from(), Some(v(0.0, 0.0)), "the first point kept");
+    // Finish while picking a two-point view aims anew; the tool isn't done.
+    click(&mut ed, &mut tool, v(1000.0, 0.0));
+    click(&mut ed, &mut tool, v(500.0, -3000.0));
+    assert_eq!(tool.stage_name(), "pick");
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(tool.stage_name(), "aim");
+    assert!(!ed.out.tool_done);
+}
+
+/// Review: right after a pick the hint doesn't say the source already has a guide (it was just
+/// made), even after the pointer crosses empty canvas; back on it after another source, it
+/// does.
+#[test]
+fn hint_after_a_pick_isnt_taken() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(900.0, 200.0));
+    assert_eq!(live(&ed), 1);
+    assert!(tool.hint().starts_with("Click points"), "{}", tool.hint());
+    hover(&mut ed, &mut tool, v(900.0, 200.0));
+    assert!(tool.hint().starts_with("Click points"), "{}", tool.hint());
+    hover(&mut ed, &mut tool, v(500.0, 900.0));
+    hover(&mut ed, &mut tool, v(900.0, 200.0));
+    assert!(
+        tool.hint().starts_with("Click points"),
+        "empty canvas on the way"
+    );
+    hover(&mut ed, &mut tool, v(100.0, 200.0));
+    hover(&mut ed, &mut tool, v(900.0, 200.0));
+    assert_eq!(tool.hint(), "This point already has a guide in this view");
+}
+
+/// Review: the frame (baseline and band) stays drawn while picking, with nothing hovered.
+#[test]
+fn frame_stays_drawn_while_picking() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    let mut tool = picking(&mut ed);
+    hover(&mut ed, &mut tool, v(500.0, 900.0));
+    let items = tool.editor_preview(&ed);
+    assert!(
+        items.iter().any(|i| i.kind == LineKind::Center),
+        "the baseline"
+    );
+    assert!(
+        items
+            .iter()
+            .filter(|i| i.kind == LineKind::Construction)
+            .count()
+            >= 4,
+        "the band"
+    );
+}
+
+/// Review: an offset drawn in the linked view (a ceiling offset up from a floor held on
+/// guides) is part of the view, not the plan: a line from its end onto a guide stands.
+#[test]
+fn an_offset_in_the_linked_view_isnt_plan() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(100.0, 200.0));
+    click(&mut ed, &mut tool, v(900.0, 200.0));
+    let (g0, g1) = (ed.proof_links()[0].guide, ed.proof_links()[1].guide);
+    let floor = line(&mut ed, v(100.0, -4000.0), v(900.0, -4000.0));
+    ed.add_constraints(
+        "On curve",
+        &[
+            Constraint::PointOnCurve {
+                point: floor.1,
+                curve: g0.line,
+            },
+            Constraint::PointOnCurve {
+                point: floor.2,
+                curve: g1.line,
+            },
+        ],
+    )
+    .expect("the floor on its guides");
+    ed.offset(floor.0, 300.0, v(500.0, -3600.0))
+        .expect("the ceiling");
+    let end = ed
+        .doc
+        .offsets()
+        .flat_map(|(_, o)| o.made.entities().collect::<Vec<_>>())
+        .find(|id| {
+            ed.doc
+                .point(*id)
+                .is_ok_and(|p| p.distance(v(100.0, -3700.0)) < 1e-6)
+        })
+        .expect("the ceiling's end");
+    ed.out.notice = None;
+    ed.doc.begin();
+    let p = ed.doc.add_point(v(100.0, -3500.0));
+    ed.doc.add_line(end, p).unwrap();
+    ed.doc
+        .add_constraint(Constraint::PointOnCurve {
+            point: p,
+            curve: g0.line,
+        })
+        .unwrap();
+    assert!(ed.commit("Line"), "{:?}", ed.out.notice);
+    assert_ne!(ed.out.notice.as_deref(), Some(TIES_PLAN));
+}
+
+/// Review: a user's own locked layer called "Guides" is theirs: guides go on a layer of
+/// their own, known by its id.
+#[test]
+fn guides_layer_isnt_found_by_name() {
+    let mut ed = editor();
+    line(&mut ed, v(100.0, 200.0), v(900.0, 200.0));
+    ed.doc.begin();
+    let mine = ed.doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Guides")
+    });
+    assert!(ed.commit("Layer"));
+    assert_eq!(ed.guides_layer(), None);
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(900.0, 200.0));
+    let g = ed.proof_links()[0].guide;
+    let layer = ed.doc.get(g.line).unwrap().layer;
+    assert_ne!(layer, mine, "the user's layer wasn't taken over");
+    assert_eq!(ed.guides_layer(), Some(layer));
+    // Its making undone, the layer is gone and no longer the guides' layer.
+    assert!(ed.undo());
+    assert_eq!(ed.guides_layer(), None);
 }

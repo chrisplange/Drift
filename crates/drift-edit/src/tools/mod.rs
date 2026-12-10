@@ -642,6 +642,12 @@ pub trait Tool {
         self.handle(Input::Finish, ed);
     }
 
+    /// The stage a tool with stages is in, by name, for its bar to enable only the buttons
+    /// that act now (None: the tool has no stages).
+    fn stage(&self) -> Option<&'static str> {
+        None
+    }
+
     /// A dimension being placed (and its label offset), for the overlay to preview.
     fn pending_dimension(
         &self,

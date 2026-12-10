@@ -1220,7 +1220,7 @@ impl DriftApp {
         let top = self.drawing.sketch_items.top();
         items.extend_from_slice(&self.drawing.sketch_items.lists()[top]);
         items.extend(lit);
-        self.guide_items(&mut items);
+        self.guide_items(&mut items, dark);
         // Without a stack, but with curves tucked under copies' fills (their list before
         // the top one): drawn as groups, to put those between the sketch's fills and the
         // copies'.
@@ -1324,7 +1324,29 @@ impl DriftApp {
                     }
                 }),
         );
-        items.extend(self.tool.editor_preview(&self.drawing.editor));
+        // (The Project tool's frame and guide previews in the guide colour, as the guides it
+        // makes: the generic preview colour would read as something else.)
+        let project = self.tool.kind() == ToolKind::Project;
+        let guide = drift_edit::editor::guide_rgb(dark);
+        items.extend(
+            self.tool
+                .editor_preview(&self.drawing.editor)
+                .into_iter()
+                .map(|item| {
+                    if project
+                        && item.emphasis == drift_core::Emphasis::Preview
+                        && !matches!(item.shape, drift_core::Shape::Point(_))
+                    {
+                        item.with_emphasis(drift_core::Emphasis::Normal).with_look(
+                            Some(guide),
+                            0,
+                            drift_core::LineType::Continuous,
+                        )
+                    } else {
+                        item
+                    }
+                }),
+        );
         // The picked copies as the type lit in the type picker.
         items.extend(self.type_picker_preview());
         // The copies a type edit applies to, while the types table edits it.
@@ -1856,7 +1878,9 @@ impl DriftApp {
             self.open_note_edit(id, true);
         }
         // A base point just picked: back to the select tool.
-        if std::mem::take(&mut self.drawing.editor.out.base_point_done) {
+        if std::mem::take(&mut self.drawing.editor.out.base_point_done)
+            | std::mem::take(&mut self.drawing.editor.out.tool_done)
+        {
             self.set_tool(ToolKind::Select);
         }
         // A view just drawn: picked, with the select tool, to name and reframe.

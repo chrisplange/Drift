@@ -41,25 +41,29 @@ impl DriftApp {
         self.drawing.picked_guides.clear();
     }
 
-    /// The Project tool's bar: Turn, Take back, Done, and how many guides there are.
+    /// The Project tool's bar: Rotate, Undo guide, Finish (each enabled only in the stage it
+    /// acts in), and how many guides there are.
     pub(crate) fn project_tool_bar(&mut self, ui: &mut egui::Ui) {
+        let stage = self.tool.stage();
+        let placing = stage == Some("place");
+        let picking = stage == Some("pick");
         if ui
-            .button("Turn 90°")
-            .on_hover_text("Turn the linked drawing a quarter turn while placing it (R)")
+            .add_enabled(placing, egui::Button::new("Rotate 90°"))
+            .on_hover_text("Rotate the linked view 90° (R)")
             .clicked()
         {
             self.tool_modal_key(ToolKey::R);
         }
         if ui
-            .button("Take back")
-            .on_hover_text("Remove the last guide made (Backspace)")
+            .add_enabled(picking, egui::Button::new("Undo guide"))
+            .on_hover_text("Remove the last guide (Backspace)")
             .clicked()
         {
             self.tool_modal_key(ToolKey::Backspace);
         }
         if ui
-            .button("Done")
-            .on_hover_text("Stop picking sources (Enter)")
+            .add_enabled(picking, egui::Button::new("Finish"))
+            .on_hover_text("Stop adding guides (Enter)")
             .clicked()
         {
             self.tool_input(Input::Finish);
@@ -146,7 +150,7 @@ impl DriftApp {
 
     /// Picked guides drawn picked (the select tool can't pick them itself), and guides seen
     /// moving while a drag moves their sources.
-    pub(crate) fn guide_items(&self, items: &mut Vec<SketchItem>) {
+    pub(crate) fn guide_items(&self, items: &mut Vec<SketchItem>, dark: bool) {
         let ed = &self.drawing.editor;
         for i in &self.drawing.picked_guides {
             if let Some(l) = ed.proof_links().get(*i)
@@ -154,17 +158,19 @@ impl DriftApp {
             {
                 items.push(
                     SketchItem::new(Shape::Line { a, b })
-                        .with_kind(LineKind::Construction)
+                        .with_kind(LineKind::Solid)
                         .with_emphasis(Emphasis::Selected),
                 );
             }
         }
+        // (Where a guide is going: in its own colour, as it will be drawn.)
+        let guide = drift_edit::editor::guide_rgb(dark);
         for (a, b) in self.moving_guides().into_values() {
-            items.push(
-                SketchItem::new(Shape::Line { a, b })
-                    .with_kind(LineKind::Construction)
-                    .with_emphasis(Emphasis::Preview),
-            );
+            items.push(SketchItem::new(Shape::Line { a, b }).with_look(
+                Some(guide),
+                0,
+                drift_core::LineType::Continuous,
+            ));
         }
     }
 
@@ -231,7 +237,121 @@ impl DriftApp {
         }
     }
 
-    /// Go to source (the menu): the view framed on the guide's source.
+    /// Delete with guides picked (and nothing else): they go, with the relations on them, as
+    /// one undo step. False if no guide was picked.
+    pub(crate) fn delete_picked_guides(&mut self) -> bool {
+        if self.drawing.picked_guides.is_empty() || !self.drawing.editor.selection.is_empty() {
+            return false;
+        }
+        let of: Vec<usize> = self.drawing.picked_guides.iter().copied().collect();
+        let n = self.drawing.editor.remove_guides(&of);
+        if n > 0 {
+            self.drawing.picked_guides.clear();
+            let text = if n == 1 {
+                "Removed guide".to_owned()
+            } else {
+                format!("Removed {n} guides")
+            };
+            self.drawing.editor.out.inform(text);
+        }
+        true
+    }
+
+    /// The Inspector with guides picked: what each is projected from, whether it is broken,
+    /// and Zoom to source and Remove guide. False with no guide picked.
+    pub(crate) fn guide_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+        let picked: Vec<usize> = self.drawing.picked_guides.iter().copied().collect();
+        let Some(&first) = picked.first() else {
+            return false;
+        };
+        if !self.drawing.editor.selection.is_empty() {
+            return false;
+        }
+        let ed = &self.drawing.editor;
+        let Some(link) = ed.proof_links().get(first) else {
+            return false;
+        };
+        let name = if picked.len() == 1 {
+            "Guide".to_owned()
+        } else {
+            plural(picked.len(), "guide")
+        };
+        app::panels::title(
+            ui,
+            Some(ToolKind::Project),
+            &name,
+            "Projected into a linked view",
+        );
+        theme::section(ui, "Guide");
+        let from = match link.source {
+            drift_edit::editor::LinkSource::Point(_) => "Point".to_owned(),
+            drift_edit::editor::LinkSource::Jamb { opening, n, .. } => {
+                let what = ed
+                    .doc
+                    .opening(opening)
+                    .map_or("Opening", |o| match &o.symbol {
+                        drift_core::Symbol::Library { family, .. }
+                            if family.starts_with("window") =>
+                        {
+                            "Window"
+                        }
+                        drift_core::Symbol::Library { .. } => "Door",
+                        drift_core::Symbol::Void => "Opening",
+                    });
+                format!(
+                    "{what} {opening}, {} jamb",
+                    if n == 0 { "first" } else { "second" }
+                )
+            }
+        };
+        if picked.len() == 1 {
+            theme::row(ui, "Projected from", |ui| {
+                ui.label(from);
+            });
+        }
+        let broken = picked
+            .iter()
+            .filter(|i| ed.proof_links().get(**i).is_some_and(|l| l.broken))
+            .count();
+        let dark = ui.visuals().dark_mode;
+        theme::row(ui, "Status", |ui| {
+            if broken == 0 {
+                ui.label("Following its source");
+            } else if picked.len() == 1 {
+                ui.colored_label(theme::error_color(dark), "Broken: source deleted");
+            } else {
+                ui.colored_label(theme::error_color(dark), format!("{broken} broken"));
+            }
+        });
+        let now = ui.input(|i| i.time);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    picked.len() == 1 && broken == 0,
+                    egui::Button::new("Zoom to source"),
+                )
+                .on_hover_text("Zoom to the point or jamb this guide is projected from")
+                .clicked()
+            {
+                self.go_to_guide_source(first, now);
+            }
+            if ui
+                .button(if picked.len() == 1 {
+                    "Remove guide"
+                } else {
+                    "Remove guides"
+                })
+                .on_hover_text("Delete the guide and the relations drawn on it (Delete)")
+                .clicked()
+            {
+                self.delete_picked_guides();
+            }
+        });
+        true
+    }
+
+    /// Zoom to source (the menu, the Inspector): the view framed on the guide's source.
     pub(crate) fn go_to_guide_source(&mut self, i: usize, now: f64) {
         let Some(p) = self.drawing.editor.link_source_pos(i) else {
             self.set_status("This guide's source is gone".into(), true, now);
@@ -277,13 +397,13 @@ impl DriftApp {
         }
         let unmet = self.drawing.editor.links_unmet().to_vec();
         if !unmet.is_empty() {
-            let text = format!("Linked drawing held: {} unmet", unmet.len());
+            let text = format!("Linked view held · {}", plural(unmet.len(), "relation"));
             if app::panels::pill_button(
                 ui,
                 "links_unmet",
                 &text,
                 theme::error_color(dark),
-                "A linked drawing can't follow its guides. Click to pick the first relation in the way.",
+                "A linked view can't follow its guides. Click to pick the first relation in the way.",
             ) {
                 self.drawing.selected_constraint = unmet.first().copied();
             }

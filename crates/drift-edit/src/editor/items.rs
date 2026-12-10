@@ -324,22 +324,27 @@ impl Editor {
                 look_of.weight.unwrap_or(layer.weight).0,
                 look_of.line_type.unwrap_or(layer.line_type),
             );
-        // A guide (projected from a plan, see `links`): teal, apart from the user's own
-        // construction lines; a broken one in short dashes of the error red.
+        // A guide (projected from a plan, see `links`): a continuous hairline in teal at full
+        // strength, as guides are in Illustrator or Affinity, apart from the user's own
+        // construction lines; only a broken one is dashed, in short dashes of the error red.
+        // Never in the conflict red: a guide is a constant, and a view held by relations
+        // shows its conflict on the user's own geometry, not on the guides.
         if let Some(broken) = look.guides.get(&id) {
-            item = if *broken {
-                item.with_kind(LineKind::Solid).with_look(
-                    Some(super::links::broken_guide_rgb(look.dark)),
-                    0,
+            let (rgb, line_type) = if *broken {
+                (
+                    super::links::broken_guide_rgb(look.dark),
                     drift_core::LineType::Hidden,
                 )
             } else {
-                item.with_kind(LineKind::Construction).with_look(
-                    Some(super::links::guide_rgb(look.dark)),
-                    0,
+                (
+                    super::links::guide_rgb(look.dark),
                     drift_core::LineType::Continuous,
                 )
             };
+            item = item
+                .with_kind(LineKind::Solid)
+                .with_dof(DofState::Unknown)
+                .with_look(Some(rgb), 0, line_type);
         }
         // End and centre points are small markers; handles and lone points full size.
         if role.is_some_and(|r| r != PointRole::Standalone && r != PointRole::Handle) {

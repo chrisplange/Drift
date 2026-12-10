@@ -201,6 +201,19 @@ fn nearest_seg(doc: &Document, wall: &Wall, p: DVec2) -> Option<(f64, u16)> {
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// Whether both ends of segment `seg` of a centreline whose points are `points` (`closed`:
+/// the last runs back to the first) are among `moving`.
+fn seg_moves(points: &[EntityId], closed: bool, seg: u16, moving: &BTreeSet<EntityId>) -> bool {
+    let k = usize::from(seg);
+    let end = points
+        .get(k + 1)
+        .or(closed.then(|| points.first()).flatten());
+    match (points.get(k), end) {
+        (Some(a), Some(b)) => moving.contains(a) && moving.contains(b),
+        _ => false,
+    }
+}
+
 /// A wall's centreline as a chain: whether it is closed, and its curves with their points.
 /// Moving it leaves this as it is.
 type CentreChain = (bool, Vec<(EntityId, Vec<EntityId>)>);
@@ -417,19 +430,28 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        // (A wall moves when any of its centreline does.)
-        let points = self.doc.defining_points(ids.iter().copied());
-        let moving: BTreeSet<WallId> = ids
-            .iter()
-            .chain(&points)
-            .filter_map(|id| self.build_at(*id)?.centre())
-            .collect();
+        // An opening goes with its segment when both its segment's ends move (the wall, or
+        // that segment of it, moves as a whole); on a segment only stretched or turned about
+        // one end (a wall joined to one that moves), it slides like one picked alone.
+        let mut moving: BTreeSet<EntityId> = self.doc.defining_points(ids.iter().copied());
+        moving.extend(ids.iter().copied());
+        // (Each wall's centreline points, worked out once for all its openings.)
+        let mut chains: HashMap<WallId, Option<(Vec<EntityId>, bool)>> = HashMap::new();
         let slides = openings
             .into_iter()
             .filter(|o| {
-                self.doc
-                    .opening(*o)
-                    .is_some_and(|op| !moving.contains(&op.wall))
+                let Some(op) = self.doc.opening(*o) else {
+                    return false;
+                };
+                let chain = chains.entry(op.wall).or_insert_with(|| {
+                    let wall = self.doc.wall(op.wall)?;
+                    let (_, points, closed) =
+                        drift_geom::walls::regen::centreline(&self.doc, wall).ok()?;
+                    Some((points, closed))
+                });
+                !chain
+                    .as_ref()
+                    .is_some_and(|(points, closed)| seg_moves(points, *closed, op.seg, &moving))
             })
             .collect();
         Movable { ids, slides }

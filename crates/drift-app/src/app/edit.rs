@@ -232,12 +232,10 @@ impl DriftApp {
         if delta == DVec2::ZERO {
             return;
         }
-        // A picked opening slides along its wall (as much of the nudge as runs along it).
-        if let Some(o) = self.drawing.editor.opening_moved_alone() {
-            self.drawing.editor.slide_opening_by(o, delta * step);
-            return;
-        }
-        if self.drawing.editor.nudge(delta * step) == Some(false) {
+        // Openings picked without their wall slide along it (as much of the nudge as runs
+        // along each). Where they alone can't, no relation holds them: say nothing.
+        let only_openings = self.drawing.editor.moves_only_openings();
+        if self.drawing.editor.nudge(delta * step) == Some(false) && !only_openings {
             self.set_status(
                 "That can't move (it's held by its relations)".into(),
                 false,

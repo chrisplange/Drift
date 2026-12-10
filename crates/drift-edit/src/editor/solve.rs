@@ -1102,8 +1102,9 @@ impl Editor {
     }
 
     /// Move the selection (curves, block copies, the picked text and annotations) by `delta`
-    /// as one undo step. `None` with nothing picked; `Some(false)` if relations hold it in
-    /// place.
+    /// as one undo step. An opening picked without its wall slides along it, by as much of
+    /// `delta` as runs along it. `None` with nothing picked; `Some(false)` if relations hold
+    /// it in place, or an opening alone can't slide that way.
     pub fn nudge(&mut self, delta: DVec2) -> Option<bool> {
         let picked: Vec<EntityId> = self.selection.iter().copied().collect();
         let instances = self.picked_instances();
@@ -1111,12 +1112,13 @@ impl Editor {
         if picked.is_empty() && instances.is_empty() && riders.is_empty() {
             return None;
         }
-        // (An offset's pieces follow its source; alone, they can't be moved.)
-        let ids = self.without_offset_pieces(&picked);
-        if ids.is_empty()
-            && instances.is_empty()
-            && riders.is_empty()
-            && !self.guard_owned(&picked, crate::walls::Op::Move)
+        // (What walls, openings and offsets make follows what it is made from: a wall moves
+        // by its centreline, and an opening picked without its wall slides along it.)
+        let moved = self.movable_ids(&picked);
+        let ids = moved.ids;
+        let others = !ids.is_empty() || !instances.is_empty() || !riders.is_empty();
+        if !others
+            && (!self.guard_owned(&picked, crate::walls::Op::Move) || moved.slides.is_empty())
         {
             return Some(false);
         }
@@ -1135,6 +1137,12 @@ impl Editor {
                 self.sync();
                 return Some(false);
             }
+        }
+        let slid = self.slide_openings_by(&moved.slides, delta);
+        if !others && !slid {
+            self.doc.rollback();
+            self.sync();
+            return Some(false);
         }
         self.place_riders(&riders, &|p| p + delta);
         if let Some(seed) = &mut self.selected_region {

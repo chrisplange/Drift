@@ -97,14 +97,18 @@ impl DriftApp {
                 }
                 self.replace_document(doc, name, path, meta, true);
             }
-            Some(LiveChange::Saved { path, meta }) => {
+            Some(LiveChange::Saved {
+                path,
+                meta,
+                revision,
+            }) => {
                 self.drawing.file.name = path
                     .file_name()
                     .map_or(self.drawing.file.name.clone(), |n| {
                         n.to_string_lossy().into_owned()
                     });
                 self.drawing.file.meta = meta;
-                self.drawing.file.clean_revision = Some(self.drawing.editor.doc.revision());
+                self.drawing.file.clean_revision = Some(revision);
                 self.remember(path.clone());
                 self.drawing.file.path = Some(path);
             }

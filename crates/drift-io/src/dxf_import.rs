@@ -1291,6 +1291,11 @@ impl<'a> Reader<'a> {
         keep_inserts: bool,
         sink: &mut Sink,
     ) {
+        // Group 60 = 1: invisible, as in a dynamic block's inactive visibility states (#598).
+        if raw.int(60) == Some(1) {
+            self.skip(&format!("{} (invisible)", raw.kind));
+            return;
+        }
         // Everything below the drawing itself was expanded out of a block.
         if depth > 0 {
             if self.expand_left == 0 {
@@ -2052,8 +2057,10 @@ fn style_font(name: &str, file: &str, family: &str) -> TextFont {
 // Reading a file
 
 /// DXF text from a file's bytes: UTF-8 where it is, else Windows Latin (what older DXF files
-/// are written in).
+/// are written in). A UTF-8 byte order mark at the start is dropped (#599). Every way into
+/// the DXF reader (the app's import, the AI link) decodes with this.
 pub fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
         Err(_) => bytes
@@ -2195,6 +2202,8 @@ pub fn read(text: &str, default_mm_per_unit: f64) -> Result<DxfImport, String> {
 /// Read an ASCII DXF file as [`read`] does, drawn at 1 : `drawn_at`: a drawing made at
 /// paper size comes in that many times larger.
 pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<DxfImport, String> {
+    // Text decoded elsewhere may still carry the byte order mark (#599).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.starts_with("AutoCAD Binary DXF") {
         return Err(
             "this is a binary DXF file; save it as ASCII DXF (the usual kind) and try again".into(),
@@ -5694,6 +5703,147 @@ mod tests {
         let big = read(&file("1000"), 1.0).unwrap();
         assert!(curves(&big) > 4000 && curves(&big) <= MAX_EXPANDED);
         assert!(big.notes.iter().any(|n| n == TOO_MANY_COPIES));
+    }
+
+    /// #599: a file that starts with a UTF-8 byte order mark reads as the same file without.
+    #[test]
+    fn a_byte_order_mark_is_ignored() {
+        let plain = entities(&[
+            (0, "LINE"),
+            (8, "0"),
+            (10, "0"),
+            (20, "0"),
+            (11, "10"),
+            (21, "0"),
+        ]);
+        let mut marked = b"\xEF\xBB\xBF".to_vec();
+        marked.extend_from_slice(plain.as_bytes());
+        let want = read(&decode(plain.as_bytes()), 1.0).unwrap();
+        assert_eq!(want.entities.len(), 1);
+        assert_eq!(read(&decode(&marked), 1.0).unwrap(), want);
+        // Text that still has the mark (decoded some other way) reads too.
+        let lossy = String::from_utf8_lossy(&marked);
+        assert_eq!(read(&lossy, 1.0).unwrap(), want);
+    }
+
+    /// #598: entities marked invisible (group 60 = 1) are left out and counted, in model
+    /// space and in blocks. A dynamic block's two anonymous copies, each showing a different
+    /// visibility state, stay two blocks with their own visible content.
+    #[test]
+    fn invisible_entities_are_left_out_and_counted() {
+        let line = |x: &'static str, hidden: bool| {
+            let mut g = vec![
+                (0, "LINE"),
+                (8, "0"),
+                (10, x),
+                (20, "0"),
+                (11, x),
+                (21, "10"),
+            ];
+            if hidden {
+                g.push((60, "1"));
+            }
+            g
+        };
+        // Model space: one shown, one hidden.
+        let mut body = line("0", false);
+        body.extend(line("5", true));
+        let top = read(&entities(&body), 1.0).unwrap();
+        assert_eq!(top.entities.len(), 1);
+        assert_eq!(
+            top.skipped.get("LINE (invisible)"),
+            Some(&1),
+            "{:?}",
+            top.skipped
+        );
+
+        // A dynamic block DOOR with two states: *U1 shows the line at x = 1, *U2 at x = 2.
+        let mut file = vec![
+            (0, "SECTION"),
+            (2, "TABLES"),
+            (0, "TABLE"),
+            (2, "BLOCK_RECORD"),
+            (0, "BLOCK_RECORD"),
+            (5, "A1"),
+            (2, "DOOR"),
+            (0, "BLOCK_RECORD"),
+            (5, "A2"),
+            (2, "*U1"),
+            (1001, "AcDbBlockRepBTag"),
+            (1070, "1"),
+            (1005, "A1"),
+            (0, "BLOCK_RECORD"),
+            (5, "A3"),
+            (2, "*U2"),
+            (1001, "AcDbBlockRepBTag"),
+            (1070, "1"),
+            (1005, "A1"),
+            (0, "ENDTAB"),
+            (0, "ENDSEC"),
+            (0, "SECTION"),
+            (2, "BLOCKS"),
+        ];
+        for (name, shown) in [("*U1", 1), ("*U2", 2)] {
+            file.extend([(0, "BLOCK"), (2, name), (10, "0"), (20, "0")]);
+            file.extend(line("1", shown != 1));
+            file.extend(line("2", shown != 2));
+            file.push((0, "ENDBLK"));
+        }
+        file.extend([(0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES")]);
+        for (name, x) in [("*U1", "0"), ("*U2", "100")] {
+            file.extend([(0, "INSERT"), (8, "0"), (2, name), (10, x), (20, "0")]);
+        }
+        file.extend([(0, "ENDSEC"), (0, "EOF")]);
+        let back = read(&dxf(&file), 1.0).unwrap();
+        assert_eq!(back.inserts.len(), 2);
+        assert_eq!(back.blocks.len(), 2, "two states, two blocks");
+        for (block, x) in back.blocks.iter().zip([1.0, 2.0]) {
+            assert_eq!(block.label, "DOOR");
+            assert_eq!(
+                block.entities.len(),
+                1,
+                "{}: only its own state",
+                block.name
+            );
+            let Shape::Line { a, .. } = block.entities[0].shape else {
+                panic!("a line");
+            };
+            assert_eq!(a.x, x, "{}", block.name);
+        }
+        assert_eq!(
+            back.skipped.get("LINE (invisible)"),
+            Some(&2),
+            "{:?}",
+            back.skipped
+        );
+
+        // Expanded rather than kept (a stretched copy): the hidden state stays out too.
+        let mut stretched = file.clone();
+        let at = stretched.len() - 2;
+        stretched.splice(
+            at..at,
+            [
+                (0, "INSERT"),
+                (8, "0"),
+                (2, "*U1"),
+                (10, "200"),
+                (20, "0"),
+                (41, "2"),
+                (42, "1"),
+            ],
+        );
+        let back = read(&dxf(&stretched), 1.0).unwrap();
+        assert_eq!(
+            back.entities.len(),
+            1,
+            "the stretched copy's one shown line"
+        );
+        assert_eq!(
+            back.skipped.get("LINE (invisible)"),
+            Some(&3),
+            "{:?}",
+            back.skipped
+        );
     }
 }
 

@@ -354,6 +354,143 @@ fn batch_is_one_step_and_all_or_nothing() {
     assert_eq!(lines["count"], 0);
 }
 
+/// #602: an argument a tool doesn't take is refused with where it is and the name likely
+/// meant: at the top level, in a list's items and inside a batch. Nothing is made.
+#[test]
+fn misspelled_arguments_are_refused() {
+    let mut s = Session::new();
+    let line = json!({ "type": "line", "from": [0, 0], "to": [10, 0] });
+    let e = err(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [line], "constructoin": true }),
+    );
+    assert!(
+        e.contains("`constructoin`") && e.contains("did you mean `construction`"),
+        "{e}"
+    );
+    let mut typo = line.clone();
+    typo["radius_mm"] = json!(5);
+    let e = err(&mut s, "add_geometry", json!({ "items": [line, typo] }));
+    assert!(
+        e.contains("`items[1].radius_mm`") && e.contains("`radius`"),
+        "{e}"
+    );
+    let e = err(
+        &mut s,
+        "batch",
+        json!({ "calls": [
+            { "tool": "add_geometry", "args": { "items": [line] } },
+            { "tool": "add_geometry", "args": { "items": [line], "layr": "0" } }
+        ]}),
+    );
+    assert!(
+        e.contains("calls[1]") && e.contains("`layr`") && e.contains("`layer`"),
+        "{e}"
+    );
+    let e = err(
+        &mut s,
+        "batch",
+        json!({ "calls": [{ "tool": "drawing_info", "arg": {} }] }),
+    );
+    assert!(e.contains("`calls[0].arg`") && e.contains("`args`"), "{e}");
+    let e = err(&mut s, "run_script", json!({ "scirpt": "" }));
+    assert!(e.contains("`scirpt`"), "{e}");
+    assert_eq!(s.editor.doc.iter().count(), 0, "nothing was made");
+    // Spelled right, the same calls go through.
+    ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [line], "construction": true }),
+    );
+}
+
+/// #602: every tool's published schema says it takes no arguments it doesn't name.
+#[test]
+fn schemas_take_no_unnamed_arguments() {
+    fn walk(tool: &str, at: &str, v: &Value) {
+        if let Some(o) = v.as_object() {
+            if o.contains_key("properties") {
+                assert!(
+                    o.contains_key("additionalProperties"),
+                    "{tool}: {at} doesn't say"
+                );
+            }
+            for (k, x) in o {
+                walk(tool, &format!("{at}/{k}"), x);
+            }
+        } else if let Some(a) = v.as_array() {
+            for (i, x) in a.iter().enumerate() {
+                walk(tool, &format!("{at}/{i}"), x);
+            }
+        }
+    }
+    for t in tools() {
+        assert_eq!(t.schema["additionalProperties"], json!(false), "{}", t.name);
+        walk(t.name, "", &t.schema);
+    }
+}
+
+/// #596: a batch can't save, so a batch that fails leaves no file behind with what it
+/// undid, and the session's file stays as it was. Either order is refused.
+#[test]
+fn a_batch_cannot_save() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-596-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let line = json!({ "tool": "add_geometry", "args": { "items": [{ "type": "line", "from": [0, 0], "to": [10, 10] }] } });
+    let save = json!({ "tool": "save_drawing", "args": { "path": "b.drift" } });
+    let fail = json!({ "tool": "delete", "args": { "ids": ["e9999"] } });
+    for calls in [
+        json!([line, save, fail]),
+        json!([save, line]),
+        json!([line, save]),
+    ] {
+        let e = err(&mut s, "batch", json!({ "calls": calls }));
+        assert!(e.contains("save_drawing"), "{e}");
+        assert!(!dir.join("b.drift").exists());
+        assert!(s.path.is_none());
+        assert_eq!(s.editor.doc.iter().count(), 0, "nothing was changed");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #596: a save through the live link reports the revision it saved, taken when it saved,
+/// so Drift marks exactly that as clean, and a later change reads as unsaved.
+#[test]
+fn a_live_save_reports_the_revision_it_saved() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-596l-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(drift_core::Document::new());
+    let call = |ed: &mut Editor, tool: &str, args: Value| {
+        let doc = LiveDoc {
+            editor: ed,
+            path: None,
+            meta: Default::default(),
+            dirty: false,
+            ctx: eframe::egui::Context::default(),
+            new_rules: Default::default(),
+        };
+        call_live(doc, tool, &args, Some(dir.clone()))
+    };
+    let line = |to: [f64; 2]| json!({ "items": [{ "type": "line", "from": [0, 0], "to": to }] });
+    let (out, _) = call(&mut ed, "add_geometry", line([10.0, 10.0]));
+    assert!(!out.is_error, "{}", out.json);
+    let (out, change) = call(&mut ed, "save_drawing", json!({ "path": "live.drift" }));
+    let Some(LiveChange::Saved { revision, .. }) = change else {
+        panic!("saved: {}", out.json);
+    };
+    assert_eq!(revision, ed.doc.revision());
+    let (out, _) = call(&mut ed, "add_geometry", line([20.0, 0.0]));
+    assert!(!out.is_error, "{}", out.json);
+    assert!(
+        ed.doc.revision() > revision,
+        "a later change reads as unsaved"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn saving_over_things_from_a_newer_drift_needs_anyway() {
     let dir = std::env::temp_dir().join(format!("drift-agent-newer-{}", std::process::id()));
@@ -383,6 +520,107 @@ fn saving_over_things_from_a_newer_drift_needs_anyway() {
     assert!(!std::fs::read_to_string(&path).unwrap().contains("weld"));
     // Nothing more to lose: saved without asking.
     ok(&mut s, "save_drawing", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #595: an export never replaces a drawing, never writes a format its name disagrees
+/// with, and keeps a backup of a file it didn't make unless told to overwrite it.
+#[test]
+fn exports_keep_drawings_and_other_files_safe() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-595-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    ok(&mut s, "save_drawing", json!({ "path": "house.drift" }));
+    let drawing = std::fs::read(dir.join("house.drift")).unwrap();
+
+    // A .drift target, with or without a format: refused, the drawing as it was.
+    for args in [
+        json!({ "path": "house.drift", "format": "pdf" }),
+        json!({ "path": "house.drift" }),
+    ] {
+        let e = err(&mut s, "export", args);
+        assert!(e.contains("drawing"), "{e}");
+    }
+    assert_eq!(std::fs::read(dir.join("house.drift")).unwrap(), drawing);
+    assert!(!dir.join("house.drift.bak").exists());
+
+    // A format its extension disagrees with: refused, nothing written.
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "plan.dxf", "format": "pdf" }),
+    );
+    assert!(e.contains(".dxf") && e.contains("pdf"), "{e}");
+    assert!(!dir.join("plan.dxf").exists());
+    // dxf-r12 goes with .dxf; no extension gets the format's.
+    ok(
+        &mut s,
+        "export",
+        json!({ "path": "r12.dxf", "format": "dxf-r12" }),
+    );
+    let v = ok(&mut s, "export", json!({ "path": "bare", "format": "svg" }));
+    assert!(v["exported"].as_str().unwrap().ends_with("bare.svg"), "{v}");
+
+    // Someone else's file: replaced, with its last version kept beside it.
+    std::fs::write(dir.join("client.dxf"), b"the client's plan").unwrap();
+    let v = ok(&mut s, "export", json!({ "path": "client.dxf" }));
+    assert!(v["backup"].as_str().is_some(), "{v}");
+    assert_eq!(
+        std::fs::read(dir.join("client.dxf.bak")).unwrap(),
+        b"the client's plan"
+    );
+    // Exported here: written again with no new backup.
+    std::fs::remove_file(dir.join("client.dxf.bak")).unwrap();
+    let v = ok(&mut s, "export", json!({ "path": "client.dxf" }));
+    assert!(v.get("backup").is_none(), "{v}");
+    assert!(!dir.join("client.dxf.bak").exists());
+    // `overwrite`: replaced outright.
+    std::fs::write(dir.join("other.pdf"), b"theirs").unwrap();
+    let v = ok(
+        &mut s,
+        "export",
+        json!({ "path": "other.pdf", "overwrite": true }),
+    );
+    assert!(v.get("backup").is_none(), "{v}");
+    assert!(!dir.join("other.pdf.bak").exists());
+    assert!(
+        std::fs::read(dir.join("other.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #599: the AI link reads a DXF with a UTF-8 byte order mark as the same file without.
+#[test]
+fn a_dxf_with_a_byte_order_mark_imports() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-599-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dxf =
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n0\n0\nENDSEC\n0\nEOF\n";
+    std::fs::write(dir.join("plain.dxf"), dxf).unwrap();
+    std::fs::write(dir.join("marked.dxf"), format!("\u{feff}{dxf}")).unwrap();
+    let curves = |file: &str, underlay: bool| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut args = json!({ "path": file });
+        if underlay {
+            args["as"] = json!("underlay");
+        }
+        ok(&mut s, "import_file", args)["curves"].clone()
+    };
+    for underlay in [false, true] {
+        assert_eq!(
+            curves("marked.dxf", underlay),
+            json!(1),
+            "underlay {underlay}"
+        );
+        assert_eq!(
+            curves("marked.dxf", underlay),
+            curves("plain.dxf", underlay)
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

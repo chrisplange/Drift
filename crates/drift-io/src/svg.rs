@@ -959,7 +959,7 @@ pub(crate) mod tests {
         assert!(svg.contains(r#"d="M 60 50 A 10 10 0 0 0 50 40""#), "{svg}");
         assert!(svg.contains(r#"d="M 60 50 L 80 50 L 80 30""#), "{svg}");
         // PDF: the arc from (60, 50) anticlockwise, the polyline from its first point.
-        let pdf = String::from_utf8_lossy(&crate::pdf::write(&[d], "dashes")).into_owned();
+        let pdf = crate::pdf::searchable(&crate::pdf::write(&[d], "dashes"));
         // (60, 50) mm is (170.079, 141.732) pt; the arc's first curve ends at 90°.
         assert_eq!(pdf.matches("170.079 141.732 m").count(), 2, "{pdf}");
         assert!(pdf.contains("141.732 170.079 c"), "{pdf}");

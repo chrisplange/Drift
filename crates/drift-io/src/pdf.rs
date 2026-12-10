@@ -1,9 +1,10 @@
 //! PDF output of [`Drawing`]s: one true-scale page each (MediaBox in points from paper mm),
 //! vector paths with cubic Bézier arcs, even-odd fills, and text.
 //!
-//! Text is Helvetica (WinAnsi) unless the drawing has its own font. That font is embedded
-//! whole (compressed), with its text written by glyph and a map back to Unicode, so it
-//! looks right anywhere and can still be selected and searched. A font that can't be
+//! Page content is compressed. Text is Helvetica (WinAnsi) unless the drawing has its own
+//! font. Each face of that font that some text uses is embedded whole (compressed), with
+//! its text written by glyph and a map back to Unicode, so it looks right anywhere and can
+//! still be selected and searched; a face no text uses is left out. A font that can't be
 //! embedded (its licence forbids it, or it comes from a font collection) has its text drawn
 //! as outlines instead.
 
@@ -498,12 +499,62 @@ fn font_objects(
     ]
 }
 
+/// For tests: a PDF's bytes with every compressed stream inflated in place, to search page
+/// content as written. Not a PDF any more.
+#[doc(hidden)]
+pub fn inflated(pdf: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pdf.len());
+    let mut rest = pdf;
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    while let Some(start) = find(rest, b"stream\n") {
+        let body = start + b"stream\n".len();
+        let Some(len) = find(&rest[body..], b"\nendstream") else {
+            break;
+        };
+        out.extend_from_slice(&rest[..body]);
+        let data = &rest[body..body + len];
+        match miniz_oxide::inflate::decompress_to_vec_zlib(data) {
+            Ok(plain) => out.extend_from_slice(&plain),
+            Err(_) => out.extend_from_slice(data),
+        }
+        out.extend_from_slice(b"\nendstream");
+        rest = &rest[body + len + b"\nendstream".len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// For tests: [`inflated`] as text.
+#[doc(hidden)]
+pub fn searchable(pdf: &[u8]) -> String {
+    String::from_utf8_lossy(&inflated(pdf)).into_owned()
+}
+
 /// Write drawings as a PDF, one page each.
 pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     let mut fonts = Fonts::of(pages);
+    // The pages first, to know which glyphs of each face they use.
+    let contents: Vec<Vec<u8>> = pages
+        .iter()
+        .map(|d| page_content(d, fonts.as_mut()))
+        .collect();
     let embedded = fonts.as_ref().filter(|f| f.embed).map(|f| f.font.clone());
-    // The objects behind the embedded faces come after the pages.
+    // A face no text uses is left out (#601): the regular face (slot 0), and the bold face
+    // (slot 1), which bold text falls back from to the regular one when there is none.
+    let used = |slot: usize| fonts.as_ref().is_some_and(|f| !f.used[slot].is_empty());
+    let regular_used = embedded.is_some() && used(0);
+    let bold_used = embedded.as_ref().is_some_and(|f| f.bold.is_some()) && used(1);
+    // What the pages' /F1 and /F2 are: Helvetica when nothing is embedded; else the face
+    // each stands for, when it is used (with no bold face, /F2 is the regular one).
+    let (f1, f2) = match &embedded {
+        None => (true, true),
+        Some(font) if font.bold.is_some() => (regular_used, bold_used),
+        Some(_) => (regular_used, regular_used),
+    };
+    // The objects behind the embedded faces come after the pages: the regular face's four,
+    // then the bold face's.
     let after_pages = 6 + 2 * pages.len();
+    let bold_first = after_pages + if regular_used { 4 } else { 0 };
     let mut objects: Vec<Vec<u8>> = Vec::new();
     // 1: catalog, 2: pages, 3: font, 4: info, 5: bold font; then per page: page, content.
     let page_ids: Vec<usize> = (0..pages.len()).map(|i| 6 + 2 * i).collect();
@@ -517,8 +568,10 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
         )
         .into_bytes(),
     );
+    // An embedded face nothing uses is a null object, and no page names it.
     objects.push(match &embedded {
-        Some(font) => type0(&font.regular, false, after_pages),
+        Some(font) if regular_used => type0(&font.regular, false, after_pages),
+        Some(_) => b"null".to_vec(),
         None => {
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
                 .to_vec()
@@ -531,42 +584,51 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     objects.push(match &embedded {
         // Without a bold face, bold text is set in the regular face.
         Some(font) => match &font.bold {
-            Some(bold) => type0(bold, true, after_pages + 4),
-            None => type0(&font.regular, false, after_pages),
+            Some(bold) if bold_used => type0(bold, true, bold_first),
+            Some(_) => b"null".to_vec(),
+            None if regular_used => type0(&font.regular, false, after_pages),
+            None => b"null".to_vec(),
         },
         None => b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
             .to_vec(),
     });
-    for (i, d) in pages.iter().enumerate() {
-        let content_id = page_ids[i] + 1;
+    let mut names = String::new();
+    if f1 {
+        names.push_str(" /F1 3 0 R");
+    }
+    if f2 {
+        names.push_str(" /F2 5 0 R");
+    }
+    for ((d, content), id) in pages.iter().zip(&contents).zip(&page_ids) {
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {content_id} 0 R \
-                 /Resources << /Font << /F1 3 0 R /F2 5 0 R >> >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {} 0 R \
+                 /Resources << /Font <<{names} >> >> >>",
                 n(d.size.x * PT_PER_MM),
-                n(d.size.y * PT_PER_MM)
+                n(d.size.y * PT_PER_MM),
+                id + 1
             )
             .into_bytes(),
         );
-        let content = page_content(d, fonts.as_mut());
-        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
-        stream.extend_from_slice(&content);
-        stream.extend_from_slice(b"\nendstream");
-        objects.push(stream);
+        objects.push(stream("", content));
     }
     if let (Some(font), Some(fonts)) = (&embedded, &fonts) {
-        objects.extend(font_objects(
-            &font.regular,
-            false,
-            after_pages,
-            &fonts.used[0],
-        ));
-        if let Some(bold) = &font.bold {
-            objects.extend(font_objects(bold, true, after_pages + 4, &fonts.used[1]));
+        if regular_used {
+            objects.extend(font_objects(
+                &font.regular,
+                false,
+                after_pages,
+                &fonts.used[0],
+            ));
+        }
+        if let Some(bold) = &font.bold
+            && bold_used
+        {
+            objects.extend(font_objects(bold, true, bold_first, &fonts.used[1]));
         }
     }
     // OpenType font files in a PDF need version 1.6.
-    let mut out = if embedded.is_some() {
+    let mut out = if regular_used || bold_used {
         b"%PDF-1.6\n%\xe2\xe3\xcf\xd3\n".to_vec()
     } else {
         b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec()
@@ -705,7 +767,8 @@ mod tests {
             "Ø6 (THRU) ±0.1 − Σ",
         );
         let pdf = write(&[d.clone(), d], "Plate");
-        let text = String::from_utf8_lossy(&pdf);
+        let plain = inflated(&pdf);
+        let text = String::from_utf8_lossy(&plain);
         assert!(text.starts_with("%PDF-1.4"));
         assert!(text.contains("/MediaBox [0 0 841.89 595.276]"));
         assert!(text.contains("/Count 2"));
@@ -714,7 +777,7 @@ mod tests {
         assert!(text.contains("re W n"));
         // Escaped parentheses and WinAnsi bytes for Ø (0xD8) and ± (0xB1).
         let needle = b"(\xd86 \\(THRU\\) \xb10.1 - S) Tj";
-        assert!(pdf.windows(needle.len()).any(|w| w == needle));
+        assert!(plain.windows(needle.len()).any(|w| w == needle));
         // The xref offsets point at the objects (byte offsets: the file isn't UTF-8).
         let find = |needle: &[u8]| pdf.windows(needle.len()).rposition(|w| w == needle);
         let tail = find(b"startxref\n").unwrap() + b"startxref\n".len();
@@ -780,7 +843,7 @@ mod font_tests {
             bold: None,
         });
         let pdf = write(&[page(Some(font.clone()))], "Fonts");
-        let text = String::from_utf8_lossy(&pdf);
+        let text = searchable(&pdf);
         assert!(text.starts_with("%PDF-1.6"));
         assert!(text.contains("/Subtype /Type0") && text.contains("/CIDFontType2"));
         assert!(text.contains("/BaseFont /Ubuntu") && text.contains("/FontFile2"));
@@ -830,7 +893,7 @@ mod font_tests {
             bold: None,
         });
         let pdf = write(&[page(Some(font))], "Fonts");
-        let text = String::from_utf8_lossy(&pdf);
+        let text = searchable(&pdf);
         assert!(text.starts_with("%PDF-1.4"));
         assert!(!text.contains("/FontFile2") && !text.contains("Tj"));
         // Curves and closed paths instead, filled (bold too: never stroked).
@@ -840,8 +903,63 @@ mod font_tests {
         assert!(lopdf::Document::load_mem(&pdf).is_ok());
         // And with no drawing font at all, nothing has changed: Helvetica by name.
         let plain = write(&[page(None)], "Fonts");
-        let text = String::from_utf8_lossy(&plain);
+        let text = searchable(&plain);
         assert!(text.starts_with("%PDF-1.4") && text.contains("/BaseFont /Helvetica"));
         assert!(text.contains("(Mounting plate \u{fffd}12) Tj") || text.contains("12) Tj"));
+    }
+
+    /// #601: a face no text uses is left out, and page content is compressed. One line and
+    /// no text is a small file; regular text alone carries the regular face, not the bold.
+    #[test]
+    fn faces_no_text_uses_are_left_out() {
+        let font = Rc::new(DrawingFont {
+            regular: ubuntu(),
+            // (The built-in mono face stands in for a bold one.)
+            bold: Some(Face::new(drift_draft::outline::builtin_font(true), 0).unwrap()),
+        });
+        let mut line = Drawing::new(DVec2::new(420.0, 297.0));
+        line.font = Some(font.clone());
+        line.line(
+            "lines",
+            Pen::new(0.35),
+            DVec2::new(20.0, 20.0),
+            DVec2::new(200.0, 20.0),
+        );
+        let pdf = write(std::slice::from_ref(&line), "Line");
+        assert!(pdf.len() < 20_000, "{} bytes", pdf.len());
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(!text.contains("/FontFile") && !text.contains("/Font <<  >>"));
+        assert!(
+            text.contains("/Filter /FlateDecode"),
+            "page content compressed"
+        );
+        assert!(!text.contains(" l S"), "no plain page ops");
+        let parsed = lopdf::Document::load_mem(&pdf).expect("a PDF another reader accepts");
+        let content = parsed.get_page_content(parsed.page_iter().next().unwrap());
+        assert!(
+            String::from_utf8_lossy(&content).contains(" l S"),
+            "the line, inflated"
+        );
+
+        // Regular text only: the regular face is in, the bold isn't, and it reads back.
+        let mut d = line.clone();
+        drift_draft::font::set_drawing_font(Some(font.clone()));
+        d.styled_text(
+            "notes",
+            Pen::new(0.25),
+            DVec2::new(20.0, 100.0),
+            5.0,
+            Align::Left,
+            TextStyle::REGULAR,
+            "Plate",
+        );
+        drift_draft::font::set_drawing_font(None);
+        let pdf = write(&[d], "Text");
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/FontFile2").count(), 1, "one face");
+        assert!(text.contains("/BaseFont /Ubuntu") && !text.contains("Bold"));
+        let parsed = lopdf::Document::load_mem(&pdf).unwrap();
+        let words = parsed.extract_text(&[1]).expect("text extraction");
+        assert!(words.contains("Plate"), "{words:?}");
     }
 }

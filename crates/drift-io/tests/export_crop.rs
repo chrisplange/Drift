@@ -74,7 +74,7 @@ fn dashed() -> (Drawing, Vec<Box<dyn Fn(DVec2) -> f64>>) {
 
 /// Each dashed path's first point and dash phase (mm), in the order written.
 fn pdf_dashes(pdf: &[u8]) -> Vec<(DVec2, f64)> {
-    let text = String::from_utf8_lossy(pdf);
+    let text = drift_io::pdf::searchable(pdf);
     let mut out = Vec::new();
     let mut nums: Vec<f64> = Vec::new();
     // In a dash array, and how many numbers it has.
@@ -194,7 +194,7 @@ fn undashed_pieces_write_no_phase() {
         clip: Some(WINDOW),
     });
     d.crop_to_windows();
-    let pdf = String::from_utf8_lossy(&drift_io::pdf::write(&[d.clone()], "Plain")).into_owned();
+    let pdf = drift_io::pdf::searchable(&drift_io::pdf::write(&[d.clone()], "Plain"));
     assert!(pdf.contains("[] 0 d"), "{pdf}");
     assert!(!drift_io::svg::write(&d).contains("stroke-dash"));
 }

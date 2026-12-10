@@ -184,6 +184,7 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
         live.change = Some(super::LiveChange::Saved {
             path: path.clone(),
             meta,
+            revision: s.editor.doc.revision(),
         });
     }
     Ok(json!({ "saved": shown(&path), "blender_profiles": profiles }))
@@ -234,7 +235,7 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
             "pdf" | "ai" => ed.import_pdf_underlay(&name, &bytes, page, scale, true)?,
             // Read at full size, then drawn at 1 : scale, as the import dialog does it.
             "dxf" => {
-                let import = drift_io::dxf::read(&text(), unit)?;
+                let import = drift_io::dxf::read(&drift_io::dxf::decode(&bytes), unit)?;
                 ed.import_cad_underlay(&name, &import, scale)?
             }
             "dwg" => {
@@ -271,7 +272,8 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
             drift_io::vector::to_import(&art, &options)
         }
         // A DXF says its units (bare ones are read in the drawing's); `scale` multiplies.
-        "dxf" => drift_io::dxf::read_at(&text(), unit, scale)?,
+        // Decoded as the app's import does it (a byte order mark, Windows Latin, #599).
+        "dxf" => drift_io::dxf::read_at(&drift_io::dxf::decode(&bytes), unit, scale)?,
         "dwg" => drift_edit::underlays::read_dwg_at(&bytes, unit, scale)?,
         other => {
             return Err(format!(
@@ -342,12 +344,47 @@ fn placement(a: &Value) -> Result<crate::output::PdfPlacement, String> {
     }
 }
 
+/// The files this process has exported, which it may write over again without a backup
+/// (#595). Kept for the process rather than in [`Session`], as the live link makes a new
+/// session for each call.
+static EXPORTED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The extension a file of `format` has.
+fn extension_of(format: &str) -> &str {
+    if format == "dxf-r12" { "dxf" } else { format }
+}
+
 pub(super) fn export(s: &mut Session, a: &Value) -> Res {
-    let path = resolve(s, args::str_(a, "path")?, false)?;
+    let mut path = resolve(s, args::str_(a, "path")?, false)?;
     let format = match args::opt_str(a, "format")? {
         Some(f) => f.to_ascii_lowercase(),
         None => extension(&path),
     };
+    // An export never lands on a drawing, nor in a file its name says is something else
+    // (#595). A name with no extension gets the format's.
+    let ext = extension(&path);
+    if ext == "drift" {
+        return Err(format!(
+            "{} is a drawing: export to a .{} file instead (save_drawing writes drawings)",
+            shown(&path),
+            extension_of(&format)
+        ));
+    }
+    const FORMATS: [&str; 6] = ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"];
+    if !FORMATS.contains(&format.as_str()) {
+        return Err(format!("can't export .{format} ({})", FORMATS.join(", ")));
+    }
+    if ext.is_empty() {
+        path.set_extension(extension_of(&format));
+    } else if ext != extension_of(&format) {
+        return Err(format!(
+            "{} is a .{ext} file, not {format}: name it .{} or give the format that goes with \
+             .{ext}",
+            shown(&path),
+            extension_of(&format)
+        ));
+    }
     if format != "pdf" && a.get("placement").is_some_and(|v| !v.is_null()) {
         return Err(format!(
             "placement is for a PDF with no sheets, not .{format}"
@@ -397,7 +434,24 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             ));
         }
     };
-    drift_platform::write_atomic(&path, &bytes, drift_platform::Backup::None)
+    // A file that is there and wasn't exported here (a client's plan.dxf, say) keeps its
+    // last version as .bak, unless `overwrite` says to replace it outright.
+    let mut exported = EXPORTED.lock().unwrap_or_else(|e| e.into_inner());
+    let backup =
+        path.exists() && !exported.contains(&path) && args::opt_bool(a, "overwrite")? != Some(true);
+    let keep = if backup {
+        drift_platform::Backup::Keep
+    } else {
+        drift_platform::Backup::None
+    };
+    drift_platform::write_atomic(&path, &bytes, keep)
         .map_err(|e| format!("{}: {e}", shown(&path)))?;
-    Ok(json!({ "exported": shown(&path), "bytes": bytes.len() }))
+    exported.insert(path.clone());
+    let mut v = json!({ "exported": shown(&path), "bytes": bytes.len() });
+    if backup {
+        let mut bak = path.clone().into_os_string();
+        bak.push(".bak");
+        v["backup"] = json!(shown(Path::new(&bak)));
+    }
+    Ok(v)
 }

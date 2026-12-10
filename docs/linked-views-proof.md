@@ -80,14 +80,40 @@ walls' `made.points`. Wall ids and segment numbers change with a cut; curve and 
 (`reseat_openings` uses the same rule for openings). It survives moving, thickness, joins in a
 T, doors added, undo and redo.
 
-**What a cut does.** Split wall on a run, and opening a ring, keep every corner guide on its
-corner: the corner at the cut is still a corner between the two pieces, named by the same
-curves and point. Split on a centreline curve keeps the far corner: where the curve no longer
-ends at the recorded point, the one segment that does is taken (if exactly one does, and the
-curve is still in a wall). A corner that no longer exists breaks its guide, as a deleted source
-does (dashed red, the pill, the notice, undo mends): deleting the wall, or joining another wall
-to a free end (its cap corners become a corner between walls). Nothing ever moves to another
-corner: a name that resolves to none, or to more than one segment, is broken.
+**Finding a corner again.** In order, and only while exactly one point answers (two or more
+is broken, never a guess):
+
+1. By its key, strictly: each end on the segment its curve is, at its station there.
+2. Loosely: the same kind of corner, with each end in the wall its curve is in now, on any of
+   that wall's segments, at the same station by its points and curves. A cut of the centreline
+   (Split on the curve) moves the far end, a T or a crossing onto the new piece; this finds them
+   there. Never in another wall: a different wall's corner at the same point is another corner.
+3. By the face it stops: a corner is where one wall end's face stops (`Pair(a, b)` stops `a`'s
+   counter-clockwise face and `b`'s clockwise one, `Own(e, ccw)` stops `e`'s face on that
+   side). When a join changes how a face stops, the face's new stop is the same corner: a free
+   end continued into an L moves its cap guides onto the L's outer and inner corners (design §6,
+   "wall joined: follows by key"), and a T whose stem gets another poché (it butts, then joins
+   again) keeps its corner guides.
+
+Split wall on a run, and opening a ring, keep every guide on its corner. A corner that is gone
+breaks its guide, as a deleted source does (dashed red, the pill, the notice, "Broken: its
+source is gone" in the Inspector; undo mends): deleting the wall, or deleting the piece of a
+centreline that ended at the corner, even when another wall's corner sits at the same point.
+
+**Taken.** Whether a source already has a guide in the view is judged by the point it is now,
+not by its stored name: after a cut or a join one corner can have a second name, and is still
+not offered again.
+
+**Picking.** A face's pick lights that face alone and markers on its two ends (drawn by the
+tool), not the whole wall and its centreline. Zoomed out, a point within reach that isn't one
+of the face's ends, and is farther than the face under the pointer, loses to the face. The
+view's frame is drawn faint and under the drawing (`frame_rgb`), so a guide on its edge (a
+face's outer corners are the plan's ends) shows over it, in preview and once made.
+
+**Cost.** The centreline index is built once per make-up of the drawing (`Document::make_up`)
+and shared, so a drag frame or a follow round reads it once, not once per link. With 150 walls
+and 20 corner guides (debug build): 20 follows 0.8 ms in all (was 261 ms), 20 drag frames of
+source lookups 0.3 ms (was 268 ms).
 
 **Decision 11.** Wall corners are fixed, so the solver's parts never hold them; the tie check
 now also refuses a guide-held part with a curve on a plan point or a relation (not a reference

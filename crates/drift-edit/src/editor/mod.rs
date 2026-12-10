@@ -30,7 +30,8 @@ mod layers;
 mod links;
 pub use links::{
     CornerAt, GUIDES_LAYER, GuideMade, LastingEnd, LastingStation, LinkFrame, LinkSource,
-    PlanExtent, ProjectStart, ProofLink, TIES_PLAN, broken_guide_rgb, guide_rgb, mark_frame,
+    PlanExtent, ProjectStart, ProofLink, TIES_PLAN, broken_guide_rgb, frame_rgb, guide_rgb,
+    mark_frame,
 };
 #[cfg(test)]
 mod links_proof_tests;
@@ -437,6 +438,9 @@ pub struct Editor {
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).
     pub(crate) build_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::build::Builds>)>>,
+    /// Walls' centrelines and corners by lasting names, for corner guides, by make-up.
+    pub(crate) centre_index_cache:
+        std::cell::RefCell<Option<(u64, std::rc::Rc<links::CentreIndex>)>>,
     /// Relations on walls' faces as the solver sees them, by document revision.
     pub(crate) lowering_cache: std::cell::RefCell<LoweringCache>,
     /// Slice 0 of projected guides (see `links`): the hand-made links. Empty: every commit is

@@ -1324,29 +1324,41 @@ impl DriftApp {
                     }
                 }),
         );
-        // (The Project tool's frame and guide previews in the guide colour, as the guides it
+        // (The Project tool's guide previews in the guide colour, as the guides it
         // makes: the generic preview colour would read as something else.)
         let project = self.tool.kind() == ToolKind::Project;
         let guide = drift_edit::editor::guide_rgb(dark);
-        items.extend(
-            self.tool
-                .editor_preview(&self.drawing.editor)
-                .into_iter()
-                .map(|item| {
-                    if project
-                        && item.emphasis == drift_core::Emphasis::Preview
-                        && !matches!(item.shape, drift_core::Shape::Point(_))
-                    {
-                        item.with_emphasis(drift_core::Emphasis::Normal).with_look(
-                            Some(guide),
-                            0,
-                            drift_core::LineType::Continuous,
-                        )
-                    } else {
-                        item
-                    }
+        let mut tool_items = self.tool.editor_preview(&self.drawing.editor);
+        if project {
+            // (Its frame's lines faint and under the drawing: guides often lie on the
+            // frame's edges, and must show over them.)
+            let frame_rgb = drift_edit::editor::frame_rgb(dark);
+            let (frame, rest): (Vec<_>, Vec<_>) = tool_items.into_iter().partition(|item| {
+                item.emphasis == drift_core::Emphasis::Normal
+                    && !matches!(item.shape, drift_core::Shape::Point(_))
+            });
+            tool_items = rest;
+            items.splice(
+                0..0,
+                frame.into_iter().map(|item| {
+                    item.with_look(Some(frame_rgb), 0, drift_core::LineType::Continuous)
                 }),
-        );
+            );
+        }
+        items.extend(tool_items.into_iter().map(|item| {
+            if project
+                && item.emphasis == drift_core::Emphasis::Preview
+                && !matches!(item.shape, drift_core::Shape::Point(_))
+            {
+                item.with_emphasis(drift_core::Emphasis::Normal).with_look(
+                    Some(guide),
+                    0,
+                    drift_core::LineType::Continuous,
+                )
+            } else {
+                item
+            }
+        }));
         // The picked copies as the type lit in the type picker.
         items.extend(self.type_picker_preview());
         // The copies a type edit applies to, while the types table edits it.

@@ -555,6 +555,33 @@ fn smoke_picked_guide_inspector_and_delete() {
     assert_eq!(live(&h), 1, "back");
 }
 
+/// The greenest pixel on screen within 2 pixels of the segment `a`..`b` (world): the
+/// brightest of the teal guide-and-frame lines there.
+fn peak_along(h: &mut Harness<'_, DriftApp>, a: DVec2, b: DVec2) -> [u8; 3] {
+    let image = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let (pa, pb) = (screen(h, a), screen(h, b));
+    let mut peak = [0u8; 3];
+    for k in 0..=200 {
+        let p = pa + (pb - pa) * (k as f32 / 200.0);
+        let (cx, cy) = ((p.x * ppp) as i64, (p.y * ppp) as i64);
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x >= i64::from(image.width()) || y >= i64::from(image.height())
+                {
+                    continue;
+                }
+                let px = image.get_pixel(x as u32, y as u32).0;
+                if px[1] > peak[1] {
+                    peak = [px[0], px[1], px[2]];
+                }
+            }
+        }
+    }
+    peak
+}
+
 /// I. Wall faces and corners as sources: a room, an elevation mark below it, Draw linked
 /// view, placed; the bottom wall's outer face hovered previews its two corners' guides; the
 /// click makes both (one undo step); the walls made thicker, the guides follow the corners;
@@ -586,14 +613,48 @@ fn smoke_project_wall_face() {
     let at_face = screen(&h, face);
     h.hover_at(at_face);
     h.run();
-    let previewed = h
+    let previewed: Vec<(DVec2, DVec2)> = h
         .state()
         .tool
         .editor_preview(&h.state().drawing.editor)
         .iter()
-        .filter(|i| i.kind == LineKind::Solid && !matches!(i.shape, Shape::Point(_)))
-        .count();
-    assert_eq!(previewed, 2, "the face's two corners' guides previewed");
+        .filter(|i| i.emphasis == drift_core::Emphasis::Preview && i.kind == LineKind::Solid)
+        .filter_map(|i| match i.shape {
+            Shape::Line { a, b } => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        previewed.len(),
+        2,
+        "the face's two corners' guides previewed"
+    );
+    // The left corner's guide lies on the frame's left edge (the plan's end): it must
+    // show there, in the guide colour over the faint frame, and not before the hover.
+    let (ga, gb) = *previewed
+        .iter()
+        .find(|(a, _)| (a.x + 5.0).abs() < 1e-6)
+        .expect("the left corner's guide");
+    // (The middle half of the guide: its ends sit on the band's corners.)
+    let (qa, qb) = (ga + (gb - ga) * 0.25, ga + (gb - ga) * 0.75);
+    let dark = h.ctx.theme() == egui::Theme::Dark;
+    let guide_rgb = drift_edit::editor::guide_rgb(dark);
+    let frame_rgb = drift_edit::editor::frame_rgb(dark);
+    let empty = screen(&h, DVec2::new(50.0, 30.0));
+    h.hover_at(empty);
+    h.run();
+    let before = peak_along(&mut h, qa, qb);
+    assert!(
+        before[1] > 40 && before[1] <= frame_rgb[1] + 6,
+        "the frame's edge alone, faint: {before:?}"
+    );
+    h.hover_at(at_face);
+    h.run();
+    let shown = peak_along(&mut h, qa, qb);
+    assert!(
+        shown[1] + 6 >= guide_rgb[1],
+        "the guide shows over the frame's edge: {shown:?}"
+    );
     big_png(
         &mut h,
         "drift_smoke_project_wall_1_hover.png",

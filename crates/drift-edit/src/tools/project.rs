@@ -55,6 +55,8 @@ struct Hovered {
     taken: Vec<LinkSource>,
     /// Why nothing is offered, for the hint.
     note: Option<&'static str>,
+    /// The wall face (or end edge) whose two ends are offered: lit alone by the tool.
+    face: Option<EntityId>,
 }
 
 pub struct ProjectTool {
@@ -213,29 +215,51 @@ impl ProjectTool {
         }
     }
 
+    /// Whether `id` is a wall's or an opening's (lit whole when hovered).
+    fn built(ed: &Editor, id: EntityId) -> bool {
+        ed.wall_of(id).is_some() || ed.opening_of(id).is_some()
+    }
+
     /// What is under the pointer while picking with `f`.
     fn hovered_sources(ed: &Editor, f: &LinkFrame, p: &Pointer) -> Hovered {
         let is_guide = |id: EntityId| ed.guide_link(id).is_some();
         let mut out = Hovered::default();
-        let point = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| {
+        let mut point = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| {
             !is_guide(id) && ed.doc.get(id).is_some_and(|e| e.kind.is_point())
         });
-        let curve = || entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| !is_guide(id));
+        let curve = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| {
+            !is_guide(id) && ed.doc.get(id).is_some_and(|e| !e.kind.is_point())
+        });
+        let face = curve.filter(|id| ed.is_wall_face(*id));
+        // (Zoomed out, a point within reach can be a corner on the other face: the face
+        // right under the pointer wins over a point that isn't one of its ends and is
+        // farther away than it.)
+        if let (Some(pt), Some(fc)) = (point, face) {
+            let dist = |id: EntityId| {
+                ed.doc
+                    .shape(id)
+                    .map_or(f64::INFINITY, |s| drift_geom::distance(&s, p.raw))
+            };
+            if !ed.curve_end_points(fc).contains(&pt) && dist(fc) < dist(pt) {
+                point = None;
+            }
+        }
         if let Some(id) = point {
             match ed.point_source(id) {
                 Some(s) => out.sources = ed.source_pos(s).map(|at| (s, at)).into_iter().collect(),
                 None => out.note = Some("This point can't be projected: pick another"),
             }
-        } else if let Some(id) = curve()
+        } else if let Some(id) = curve
             && let Some(o) = ed.opening_of(id)
         {
             out.sources = ed.door_jambs(o, Some(f.look()), p.raw);
-        } else if let Some(id) = curve()
+        } else if let Some(id) = curve
             && let ends @ [_, ..] = &ed.wall_face_sources(id, f)[..]
         {
             // A wall's face or end edge: both its ends, as one pick.
             out.sources = ends.to_vec();
-        } else if let Some(id) = curve()
+            out.face = Some(id);
+        } else if let Some(id) = curve
             && let ends @ [_, ..] = &ed.centreline_sources(id, f)[..]
         {
             out.sources = ends.to_vec();
@@ -243,10 +267,18 @@ impl ProjectTool {
             out.guide = entity_at(ed, p.raw, p.tolerance, Rule::ANY, is_guide)
                 .and_then(|id| ed.guide_link(id));
         }
-        // A source that has a guide in this frame already offers nothing.
+        // A source that has a guide in this frame already offers nothing. Judged by the
+        // point each is now, not by name: a cut or a join can give one corner a new name.
+        let taken: Vec<(LinkSource, Option<EntityId>)> = ed
+            .live_links()
+            .filter(|(_, l)| l.frame().same(f))
+            .map(|(_, l)| (l.source, ed.source_point(l.source)))
+            .collect();
         let has_guide = |s: &LinkSource| {
-            ed.live_links()
-                .any(|(_, l)| l.source == *s && l.frame().same(f))
+            let at = ed.source_point(*s);
+            taken
+                .iter()
+                .any(|(t, tp)| t == s || (at.is_some() && *tp == at))
         };
         out.taken = out
             .sources
@@ -255,6 +287,10 @@ impl ProjectTool {
             .filter(|s| has_guide(s))
             .collect();
         out.sources.retain(|(s, _)| !has_guide(s));
+        if out.sources.is_empty() {
+            // (A face whose ends are all taken offers nothing: not lit as a pick.)
+            out.face = None;
+        }
         if out.sources.is_empty() && !out.taken.is_empty() {
             out.note = Some(if out.taken.len() > 1 {
                 "These points already have guides in this view"
@@ -284,6 +320,21 @@ impl ProjectTool {
     /// from the plan's ends to it, and the band the guides fill. Drawn while placing and
     /// for the whole of picking, so the view stays readable.
     fn frame_lines(f: &LinkFrame, extent: Option<&PlanExtent>) -> Vec<SketchItem> {
+        // (Not previews: the app draws the frame faint and under the drawing, apart from the
+        // guides, which often lie on its edges: a face's outer corners are the plan's ends.)
+        Self::frame_preview(f, extent)
+            .into_iter()
+            .map(|i| {
+                if matches!(i.shape, Shape::Point(_)) {
+                    i
+                } else {
+                    i.with_emphasis(Emphasis::Normal)
+                }
+            })
+            .collect()
+    }
+
+    fn frame_preview(f: &LinkFrame, extent: Option<&PlanExtent>) -> Vec<SketchItem> {
         let mut out = Vec::new();
         let Some(x) = extent else {
             out.push(preview_vertex(f.t_origin));
@@ -447,13 +498,17 @@ impl Tool for ProjectTool {
                     Stage::Pick { f, .. } => {
                         let f = *f;
                         self.rehover(ed, &f, &p);
+                        // (A wall's or opening's point hovered would light the whole wall
+                        // and show its centreline: the tool lights what it offers itself,
+                        // the face and its two ends, in its preview.)
                         ed.hovered = match self.picked.guide {
                             Some(i) => ed.proof_links().get(i).map(|l| l.guide.line),
                             None => self
                                 .picked
                                 .sources
                                 .first()
-                                .and_then(|(s, _)| ed.source_point(*s)),
+                                .and_then(|(s, _)| ed.source_point(*s))
+                                .filter(|id| !Self::built(ed, *id)),
                         };
                     }
                     Stage::Aim { first: None, .. } => {
@@ -648,6 +703,20 @@ impl Tool for ProjectTool {
                     look: f.look(),
                 };
                 out = Self::frame_lines(f, ed.plan_extent(&start).as_ref());
+                // The face whose ends are offered, lit alone (not the whole wall), and each
+                // offered wall or opening point.
+                if let Some(shape) = self.picked.face.and_then(|id| ed.doc.shape(id)) {
+                    out.push(SketchItem::new(shape).with_emphasis(Emphasis::Hovered));
+                }
+                for (s, at) in &self.picked.sources {
+                    if ed.source_point(*s).is_some_and(|id| Self::built(ed, id)) {
+                        out.push(
+                            SketchItem::new(Shape::Point(*at))
+                                .as_vertex()
+                                .with_emphasis(Emphasis::Hovered),
+                        );
+                    }
+                }
                 for (_, at) in &self.picked.sources {
                     let (a, b) = f.guide_ends(*at);
                     out.push(preview(Shape::Line { a, b }));

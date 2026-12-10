@@ -325,7 +325,7 @@ impl DriftApp {
             if broken == 0 {
                 ui.label("Following its source");
             } else if picked.len() == 1 {
-                ui.colored_label(theme::error_color(dark), "Broken: source deleted");
+                ui.colored_label(theme::error_color(dark), "Broken: its source is gone");
             } else {
                 ui.colored_label(theme::error_color(dark), format!("{broken} broken"));
             }

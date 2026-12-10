@@ -98,10 +98,11 @@ pub enum LastingStation {
     Cross { curve: EntityId, n: u8 },
 }
 
-/// Every wall's centreline by curve and point, to turn corner keys into lasting names and
-/// back.
+/// Every wall's centreline by curve and point, and every corner walls made, to turn corner
+/// keys into lasting names and back. Cached by the drawing's make-up
+/// ([`Editor::centre_index`]): it reads no position, so it stays warm through a drag.
 #[derive(Default)]
-struct CentreIndex {
+pub(crate) struct CentreIndex {
     /// Each centreline curve: its wall, its segment number, and the points it starts and
     /// ends at in the run's direction.
     segs: HashMap<EntityId, (WallId, u16, EntityId, EntityId)>,
@@ -109,12 +110,20 @@ struct CentreIndex {
     ends: HashMap<WallId, [EntityId; 2]>,
     /// Each wall's curves in order.
     curves: HashMap<WallId, Vec<EntityId>>,
+    /// Every corner point walls made, by key.
+    made: HashMap<CornerKey, EntityId>,
+    /// The key of each corner point walls made.
+    key_of: HashMap<EntityId, CornerKey>,
 }
 
 impl CentreIndex {
     fn of(doc: &Document) -> Self {
         let mut out = Self::default();
         for (w, wall) in doc.walls() {
+            for (k, id) in &wall.made.points {
+                out.made.insert(*k, *id);
+                out.key_of.insert(*id, *k);
+            }
             let (Some(path), Ok((_, points, closed))) = (
                 doc.path(wall.centre),
                 drift_geom::walls::regen::centreline(doc, wall),
@@ -159,40 +168,15 @@ impl CentreIndex {
         })
     }
 
-    /// The end lasting names give now, or None if they name none. The segment is its curve's;
-    /// at a segment's start or end the curve must still start or end at that point. Where it
-    /// doesn't (the curve was cut there), the one segment that starts or ends at the point is
-    /// taken, if just one does and the curve is still in a wall; else none (never a corner
-    /// elsewhere).
+    /// The end lasting names give now, strictly: on the segment its curve is, at the
+    /// station it names there (a segment's start or end only if the curve still starts or
+    /// ends at that point). None if the curve is gone or no longer has it.
     fn end(&self, l: &LastingEnd) -> Option<EndKey> {
-        let here = self.segs.get(&l.curve).copied();
-        let (wall, seg, at) = match l.at {
-            LastingStation::Start(p) | LastingStation::End(p) => {
-                let start = matches!(l.at, LastingStation::Start(_));
-                let at_p = |s: &(WallId, u16, EntityId, EntityId)| {
-                    if start { s.2 == p } else { s.3 == p }
-                };
-                let (w, k) = match here {
-                    Some(s) if at_p(&s) => (s.0, s.1),
-                    Some(_) => {
-                        let mut found = self.segs.values().filter(|s| at_p(s));
-                        let s = found.next()?;
-                        if found.next().is_some() {
-                            return None;
-                        }
-                        (s.0, s.1)
-                    }
-                    None => return None,
-                };
-                let station = if start {
-                    Station::SegStart
-                } else {
-                    Station::SegEnd
-                };
-                (w, k, station)
-            }
+        let (wall, seg, s, t) = *self.segs.get(&l.curve)?;
+        let at = match l.at {
+            LastingStation::Start(p) => (s == p).then_some(Station::SegStart)?,
+            LastingStation::End(p) => (t == p).then_some(Station::SegEnd)?,
             LastingStation::Tee { point, n } => {
-                let (w, k, ..) = here?;
                 let at_end = |e: &[EntityId; 2], i: usize| e[i] == point;
                 let other = self
                     .ends
@@ -204,12 +188,11 @@ impl CentreIndex {
                             (0..2).find(|i| at_end(e, *i)).map(|i| (*o, i as u8))
                         })
                     })?;
-                (w, k, Station::Tee(other.0, other.1))
+                Station::Tee(other.0, other.1)
             }
             LastingStation::Cross { curve, n } => {
-                let (w, k, ..) = here?;
                 let &(ow, ok, ..) = self.segs.get(&curve)?;
-                (w, k, Station::Cross(ow, ok, n))
+                Station::Cross(ow, ok, n)
             }
         };
         Some(EndKey {
@@ -218,6 +201,37 @@ impl CentreIndex {
             at,
             dir: l.dir,
         })
+    }
+
+    /// Whether end `e` is the end lasting names `l` give, loosely: in the wall the curve is
+    /// in now, on any of its segments (a cut of the curve moves a station onto a new piece),
+    /// at the same station by its points and curves, leaving the same way. Never in another
+    /// wall: a corner of a wall that happens to sit at the point is another corner.
+    fn loosely(&self, l: &LastingEnd, e: &EndKey) -> bool {
+        let Some(&(wall, ..)) = self.segs.get(&l.curve) else {
+            return false;
+        };
+        if e.wall != wall || e.dir != l.dir {
+            return false;
+        }
+        let seg = self
+            .curves
+            .get(&e.wall)
+            .and_then(|c| c.get(usize::from(e.seg)))
+            .and_then(|c| self.segs.get(c));
+        match (l.at, e.at) {
+            (LastingStation::Start(p), Station::SegStart) => seg.is_some_and(|s| s.2 == p),
+            (LastingStation::End(p), Station::SegEnd) => seg.is_some_and(|s| s.3 == p),
+            (LastingStation::Tee { point, .. }, Station::Tee(w, i)) => self
+                .ends
+                .get(&w)
+                .and_then(|e| e.get(usize::from(i)))
+                .is_some_and(|p| *p == point),
+            (LastingStation::Cross { curve, n }, Station::Cross(w, _, m)) => {
+                n == m && self.segs.get(&curve).is_some_and(|s| s.0 == w)
+            }
+            _ => false,
+        }
     }
 
     fn lasting_corner(&self, key: &CornerKey) -> Option<CornerAt> {
@@ -236,6 +250,7 @@ impl CentreIndex {
         })
     }
 
+    /// The key lasting names give, strictly (see [`end`](Self::end)).
     fn key(&self, c: &CornerAt) -> Option<CornerKey> {
         Some(match c {
             CornerAt::Pair { a, b, second } => {
@@ -249,6 +264,76 @@ impl CentreIndex {
             CornerAt::Own { end, ccw } => CornerKey::Own(self.end(end)?, *ccw),
             CornerAt::Node(e) => CornerKey::Node(self.end(e)?),
         })
+    }
+
+    /// Whether `key` is corner `c` loosely: the same kind of corner, its ends found
+    /// [`loosely`](Self::loosely).
+    fn same_corner(&self, c: &CornerAt, key: &CornerKey) -> bool {
+        match (c, key) {
+            (CornerAt::Pair { a, b, second }, CornerKey::Pair(x, y) | CornerKey::PairB(x, y)) => {
+                *second == matches!(key, CornerKey::PairB(..))
+                    && self.loosely(a, x)
+                    && self.loosely(b, y)
+            }
+            (CornerAt::Own { end, ccw }, CornerKey::Own(e, k)) => ccw == k && self.loosely(end, e),
+            (CornerAt::Node(l), CornerKey::Node(e)) => self.loosely(l, e),
+            _ => false,
+        }
+    }
+
+    /// Whether `key` ends the same face of the same wall end as corner `c`: a corner names
+    /// where an end's face stops, so when a join changes how it stops (a free end's cap
+    /// becomes a corner with the next wall, a T's corner becomes a butt when the stem's
+    /// poché changes, and back), the face's new stop is the same corner. `Pair(a, b)` stops
+    /// `a`'s counter-clockwise face and `b`'s clockwise face; `Own(e, ccw)` stops `e`'s face
+    /// on that side.
+    fn same_face_end(&self, c: &CornerAt, key: &CornerKey) -> bool {
+        match (c, key) {
+            (
+                CornerAt::Pair {
+                    a,
+                    b,
+                    second: false,
+                },
+                CornerKey::Own(e, ccw),
+            ) => {
+                if *ccw {
+                    self.loosely(a, e)
+                } else {
+                    self.loosely(b, e)
+                }
+            }
+            (CornerAt::Own { end, ccw }, CornerKey::Pair(x, y)) => {
+                self.loosely(end, if *ccw { x } else { y })
+            }
+            _ => false,
+        }
+    }
+
+    /// The one point that names `c` now: by its key; else by its key found loosely; else
+    /// where the same face of the same wall end now stops. None when no point is, or when
+    /// more than one could be (never a guess between corners).
+    fn resolve(&self, c: &CornerAt) -> Option<EntityId> {
+        if let Some(id) = self.key(c).and_then(|k| self.made.get(&k)) {
+            return Some(*id);
+        }
+        let one = |keep: &dyn Fn(&CornerKey) -> bool| -> Option<Option<EntityId>> {
+            let found: BTreeSet<EntityId> = self
+                .made
+                .iter()
+                .filter(|(k, _)| keep(k))
+                .map(|(_, id)| *id)
+                .collect();
+            match found.len() {
+                0 => None,
+                1 => Some(found.first().copied()),
+                _ => Some(None),
+            }
+        };
+        if let Some(found) = one(&|k| self.same_corner(c, k)) {
+            return found;
+        }
+        one(&|k| self.same_face_end(c, k)).flatten()
     }
 }
 
@@ -410,6 +495,17 @@ pub fn guide_rgb(dark: bool) -> [u8; 3] {
     }
 }
 
+/// The Project tool's frame (baseline, projection lines, band) on the canvas: the guide
+/// colour faded about 70% of the way to the canvas (a preview would draw it at half), so a
+/// guide lying on a frame edge, as a face's outer corners' guides do, stands out on it.
+pub fn frame_rgb(dark: bool) -> [u8; 3] {
+    if dark {
+        [0x2d, 0x48, 0x46]
+    } else {
+        [0xb8, 0xd4, 0xd2]
+    }
+}
+
 /// A broken guide's colour: the theme's error red (`theme::error_color`).
 pub fn broken_guide_rgb(dark: bool) -> [u8; 3] {
     if dark {
@@ -567,15 +663,26 @@ impl Editor {
         }
     }
 
+    /// The walls' centrelines and corners by lasting names, made once per make-up of the
+    /// drawing (a drag that moves points keeps it).
+    pub(crate) fn centre_index(&self) -> Rc<CentreIndex> {
+        let at = self.doc.make_up();
+        if let Some((r, index)) = &*self.centre_index_cache.borrow()
+            && *r == at
+        {
+            return index.clone();
+        }
+        let index = Rc::new(CentreIndex::of(&self.doc));
+        *self.centre_index_cache.borrow_mut() = Some((at, index.clone()));
+        index
+    }
+
     /// The point a wall made at corner `c` now, if its lasting names still name one.
     fn corner_point(&self, c: &CornerAt) -> Option<EntityId> {
         if !self.doc.has_walls() {
             return None;
         }
-        let key = CentreIndex::of(&self.doc).key(c)?;
-        self.doc
-            .walls()
-            .find_map(|(_, w)| w.made.points.get(&key).copied())
+        self.centre_index().resolve(c)
     }
 
     /// The wall corner source a point a wall made is (an arc piece's centre is its
@@ -584,13 +691,8 @@ impl Editor {
         if !self.doc.has_walls() {
             return None;
         }
-        let key = self.doc.walls().find_map(|(_, wall)| {
-            wall.made
-                .points
-                .iter()
-                .find(|(_, p)| **p == id)
-                .map(|(k, _)| *k)
-        })?;
+        let index = self.centre_index();
+        let key = *index.key_of.get(&id)?;
         if let CornerKey::Centre(cw, face) = key {
             let curve = *self.wall_curves(cw).get(usize::from(face.seg))?;
             return match self.doc.get(curve)?.kind {
@@ -598,10 +700,9 @@ impl Editor {
                 _ => None,
             };
         }
-        let index = CentreIndex::of(&self.doc);
         let c = index.lasting_corner(&key)?;
         // (Offered only if the names give this very point back.)
-        (index.key(&c) == Some(key)).then_some(LinkSource::Corner(c))
+        (index.resolve(&c) == Some(id)).then_some(LinkSource::Corner(c))
     }
 
     /// The wall corner `c` is on now (for the Inspector).
@@ -614,17 +715,11 @@ impl Editor {
     /// corner or a jamb each, with where each is; those whose guides would coincide with
     /// `f` (the same `s` along `u`) give one. Empty for anything else.
     pub fn wall_face_sources(&self, curve: EntityId, f: &LinkFrame) -> Vec<(LinkSource, DVec2)> {
-        if !matches!(
-            self.build_at(curve),
-            Some(crate::build::BuildHit::Wall {
-                part: crate::build::WallPart::Face | crate::build::WallPart::End,
-                ..
-            })
-        ) {
+        if !self.is_wall_face(curve) {
             return Vec::new();
         }
         self.dedup_along(
-            self.curve_ends(curve).into_iter().filter_map(|p| {
+            self.curve_end_points(curve).into_iter().filter_map(|p| {
                 let s = self.point_source(p)?;
                 Some((s, self.source_pos(s)?))
             }),
@@ -645,7 +740,7 @@ impl Editor {
             return Vec::new();
         }
         self.dedup_along(
-            self.curve_ends(curve).into_iter().filter_map(|p| {
+            self.curve_end_points(curve).into_iter().filter_map(|p| {
                 let s = self.point_source(p)?;
                 Some((s, self.source_pos(s)?))
             }),
@@ -653,8 +748,19 @@ impl Editor {
         )
     }
 
+    /// Whether `id` is a wall's face or end edge (what a face pick takes both ends of).
+    pub fn is_wall_face(&self, id: EntityId) -> bool {
+        matches!(
+            self.build_at(id),
+            Some(crate::build::BuildHit::Wall {
+                part: crate::build::WallPart::Face | crate::build::WallPart::End,
+                ..
+            })
+        )
+    }
+
     /// A line's or arc's two end points.
-    fn curve_ends(&self, curve: EntityId) -> Vec<EntityId> {
+    pub fn curve_end_points(&self, curve: EntityId) -> Vec<EntityId> {
         match self.doc.get(curve).map(|e| e.kind) {
             Some(EntityKind::Line { a, b }) => vec![a, b],
             Some(EntityKind::Arc { start, end, .. }) => vec![start, end],
@@ -1227,7 +1333,7 @@ impl Editor {
                     ..
                 })
             ) {
-                self.curve_ends(id)
+                self.curve_end_points(id)
             } else {
                 Vec::new()
             };

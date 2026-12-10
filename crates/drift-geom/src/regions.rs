@@ -562,9 +562,17 @@ fn split(curves: &[Shape], tol: &RegionTolerance) -> (Vec<DVec2>, Vec<Piece>) {
     for (k, &c) in order.iter().enumerate() {
         place[c] = k;
     }
+    // The very same curve given more than once (copies duplicated in place, stacked) is
+    // worked through once, and each copy takes its stops: else every copy of a curve is
+    // intersected with every copy of each curve it meets, and 64 stacked copies of a
+    // drawing make 64² crossings of each.
+    let first_of = same_curves(curves);
     let boxes = crate::BoxIndex::new(bounds.iter().copied());
     let mut later = Vec::new();
     for (k, &first) in order.iter().enumerate() {
+        if first_of[first] != first {
+            continue;
+        }
         let b = bounds[first];
         later.clear();
         later.extend(
@@ -574,7 +582,7 @@ fn split(curves: &[Shape], tol: &RegionTolerance) -> (Vec<DVec2>, Vec<Piece>) {
                     max: b.max + DVec2::splat(pad),
                 })
                 .into_iter()
-                .filter(|&c| place[c] > k),
+                .filter(|&c| place[c] > k && first_of[c] == c),
         );
         later.sort_unstable_by_key(|&c| place[c]);
         for &second in &later {
@@ -607,6 +615,25 @@ fn split(curves: &[Shape], tol: &RegionTolerance) -> (Vec<DVec2>, Vec<Piece>) {
                 cuts[i].push((h.t[0], h.at));
                 cuts[j].push((h.t[1], h.at));
             }
+        }
+    }
+    // A curve with copies crosses them where it crosses itself (lines along each other
+    // don't), and its copies take its cuts.
+    let mut copies = vec![0usize; n];
+    for &f in &first_of {
+        copies[f] += 1;
+    }
+    for c in 0..n {
+        if copies[c] > 1 && !lines_along(&curves[c], &curves[c], tol.snap) {
+            for h in intersect(&curves[c], &curves[c]) {
+                cuts[c].push((h.t[0], h.at));
+                cuts[c].push((h.t[1], h.at));
+            }
+        }
+    }
+    for c in 0..n {
+        if first_of[c] != c {
+            cuts[c] = cuts[first_of[c]].clone();
         }
     }
     // Each curve's stops in order along it (parameter and point): its ends, its cuts, and
@@ -760,6 +787,59 @@ fn split(curves: &[Shape], tol: &RegionTolerance) -> (Vec<DVec2>, Vec<Piece>) {
         }
     }
     (verts, pieces)
+}
+
+/// For each curve, the first of the curves that are bit for bit the same as it (itself if
+/// none comes before it).
+fn same_curves(curves: &[Shape]) -> Vec<usize> {
+    let bits = |s: &Shape| -> [u64; 9] {
+        let v = |p: DVec2| [p.x.to_bits(), p.y.to_bits()];
+        let f = f64::to_bits;
+        match *s {
+            Shape::Point(p) => {
+                let [x, y] = v(p);
+                [0, x, y, 0, 0, 0, 0, 0, 0]
+            }
+            Shape::Line { a, b } => {
+                let ([ax, ay], [bx, by]) = (v(a), v(b));
+                [1, ax, ay, bx, by, 0, 0, 0, 0]
+            }
+            Shape::Circle { center, radius } => {
+                let [x, y] = v(center);
+                [2, x, y, f(radius), 0, 0, 0, 0, 0]
+            }
+            Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let [x, y] = v(center);
+                [3, x, y, f(radius), f(start), f(sweep), 0, 0, 0]
+            }
+            Shape::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                sweep,
+            } => {
+                let ([x, y], [mx, my]) = (v(center), v(major));
+                [4, x, y, mx, my, f(minor), f(start), f(sweep), 0]
+            }
+            Shape::Bezier { p } => {
+                let ([a, b], [c, d], [e, g], [h, k]) = (v(p[0]), v(p[1]), v(p[2]), v(p[3]));
+                [5, a, b, c, d, e, g, h, k]
+            }
+        }
+    };
+    let mut seen: std::collections::HashMap<[u64; 9], usize> =
+        std::collections::HashMap::with_capacity(curves.len());
+    curves
+        .iter()
+        .enumerate()
+        .map(|(i, s)| *seen.entry(bits(s)).or_insert(i))
+        .collect()
 }
 
 /// Whether two lines lie along each other: the shorter's ends within `snap` of the longer's
@@ -1361,6 +1441,36 @@ mod tests {
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Shape> {
         let c = [v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1)];
         (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect()
+    }
+
+    #[test]
+    fn stacked_copies_find_the_areas_of_one_copy() {
+        // A rectangle crossed by a line, a circle and an arc: stacked copies of it (as
+        // duplicating in place makes) find the same areas, credited to the first copy.
+        let mut one = rect(0.0, 0.0, 40.0, 20.0);
+        one.push(line(v(15.0, -5.0), v(15.0, 25.0)));
+        one.push(Shape::Circle {
+            center: v(30.0, 10.0),
+            radius: 6.0,
+        });
+        one.push(Shape::Arc {
+            center: v(0.0, 0.0),
+            radius: 10.0,
+            start: 0.0,
+            sweep: PI,
+        });
+        let single = regions(&one);
+        assert!(single.len() > 3);
+        for copies in [2, 5] {
+            let stacked: Vec<Shape> = (0..copies).flat_map(|_| one.iter().copied()).collect();
+            let found = regions(&stacked);
+            assert_eq!(found.len(), single.len(), "{copies} copies");
+            for (a, b) in found.iter().zip(&single) {
+                assert_eq!(a.outer.edges, b.outer.edges, "{copies} copies");
+                assert_eq!(a.outer.sources, b.outer.sources, "{copies} copies");
+                assert_eq!(a.area.to_bits(), b.area.to_bits(), "{copies} copies");
+            }
+        }
     }
 
     #[test]

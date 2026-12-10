@@ -37,8 +37,6 @@ proptest = "1"
 
 [features]
 dwg = ["dep:acadrust"]
-# The browser demo: reading stays, the writers (`.drift`, PDF, SVG, DXF) are left out.
-demo = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 lopdf = { version = "0.45", default-features = false, features = ["wasm_js"] }

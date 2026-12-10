@@ -462,11 +462,41 @@ impl Editor {
         Ok(made)
     }
 
+    /// A wall's corner is rounded on its centreline (`on`, a point or curve of it): its faces
+    /// round with radii its offsets either side, and the inner one needs some left.
+    fn refuse_wall_radius(&self, on: EntityId, r: f64) -> Result<(), EditError> {
+        let wall = self.build_at(on).and_then(|h| h.centre());
+        if let Some(w) = wall.and_then(|w| self.doc.wall(w)) {
+            let (left, right) = w.offsets();
+            let face = left.abs().max(right.abs());
+            if r <= face + tolerance::TINY_MM {
+                return Err(invalid(format!(
+                    "a wall's corner needs a radius over {}: its inner face would vanish",
+                    self.doc.units().format_length(face)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// A fillet `arc` re-sized to `r` refused as a new one would be: on a wall, too small for
+    /// its faces, or running into an opening.
+    fn refuse_refillet(&self, arc: EntityId, f: &FilletInfo, r: f64) -> Result<(), EditError> {
+        self.refuse_wall_radius(arc, r)?;
+        let (t1, t2, ..) = fillet_geometry(f.corner, f.arms, r, Reach::Short)?;
+        self.refuse_opening_cut(f.curves[0], t1, f.corner)?;
+        self.refuse_opening_cut(f.curves[1], t2, f.corner)
+    }
+
     /// [`Editor::fillet`] inside an open transaction.
     fn fillet_in(&mut self, p: EntityId, r: f64, said: &mut Said) -> Result<EntityId, EditError> {
         let [(l1, a1), (l2, a2)] = self.fillet_corner(p)?;
         let at = self.doc.point(p).unwrap_or_default();
+        self.refuse_wall_radius(p, r)?;
         let (t1, t2, c, ccw) = fillet_geometry(at, [a1, a2], r, Reach::Whole)?;
+        // Nor may the round run into an opening.
+        self.refuse_opening_cut(l1, t1, at)?;
+        self.refuse_opening_cut(l2, t2, at)?;
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         // On a curve the fillet takes whole, the arc ends on its far end, joining whatever
         // is there.
@@ -1172,6 +1202,9 @@ impl Editor {
         let Ok((t1, t2, c, _)) = fillet_geometry(f.corner, f.arms, r, Reach::Short) else {
             return false;
         };
+        if self.refuse_refillet(arc, &f, r).is_err() {
+            return false;
+        }
         let points = [(f.ends[0], t1), (f.ends[1], t2), (f.center, c)];
         let before: Vec<(EntityId, DVec2)> = points
             .iter()
@@ -1246,6 +1279,7 @@ impl Editor {
             return Err(invalid("that arc isn't a fillet between two curves"));
         };
         fillet_geometry(f.corner, f.arms, r, Reach::Short)?;
+        self.refuse_refillet(arc, &f, r)?;
         self.doc.begin();
         let result = if self.drag_fillet(arc, r) {
             Ok(())
@@ -1331,6 +1365,10 @@ impl Editor {
                 "the distances must be positive and shorter than the lines",
             ));
         };
+        // A cut through a wall's opening is refused, as a fillet's is.
+        let at = self.doc.point(p).unwrap_or_default();
+        self.refuse_opening_cut(l1, a, at)?;
+        self.refuse_opening_cut(l2, b, at)?;
         let (p1, p2) = (self.doc.add_point(a), self.doc.add_point(b));
         self.cut_corner(p, [(l1, p1), (l2, p2)])?;
         let cut = self

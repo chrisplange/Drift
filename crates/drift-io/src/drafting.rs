@@ -91,7 +91,6 @@ fn is_zero_parts(n: &usize) -> bool {
     *n == 0
 }
 
-#[cfg(not(feature = "demo"))]
 fn last_record(doc: &Document, last: &LastShape) -> LastRecord {
     let edges = |l: &[OutlineEdge]| {
         l.iter()
@@ -164,7 +163,6 @@ fn parse_last(id: &str, r: LastRecord) -> Result<LastShape, LoadError> {
     })
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn fill_record(doc: &Document, id: FillId, f: &Fill) -> FillRecord {
     let mut r = style_record(f);
     r.id = id.to_string();
@@ -183,7 +181,6 @@ pub(crate) fn fill_record(doc: &Document, id: FillId, f: &Fill) -> FillRecord {
     r
 }
 
-#[cfg(not(feature = "demo"))]
 /// A block's fill: its seed and style.
 pub(crate) fn block_fill_record(f: &Fill) -> FillRecord {
     let mut r = style_record(f);
@@ -195,7 +192,6 @@ pub(crate) fn block_fill_record(f: &Fill) -> FillRecord {
     r
 }
 
-#[cfg(not(feature = "demo"))]
 fn style_record(f: &Fill) -> FillRecord {
     let default = Fill::new(Vec::new(), DVec2::ZERO, FillKind::Solid);
     let mut r = FillRecord {
@@ -332,7 +328,6 @@ pub(crate) struct LeaderRecord {
     shoulder: Option<f64>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn leader_record(l: &Leader) -> LeaderRecord {
     LeaderRecord {
         to: match l.to {
@@ -490,7 +485,6 @@ pub(crate) enum AnnotationRecord {
     },
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationRecord {
     let id = id.to_string();
     match a {
@@ -787,7 +781,6 @@ pub(crate) enum ToleranceRecord {
     Fit { fit: String },
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn tolerance_record(t: &Tolerance) -> Option<ToleranceRecord> {
     Some(match t {
         Tolerance::None => return None,
@@ -844,7 +837,6 @@ pub(crate) struct ShownRecord {
     views: Vec<String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn shown_record(
     r: AnnotationRef,
     s: Shown,
@@ -921,7 +913,6 @@ pub(crate) struct StyleRecord {
     color: Option<String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn override_record(r: AnnotationRef, s: &StyleOverride) -> StyleRecord {
     look_record(
         match r {
@@ -933,7 +924,6 @@ pub(crate) fn override_record(r: AnnotationRef, s: &StyleOverride) -> StyleRecor
 }
 
 /// `s` as a record of `of` (empty: a record that sits inside what it styles).
-#[cfg(not(feature = "demo"))]
 pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
     StyleRecord {
         of,
@@ -1028,7 +1018,6 @@ pub(crate) struct DraftRecord {
     color: Option<String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
     (*s != DraftStyle::default()).then(|| DraftRecord {
         standard: match s.standard {

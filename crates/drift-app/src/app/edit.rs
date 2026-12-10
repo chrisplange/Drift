@@ -90,14 +90,9 @@ impl DriftApp {
     }
 
     /// Put copied geometry on the system clipboard, as text another Drift window can paste.
-    /// The demo keeps copies to itself: nothing it copies can be pasted outside it.
-    #[cfg(not(feature = "demo"))]
     fn to_system_clipboard(ctx: &egui::Context, fragment: &drift_core::Document) {
         ctx.copy_text(drift_io::save(fragment, &drift_io::Metadata::default()));
     }
-
-    #[cfg(feature = "demo")]
-    fn to_system_clipboard(_: &egui::Context, _: &drift_core::Document) {}
 
     /// Where a paste lands: under the pointer when it's over the canvas, else mid-view.
     fn paste_point(&self) -> DVec2 {
@@ -207,17 +202,7 @@ impl DriftApp {
             self.cut(ctx);
         }
         if let Some(text) = paste {
-            // The demo never puts its copies on the system clipboard, so Ctrl+V pastes the
-            // last one made here (and other text only when nothing was copied).
-            let copied = if cfg!(feature = "demo") {
-                self.clipboard.clone()
-            } else {
-                None
-            };
-            match copied {
-                Some(fragment) => self.paste_fragment(&fragment, shift, now),
-                None => self.paste(&text, shift, now),
-            }
+            self.paste(&text, shift, now);
         }
         // Arrows nudge the selection by a grid step (ten with Shift), with the select tool.
         if self.tool.kind() != ToolKind::Select

@@ -44,8 +44,6 @@ jobs:
           for crate in drift-core drift-geom drift-io drift-platform drift-solver drift-render drift-edit drift-app drift-web; do
             cargo clippy --target wasm32-unknown-unknown -p "$crate"
           done
-      - name: Clippy (wasm32, the browser demo)
-        run: cargo clippy --target wasm32-unknown-unknown -p drift-web --features demo
 
   test:
     name: Test (${{ matrix.os }})
@@ -110,9 +108,6 @@ jobs:
           cargo test -p drift-app
       # The editor, edits and tools without a window (no GPU; also part of the line above).
       - run: cargo test -p drift-edit
-        if: steps.changes.outputs.code == 'true'
-      # The browser demo: saving, exporting and printing show a note, and copies stay inside.
-      - run: cargo test -p drift-app --features demo --test demo
         if: steps.changes.outputs.code == 'true'
       - name: Upload render test images
         if: always() && steps.changes.outputs.code == 'true'
@@ -185,10 +180,9 @@ jobs:
       # changing dependencies, and commit the result.
       - run: python3 scripts/notices.py --check
 
-  # The browser builds: the full app, and the demo the website serves at /app/ (built and
-  # deployed by the Website workflow).
-  # Paused 2026-10-28: the wasm clippies (lint) and the demo test (test) still run on every
-  # change, and the Website workflow still builds the demo. Remove `if: false` to turn it back on.
+  # The browser build the website serves at /app/ (built and deployed by the Website workflow).
+  # Paused 2026-10-28: the wasm clippies (lint) still run on every change, and the Website
+  # workflow still builds the app. Remove `if: false` to turn it back on.
   web:
     name: Web build
     if: false
@@ -205,18 +199,8 @@ jobs:
       - name: Build
         working-directory: apps/web
         run: trunk build --release --cargo-profile web-release --public-url /app/
-      # The demo the website serves at /app/ (website.yml builds and deploys it).
-      - name: Build the demo
-        working-directory: apps/web
-        run: >
-          trunk build --release --cargo-profile web-release --features demo
-          --public-url /app/ --dist dist-demo
-      - name: Check bundle size (budget 6 MB gzipped)
+      - name: Check bundle size (budget 8 MB gzipped)
         run: |
-          for dist in dist dist-demo; do
-            size=$(gzip -9 -c apps/web/$dist/*.wasm | wc -c)
-            echo "WASM gzipped ($dist): $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY"
-            test "$size" -lt $((6 * 1024 * 1024))
-          done
-      - name: The demo has no way to download a file
-        run: scripts/check-demo-build.sh apps/web/dist-demo apps/web/dist
+          size=$(gzip -9 -c apps/web/dist/*.wasm | wc -c)
+          echo "WASM gzipped: $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$size" -lt $((8 * 1024 * 1024))

@@ -12,17 +12,13 @@
 //! stacked as on screen), which programs that draw in file order show as Drift does; others
 //! may draw fills over or under lines as they choose.
 
-#[cfg(not(feature = "demo"))]
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
-#[cfg(not(feature = "demo"))]
 use std::fmt::Write as _;
 
 use drift_core::{DVec2, LengthFormat, LineType, Rgb, Shape, Units};
-#[cfg(not(feature = "demo"))]
 use drift_draft::page::{Align, Drawing, Prim};
 
-#[cfg(not(feature = "demo"))]
 use crate::style::{self, LayerTable, text_value, unique_name};
 
 /// The AutoCAD Color Index entries we map to and from (index, colour).
@@ -93,7 +89,6 @@ pub(crate) fn aci_rgb(index: i64) -> Option<Rgb> {
     Some(Rgb([byte(r), byte(g), byte(b)]))
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn line_type_name(t: LineType) -> &'static str {
     match t {
         LineType::Continuous => "CONTINUOUS",
@@ -116,7 +111,6 @@ pub(crate) fn parse_line_type(name: &str) -> LineType {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 /// A layer or block name R12 accepts: letters, digits, `_`, `-` and `$`, at most 31 of them.
 /// A longer name keeps its start and ends in a hash of the whole, so names that start alike
 /// stay apart.
@@ -147,7 +141,6 @@ fn layer_name(name: &str) -> String {
 
 /// An R12 name for the `k`th Drift name that comes out as `base`: `BASE_2`, `BASE_3`, ...,
 /// still at most 31 characters.
-#[cfg(not(feature = "demo"))]
 fn numbered(base: &str, k: usize) -> String {
     let suffix = format!("_{k}");
     let keep = 31usize.saturating_sub(suffix.len()).min(base.len());
@@ -156,13 +149,11 @@ fn numbered(base: &str, k: usize) -> String {
 
 /// The names an R12 file gives a drawing's layers and blocks (by Drift name), and each
 /// written layer's colour and line type.
-#[cfg(not(feature = "demo"))]
 struct Names {
     layers: LayerTable<(u8, LineType)>,
     blocks: BTreeMap<String, String>,
 }
 
-#[cfg(not(feature = "demo"))]
 impl Names {
     fn new() -> Names {
         Names {
@@ -198,11 +189,9 @@ impl Names {
 pub const CURVE_TOLERANCE: f64 = 0.01;
 
 /// The most segments written for one curve.
-#[cfg(not(feature = "demo"))]
 const MAX_CURVE_SEGMENTS: usize = 4096;
 
 /// Points along part of an ellipse, no further than `tol` from it.
-#[cfg(not(feature = "demo"))]
 fn ellipse_points(
     center: DVec2,
     major: DVec2,
@@ -235,7 +224,6 @@ fn ellipse_points(
 }
 
 /// Points along a cubic Bézier, no further than `tol` from it.
-#[cfg(not(feature = "demo"))]
 fn bezier_points(p: &[DVec2; 4], tol: f64) -> Vec<DVec2> {
     // The curve lies within its control polygon: with the handles near the chord, so is it.
     fn flat(p: &[DVec2; 4], tol: f64) -> bool {
@@ -271,10 +259,8 @@ fn bezier_points(p: &[DVec2; 4], tol: f64) -> Vec<DVec2> {
     out
 }
 
-#[cfg(not(feature = "demo"))]
 struct Out(String);
 
-#[cfg(not(feature = "demo"))]
 impl Out {
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
         let _ = write!(self.0, "{code:>3}\n{value}\n");
@@ -346,7 +332,6 @@ impl DxfUnits {
 }
 
 /// Write a drawing (in world millimetres) as R12 DXF, in `units`.
-#[cfg(not(feature = "demo"))]
 pub fn write(d: &Drawing, units: DxfUnits) -> String {
     let d = &d.scaled(1.0 / units.mm_per_unit);
     // The curve tolerance in drawing units.
@@ -455,7 +440,6 @@ pub fn write(d: &Drawing, units: DxfUnits) -> String {
 }
 
 /// The rest of a POLYLINE whose head is written: its vertices and SEQEND.
-#[cfg(not(feature = "demo"))]
 fn vertices(o: &mut Out, layer: &str, points: &[DVec2], closed: bool) {
     o.pair(66, 1);
     o.point(10, DVec2::ZERO);
@@ -469,7 +453,6 @@ fn vertices(o: &mut Out, layer: &str, points: &[DVec2], closed: bool) {
     o.pair(8, layer);
 }
 
-#[cfg(not(feature = "demo"))]
 /// One entity (an `Insert` becomes an INSERT of its block). In a block (`in_block`) an
 /// item's colour and line type are its own or "by block", never its layer's: by layer
 /// there would be layer 0's look for the copy's.

@@ -4,11 +4,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use drift_core::{EntityKind, Station};
+use drift_core::{EntityKind, OpeningAt, SegEnd, Station};
 
 use super::*;
 use crate::editor::Pointer;
 use crate::tools::{Input, Modifiers, ToolKind};
+
+// (Each #589 step's tests in a file of its own, so that steps made side by side don't meet
+// at the end of this one.)
+#[path = "build_modify_tests.rs"]
+mod modify;
+#[path = "build_move_tests.rs"]
+mod moves;
 
 const T: f64 = 100.0;
 
@@ -935,70 +942,6 @@ fn a_plain_line_still_measures_to_a_walls_face() {
     ed.selection = [line].into();
     assert_eq!(ed.temp_dims_subject(), Some(line.into()));
     assert_eq!(temp_values(&ed), [600.0, 450.0]);
-}
-
-// ----- Moves ----------------------------------------------------------------------------
-
-#[test]
-fn moves_take_centrelines_and_slide_openings_picked_alone() {
-    let (mut ed, l, t, o) = l_and_t();
-    let o2 = ed.place_opening(t, 0, 600.0).expect("a door in the T");
-    let centre = ed.wall_curves(l);
-    let tee = ed.wall_curves(t);
-    let faces: Vec<EntityId> = made(&ed, l, |p| matches!(p, Part::Left | Part::Right))
-        .into_iter()
-        .map(|(_, id)| id)
-        .collect();
-    let corners: Vec<EntityId> = ed
-        .doc
-        .wall(l)
-        .unwrap()
-        .made
-        .points
-        .values()
-        .copied()
-        .collect();
-    let door: Vec<EntityId> = ed
-        .build_picks(BuildObject::Opening(o))
-        .into_iter()
-        .collect();
-    let door2: Vec<EntityId> = ed
-        .build_picks(BuildObject::Opening(o2))
-        .into_iter()
-        .collect();
-    let slides = |ids: Vec<EntityId>, slides: Vec<OpeningId>| Movable { ids, slides };
-    // What the wall makes follows its centreline: alone, nothing moves.
-    assert_eq!(
-        ed.movable_ids(&[&faces[..], &corners].concat()),
-        Movable::default()
-    );
-    assert_eq!(
-        ed.movable_ids(&[&centre[..], &faces].concat()),
-        slides(centre.clone(), vec![])
-    );
-    // A door alone slides; with its wall it goes with the wall.
-    assert_eq!(ed.movable_ids(&door), slides(vec![], vec![o]));
-    assert_eq!(
-        ed.movable_ids(&[&centre[..], &door].concat()),
-        slides(centre.clone(), vec![])
-    );
-    // Doors in two walls both slide; one whose wall moves goes with it.
-    assert_eq!(
-        ed.movable_ids(&[&door[..], &door2].concat()),
-        slides(vec![], vec![o, o2])
-    );
-    assert_eq!(
-        ed.movable_ids(&[&door[..], &door2, &tee].concat()),
-        slides(tee.clone(), vec![o])
-    );
-    // A point of its centreline moves the wall too.
-    let Some(EntityKind::Line { a, .. }) = ed.doc.get(centre[1]).map(|e| e.kind) else {
-        panic!("a line");
-    };
-    assert_eq!(
-        ed.movable_ids(&[&[a][..], &door].concat()),
-        slides(vec![a], vec![])
-    );
 }
 
 // ----- Who may decide -------------------------------------------------------------------

@@ -37,7 +37,6 @@ pub(crate) struct OffsetRecord {
 
 // ----- Keys as strings ------------------------------------------------------------------------
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn piece_key(k: PieceKey) -> String {
     match k {
         PieceKey::Of { of, n } => format!("{of}.{n}"),
@@ -45,7 +44,6 @@ pub(crate) fn piece_key(k: PieceKey) -> String {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn point_key(k: PointKey) -> String {
     match k {
         PointKey::Start(p) => format!("start:{}", piece_key(p)),
@@ -96,7 +94,6 @@ pub(crate) fn parse_point_key(s: &str) -> Result<PointKey, LoadError> {
 
 // ----- Writing --------------------------------------------------------------------------------
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn offset_record(doc: &Document, id: OffsetId, o: &Offset) -> OffsetRecord {
     let live = |e: &EntityId| doc.contains(*e);
     OffsetRecord {

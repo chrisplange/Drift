@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::{
-    Appearance, Constraint, DVec2, EntityId, Hand, Kind, LayerId, Opening, OpeningAt, OpeningId,
-    Part, SegEnd, Shape, Station, Symbol, WallFace, WallId,
+    Appearance, Constraint, DVec2, EntityId, EntityKind, Hand, Kind, LayerId, Opening, OpeningAt,
+    OpeningId, Part, SegEnd, Shape, Station, Symbol, WallFace, WallId,
 };
 use drift_geom::walls::{Frame, Seg};
 
@@ -628,6 +628,52 @@ impl Editor {
         }
     }
 
+    /// The opening on centreline curve `curve` that cutting it between `from` and `to` (at
+    /// one place, when they are the same) would run into: one whose span, kept `CLEARANCE`
+    /// clear, reaches theirs. A split, trim or fillet there is refused, so an opening keeps
+    /// its place in the drawing.
+    pub(crate) fn opening_cut_by(
+        &self,
+        curve: EntityId,
+        from: DVec2,
+        to: DVec2,
+    ) -> Option<OpeningId> {
+        if !self.doc.has_openings() {
+            return None;
+        }
+        let hit = self.build_at(curve)?;
+        let wall = hit.centre()?;
+        let crate::build::BuildHit::Wall { seg, .. } = hit else {
+            return None;
+        };
+        let host = self.opening_host(wall, seg)?;
+        let (a, b) = (host.seg.param(from), host.seg.param(to));
+        let (u0, u1) = (a.min(b), a.max(b));
+        let len = host.seg.length();
+        self.doc
+            .openings()
+            .find(|(_, o)| {
+                let (s0, s1) = o.span_on(len);
+                o.wall == wall && o.seg == seg && u1 > s0 - CLEARANCE && u0 < s1 + CLEARANCE
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// [`opening_cut_by`](Self::opening_cut_by) as an edit's refusal.
+    pub(crate) fn refuse_opening_cut(
+        &self,
+        curve: EntityId,
+        from: DVec2,
+        to: DVec2,
+    ) -> Result<(), EditError> {
+        match self.opening_cut_by(curve, from, to) {
+            Some(o) => Err(EditError::Invalid(format!(
+                "that cuts through opening {o}: move or delete it first"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Openings a dimension measures: to a point or curve of its symbol, or to a corner of
     /// its jambs.
     fn dimensioned_openings(&self) -> BTreeSet<OpeningId> {
@@ -686,14 +732,34 @@ impl Editor {
                 .and_then(|w| self.doc.path_before_transaction(w.centre))
                 .and_then(|p| p.curves.get(usize::from(op.seg)).copied());
             let here = was.and_then(|c| now.get(&c).copied());
-            if here == Some((op.wall, op.seg)) {
+            // A curve split, trimmed or rounded may no longer run where the opening is, or
+            // starts elsewhere: then its jambs say where it goes, as when it was cut.
+            let reshaped = was.is_some_and(|c| self.doc.reshaped_in_transaction(c));
+            if here == Some((op.wall, op.seg)) && !reshaped {
+                continue;
+            }
+            // Cut at one end, it stays where it was on what's left, if it still fits there.
+            if let (Some((w, k)), Some(c), true) = (here, was, reshaped)
+                && let Some(at) = self.kept_on_cut(&op, c, w, k)
+            {
+                let mut kept = op.clone();
+                (kept.wall, kept.seg) = (w, k);
+                if let Some(at) = at {
+                    kept.at = at;
+                }
+                if kept != op {
+                    let _ = self.doc.set_opening(id, kept);
+                }
                 continue;
             }
             // Where its jambs were (as the walls last made them), on what runs there now.
             let jambs = self.jamb_middles(op.wall, id);
+            let through =
+                |ed: &Self, (p0, p1): (DVec2, DVec2)| ed.segment_through((p0 + p1) / 2.0, op.wall);
             let host = match (here, jambs) {
+                (Some(_), Some(j)) if reshaped => through(self, j),
                 (Some(h), _) => Some(h),
-                (None, Some((p0, p1))) => self.segment_through((p0 + p1) / 2.0, op.wall),
+                (None, Some(j)) => through(self, j),
                 (None, None) => None,
             };
             let Some((w, k)) = host else {
@@ -710,10 +776,15 @@ impl Editor {
             let mut moved = op.clone();
             moved.wall = w;
             moved.seg = k;
-            // At the same place: from its jambs where it was cut.
+            // At the same place: from its jambs where it was cut. (Its own measure, where that
+            // puts it there still: a centred one, one from an end, or an expression stays.)
             if let (Some((p0, p1)), Some(h)) = (jambs, self.opening_host(w, k)) {
                 let (a, b) = (h.seg.param(p0), h.seg.param(p1));
-                moved.at = OpeningAt::from_start(a.min(b));
+                let u = a.min(b);
+                let len = h.seg.length();
+                if (op.at.start_on(len, op.width) - u).abs() > drift_core::tolerance::MEASURE_MM {
+                    moved.at = OpeningAt::from_start(u);
+                }
             }
             let _ = self.doc.set_opening(id, moved);
         }
@@ -723,6 +794,69 @@ impl Editor {
                 n => format!("{n} openings were removed: no wall runs where they were"),
             });
         }
+    }
+
+    /// Where opening `op` goes when its straight segment's curve `curve` was reshaped, now
+    /// segment `k` of wall `w`: None to judge by its jambs (it is past the cut, or the
+    /// segment isn't straight); Some(None) to keep it as it is (both ends where they were,
+    /// both moved, or an end point moved rather than swapped, which
+    /// [`keep_openings_in_place`](Self::keep_openings_in_place) sees to); else its new
+    /// measure, from the end that stayed, as far from it as it was.
+    fn kept_on_cut(
+        &self,
+        op: &Opening,
+        curve: EntityId,
+        w: WallId,
+        k: u16,
+    ) -> Option<Option<OpeningAt>> {
+        let host = self.opening_host(w, k)?;
+        let Seg::Line { a, b } = host.seg else {
+            return None;
+        };
+        let before = self.doc.entity_before_transaction(curve)?.kind;
+        let EntityKind::Line { a: ea, b: eb } = before else {
+            return None;
+        };
+        let was = |p: EntityId| match self.doc.entity_before_transaction(p).map(|e| e.kind) {
+            Some(EntityKind::Point(v)) => Some(v),
+            _ => None,
+        };
+        let (e0, e1) = (was(ea)?, was(eb)?);
+        let tol = drift_core::tolerance::NEAR;
+        let at_end = |p: DVec2| p.distance(e0) <= tol || p.distance(e1) <= tol;
+        let other = |p: DVec2| if p.distance(e0) <= tol { e1 } else { e0 };
+        // The segment as it ran when the edit began, from the end that stayed.
+        let (fixed, a0, b0) = match (at_end(a), at_end(b)) {
+            (true, false) => (SegEnd::Start, a, other(a)),
+            (false, true) => (SegEnd::End, other(b), b),
+            _ => return Some(None),
+        };
+        // An end point moved (not swapped for another) is a stretch, not a cut: left as it was.
+        let now = self.doc.get(curve)?.kind.ends()?;
+        let moved = |p: EntityId| {
+            let (then, here) = (was(p), self.doc.point(p).ok());
+            then.zip(here).is_none_or(|(t, h)| t.distance(h) > tol)
+        };
+        if now.iter().any(|p| [ea, eb].contains(p) && moved(*p)) {
+            return Some(None);
+        }
+        let len0 = a0.distance(b0);
+        let u0 = op.at.start_on(len0, op.width);
+        let offset = match fixed {
+            SegEnd::Start => u0,
+            SegEnd::End => len0 - u0 - op.width,
+        };
+        if offset < -tol || offset + op.width + CLEARANCE > a.distance(b) {
+            return None;
+        }
+        Some(match op.at {
+            OpeningAt::From { end, .. } if end == fixed => None,
+            _ => Some(OpeningAt::From {
+                end: fixed,
+                offset: offset.max(0.0),
+                expr: None,
+            }),
+        })
     }
 
     /// The wall segment `p` lies on (within its wall's thickness), `prefer`'s first.

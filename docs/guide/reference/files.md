@@ -62,7 +62,7 @@ session, if one was left with unsaved changes, so you get those changes rather t
 as last saved. If other windows left drawings with unsaved changes (after a crash, say), or
 sessions that can't be read, a **Drawings left open** window offers **Open them** (each in a
 window of its own), **Later** (asks again next time) or **Delete them** (asks once to be
-sure). The browser demo can't save files, and keeps nothing between visits.
+sure). In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
 
 To install an update, close your other Drift windows first: the installer can't close them,
 so with another window open Drift says so instead of starting it.

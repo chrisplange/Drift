@@ -4,7 +4,6 @@
 //!   the copies are exploded for PDF and SVG);
 //! - R12 layer and block names that differ only in case or punctuation stay apart;
 //! - the same dashes and the same weight come in alike from DXF and from PDF / SVG.
-#![cfg(not(feature = "demo"))]
 
 use drift_core::{DVec2, Document, LineType, LineWeight, Rgb, Shape};
 use drift_draft::page::{BlockDef, ByBlock, Drawing, Item, LayerInfo, Pen, Prim};

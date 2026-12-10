@@ -93,9 +93,11 @@ pub(crate) struct BlockRecord {
 pub(crate) struct BlockPointRecord {
     pub(crate) id: String,
     copy: String,
-    /// The lasting id of the curve of the copy's block.
-    curve: u32,
-    /// The curve itself, or which of its points.
+    /// The lasting id of the curve of the copy's block (none: a point of the copy itself,
+    /// its box's or its insertion point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curve: Option<u32>,
+    /// The curve itself, or which of its points, or which point of the copy.
     spot: String,
 }
 
@@ -104,7 +106,7 @@ pub(crate) fn block_point_record(id: EntityId, of: BlockRef) -> BlockPointRecord
     BlockPointRecord {
         id: id.to_string(),
         copy: of.copy.to_string(),
-        curve: of.curve,
+        curve: (!of.spot.of_copy()).then_some(of.curve),
         spot: of.spot.name().to_owned(),
     }
 }
@@ -114,11 +116,22 @@ pub(crate) fn parse_block_point(r: &BlockPointRecord) -> Result<(EntityId, Block
         id: r.id.clone(),
         field: "spot",
     })?;
+    // (A point of the copy itself has no curve: one given is passed over.)
+    let curve = match (spot.of_copy(), r.curve) {
+        (true, _) => BlockRef::BOX,
+        (false, Some(curve)) => curve,
+        (false, None) => {
+            return Err(LoadError::MissingField {
+                id: r.id.clone(),
+                field: "curve",
+            });
+        }
+    };
     Ok((
         EntityId(parse_prefixed(&r.id, 'e')?),
         BlockRef {
             copy: InstanceId(parse_prefixed(&r.copy, 'i')?),
-            curve: r.curve,
+            curve,
             spot,
         },
     ))

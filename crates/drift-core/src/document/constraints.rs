@@ -70,8 +70,8 @@ impl Document {
         let mut kinds = Vec::new();
         for (id, slot) in constraint.slots() {
             let kind = self.get(id).ok_or(DocumentError::Missing(id))?.kind;
-            // (A block copy's geometry is only ever measured.)
-            if !constraint.is_dimension() && self.is_block_ref(id) {
+            // (A block copy's geometry and a fill's centroid are only ever measured.)
+            if !constraint.is_dimension() && self.is_reference(id) {
                 return Err(DocumentError::CopyOnlyMeasured);
             }
             let ok = match slot {
@@ -206,10 +206,10 @@ impl Document {
         Ok(())
     }
 
-    /// A dimension on a block copy's geometry is always driven: whoever adds it, the solver
-    /// never sees it.
+    /// A dimension on a block copy's geometry or a fill's centroid is always driven: whoever
+    /// adds it, the solver never sees it.
     fn keep_copy_dimension_driven(&mut self, id: ConstraintId) {
-        if self.measures_block_copy(id) && !self.driven.contains(&id) {
+        if self.measures_reference(id) && !self.driven.contains(&id) {
             self.touch_key(Key::Driven(id));
             self.driven.insert(id);
             self.set_expression(id, None);
@@ -251,7 +251,7 @@ impl Document {
         if driven && !constraint.is_dimension() {
             return Err(DocumentError::InvalidValue);
         }
-        if !driven && self.measures_block_copy(id) {
+        if !driven && self.measures_reference(id) {
             return Err(DocumentError::CopyOnlyMeasured);
         }
         if self.driven.contains(&id) != driven {

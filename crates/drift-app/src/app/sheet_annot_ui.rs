@@ -627,6 +627,14 @@ impl DriftApp {
             for e in lit {
                 paint_entity(&painter.with_clip_rect(clip), &through, doc, e, accent);
             }
+            // The centroids of the fills under the pointer, for the Dimension tool.
+            for c in self.tool.centroid_marks() {
+                crate::annotations::paint_centroid_marker(
+                    &painter.with_clip_rect(clip),
+                    through.to_screen(*c),
+                    accent,
+                );
+            }
             if let Some(shape) = self.tool.sheet_hover_shape() {
                 self.paint_lit_shape(painter, &map, v, shape, dark);
             }

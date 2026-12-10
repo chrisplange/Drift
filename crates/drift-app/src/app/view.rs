@@ -854,12 +854,10 @@ impl DriftApp {
 
     /// Open the in-place value editor, with or without the text around the value.
     pub(crate) fn open_dimension_editor(&mut self, id: ConstraintId, extras: bool) {
-        if self.drawing.editor.doc.measures_block_copy(id) {
-            self.drawing.editor.out.notice = Some(
-                "A dimension to a block copy only measures: edit the block to change its \
-                 size, or move the copy"
-                    .into(),
-            );
+        if let Some(why) = self.drawing.editor.only_measures(id) {
+            let mut text = why.to_owned();
+            text[..1].make_ascii_uppercase();
+            self.drawing.editor.out.notice = Some(text);
             return;
         }
         if self.drawing.editor.doc.is_driven(id) {
@@ -2359,6 +2357,10 @@ impl DriftApp {
         }
         if let Some(at) = ed.hovered_midpoint.and_then(midpoint_at) {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
+        }
+        // The centroids of the fills under the pointer, for the Dimension tool.
+        for c in self.tool.centroid_marks() {
+            annotations::paint_centroid_marker(painter, map.to_screen(*c), colors.hovered);
         }
         // An axis lock: a full-width line through the segment's start, red for X, green for Y.
         if let Some((through, axis)) = self.tool.axis_lock() {

@@ -244,20 +244,26 @@ impl Editor {
                     port: p, measure, ..
                 } => {
                     *p = port;
-                    // (On a block copy's geometry: the same on its copy.)
-                    let ends: Vec<(EntityId, Option<EntityId>)> = measure
-                        .entities()
-                        .map(|e| {
-                            let Some(of) = self.doc.block_ref_of(e) else {
-                                return (e, map(e));
-                            };
+                    // (On a block copy's geometry: the same on its copy. On a fill's
+                    // centroid: its copy's, moved with it.)
+                    let mut ends: Vec<(EntityId, Option<EntityId>)> = Vec::new();
+                    for e in measure.entities() {
+                        let to = if let Some(of) = self.doc.block_ref_of(e) {
                             let to = copied.copies.get(&of.copy).copied();
-                            let to = to.and_then(|copy| {
+                            to.and_then(|copy| {
                                 self.doc.block_ref(drift_core::BlockRef { copy, ..of })
-                            });
-                            (e, to)
-                        })
-                        .collect();
+                            })
+                        } else if let Some(fill) = self.doc.fill_ref_of(e) {
+                            let to = copied.fill_copies.get(&fill).copied();
+                            let at = self.doc.point(e).ok();
+                            to.zip(at).and_then(|(copy, at)| {
+                                self.doc.fill_centroid_ref(copy, at + offset)
+                            })
+                        } else {
+                            map(e)
+                        };
+                        ends.push((e, to));
+                    }
                     if ends.iter().all(|(_, to)| to.is_some()) {
                         *measure = measure.map_entities(|e| {
                             let to = ends.iter().find(|(x, _)| *x == e);
@@ -279,7 +285,9 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use drift_core::{Annotation, Constraint, Document, Leader, Sheet, SheetLeader, View};
+    use drift_core::{
+        Annotation, Constraint, Document, EntityKind, Leader, Sheet, SheetLeader, View,
+    };
 
     use super::*;
 
@@ -445,6 +453,58 @@ mod tests {
         assert!(p.ed.undo());
         assert_eq!(p.ed.doc.sheet(p.sheet).unwrap(), &before);
         assert_eq!(p.ed.doc.views().count(), 1);
+    }
+
+    #[test]
+    fn duplicate_view_on_a_sheet_brings_a_dimension_on_a_fills_centroid() {
+        let mut p = plan();
+        let fill = p.ed.add_fill_at(V(500.0, 250.0)).unwrap();
+        let Some(EntityKind::Line { b: corner, .. }) = p.ed.doc.get(p.lines[0]).map(|e| e.kind)
+        else {
+            panic!("a line");
+        };
+        let centroid = p.ed.doc.fill_centroid_ref(fill, V(500.0, 250.0)).unwrap();
+        let port = p.ed.doc.sheet(p.sheet).unwrap().viewports[0].id.unwrap();
+        p.ed.doc.begin();
+        p.ed.doc
+            .add_sheet_annotation(
+                p.sheet,
+                SheetAnnotation::dimension(
+                    port,
+                    Constraint::Distance {
+                        a: centroid,
+                        b: corner,
+                        value: 0.0,
+                    },
+                    None,
+                ),
+            )
+            .unwrap();
+        assert!(p.ed.commit("Dimension"));
+        let made =
+            p.ed.duplicate_view(p.view, Some((p.sheet, 0, V(320.0, 150.0))))
+                .unwrap();
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let new_port = sheet.viewports[1].id.unwrap();
+        let on: Vec<Constraint> = sheet
+            .annotations
+            .values()
+            .filter(|a| a.ports() == vec![new_port])
+            .filter_map(|a| match a {
+                SheetAnnotation::Dimension { measure, .. } => Some(*measure),
+                _ => None,
+            })
+            .filter(|m| m.entities().any(|e| p.ed.doc.is_fill_ref(e)))
+            .collect();
+        assert_eq!(on.len(), 1, "the centroid's dimension comes along");
+        let m = on[0];
+        let at = m.entities().find(|e| p.ed.doc.is_fill_ref(*e)).unwrap();
+        let copy = p.ed.doc.fill_ref_of(at).unwrap();
+        assert_ne!(copy, fill);
+        assert_eq!(p.ed.doc.point(at).unwrap(), V(500.0, 250.0) + made.offset);
+        assert!(m.entities().any(|e| e == made.copied.entities[&corner]));
+        let size = drift_solver::measure(&p.ed.doc, &m).unwrap();
+        assert!((size - 500.0f64.hypot(250.0)).abs() < 1e-6, "{size}");
     }
 
     #[test]

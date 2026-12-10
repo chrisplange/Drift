@@ -184,11 +184,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // corner, the rug's centre midway across the room and equal long sides.)
         let fixes = if version >= 43 { 2 } else { 0 };
         let sides = if version >= 44 { 3 } else { 0 };
-        // (From 49 two dimensions on a chair.)
+        // (From 49 two dimensions on a chair; from 50 one to the floor's centroid.)
         let on_chair = if version >= 49 { 2 } else { 0 };
+        let on_floor = usize::from(version >= 50);
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair,
+            CONSTRAINTS + fixes + sides + collar + on_chair + on_floor,
             "{}",
             at("constraints")
         );
@@ -321,6 +322,30 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("curve ids")
         );
+        // 50: a dimension on a fill's centroid (#485).
+        let on_centroids: Vec<_> = doc
+            .constraints()
+            .filter(|(id, _)| doc.measures_fill_centroid(*id))
+            .collect();
+        assert_eq!(
+            on_centroids.len(),
+            usize::from(version >= 50),
+            "{}",
+            at("dimensions on fills' centroids")
+        );
+        for (id, c) in on_centroids {
+            assert!(doc.is_driven(id), "{}", at("a reference"));
+            let Constraint::Distance { a, b, value } = *c else {
+                panic!("{}", at("a distance"));
+            };
+            assert_eq!(doc.point(b).unwrap(), DVec2::new(2100.0, 1500.0));
+            let now = doc.point(a).unwrap().distance(doc.point(b).unwrap());
+            assert!(
+                (now - value).abs() < 1e-6,
+                "{}",
+                at("where the centroid is")
+            );
+        }
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
         // (49.1) A boxed detail view called out from the plan, on the same sheet.
         let has_detail = (version, addition) >= (49, 1);
@@ -1198,6 +1223,27 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     // (49.2, last again) A counter whose top hides the stool tucked under it.
     doc.add_block(tucked_counter());
+    // (50, last again) A dimension from the room's first corner to the middle of its floor
+    // (#485).
+    let middle = DVec2::new(2100.0, 1500.0);
+    let floor = doc
+        .fills()
+        .find(|(_, f)| f.seed == middle)
+        .expect("the floor")
+        .0;
+    let centroid = doc.fill_centroid_ref(floor, middle).expect("the floor");
+    let corner = doc
+        .iter()
+        .find(|(_, e)| e.kind.is_point())
+        .expect("a corner")
+        .0;
+    let value = distance(&doc, corner, centroid);
+    doc.add_constraint(Constraint::Distance {
+        a: corner,
+        b: centroid,
+        value,
+    })
+    .unwrap();
     doc
 }
 
@@ -1471,7 +1517,10 @@ fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
     assert!(doc.block(block).unwrap().curve_ids.is_empty());
     assert!(doc.block_refs_in_use().is_empty());
     let saved = drift_io::save(&doc, &Default::default());
-    assert!(saved.contains(r#""version": 49"#) && !saved.contains("block_points"));
+    assert!(
+        saved.contains(&format!(r#""version": {FORMAT_VERSION}"#))
+            && !saved.contains("block_points")
+    );
     let mut point = |spot| {
         let of = drift_core::BlockRef {
             copy,
@@ -1491,6 +1540,58 @@ fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
     let (again, _) = drift_io::load(&saved).unwrap();
     assert_eq!(again, doc);
     assert_eq!(again.point(b).unwrap(), DVec2::new(15.0, 5.0));
+}
+
+#[test]
+fn fills_from_before_dimensions_on_centroids_open_as_they_were() {
+    // A v49 file: a fill and nothing measured on its centroid; once something is, the file
+    // says so and opens again, the centroid where it was.
+    let text = r#"{
+  "format": "drift",
+  "version": 49,
+  "reader": 49,
+  "meta": {"units":"mm"},
+  "entities": [
+    {"type":"point","id":"e1","at":[0.0,0.0]},
+    {"type":"point","id":"e2","at":[40.0,0.0]},
+    {"type":"point","id":"e3","at":[40.0,20.0]},
+    {"type":"point","id":"e4","at":[0.0,20.0]},
+    {"type":"line","id":"e5","a":"e1","b":"e2"},
+    {"type":"line","id":"e6","a":"e2","b":"e3"},
+    {"type":"line","id":"e7","a":"e3","b":"e4"},
+    {"type":"line","id":"e8","a":"e4","b":"e1"}
+  ],
+  "fills": [
+    {"id":"f9","type":"solid","boundary":["e5","e6","e7","e8"],"seed":[10.0,10.0]}
+  ]
+}"#;
+    let (mut doc, _) = drift_io::load(text).unwrap();
+    let fill = doc.fills().next().unwrap().0;
+    assert!(doc.fill_refs_in_use().is_empty());
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(!saved.contains("fill_points"));
+    let middle = doc.fill_centroid_ref(fill, DVec2::new(20.0, 10.0)).unwrap();
+    let corner = doc.iter().next().unwrap().0;
+    let c = Constraint::Distance {
+        a: corner,
+        b: middle,
+        value: DVec2::new(20.0, 10.0).length(),
+    };
+    let id = doc.add_constraint(c).unwrap();
+    assert!(doc.is_driven(id));
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(saved.contains("fill_points"), "{saved}");
+    let (again, _) = drift_io::load(&saved).unwrap();
+    assert_eq!(again, doc);
+    assert_eq!(again.point(middle).unwrap(), DVec2::new(20.0, 10.0));
+    assert_eq!(again.fill_ref_of(middle), Some(fill));
+    assert!(again.is_driven(id));
+    // Its fill gone, the dimension is dropped with a note, and the file opens.
+    let gone = saved.replace(r#""id":"f9""#, r#""id":"f19""#);
+    assert_ne!(gone, saved);
+    let (left, _, notes) = load_with_notes(&gone).unwrap();
+    assert!(left.constraint(id).is_none());
+    assert!(notes.iter().any(|n| n.contains("centroid")), "{notes:?}");
 }
 
 #[test]

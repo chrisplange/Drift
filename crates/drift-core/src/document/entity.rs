@@ -236,7 +236,7 @@ pub enum DocumentError {
     InUse(String),
     MissingVariant(VariantId),
     MissingLayer(LayerId),
-    /// A relation, or a driving dimension, on a block copy's geometry.
+    /// A relation, or a driving dimension, on a block copy's geometry or a fill's centroid.
     CopyOnlyMeasured,
 }
 
@@ -257,7 +257,7 @@ impl std::fmt::Display for DocumentError {
             DocumentError::MissingVariant(id) => write!(f, "variant {id} does not exist"),
             DocumentError::MissingLayer(id) => write!(f, "layer {id} does not exist"),
             DocumentError::CopyOnlyMeasured => {
-                f.write_str("a block copy's geometry can only be measured")
+                f.write_str("a block copy's geometry or a fill's centroid can only be measured")
             }
         }
     }

@@ -3543,6 +3543,14 @@ pub fn paint_midpoint_marker(painter: &egui::Painter, at: Pos2, color: Color32, 
     }
 }
 
+/// A fill's centroid: a small ring with a cross through it.
+pub fn paint_centroid_marker(painter: &egui::Painter, at: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    painter.circle_stroke(at, 5.0, stroke);
+    painter.line_segment([at + vec2(-8.0, 0.0), at + vec2(8.0, 0.0)], stroke);
+    painter.line_segment([at + vec2(0.0, -8.0), at + vec2(0.0, 8.0)], stroke);
+}
+
 /// A small badge naming an automatic relation next to the cursor while drawing.
 pub fn paint_auto_relation(
     painter: &egui::Painter,

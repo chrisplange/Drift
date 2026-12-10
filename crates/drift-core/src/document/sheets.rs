@@ -144,7 +144,7 @@ impl Document {
                 "sheet annotation: its view is not on the sheet",
             ));
         }
-        // (Only a dimension may be on a block copy's geometry.)
+        // (Only a dimension may be on a block copy's geometry or a fill's centroid.)
         let dimension = matches!(a, SheetAnnotation::Dimension { .. });
         for e in a.entities() {
             if !(self.entities.contains_key(&e) || dimension && self.get(e).is_some()) {

@@ -129,6 +129,7 @@ impl Document {
             if let Some(x) = self.fills.get_mut(&f) {
                 x.layer = LayerId::DEFAULT;
             }
+            self.follow_fill(f);
         }
         let views: Vec<ViewId> = self
             .views

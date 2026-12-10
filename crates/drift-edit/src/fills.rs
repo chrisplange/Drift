@@ -1589,6 +1589,55 @@ impl Editor {
         self.merge_fills_on_one_outline(&moved, &mut changes);
         self.make_shapes(&touched, walls.as_deref(), &mut changes);
         self.note_fill_changes(changes);
+        self.follow_fill_centroids();
+    }
+
+    /// The fills' centroids that dimensions measure move to where the fills' areas are now,
+    /// and the dimensions on them are measured again (driven dimensions were measured
+    /// before the fills followed the edit). A fill with no area keeps its last centroid.
+    /// Ids nothing measures are left: the Dimension tool moves one when it points there.
+    pub(crate) fn follow_fill_centroids(&mut self) {
+        let fills: BTreeSet<FillId> = self
+            .doc
+            .fill_refs_in_use()
+            .into_iter()
+            .map(|(_, fill, _)| fill)
+            .collect();
+        if fills.is_empty() {
+            return;
+        }
+        let shapes = self.fill_shapes();
+        let found = self.doc.revision();
+        for fill in &fills {
+            if let Some(shape) = shapes.get(fill) {
+                self.doc.set_fill_centroid(*fill, shape.region.centroid);
+            }
+        }
+        if self.doc.revision() == found {
+            return;
+        }
+        let on: Vec<(drift_core::ConstraintId, drift_core::Constraint)> = self
+            .doc
+            .constraints()
+            .filter(|(id, c)| self.doc.is_driven(*id) && self.doc.on_fill_centroid(c))
+            .map(|(id, c)| (id, *c))
+            .collect();
+        for (id, c) in on {
+            if let Some(value) = drift_solver::measure(&self.doc, &c)
+                && c.value() != Some(value)
+            {
+                let measured = c.with_value(value);
+                if measured.value_is_valid() {
+                    let _ = self.doc.set_constraint(id, measured);
+                }
+            }
+        }
+        // (Where a centroid is changes no fill's shape: the shapes found stay current.)
+        if let Some(cache) = &mut self.fill_shapes
+            && cache.revision == found
+        {
+            cache.revision = self.doc.revision();
+        }
     }
 
     /// The inside of each closed shape's outline, with its holes, and whether the edit cut
@@ -2713,12 +2762,13 @@ impl Editor {
 
     /// Copy the fills whose whole outline was copied onto the copies, inside the open
     /// transaction: `curves` gives each copied curve's copy, `place` moves a point as the
-    /// copy was moved (turned or mirrored), and hatches turn with it.
+    /// copy was moved (turned or mirrored), and hatches turn with it. Returns what each fill
+    /// copied became.
     pub(crate) fn copy_fills_onto(
         &mut self,
         curves: impl Fn(EntityId) -> Option<EntityId>,
         place: impl Fn(DVec2) -> DVec2,
-    ) {
+    ) -> BTreeMap<FillId, FillId> {
         // Paths whose curves were all copied are paths of the copies too.
         let paths: Vec<(PathId, drift_core::Path)> = self
             .doc
@@ -2736,15 +2786,16 @@ impl Editor {
                 copied_paths.insert(id, new);
             }
         }
-        let fills: Vec<Fill> = self
+        let fills: Vec<(FillId, Fill)> = self
             .doc
             .fills()
             .filter(|(_, f)| {
                 !f.boundary.is_empty() && f.boundary.iter().all(|e| curves(*e).is_some())
             })
-            .map(|(_, f)| f.clone())
+            .map(|(id, f)| (id, f.clone()))
             .collect();
-        for fill in fills {
+        let mut copies = BTreeMap::new();
+        for (id, fill) in fills {
             let mut fill = placed_fill(fill, &place);
             fill.boundary = fill.boundary.iter().filter_map(|e| curves(*e)).collect();
             fill.boundary.sort_unstable();
@@ -2753,7 +2804,9 @@ impl Editor {
             // On the original's layer, just above it.
             let copy = self.doc.add_fill(fill.clone());
             self.doc.set_fill(copy, fill);
+            copies.insert(id, copy);
         }
+        copies
     }
 
     /// The fills of every copy of a block (but the one being edited), in the world, as of

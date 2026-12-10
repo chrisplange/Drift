@@ -44,6 +44,9 @@ pub(super) enum Key {
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
+    /// Where a fill's centroid that a dimension measures is (see
+    /// [`fill_refs`](super::fill_refs)).
+    FillPoint(EntityId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +87,7 @@ pub(super) enum Record {
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
+    FillPoint(DVec2),
 }
 
 impl Record {
@@ -750,6 +754,7 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Offset),
+            Key::FillPoint(id) => self.fill_refs.at(id).map(Record::FillPoint),
         }
     }
 
@@ -873,9 +878,11 @@ impl Document {
             (Key::CurrentLayer, _) => {}
             (Key::Fill(id), Some(Record::Fill(f))) => {
                 self.fills.insert(id, *f);
+                self.follow_fill(id);
             }
             (Key::Fill(id), _) => {
                 self.fills.remove(&id);
+                self.follow_fill(id);
             }
             (Key::Annotation(id), Some(Record::Annotation(a))) => {
                 self.annotations.insert(id, *a);
@@ -995,6 +1002,10 @@ impl Document {
             (Key::Offset(id), _) => {
                 self.offsets.remove(&id);
             }
+            (Key::FillPoint(id), Some(Record::FillPoint(p))) => {
+                self.put_fill_centroid(id, Some(p));
+            }
+            (Key::FillPoint(id), _) => self.put_fill_centroid(id, None),
         }
     }
 

@@ -34,6 +34,7 @@ mod constraints;
 mod drafting;
 mod entity;
 mod figures;
+mod fill_refs;
 mod geometry;
 mod grouping;
 mod journal;
@@ -109,6 +110,9 @@ pub struct Document {
     /// Ids for the geometry of block copies that dimensions measure (not part of the content:
     /// see [`block_refs`]).
     block_refs: Shared<block_refs::BlockRefs>,
+    /// Ids for the centroids of fills that dimensions measure (not part of the content: see
+    /// [`fill_refs`]).
+    fill_refs: Shared<fill_refs::FillRefs>,
     underlays: Shared<BTreeMap<UnderlayId, Underlay>>,
     texts: Shared<BTreeMap<TextId, SketchText>>,
     /// Runs of wall, and the entities, paths and fills they made.
@@ -381,6 +385,7 @@ impl Default for Document {
             blocks: BTreeMap::new().into(),
             instances: BTreeMap::new().into(),
             block_refs: Shared::default(),
+            fill_refs: Shared::default(),
             underlays: BTreeMap::new().into(),
             texts: BTreeMap::new().into(),
             walls: BTreeMap::new().into(),
@@ -636,10 +641,13 @@ impl Document {
         self.entities.is_empty()
     }
 
-    /// An entity, or the geometry of a block copy `id` stands for (see
-    /// [`block_ref`](Self::block_ref)).
+    /// An entity, or the geometry of a block copy or the centroid of a fill `id` stands for
+    /// (see [`block_ref`](Self::block_ref) and [`fill_centroid_ref`](Self::fill_centroid_ref)).
     pub fn get(&self, id: EntityId) -> Option<&Entity> {
-        self.entities.get(&id).or_else(|| self.block_refs.get(id))
+        self.entities
+            .get(&id)
+            .or_else(|| self.block_refs.get(id))
+            .or_else(|| self.fill_refs.get(id))
     }
 
     /// Whether `id` is one of the drawing's entities (never a block copy's geometry).

@@ -102,6 +102,7 @@ impl Document {
             }
         }
         self.adopt_block_refs(other);
+        self.adopt_fill_refs(other);
         self.next_id = self.next_id.max(other.next_id);
         self.next_constraint_id = self.next_constraint_id.max(other.next_constraint_id);
         self.next_param_id = self.next_param_id.max(other.next_param_id);
@@ -451,10 +452,10 @@ impl Document {
     /// Add or replace a variant with a given id.
     pub fn set_variant(&mut self, id: VariantId, variant: Variant) {
         self.reserve_param(id.0);
-        // (The block copies' geometry an option's dimensions are on keeps its ids when the
-        // option is applied, so nothing else may take them first.)
+        // (The block copies' geometry and fills' centroids an option's dimensions are on
+        // keep their ids when the option is applied, so nothing else may take them first.)
         if let Some(sketch) = &variant.sketch
-            && !sketch.block_refs_in_use().is_empty()
+            && (!sketch.block_refs_in_use().is_empty() || !sketch.fill_refs_in_use().is_empty())
         {
             self.next_id = self.next_id.max(sketch.next_id);
         }

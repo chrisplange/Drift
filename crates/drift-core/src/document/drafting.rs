@@ -43,6 +43,7 @@ impl Document {
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Fill(id));
         self.fills.insert(id, fill);
+        self.follow_fill(id);
         Ok(())
     }
 
@@ -64,13 +65,17 @@ impl Document {
         if self.fills.get(&id).is_some_and(|f| *f != fill) {
             self.touch_key(Key::Fill(id));
             self.fills.insert(id, fill);
+            self.follow_fill(id);
         }
     }
 
+    /// Remove a fill, and in the same step the dimensions on its centroid.
     pub fn remove_fill(&mut self, id: FillId) {
         if self.fills.contains_key(&id) {
+            self.remove_fill_dimensions(id);
             self.touch_key(Key::Fill(id));
             self.fills.remove(&id);
+            self.follow_fill(id);
         }
     }
 

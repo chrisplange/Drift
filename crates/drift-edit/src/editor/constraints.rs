@@ -29,8 +29,22 @@ const HOLD_TRIES: usize = 3;
 /// Why a dimension on a block copy can't drive.
 const MEASURES_COPY: &str = "a dimension to a block copy only measures: edit the block to change its size, or move \
      the copy";
+/// Why a dimension on a fill's centroid can't drive.
+const MEASURES_CENTROID: &str =
+    "a dimension to a fill's centroid only measures: change the area's outline to move it";
 
 impl Editor {
+    /// Why dimension `id` can't drive: it is on a block copy's geometry or a fill's centroid.
+    pub fn only_measures(&self, id: ConstraintId) -> Option<&'static str> {
+        if self.doc.measures_block_copy(id) {
+            Some(MEASURES_COPY)
+        } else if self.doc.measures_fill_centroid(id) {
+            Some(MEASURES_CENTROID)
+        } else {
+            None
+        }
+    }
+
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
     /// or add nothing new.
     pub fn add_constraints(
@@ -628,8 +642,8 @@ impl Editor {
         constraint: Constraint,
         placement: Option<DVec2>,
     ) -> Result<ConstraintId, EditError> {
-        // On a block copy's geometry: it measures.
-        if self.doc.on_block_copy(&constraint) {
+        // On a block copy's geometry or a fill's centroid: it measures.
+        if self.doc.on_reference(&constraint) {
             return self.add_driven_dimension(constraint, placement);
         }
         // On a wall's corner (or a face, where it can't hold it): a reference dimension.
@@ -702,8 +716,8 @@ impl Editor {
         {
             return Err(EditError::Invalid(why));
         }
-        if !driven && self.doc.measures_block_copy(id) {
-            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        if !driven && let Some(why) = self.only_measures(id) {
+            return Err(EditError::Invalid(why.into()));
         }
         if self.doc.is_driven(id) == driven {
             return Ok(());
@@ -748,8 +762,8 @@ impl Editor {
         let Some(c) = self.doc.constraint(id).copied() else {
             return Err(EditError::Invalid(format!("{id} no longer exists")));
         };
-        if self.doc.measures_block_copy(id) {
-            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        if let Some(why) = self.only_measures(id) {
+            return Err(EditError::Invalid(why.into()));
         }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(
@@ -987,8 +1001,8 @@ impl Editor {
         let Some(current) = self.doc.constraint(id).copied() else {
             return Err(EditError::Invalid(format!("{id} no longer exists")));
         };
-        if self.doc.measures_block_copy(id) {
-            return Err(EditError::Invalid(MEASURES_COPY.into()));
+        if let Some(why) = self.only_measures(id) {
+            return Err(EditError::Invalid(why.into()));
         }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(

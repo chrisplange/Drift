@@ -68,6 +68,8 @@ pub struct DimensionTool {
     continuous: bool,
     /// The last baseline step (for an overall placed when the row ends by a key).
     step: f64,
+    /// The centroids of the fills under the pointer (see [`Tool::centroid_marks`]).
+    marks: Vec<DVec2>,
 }
 
 /// Lines within this of parallel are dimensioned by the distance between them: lines drawn
@@ -261,8 +263,8 @@ impl DimensionTool {
             .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
         match ed.add_dimension(c, offset) {
             Ok(id) => {
-                // (One on a block copy has no value to type.)
-                if !ed.doc.measures_block_copy(id) {
+                // (One on a block copy or a fill's centroid has no value to type.)
+                if !ed.doc.measures_reference(id) {
                     ed.out.pending_edit = Some(id);
                 }
                 // Horizontal and vertical dimensions, and those square to a line (between
@@ -582,6 +584,7 @@ impl Tool for DimensionTool {
             Input::Hover(p) => {
                 ed.hovered = None;
                 ed.hovered_midpoint = None;
+                self.marks = ed.centroid_marks(p.raw);
                 match pick_target_or_copy(ed, &p) {
                     Some(Target::Entity(id)) => ed.hovered = Some(id),
                     Some(Target::Midpoint(line)) => ed.hovered_midpoint = Some(line),
@@ -661,6 +664,10 @@ impl Tool for DimensionTool {
 
     fn wants_snap(&self) -> bool {
         false
+    }
+
+    fn centroid_marks(&self) -> &[DVec2] {
+        &self.marks
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {

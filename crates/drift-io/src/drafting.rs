@@ -22,6 +22,42 @@ fn parse_color(id: &str, c: &Option<String>) -> Result<Option<Rgb>, LoadError> {
     }
 }
 
+/// An id dimensions name a fill's centroid by (see `drift_core::Document::fill_centroid_ref`).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct FillPointRecord {
+    pub(crate) id: String,
+    fill: String,
+    /// Where the centroid was when saved: the dimension measures from there until the
+    /// fill's area is found again.
+    at: [f64; 2],
+}
+
+#[cfg(not(feature = "demo"))]
+pub(crate) fn fill_point_record(id: EntityId, fill: FillId, at: DVec2) -> FillPointRecord {
+    FillPointRecord {
+        id: id.to_string(),
+        fill: fill.to_string(),
+        at: [at.x, at.y],
+    }
+}
+
+pub(crate) fn parse_fill_point(
+    r: &FillPointRecord,
+) -> Result<(EntityId, FillId, DVec2), LoadError> {
+    let at = DVec2::from(r.at);
+    if !at.is_finite() {
+        return Err(LoadError::MissingField {
+            id: r.id.clone(),
+            field: "at",
+        });
+    }
+    Ok((
+        EntityId(parse_prefixed(&r.id, 'e')?),
+        FillId(parse_prefixed(&r.fill, 'f')?),
+        at,
+    ))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FillRecord {
     /// (A block's fills have none.)
@@ -1107,11 +1143,8 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
 }
 
 /// Add loaded fills and annotations to a document (after its entities and layers).
-pub(crate) fn insert_all(
-    doc: &mut Document,
-    fills: Vec<FillRecord>,
-    annotations: Vec<AnnotationRecord>,
-) -> Result<(), LoadError> {
+/// The file's fills.
+pub(crate) fn insert_fills(doc: &mut Document, fills: Vec<FillRecord>) -> Result<(), LoadError> {
     for r in fills {
         let id_text = r.id.clone();
         let (id, mut fill) = parse_fill(r)?;
@@ -1128,6 +1161,14 @@ pub(crate) fn insert_all(
         }
         doc.insert_fill(id, fill).map_err(LoadError::Document)?;
     }
+    Ok(())
+}
+
+/// The file's annotations (after its fills).
+pub(crate) fn insert_annotations(
+    doc: &mut Document,
+    annotations: Vec<AnnotationRecord>,
+) -> Result<(), LoadError> {
     for r in annotations {
         let (id, a) = parse_annotation(r)?;
         if doc.annotation(id).is_some() {

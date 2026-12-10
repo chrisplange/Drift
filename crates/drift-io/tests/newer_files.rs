@@ -94,8 +94,14 @@ fn newer_file(version: u32) -> String {
     // A sheet's own annotations (45), and the viewport one is tied to.
     t = edit(
         &t,
-        r#""at":[200.0,150.0],"id":"r27"}]"#,
-        r#""at":[200.0,150.0],"id":"r27","locked":true}]"#,
+        r#""at":[200.0,150.0],"id":"r27"}"#,
+        r#""at":[200.0,150.0],"id":"r27","locked":true}"#,
+    );
+    // A fill's centroid that a dimension is on (50).
+    t = edit(
+        &t,
+        r#"{"id":"e135","fill":"f2","at":[2100.0,1500.0]}"#,
+        r#"{"id":"e135","fill":"f2","at":[2100.0,1500.0],"weighted":true}"#,
     );
     t = edit(
         &t,

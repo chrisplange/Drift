@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use drift_core::{
-    AnnotationRef, BlockRef, BlockSpot, Constraint, DVec2, Document, Emphasis, EntityId,
+    AnnotationRef, BlockRef, BlockSpot, Constraint, DVec2, Document, Emphasis, EntityId, FillId,
     InstanceId, Shape, SketchItem,
 };
 
@@ -127,14 +127,14 @@ impl Editor {
         best
     }
 
-    /// The geometry of block copies that is hovered or lit up, as drawn over everything (the
-    /// copies' own items stay as they are).
+    /// The geometry of block copies and the fills' centroids that are hovered or lit up, as
+    /// drawn over everything (the copies' own items stay as they are).
     pub(crate) fn lit_copy_geometry(&self) -> Vec<TaggedItem> {
         let mut lit: Vec<EntityId> = self
             .hovered
             .into_iter()
             .chain(self.highlight.iter().copied())
-            .filter(|id| self.doc.is_block_ref(*id))
+            .filter(|id| self.doc.is_reference(*id))
             .collect();
         lit.sort_unstable();
         lit.dedup();
@@ -142,8 +142,22 @@ impl Editor {
             .filter_map(|id| {
                 let e = self.doc.get(id)?;
                 let layer = self.doc.layer(e.layer)?;
-                let of = self.doc.block_ref_of(id)?;
-                if !layer.visible || self.block_edit.is_some_and(|x| x.instance == of.copy) {
+                if !layer.visible {
+                    return None;
+                }
+                // (A fill's centroid: a point.)
+                let Some(of) = self.doc.block_ref_of(id) else {
+                    let item = SketchItem::new(self.doc.shape(id)?)
+                        .with_emphasis(Emphasis::Hovered)
+                        .as_vertex();
+                    return Some(TaggedItem {
+                        under: None,
+                        entity: Some(id),
+                        layer: e.layer,
+                        item,
+                    });
+                };
+                if self.block_edit.is_some_and(|x| x.instance == of.copy) {
                     return None;
                 }
                 let mut item = SketchItem::new(self.doc.shape(id)?)
@@ -168,15 +182,22 @@ impl Editor {
     }
 }
 
-/// A block copy's geometry, and the curve it is of as the block has it.
-type OnCopy = (BlockRef, Option<Shape>);
+/// What an end of a dimension taken along is on.
+enum End {
+    /// An entity of the drawing.
+    Entity,
+    /// A block copy's geometry, and the curve it is of as the block has it.
+    Copy(BlockRef, Option<Shape>),
+    /// A fill's centroid, and where it is.
+    Centroid(FillId, DVec2),
+}
 
-/// A dimension on a block copy's geometry, taken to be put on a copy of what it is on.
+/// A dimension on a block copy's geometry or a fill's centroid, taken to be put on a copy of
+/// what it is on.
 pub(crate) struct CopyDim {
     c: Constraint,
-    /// What it is on, and for a block copy's geometry what that is, and the curve as the
-    /// block has it.
-    ends: Vec<(EntityId, Option<OnCopy>)>,
+    /// What it is on.
+    ends: Vec<(EntityId, End)>,
     placement: Option<DVec2>,
     ext: [Option<f64>; 2],
     note: Option<drift_core::DimNote>,
@@ -184,16 +205,19 @@ pub(crate) struct CopyDim {
     style: drift_core::StyleOverride,
 }
 
-/// The dimensions on any of `copies`' geometry.
+/// The dimensions on any of `copies`' geometry, and those on any fill's centroid (only
+/// those whose fills are copied too are put on the copies).
 pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDim> {
-    if copies.is_empty() {
+    if copies.is_empty() && doc.fill_refs().is_empty() {
         return Vec::new();
     }
     doc.constraints()
         .filter(|(_, c)| {
             c.entities().any(|e| {
-                doc.block_ref_of(e)
-                    .is_some_and(|r| copies.contains(&r.copy))
+                doc.is_fill_ref(e)
+                    || doc
+                        .block_ref_of(e)
+                        .is_some_and(|r| copies.contains(&r.copy))
             })
         })
         .map(|(id, c)| CopyDim {
@@ -201,10 +225,14 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
             ends: c
                 .entities()
                 .map(|e| {
-                    let of = doc
-                        .block_ref_of(e)
-                        .map(|r| (r, doc.block_curve(r.copy, r.curve).map(|i| i.shape)));
-                    (e, of)
+                    let end = if let Some(r) = doc.block_ref_of(e) {
+                        End::Copy(r, doc.block_curve(r.copy, r.curve).map(|i| i.shape))
+                    } else if let (Some(f), Ok(at)) = (doc.fill_ref_of(e), doc.point(e)) {
+                        End::Centroid(f, at)
+                    } else {
+                        End::Entity
+                    };
+                    (e, end)
                 })
                 .collect(),
             placement: doc.placement(id),
@@ -216,14 +244,25 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
         .collect()
 }
 
-/// Put those of `dims` whose ends were all copied on the copies: `entity` is what an entity
-/// became, `copy` what a block copy became, `change` the dimension as the copying changes it
-/// (none: it can't be kept). `labels`: their labels where the originals' are.
+/// What copying made of the things dimensions taken along are on.
+pub(crate) struct Copied<'a> {
+    /// What an entity became.
+    pub entity: &'a dyn Fn(EntityId) -> Option<EntityId>,
+    /// What a block copy became.
+    pub copy: &'a dyn Fn(InstanceId) -> Option<InstanceId>,
+    /// What a fill became, and where a point went (a centroid until its fill's area is
+    /// found again).
+    pub fill: &'a dyn Fn(FillId) -> Option<FillId>,
+    pub place: &'a dyn Fn(DVec2) -> DVec2,
+}
+
+/// Put those of `dims` whose ends were all copied on the copies (see [`Copied`]): `change`
+/// is the dimension as the copying changes it (none: it can't be kept). `labels`: their
+/// labels where the originals' are.
 pub(crate) fn add_dimensions(
     doc: &mut Document,
     dims: &[CopyDim],
-    entity: &dyn Fn(EntityId) -> Option<EntityId>,
-    copy: &dyn Fn(InstanceId) -> Option<InstanceId>,
+    copied: &Copied,
     change: &dyn Fn(Constraint) -> Option<Constraint>,
     labels: bool,
 ) {
@@ -231,10 +270,13 @@ pub(crate) fn add_dimensions(
         let mut to: BTreeMap<EntityId, EntityId> = BTreeMap::new();
         for (e, of) in &d.ends {
             let new = match of {
-                None => entity(*e),
+                End::Entity => (copied.entity)(*e),
+                End::Centroid(fill, at) => {
+                    (copied.fill)(*fill).and_then(|f| doc.fill_centroid_ref(f, (copied.place)(*at)))
+                }
                 // (A block of the same name in another drawing may be drawn otherwise: only
                 // on a curve that is the same there.)
-                Some((of, shape)) => copy(of.copy).and_then(|copy| {
+                End::Copy(of, shape) => (copied.copy)(of.copy).and_then(|copy| {
                     let there = doc.block_curve(copy, of.curve).map(|i| i.shape);
                     (there.is_some() && there == *shape)
                         .then(|| doc.block_ref(BlockRef { copy, ..*of }))

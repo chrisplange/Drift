@@ -613,6 +613,12 @@ pub trait Tool {
         None
     }
 
+    /// Where the centroids of the fills under the pointer are, for the overlay to mark
+    /// (the Dimension tool's: a dimension can be on one).
+    fn centroid_marks(&self) -> &[DVec2] {
+        &[]
+    }
+
     /// Labels of the values the user can type right now (at most two), e.g. length and angle.
     fn fields(&self) -> &'static [&'static str] {
         &[]

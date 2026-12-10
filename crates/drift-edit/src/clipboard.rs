@@ -37,6 +37,8 @@ pub struct Copied {
     pub texts: Vec<TextId>,
     /// Copies of the fills named in [`Picked::fills`].
     pub fills: BTreeSet<FillId>,
+    /// Source fill → its copy, for every fill copied (those copied with their outlines too).
+    pub fill_copies: BTreeMap<FillId, FillId>,
     pub annotations: Vec<AnnotationId>,
 }
 
@@ -280,6 +282,7 @@ pub fn copy_into(
         // On the original's layer and in its place in the draw order.
         let copy = dst.add_fill(fill.clone());
         dst.set_fill(copy, fill);
+        out.fill_copies.insert(id, copy);
         if picked.fills.contains(&id) {
             out.fills.insert(copy);
         }
@@ -339,6 +342,7 @@ pub fn copy_into(
             placed.push(f);
         }
         for (from, copy) in crate::walls::add_face_fills(dst, placed) {
+            out.fill_copies.insert(from, copy);
             if picked.fills.contains(&from) {
                 out.fills.insert(copy);
             }
@@ -381,12 +385,17 @@ pub fn copy_into(
             out.copies.insert(id, copy);
         }
     }
-    // Dimensions on their geometry, where all they are on was copied.
+    // Dimensions on their geometry and on fills' centroids, where all they are on was
+    // copied.
     crate::block_dims::add_dimensions(
         dst,
         &dims,
-        &|e| map.get(&e).copied(),
-        &|i| out.copies.get(&i).copied(),
+        &crate::block_dims::Copied {
+            entity: &|e| map.get(&e).copied(),
+            copy: &|i| out.copies.get(&i).copied(),
+            fill: &|f| out.fill_copies.get(&f).copied(),
+            place: &|p| p + offset,
+        },
         &Some,
         true,
     );

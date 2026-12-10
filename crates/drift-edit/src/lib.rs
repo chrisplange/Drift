@@ -14,6 +14,7 @@ pub mod curves;
 #[cfg(test)]
 mod drag_props;
 pub mod editor;
+mod fill_dims;
 #[cfg(test)]
 mod fill_tests;
 pub mod fills;

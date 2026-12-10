@@ -133,10 +133,21 @@ pub(super) fn pick_target_with(ed: &Editor, p: &Pointer, filter: PickFilter) -> 
 
 /// [`pick_target_with`], anything; or the geometry of a block copy, where that is the better
 /// pick (a point before a middle before a curve, then the nearer; the sketch's own where
-/// they are as near). For the Dimension tool (#485).
+/// they are as near); or a fill's centroid, where no point of either is under the pointer.
+/// For the Dimension tool (#485).
 pub(super) fn pick_target_or_copy(ed: &mut Editor, p: &Pointer) -> Option<Target> {
     let own = pick_target_with(ed, p, PickFilter::ALL);
-    let Some(hit) = ed.copy_geometry_at(p.raw, p.tolerance, MIDPOINT_PICK * p.tolerance) else {
+    let hit = ed.copy_geometry_at(p.raw, p.tolerance, MIDPOINT_PICK * p.tolerance);
+    let own_point = matches!(own, Some(Target::Entity(id))
+        if ed.doc.get(id).is_some_and(|e| e.kind.is_point()));
+    if !own_point
+        && hit.is_none_or(|h| h.rank > 0)
+        && let Some((fill, at)) = ed.fill_centroid_at(p.raw, p.tolerance)
+        && let Some(id) = ed.doc.fill_centroid_ref(fill, at)
+    {
+        return Some(Target::Entity(id));
+    }
+    let Some(hit) = hit else {
         return own;
     };
     if let Some(own) = own {

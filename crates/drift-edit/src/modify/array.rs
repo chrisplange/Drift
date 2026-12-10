@@ -129,7 +129,7 @@ impl Editor {
                         }
                     }
                 }
-                self.copy_fills_onto(|e| map.get(&e).copied(), |p| transform(k, p));
+                let fills = self.copy_fills_onto(|e| map.get(&e).copied(), |p| transform(k, p));
                 self.copy_walls_onto(&|e| map.get(&e).copied(), &|p| transform(k, p), false);
                 self.copy_offsets_onto(&|e| map.get(&e).copied(), false);
                 self.copy_groups_onto(|e| map.get(&e).copied());
@@ -153,8 +153,12 @@ impl Editor {
                 crate::block_dims::add_dimensions(
                     &mut self.doc,
                     &on_copies,
-                    &|e| map.get(&e).copied(),
-                    &|i| steps.get(&i).copied(),
+                    &crate::block_dims::Copied {
+                        entity: &|e| map.get(&e).copied(),
+                        copy: &|i| steps.get(&i).copied(),
+                        fill: &|f| fills.get(&f).copied(),
+                        place: &|p| transform(k, p),
+                    },
                     &|c| (keep_orientation || !c.is_orientation_dependent()).then_some(c),
                     true,
                 );

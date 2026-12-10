@@ -358,7 +358,7 @@ impl Editor {
             for c in squared_relations(&internal, &image, u) {
                 let _ = self.doc.add_constraint(c);
             }
-            self.copy_fills_onto(|e| images.get(&e).copied(), reflect);
+            let fills = self.copy_fills_onto(|e| images.get(&e).copied(), reflect);
             self.copy_walls_onto(&|e| images.get(&e).copied(), &reflect, true);
             self.copy_offsets_onto(&|e| images.get(&e).copied(), true);
             self.copy_groups_onto(|e| images.get(&e).or_else(|| map.get(&e)).copied());
@@ -386,8 +386,12 @@ impl Editor {
             crate::block_dims::add_dimensions(
                 &mut self.doc,
                 &on_copies,
-                &image,
-                &|i| sides.get(&i).copied(),
+                &crate::block_dims::Copied {
+                    entity: &image,
+                    copy: &|i| sides.get(&i).copied(),
+                    fill: &|f| fills.get(&f).copied(),
+                    place: &reflect,
+                },
                 &|c| reflected_relation(c, &Some, pa, u, &reflect),
                 false,
             );

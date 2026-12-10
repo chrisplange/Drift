@@ -41,7 +41,7 @@ fn now_ms() -> u64 {
 }
 
 /// 128 random bits as hex, from the standard library's randomly keyed hasher.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     use std::hash::{BuildHasher, Hasher};
     (0..2)
         .map(|i| {
@@ -54,7 +54,7 @@ fn random_token() -> String {
 }
 
 /// Write `text` to `path` readable only by the user (where the system has such modes).
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     {
         let mut o = std::fs::OpenOptions::new();

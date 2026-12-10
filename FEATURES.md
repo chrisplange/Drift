@@ -169,6 +169,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Analyze: DOF, conflicts, open ends, closed areas. `crates/drift-app/src/agent/analyze.rs`
 - Drift script (rooms, walls, openings, grids, arrays, relations, dimensions; one undo step). `crates/drift-app/src/agent/script/run.rs`
 - AI link (Labs): an AI client drives the open window. `crates/drift-app/src/app/link_ui.rs`
+- UI control channel (`drift --control PORT`, localhost, token file): a script works the interface (resize, inspect widgets by name, pointer, keys, typing, window stills), with input fed to egui, never the OS; for demo recordings. Runs with its own settings (`DriftControl`). `crates/drift-app/src/control/mod.rs`
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)
 
 ## Not features (don't claim)

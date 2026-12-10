@@ -15,7 +15,7 @@
 //! changed since the last write. Each write records when it was made, which orders them
 //! (file times can be as coarse as a second).
 //!
-//! Native only, and not in the demo.
+//! Native only.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

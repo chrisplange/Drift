@@ -25,8 +25,6 @@ serde_json = "1.0"
 default = ["dwg"]
 # Reading DWG drawings (underlays).
 dwg = ["drift-io/dwg"]
-# The browser demo: copies stay inside the app, and the preferences file isn't read.
-demo = ["drift-io/demo", "drift-platform/demo"]
 # The test-only helpers other crates' tests call: `make_block`, `save_variant`, `text_items`,
 # `fill_new_shape`, the `test_sketches` module and the `editor::probes` accessors. drift-app
 # turns it on for its own tests; nothing else should.

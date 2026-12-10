@@ -103,8 +103,10 @@ impl Editor {
 
     /// Copy the selection in place (Blender's Shift+D): the curves with their points, the
     /// relations and dimensions among them, fills and hatches of copied areas, and picked
-    /// block copies, text and annotations. The copies become the selection. Returns how many
-    /// things were copied.
+    /// block copies, text and annotations. The copies become the selection. Openings picked
+    /// without their wall are copied in it, alongside
+    /// ([`duplicate_openings_in`](Self::duplicate_openings_in)). Returns how many things were
+    /// copied.
     pub fn duplicate_selection(&mut self) -> usize {
         let picked = self.picked();
         if picked.curves.is_empty()
@@ -114,17 +116,37 @@ impl Editor {
         {
             return 0;
         }
+        // Openings picked without their wall don't copy with the rest (their wall makes
+        // them): each is copied in its wall, alongside.
+        let lone = self.movable_ids(&picked.curves).slides;
         let source = self.doc.clone();
         self.doc.begin();
         let made = crate::clipboard::copy_into(&source, &mut self.doc, &picked, DVec2::ZERO, true);
+        let openings = self.duplicate_openings_in(&lone);
+        if made.is_empty() && openings.is_empty() {
+            self.doc.rollback();
+            self.sync();
+            return 0;
+        }
         self.commit("Duplicate");
         self.selection = picked
             .curves
             .iter()
             .filter_map(|id| made.entities.get(id).copied())
             .collect();
-        let n =
-            self.selection.len() + made.instances.len() + made.texts.len() + made.annotations.len();
+        for o in &openings {
+            let picks = self.build_picks(BuildObject::Opening(*o));
+            self.selection.extend(picks);
+        }
+        let n = picked
+            .curves
+            .iter()
+            .filter(|id| made.entities.contains_key(id))
+            .count()
+            + openings.len()
+            + made.instances.len()
+            + made.texts.len()
+            + made.annotations.len();
         self.pick_made_copies(made.instances);
         self.selected_fills = made.fills;
         self.selected_texts = made.texts.into_iter().collect();

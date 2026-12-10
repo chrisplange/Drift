@@ -1,7 +1,6 @@
 //! A sheet's own annotations in the file (#432, format 45): they save and reload exactly,
 //! older files open as they were, a file an older build edited is repaired on reading
 //! (`docs/file-format.md` rule 3), and a bad record is refused rather than half-read.
-#![cfg(not(feature = "demo"))]
 
 use drift_core::{
     Anchor, ArrowStyle, Bounds, Constraint, DVec2, DimNote, Document, EntityId, Leader, LeaderEnd,

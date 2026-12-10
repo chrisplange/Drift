@@ -23,12 +23,13 @@ nothing lands in another program, but the take records the screen: leave the win
 uncovered (it stays on top) and the screen awake until it's done.
 
 What it writes, in -Out\<story>\:
+  <story>.mp4  the finished video: captions, a drawn pointer and click ripples, idle cut
+  <story>.gif  the same, as a palette-optimised GIF for the README
+  real-time.mp4  the recording with the overlays, before cutting
   raw.mp4      the real-time recording
   steps.log    the story's captions and pointer events (wall-clock seconds, window pixels)
   start.txt    when the recording's first frame was taken (wall-clock seconds)
   ffmpeg.log, drift.log
-
-scripts\demo\README.md has the story format.
 
 Needs ffmpeg (with gdigrab, or ddagrab with -Capture ddagrab) and Python 3 on the PATH.
 #>
@@ -46,7 +47,14 @@ param(
     # Seconds the finished drawing stays on screen at the end.
     [double]$Hold = 1.5,
     # gdigrab (GDI, any ffmpeg on Windows) or ddagrab (Desktop Duplication, ffmpeg 6.1+).
-    [ValidateSet("gdigrab", "ddagrab")][string]$Capture = "gdigrab"
+    [ValidateSet("gdigrab", "ddagrab")][string]$Capture = "gdigrab",
+    # The finished video plays this many times faster than real time (idle stretches are cut
+    # either way); label a sped-up video with its rate when publishing it.
+    [double]$Rate = 1.0,
+    [int]$GifWidth = 960,
+    [int]$GifFps = 12,
+    # Only record (raw.mp4 and steps.log): no captions, pointer, cutting or GIF.
+    [switch]$RawOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,6 +93,38 @@ $saved = @{ LOCALAPPDATA = $env:LOCALAPPDATA; DRIFT_CONTROL_DIR = $env:DRIFT_CON
 $env:LOCALAPPDATA = Join-Path $take "localappdata"
 $env:DRIFT_CONTROL_DIR = Join-Path $take "control"
 New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+
+# Post-production (overlay.py, trim_idle.py): the overlays drawn over the recording, the
+# idle stretches cut, and the GIF. Run in the take's folder, so ffmpeg's filter arguments
+# need no Windows paths.
+function Finish-Take {
+    Push-Location $take
+    try {
+        $start = (Get-Content "start.txt").Trim()
+        python (Join-Path $here "overlay.py") "steps.log" $start "." --width $Width --height $Height
+        if ($LASTEXITCODE -ne 0) { throw "overlay.py failed" }
+        $cursor = (Get-Content "cursor.start").Trim().Split(" ")
+        $enable = (Get-Content "ripple.enable").Trim()
+        $graph = "[0:v]ass=captions.ass[v0];" +
+            "[v0][2:v]overlay@rip=x=-100:y=-100:enable='$enable':shortest=1[v1];" +
+            "[v1][1:v]overlay@cur=x=$($cursor[0]):y=$($cursor[1]):shortest=1,sendcmd=f=cursor.cmd[v]"
+        [IO.File]::WriteAllText((Join-Path $take "overlay.graph"), $graph)
+        ffmpeg -hide_banner -loglevel error -y -i raw.mp4 -loop 1 -i cursor.png -loop 1 -i ripple.png `
+            -filter_complex_script overlay.graph -map "[v]" `
+            -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart real-time.mp4
+        if ($LASTEXITCODE -ne 0) { throw "ffmpeg couldn't draw the overlays" }
+        python (Join-Path $here "trim_idle.py") real-time.mp4 "$name.mp4" --rate $Rate
+        if ($LASTEXITCODE -ne 0) { throw "trim_idle.py failed" }
+        $palette = "fps=$GifFps,scale=${GifWidth}:-1:flags=lanczos,split[a][b];" +
+            "[a]palettegen=max_colors=96:stats_mode=diff[p];" +
+            "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+        ffmpeg -hide_banner -loglevel error -y -i "$name.mp4" -vf $palette "$name.gif"
+        if ($LASTEXITCODE -ne 0) { throw "ffmpeg couldn't make the GIF" }
+        Get-Item "$name.mp4", "$name.gif" | ForEach-Object { Write-Host ("{0}  {1:N1} MB" -f $_.FullName, ($_.Length / 1MB)) }
+    } finally {
+        Pop-Location
+    }
+}
 
 $app = $null
 $ffmpeg = $null
@@ -149,6 +189,7 @@ try {
     $ffmpeg = $null
     if ($played -ne 0) { throw "the story stopped (see above); the take so far is in $take\raw.mp4" }
     Write-Host "Recorded $take\raw.mp4"
+    if (-not $RawOnly) { Finish-Take }
 } finally {
     if ($ffmpeg -and -not $ffmpeg.HasExited) {
         try { $ffmpeg.StandardInput.Write("q"); $ffmpeg.StandardInput.Close() } catch {}

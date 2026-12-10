@@ -93,6 +93,13 @@ pub(crate) fn scale_menu(
             d.remove::<String>(error_id);
         });
     }
+    // Named, with the scale as its value, for screen readers and scripts (the UI control
+    // channel finds controls by name).
+    let label = scale_label(*scale, imperial);
+    ui.ctx().accesskit_node_builder(shown.response.id, |node| {
+        node.set_label("Scale");
+        node.set_value(label);
+    });
     shown
         .response
         .on_hover_text("Pick a scale, or type one under Custom and press Enter");

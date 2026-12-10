@@ -38,17 +38,16 @@ import it into the one that's open.)
 
 ### Linux
 
-There's no native Linux build. You can try the demo in a browser instead.
+There's no native Linux build. You can use Drift in a browser instead.
 
-### Try the demo in a browser
+### Drift in a browser
 
 Open <https://drift-website-c9y.pages.dev/app/>. It uses WebGPU where the browser has it, and
 WebGL2 otherwise.
 
-- The demo draws and imports like Drift does.
-- It can't save, export or print: those commands say **Not in the demo** and link to the
-  downloads.
-- The drawing isn't kept: it's gone when you close the tab.
+- It draws, imports, saves, exports and prints like Drift does. Opening asks the browser for a
+  file, saving and exporting download the file, and printing opens the PDF in a new tab.
+- It holds one drawing at a time, and keeps it in the browser between visits.
 - Fonts installed on your computer aren't available. Use **Add a font file…** in a font
   menu instead.
 

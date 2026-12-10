@@ -72,9 +72,154 @@ fn object(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-/// Every tool.
+/// Every tool. Every object that lists its properties takes no others
+/// (`additionalProperties: false`), and [`check`] holds calls to that (#602).
 pub fn tools() -> Vec<ToolSpec> {
+    let mut tools = unsealed();
+    for t in &mut tools {
+        seal(&mut t.schema);
+    }
+    tools
+}
+
+/// Mark every object schema in `schema` that lists properties, and says nothing about
+/// others, as taking no others.
+fn seal(schema: &mut Value) {
+    let Some(o) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::Object(props)) = o.get_mut("properties") {
+        for p in props.values_mut() {
+            seal(p);
+        }
+        o.entry("additionalProperties").or_insert(json!(false));
+    }
+    if let Some(items) = o.get_mut("items") {
+        seal(items);
+    }
+    if let Some(extra @ Value::Object(_)) = o.get_mut("additionalProperties") {
+        seal(extra);
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(branches)) = o.get_mut(key) {
+            branches.iter_mut().for_each(seal);
+        }
+    }
+}
+
+/// Refuse an argument `tool`'s schema doesn't name, at any depth, with where it is and the
+/// name likely meant (#602). Other checks are left to the tools.
+pub fn check(tool: &str, args: &Value) -> Result<(), String> {
+    static SCHEMAS: std::sync::OnceLock<std::collections::HashMap<&'static str, Value>> =
+        std::sync::OnceLock::new();
+    let schemas = SCHEMAS.get_or_init(|| tools().into_iter().map(|t| (t.name, t.schema)).collect());
+    match schemas.get(tool) {
+        Some(schema) => check_value(schema, args, ""),
+        None => Ok(()),
+    }
+}
+
+fn check_value(schema: &Value, v: &Value, path: &str) -> Result<(), String> {
+    if let Some(Value::Array(branches)) = schema.get("anyOf") {
+        // One branch that takes it is enough; else the first branch's complaint.
+        let tried: Vec<_> = branches.iter().map(|b| check_value(b, v, path)).collect();
+        if tried.iter().any(Result::is_ok) || tried.is_empty() {
+            return Ok(());
+        }
+        return tried.into_iter().find(Result::is_err).unwrap_or(Ok(()));
+    }
+    match v {
+        Value::Object(o) => {
+            let props = schema.get("properties").and_then(Value::as_object);
+            let closed = schema.get("additionalProperties") == Some(&json!(false));
+            for (k, x) in o {
+                let at = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                match props.and_then(|p| p.get(k)) {
+                    Some(s) => check_value(s, x, &at)?,
+                    None if closed => {
+                        let names: Vec<&str> =
+                            props.map_or(vec![], |p| p.keys().map(String::as_str).collect());
+                        return Err(unknown(&at, k, &names));
+                    }
+                    None => {
+                        if let Some(extra @ Value::Object(_)) = schema.get("additionalProperties") {
+                            check_value(extra, x, &at)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => match schema.get("items") {
+            Some(s) => items
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, x)| check_value(s, x, &format!("{path}[{i}]"))),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// The refusal for an unknown argument `name` at `at`, with the nearest of `names`.
+fn unknown(at: &str, name: &str, names: &[&str]) -> String {
+    let near = names
+        .iter()
+        .map(|n| (distance(&name.to_ascii_lowercase(), n), *n))
+        .min()
+        .filter(|(d, n)| *d <= (n.len() / 3).max(2));
+    match near {
+        Some((_, n)) => format!("unknown argument `{at}` (did you mean `{n}`?)"),
+        None if names.is_empty() => format!("unknown argument `{at}`: this takes none here"),
+        None => format!(
+            "unknown argument `{at}` (it takes {})",
+            names
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Edit distance between two names (insertions, deletions, substitutions and swaps of
+/// neighbours each count one).
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+fn unsealed() -> Vec<ToolSpec> {
     let layer = json!({ "type": "string", "description": "Layer id (\"l2\") or name" });
+    let layer_props = json!({
+        "name": { "type": "string" }, "color": { "type": "string", "description": "#rrggbb" },
+        "weight_mm": { "type": "number" }, "line_type": { "type": "string", "enum": ["continuous", "dashed", "hidden", "center", "phantom"] },
+        "visible": { "type": "boolean" }, "locked": { "type": "boolean" }
+    });
+    let mut layer_update = layer_props.clone();
+    layer_update["layer"] = layer.clone();
     let region = json!({ "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4,
         "description": "[min_x, min_y, max_x, max_y] in mm" });
     vec![
@@ -362,12 +507,8 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
             description: "Create, change or delete layers, move entities onto one, or choose the current layer (where new geometry goes).",
             schema: object(
                 json!({
-                    "create": { "type": "array", "items": { "type": "object", "properties": {
-                        "name": { "type": "string" }, "color": { "type": "string", "description": "#rrggbb" },
-                        "weight_mm": { "type": "number" }, "line_type": { "type": "string", "enum": ["continuous", "dashed", "hidden", "center", "phantom"] },
-                        "visible": { "type": "boolean" }, "locked": { "type": "boolean" }
-                    }, "required": ["name"] } },
-                    "update": { "type": "array", "items": { "type": "object", "description": "{layer, ...properties as in create}" } },
+                    "create": { "type": "array", "items": { "type": "object", "properties": layer_props.clone(), "required": ["name"] } },
+                    "update": { "type": "array", "items": { "type": "object", "description": "{layer, ...properties as in create}", "properties": layer_update } },
                     "delete": { "type": "array", "items": { "type": "string" } },
                     "assign": { "type": "object", "properties": { "layer": { "type": "string" }, "ids": { "type": "array", "items": { "type": "string" } } } },
                     "current": layer
@@ -480,10 +621,11 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
             schema: object(
                 json!({
                     "path": { "type": "string" },
-                    "format": { "type": "string", "enum": ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"], "description": "Default: from the file's extension" },
+                    "format": { "type": "string", "enum": ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"], "description": "Default: from the file's extension. It must agree with the extension (dxf-r12 goes with .dxf); a name with no extension gets the format's. Never a .drift file" },
                     "sheet": { "type": "integer" },
                     "placement": { "type": "string", "enum": ["fit", "true-scale"], "description": "PDF only (refused for other formats), and only used when the drawing has no sheets: fit (default) puts the drawing on one A3 sheet at the scale that fits; true-scale prints it at 1:1 on a page sized to it plus a 5 mm margin, with dimensions and notes at paper size" },
-                    "region": region, "width": { "type": "integer" }
+                    "region": region, "width": { "type": "integer" },
+                    "overwrite": { "type": "boolean", "description": "Replace an existing file this server didn't export without keeping its last version as <name>.bak (by default it is kept)" }
                 }),
                 &["path"],
             ),
@@ -497,7 +639,7 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
         },
         ToolSpec {
             name: "batch",
-            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}.",
+            description: "Run several tool calls in order as one undo step; if one fails, none of them apply. Each call is {tool, args}. A batch can't save (save_drawing after it); an export in it is written when it runs and isn't undone if a later call fails.",
             schema: object(
                 json!({
                     "calls": { "type": "array", "items": { "type": "object", "properties": {

@@ -6168,7 +6168,7 @@ fn a_sheet_holds_several_views() {
     save_png("drift_ui_sheet_views.png", &mut h);
     let painter = h.ctx.layer_painter(egui::LayerId::background());
     let pdf = h.state_mut().pdf_bytes(&painter);
-    let text = String::from_utf8_lossy(&pdf);
+    let text = drift_io::pdf::searchable(&pdf);
     assert!(pdf_words(&pdf).contains("Detail A"), "the view's title");
     assert!(pdf_words(&pdf).contains("SCALE 2:1"), "its scale under it");
     assert!(

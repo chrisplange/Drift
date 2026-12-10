@@ -380,22 +380,38 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        // (A wall moves when any of its centreline does.)
-        let points = self.doc.defining_points(ids.iter().copied());
-        let moving: BTreeSet<WallId> = ids
-            .iter()
-            .chain(&points)
-            .filter_map(|id| self.build_at(*id)?.centre())
-            .collect();
+        // An opening goes with its segment when both its segment's ends move (the wall, or
+        // that segment of it, moves as a whole); on a segment only stretched or turned about
+        // one end (a wall joined to one that moves), it slides like one picked alone.
+        let mut moving: BTreeSet<EntityId> = self.doc.defining_points(ids.iter().copied());
+        moving.extend(ids.iter().copied());
         let slides = openings
             .into_iter()
             .filter(|o| {
                 self.doc
                     .opening(*o)
-                    .is_some_and(|op| !moving.contains(&op.wall))
+                    .is_some_and(|op| !self.seg_moves(op.wall, op.seg, &moving))
             })
             .collect();
         Movable { ids, slides }
+    }
+
+    /// Whether both ends of segment `seg` of wall `w`'s centreline are among `moving`.
+    fn seg_moves(&self, w: WallId, seg: u16, moving: &BTreeSet<EntityId>) -> bool {
+        let Some(wall) = self.doc.wall(w) else {
+            return false;
+        };
+        let Ok((_, points, closed)) = drift_geom::walls::regen::centreline(&self.doc, wall) else {
+            return false;
+        };
+        let k = usize::from(seg);
+        let end = points
+            .get(k + 1)
+            .or(closed.then(|| points.first()).flatten());
+        match (points.get(k), end) {
+            (Some(a), Some(b)) => moving.contains(a) && moving.contains(b),
+            _ => false,
+        }
     }
 
     /// The wall at `p` in a poché: of those whose poché it is, the one with the nearest

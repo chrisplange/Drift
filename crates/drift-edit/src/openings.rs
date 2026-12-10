@@ -347,12 +347,12 @@ impl Editor {
         let Some(host) = self.opening_host(op.wall, op.seg) else {
             return false;
         };
-        let along = host.seg.param(slide.at + offset) - host.seg.param(slide.at);
+        let to = Self::slide_to(&host, slide, &op, offset);
         let now = self.opening_span(o).map_or(slide.u0, |(u0, _)| u0);
-        if (slide.u0 + along - now).abs() <= drift_core::tolerance::NEAR {
+        if (to - now).abs() <= drift_core::tolerance::NEAR {
             return false;
         }
-        self.slide_opening(o, slide.u0 + along) && self.doc.opening(o) != Some(&op)
+        self.slide_opening(o, to) && self.doc.opening(o) != Some(&op)
     }
 
     /// Slide openings to where a move by `offset` from where their slides began takes
@@ -371,16 +371,23 @@ impl Editor {
         slid
     }
 
+    /// Where along its segment (as it is now) an opening's start goes when a move by
+    /// `offset` from where `slide` began takes it: its middle as near as can be to where it
+    /// was moved to. (Taken from the point in the drawing, not from how far along it was:
+    /// its segment's start may have moved too, a wall joined to one that moves.)
+    fn slide_to(host: &Host, slide: &Slide, op: &Opening, offset: DVec2) -> f64 {
+        host.seg.param(slide.at + offset) - op.width / 2.0
+    }
+
     /// Where a slide comes in the order [`slide_openings`](Self::slide_openings) slides in:
     /// by its wall and segment, then the one furthest along the way it goes first.
     fn slide_order(&self, slide: &Slide, offset: DVec2) -> Option<(WallId, u16, f64)> {
         let op = self.doc.opening(slide.opening)?;
         let host = self.opening_host(op.wall, op.seg)?;
-        let along = host.seg.param(slide.at + offset) - host.seg.param(slide.at);
         let now = self
             .opening_span(slide.opening)
             .map_or(slide.u0, |(u0, _)| u0);
-        let to = slide.u0 + along;
+        let to = Self::slide_to(&host, slide, op, offset);
         Some((op.wall, op.seg, if to >= now { -now } else { now }))
     }
 
@@ -552,8 +559,8 @@ impl Editor {
     /// had one end moved (a wall stretched or turned about its other end) stays where it was,
     /// measured from the end that didn't move, unless a dimension measures it (that holds it
     /// from where it is measured). Worked out from where everything was when the edit began,
-    /// so a drag's frames don't drift. A segment moved as a whole, an opening centred or
-    /// resized in this edit, or one with no room left there keeps its own measure.
+    /// so a drag's frames don't drift. A segment moved as a whole, an opening centred,
+    /// resized or slid in this edit, or one with no room left there keeps its own measure.
     pub(crate) fn keep_openings_in_place(&mut self, on: Option<&BTreeSet<(WallId, u16)>>) {
         if !self.doc.in_transaction() || !self.doc.has_openings() {
             return;
@@ -622,6 +629,11 @@ impl Editor {
                 offset,
                 expr: None,
             };
+            // (One something else moved in this edit, a slide, keeps where that put it: kept
+            // is the same each time this runs in an edit, so that isn't it.)
+            if op.at != before.at && op.at != kept.at {
+                continue;
+            }
             if kept != op {
                 let _ = self.doc.set_opening(id, kept);
             }

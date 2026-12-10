@@ -1907,3 +1907,81 @@ fn a_fill_bounded_by_walls_neither_turns_nor_moves() {
     assert_eq!(ed.doc.revision(), before, "drag");
     assert_wall_whole(&ed, w, "left");
 }
+
+/// Two walls joined in an L, a door in each.
+fn l_of_two_walls() -> (Editor, WallId, WallId, OpeningId, OpeningId) {
+    let mut ed = editor();
+    let a = run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    let b = run(&mut ed, &[v(4000.0, 0.0), v(4000.0, 3000.0)]);
+    assert_ne!(a, b);
+    let in_a = place(&mut ed, v(2000.0, 0.0)).unwrap();
+    let in_b = place(&mut ed, v(4000.0, 1500.0)).unwrap();
+    (ed, a, b, in_a, in_b)
+}
+
+/// One wall of an L picked with the door in the other: the picked wall moves, dragging the
+/// corner, and the door, picked without its wall, slides along its own (stretched) wall by
+/// as much of the move as runs along it, rather than keeping its place there. Both ways
+/// round, by nudge and by G.
+#[test]
+fn a_door_picked_with_the_other_wall_of_an_l_slides() {
+    for way in ["nudge", "grab"] {
+        for moved_first in [true, false] {
+            let what = format!(
+                "{way}, moving the {} wall",
+                if moved_first { "first" } else { "second" }
+            );
+            let (mut ed, a, b, in_a, in_b) = l_of_two_walls();
+            // Moving the first wall up shortens the second; moving the second right
+            // lengthens the first. Either way along the door's wall.
+            let (wall, door, delta) = if moved_first {
+                (a, in_b, v(0.0, 200.0))
+            } else {
+                (b, in_a, v(200.0, 0.0))
+            };
+            let door_wall = if moved_first { b } else { a };
+            ed.selection = ed.wall_curves(wall).into_iter().collect();
+            ed.selection.extend(box_picked_door(&ed, door_wall, door));
+            let (at, _) = frame_at(&ed, door);
+            match way {
+                "nudge" => assert_eq!(ed.nudge(delta), Some(true), "{what}"),
+                _ => {
+                    let mut tool = ToolKind::Select.create();
+                    let from = ed
+                        .doc
+                        .point(
+                            ed.doc
+                                .defining_points(ed.wall_curves(wall))
+                                .into_iter()
+                                .next()
+                                .unwrap(),
+                        )
+                        .unwrap();
+                    g_move(&mut ed, tool.as_mut(), from, from + delta);
+                }
+            }
+            let (now, _) = frame_at(&ed, door);
+            assert!(
+                now.distance(at + delta) < 1e-6,
+                "{what}: the door went from {at:?} to {now:?}"
+            );
+            assert_wall_whole(&ed, door_wall, &what);
+            assert_wall_whole(&ed, wall, &what);
+        }
+    }
+}
+
+/// A wall of an L picked with the door in its own segment and the corner it shares: the
+/// door goes with its wall, which moves as a whole.
+#[test]
+fn a_door_picked_with_its_own_wall_of_an_l_goes_with_it() {
+    let (mut ed, a, _, in_a, _) = l_of_two_walls();
+    let was = ed.doc.opening(in_a).unwrap().at.clone();
+    let (at, _) = frame_at(&ed, in_a);
+    ed.selection = ed.wall_curves(a).into_iter().collect();
+    ed.selection.extend(box_picked_door(&ed, a, in_a));
+    assert_eq!(ed.nudge(v(0.0, 200.0)), Some(true));
+    let (now, _) = frame_at(&ed, in_a);
+    assert!(now.distance(at + v(0.0, 200.0)) < 1e-6, "{at:?} -> {now:?}");
+    assert_eq!(ed.doc.opening(in_a).unwrap().at, was);
+}

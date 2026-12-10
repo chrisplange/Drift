@@ -55,12 +55,17 @@ fn moves_take_centrelines_and_slide_openings_picked_alone() {
         ed.movable_ids(&[&door[..], &door2, &tee].concat()),
         slides(tee.clone(), vec![o])
     );
-    // A point of its centreline moves the wall too.
-    let Some(EntityKind::Line { a, .. }) = ed.doc.get(centre[1]).map(|e| e.kind) else {
+    // One end of its segment only stretches it: the door slides. Both ends move the
+    // segment, and the door with it.
+    let Some(EntityKind::Line { a, b }) = ed.doc.get(centre[1]).map(|e| e.kind) else {
         panic!("a line");
     };
     assert_eq!(
         ed.movable_ids(&[&[a][..], &door].concat()),
-        slides(vec![a], vec![])
+        slides(vec![a], vec![o])
+    );
+    assert_eq!(
+        ed.movable_ids(&[&[a, b][..], &door].concat()),
+        slides(vec![a, b], vec![])
     );
 }

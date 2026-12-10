@@ -6,8 +6,6 @@ pub(crate) mod blocks_ui;
 pub(crate) mod checker_ui;
 mod context_ui;
 pub(crate) mod crosshair;
-#[cfg(feature = "demo")]
-pub(crate) mod demo_ui;
 pub(crate) mod detail_ui;
 pub(crate) mod dialogs;
 pub(crate) mod dim_align;
@@ -22,7 +20,7 @@ pub(crate) mod hatch_ui;
 pub(crate) mod import_ui;
 mod keyboard;
 pub(crate) mod keymap_ui;
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
 pub(crate) mod mark_views;
 pub(crate) mod new_drawing;
@@ -41,7 +39,7 @@ pub(crate) mod recovery;
 pub(crate) mod rename_ui;
 pub(crate) mod scale_menu;
 pub(crate) mod select_pie;
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod session;
 pub(crate) mod shape_ui;
 pub(crate) mod sheet_annot_ui;

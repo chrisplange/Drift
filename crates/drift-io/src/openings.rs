@@ -77,7 +77,6 @@ pub(crate) struct OpeningRecord {
     points: BTreeMap<String, String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn opening_record(doc: &Document, id: OpeningId, o: &Opening) -> OpeningRecord {
     let side = |left: bool| if left { "left" } else { "right" }.to_owned();
     let (from, offset, offset_expr) = match &o.at {

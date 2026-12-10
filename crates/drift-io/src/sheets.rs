@@ -9,7 +9,6 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-#[cfg(not(feature = "demo"))]
 use drift_core::{LayerId, NoteFrame, TextAlign};
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +55,6 @@ pub(crate) struct ProjectRecord {
     fields: Option<String>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
     (*p != Project::default()).then(|| ProjectRecord {
         name: p.name.clone(),
@@ -140,7 +138,6 @@ struct DetailRecord {
     angle: f64,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
     ViewRecord {
         id: id.to_string(),
@@ -328,7 +325,6 @@ enum SheetAnnotationRecord {
     },
 }
 
-#[cfg(not(feature = "demo"))]
 fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetAnnotationRecord {
     let look = |look: &StyleOverride| {
         (!look.is_empty()).then(|| crate::drafting::look_record(String::new(), look))
@@ -569,7 +565,6 @@ pub(crate) struct SheetRecord {
     annotations: Vec<SheetAnnotationRecord>,
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
     let f = &s.fields;
     SheetRecord {

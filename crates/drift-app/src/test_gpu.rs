@@ -8,8 +8,6 @@
 //!
 //! The UI tests share a few devices made once per run rather than each making its own
 //! ([`setup`], #353).
-//!
-//! The browser demo's test (`tests/demo.rs`) includes this file too.
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};

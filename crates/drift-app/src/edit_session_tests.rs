@@ -422,7 +422,7 @@ fn the_selection_exported_during_a_block_edit_is_drawn_once() {
 /// Every DXF and DWG export has a layer 0, as those formats need; a new drawing has none of
 /// its own, so its export's layer 0 is empty and what was drawn is on the drawing's layer
 /// (#423).
-#[cfg(all(feature = "dwg", not(feature = "demo")))]
+#[cfg(feature = "dwg")]
 #[test]
 fn every_dxf_and_dwg_export_contains_a_layer_0_empty_when_the_drawing_has_none() {
     use crate::output::{CadFormat, cad_file};

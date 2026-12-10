@@ -68,6 +68,11 @@ pub(crate) struct FillRecord {
     /// The shape a lost fill last had (v47, #464).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<LastRecord>,
+    /// A block's fill of an area of its curves under its other fills, beneath those curves
+    /// (an addition at 49: fixture v49.4). An older build finds no area for it among the
+    /// rest of the block's curves, and leaves it out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    under: bool,
 }
 
 /// A lost fill's last shape: each loop a list of edges, a line `[ax, ay, bx, by]` or an arc
@@ -189,6 +194,7 @@ pub(crate) fn block_fill_record(f: &Fill) -> FillRecord {
     r.divided = false;
     // It filled a shape (v41).
     r.path = f.path.map(|_| "shape".to_owned());
+    r.under = f.under;
     r
 }
 
@@ -214,6 +220,7 @@ fn style_record(f: &Fill) -> FillRecord {
         divided: f.divided,
         path: None,
         last: None,
+        under: false,
     };
     match &f.kind {
         FillKind::Paper => r.paper = true,
@@ -244,7 +251,9 @@ pub(crate) fn parse_block_fill(mut r: FillRecord, block: &str) -> Result<Fill, L
         r.id = block.to_owned();
     }
     let shape = r.path.take().is_some();
+    let under = r.under;
     let mut fill = parse_fill_body(r)?;
+    fill.under = under;
     fill.boundary.clear();
     fill.layer = LayerId::DEFAULT;
     fill.divided = false;

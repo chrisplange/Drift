@@ -1264,10 +1264,17 @@ impl DriftApp {
             images.extend(pictures.into_iter().map(|(_, image)| image));
             items.extend(text.into_iter().map(|t| t.item));
             let under = self.drawing.editor.tucked();
+            // (A copy's fills under its curves under its other fills stay beneath them.)
+            let copy_fills = self.drawing.editor.copy_fills();
+            let beneath = |i: drift_core::InstanceId, k: usize| {
+                copy_fills
+                    .binary_search_by_key(&(i, k), |c| (c.instance, c.index))
+                    .is_ok_and(|at| copy_fills[at].fill.under)
+            };
             for g in std::mem::take(&mut fills.groups) {
                 let over = matches!(
                     g.fill,
-                    drift_edit::stack::FillRef::Copy(i, _) if under.contains(&i)
+                    drift_edit::stack::FillRef::Copy(i, k) if under.contains(&i) && !beneath(i, k)
                 );
                 let (meshes, lines) = &mut parts[usize::from(over)];
                 meshes.extend(g.meshes);

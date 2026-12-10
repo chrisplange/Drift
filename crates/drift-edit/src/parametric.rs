@@ -190,8 +190,7 @@ pub fn carry_fills(from: &[BlockItem], fills: &[Fill], to: &[BlockItem]) -> Vec<
     if fills.is_empty() || from.len() != to.len() {
         return fills.to_vec();
     }
-    let regions_of =
-        |items: &[BlockItem]| drift_geom::regions::regions(&BlockItem::outlines(items));
+    let regions_of = crate::blocks::ItemAreas::of;
     let outline = |r: &drift_geom::regions::Region| {
         let mut curves = r.outer.curves();
         curves.sort_unstable();
@@ -203,21 +202,39 @@ pub fn carry_fills(from: &[BlockItem], fills: &[Fill], to: &[BlockItem]) -> Vec<
         .iter()
         .map(|f| {
             let mut f = f.clone();
-            let Some(was) = drift_geom::regions::region_at(&before, f.seed) else {
+            let Some(was) = before.at(&f) else {
                 return f;
             };
             let want = outline(was);
-            if let Some(now) = after.iter().find(|r| outline(r) == want) {
+            if let Some(now) = after.for_fill(f.under).iter().find(|r| outline(r) == want) {
                 let seed = crate::editor::interior_point(now, f.seed);
                 // (A hatch keeps its place in the area it fills.)
                 if let FillKind::Hatch(h) = &mut f.kind {
                     h.origin += now.centroid - was.centroid;
                 }
                 f.seed = seed;
+            } else if let Some(d) = moved(from, to, &want) {
+                // Other curves cross its outline now (a chair tucked in against the next
+                // one): it moves as its outline's curves moved, into what is left of it.
+                if let FillKind::Hatch(h) = &mut f.kind {
+                    h.origin += d;
+                }
+                f.seed += d;
             }
             f
         })
         .collect()
+}
+
+/// How far the curves `of` (places in `from`) moved, on average, drawn as `to`.
+fn moved(from: &[BlockItem], to: &[BlockItem], of: &[usize]) -> Option<DVec2> {
+    let shifts: Vec<DVec2> = of
+        .iter()
+        .filter_map(|&i| {
+            Some(to.get(i)?.shape.bounds().center() - from.get(i)?.shape.bounds().center())
+        })
+        .collect();
+    (!shifts.is_empty()).then(|| shifts.iter().sum::<DVec2>() / shifts.len() as f64)
 }
 
 /// The sketch's variables that are plain values, not formulas of other variables: what a

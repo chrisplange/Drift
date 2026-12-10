@@ -614,6 +614,7 @@ impl SelectTool {
                     ed.selection = [into].into();
                 }
             } else if p.relations
+                && !ed.is_made(into)
                 && ed.doc.constraints_on(from).all(|c| {
                     !matches!(
                         ed.doc.constraint(c),
@@ -634,9 +635,7 @@ impl SelectTool {
                 .constraints_on(from)
                 .all(|c| ed.doc.constraint(c) != Some(&Constraint::Midpoint { point: from, line }))
         {
-            let _ = ed
-                .doc
-                .add_constraint(Constraint::Midpoint { point: from, line });
+            ed.add_snap_relation(Constraint::Midpoint { point: from, line });
         }
         // Dropped on a curve: keep it on the curve (refused for its own curves).
         if let (Some(from), Some(curve)) = (point, p.on_curve())
@@ -644,9 +643,7 @@ impl SelectTool {
                 ed.doc.constraint(c) != Some(&Constraint::PointOnCurve { point: from, curve })
             })
         {
-            let _ = ed
-                .doc
-                .add_constraint(Constraint::PointOnCurve { point: from, curve });
+            ed.add_snap_relation(Constraint::PointOnCurve { point: from, curve });
         }
         ed.commit("Move");
     }

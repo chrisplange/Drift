@@ -107,6 +107,10 @@ fn floor_lamp() -> Par {
     s.pen(Pen::Thin);
     s.circle(pt(0.0, 0.0), 5.0);
     s.circle(pt(0.0, 0.0), 0.75);
+    // Opaque, as it stands on the floor: the shade, the base and the pole.
+    s.paper(pt(0.0, r / 2.0 + 2.5));
+    s.paper(pt(0.0, 3.0));
+    s.paper(pt(0.0, 0.0));
     s
 }
 
@@ -119,6 +123,8 @@ fn table_lamp() -> Par {
     s.pen(Pen::Thin);
     s.line(pt(-a, -a), pt(a, a));
     s.line(pt(-a, a), pt(a, -a));
+    // Opaque, over the table it stands on (clear of the cross).
+    s.paper(pt(0.0, d * 0.35));
     s
 }
 

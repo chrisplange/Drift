@@ -221,8 +221,8 @@ pub struct Par {
     /// Each with its pen, and whether it is drawn under the fill.
     curves: Vec<(Curve, Pen, bool)>,
     pen: Option<Pen>,
-    /// Where a paper fill is: a point inside the area, of the curves not under it.
-    paper: Option<Pt>,
+    /// Where its paper fills are: a point inside each area, of the curves not under them.
+    paper: Vec<Pt>,
 }
 
 impl Par {
@@ -339,22 +339,26 @@ impl Par {
         self.placed(other, at, angle, true)
     }
 
-    /// A paper fill of the area around `at` (a point that stays where it is, whatever the
-    /// values), which hides the curves [placed under](Self::place_under) it.
+    /// A paper fill of the area around `at` (a point that stays inside it, whatever the
+    /// values), which hides what is beneath the block: the curves [placed
+    /// under](Self::place_under) it, and a floor's hatch or the grid under a copy. A piece
+    /// whose curves part it into several areas has one in each.
     pub fn paper(&mut self, at: Pt) -> &mut Self {
-        self.paper = Some(at);
+        self.paper.push(at);
         self
     }
 
     /// The block's fills with `values`.
     fn fills(&self, values: &[f64]) -> Vec<Fill> {
+        // (Exploded, one area's outline is a shape again; several areas share curves,
+        // which a curve can't do in two shapes.)
+        let shape = self.paper.len() == 1;
         self.paper
             .iter()
             .map(|p| {
                 let seed = DVec2::new(p.0.eval(values), p.1.eval(values)) * INCH;
                 let mut fill = Fill::new(Vec::new(), seed, FillKind::Paper);
-                // (Exploded, its outline is a shape again.)
-                fill.path = Some(SHAPE_FILL);
+                fill.path = shape.then_some(SHAPE_FILL);
                 fill
             })
             .collect()

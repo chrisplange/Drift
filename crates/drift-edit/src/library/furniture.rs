@@ -47,9 +47,16 @@ fn bed(pillows: usize, nightstands: bool) -> Par {
     for k in 0..pillows {
         let px = x0 + 2.0 + (pw + gap) * k as f64;
         s.rounded(px, -HEADBOARD - 16.0, px + pw, -HEADBOARD - 2.0, 3.0);
+        s.paper(pt(px + pw / 2.0, -HEADBOARD - 9.0));
     }
     // The sheet turned down, one corner folded back.
     let fold = -HEADBOARD - 22.0;
+    // Opaque: the headboard, the mattress above the sheet (round the pillows), below it,
+    // and the folded corner.
+    s.paper(pt(0.0, -HEADBOARD / 2.0));
+    s.paper(pt(0.0, -HEADBOARD - 19.0));
+    s.paper(pt(x0 + 2.0, fold - 2.0));
+    s.paper(pt(x1 - 4.0, fold - 5.0));
     s.line(pt(x0, fold), pt(x1, fold));
     s.polyline(&[
         pt(x1 - 14.0, fold),
@@ -65,6 +72,8 @@ fn bed(pillows: usize, nightstands: bool) -> Par {
             s.rect(near, -d, far, 0.0);
             s.pen(Pen::Thin);
             s.circle(pt((near + far) / 2.0, -d / 2.0), 5.0);
+            s.paper(pt(near + 2.0 * side, -2.0));
+            s.paper(pt((near + far) / 2.0, -d / 2.0));
         }
     }
     s
@@ -88,6 +97,9 @@ fn upholstered(seats: usize, arm: f64, back: f64) -> Par {
         let x = a0 + cushion * k as f64;
         s.line(pt(x, -back), pt(x, -depth + 1.0));
     }
+    // Opaque: the back, and the seat with the arms (their lines stop short of the front).
+    s.paper(pt(0.0, -back / 2.0));
+    s.paper(pt(a0 + 1.0, -(depth + back) / 2.0));
     s
 }
 
@@ -182,6 +194,9 @@ fn desk_chair() -> Par {
     };
     s.line(end(90.0 - a, r - 2.0), end(90.0 - a, r));
     s.line(end(90.0 + a, r - 2.0), end(90.0 + a, r));
+    // Opaque: the seat and the back.
+    s.paper(c);
+    s.paper(pt(0.0, -1.0));
     s
 }
 
@@ -233,6 +248,9 @@ fn desk() -> Par {
     s.rect(-width / 2.0, -depth, width / 2.0, 0.0);
     s.pen(Pen::Thin);
     s.line(pt(width / 2.0 - 16.0, 0.0), pt(width / 2.0 - 16.0, -depth));
+    // Opaque: the top and the pedestal.
+    s.paper(pt(-width / 2.0 + 1.0, -depth / 2.0));
+    s.paper(pt(width / 2.0 - 8.0, -depth / 2.0));
     s
 }
 
@@ -247,6 +265,9 @@ fn case_piece() -> Par {
         pt(-width / 2.0, -depth + 1.0),
         pt(width / 2.0, -depth + 1.0),
     );
+    // Opaque: the top and its front edge.
+    s.paper(pt(0.0, -depth / 2.0));
+    s.paper(pt(0.0, -depth + 0.5));
     s
 }
 
@@ -255,6 +276,7 @@ fn low_table() -> Par {
     let (width, depth) = (value(0), value(1));
     let mut s = Par::new();
     s.rounded(-width / 2.0, -depth / 2.0, width / 2.0, depth / 2.0, 2.0);
+    s.paper(pt(0.0, 0.0));
     s
 }
 
@@ -265,6 +287,9 @@ fn stool() -> Par {
     s.circle(pt(0.0, 0.0), r);
     s.pen(Pen::Thin);
     s.circle(pt(0.0, 0.0), r - 2.0);
+    // Opaque: the seat and its rim.
+    s.paper(pt(0.0, 0.0));
+    s.paper(pt(0.0, r - 1.0));
     s
 }
 

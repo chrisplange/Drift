@@ -426,8 +426,9 @@ pub fn pieces(
 fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
     let n = curves.len();
     let line = |i: usize| matches!(curves[i].0, Shape::Line { .. });
-    // (Up to three lines are all neighbours, and neighbouring lines never cross: see below.)
-    if n < 2 || (n <= 3 && (0..n).all(line)) {
+    // (Two lines, or three closed, are all neighbours, and neighbouring lines never cross:
+    // see below. Three open have two ends that aren't.)
+    if n < 2 || ((n == 2 || (closed && n == 3)) && (0..n).all(line)) {
         return false;
     }
     // Each curve's box with its index, swept left to right: only curves whose boxes overlap

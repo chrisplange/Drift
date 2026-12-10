@@ -377,3 +377,21 @@ fn a_cut_too_short_to_see_keeps_the_plain_join() {
     assert!(joined(&doc, first, &p), "{p:?}");
     assert!(p.iter().all(|p| !p.bridge), "{p:?}");
 }
+
+#[test]
+fn the_ends_of_three_open_lines_offset_across_each_other_are_refused() {
+    // (0, 0) → (10, 0) → (10, 10) → (0, 0.5), open, offset 1 inwards: the first and last
+    // lines' offsets cross, though neither is the other's neighbour.
+    let mut doc = Document::default();
+    let p = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 0.5)].map(|q| doc.add_point(q));
+    let first = doc.add_line(p[0], p[1]).unwrap();
+    doc.add_line(p[1], p[2]).unwrap();
+    doc.add_line(p[2], p[3]).unwrap();
+    assert!(!chain_through(&doc, first).1, "open");
+    assert_eq!(
+        offset(&doc, first, v(7.0, 3.0), 1.0),
+        Err(OffsetError::TooLarge)
+    );
+    // Less far in, they don't meet.
+    assert!(offset(&doc, first, v(7.0, 3.0), 0.1).is_ok());
+}

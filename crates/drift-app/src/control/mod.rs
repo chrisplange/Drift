@@ -22,8 +22,10 @@
 //! Positions and sizes are in egui points (window pixels divided by `pixels_per_point`,
 //! which `ui.inspect` gives), from the window's top-left, unless a command says pixels.
 //!
-//! - `ui.resize` `{width, height, x?, y?}`: the window's inner size in pixels (and its outer
-//!   position on screen in pixels). Answers at once; `ui.inspect` shows when it has applied.
+//! - `ui.resize` `{width, height, x?, y?, on_top?}`: the window's inner size in pixels (and
+//!   its outer position on screen in pixels), brought to the front; `on_top` keeps it above
+//!   other windows (false lets go), so a screen recording sees it uncovered. Answers at once;
+//!   `ui.inspect` shows when it has applied.
 //! - `ui.inspect` `{name?, contains?, world?}`: the window (size, place on screen in points
 //!   of `native_pixels_per_point`), `pixels_per_point`, the canvas's rectangle, the pointer, and the widgets that have a
 //!   name in the accessibility tree: `name` exactly, else names containing `contains`, else
@@ -130,9 +132,15 @@ pub fn stop(started: &Started) {
 /// Tell the control channel where the canvas is and how it maps the drawing, for `world`
 /// positions. Called once a frame; does nothing unless the channel is on.
 pub(crate) fn publish_canvas(ctx: &egui::Context, map: ScreenMap) {
-    if ctx.plugin_opt::<ControlPlugin>().is_some() {
+    if is_on(ctx) {
         ctx.data_mut(|d| d.insert_temp(canvas_id(), map));
     }
+}
+
+/// The control channel is on in this window (it doesn't check for updates: a notice would
+/// spoil a take).
+pub(crate) fn is_on(ctx: &egui::Context) -> bool {
+    ctx.plugin_opt::<ControlPlugin>().is_some()
 }
 
 fn canvas_id() -> egui::Id {
@@ -335,6 +343,15 @@ impl ControlPlugin {
                     y as f32 / ppp,
                 )));
         }
+        if let Some(on_top) = p["on_top"].as_bool() {
+            self.commands
+                .push(egui::ViewportCommand::WindowLevel(if on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
+        }
+        self.commands.push(egui::ViewportCommand::Focus);
         Ok(Vec::new())
     }
 
@@ -512,7 +529,13 @@ impl ControlPlugin {
         let (content, inner, outer, native, focused) = ctx.input(|i| {
             let v = i.viewport();
             let native = v.native_pixels_per_point.unwrap_or(ppp);
-            (i.content_rect(), v.inner_rect, v.outer_rect, native, i.focused)
+            (
+                i.content_rect(),
+                v.inner_rect,
+                v.outer_rect,
+                native,
+                i.focused,
+            )
         });
         let rect = |r: Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         let name = p["name"].as_str();

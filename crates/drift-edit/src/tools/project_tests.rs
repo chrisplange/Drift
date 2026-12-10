@@ -735,3 +735,433 @@ fn guides_layer_isnt_found_by_name() {
     assert!(ed.undo());
     assert_eq!(ed.guides_layer(), None);
 }
+
+// Wall corners and faces as sources.
+
+/// A wall along `pts` (closed: a ring back to the first), made by its centreline.
+fn wall_run(ed: &mut Editor, pts: &[DVec2], closed: bool) -> WallId {
+    ed.doc.begin();
+    let ids: Vec<EntityId> = pts.iter().map(|p| ed.doc.add_point(*p)).collect();
+    let mut ring = ids.clone();
+    if closed {
+        ring.push(ids[0]);
+    }
+    let curves: Vec<EntityId> = ring
+        .windows(2)
+        .map(|w| {
+            let l = ed.doc.add_line(w[0], w[1]).unwrap();
+            ed.doc.set_style(l, LineKind::Construction);
+            l
+        })
+        .collect();
+    let path = ed.doc.add_path(Path { curves, closed }).unwrap();
+    let w = ed
+        .doc
+        .add_wall(Wall::new(path, WALL_T, LayerId::DEFAULT))
+        .unwrap();
+    assert!(ed.commit("Wall"));
+    w
+}
+
+fn is_corner(s: &LinkSource) -> bool {
+    matches!(s, LinkSource::Corner(_))
+}
+
+/// Each live guide's place along the frame's `u` (x for [`START`]), in link order.
+fn guide_xs(ed: &Editor) -> Vec<f64> {
+    ed.live_links().map(|(_, l)| at(ed, l.guide.a).x).collect()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// A wall's free end: its corner point is a source; the click makes its guide there.
+#[test]
+fn wall_free_end_corner_is_a_source() {
+    let mut ed = editor();
+    wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    hover(&mut ed, &mut tool, v(4000.0, -50.0));
+    let offered = tool.offered();
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert!(
+        matches!(offered[0], LinkSource::Corner(c) if c.is_end()),
+        "{offered:?}"
+    );
+    assert!(!tool.hint().contains("can't"), "{}", tool.hint());
+    click(&mut ed, &mut tool, v(4000.0, -50.0));
+    assert_eq!(live(&ed), 1, "{:?}", ed.out.notice);
+    assert!(close(guide_xs(&ed)[0], 4000.0));
+    assert_eq!(ed.link_source_pos(0), Some(v(4000.0, -50.0)));
+    // Lit both ways: the corner point and its guide.
+    let corner = ed.link_source_id(0).unwrap();
+    let g = ed.proof_links()[0].guide;
+    assert_eq!(ed.link_partners([g.line]), [corner].into());
+    assert!(ed.link_partners([corner]).contains(&g.line));
+}
+
+/// A wall's face offers both its ends, previewed together and made in one undo step.
+#[test]
+fn wall_face_offers_both_ends_in_one_step() {
+    let mut ed = editor();
+    wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    // The face below (y -50), the one the looker sees, mid-way.
+    hover(&mut ed, &mut tool, v(2000.0, -50.0));
+    let offered = tool.offered();
+    assert_eq!(offered.len(), 2, "{offered:?}");
+    assert!(offered.iter().all(is_corner), "{offered:?}");
+    assert_eq!(
+        tool.editor_preview(&ed)
+            .iter()
+            .filter(|i| i.kind == LineKind::Solid && !matches!(i.shape, Shape::Point(_)))
+            .count(),
+        2,
+        "two guides previewed"
+    );
+    click(&mut ed, &mut tool, v(2000.0, -50.0));
+    assert_eq!(live(&ed), 2);
+    let mut xs = guide_xs(&ed);
+    xs.sort_by(f64::total_cmp);
+    assert!(close(xs[0], 0.0) && close(xs[1], 4000.0), "{xs:?}");
+    // Hovering the face again: both taken, nothing offered.
+    hover(&mut ed, &mut tool, v(2100.0, -50.0));
+    assert!(tool.offered().is_empty());
+    // The face lights both its guides.
+    let face = ed
+        .doc
+        .wall(ed.doc.walls().next().unwrap().0)
+        .unwrap()
+        .made
+        .curves
+        .iter()
+        .find(|(k, _)| k.part == drift_core::Part::Right)
+        .map(|(_, id)| *id)
+        .unwrap();
+    assert_eq!(ed.link_partners([face]).len(), 2);
+    assert!(ed.undo());
+    assert_eq!(live(&ed), 0, "one undo takes both");
+    assert!(ed.redo());
+    assert_eq!(live(&ed), 2, "one redo brings both");
+}
+
+/// A free end's cap seen end on: its two corners would give one guide, so one is offered.
+#[test]
+fn a_cap_seen_end_on_gives_one_guide() {
+    let mut ed = editor();
+    wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    hover(&mut ed, &mut tool, v(0.0, 20.0));
+    assert_eq!(tool.offered().len(), 1, "{:?}", tool.offered());
+    click(&mut ed, &mut tool, v(0.0, 20.0));
+    assert_eq!(live(&ed), 1);
+    assert!(close(guide_xs(&ed)[0], 0.0));
+}
+
+/// A room's corner: the outer and the inner corner at its faces are each a source. The
+/// guides follow a thickness change and a move of the wall; undo and redo put them back.
+#[test]
+fn room_corner_inner_and_outer_follow_thickness_and_moves() {
+    let mut ed = editor();
+    let w = wall_run(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(4000.0, 0.0),
+            v(4000.0, 3000.0),
+            v(0.0, 3000.0),
+        ],
+        true,
+    );
+    let mut tool = picking(&mut ed);
+    for p in [v(-50.0, -50.0), v(50.0, 50.0)] {
+        hover(&mut ed, &mut tool, p);
+        let offered = tool.offered();
+        assert!(
+            offered.len() == 1 && matches!(offered[0], LinkSource::Corner(c) if !c.is_end()),
+            "{p}: {offered:?}"
+        );
+        click(&mut ed, &mut tool, p);
+    }
+    assert_eq!(live(&ed), 2);
+    assert!(close(guide_xs(&ed)[0], -50.0) && close(guide_xs(&ed)[1], 50.0));
+    // Thicker: the faces move out and in.
+    let before = guide_xs(&ed);
+    ed.set_wall_thickness(&[w], "200").unwrap();
+    let xs = guide_xs(&ed);
+    assert!(close(xs[0], -100.0) && close(xs[1], 100.0), "{xs:?}");
+    assert!(ed.broken_guides().is_empty());
+    assert!(ed.undo());
+    assert_eq!(guide_xs(&ed), before, "undo puts them back to the bit");
+    assert!(ed.redo());
+    assert_eq!(guide_xs(&ed), xs, "redo again");
+    // Moved 300 along x, with its centreline.
+    ed.selection = ed.wall_pick_set(w);
+    ed.nudge(v(300.0, 0.0));
+    let moved = guide_xs(&ed);
+    assert!(
+        close(moved[0], 200.0) && close(moved[1], 400.0),
+        "{moved:?}"
+    );
+    assert!(ed.broken_guides().is_empty());
+}
+
+/// A door added to the wall, and a wall joined to its face in a T, leave the end corners'
+/// guides where they are.
+#[test]
+fn a_door_and_a_tee_leave_corner_guides_alone() {
+    let mut ed = editor();
+    let w = wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(2000.0, -50.0));
+    assert_eq!(live(&ed), 2);
+    let xs = guide_xs(&ed);
+    ed.place_opening(w, 0, 1515.0).expect("a door");
+    assert_eq!(guide_xs(&ed), xs, "a door moves nothing");
+    assert!(ed.broken_guides().is_empty());
+    // A wall from above ending on the first one's upper face.
+    wall(&mut ed, v(3000.0, 2000.0), v(3000.0, 50.0));
+    assert!(ed.doc.walls().count() == 2);
+    assert_eq!(guide_xs(&ed), xs, "a tee moves nothing");
+    assert!(ed.broken_guides().is_empty());
+}
+
+/// A jamb's corner point is still the jamb, not a wall corner.
+#[test]
+fn a_jamb_corner_stays_a_jamb() {
+    let (mut ed, o) = door_plan();
+    let mut tool = picking(&mut ed);
+    hover(&mut ed, &mut tool, v(2485.0, -50.0));
+    assert_eq!(tool.offered(), vec![jamb(o, 1, WallFace::Right)]);
+}
+
+/// Deleting the wall breaks its corner guides, says so, and leaves them where they were;
+/// undo mends them.
+#[test]
+fn deleting_the_wall_breaks_corner_guides() {
+    let mut ed = editor();
+    let w = wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(2000.0, -50.0));
+    let xs = guide_xs(&ed);
+    ed.selection = ed.wall_pick_set(w);
+    ed.delete_selection();
+    assert!(ed.doc.wall(w).is_none());
+    assert_eq!(ed.broken_guides().len(), 2);
+    assert!(
+        ed.out
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("2 guides broken")),
+        "{:?}",
+        ed.out.notice
+    );
+    assert_eq!(guide_xs(&ed), xs, "left where they were");
+    assert!(ed.undo());
+    assert!(ed.broken_guides().is_empty(), "mended");
+}
+
+/// Splitting an L-shaped run in two at its corner: every corner guide stays on its own
+/// corner (the corner at the cut is still a corner between the two walls), none moves to
+/// another; following goes on after the cut.
+#[test]
+fn splitting_a_run_keeps_corner_guides_on_their_corners() {
+    let mut ed = editor();
+    let w = wall_run(
+        &mut ed,
+        &[v(0.0, 0.0), v(4000.0, 0.0), v(4000.0, 3000.0)],
+        false,
+    );
+    let mut tool = picking(&mut ed);
+    // The start's lower corner, the outer corner at the bend, the far end's right corner.
+    for p in [v(0.0, -50.0), v(4050.0, -50.0), v(4050.0, 3000.0)] {
+        click(&mut ed, &mut tool, p);
+    }
+    assert_eq!(live(&ed), 3, "{:?}", ed.out.notice);
+    let places: Vec<DVec2> = (0..3).map(|i| ed.link_source_pos(i).unwrap()).collect();
+    assert!(ed.split_wall(w, 0));
+    assert_eq!(ed.doc.walls().count(), 2, "cut in two");
+    for (i, was) in places.iter().enumerate() {
+        let p = ed.link_source_pos(i).expect("kept");
+        assert!(p.distance(*was) < 1e-6, "guide {i} jumped to {p}");
+    }
+    assert!(ed.broken_guides().is_empty(), "the cut keeps every corner");
+    // Still following after the cut: thicker, both walls.
+    let walls: Vec<WallId> = ed.doc.walls().map(|(id, _)| id).collect();
+    ed.set_wall_thickness(&walls, "200").unwrap();
+    let xs = guide_xs(&ed);
+    assert!(
+        close(xs[0], 0.0) && close(xs[1], 4100.0) && close(xs[2], 4100.0),
+        "{xs:?}"
+    );
+    // Undo the thickness and the cut: back on the one wall.
+    assert!(ed.undo() && ed.undo());
+    assert_eq!(ed.doc.walls().count(), 1);
+    assert!(ed.broken_guides().is_empty());
+}
+
+/// Opening a ring at a corner (Split wall on a room): its segments are numbered anew, but
+/// every corner guide keeps its corner, the one at the cut too, and follows on.
+#[test]
+fn opening_a_ring_keeps_corner_guides() {
+    let mut ed = editor();
+    let w = wall_run(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(4000.0, 0.0),
+            v(4000.0, 3000.0),
+            v(0.0, 3000.0),
+        ],
+        true,
+    );
+    let mut tool = picking(&mut ed);
+    // Outer corners at (4000, 0) and (0, 0).
+    for p in [v(4050.0, -50.0), v(-50.0, -50.0)] {
+        click(&mut ed, &mut tool, p);
+    }
+    assert_eq!(live(&ed), 2);
+    let xs = guide_xs(&ed);
+    // The ring opens at the node after segment 0: (4000, 0).
+    assert!(ed.split_wall(w, 0));
+    // (The open run's two ends still meet there, so it is still a corner, by the same
+    // centreline curves and point.)
+    assert!(ed.broken_guides().is_empty());
+    assert_eq!(guide_xs(&ed), xs);
+    assert_eq!(ed.link_source_pos(0), Some(v(4050.0, -50.0)));
+    assert_eq!(ed.link_source_pos(1), Some(v(-50.0, -50.0)));
+    ed.set_wall_thickness(&[w], "200").unwrap();
+    assert_eq!(guide_xs(&ed), vec![4100.0, -100.0]);
+    assert!(ed.undo() && ed.undo());
+    assert!(ed.broken_guides().is_empty());
+    assert_eq!(guide_xs(&ed), xs);
+}
+
+/// Decision 11 with a wall corner's guide: a line held on the guide is fine and follows the
+/// wall; a relation from that line to the wall is refused, and so is a line drawn from the
+/// wall's corner point onto the guide. A dimension to the corner is only a reference.
+#[test]
+fn a_corner_guide_target_may_not_tie_to_the_wall() {
+    let mut ed = editor();
+    let w = wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(4000.0, -50.0));
+    let g = ed.proof_links()[0].guide;
+    let corner = ed.link_source_id(0).unwrap();
+    let l = line(&mut ed, v(4000.0, -4010.0), v(4500.0, -3600.0));
+    ed.add_constraints(
+        "On curve",
+        &[Constraint::PointOnCurve {
+            point: l.1,
+            curve: g.line,
+        }],
+    )
+    .expect("a line on a corner's guide is fine");
+    let n = ed.doc.constraints().count();
+    // The target's far end onto the wall's face below.
+    let face = ed
+        .doc
+        .wall(w)
+        .unwrap()
+        .made
+        .curves
+        .iter()
+        .find(|(k, _)| k.part == drift_core::Part::Right)
+        .map(|(_, id)| *id)
+        .unwrap();
+    let err = ed
+        .add_constraints(
+            "On curve",
+            &[Constraint::PointOnCurve {
+                point: l.2,
+                curve: face,
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), TIES_PLAN);
+    assert_eq!(ed.doc.constraints().count(), n, "nothing added");
+    // A dimension to the corner: a reference, holding nothing.
+    let d = ed
+        .add_dimension(
+            Constraint::Distance {
+                a: corner,
+                b: l.2,
+                value: 1000.0,
+            },
+            None,
+        )
+        .expect("a reference dimension");
+    assert!(ed.doc.is_driven(d));
+    // A line from the corner point itself onto the guide.
+    let before = ed.doc.iter().count();
+    ed.doc.begin();
+    let p = ed.doc.add_point(at(&ed, g.a) + v(0.0, 1.0));
+    ed.doc.add_line(corner, p).unwrap();
+    ed.doc
+        .add_constraint(Constraint::PointOnCurve {
+            point: p,
+            curve: g.line,
+        })
+        .unwrap();
+    assert!(!ed.commit("Line"));
+    assert_eq!(ed.out.notice.as_deref(), Some(TIES_PLAN));
+    assert_eq!(ed.doc.iter().count(), before, "rolled back");
+    // The held line follows the wall's end.
+    ed.selection = ed.wall_pick_set(w);
+    ed.nudge(v(250.0, 0.0));
+    assert!(close(at(&ed, l.1).x, 4250.0), "{}", at(&ed, l.1));
+}
+
+/// Cutting the wall's centreline curve in two (Split on the centreline): the far end's
+/// corner guide keeps its corner, never another.
+#[test]
+fn splitting_the_centreline_keeps_the_far_corner() {
+    let mut ed = editor();
+    let w = wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(2000.0, -50.0));
+    assert_eq!(live(&ed), 2);
+    let places: Vec<DVec2> = (0..2).map(|i| ed.link_source_pos(i).unwrap()).collect();
+    let centre = ed.wall_curves(w)[0];
+    ed.split_at(centre, v(1500.0, 0.0)).expect("cut");
+    assert_eq!(ed.wall_curves(w).len(), 2, "one wall, two segments");
+    // (The piece that keeps the curve's id ends at the cut now: the corner at the far end
+    // is found as the one segment ending at the far end's point.)
+    for (i, was) in places.iter().enumerate() {
+        let p = ed.link_source_pos(i).expect("kept");
+        assert!(p.distance(*was) < 1e-6, "guide {i} jumped to {p}");
+    }
+    assert!(ed.broken_guides().is_empty(), "both corners kept");
+    ed.set_wall_thickness(&[w], "300").unwrap();
+    let ys: Vec<f64> = (0..2).map(|i| ed.link_source_pos(i).unwrap().y).collect();
+    assert!(ys.iter().all(|y| close(*y, -150.0)), "{ys:?}");
+    assert!(ed.undo() && ed.undo());
+    assert!(ed.broken_guides().is_empty());
+}
+
+/// A wall joined at its free end: the cap's corners are gone (it is a corner between walls
+/// now), so their guides break, visibly, and stay where they were; undo mends them.
+#[test]
+fn joining_at_a_free_end_breaks_its_cap_guides() {
+    let mut ed = editor();
+    wall(&mut ed, v(0.0, 0.0), v(4000.0, 0.0));
+    let mut tool = picking(&mut ed);
+    click(&mut ed, &mut tool, v(4000.0, -50.0));
+    let xs = guide_xs(&ed);
+    // A wall on from the free end, upwards: an L.
+    wall(&mut ed, v(4000.0, 0.0), v(4000.0, 3000.0));
+    assert_eq!(ed.link_source_pos(0), None, "never another corner");
+    assert_eq!(ed.broken_guides(), vec![0]);
+    assert_eq!(guide_xs(&ed), xs, "left where it was");
+    assert!(
+        ed.out
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("1 guide broken")),
+        "{:?}",
+        ed.out.notice
+    );
+    assert!(ed.undo());
+    assert!(ed.broken_guides().is_empty(), "undo mends it");
+}

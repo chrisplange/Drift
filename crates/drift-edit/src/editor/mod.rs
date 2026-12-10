@@ -29,8 +29,8 @@ mod kept_shapes_tests;
 mod layers;
 mod links;
 pub use links::{
-    GUIDES_LAYER, GuideMade, LinkFrame, LinkSource, PlanExtent, ProjectStart, ProofLink, TIES_PLAN,
-    broken_guide_rgb, guide_rgb, mark_frame,
+    CornerAt, GUIDES_LAYER, GuideMade, LastingEnd, LastingStation, LinkFrame, LinkSource,
+    PlanExtent, ProjectStart, ProofLink, TIES_PLAN, broken_guide_rgb, guide_rgb, mark_frame,
 };
 #[cfg(test)]
 mod links_proof_tests;

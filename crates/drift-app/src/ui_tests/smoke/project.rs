@@ -3,7 +3,7 @@
 //! a guide hovered, picked, lit with its source and removed; a broken guide's pill; a held
 //! linked drawing's notice and pill.
 
-use drift_core::{Constraint, OpeningId};
+use drift_core::{Constraint, LineKind, OpeningId, Shape};
 
 use super::*;
 
@@ -31,9 +31,8 @@ fn big_png(h: &mut Harness<'_, DriftApp>, name: &str, view_of: (DVec2, DVec2), h
     }
 }
 
-/// A ring of walls round a 100 × 60 room, 10 thick, and a door 30 wide in its bottom wall
-/// (centred at x 50); back to Select.
-fn room_with_door(h: &mut Harness<'_, DriftApp>) -> OpeningId {
+/// A ring of walls round a 100 × 60 room, 10 thick, drawn with the Wall tool; back to Select.
+fn room(h: &mut Harness<'_, DriftApp>) {
     h.state_mut().drawing.editor.prefs.wall_thickness = 10.0;
     h.state_mut().drawing.editor.prefs.wall_justify = drift_core::Justify::Centre;
     h.state_mut().drawing.editor.prefs.wall_arc = false;
@@ -52,6 +51,12 @@ fn room_with_door(h: &mut Harness<'_, DriftApp>) -> OpeningId {
         h.key_press(Key::Escape);
         h.run();
     }
+}
+
+/// A ring of walls round a 100 × 60 room, 10 thick, and a door 30 wide in its bottom wall
+/// (centred at x 50); back to Select.
+fn room_with_door(h: &mut Harness<'_, DriftApp>) -> OpeningId {
+    room(h);
     h.key_press_modifiers(EguiModifiers::SHIFT, Key::O);
     h.run();
     {
@@ -548,4 +553,114 @@ fn smoke_picked_guide_inspector_and_delete() {
     );
     undo(&mut h);
     assert_eq!(live(&h), 1, "back");
+}
+
+/// I. Wall faces and corners as sources: a room, an elevation mark below it, Draw linked
+/// view, placed; the bottom wall's outer face hovered previews its two corners' guides; the
+/// click makes both (one undo step); the walls made thicker, the guides follow the corners;
+/// a picked guide's Inspector names the wall corner.
+#[test]
+fn smoke_project_wall_face() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, MIN, MAX);
+    room(&mut h);
+    assert!(h.state().drawing.editor.doc.walls().count() >= 1, "walls");
+    h.state_mut().switch_tool(ToolKind::Elevation);
+    h.run();
+    click_world(&mut h, DVec2::new(50.0, -40.0));
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let flag = screen(&h, DVec2::new(50.0, -40.0));
+    right_click(&mut h, flag);
+    h.get_by_label("Draw linked view").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    let place = DVec2::new(50.3, 130.0);
+    click_world(&mut h, place);
+    assert_eq!(h.state().tool.stage(), Some("pick"));
+    // The bottom wall's outer face (y -5), between its corners at x -5 and 105.
+    let face = DVec2::new(30.0, -5.0);
+    let at_face = screen(&h, face);
+    h.hover_at(at_face);
+    h.run();
+    let previewed = h
+        .state()
+        .tool
+        .editor_preview(&h.state().drawing.editor)
+        .iter()
+        .filter(|i| i.kind == LineKind::Solid && !matches!(i.shape, Shape::Point(_)))
+        .count();
+    assert_eq!(previewed, 2, "the face's two corners' guides previewed");
+    big_png(
+        &mut h,
+        "drift_smoke_project_wall_1_hover.png",
+        (MIN, MAX),
+        face,
+    );
+    click_world(&mut h, face);
+    assert_eq!(live(&h), 2, "{}", status(&h));
+    let xs = |h: &Harness<'_, DriftApp>| -> Vec<f64> {
+        let mut xs: Vec<f64> = (0..2).map(|i| at(h, guide(h, i).a).x).collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    let before = xs(&h);
+    assert!(
+        (before[0] + 5.0).abs() < 1e-6 && (before[1] - 105.0).abs() < 1e-6,
+        "{before:?}"
+    );
+    big_png(
+        &mut h,
+        "drift_smoke_project_wall_2_picked.png",
+        (MIN, MAX),
+        face,
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    // Thicker walls, 10 to 20: the outer corners go out by 5.
+    let walls: Vec<drift_core::WallId> = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .walls()
+        .map(|(id, _)| id)
+        .collect();
+    h.state_mut()
+        .drawing
+        .editor
+        .set_wall_thickness(&walls, "20")
+        .unwrap();
+    h.run();
+    let after = xs(&h);
+    assert!(
+        (after[0] + 10.0).abs() < 1e-6 && (after[1] - 110.0).abs() < 1e-6,
+        "{after:?}"
+    );
+    assert!(h.state().drawing.editor.broken_guides().is_empty());
+    big_png(
+        &mut h,
+        "drift_smoke_project_wall_3_thick.png",
+        (MIN, MAX),
+        DVec2::new(120.0, 170.0),
+    );
+    save_png("drift_smoke_project_wall.png", &mut h);
+    // A guide picked: the Inspector says it comes from a wall corner.
+    let g = guide(&h, 0);
+    let mid = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let at_mid = screen(&h, mid);
+    h.hover_at(at_mid);
+    h.run();
+    click_world(&mut h, mid);
+    assert_eq!(h.state().drawing.picked_guides, [0].into(), "picked");
+    assert!(
+        h.query_by_label_contains(", corner").is_some(),
+        "the Inspector names the wall corner"
+    );
+    assert!(h.query_by_label("Following its source").is_some());
+    save_png("drift_smoke_project_wall_inspector.png", &mut h);
 }

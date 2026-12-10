@@ -18,10 +18,12 @@
 //! ([`Editor::links_after_history`]). Undoing the step that made a link leaves the link
 //! without its guide, and it is then skipped (slice 2 moves links into the document).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use drift_core::{Annotation, CornerKey, Layer, LayerId, OpeningId, Station, WallFace};
+use drift_core::{
+    Annotation, CornerKey, Dir, EndKey, Layer, LayerId, OpeningId, Station, WallFace, WallId,
+};
 
 use super::*;
 
@@ -41,6 +43,213 @@ pub enum LinkSource {
         n: u8,
         face: WallFace,
     },
+    /// A corner a wall made (a free end's corner, a corner at a face where walls meet),
+    /// named by what lasts: its centreline curves and points, never the wall's id or a
+    /// segment number, which a cut changes (design note §4).
+    Corner(CornerAt),
+}
+
+/// A wall corner by lasting names: [`CornerKey`] with each end named by its centreline curve
+/// and point instead of a wall id and segment number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CornerAt {
+    /// Where end `a`'s counter-clockwise face meets end `b`'s clockwise face at a node
+    /// (`CornerKey::Pair`); `second`: the second point of a step or bevel (`PairB`).
+    Pair {
+        a: LastingEnd,
+        b: LastingEnd,
+        second: bool,
+    },
+    /// Where an end's counter-clockwise (`ccw`) or clockwise face stops on its own: a free
+    /// end's cap, a butt (`CornerKey::Own`).
+    Own { end: LastingEnd, ccw: bool },
+    /// The node where seams between materials meet (`CornerKey::Node`).
+    Node(LastingEnd),
+}
+
+impl CornerAt {
+    /// Whether it is a corner of a wall's end (a cap or a butt), not one between walls.
+    pub fn is_end(&self) -> bool {
+        matches!(self, CornerAt::Own { .. })
+    }
+}
+
+/// A wall's end at a node, as [`drift_core::EndKey`] but by lasting names: the centreline
+/// curve its segment is, where along it, and which way it leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastingEnd {
+    pub curve: EntityId,
+    pub at: LastingStation,
+    pub dir: Dir,
+}
+
+/// Where a [`LastingEnd`] is along its segment, as [`Station`] by lasting names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastingStation {
+    /// The segment's start, at that centreline point.
+    Start(EntityId),
+    /// The segment's end, at that centreline point.
+    End(EntityId),
+    /// Where a wall's end `n` (0 its start, 1 its end), at that centreline point, meets the
+    /// segment in a T.
+    Tee { point: EntityId, n: u8 },
+    /// Where the segment crosses another wall's segment (that segment's curve) for the
+    /// `n`th time.
+    Cross { curve: EntityId, n: u8 },
+}
+
+/// Every wall's centreline by curve and point, to turn corner keys into lasting names and
+/// back.
+#[derive(Default)]
+struct CentreIndex {
+    /// Each centreline curve: its wall, its segment number, and the points it starts and
+    /// ends at in the run's direction.
+    segs: HashMap<EntityId, (WallId, u16, EntityId, EntityId)>,
+    /// Each open wall's two end points.
+    ends: HashMap<WallId, [EntityId; 2]>,
+    /// Each wall's curves in order.
+    curves: HashMap<WallId, Vec<EntityId>>,
+}
+
+impl CentreIndex {
+    fn of(doc: &Document) -> Self {
+        let mut out = Self::default();
+        for (w, wall) in doc.walls() {
+            let (Some(path), Ok((_, points, closed))) = (
+                doc.path(wall.centre),
+                drift_geom::walls::regen::centreline(doc, wall),
+            ) else {
+                continue;
+            };
+            let n = points.len();
+            for (k, c) in path.curves.iter().enumerate() {
+                if let (Some(&s), Some(&e)) = (points.get(k), points.get((k + 1) % n.max(1))) {
+                    out.segs.insert(*c, (w, k as u16, s, e));
+                }
+            }
+            if !closed && n >= 2 {
+                out.ends.insert(w, [points[0], points[n - 1]]);
+            }
+            out.curves.insert(w, path.curves.clone());
+        }
+        out
+    }
+
+    /// An end's lasting names (None at a jamb: a jamb is named by its opening).
+    fn lasting(&self, e: &EndKey) -> Option<LastingEnd> {
+        let curve = *self.curves.get(&e.wall)?.get(usize::from(e.seg))?;
+        let &(_, _, s, t) = self.segs.get(&curve)?;
+        let at = match e.at {
+            Station::SegStart => LastingStation::Start(s),
+            Station::SegEnd => LastingStation::End(t),
+            Station::Tee(w, n) => LastingStation::Tee {
+                point: *self.ends.get(&w)?.get(usize::from(n))?,
+                n,
+            },
+            Station::Cross(w, k, n) => LastingStation::Cross {
+                curve: *self.curves.get(&w)?.get(usize::from(k))?,
+                n,
+            },
+            Station::Jamb(..) => return None,
+        };
+        Some(LastingEnd {
+            curve,
+            at,
+            dir: e.dir,
+        })
+    }
+
+    /// The end lasting names give now, or None if they name none. The segment is its curve's;
+    /// at a segment's start or end the curve must still start or end at that point. Where it
+    /// doesn't (the curve was cut there), the one segment that starts or ends at the point is
+    /// taken, if just one does and the curve is still in a wall; else none (never a corner
+    /// elsewhere).
+    fn end(&self, l: &LastingEnd) -> Option<EndKey> {
+        let here = self.segs.get(&l.curve).copied();
+        let (wall, seg, at) = match l.at {
+            LastingStation::Start(p) | LastingStation::End(p) => {
+                let start = matches!(l.at, LastingStation::Start(_));
+                let at_p = |s: &(WallId, u16, EntityId, EntityId)| {
+                    if start { s.2 == p } else { s.3 == p }
+                };
+                let (w, k) = match here {
+                    Some(s) if at_p(&s) => (s.0, s.1),
+                    Some(_) => {
+                        let mut found = self.segs.values().filter(|s| at_p(s));
+                        let s = found.next()?;
+                        if found.next().is_some() {
+                            return None;
+                        }
+                        (s.0, s.1)
+                    }
+                    None => return None,
+                };
+                let station = if start {
+                    Station::SegStart
+                } else {
+                    Station::SegEnd
+                };
+                (w, k, station)
+            }
+            LastingStation::Tee { point, n } => {
+                let (w, k, ..) = here?;
+                let at_end = |e: &[EntityId; 2], i: usize| e[i] == point;
+                let other = self
+                    .ends
+                    .iter()
+                    .find(|(_, e)| at_end(e, usize::from(n.min(1))))
+                    .map(|(o, _)| (*o, n))
+                    .or_else(|| {
+                        self.ends.iter().find_map(|(o, e)| {
+                            (0..2).find(|i| at_end(e, *i)).map(|i| (*o, i as u8))
+                        })
+                    })?;
+                (w, k, Station::Tee(other.0, other.1))
+            }
+            LastingStation::Cross { curve, n } => {
+                let (w, k, ..) = here?;
+                let &(ow, ok, ..) = self.segs.get(&curve)?;
+                (w, k, Station::Cross(ow, ok, n))
+            }
+        };
+        Some(EndKey {
+            wall,
+            seg,
+            at,
+            dir: l.dir,
+        })
+    }
+
+    fn lasting_corner(&self, key: &CornerKey) -> Option<CornerAt> {
+        Some(match key {
+            CornerKey::Pair(a, b) | CornerKey::PairB(a, b) => CornerAt::Pair {
+                a: self.lasting(a)?,
+                b: self.lasting(b)?,
+                second: matches!(key, CornerKey::PairB(..)),
+            },
+            CornerKey::Own(e, ccw) => CornerAt::Own {
+                end: self.lasting(e)?,
+                ccw: *ccw,
+            },
+            CornerKey::Node(e) => CornerAt::Node(self.lasting(e)?),
+            CornerKey::Centre(..) => return None,
+        })
+    }
+
+    fn key(&self, c: &CornerAt) -> Option<CornerKey> {
+        Some(match c {
+            CornerAt::Pair { a, b, second } => {
+                let (a, b) = (self.end(a)?, self.end(b)?);
+                if *second {
+                    CornerKey::PairB(a, b)
+                } else {
+                    CornerKey::Pair(a, b)
+                }
+            }
+            CornerAt::Own { end, ccw } => CornerKey::Own(self.end(end)?, *ccw),
+            CornerAt::Node(e) => CornerKey::Node(self.end(e)?),
+        })
+    }
 }
 
 /// A guide's line and its two points.
@@ -354,7 +563,123 @@ impl Editor {
         match source {
             LinkSource::Point(id) => self.doc.contains(id).then_some(id),
             LinkSource::Jamb { opening, n, face } => self.jamb_point(opening, n, face),
+            LinkSource::Corner(c) => self.corner_point(&c),
         }
+    }
+
+    /// The point a wall made at corner `c` now, if its lasting names still name one.
+    fn corner_point(&self, c: &CornerAt) -> Option<EntityId> {
+        if !self.doc.has_walls() {
+            return None;
+        }
+        let key = CentreIndex::of(&self.doc).key(c)?;
+        self.doc
+            .walls()
+            .find_map(|(_, w)| w.made.points.get(&key).copied())
+    }
+
+    /// The wall corner source a point a wall made is (an arc piece's centre is its
+    /// centreline arc's centre point); None for a point no lasting name can give back.
+    fn wall_corner_source(&self, id: EntityId) -> Option<LinkSource> {
+        if !self.doc.has_walls() {
+            return None;
+        }
+        let key = self.doc.walls().find_map(|(_, wall)| {
+            wall.made
+                .points
+                .iter()
+                .find(|(_, p)| **p == id)
+                .map(|(k, _)| *k)
+        })?;
+        if let CornerKey::Centre(cw, face) = key {
+            let curve = *self.wall_curves(cw).get(usize::from(face.seg))?;
+            return match self.doc.get(curve)?.kind {
+                EntityKind::Arc { center, .. } => Some(LinkSource::Point(center)),
+                _ => None,
+            };
+        }
+        let index = CentreIndex::of(&self.doc);
+        let c = index.lasting_corner(&key)?;
+        // (Offered only if the names give this very point back.)
+        (index.key(&c) == Some(key)).then_some(LinkSource::Corner(c))
+    }
+
+    /// The wall corner `c` is on now (for the Inspector).
+    pub fn corner_wall(&self, c: &CornerAt) -> Option<WallId> {
+        let id = self.corner_point(c)?;
+        self.wall_of(id)
+    }
+
+    /// The sources a wall face (or end edge) under the pointer offers: its two ends, a
+    /// corner or a jamb each, with where each is; those whose guides would coincide with
+    /// `f` (the same `s` along `u`) give one. Empty for anything else.
+    pub fn wall_face_sources(&self, curve: EntityId, f: &LinkFrame) -> Vec<(LinkSource, DVec2)> {
+        if !matches!(
+            self.build_at(curve),
+            Some(crate::build::BuildHit::Wall {
+                part: crate::build::WallPart::Face | crate::build::WallPart::End,
+                ..
+            })
+        ) {
+            return Vec::new();
+        }
+        self.dedup_along(
+            self.curve_ends(curve).into_iter().filter_map(|p| {
+                let s = self.point_source(p)?;
+                Some((s, self.source_pos(s)?))
+            }),
+            f,
+        )
+    }
+
+    /// The sources a wall's centreline curve offers, if it is showing: its two end points.
+    pub fn centreline_sources(&self, curve: EntityId, f: &LinkFrame) -> Vec<(LinkSource, DVec2)> {
+        if !matches!(
+            self.build_at(curve),
+            Some(crate::build::BuildHit::Wall {
+                part: crate::build::WallPart::Centre,
+                ..
+            })
+        ) || self.hidden_centrelines().contains(&curve)
+        {
+            return Vec::new();
+        }
+        self.dedup_along(
+            self.curve_ends(curve).into_iter().filter_map(|p| {
+                let s = self.point_source(p)?;
+                Some((s, self.source_pos(s)?))
+            }),
+            f,
+        )
+    }
+
+    /// A line's or arc's two end points.
+    fn curve_ends(&self, curve: EntityId) -> Vec<EntityId> {
+        match self.doc.get(curve).map(|e| e.kind) {
+            Some(EntityKind::Line { a, b }) => vec![a, b],
+            Some(EntityKind::Arc { start, end, .. }) => vec![start, end],
+            _ => Vec::new(),
+        }
+    }
+
+    /// `sources` without those whose guides in `f` would lie on an earlier one's.
+    fn dedup_along(
+        &self,
+        sources: impl Iterator<Item = (LinkSource, DVec2)>,
+        f: &LinkFrame,
+    ) -> Vec<(LinkSource, DVec2)> {
+        let u = f.u.normalize_or_zero();
+        let mut out: Vec<(LinkSource, DVec2)> = Vec::new();
+        for (s, p) in sources {
+            let along = (p - f.s_origin).dot(u);
+            if !out
+                .iter()
+                .any(|(q, at)| *q == s || ((*at - f.s_origin).dot(u) - along).abs() <= SAME_S)
+            {
+                out.push((s, p));
+            }
+        }
+        out
     }
 
     /// The point the wall made at an opening's jamb `n` on `face`.
@@ -455,7 +780,8 @@ impl Editor {
     fn feeds_itself(&self, scope: &HashSet<EntityId>) -> bool {
         self.links.iter().any(|l| match l.source {
             LinkSource::Point(id) => scope.contains(&id) && scope.contains(&l.guide.line),
-            LinkSource::Jamb { .. } => false,
+            // (Wall geometry is plan: a part holding it is refused anyway.)
+            LinkSource::Jamb { .. } | LinkSource::Corner(_) => false,
         })
     }
 
@@ -753,6 +1079,9 @@ pub(super) struct LinksTold {
 /// (as `drag_props` judges them).
 const LINK_SLACK: f64 = 1e-8;
 
+/// How near two sources' places along `u` are for their guides to be one (a face seen end on).
+const SAME_S: f64 = 1e-6;
+
 /// How far the source reaches along the Project frame, for placing the linked drawing: the
 /// span of its points along `u` (with the points at each end) and along `look`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -809,8 +1138,9 @@ impl Editor {
         out
     }
 
-    /// The source a point under the pointer is: an opening's jamb if a wall made it there,
-    /// a sketch point if it is one; None for other generated points (a wall's corner).
+    /// The source a point under the pointer is: an opening's jamb if a wall made it there, a
+    /// wall's corner for its other corners, a sketch point if it is one; None for other
+    /// generated points (an opening's symbol, an offset's).
     pub fn point_source(&self, id: EntityId) -> Option<LinkSource> {
         let at = self.doc.point(id).ok()?;
         if self.opening_of(id).is_none() && !self.doc.generated_entities().contains(&id) {
@@ -819,12 +1149,15 @@ impl Editor {
         // (A wall's point at a jamb and the opening's own point there are two points in one
         // place: either is the jamb.)
         let openings: Vec<OpeningId> = self.doc.openings().map(|(o, _)| o).collect();
-        openings.into_iter().find_map(|o| {
-            self.jamb_sources(o)
-                .into_iter()
-                .find(|(_, p)| p.distance(at) <= drift_core::tolerance::NEAR)
-                .map(|(s, _)| s)
-        })
+        openings
+            .into_iter()
+            .find_map(|o| {
+                self.jamb_sources(o)
+                    .into_iter()
+                    .find(|(_, p)| p.distance(at) <= drift_core::tolerance::NEAR)
+                    .map(|(s, _)| s)
+            })
+            .or_else(|| self.wall_corner_source(id))
     }
 
     /// The two jambs of opening `o` a Project of a whole door takes (decision 6): those on the
@@ -873,8 +1206,8 @@ impl Editor {
             .collect()
     }
 
-    /// What lights up with `ids` (hovered or picked): a guide's source, a source's guides, and
-    /// an opening's jamb guides.
+    /// What lights up with `ids` (hovered or picked): a guide's source, a source's guides, an
+    /// opening's jamb guides, and the guides of a wall face's two ends.
     pub fn link_partners(&self, ids: impl IntoIterator<Item = EntityId>) -> BTreeSet<EntityId> {
         let mut out = BTreeSet::new();
         if self.links.is_empty() {
@@ -887,10 +1220,22 @@ impl Editor {
             .collect();
         for id in ids {
             let opening = self.opening_of(id);
+            let face_ends: Vec<EntityId> = if matches!(
+                self.build_at(id),
+                Some(crate::build::BuildHit::Wall {
+                    part: crate::build::WallPart::Face | crate::build::WallPart::End,
+                    ..
+                })
+            ) {
+                self.curve_ends(id)
+            } else {
+                Vec::new()
+            };
             for ((_, l), source) in live.iter().zip(&sources) {
                 if l.guide.ids().contains(&id) {
                     out.extend(*source);
                 } else if *source == Some(id)
+                    || source.is_some_and(|s| face_ends.contains(&s))
                     || matches!(l.source, LinkSource::Jamb { opening: o, .. } if Some(o) == opening)
                 {
                     out.insert(l.guide.line);
@@ -1023,7 +1368,27 @@ impl Editor {
         parts.into_iter().any(|part| {
             let scope: HashSet<EntityId> = part.into_iter().collect();
             scope.iter().any(|e| touched.contains(e))
-                && (scope.iter().any(|e| plan.contains(e)) || self.feeds_itself(&scope))
+                && (self.part_meets_plan(&scope, &plan) || self.feeds_itself(&scope))
         })
+    }
+
+    /// Whether a part holds plan geometry, or reaches it: a curve of it on a plan point, or a
+    /// relation from it to plan geometry. (Wall corners and jambs are fixed, so the solver's
+    /// parts never hold them; a target tied to one would still hang on the plan outside its
+    /// link. A reference dimension holds nothing, and is let be.)
+    fn part_meets_plan(&self, scope: &HashSet<EntityId>, plan: &HashSet<EntityId>) -> bool {
+        scope.iter().any(|e| plan.contains(e))
+            || self
+                .doc
+                .defining_points(scope.iter().copied())
+                .iter()
+                .any(|p| plan.contains(p))
+            || self.doc.constraints().any(|(id, c)| {
+                if self.doc.is_driven(id) {
+                    return false;
+                }
+                let ids: Vec<EntityId> = c.entities().collect();
+                ids.iter().any(|e| scope.contains(e)) && ids.iter().any(|e| plan.contains(e))
+            })
     }
 }

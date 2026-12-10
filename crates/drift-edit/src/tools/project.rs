@@ -220,18 +220,25 @@ impl ProjectTool {
         let point = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| {
             !is_guide(id) && ed.doc.get(id).is_some_and(|e| e.kind.is_point())
         });
+        let curve = || entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| !is_guide(id));
         if let Some(id) = point {
             match ed.point_source(id) {
                 Some(s) => out.sources = ed.source_pos(s).map(|at| (s, at)).into_iter().collect(),
-                None => {
-                    out.note =
-                        Some("Wall corners can't be projected: pick a door jamb or a sketch point")
-                }
+                None => out.note = Some("This point can't be projected: pick another"),
             }
-        } else if let Some(id) = entity_at(ed, p.raw, p.tolerance, Rule::ANY, |id| !is_guide(id))
+        } else if let Some(id) = curve()
             && let Some(o) = ed.opening_of(id)
         {
             out.sources = ed.door_jambs(o, Some(f.look()), p.raw);
+        } else if let Some(id) = curve()
+            && let ends @ [_, ..] = &ed.wall_face_sources(id, f)[..]
+        {
+            // A wall's face or end edge: both its ends, as one pick.
+            out.sources = ends.to_vec();
+        } else if let Some(id) = curve()
+            && let ends @ [_, ..] = &ed.centreline_sources(id, f)[..]
+        {
+            out.sources = ends.to_vec();
         } else {
             out.guide = entity_at(ed, p.raw, p.tolerance, Rule::ANY, is_guide)
                 .and_then(|id| ed.guide_link(id));
@@ -250,7 +257,7 @@ impl ProjectTool {
         out.sources.retain(|(s, _)| !has_guide(s));
         if out.sources.is_empty() && !out.taken.is_empty() {
             out.note = Some(if out.taken.len() > 1 {
-                "These jambs already have guides in this view"
+                "These points already have guides in this view"
             } else {
                 "This point already has a guide in this view"
             });
@@ -341,8 +348,8 @@ impl Tool for ProjectTool {
             ),
             Stage::Pick { .. } => match self.picked.note {
                 Some(note) => note.into(),
-                None => "Click points, line ends or door jambs to add guides · Backspace: undo \
-                         last guide · Enter: finish"
+                None => "Click points, line ends, wall faces or door jambs to add guides · \
+                         Backspace: undo last guide · Enter: finish"
                     .into(),
             },
         }

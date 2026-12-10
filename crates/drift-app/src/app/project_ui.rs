@@ -303,6 +303,13 @@ impl DriftApp {
                     if n == 0 { "first" } else { "second" }
                 )
             }
+            drift_edit::editor::LinkSource::Corner(c) => {
+                let what = if c.is_end() { "end" } else { "corner" };
+                match ed.corner_wall(&c) {
+                    Some(w) => format!("Wall {w}, {what}"),
+                    None => format!("Wall {what}"),
+                }
+            }
         };
         if picked.len() == 1 {
             theme::row(ui, "Projected from", |ui| {

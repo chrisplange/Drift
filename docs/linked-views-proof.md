@@ -63,6 +63,36 @@ proptest, and the perf baseline).
 - **Undo:** link state that isn't journalled (`broken`, the held list) has to be rebuilt after
   undo and redo.
 
+## Wall corners as sources (prototype)
+
+The Project tool takes a wall's corners: a free end's two corners, and the outer and inner
+corner at a face where walls meet. Hovering a wall face (or an end edge) offers both its ends
+at once, previewed together and made in one undo step; ends whose guides would coincide (a cap
+seen end on) give one guide. A jamb's corner is still a jamb source. A centreline curve, when
+it shows, offers its two end points, which are ordinary sketch points.
+
+**Identity.** `LinkSource::Corner(CornerAt)` is the wall's `CornerKey` with every wall id and
+segment number replaced by what lasts: each end is named by its centreline curve, the
+centreline point at its station (start or end), and its direction; a T by the joining wall's
+end point, a crossing by the other segment's curve. The corner is found again by turning these
+back into a key (curve to wall and segment through the centrelines) and looking it up in the
+walls' `made.points`. Wall ids and segment numbers change with a cut; curve and point ids don't
+(`reseat_openings` uses the same rule for openings). It survives moving, thickness, joins in a
+T, doors added, undo and redo.
+
+**What a cut does.** Split wall on a run, and opening a ring, keep every corner guide on its
+corner: the corner at the cut is still a corner between the two pieces, named by the same
+curves and point. Split on a centreline curve keeps the far corner: where the curve no longer
+ends at the recorded point, the one segment that does is taken (if exactly one does, and the
+curve is still in a wall). A corner that no longer exists breaks its guide, as a deleted source
+does (dashed red, the pill, the notice, undo mends): deleting the wall, or joining another wall
+to a free end (its cap corners become a corner between walls). Nothing ever moves to another
+corner: a name that resolves to none, or to more than one segment, is broken.
+
+**Decision 11.** Wall corners are fixed, so the solver's parts never hold them; the tie check
+now also refuses a guide-held part with a curve on a plan point or a relation (not a reference
+dimension) to plan geometry. A dimension to a wall corner is a reference already, and allowed.
+
 ## Open, for the design review
 
 1. **A refused target later drags the plan.** After check F refuses a target tied to the plan,

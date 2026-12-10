@@ -49,6 +49,9 @@ mod picking;
 mod place_block;
 mod point;
 mod polygon;
+mod project;
+#[cfg(test)]
+mod project_tests;
 mod rectangle;
 #[cfg(test)]
 mod relation_motion_tests;
@@ -79,6 +82,7 @@ pub use self::{
     pen::PenTool,
     place_block::BlockTool,
     polygon::PolygonTool,
+    project::ProjectTool,
     slot::{SlotMode, SlotTool},
     text::TextTool,
     underlay::{UnderlayMode, UnderlayTool},
@@ -264,6 +268,8 @@ pub enum ToolKind {
     Section,
     /// An elevation's flag.
     Elevation,
+    /// Guides projected from plan sources, to draw a linked elevation or section against.
+    Project,
     /// A view of the model: its crop.
     View,
     Fill,
@@ -283,7 +289,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 33] = [
+    pub const ALL: [ToolKind; 34] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -308,6 +314,7 @@ impl ToolKind {
         ToolKind::CentreMark,
         ToolKind::Section,
         ToolKind::Elevation,
+        ToolKind::Project,
         ToolKind::View,
         ToolKind::Fill,
         ToolKind::Trim,
@@ -370,6 +377,7 @@ impl ToolKind {
             ToolKind::CentreMark => "Center mark",
             ToolKind::Section => "Section mark",
             ToolKind::Elevation => "Elevation mark",
+            ToolKind::Project => "Project",
             ToolKind::View => "View",
             ToolKind::Trim => "Trim",
             ToolKind::Extend => "Extend",
@@ -424,6 +432,9 @@ impl ToolKind {
             ToolKind::CentreMark => "Center marks on circles; centre lines between features",
             ToolKind::Section => "A section's cutting line, with a lettered flag at each end",
             ToolKind::Elevation => "A numbered flag pointing the way an elevation looks",
+            ToolKind::Project => {
+                "Project guides from plan points and jambs to draw a linked view on"
+            }
             ToolKind::View => "Drag a crop of the model: a named view at a scale, for sheets",
             ToolKind::Trim => "Remove a piece up to the curves that cut it; drag to trim several",
             ToolKind::Extend => "Lengthen a line or arc to the next curve",
@@ -480,6 +491,7 @@ impl ToolKind {
             ToolKind::CentreMark => Box::<CentreMarkTool>::default(),
             ToolKind::Section => Box::<SectionTool>::default(),
             ToolKind::Elevation => Box::<ElevationTool>::default(),
+            ToolKind::Project => Box::<ProjectTool>::default(),
             ToolKind::View => Box::<ViewTool>::default(),
             ToolKind::Trim => Box::<TrimTool>::default(),
             ToolKind::Extend => Box::<ExtendTool>::default(),

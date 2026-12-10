@@ -36,6 +36,8 @@ mod openings;
 mod options;
 /// Picking where things overlap: hover, click, double-click and drag start alike.
 mod picking;
+/// Linked views (prototype): Draw linked view, Project, guides picked, removed and broken.
+mod project;
 /// The tool rail: everything in view, families and their flyouts, Move and Rotate.
 mod rail;
 /// Relations between picked elements: the one picked last stays.

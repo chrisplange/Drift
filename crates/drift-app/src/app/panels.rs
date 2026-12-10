@@ -2225,6 +2225,8 @@ impl DriftApp {
                             self.select_overlapping(_now);
                         }
                     }
+                    // Linked views (prototype): broken guides, a held linked drawing.
+                    self.guide_pills(ui);
                     // Dimensions or relations switched off for now: say so, and show them
                     // again on a click.
                     let grey = ui.visuals().weak_text_color();
@@ -2528,7 +2530,7 @@ impl DriftApp {
 
 /// A status-bar [`theme::pill`] that is a button: `hover` is its tooltip and `salt` tells
 /// it from the bar's other pills. True when clicked.
-fn pill_button(
+pub(crate) fn pill_button(
     ui: &mut egui::Ui,
     salt: &str,
     text: &str,

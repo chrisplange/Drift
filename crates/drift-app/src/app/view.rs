@@ -1142,6 +1142,7 @@ impl DriftApp {
             notes,
             temps,
         } = laid;
+        self.guide_hover_and_pick(&response);
         self.canvas_right_click(&response);
         let crosshair_at = self.settle_input(ui, &response);
 
@@ -1200,6 +1201,9 @@ impl DriftApp {
         let mut groups: Vec<DrawContent> = Vec::new();
         let mut images = Vec::new();
         self.drawing.editor.preview_hidden = self.tool.preview_hides(&self.drawing.editor);
+        // Guides seen moving in a drag are drawn where they go, not where they were.
+        let moving = self.guides_hidden_in_drag();
+        self.drawing.editor.preview_hidden.extend(moving);
         let text = self
             .drawing
             .editor
@@ -1216,6 +1220,7 @@ impl DriftApp {
         let top = self.drawing.sketch_items.top();
         items.extend_from_slice(&self.drawing.sketch_items.lists()[top]);
         items.extend(lit);
+        self.guide_items(&mut items);
         // Without a stack, but with curves tucked under copies' fills (their list before
         // the top one): drawn as groups, to put those between the sketch's fills and the
         // copies'.
@@ -1432,6 +1437,7 @@ impl DriftApp {
         let painter = ui.painter_at(rect);
         let colors = OverlayColors::new(dark);
         self.paint_tool_overlay(&painter, &map, &colors);
+        self.paint_guide_sources(&painter, &map, dark);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
         // Drawn where the handles are now (a drag this frame has moved them).
         if let Some(h) = self.hatch_handles(&map) {
@@ -1755,7 +1761,24 @@ impl DriftApp {
         // With the select tool, right-click opens a menu for what's under the pointer (picking
         // it first, as in Illustrator) or for the view.
         let menu_tool = self.tool.kind() == ToolKind::Select && !self.tool.is_busy();
+        // On a guide: pick it, for its menu (the select tool can't pick it itself).
+        let guide = self
+            .drawing
+            .editor
+            .hovered
+            .and_then(|h| self.drawing.editor.guide_link(h));
+        if menu_tool && response.secondary_clicked() {
+            match guide {
+                Some(i) => {
+                    self.drawing.picked_guides = [i].into();
+                    self.drawing.editor.selection.clear();
+                    self.drawing.editor.annotation_picks.clear();
+                }
+                None => self.drawing.picked_guides.clear(),
+            }
+        }
         if menu_tool
+            && guide.is_none()
             && response.secondary_clicked()
             && let Some(h) = self.drawing.editor.hovered
             && !self.drawing.editor.selection.contains(&h)
@@ -1872,6 +1895,8 @@ impl DriftApp {
                 self.drawing.editor.highlight.extend(curves);
             }
         }
+        // A guide lights its source, and a source its guides.
+        self.guide_lighting();
         // Drawing and editing tools: Drift's own crosshair in place of the system cursor (whose
         // size and weight can't be set), drawn last.
         let crosshair_at = (self.tool.kind() != ToolKind::Select && response.hovered())

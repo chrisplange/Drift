@@ -328,6 +328,9 @@ struct Drawing {
         std::collections::BTreeSet<drift_core::EntityId>,
     )>,
     hovered_constraint: Option<ConstraintId>,
+    /// Guides picked on the canvas (by link): the select tool can't pick them, as they are
+    /// on a locked layer, so the app does (linked views prototype).
+    picked_guides: std::collections::BTreeSet<usize>,
     /// A dimension label being dragged, and the grab offset from the label (world units).
     label_drag: Option<(ConstraintId, DVec2)>,
     /// The start of a dimension's extension line being dragged: the dimension and its end.

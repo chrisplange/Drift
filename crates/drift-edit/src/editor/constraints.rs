@@ -96,6 +96,12 @@ impl Editor {
             }
             self.settle_fillet(c);
         }
+        // Never between a target held by guides and the plan they come from (§5.3).
+        if !self.links.is_empty() && self.ties_plan_to_guides() {
+            self.doc.rollback();
+            self.sync();
+            return Err(EditError::Invalid(links::TIES_PLAN.into()));
+        }
         self.check_new_constraints(label, &ids, &before, &degenerate_before, keep, typed)?;
         ids.truncate(constraints.len());
         Ok(ids)

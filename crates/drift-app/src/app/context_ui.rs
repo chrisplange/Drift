@@ -674,6 +674,7 @@ impl DriftApp {
             ToolKind::Fill => self.fill_tool_bar(ui),
             ToolKind::Wall => self.wall_tool_bar(ui),
             ToolKind::Opening => self.opening_tool_bar(ui),
+            ToolKind::Project => self.project_tool_bar(ui),
             ToolKind::Pen => {
                 crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs");
             }
@@ -936,6 +937,44 @@ impl DriftApp {
         let now = ui.input(|i| i.time);
         ui.set_min_width(210.0);
         let n = self.drawing.editor.selection.len() + self.drawing.editor.selected_instances.len();
+        // A picked guide (linked views prototype): its actions first.
+        if n == 0
+            && let Some(i) = self.guide_for_menu()
+        {
+            let broken = self
+                .drawing
+                .editor
+                .proof_links()
+                .get(i)
+                .is_some_and(|l| l.broken);
+            let title = if broken { "Guide (broken)" } else { "Guide" };
+            ui.label(egui::RichText::new(title).small().weak());
+            if ui
+                .button("Remove guide")
+                .on_hover_text("Delete this guide and the relations drawn on it")
+                .clicked()
+            {
+                self.remove_picked_guide(i, now);
+                ui.close();
+            }
+            if ui
+                .add_enabled(!broken, egui::Button::new("Go to source"))
+                .on_hover_text("Frame the point or jamb this guide is projected from")
+                .clicked()
+            {
+                self.go_to_guide_source(i, now);
+                ui.close();
+            }
+            if ui
+                .button("Add guides")
+                .on_hover_text("Project more points into this guide's linked drawing")
+                .clicked()
+            {
+                self.start_add_guides(i);
+                ui.close();
+            }
+            ui.separator();
+        }
         // A picked view: its actions first.
         if commands::When::PickedView.holds(self) {
             let name = self
@@ -1013,6 +1052,16 @@ impl DriftApp {
                     .clicked()
                 {
                     self.make_view_from_mark(id);
+                    ui.close();
+                }
+                if ui
+                    .button("Draw linked view")
+                    .on_hover_text(
+                        "Place the linked drawing, then pick the points and jambs to project",
+                    )
+                    .clicked()
+                {
+                    self.start_project_from_mark(id);
                     ui.close();
                 }
             }

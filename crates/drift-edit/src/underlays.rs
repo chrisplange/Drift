@@ -420,12 +420,22 @@ impl Editor {
         // geometry is: a join to anything else, other copies included, would be lost when
         // the edit is written back.)
         let hidden = self.hidden_centrelines();
-        self.index.snap_to(p, options, self.prefs.snap_kinds, |id| {
-            exclude(id)
-                || hidden.contains(&id)
-                || !self.snappable(id)
-                || scope.is_some_and(|s| !s.contains(&id))
-        })
+        // (Guides snap only along themselves: an end or midpoint snap would join a pinned
+        // point, and a guide has no ends of its own worth drawing to.)
+        let (guide_points, guide_lines) = self.guide_snap_sets();
+        self.index.snap_to_with(
+            p,
+            options,
+            self.prefs.snap_kinds,
+            |id| {
+                exclude(id)
+                    || hidden.contains(&id)
+                    || guide_points.contains(&id)
+                    || !self.snappable(id)
+                    || scope.is_some_and(|s| !s.contains(&id))
+            },
+            |id, kind| kind != SnapKind::OnCurve && guide_lines.contains(&id),
+        )
     }
 
     /// `sketch` (the sketch's snap) against the origin and the underlays.

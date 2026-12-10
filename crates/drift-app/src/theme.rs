@@ -312,6 +312,14 @@ pub fn error_color(dark: bool) -> Color32 {
     }
 }
 
+/// A guide projected from a plan (linked views): a muted teal, apart from the selection's
+/// orange. The canvas draws guides in it (`drift_edit::editor::guide_rgb`); a broken guide
+/// goes the error red.
+pub fn guide_color(dark: bool) -> Color32 {
+    let [r, g, b] = drift_edit::editor::guide_rgb(dark);
+    Color32::from_rgb(r, g, b)
+}
+
 /// Amber, for a caution that asks to be read: a setting that overrides the drawing's, an
 /// import that left something out, the pie's slice that would conflict.
 pub fn amber(dark: bool) -> Color32 {

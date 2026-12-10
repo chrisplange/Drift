@@ -35,6 +35,7 @@ mod pattern_browser;
 pub(crate) mod pick_filter_ui;
 pub(crate) mod pie;
 pub(crate) mod pie_style;
+mod project_ui;
 pub(crate) mod quick_bar;
 pub(crate) mod rail;
 pub(crate) mod recovery;

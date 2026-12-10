@@ -210,6 +210,7 @@ impl DriftApp {
                 || self.drawing.editor.selected_annotation.take().is_some()
                 || self.drawing.view.view_set.take().is_some()
                 || self.drawing.picked_view.take().is_some()
+                || !std::mem::take(&mut self.drawing.picked_guides).is_empty()
             {
                 // First Esc just clears a picked relation, dimension, annotation or view.
             } else if !self.tool_cancel() {

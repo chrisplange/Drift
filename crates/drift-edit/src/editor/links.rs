@@ -18,10 +18,10 @@
 //! ([`Editor::links_after_history`]). Undoing the step that made a link leaves the link
 //! without its guide, and it is then skipped (slice 2 moves links into the document).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
-use drift_core::{CornerKey, Layer, LayerId, OpeningId, Station, WallFace};
+use drift_core::{Annotation, CornerKey, Layer, LayerId, OpeningId, Station, WallFace};
 
 use super::*;
 
@@ -77,12 +77,141 @@ pub struct ProofLink {
 impl ProofLink {
     /// Where the guide's ends go for a source at `p` (§3).
     pub fn guide_ends(&self, p: DVec2) -> (DVec2, DVec2) {
+        self.frame().guide_ends(p)
+    }
+
+    /// The link's two frames and reach.
+    pub fn frame(&self) -> LinkFrame {
+        LinkFrame {
+            s_origin: self.s_origin,
+            u: self.u,
+            t_origin: self.t_origin,
+            v: self.v,
+            reach: self.reach,
+        }
+    }
+}
+
+/// A link's two frames and how far its guides reach, without a source: what the Project tool
+/// previews guides with before it makes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkFrame {
+    /// The source frame: origin `S` and unit direction `u`.
+    pub s_origin: DVec2,
+    pub u: DVec2,
+    /// The target frame: origin `T` and unit direction `v`.
+    pub t_origin: DVec2,
+    pub v: DVec2,
+    /// How far a guide's two ends reach from its foot `T + s v`, along `v.perp()`.
+    pub reach: [f64; 2],
+}
+
+impl LinkFrame {
+    /// Where a guide's ends go for a source at `p` (§3).
+    pub fn guide_ends(&self, p: DVec2) -> (DVec2, DVec2) {
         let s = (p - self.s_origin).dot(self.u);
         let foot = self.t_origin + s * self.v;
         let across = self.v.perp();
         (foot + self.reach[0] * across, foot + self.reach[1] * across)
     }
+
+    /// Where a source at `p` lands on the target's baseline (the line through `T` along `v`).
+    pub fn foot(&self, p: DVec2) -> DVec2 {
+        self.t_origin + (p - self.s_origin).dot(self.u) * self.v
+    }
+
+    /// The way the source is looked at: square to `u`, the looker's right (§3).
+    pub fn look(&self) -> DVec2 {
+        self.u.perp()
+    }
+
+    /// The same frame to the bit.
+    pub fn same(&self, o: &LinkFrame) -> bool {
+        same_bits(self.s_origin, o.s_origin)
+            && same_bits(self.u, o.u)
+            && same_bits(self.t_origin, o.t_origin)
+            && same_bits(self.v, o.v)
+            && self.reach[0].to_bits() == o.reach[0].to_bits()
+            && self.reach[1].to_bits() == o.reach[1].to_bits()
+    }
 }
+
+/// Where a Project starts from: the source origin `S`, the direction `u` the guides are
+/// spaced along (the looker's right) and the way the source is looked at (`u.perp()`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectStart {
+    pub s: DVec2,
+    pub u: DVec2,
+    pub look: DVec2,
+}
+
+impl ProjectStart {
+    /// From two picked points: `u` along a to b, as a section's cut (None if they meet).
+    pub fn two_point(a: DVec2, b: DVec2) -> Option<Self> {
+        let d = b - a;
+        let len = d.length();
+        if !(len > 1e-9 && len.is_finite()) {
+            return None;
+        }
+        let u = d / len;
+        Some(Self {
+            s: a,
+            u,
+            look: u.perp(),
+        })
+    }
+}
+
+/// A section or elevation mark's frame (§3): `u = -look.perp()`, a to b for a section (b to
+/// a when flipped), the looker's right for an elevation. None for other annotations.
+pub fn mark_frame(a: &Annotation) -> Option<ProjectStart> {
+    match a {
+        Annotation::Section { a, b, flip, .. } => {
+            let len = a.distance(*b);
+            if len < 1e-9 {
+                return None;
+            }
+            let along = (*b - *a) / len;
+            let look = along.perp() * if *flip { -1.0 } else { 1.0 };
+            Some(ProjectStart {
+                s: *a,
+                u: -look.perp(),
+                look,
+            })
+        }
+        Annotation::Elevation { at, angle, .. } => {
+            let look = DVec2::from_angle(angle.to_radians());
+            Some(ProjectStart {
+                s: *at,
+                u: -look.perp(),
+                look,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A guide's colour on the canvas: a muted teal, apart from the selection's orange.
+pub fn guide_rgb(dark: bool) -> [u8; 3] {
+    if dark {
+        [0x5f, 0xb3, 0xab]
+    } else {
+        [0x1f, 0x7a, 0x74]
+    }
+}
+
+/// A broken guide's colour: the theme's error red (`theme::error_color`).
+pub fn broken_guide_rgb(dark: bool) -> [u8; 3] {
+    if dark {
+        [0xff, 0x5d, 0x5d]
+    } else {
+        [0xc6, 0x28, 0x28]
+    }
+}
+
+/// What a relation, dimension or join is refused with when it would tie a target held by
+/// guides to the plan they come from (§5.3).
+pub const TIES_PLAN: &str = "This would tie the plan to guides that come from it.";
 
 /// Whether two points are the same to the bit.
 fn same_bits(a: DVec2, b: DVec2) -> bool {
@@ -99,54 +228,82 @@ impl Editor {
         t: (DVec2, DVec2),
         reach: [f64; 2],
     ) -> Result<GuideMade, EditError> {
-        let (u, v) = (s.1.normalize_or_zero(), t.1.normalize_or_zero());
-        if u == DVec2::ZERO || v == DVec2::ZERO {
+        let f = LinkFrame {
+            s_origin: s.0,
+            u: s.1,
+            t_origin: t.0,
+            v: t.1,
+            reach,
+        };
+        let i = self.add_proof_links(&[source], f)?;
+        Ok(self.links[i[0]].guide)
+    }
+
+    /// Make a link and its guide for each of `sources`, all with frame `f`, as one undo step
+    /// ("Project"): a door's two jambs are one step. Returns the new links' indices.
+    pub fn add_proof_links(
+        &mut self,
+        sources: &[LinkSource],
+        f: LinkFrame,
+    ) -> Result<Vec<usize>, EditError> {
+        let f = LinkFrame {
+            u: f.u.normalize_or_zero(),
+            v: f.v.normalize_or_zero(),
+            ..f
+        };
+        if f.u == DVec2::ZERO || f.v == DVec2::ZERO {
             return Err(EditError::Invalid("A link needs two directions".into()));
         }
-        let mut link = ProofLink {
-            source,
-            s_origin: s.0,
-            u,
-            t_origin: t.0,
-            v,
-            reach,
-            guide: GuideMade {
-                line: EntityId(0),
-                a: EntityId(0),
-                b: EntityId(0),
-            },
-            broken: false,
-        };
-        let p = self
-            .link_source_at(&link)
-            .ok_or_else(|| EditError::Invalid("No such source".into()))?;
-        let (pa, pb) = link.guide_ends(p);
-        if !(pa.is_finite() && pb.is_finite()) || pa == pb {
-            return Err(EditError::Invalid("That guide can't be".into()));
+        if sources.is_empty() {
+            return Err(EditError::Invalid("Nothing to project".into()));
         }
+        // Checked first: nothing is begun for a source that can't be.
+        let mut ends = Vec::new();
+        for source in sources {
+            let p = self
+                .source_pos(*source)
+                .ok_or_else(|| EditError::Invalid("No such source".into()))?;
+            let (pa, pb) = f.guide_ends(p);
+            if !(pa.is_finite() && pb.is_finite()) || pa == pb {
+                return Err(EditError::Invalid("That guide can't be".into()));
+            }
+            ends.push((pa, pb));
+        }
+        let first = self.links.len();
         self.doc.begin();
         let layer = self.guides_layer();
-        let a = self.doc.add_point(pa);
-        let b = self.doc.add_point(pb);
-        let line = match self.doc.add_line(a, b) {
-            Ok(l) => l,
-            Err(e) => {
-                self.doc.rollback();
-                self.sync();
-                return Err(EditError::Invalid(e.to_string()));
+        for (source, (pa, pb)) in sources.iter().zip(ends) {
+            let a = self.doc.add_point(pa);
+            let b = self.doc.add_point(pb);
+            let line = match self.doc.add_line(a, b) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.doc.rollback();
+                    self.links.truncate(first);
+                    self.sync();
+                    return Err(EditError::Invalid(e.to_string()));
+                }
+            };
+            self.doc.set_style(line, LineKind::Construction);
+            for id in [line, a, b] {
+                let _ = self.doc.set_entity_layer(id, layer);
             }
-        };
-        self.doc.set_style(line, LineKind::Construction);
-        for id in [line, a, b] {
-            let _ = self.doc.set_entity_layer(id, layer);
+            self.links.push(ProofLink {
+                source: *source,
+                s_origin: f.s_origin,
+                u: f.u,
+                t_origin: f.t_origin,
+                v: f.v,
+                reach: f.reach,
+                guide: GuideMade { line, a, b },
+                broken: false,
+            });
         }
-        link.guide = GuideMade { line, a, b };
-        self.links.push(link);
         if !self.commit("Project") {
-            self.links.pop();
+            self.links.truncate(first);
             return Err(EditError::Conflict);
         }
-        Ok(GuideMade { line, a, b })
+        Ok((first..self.links.len()).collect())
     }
 
     /// The links (for the tests and the proof's report).
@@ -177,25 +334,35 @@ impl Editor {
 
     /// Where a link's source is now, or None if it is gone.
     pub(crate) fn link_source_at(&self, link: &ProofLink) -> Option<DVec2> {
-        match link.source {
-            LinkSource::Point(id) => self.doc.point(id).ok(),
-            LinkSource::Jamb { opening, n, face } => {
-                // (`Gen::end`: jamb 0 leaves back along its segment, so its counter-clockwise
-                // face is the right one; jamb 1 leaves forward, its counter-clockwise face the
-                // left one.)
-                let want_ccw = matches!((n, face), (0, WallFace::Right) | (1, WallFace::Left));
-                let wall = self.doc.wall(self.doc.opening(opening)?.wall)?;
-                let id = wall.made.points.iter().find_map(|(k, id)| match k {
-                    CornerKey::Own(e, ccw)
-                        if e.at == Station::Jamb(opening, n) && *ccw == want_ccw =>
-                    {
-                        Some(*id)
-                    }
-                    _ => None,
-                })?;
-                self.doc.point(id).ok()
-            }
+        self.source_pos(link.source)
+    }
+
+    /// Where a source is now, or None if it is gone.
+    pub fn source_pos(&self, source: LinkSource) -> Option<DVec2> {
+        self.doc.point(self.source_point(source)?).ok()
+    }
+
+    /// The point a source is now: the sketch point, or the point a wall made at the jamb.
+    pub fn source_point(&self, source: LinkSource) -> Option<EntityId> {
+        match source {
+            LinkSource::Point(id) => self.doc.contains(id).then_some(id),
+            LinkSource::Jamb { opening, n, face } => self.jamb_point(opening, n, face),
         }
+    }
+
+    /// The point the wall made at an opening's jamb `n` on `face`.
+    fn jamb_point(&self, opening: OpeningId, n: u8, face: WallFace) -> Option<EntityId> {
+        // (`Gen::end`: jamb 0 leaves back along its segment, so its counter-clockwise
+        // face is the right one; jamb 1 leaves forward, its counter-clockwise face the
+        // left one.)
+        let want_ccw = matches!((n, face), (0, WallFace::Right) | (1, WallFace::Left));
+        let wall = self.doc.wall(self.doc.opening(opening)?.wall)?;
+        wall.made.points.iter().find_map(|(k, id)| match k {
+            CornerKey::Own(e, ccw) if e.at == Station::Jamb(opening, n) && *ccw == want_ccw => {
+                Some(*id)
+            }
+            _ => None,
+        })
     }
 
     /// Put every guide at its formula: points written only where their bits differ. A link
@@ -271,6 +438,7 @@ impl Editor {
     /// as it was and its unmet relations reported (decision 1).
     pub(super) fn follow_links_staged(&mut self) {
         let rounds = self.links.len();
+        let was_broken: Vec<bool> = self.links.iter().map(|l| l.broken).collect();
         // (Every failure is told: a later part's doesn't hide an earlier one's.)
         let (mut refused, mut cycle) = (0usize, false);
         let mut held_now = false;
@@ -359,6 +527,22 @@ impl Editor {
             }
         }
         let mut told = Vec::new();
+        // Guides whose source this edit took away (§6: the notice gives the number).
+        let broke = self
+            .links
+            .iter()
+            .zip(was_broken)
+            .filter(|(l, was)| {
+                l.broken && !was && l.guide.ids().iter().all(|id| self.doc.contains(*id))
+            })
+            .count();
+        if broke > 0 {
+            told.push(if broke == 1 {
+                "1 guide broken: its source is gone".to_owned()
+            } else {
+                format!("{broke} guides broken: their sources are gone")
+            });
+        }
         if held_now {
             told.push(format!(
                 "A linked drawing can't follow: {} relations unmet",
@@ -493,3 +677,260 @@ impl Editor {
 /// How far off a relation may be and still count as met, when the proof looks for unmet ones
 /// (as `drag_props` judges them).
 const LINK_SLACK: f64 = 1e-8;
+
+/// How far the source reaches along the Project frame, for placing the linked drawing: the
+/// span of its points along `u` (with the points at each end) and along `look`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanExtent {
+    /// The points furthest back and furthest on along `u`.
+    pub first: DVec2,
+    pub last: DVec2,
+    /// The span along `look`, from `S`.
+    pub near: f64,
+    pub far: f64,
+}
+
+impl PlanExtent {
+    /// How deep the source is along `look` (at least `min`).
+    pub fn depth(&self, min: f64) -> f64 {
+        (self.far - self.near).max(min)
+    }
+}
+
+impl Editor {
+    /// The links whose guides are in the drawing (a link whose making was undone isn't).
+    pub fn live_links(&self) -> impl Iterator<Item = (usize, &ProofLink)> {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.guide.ids().iter().all(|id| self.doc.contains(*id)))
+    }
+
+    /// Where link `i`'s source is now.
+    pub fn link_source_pos(&self, i: usize) -> Option<DVec2> {
+        self.source_pos(self.links.get(i)?.source)
+    }
+
+    /// The point link `i`'s source is now (a sketch point, or a jamb's generated point).
+    pub fn link_source_id(&self, i: usize) -> Option<EntityId> {
+        self.source_point(self.links.get(i)?.source)
+    }
+
+    /// An opening's four jamb sources (jambs 0 and 1 at each face), with where each is.
+    pub fn jamb_sources(&self, o: OpeningId) -> Vec<(LinkSource, DVec2)> {
+        let mut out = Vec::new();
+        for face in [WallFace::Left, WallFace::Right] {
+            for n in [0u8, 1] {
+                let source = LinkSource::Jamb {
+                    opening: o,
+                    n,
+                    face,
+                };
+                if let Some(p) = self.source_pos(source) {
+                    out.push((source, p));
+                }
+            }
+        }
+        out
+    }
+
+    /// The source a point under the pointer is: an opening's jamb if a wall made it there,
+    /// a sketch point if it is one; None for other generated points (a wall's corner).
+    pub fn point_source(&self, id: EntityId) -> Option<LinkSource> {
+        let at = self.doc.point(id).ok()?;
+        if self.opening_of(id).is_none() && !self.doc.generated_entities().contains(&id) {
+            return Some(LinkSource::Point(id));
+        }
+        // (A wall's point at a jamb and the opening's own point there are two points in one
+        // place: either is the jamb.)
+        let openings: Vec<OpeningId> = self.doc.openings().map(|(o, _)| o).collect();
+        openings.into_iter().find_map(|o| {
+            self.jamb_sources(o)
+                .into_iter()
+                .find(|(_, p)| p.distance(at) <= drift_core::tolerance::NEAR)
+                .map(|(s, _)| s)
+        })
+    }
+
+    /// The two jambs of opening `o` a Project of a whole door takes (decision 6): those on the
+    /// face the looker sees (whose outward side faces against `look`), else, with no `look`,
+    /// those on the face nearer `near`.
+    pub fn door_jambs(
+        &self,
+        o: OpeningId,
+        look: Option<DVec2>,
+        near: DVec2,
+    ) -> Vec<(LinkSource, DVec2)> {
+        let all = self.jamb_sources(o);
+        let face_of = |f: WallFace| -> Vec<(LinkSource, DVec2)> {
+            all.iter()
+                .copied()
+                .filter(|(s, _)| matches!(s, LinkSource::Jamb { face, .. } if *face == f))
+                .collect()
+        };
+        let (left, right) = (face_of(WallFace::Left), face_of(WallFace::Right));
+        let mid = |v: &[(LinkSource, DVec2)]| -> Option<DVec2> {
+            (!v.is_empty()).then(|| v.iter().map(|(_, p)| *p).sum::<DVec2>() / v.len() as f64)
+        };
+        let (Some(ml), Some(mr)) = (mid(&left), mid(&right)) else {
+            return if left.is_empty() { right } else { left };
+        };
+        let take_left = match look {
+            // The left face's outward side runs from the right face to it.
+            Some(look) if (ml - mr).dot(look).abs() > 1e-9 => (ml - mr).dot(look) < 0.0,
+            _ => ml.distance(near) <= mr.distance(near),
+        };
+        if take_left { left } else { right }
+    }
+
+    /// The live link whose guide `id` is (its line or either end).
+    pub fn guide_link(&self, id: EntityId) -> Option<usize> {
+        self.live_links()
+            .find(|(_, l)| l.guide.ids().contains(&id))
+            .map(|(i, _)| i)
+    }
+
+    /// The live links that are broken (their source is gone).
+    pub fn broken_guides(&self) -> Vec<usize> {
+        self.live_links()
+            .filter(|(_, l)| l.broken)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// What lights up with `ids` (hovered or picked): a guide's source, a source's guides, and
+    /// an opening's jamb guides.
+    pub fn link_partners(&self, ids: impl IntoIterator<Item = EntityId>) -> BTreeSet<EntityId> {
+        let mut out = BTreeSet::new();
+        if self.links.is_empty() {
+            return out;
+        }
+        let live: Vec<(usize, &ProofLink)> = self.live_links().collect();
+        let sources: Vec<Option<EntityId>> = live
+            .iter()
+            .map(|(_, l)| self.source_point(l.source))
+            .collect();
+        for id in ids {
+            let opening = self.opening_of(id);
+            for ((_, l), source) in live.iter().zip(&sources) {
+                if l.guide.ids().contains(&id) {
+                    out.extend(*source);
+                } else if *source == Some(id)
+                    || matches!(l.source, LinkSource::Jamb { opening: o, .. } if Some(o) == opening)
+                {
+                    out.insert(l.guide.line);
+                }
+            }
+        }
+        out
+    }
+
+    /// Take link `i`'s guide out as one undo step ("Remove guide"): relations drawn on it go
+    /// with it (decision 5). The link stays, without its guide, so undo brings both back.
+    pub fn remove_guide(&mut self, i: usize) -> bool {
+        let Some(l) = self.links.get(i) else {
+            return false;
+        };
+        let ids = l.guide.ids();
+        if !ids.iter().all(|id| self.doc.contains(*id)) {
+            return false;
+        }
+        self.doc.begin();
+        self.doc.delete(ids);
+        self.commit("Remove guide")
+    }
+
+    /// The span of the source's points along `start`'s frame (guides and points on no curve
+    /// but guides left out), or None for an empty drawing.
+    pub fn plan_extent(&self, start: &ProjectStart) -> Option<PlanExtent> {
+        let guides = self.guide_ids();
+        let mut out: Option<(PlanExtent, f64, f64)> = None;
+        for (id, e) in self.doc.iter() {
+            let EntityKind::Point(p) = e.kind else {
+                continue;
+            };
+            if guides.contains(&id) {
+                continue;
+            }
+            let (s, d) = ((p - start.s).dot(start.u), (p - start.s).dot(start.look));
+            match &mut out {
+                None => {
+                    out = Some((
+                        PlanExtent {
+                            first: p,
+                            last: p,
+                            near: d,
+                            far: d,
+                        },
+                        s,
+                        s,
+                    ))
+                }
+                Some((x, lo, hi)) => {
+                    if s < *lo {
+                        *lo = s;
+                        x.first = p;
+                    }
+                    if s > *hi {
+                        *hi = s;
+                        x.last = p;
+                    }
+                    x.near = x.near.min(d);
+                    x.far = x.far.max(d);
+                }
+            }
+        }
+        out.map(|(x, _, _)| x)
+    }
+
+    /// The sets the snap passes over for guides: their points (never snapped to), and their
+    /// lines (snapped to only along themselves). Empty without links.
+    pub(crate) fn guide_snap_sets(&self) -> (HashSet<EntityId>, HashSet<EntityId>) {
+        let mut points = HashSet::new();
+        let mut lines = HashSet::new();
+        for l in &self.links {
+            points.insert(l.guide.a);
+            points.insert(l.guide.b);
+            lines.insert(l.guide.line);
+        }
+        (points, lines)
+    }
+
+    /// Whether the open transaction ties a part that guides hold to the plan they come from
+    /// (§5.3, the proof's open problem 1): a part it made or related, holding a guide, that
+    /// also holds wall geometry or the source of a guide it holds. Solving such a part could
+    /// move the plan the guides come from.
+    pub(crate) fn ties_plan_to_guides(&self) -> bool {
+        let lines: Vec<EntityId> = self.live_links().map(|(_, l)| l.guide.line).collect();
+        if lines.is_empty() {
+            return false;
+        }
+        let guides = self.guide_ids();
+        // What this edit made, related, or joined (a merge re-points curves; moving a point
+        // touches only the point).
+        let touched: HashSet<EntityId> = self
+            .doc
+            .created_in_transaction()
+            .into_iter()
+            .chain(self.doc.constraint_entities_touched_in_transaction())
+            .chain(
+                self.doc
+                    .entities_touched_in_transaction()
+                    .into_iter()
+                    .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
+            )
+            .filter(|id| !guides.contains(id))
+            .collect();
+        if touched.is_empty() {
+            return false;
+        }
+        let lowering = self.lowering();
+        let parts = drift_solver::connected_parts_with(&self.doc, lines, lowering.as_deref());
+        let plan = self.plan_entities();
+        parts.into_iter().any(|part| {
+            let scope: HashSet<EntityId> = part.into_iter().collect();
+            scope.iter().any(|e| touched.contains(e))
+                && (scope.iter().any(|e| plan.contains(e)) || self.feeds_itself(&scope))
+        })
+    }
+}

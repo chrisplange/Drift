@@ -156,6 +156,25 @@ fn dim(ed: &mut Editor, c: Constraint) -> ConstraintId {
     ed.add_dimension(c.with_value(value), None).unwrap()
 }
 
+/// Add a dimension at its current measurement past the editor's checks, as a file or a
+/// script could hold it (the editor refuses one that ties a target to the plan, §5.3).
+fn dim_unchecked(ed: &mut Editor, c: Constraint) -> ConstraintId {
+    let value = drift_solver::measure(&ed.doc, &c).expect("a measurement");
+    assert_eq!(
+        ed.add_dimension(c.with_value(value), None)
+            .unwrap_err()
+            .to_string(),
+        super::links::TIES_PLAN,
+        "the editor refuses it"
+    );
+    ed.doc.begin();
+    let id = ed.doc.add_constraint(c.with_value(value)).unwrap();
+    let tx = ed.doc.commit("Dimension");
+    ed.history.push(tx);
+    ed.sync();
+    id
+}
+
 fn at(ed: &Editor, id: EntityId) -> DVec2 {
     ed.doc.point(id).unwrap()
 }
@@ -835,7 +854,7 @@ fn a_refusal_and_a_failure_are_both_told() {
     let EntityKind::Line { a, .. } = ed.doc.get(centre).unwrap().kind else {
         panic!()
     };
-    dim(
+    dim_unchecked(
         &mut ed,
         Constraint::Distance {
             a,
@@ -949,7 +968,7 @@ fn a_target_joined_to_the_plan_is_refused() {
     let EntityKind::Line { a, .. } = ed.doc.get(centre).unwrap().kind else {
         panic!()
     };
-    dim(
+    dim_unchecked(
         &mut ed,
         Constraint::Distance {
             a,

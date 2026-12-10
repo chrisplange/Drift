@@ -624,6 +624,13 @@ impl Editor {
         if self.areas.pending.is_some() && self.doc.in_transaction() {
             self.settle_before_open_edit();
         }
+        // A target held by guides may not be tied to the plan they come from (§5.3).
+        if !self.links.is_empty() && self.ties_plan_to_guides() {
+            self.doc.rollback();
+            self.out.notice = Some(links::TIES_PLAN.into());
+            self.sync();
+            return false;
+        }
         // (Free lines alone have nothing to solve: no relations, nothing pinned or round. Nor
         // has an edit of openings alone: it moves no geometry, so it mustn't solve whatever
         // an earlier edit left unmet and move walls and the openings in them.)

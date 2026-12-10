@@ -28,7 +28,10 @@ mod items;
 mod kept_shapes_tests;
 mod layers;
 mod links;
-pub use links::{GUIDES_LAYER, GuideMade, LinkSource, ProofLink};
+pub use links::{
+    GUIDES_LAYER, GuideMade, LinkFrame, LinkSource, PlanExtent, ProjectStart, ProofLink, TIES_PLAN,
+    broken_guide_rgb, guide_rgb, mark_frame,
+};
 #[cfg(test)]
 mod links_proof_tests;
 mod muted_points;
@@ -439,6 +442,11 @@ pub struct Editor {
     /// Slice 0 of projected guides (see `links`): the hand-made links. Empty: every commit is
     /// as it was without them.
     pub(crate) links: Vec<links::ProofLink>,
+    /// Where the Project tool starts, set before it is taken up (Draw linked view on a mark):
+    /// it goes straight to placing the linked drawing.
+    pub project_from: Option<links::ProjectStart>,
+    /// The link whose frame the Project tool adds guides with (Add guides on a guide).
+    pub project_from_link: Option<usize>,
     /// Relations a staged commit left unmet in a target that couldn't follow (decision 1).
     pub(crate) links_unmet: Vec<ConstraintId>,
     /// How many target parts a staged commit refused to solve because they hold plan

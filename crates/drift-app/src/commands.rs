@@ -833,7 +833,7 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                 },
                 Slot {
                     head: tool(T::Section),
-                    more: &[tool(T::Elevation), tool(T::CentreMark)],
+                    more: &[tool(T::Elevation), tool(T::CentreMark), tool(T::Project)],
                 },
                 Slot::one(tool(T::View)),
             ],
@@ -1924,6 +1924,11 @@ fn table() -> Vec<Spec> {
             "DCE",
             "CENTERMARK",
         ]),
+        // Linked views prototype: guides projected from plan points and jambs.
+        tool("annotate.project", C::Annotate, ToolKind::Project)
+            .when(When::Model)
+            .aliases(&["PROJECT", "PROJ"])
+            .words("linked view guide projection elevation section heights"),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
         Spec::new(
             "annotate.align_dimensions",

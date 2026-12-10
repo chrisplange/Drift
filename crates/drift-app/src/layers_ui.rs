@@ -207,7 +207,13 @@ impl LayerCounts {
             return;
         }
         self.key = Some(key);
-        self.layers = doc.layers().map(|(id, l)| (id, l.clone())).collect();
+        // (The locked layer guides are made on stays out of the list: unlocked, its guides
+        // would no longer hold still.)
+        self.layers = doc
+            .layers()
+            .filter(|(_, l)| !(l.locked && l.name == drift_edit::editor::GUIDES_LAYER))
+            .map(|(id, l)| (id, l.clone()))
+            .collect();
         self.curves.clear();
         self.total = 0;
         for (_, e) in doc.iter() {

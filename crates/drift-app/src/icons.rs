@@ -349,6 +349,15 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.poly(&[(5.4, 12.0), (10.0, 3.5), (14.6, 12.0)], false);
             p.line((5.4, 12.0), (14.6, 12.0));
         }
+        ToolKind::Project => {
+            // A plan point at the top, its projection down to a band of three guides.
+            p.dot(10.0, 3.5, 1.6);
+            p.dashed((10.0, 5.5), (10.0, 10.0));
+            p.arrow_head((10.0, 10.5), vec2(0.0, 1.0));
+            p.line((4.0, 12.0), (4.0, 18.0));
+            p.line((10.0, 12.0), (10.0, 18.0));
+            p.line((16.0, 12.0), (16.0, 18.0));
+        }
         ToolKind::View => {
             // A dashed crop with its name tab, round a little plan.
             p.dashed((3.0, 6.0), (17.0, 6.0));

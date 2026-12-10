@@ -1,0 +1,423 @@
+//! Linked views, prototype: Draw linked view on an elevation mark, a jamb projected, a line
+//! drawn on its guide following a door's new width; Project from the palette by two points;
+//! a guide hovered, picked, lit with its source and removed; a broken guide's pill; a held
+//! linked drawing's notice and pill.
+
+use drift_core::{Constraint, OpeningId};
+
+use super::*;
+
+/// What the demo's view shows: the room, the mark below it, the linked drawing above it.
+const MIN: DVec2 = DVec2::new(-30.0, -60.0);
+const MAX: DVec2 = DVec2::new(160.0, 180.0);
+
+/// The size the big screenshots are taken at (an ultrawide monitor).
+const BIG: egui::Vec2 = egui::vec2(3440.0, 1440.0);
+const NORMAL: egui::Vec2 = egui::vec2(1280.0, 800.0);
+
+/// A screenshot at [`BIG`], the view fitted to `min`..`max` there and the pointer at `hover`
+/// (world), then back to the normal size, fitted and hovered again.
+fn big_png(h: &mut Harness<'_, DriftApp>, name: &str, view_of: (DVec2, DVec2), hover: DVec2) {
+    for (size, shot) in [(BIG, true), (NORMAL, false)] {
+        h.set_size(size);
+        h.run();
+        view(h, view_of.0, view_of.1);
+        let at = screen(h, hover);
+        h.hover_at(at);
+        h.run();
+        if shot {
+            save_png(name, h);
+        }
+    }
+}
+
+/// A ring of walls round a 100 × 60 room, 10 thick, and a door 30 wide in its bottom wall
+/// (centred at x 50); back to Select.
+fn room_with_door(h: &mut Harness<'_, DriftApp>) -> OpeningId {
+    h.state_mut().drawing.editor.prefs.wall_thickness = 10.0;
+    h.state_mut().drawing.editor.prefs.wall_justify = drift_core::Justify::Centre;
+    h.state_mut().drawing.editor.prefs.wall_arc = false;
+    h.key_press(Key::W);
+    h.run();
+    for p in [
+        DVec2::new(0.0, 0.0),
+        DVec2::new(100.0, 0.0),
+        DVec2::new(100.0, 60.0),
+        DVec2::new(0.0, 60.0),
+        DVec2::new(0.0, 0.0),
+    ] {
+        click_world(h, p);
+    }
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    h.key_press_modifiers(EguiModifiers::SHIFT, Key::O);
+    h.run();
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.set_opening_family("door.single");
+        ed.prefs.opening.width = 30.0;
+        ed.prefs.opening.leaf = 28.0;
+    }
+    let at = screen(h, DVec2::new(50.0, 1.0));
+    h.hover_at(at);
+    h.run();
+    h.key_press(Key::Space);
+    h.run();
+    click_world(h, DVec2::new(50.0, 1.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.doc.openings().count(), 1, "a door");
+    ed.doc.openings().next().unwrap().0
+}
+
+fn live(h: &Harness<'_, DriftApp>) -> usize {
+    h.state().drawing.editor.live_links().count()
+}
+
+fn guide(h: &Harness<'_, DriftApp>, i: usize) -> drift_edit::editor::GuideMade {
+    h.state().drawing.editor.proof_links()[i].guide
+}
+
+/// The PointOnCurve relations on `curve`: (point, relation).
+fn on_curve(h: &Harness<'_, DriftApp>, curve: EntityId) -> Vec<EntityId> {
+    h.state()
+        .drawing
+        .editor
+        .doc
+        .constraints()
+        .filter_map(|(_, c)| match *c {
+            Constraint::PointOnCurve { point, curve: on } if on == curve => Some(point),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `p` lies on guide `g` (to a hair).
+fn on_guide(h: &Harness<'_, DriftApp>, g: drift_edit::editor::GuideMade, p: DVec2) -> bool {
+    let (a, b) = (at(h, g.a), at(h, g.b));
+    ((p - a).perp_dot((b - a).normalize())).abs() < 1e-6
+}
+
+/// A. The demo, end to end as a user clicks it: a room with a door, an elevation mark, Draw
+/// linked view on it, placed, a jamb picked, a line drawn on its guide, the door widened:
+/// guide and line move together; one undo puts every coordinate back to the bit.
+#[test]
+fn smoke_project_mark_jamb_demo() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, MIN, MAX);
+    let o = room_with_door(&mut h);
+    // An elevation mark below the room, looking up at it.
+    h.state_mut().switch_tool(ToolKind::Elevation);
+    h.run();
+    click_world(&mut h, DVec2::new(50.0, -40.0));
+    click_world(&mut h, DVec2::new(50.0, -10.0));
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 1);
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    // Its menu: Draw linked view.
+    let flag = screen(&h, DVec2::new(50.0, -40.0));
+    right_click(&mut h, flag);
+    h.get_by_label("Draw linked view").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    // Placed above the room, square to it (within the snap).
+    let place = DVec2::new(50.3, 130.0);
+    let at_place = screen(&h, place);
+    h.hover_at(at_place);
+    h.run();
+    assert!(
+        !h.state()
+            .tool
+            .editor_preview(&h.state().drawing.editor)
+            .is_empty(),
+        "placing previews the baseline and band"
+    );
+    big_png(
+        &mut h,
+        "drift_smoke_project_big_1_place.png",
+        (MIN, MAX),
+        place,
+    );
+    save_png("drift_smoke_project_place.png", &mut h);
+    click_world(&mut h, place);
+    // The door's jamb on the face the mark sees (y -5), at x 65.
+    let jamb = DVec2::new(65.0, -5.0);
+    let at_jamb = screen(&h, jamb);
+    h.hover_at(at_jamb);
+    h.run();
+    assert!(
+        !h.state()
+            .tool
+            .editor_preview(&h.state().drawing.editor)
+            .is_empty(),
+        "the jamb's guide previewed"
+    );
+    click_world(&mut h, jamb);
+    assert_eq!(live(&h), 1, "{}", status(&h));
+    let g = guide(&h, 0);
+    assert!((at(&h, g.a).x - 65.0).abs() < 1e-6, "{}", at(&h, g.a));
+    big_png(
+        &mut h,
+        "drift_smoke_project_big_2_picked.png",
+        (MIN, MAX),
+        jamb,
+    );
+    // Esc: back to Select.
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    // A line from the guide to a free point.
+    h.key_press(Key::L);
+    h.run();
+    let gy = (at(&h, g.a).y + at(&h, g.b).y) / 2.0;
+    click_world(&mut h, DVec2::new(65.0, gy + 3.0));
+    click_world(&mut h, DVec2::new(90.0, gy + 20.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let held = on_curve(&h, g.line);
+    assert_eq!(held.len(), 1, "the line's end is on the guide");
+    let end = held[0];
+    h.state_mut().status = None;
+    // The door widened, 30 to 40: its jamb at 65 goes to 70.
+    let before = points_by_id(&h);
+    let (g0, e0) = (at(&h, g.a), at(&h, end));
+    h.state_mut()
+        .drawing
+        .editor
+        .set_opening_width(o, "40")
+        .unwrap();
+    h.run();
+    let (g1, e1) = (at(&h, g.a), at(&h, end));
+    assert!(
+        (g1.x - g0.x - 5.0).abs() < 1e-6,
+        "the guide moved: {g0} {g1}"
+    );
+    assert!(
+        (e1.x - e0.x - 5.0).abs() < 1e-6,
+        "the line's end moved: {e0} {e1}"
+    );
+    assert!(on_guide(&h, g, e1), "and is on the guide");
+    big_png(
+        &mut h,
+        "drift_smoke_project_big_3_width.png",
+        (MIN, MAX),
+        DVec2::new(120.0, 170.0),
+    );
+    save_png("drift_smoke_project.png", &mut h);
+    undo(&mut h);
+    assert_eq!(
+        points_by_id(&h),
+        before,
+        "one undo, every coordinate to the bit"
+    );
+}
+
+/// Every point's position to the bit, by id.
+fn points_by_id(h: &Harness<'_, DriftApp>) -> Vec<(EntityId, u64, u64)> {
+    h.state()
+        .drawing
+        .editor
+        .doc
+        .iter()
+        .filter_map(|(id, e)| match e.kind {
+            EntityKind::Point(p) => Some((id, p.x.to_bits(), p.y.to_bits())),
+            _ => None,
+        })
+        .collect()
+}
+
+const SKETCH_MIN: DVec2 = DVec2::new(-20.0, -80.0);
+const SKETCH_MAX: DVec2 = DVec2::new(80.0, 40.0);
+
+/// A line from (10, 10) to (40, 10) and a guide from its end at (40, 10), projected with the
+/// palette's Project by two points along +x and placed 60 below; back to Select. Returns the
+/// line and its end.
+fn sketch_and_guide(h: &mut Harness<'_, DriftApp>) -> (EntityId, EntityId) {
+    view(h, SKETCH_MIN, SKETCH_MAX);
+    let before = ids(h);
+    h.key_press(Key::L);
+    h.run();
+    click_world(h, DVec2::new(10.0, 10.0));
+    click_world(h, DVec2::new(40.0, 10.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let line = curves(h, &added(h, &before))[0];
+    let (_, end) = ends(h, line);
+    palette(h, "Project");
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    click_world(h, DVec2::new(0.0, -10.0));
+    click_world(h, DVec2::new(50.0, -10.0));
+    click_world(h, DVec2::new(0.1, -50.0));
+    click_world(h, DVec2::new(40.0, 10.0));
+    assert_eq!(live(h), 1, "{}", status(h));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    h.state_mut().status = None;
+    (line, end)
+}
+
+/// B. Project from the palette: two points aim, a click places, a line end is picked; a drag
+/// of that end in Select moves the guide with it.
+#[test]
+fn smoke_project_command_two_point() {
+    let Some(mut h) = harness() else { return };
+    let (_, end) = sketch_and_guide(&mut h);
+    let g = guide(&h, 0);
+    assert!((at(&h, g.a).x - 40.0).abs() < 1e-6);
+    save_png("drift_smoke_project_two_point.png", &mut h);
+    drag(&mut h, DVec2::new(40.0, 10.0), DVec2::new(46.0, 10.0), 6);
+    assert!(
+        (at(&h, end).x - 46.0).abs() < 0.5,
+        "dragged: {}",
+        at(&h, end)
+    );
+    assert!(
+        (at(&h, g.a).x - at(&h, end).x).abs() < 1e-6,
+        "the guide follows: {} {}",
+        at(&h, g.a),
+        at(&h, end)
+    );
+}
+
+/// C. A guide hovered in Select lights its source; a click picks it; its source hovered
+/// lights it; its menu removes it (and its relations); undo brings it back, live.
+#[test]
+fn smoke_guide_light_pick_remove() {
+    let Some(mut h) = harness() else { return };
+    let (_, end) = sketch_and_guide(&mut h);
+    let g = guide(&h, 0);
+    let mid = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let at_mid = screen(&h, mid);
+    h.hover_at(at_mid);
+    h.run();
+    assert_eq!(h.state().drawing.editor.hovered, Some(g.line), "hovered");
+    assert!(
+        h.state().drawing.editor.highlight.contains(&end),
+        "its source lit"
+    );
+    click_world(&mut h, mid);
+    assert_eq!(h.state().drawing.picked_guides, [0].into(), "picked");
+    save_png("drift_smoke_guide_picked.png", &mut h);
+    let at_end = screen(&h, DVec2::new(40.0, 10.0));
+    h.hover_at(at_end);
+    h.run();
+    assert!(
+        h.state().drawing.editor.highlight.contains(&g.line),
+        "the source lights its guide"
+    );
+    right_click(&mut h, at_mid);
+    h.get_by_label("Remove guide").click();
+    h.run();
+    assert_eq!(live(&h), 0, "removed");
+    assert_eq!(status(&h), "Removed guide");
+    undo(&mut h);
+    assert_eq!(live(&h), 1, "back, live");
+}
+
+/// D. Deleting a source: the guide breaks, an error says so, a pill counts it and picks it;
+/// undo mends it and the pill goes.
+#[test]
+fn smoke_broken_guide_pill() {
+    let Some(mut h) = harness() else { return };
+    let (line, end) = sketch_and_guide(&mut h);
+    h.state_mut().drawing.editor.selection = [line, end].into();
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(status_is_error(&h), "{}", status(&h));
+    assert!(status(&h).contains("broken"), "{}", status(&h));
+    assert!(h.query_by_label("1 guide broken").is_some(), "the pill");
+    save_png("drift_smoke_guide_broken.png", &mut h);
+    h.state_mut().status = None;
+    h.get_by_label("1 guide broken").click();
+    h.run();
+    assert!(
+        !h.state().drawing.picked_guides.is_empty(),
+        "picked by the pill"
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    undo(&mut h);
+    h.run();
+    assert!(h.query_by_label("1 guide broken").is_none(), "mended");
+}
+
+/// E. A linked drawing that can't follow: a slanted line between two guides held at its
+/// length;
+/// a source moved apart: the notice says it can't follow and a pill counts what is unmet.
+#[test]
+fn smoke_project_unmet_notice() {
+    let Some(mut h) = harness() else { return };
+    let (_, end) = sketch_and_guide(&mut h);
+    // A second guide, from the line's start, with Add guides from the first guide's menu.
+    let g = guide(&h, 0);
+    let mid = (at(&h, g.a) + at(&h, g.b)) / 2.0;
+    let at_mid = screen(&h, mid);
+    right_click(&mut h, at_mid);
+    h.get_by_label("Add guides").click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Project);
+    click_world(&mut h, DVec2::new(10.0, 10.0));
+    assert_eq!(live(&h), 2, "{}", status(&h));
+    h.key_press(Key::Escape);
+    h.run();
+    let g2 = guide(&h, 1);
+    // A line across the two guides, held at its length.
+    let y = mid.y + 4.0;
+    let before = ids(&h);
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, DVec2::new(10.0, y));
+    click_world(&mut h, DVec2::new(40.0, y + 8.0));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let target = curves(&h, &added(&h, &before))[0];
+    assert_eq!(on_curve(&h, g.line).len(), 1);
+    assert_eq!(on_curve(&h, g2.line).len(), 1);
+    let (a, b) = ends(&h, target);
+    let length = at(&h, a).distance(at(&h, b));
+    h.state_mut()
+        .drawing
+        .editor
+        .add_dimension(
+            Constraint::Distance {
+                a,
+                b,
+                value: length,
+            },
+            None,
+        )
+        .unwrap();
+    h.run();
+    h.state_mut().status = None;
+    // The source end moved 10 on: the guide goes, the line can't stretch.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        ed.doc.set_point(end, DVec2::new(50.0, 10.0)).unwrap();
+        assert!(ed.commit("Move"));
+    }
+    h.run();
+    assert!((at(&h, g.a).x - 50.0).abs() < 1e-6, "the guide moved");
+    assert!(status(&h).contains("can't follow"), "{}", status(&h));
+    assert!(
+        h.query_by_label_contains("Linked drawing held").is_some(),
+        "the unmet pill"
+    );
+    save_png("drift_smoke_project_unmet.png", &mut h);
+}

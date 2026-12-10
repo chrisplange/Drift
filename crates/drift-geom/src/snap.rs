@@ -330,11 +330,24 @@ impl SceneIndex {
         kinds: SnapKinds,
         exclude: impl Fn(EntityId) -> bool,
     ) -> Option<Snap> {
+        self.snap_to_with(p, options, kinds, exclude, |_, _| false)
+    }
+
+    /// [`snap_to`](Self::snap_to), passing over the targets `skip` names by entity and kind
+    /// (a guide's midpoint, say, while its points along it stay).
+    pub fn snap_to_with(
+        &self,
+        p: DVec2,
+        options: SnapOptions,
+        kinds: SnapKinds,
+        exclude: impl Fn(EntityId) -> bool,
+        skip: impl Fn(EntityId, SnapKind) -> bool,
+    ) -> Option<Snap> {
         let tol = options.tolerance;
         let mut best: Option<(Snap, f64)> = None;
         let mut offer = |snap: Snap| {
             let d = snap.at.distance(p);
-            if d > tol || !kinds.has(snap.kind) {
+            if d > tol || !kinds.has(snap.kind) || snap.entity.is_some_and(|e| skip(e, snap.kind)) {
                 return;
             }
             let better = match &best {

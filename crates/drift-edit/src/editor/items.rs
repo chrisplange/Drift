@@ -68,7 +68,12 @@ impl Editor {
         let wall_owners =
             (!picked_walls.is_empty() || hovered_wall.is_some() || hovered_offset.is_some())
                 .then(|| self.wall_owners());
+        let guides = self
+            .live_links()
+            .map(|(_, l)| (l.guide.line, l.broken))
+            .collect();
         ItemLook {
+            guides,
             status_colors,
             dark,
             rest,
@@ -319,6 +324,23 @@ impl Editor {
                 look_of.weight.unwrap_or(layer.weight).0,
                 look_of.line_type.unwrap_or(layer.line_type),
             );
+        // A guide (projected from a plan, see `links`): teal, apart from the user's own
+        // construction lines; a broken one in short dashes of the error red.
+        if let Some(broken) = look.guides.get(&id) {
+            item = if *broken {
+                item.with_kind(LineKind::Solid).with_look(
+                    Some(super::links::broken_guide_rgb(look.dark)),
+                    0,
+                    drift_core::LineType::Hidden,
+                )
+            } else {
+                item.with_kind(LineKind::Construction).with_look(
+                    Some(super::links::guide_rgb(look.dark)),
+                    0,
+                    drift_core::LineType::Continuous,
+                )
+            };
+        }
         // End and centre points are small markers; handles and lone points full size.
         if role.is_some_and(|r| r != PointRole::Standalone && r != PointRole::Handle) {
             item = item.as_vertex();
@@ -434,6 +456,8 @@ impl Editor {
 
 /// What decides how the sketch's items look (see [`Editor::item_look`]).
 pub(crate) struct ItemLook {
+    /// The live guides' lines, and whether each is broken.
+    guides: HashMap<EntityId, bool>,
     status_colors: bool,
     dark: bool,
     rest: bool,

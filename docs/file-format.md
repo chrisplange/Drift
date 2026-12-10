@@ -317,7 +317,6 @@ The other ways a drawing is written:
 - **Copy and paste** (`clipboard.rs`): copied records are written by this build, and pasted
   ones are new records, so a paste from a newer Drift reads tolerantly and leaves out what this
   build doesn't know (nothing is lost from any file).
-- **The browser demo** reads tolerantly too; it never saves, so it carries nothing.
 
 **Known limits.** A newer field that refers to something an older build deleted is dangling:
 rule 3 makes the newer reader drop it (the save warns, above). Other edits to the drawing
@@ -349,7 +348,7 @@ Now (`app/recovery.rs`):
 - if the file can't be written, the window says so, and Drift doesn't autosave over the
   stored session for the rest of that run;
 - in the browser there is no file: the window says the session couldn't be opened and a new
-  drawing was started. (The browser demo never restores a session.)
+  drawing was started.
 
 Tests: `a_session_from_a_newer_drift_is_kept_as_a_file_and_said` and
 `a_session_that_cant_be_kept_is_not_autosaved_over` in `drift-app/src/ui_tests.rs`.

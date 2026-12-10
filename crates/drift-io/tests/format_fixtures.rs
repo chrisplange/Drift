@@ -6,7 +6,6 @@
 //! version from 42 on). The newest is made by [`write_current_fixture`]; those up to v41 were
 //! written by the Drift builds of their day (each loaded the next newer fixture, with that
 //! version's additions taken out, and saved it).
-#![cfg(not(feature = "demo"))]
 
 use std::path::PathBuf;
 

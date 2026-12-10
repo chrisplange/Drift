@@ -84,6 +84,16 @@ fn first_jamb_in(u0: f64, (a, b): (f64, f64), width: f64) -> f64 {
     u0.clamp(a, (b - width).max(a))
 }
 
+/// An opening sliding along its wall, as it was when the slide began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Slide {
+    pub(crate) opening: OpeningId,
+    /// Its first jamb along its segment.
+    u0: f64,
+    /// The middle of its span, on the centreline.
+    at: DVec2,
+}
+
 impl Editor {
     // ----- The tool bar's settings ------------------------------------------------------------
 
@@ -255,45 +265,134 @@ impl Editor {
             .collect()
     }
 
-    /// The one opening a move of the selection moves: everything picked is its symbol (its
-    /// curves and points) or what walls make (which never moves itself), some of it its.
-    /// Such a move slides it along its wall.
+    /// The one opening a move of the selection moves: nothing else picked moves itself
+    /// ([`movable_ids`](Self::movable_ids)), and that opening's wall isn't picked. Such a move
+    /// slides it along its wall.
     pub fn opening_moved_alone(&self) -> Option<OpeningId> {
         if !self.doc.has_openings() || self.selection.is_empty() {
             return None;
         }
-        let owners = self.wall_owners();
-        let mut found = None;
-        for id in &self.selection {
-            match owners.opening(*id) {
-                Some(o) if found.is_none_or(|f| f == o) => found = Some(o),
-                Some(_) => return None,
-                None if owners.by_wall(*id) => {}
-                None => return None,
-            }
+        let picks: Vec<EntityId> = self.selection.iter().copied().collect();
+        let moved = self.movable_ids(&picks);
+        match moved.slides[..] {
+            [o] if moved.ids.is_empty() => Some(o),
+            _ => None,
         }
-        found
+    }
+
+    /// Whether an opening is picked without its wall. Such an opening doesn't copy to the
+    /// clipboard (its wall makes it), so a cut refuses it.
+    pub fn openings_picked_alone(&self) -> bool {
+        if !self.doc.has_openings() || self.selection.is_empty() {
+            return false;
+        }
+        let picks: Vec<EntityId> = self.selection.iter().copied().collect();
+        !self.movable_ids(&picks).slides.is_empty()
     }
 
     /// Slide an opening along its wall by as much of `delta` as runs along it (one undo
     /// step). Whether it moved.
     pub fn slide_opening_by(&mut self, o: OpeningId, delta: DVec2) -> bool {
-        let Some(op) = self.doc.opening(o) else {
-            return false;
-        };
-        let (Some(host), Some((u0, u1))) =
-            (self.opening_host(op.wall, op.seg), self.opening_span(o))
-        else {
-            return false;
-        };
-        let along = delta.dot(host.seg.tangent((u0 + u1) / 2.0));
         self.doc.begin();
-        if along.abs() <= drift_core::tolerance::NEAR || !self.slide_opening(o, u0 + along) {
+        if !self.slide_opening_along(o, delta) {
             self.doc.rollback();
             self.sync();
             return false;
         }
         self.commit("Move opening")
+    }
+
+    /// Slide an opening along its wall by as much of `delta` as runs along it, inside the
+    /// open transaction. Whether it moved.
+    pub(crate) fn slide_opening_along(&mut self, o: OpeningId, delta: DVec2) -> bool {
+        self.slide_start(o)
+            .is_some_and(|s| self.slide_moved(&s, delta))
+    }
+
+    /// Where an opening is as a slide of it begins.
+    pub(crate) fn slide_start(&self, o: OpeningId) -> Option<Slide> {
+        let op = self.doc.opening(o)?;
+        let host = self.opening_host(op.wall, op.seg)?;
+        let (u0, u1) = self.opening_span(o)?;
+        Some(Slide {
+            opening: o,
+            u0,
+            at: host.seg.at((u0 + u1) / 2.0),
+        })
+    }
+
+    /// Slide an opening to where a move by `offset` from where `slide` began takes it: as
+    /// far along its segment as the offset runs (round an arc, as far round), kept in the
+    /// room there is. Inside the open transaction. Whether it moved.
+    pub(crate) fn slide_moved(&mut self, slide: &Slide, offset: DVec2) -> bool {
+        let o = slide.opening;
+        let Some(op) = self.doc.opening(o).cloned() else {
+            return false;
+        };
+        let Some(host) = self.opening_host(op.wall, op.seg) else {
+            return false;
+        };
+        let along = host.seg.param(slide.at + offset) - host.seg.param(slide.at);
+        let now = self.opening_span(o).map_or(slide.u0, |(u0, _)| u0);
+        if (slide.u0 + along - now).abs() <= drift_core::tolerance::NEAR {
+            return false;
+        }
+        self.slide_opening(o, slide.u0 + along) && self.doc.opening(o) != Some(&op)
+    }
+
+    /// Slide openings to where a move by `offset` from where their slides began takes
+    /// them (see [`slide_moved`](Self::slide_moved)).
+    pub(crate) fn slide_openings(&mut self, slides: &[Slide], offset: DVec2) {
+        for s in slides {
+            self.slide_moved(s, offset);
+        }
+    }
+
+    /// Copies of openings picked without their wall, inside the open transaction: each in
+    /// its own wall, at the nearest place along its segment with room for it (a copy in
+    /// place would sit on the original), as Revit copies a door along its host. Those with
+    /// no room aren't copied, and a notice says so.
+    pub(crate) fn duplicate_openings_in(&mut self, openings: &[OpeningId]) -> Vec<OpeningId> {
+        let made: Vec<OpeningId> = openings
+            .iter()
+            .filter_map(|o| self.duplicate_opening(*o))
+            .collect();
+        let left = openings.len() - made.len();
+        if left > 0 {
+            self.out.notice = Some(if made.is_empty() {
+                "No room in the wall for a copy".into()
+            } else {
+                let plural = if left == 1 { "" } else { "s" };
+                format!(
+                    "Copied {} opening{}; no room in the wall for {left} other{plural}",
+                    made.len(),
+                    if made.len() == 1 { "" } else { "s" }
+                )
+            });
+        }
+        made
+    }
+
+    /// A copy of an opening in its own wall, at the nearest place along its segment with
+    /// room for it, inside the open transaction. None where there is no room.
+    fn duplicate_opening(&mut self, o: OpeningId) -> Option<OpeningId> {
+        let op = self.doc.opening(o).cloned()?;
+        let host = self.opening_host(op.wall, op.seg)?;
+        let (u0, u1) = self.opening_span(o)?;
+        let start = self.opening_start_near(op.wall, op.seg, (u0 + u1) / 2.0, op.width, None)?;
+        let mut copy = op.clone();
+        copy.made = Default::default();
+        copy.at = match op.at {
+            OpeningAt::From {
+                end: SegEnd::End, ..
+            } => OpeningAt::From {
+                end: SegEnd::End,
+                offset: host.seg.length() - start - op.width,
+                expr: None,
+            },
+            _ => OpeningAt::from_start(start),
+        };
+        self.doc.add_opening(copy).ok()
     }
 
     /// The opening an entity is part of (its symbol, or a jamb of its cut).

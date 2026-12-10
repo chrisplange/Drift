@@ -50,14 +50,12 @@ use drift_core::{
 use serde::{Deserialize, Serialize};
 
 mod blocks;
-#[cfg(not(feature = "demo"))]
 mod carry;
 pub mod clip;
 mod drafting;
-#[cfg(not(feature = "demo"))]
 mod layout;
-// DWG and DXF R2018 export (the writers are left out of the demo).
-#[cfg(all(feature = "dwg", not(feature = "demo")))]
+// DWG and DXF R2018 export.
+#[cfg(feature = "dwg")]
 pub mod cad;
 #[cfg(feature = "dwg")]
 pub mod dwg_import;
@@ -65,23 +63,18 @@ pub mod dxf;
 mod dxf_import;
 mod fonts;
 mod icc;
-// The writers (PDF, SVG, DXF and `.drift`) are left out of the browser demo.
 mod openings;
-#[cfg(not(feature = "demo"))]
 pub mod pdf;
 mod pdf_glyphs;
 mod pdf_image;
 pub mod pdf_import;
 mod pdf_text;
 mod preds;
-#[cfg(not(feature = "demo"))]
 pub mod profiles;
 mod sheets;
 // What the CAD writers share: layer naming, line types, text escaping.
 mod offsets;
-#[cfg(not(feature = "demo"))]
 mod style;
-#[cfg(not(feature = "demo"))]
 pub mod svg;
 pub mod svg_import;
 mod texts;
@@ -207,16 +200,13 @@ pub struct Metadata {
 /// What a file had that this build doesn't know (fields and tables from a newer Drift), kept
 /// so that [`save`] writes it back. Empty for a drawing that has none.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Carried(#[cfg(not(feature = "demo"))] Option<std::sync::Arc<carry::Kept>>);
+pub struct Carried(Option<std::sync::Arc<carry::Kept>>);
 
 impl Carried {
     /// The file had things from a newer Drift that this build doesn't know (they are kept
     /// where they can be: see [`save_checked`]).
     pub fn any(&self) -> bool {
-        #[cfg(not(feature = "demo"))]
-        return self.0.is_some();
-        #[cfg(feature = "demo")]
-        false
+        self.0.is_some()
     }
 }
 
@@ -521,7 +511,6 @@ struct RulesRecord {
 
 impl RulesRecord {
     /// Only what differs from the defaults.
-    #[cfg(not(feature = "demo"))]
     fn from_rules(rules: DrawingRules) -> Self {
         let d = DrawingRules::default();
         let differs = |a: bool, b: bool| (a != b).then_some(a);
@@ -586,7 +575,6 @@ const LENGTH_FORMATS: [(LengthFormat, &str); 7] = [
 ];
 
 impl DisplayRecord {
-    #[cfg(not(feature = "demo"))]
     /// Only the settings that differ from the defaults.
     fn from_units(u: Units) -> Self {
         fn diff<T: PartialEq>(a: T, b: T) -> Option<T> {
@@ -675,7 +663,6 @@ struct Look {
 }
 
 impl Look {
-    #[cfg(not(feature = "demo"))]
     fn of(entity: &Entity) -> Look {
         let a = entity.appearance;
         Look {
@@ -743,7 +730,6 @@ const KINDS: [(Kind, &str); 3] = [
     (Kind::Number, "number"),
 ];
 
-#[cfg(not(feature = "demo"))]
 fn kind_name(kind: Kind) -> &'static str {
     KINDS
         .iter()
@@ -759,7 +745,6 @@ fn parse_prefixed(s: &str, prefix: char) -> Result<u32, LoadError> {
         .ok_or_else(|| LoadError::BadId(s.to_owned()))
 }
 
-#[cfg(not(feature = "demo"))]
 fn constraint_record(
     id: ConstraintId,
     c: &Constraint,
@@ -1156,7 +1141,6 @@ struct PathRecord {
 }
 
 /// The figures, each with its curves, in order.
-#[cfg(not(feature = "demo"))]
 fn figure_records(doc: &Document) -> Vec<FigureRecord> {
     let mut figures: BTreeMap<drift_core::FigureId, Vec<String>> = BTreeMap::new();
     for (id, e) in doc.iter() {
@@ -1240,7 +1224,6 @@ fn take_made(
     }
 }
 
-#[cfg(not(feature = "demo"))]
 fn record(id: EntityId, entity: &Entity) -> EntityRecord {
     let style = entity.style.into();
     let id = id.to_string();
@@ -1344,13 +1327,11 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
 
 /// Serialize a document to `.drift` JSON, with what this build didn't know in the file it was
 /// read from written back (see [`save_checked`]).
-#[cfg(not(feature = "demo"))]
 pub fn save(doc: &Document, meta: &Metadata) -> String {
     save_checked(doc, meta).text
 }
 
 /// A saved drawing.
-#[cfg(not(feature = "demo"))]
 #[derive(Debug)]
 pub struct Saved {
     pub text: String,
@@ -1365,7 +1346,6 @@ pub struct Saved {
 }
 
 /// [`save`], also saying whether anything from a newer Drift had to be left out.
-#[cfg(not(feature = "demo"))]
 pub fn save_checked(doc: &Document, meta: &Metadata) -> Saved {
     let plain = write(doc, meta);
     match &meta.carried.0 {
@@ -1392,7 +1372,6 @@ pub fn save_checked(doc: &Document, meta: &Metadata) -> Saved {
 
 /// The whole file as this build writes it, in the order it is written. (`FileRecord` reads
 /// it.) Tables a drawing doesn't use are left out; `entities` and `constraints` always come.
-#[cfg(not(feature = "demo"))]
 #[derive(Serialize)]
 struct FileOut<'a> {
     format: &'static str,
@@ -1467,13 +1446,11 @@ struct FileOut<'a> {
 }
 
 /// The drawing as this build writes it, without anything carried through.
-#[cfg(not(feature = "demo"))]
 fn write(doc: &Document, meta: &Metadata) -> String {
     layout::to_file(&file_out(doc, meta))
 }
 
 /// The records of the file for `doc`.
-#[cfg(not(feature = "demo"))]
 fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
     file_out_as_read(doc, meta, &[])
 }
@@ -1481,7 +1458,6 @@ fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
 /// [`file_out`], with the sheets in `as_read` written as given instead of as `doc` has them:
 /// what this build writes for a file as it was read, before a sheet's annotations were
 /// repaired (see [`load_with_notes`]).
-#[cfg(not(feature = "demo"))]
 fn file_out_as_read<'a>(
     doc: &'a Document,
     meta: &'a Metadata,
@@ -1698,7 +1674,6 @@ fn file_out_as_read<'a>(
 }
 
 /// The drawing's [`SHAREABLE`] sections as [`save`] writes them.
-#[cfg(not(feature = "demo"))]
 fn shareable_sections(doc: &Document) -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
     if !doc.custom_patterns().is_empty() {
@@ -1745,18 +1720,15 @@ pub fn load(text: &str) -> Result<(Document, Metadata), LoadError> {
 pub fn load_with_notes(text: &str) -> Result<(Document, Metadata, Vec<String>), LoadError> {
     let value: serde_json::Value = serde_json::from_str(text)?;
     // Older files were written by strict builds, whose fields this one knows.
-    #[cfg(not(feature = "demo"))]
     let may_carry = value
         .get("version")
         .and_then(serde_json::Value::as_u64)
         .is_some_and(|v| v >= u64::from(FORMAT_VERSION));
-    #[cfg_attr(feature = "demo", allow(unused_mut, unused_variables))]
     let (mut doc, mut meta, notes, as_read) = load_value_as_read(value)?;
     // What this build writes for the file as it was read: with a sheet whose annotations
     // were repaired written as the file had it. So a repair is a change (the next save
     // writes it), not something of the file's this build doesn't know (which it would keep,
     // and repair again on every opening).
-    #[cfg(not(feature = "demo"))]
     if may_carry
         && let Some(kept) = carry::Kept::find(
             text,
@@ -4283,7 +4255,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(feature = "demo")))]
+#[cfg(test)]
 mod detail_view_tests {
     use drift_core::{Bounds, DVec2, Detail, Document, View};
 

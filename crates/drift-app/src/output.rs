@@ -1287,7 +1287,6 @@ impl CadFormat {
 
 /// The model at full size as a CAD file, in the document's units (`patterns` up to date
 /// with the document's own).
-#[cfg(not(feature = "demo"))]
 pub fn cad_file(
     ed: &mut Editor,
     patterns: &PatternLibrary,
@@ -1311,7 +1310,7 @@ pub fn cad_file(
 
 /// Model space at full size for CAD (DWG and DXF R2018), as [`model_drawing`] for DXF R12
 /// but with fills and hatches kept as areas and blocks' fills in their blocks.
-#[cfg(all(feature = "dwg", not(feature = "demo")))]
+#[cfg(feature = "dwg")]
 pub fn cad_drawing(ed: &mut Editor, patterns: &PatternLibrary, painter: &egui::Painter) -> Drawing {
     full_size(ed, patterns, painter, true)
 }
@@ -1909,7 +1908,7 @@ mod tests {
     }
 
     /// For CAD, each block definition holds its chairs, its top, then its outline.
-    #[cfg(all(feature = "dwg", not(feature = "demo")))]
+    #[cfg(feature = "dwg")]
     #[test]
     fn a_cad_block_holds_its_chairs_under_its_top() {
         for stacked in [true, false] {

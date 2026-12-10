@@ -65,10 +65,8 @@ impl Default for Updates {
         Self {
             auto_check: true,
             skipped: None,
-            // Tests never reach the network, and the browser demo never updates itself
-            // (its tests are integration tests, built without cfg(test): a check started
-            // there woke the UI at a random frame and failed `Harness::run`).
-            launched: cfg!(test) || cfg!(feature = "demo"),
+            // Tests never reach the network.
+            launched: cfg!(test),
             manual: false,
             phase: Phase::Idle,
             release: None,
@@ -277,7 +275,6 @@ impl DriftApp {
     /// Other Drift windows are open: the installer can't close them, and would give up without
     /// a word (no update, no restart). Says to close them first.
     fn other_windows_block_update(&mut self) -> bool {
-        #[cfg(not(feature = "demo"))]
         {
             let n = self.other_windows();
             if n > 0 {

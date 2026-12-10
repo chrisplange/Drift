@@ -313,7 +313,6 @@ impl DriftApp {
         } else {
             words.join("\n")
         };
-        #[cfg(not(feature = "demo"))]
         ctx.copy_text(text.clone());
         let n = copies.len();
         self.drawing.view.sheet_clipboard = Some((copies, text));
@@ -338,9 +337,9 @@ impl DriftApp {
         let now = ctx.input(|i| i.time);
         let plain = |s: &str| s.replace("\r\n", "\n");
         let held = self.drawing.view.sheet_clipboard.clone();
-        let Some((copies, _)) = held.filter(|(_, held)| {
-            cfg!(feature = "demo") || text.is_none_or(|t| plain(t) == plain(held))
-        }) else {
+        let Some((copies, _)) =
+            held.filter(|(_, held)| text.is_none_or(|t| plain(t) == plain(held)))
+        else {
             let text = "Nothing copied from a sheet to paste";
             self.set_status(text.into(), false, now);
             return;

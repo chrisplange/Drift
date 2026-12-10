@@ -173,7 +173,7 @@ impl Editor {
     /// The nearest snap point of a copy of a block within `tol` of `p`: its box's corners,
     /// edge middles and centre, its insertion point, and its curves' ends, middles and
     /// centres. Copies `exclude` names are passed over, and so is any copy whose box is
-    /// further than `tol` from `p`. Only the snap kinds turned on count: one turned off gives
+    /// further than `tol` from `p` (but for its insertion point, which can be off the box). Only the snap kinds turned on count: one turned off gives
     /// way to the next best that is on.
     pub fn block_snap(
         &self,
@@ -218,6 +218,8 @@ impl Editor {
                 || p.y < b.min.y - tol
                 || p.y > b.max.y + tol
             {
+                // (The insertion point can be off the box.)
+                offer(copy.at, SnapKind::Point);
                 continue;
             }
             // The box: corners, the middles of its sides, its centre.

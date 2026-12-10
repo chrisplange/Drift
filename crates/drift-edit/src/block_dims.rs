@@ -22,6 +22,20 @@ pub(crate) struct CopyHit {
     pub distance: f64,
 }
 
+/// The points of a copy itself that can be picked: its box's and its insertion point.
+const COPY_SPOTS: [BlockSpot; 10] = [
+    BlockSpot::Corner1,
+    BlockSpot::Corner2,
+    BlockSpot::Corner3,
+    BlockSpot::Corner4,
+    BlockSpot::Side1,
+    BlockSpot::Side2,
+    BlockSpot::Side3,
+    BlockSpot::Side4,
+    BlockSpot::BoxCentre,
+    BlockSpot::Insert,
+];
+
 /// The points of a curve that can be picked, in the curve's own coordinates (ends and
 /// centres: the handles of ellipses and Béziers aren't).
 fn spots(shape: &Shape) -> Vec<(BlockSpot, DVec2)> {
@@ -63,6 +77,9 @@ fn spots(shape: &Shape) -> Vec<(BlockSpot, DVec2)> {
 impl Editor {
     /// The geometry of a block copy within `tol` of `p` that a dimension can be on (a line's
     /// middle within `middle`): points first, then middles, then curves, the nearest of them.
+    /// A copy's box corners, box middle and insertion point count as points, and the middles
+    /// of its box's sides as middles, as snapping offers them; where one is on a point or
+    /// middle of a curve, the curve's is taken (it is what is drawn).
     /// Hidden copies, the copy being edited and, on a sheet, copies the view doesn't show are
     /// passed over; so is every copy while a group or block is open for editing (copies are
     /// outside it).
@@ -81,12 +98,14 @@ impl Editor {
             {
                 continue;
             }
+            // (The insertion point can be off the box.)
             let b = self.instance_bounds(copy);
-            if b.is_empty()
+            if (b.is_empty()
                 || p.x < b.min.x - tol
                 || p.x > b.max.x + tol
                 || p.y < b.min.y - tol
-                || p.y > b.max.y + tol
+                || p.y > b.max.y + tol)
+                && i.at.distance(p) > tol
             {
                 continue;
             }
@@ -95,21 +114,36 @@ impl Editor {
             else {
                 continue;
             };
+            let mut offer = |of, midpoint, rank, distance: f64, within: f64| {
+                if distance <= within
+                    && best
+                        .as_ref()
+                        .is_none_or(|b| (rank, distance) < (b.rank, b.distance))
+                {
+                    best = Some(CopyHit {
+                        of,
+                        midpoint,
+                        rank,
+                        distance,
+                    });
+                }
+            };
+            // (Where the curves' points and line middles are: a box point there gives way.)
+            let mut taken: Vec<DVec2> = Vec::new();
             for (k, item) in items.iter().enumerate() {
                 let curve = block.curve_id(k);
+                taken.extend(spots(&item.shape).into_iter().map(|(_, at)| i.apply(at)));
+                if let Shape::Line { a, b } = item.shape {
+                    taken.push(i.apply((a + b) * 0.5));
+                }
                 let mut offer = |spot, midpoint, rank, distance: f64, within: f64| {
-                    if distance <= within
-                        && best
-                            .as_ref()
-                            .is_none_or(|b| (rank, distance) < (b.rank, b.distance))
-                    {
-                        best = Some(CopyHit {
-                            of: BlockRef { copy, curve, spot },
-                            midpoint,
-                            rank,
-                            distance,
-                        });
-                    }
+                    offer(
+                        BlockRef { copy, curve, spot },
+                        midpoint,
+                        rank,
+                        distance,
+                        within,
+                    );
                 };
                 for (spot, at) in spots(&item.shape) {
                     offer(spot, false, 0, i.apply(at).distance(p), tol);
@@ -122,6 +156,28 @@ impl Editor {
                     let d = drift_geom::distance(&i.apply_shape(&item.shape), p);
                     offer(BlockSpot::Curve, false, 2, d, tol);
                 }
+            }
+            // A curve's point or middle in the same place (to rounding) wins.
+            for spot in COPY_SPOTS {
+                let Some(at) = self.doc.copy_point(copy, spot) else {
+                    continue;
+                };
+                let same = drift_core::tolerance::same(at.abs().max_element());
+                if taken.iter().any(|t| t.distance(at) <= same) {
+                    continue;
+                }
+                let side = matches!(
+                    spot,
+                    BlockSpot::Side1 | BlockSpot::Side2 | BlockSpot::Side3 | BlockSpot::Side4
+                );
+                let (rank, within) = if side { (1, middle) } else { (0, tol) };
+                offer(
+                    BlockRef::of_copy(copy, spot),
+                    false,
+                    rank,
+                    at.distance(p),
+                    within,
+                );
             }
         }
         best
@@ -168,8 +224,9 @@ impl Editor {
     }
 }
 
-/// A block copy's geometry, and the curve it is of as the block has it.
-type OnCopy = (BlockRef, Option<Shape>);
+/// A block copy's geometry, and the curve it is of as the block has it, or for a point of
+/// the copy itself, where it is in the block's coordinates.
+type OnCopy = (BlockRef, Option<Shape>, Option<DVec2>);
 
 /// A dimension on a block copy's geometry, taken to be put on a copy of what it is on.
 pub(crate) struct CopyDim {
@@ -201,9 +258,14 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
             ends: c
                 .entities()
                 .map(|e| {
-                    let of = doc
-                        .block_ref_of(e)
-                        .map(|r| (r, doc.block_curve(r.copy, r.curve).map(|i| i.shape)));
+                    let of = doc.block_ref_of(e).map(|r| {
+                        let local = r
+                            .spot
+                            .of_copy()
+                            .then(|| Some(doc.instance(r.copy)?.invert(doc.point(e).ok()?)))
+                            .flatten();
+                        (r, doc.block_curve(r.copy, r.curve).map(|i| i.shape), local)
+                    });
                     (e, of)
                 })
                 .collect(),
@@ -214,6 +276,32 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
             style: doc.style_override(AnnotationRef::Dimension(id)),
         })
         .collect()
+}
+
+/// The id of the point of copy `copy` itself that the point of another copy at `local` (in
+/// block coordinates) is: the insertion point is the insertion point; a box point is the
+/// one of this copy's box that is where `local` is placed now (a mirrored copy's lower left
+/// corner is its lower right one), and none if no point of its box is there (a copy turned
+/// other than by quarter turns has another box).
+fn copy_spot(
+    doc: &mut Document,
+    copy: InstanceId,
+    spot: BlockSpot,
+    local: Option<DVec2>,
+) -> Option<EntityId> {
+    let spot = if spot == BlockSpot::Insert {
+        spot
+    } else {
+        let at = doc.instance(copy)?.apply(local?);
+        let same = drift_core::tolerance::same(at.abs().max_element());
+        COPY_SPOTS.into_iter().find(|s| {
+            *s != BlockSpot::Insert
+                && doc
+                    .copy_point(copy, *s)
+                    .is_some_and(|p| p.distance(at) <= same)
+        })?
+    };
+    doc.block_ref(BlockRef::of_copy(copy, spot))
 }
 
 /// Put those of `dims` whose ends were all copied on the copies: `entity` is what an entity
@@ -234,7 +322,10 @@ pub(crate) fn add_dimensions(
                 None => entity(*e),
                 // (A block of the same name in another drawing may be drawn otherwise: only
                 // on a curve that is the same there.)
-                Some((of, shape)) => copy(of.copy).and_then(|copy| {
+                Some((of, _, local)) if of.spot.of_copy() => {
+                    copy(of.copy).and_then(|copy| copy_spot(doc, copy, of.spot, *local))
+                }
+                Some((of, shape, _)) => copy(of.copy).and_then(|copy| {
                     let there = doc.block_curve(copy, of.curve).map(|i| i.shape);
                     (there.is_some() && there == *shape)
                         .then(|| doc.block_ref(BlockRef { copy, ..*of }))
@@ -426,6 +517,312 @@ mod tests {
             assert!(ed.redo());
         }
         assert!(near(value(&ed, gap), 1000.0));
+    }
+
+    /// A lamp: a round shade of radius 20 at (50, 50) off its insertion point, so its box
+    /// runs (30, 30) to (70, 70); a copy of it at (2000, 0).
+    fn lamp(ed: &mut Editor) -> InstanceId {
+        ed.doc.begin();
+        let block = ed.doc.add_block(Block {
+            name: "Lamp".into(),
+            items: vec![item(Shape::Circle {
+                center: v(50.0, 50.0),
+                radius: 20.0,
+            })],
+            ..Default::default()
+        });
+        let copy = ed
+            .doc
+            .add_instance(Instance::new(block, v(2000.0, 0.0)))
+            .unwrap();
+        ed.commit("Lamp");
+        copy
+    }
+
+    /// The spots of copies dimension `id` is on.
+    fn spots(ed: &Editor, id: ConstraintId) -> Vec<BlockSpot> {
+        ed.doc
+            .constraint(id)
+            .unwrap()
+            .entities()
+            .filter_map(|e| ed.doc.block_ref_of(e))
+            .map(|r| r.spot)
+            .collect()
+    }
+
+    #[test]
+    fn a_copys_box_and_insertion_point_are_dimension_ends() {
+        let (mut ed, _, table, _) = setup();
+        lamp(&mut ed);
+        let entities = ed.doc.len();
+        // The lamp's insertion point to its box's lower left corner.
+        let corner = dimension(&mut ed, &[v(2000.0, 0.0), v(2030.0, 30.0), v(2100.0, 0.0)]);
+        // (The label off to the right: how far up.)
+        assert!(near(value(&ed, corner), 30.0), "{}", value(&ed, corner));
+        assert_eq!(spots(&ed, corner), [BlockSpot::Insert, BlockSpot::Corner1]);
+        assert!(ed.doc.is_driven(corner) && ed.doc.measures_block_copy(corner));
+        // The table's box middle to the middle of the lamp's box's left side.
+        let middle = dimension(
+            &mut ed,
+            &[v(1100.0, 550.0), v(2030.0, 50.0), v(1500.0, 700.0)],
+        );
+        assert_eq!(spots(&ed, middle), [BlockSpot::BoxCentre, BlockSpot::Side4]);
+        assert!(near(value(&ed, middle), 930.0), "{}", value(&ed, middle));
+        // Its upper right corner and the middle of its top.
+        let top = dimension(
+            &mut ed,
+            &[v(2070.0, 70.0), v(2050.0, 70.0), v(2060.0, 120.0)],
+        );
+        assert_eq!(spots(&ed, top), [BlockSpot::Corner3, BlockSpot::Side3]);
+        assert!(near(value(&ed, top), 20.0));
+        // Nothing but dimensions was added; each is one undo step.
+        assert_eq!(ed.doc.len(), entities);
+        assert_eq!(ed.doc.constraint_count(), 3);
+        assert!(ed.undo());
+        assert_eq!(ed.doc.constraint_count(), 2);
+        assert!(ed.redo());
+        let _ = table;
+    }
+
+    #[test]
+    fn a_curves_own_point_or_middle_wins_over_the_box_in_the_same_place() {
+        let (mut ed, _, table, _) = setup();
+        let lamp = lamp(&mut ed);
+        let at = |ed: &Editor, p| ed.copy_geometry_at(p, TOL, 4.0 * TOL).map(|h| h.of);
+        // The table's insertion point and box corner are its outline's corner.
+        let hit = at(&ed, v(1000.0, 500.0)).unwrap();
+        assert!(!hit.spot.of_copy() && hit.copy == table, "{hit:?}");
+        let hit = at(&ed, v(1200.0, 600.0)).unwrap();
+        assert!(!hit.spot.of_copy(), "{hit:?}");
+        // The middle of its box's bottom is the middle of its bottom line.
+        let hit = ed
+            .copy_geometry_at(v(1100.0, 500.0), TOL, 4.0 * TOL)
+            .unwrap();
+        assert!(hit.midpoint && hit.of.spot == BlockSpot::Curve, "{hit:?}");
+        // The lamp's box middle is its shade's centre.
+        let hit = at(&ed, v(2050.0, 50.0)).unwrap();
+        assert_eq!(hit.spot, BlockSpot::Centre);
+        // The middle of the box's bottom is on the shade: the middle before the curve.
+        assert_eq!(
+            at(&ed, v(2050.0, 30.0)),
+            Some(BlockRef::of_copy(lamp, BlockSpot::Side1))
+        );
+        // Off the table's own points, its box's middle.
+        assert_eq!(
+            at(&ed, v(1100.0, 550.0)),
+            Some(BlockRef::of_copy(table, BlockSpot::BoxCentre))
+        );
+    }
+
+    #[test]
+    fn box_dimensions_follow_the_copy_its_block_and_its_angle() {
+        let (mut ed, block, _, _) = setup();
+        let lamp = lamp(&mut ed);
+        let corner = dimension(&mut ed, &[v(2000.0, 0.0), v(2030.0, 30.0), v(2100.0, 0.0)]);
+        let set = |ed: &mut Editor, f: &dyn Fn(&mut Instance)| {
+            let mut i = *ed.doc.instance(lamp).unwrap();
+            f(&mut i);
+            ed.doc.begin();
+            ed.doc.set_instance(lamp, i).unwrap();
+            assert!(ed.commit("Change"));
+        };
+        // (How far up, as the label is to the right.)
+        set(&mut ed, &|i| i.at += v(500.0, 500.0));
+        assert!(near(value(&ed, corner), 30.0));
+        assert_eq!(
+            ed.doc.constraint(corner).unwrap().value(),
+            Some(value(&ed, corner))
+        );
+        // Twice the size: the box twice as far from the insertion point.
+        set(&mut ed, &|i| i.scale = 2.0);
+        assert!(near(value(&ed, corner), 60.0));
+        // Turned a half turn: the box is on the other side; its lower left corner is now
+        // (-140, -140) off the insertion point.
+        set(&mut ed, &|i| i.angle = 180.0);
+        assert!(near(value(&ed, corner), 140.0), "{}", value(&ed, corner));
+        assert!(ed.undo());
+        assert!(near(value(&ed, corner), 60.0));
+        // Showing another block keeps what is on the box and insertion point (the table's
+        // box: its lower left corner is the insertion point).
+        ed.selected_instances = [lamp].into();
+        ed.replace_block(block);
+        assert_eq!(ed.doc.constraint_count(), 1);
+        assert!(near(value(&ed, corner), 0.0), "{}", value(&ed, corner));
+        assert!(ed.undo());
+        assert!(near(value(&ed, corner), 60.0));
+        // Deleting the copy takes it; undo brings it back.
+        ed.selected_instances = [lamp].into();
+        ed.delete_selection();
+        assert_eq!(ed.doc.constraint_count(), 0);
+        assert!(ed.undo());
+        assert!(near(value(&ed, corner), 60.0));
+    }
+
+    #[test]
+    fn exploding_keeps_box_dimensions_on_a_drawn_point_there() {
+        let (mut ed, _, table, line) = setup();
+        // The line to the table's insertion point (its outline's corner: picked off the
+        // box by hand, as hovering takes the outline's), and to its box middle (nothing is
+        // drawn there).
+        let start = match ed.doc.get(line).unwrap().kind {
+            drift_core::EntityKind::Line { a, .. } => a,
+            _ => unreachable!(),
+        };
+        let mut put = |spot| {
+            let to = ed.doc.block_ref(BlockRef::of_copy(table, spot)).unwrap();
+            ed.doc.begin();
+            let c = ed
+                .doc
+                .add_constraint(Constraint::Distance {
+                    a: start,
+                    b: to,
+                    value: 1.0,
+                })
+                .unwrap();
+            ed.doc.set_driven(c, true).unwrap();
+            ed.commit("Dimension");
+            c
+        };
+        let insert = put(BlockSpot::Insert);
+        let middle = put(BlockSpot::BoxCentre);
+        assert!(near(value(&ed, insert), v(1000.0, 500.0).length()));
+        ed.selected_instances = [table].into();
+        ed.explode_selected();
+        // The first is on the outline's corner now; the second had nothing to go to.
+        assert!(ed.doc.constraint(middle).is_none());
+        let c = ed.doc.constraint(insert).unwrap();
+        assert!(c.entities().all(|e| ed.doc.contains(e)));
+        assert!(ed.doc.is_driven(insert));
+        assert!(near(value(&ed, insert), v(1000.0, 500.0).length()));
+        assert!(ed.undo());
+        assert!(ed.doc.measures_block_copy(middle));
+    }
+
+    /// A driven aligned distance between two points of copy `copy` itself.
+    fn between(ed: &mut Editor, copy: InstanceId, a: BlockSpot, b: BlockSpot) -> ConstraintId {
+        let a = ed.doc.block_ref(BlockRef::of_copy(copy, a)).unwrap();
+        let b = ed.doc.block_ref(BlockRef::of_copy(copy, b)).unwrap();
+        ed.doc.begin();
+        let c = ed
+            .doc
+            .add_constraint(Constraint::Distance { a, b, value: 1.0 })
+            .unwrap();
+        ed.doc.set_driven(c, true).unwrap();
+        ed.commit("Dimension");
+        c
+    }
+
+    #[test]
+    fn a_mirror_image_measures_the_image_of_the_box_point() {
+        let (mut ed, _, _, line) = setup();
+        let lamp = lamp(&mut ed);
+        // Insertion point (2000, 0) to the box's lower left corner (2030, 30).
+        let d = between(&mut ed, lamp, BlockSpot::Insert, BlockSpot::Corner1);
+        assert!(near(value(&ed, d), 30.0 * 2f64.sqrt()));
+        // Mirrored about x = 0: the image of that corner is the image box's lower right.
+        ed.mirror_with(&[], &[lamp], line, &Default::default())
+            .unwrap();
+        let new = ed
+            .doc
+            .constraints()
+            .map(|(id, _)| id)
+            .find(|id| *id != d)
+            .expect("the image's dimension");
+        assert_eq!(spots(&ed, new), [BlockSpot::Insert, BlockSpot::Corner2]);
+        assert!(
+            near(value(&ed, new), 30.0 * 2f64.sqrt()),
+            "{}",
+            value(&ed, new)
+        );
+    }
+
+    #[test]
+    fn a_turned_copy_measures_its_box_only_by_quarter_turns() {
+        let (mut ed, _, _, _) = setup();
+        let lamp = lamp(&mut ed);
+        between(&mut ed, lamp, BlockSpot::Insert, BlockSpot::Corner1);
+        // Eight about the origin: every other one a quarter turn on.
+        ed.circular_array_with(&[], &[lamp], &Default::default(), 8, v(0.0, 0.0), 360.0)
+            .unwrap();
+        let lamps = ed.doc.instance(lamp).unwrap().block;
+        let mut quarter = 0;
+        for (copy, i) in ed.doc.instances().filter(|(_, i)| i.block == lamps) {
+            let on: Vec<ConstraintId> = ed
+                .doc
+                .constraints()
+                .filter(|(_, c)| {
+                    c.entities()
+                        .any(|e| ed.doc.block_ref_of(e).is_some_and(|r| r.copy == copy))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            let turns = i.angle.rem_euclid(360.0) / 90.0;
+            if (turns - turns.round()).abs() < 1e-9 {
+                assert_eq!(on.len(), 1, "a copy at {}°", i.angle);
+                assert!(near(value(&ed, on[0]), 30.0 * 2f64.sqrt()));
+                quarter += 1;
+            } else {
+                assert!(on.is_empty(), "a copy at {}° has another box", i.angle);
+            }
+        }
+        assert!(quarter >= 2, "{quarter}");
+    }
+
+    #[test]
+    fn a_line_middle_wins_over_the_box_side_whatever_the_rounding() {
+        let (mut ed, _, table, _) = setup();
+        for (k, at) in [
+            v(1000.1, 500.3),
+            v(1234.567, -89.01),
+            v(-7.3, 0.7),
+            v(98765.4321, 1234.5678),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for angle in [0.0, 90.0, 180.0, 270.0] {
+                let mut i = *ed.doc.instance(table).unwrap();
+                i.at = at;
+                i.angle = angle;
+                ed.doc.begin();
+                ed.doc.set_instance(table, i).unwrap();
+                ed.commit("Place");
+                // Right on each side's middle as the box has it (each a side's middle).
+                for side in [
+                    BlockSpot::Side1,
+                    BlockSpot::Side2,
+                    BlockSpot::Side3,
+                    BlockSpot::Side4,
+                ] {
+                    let p = ed.doc.copy_point(table, side).unwrap();
+                    let hit = ed.copy_geometry_at(p, TOL, 4.0 * TOL).unwrap();
+                    assert!(
+                        hit.midpoint && hit.of.spot == BlockSpot::Curve,
+                        "{k} at {angle}°, {side:?}: {hit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copies_of_a_copy_take_its_box_dimensions() {
+        let (mut ed, _, _, _) = setup();
+        let lamp = lamp(&mut ed);
+        dimension(&mut ed, &[v(2000.0, 0.0), v(2070.0, 70.0), v(2100.0, 0.0)]);
+        ed.selected_instances = [lamp].into();
+        ed.duplicate_selection();
+        assert_eq!(ed.doc.constraint_count(), 2);
+        assert!(
+            ed.doc
+                .constraints()
+                .all(|(id, _)| ed.doc.is_driven(id) && near(value(&ed, id), 70.0))
+        );
+        // And into another drawing.
+        let text = ed.copy_selection().unwrap();
+        let mut other = Editor::default();
+        other.paste(&text, None).unwrap();
+        assert_eq!(other.doc.constraint_count(), 1);
     }
 
     #[test]

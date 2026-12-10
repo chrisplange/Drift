@@ -184,7 +184,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let fixes = if version >= 43 { 2 } else { 0 };
         let sides = if version >= 44 { 3 } else { 0 };
         // (From 49 two dimensions on a chair.)
-        let on_chair = if version >= 49 { 2 } else { 0 };
+        // (From 50 two more: to its box's middle and its insertion point.)
+        let on_chair = match version {
+            ..49 => 0,
+            49 => 2,
+            _ => 4,
+        };
         assert_eq!(
             doc.constraint_count(),
             CONSTRAINTS + fixes + sides + collar + on_chair,
@@ -310,7 +315,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .collect();
         assert_eq!(
             on_copies.len(),
-            if version >= 49 { 2 } else { 0 },
+            on_chair,
             "{}",
             at("dimensions on block copies")
         );
@@ -322,6 +327,23 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let now = doc.point(a).unwrap().distance(doc.point(b).unwrap());
             assert!((now - value).abs() < 1e-6, "{}", at("where the copy is"));
         }
+        // 50: two of them on the chair's box and insertion point (#485).
+        let spots: Vec<drift_core::BlockSpot> = doc
+            .constraints()
+            .flat_map(|(_, c)| c.entities())
+            .filter_map(|e| doc.block_ref_of(e))
+            .filter(|r| r.spot.of_copy())
+            .map(|r| r.spot)
+            .collect();
+        let expect = if version >= 50 {
+            vec![
+                drift_core::BlockSpot::BoxCentre,
+                drift_core::BlockSpot::Insert,
+            ]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(spots, expect, "{}", at("dimensions on a copy's box"));
         assert_eq!(
             doc.blocks().any(|(_, b)| !b.curve_ids.is_empty()),
             version >= 49,
@@ -1205,6 +1227,23 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     // (49.2, last again) A counter whose top hides the stool tucked under it.
     doc.add_block(tucked_counter());
+    // (50, last again) Dimensions from the room's first corner to the first chair's box
+    // middle and to its insertion point (#485).
+    for spot in [
+        drift_core::BlockSpot::BoxCentre,
+        drift_core::BlockSpot::Insert,
+    ] {
+        let to = doc
+            .block_ref(drift_core::BlockRef::of_copy(first, spot))
+            .expect("a point of the chair");
+        let value = distance(&doc, corner, to);
+        doc.add_constraint(Constraint::Distance {
+            a: corner,
+            b: to,
+            value,
+        })
+        .unwrap();
+    }
     doc
 }
 
@@ -1481,7 +1520,10 @@ fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
     assert!(doc.block(block).unwrap().curve_ids.is_empty());
     assert!(doc.block_refs_in_use().is_empty());
     let saved = drift_io::save(&doc, &Default::default());
-    assert!(saved.contains(r#""version": 49"#) && !saved.contains("block_points"));
+    assert!(
+        saved.contains(&format!(r#""version": {FORMAT_VERSION}"#))
+            && !saved.contains("block_points")
+    );
     let mut point = |spot| {
         let of = drift_core::BlockRef {
             copy,
@@ -1501,6 +1543,58 @@ fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
     let (again, _) = drift_io::load(&saved).unwrap();
     assert_eq!(again, doc);
     assert_eq!(again.point(b).unwrap(), DVec2::new(15.0, 5.0));
+}
+
+#[test]
+fn a_copys_own_points_need_no_curve_and_a_curves_do() {
+    let file = |points: &str| {
+        format!(
+            r#"{{
+  "format": "drift",
+  "version": 50,
+  "reader": 50,
+  "meta": {{"units":"mm"}},
+  "entities": [],
+  "blocks": [
+    {{"id":"b1","name":"Bar","items":[{{"type":"line","a":[0.0,0.0],"b":[10.0,0.0]}}]}}
+  ],
+  "instances": [
+    {{"id":"i2","block":"b1","at":[5.0,5.0]}}
+  ],
+  "block_points": [{points}]
+}}"#
+        )
+    };
+    // A box corner and the insertion point, one with a curve that is passed over.
+    let text = file(
+        r#"{"id":"e3","copy":"i2","spot":"corner3"},{"id":"e4","copy":"i2","curve":0,"spot":"insert"}"#,
+    );
+    let (mut doc, _) = drift_io::load(&text).unwrap();
+    let copy = doc.instances().next().unwrap().0;
+    let (a, b) = (EntityId(3), EntityId(4));
+    for (id, spot) in [
+        (a, drift_core::BlockSpot::Corner3),
+        (b, drift_core::BlockSpot::Insert),
+    ] {
+        assert_eq!(
+            doc.block_ref_of(id),
+            Some(drift_core::BlockRef::of_copy(copy, spot))
+        );
+    }
+    assert_eq!(doc.point(a).unwrap(), DVec2::new(15.0, 5.0));
+    assert_eq!(doc.point(b).unwrap(), DVec2::new(5.0, 5.0));
+    doc.add_constraint(Constraint::Distance { a, b, value: 10.0 })
+        .unwrap();
+    let saved = drift_io::save(&doc, &Default::default());
+    assert!(
+        saved.contains(r#"{"id":"e4","copy":"i2","spot":"insert"}"#),
+        "{saved}"
+    );
+    let (again, _) = drift_io::load(&saved).unwrap();
+    assert_eq!(again, doc);
+    // A curve's point with no curve is refused.
+    let text = file(r#"{"id":"e3","copy":"i2","spot":"start"}"#);
+    assert!(drift_io::load(&text).is_err());
 }
 
 #[test]

@@ -256,8 +256,32 @@ pub fn pieces(
         match hit {
             Some(h) => {
                 let (fk, fj) = (pieces[k].forward, pieces[j].forward);
+                // Whether both had to grow to meet: a corner that opened.
+                let opened = (h.at - end_i).dot(tangent(&pieces[k].shape, fk, true, true)) > 0.0
+                    && (start_j - h.at).dot(tangent(&pieces[j].shape, fj, false, true)) > 0.0;
                 set_piece_end(&mut pieces[k].shape, fk, true, h.at);
                 set_piece_end(&mut pieces[j].shape, fj, false, h.at);
+                // There, the offset turns as the chain does (lines grown to a mitre) or less
+                // (arcs bending the way it turns). An arc bending against the turn grown to
+                // meet turns more, then folds back into the corner as a spur: no offset.
+                if opened && !curved(&pieces[k].shape) && !curved(&pieces[j].shape) {
+                    let (next, next_forward) = chain[pieces[j].source];
+                    if let (Some(a), Some(b)) = (doc.shape(orig), doc.shape(next)) {
+                        let chain_turn = turn(
+                            tangent(&a, orig_forward, true, false),
+                            tangent(&b, next_forward, false, false),
+                        );
+                        let offset_turn = turn(
+                            tangent(&pieces[k].shape, fk, true, true),
+                            tangent(&pieces[j].shape, fj, false, true),
+                        );
+                        if offset_turn * chain_turn < 0.0
+                            || offset_turn.abs() > chain_turn.abs() + TURN_SLACK
+                        {
+                            return Err(OffsetError::TooLarge);
+                        }
+                    }
+                }
             }
             // Fitted curves can't be extended to meet: bridge the opened corner.
             None if curved(&pieces[k].shape) || curved(&pieces[j].shape) => {
@@ -415,6 +439,47 @@ pub fn side_of(doc: &Document, chain: &[(EntityId, bool)], at: DVec2) -> Side {
     } else {
         Side::Right
     }
+}
+
+/// How far a corner's turn at an opened join may exceed the chain's (radians).
+const TURN_SLACK: f64 = 1e-6;
+
+/// The signed angle from direction `a` to `b` (positive = turning left).
+fn turn(a: DVec2, b: DVec2) -> f64 {
+    a.perp_dot(b).atan2(a.dot(b))
+}
+
+/// The direction of travel at a curve's end (`last` = where travel ends). `lines_in_travel`:
+/// lines are stored in travel order (pieces) rather than as drawn (the chain's curves).
+fn tangent(shape: &Shape, forward: bool, last: bool, lines_in_travel: bool) -> DVec2 {
+    let along = match *shape {
+        Shape::Line { a, b } => {
+            if lines_in_travel || forward {
+                b - a
+            } else {
+                a - b
+            }
+        }
+        Shape::Arc { start, sweep, .. } => {
+            // Stored counter-clockwise: travel's end is the stored end when forward.
+            let at = if last == forward {
+                start + sweep
+            } else {
+                start
+            };
+            let ccw = DVec2::from_angle(at).perp();
+            if forward { ccw } else { -ccw }
+        }
+        Shape::Bezier { p } => {
+            if last {
+                p[3] - p[2]
+            } else {
+                p[1] - p[0]
+            }
+        }
+        _ => DVec2::ZERO,
+    };
+    along.normalize_or_zero()
 }
 
 /// A piece's end point in travel order (`last` = where travel ends).

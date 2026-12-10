@@ -1,6 +1,7 @@
 //! Offsets whose pieces no longer join up are refused (#597): neighbours that have passed
-//! each other, a gap left at a notch, sides of a narrow stretch offset past each other, and
-//! an arc grown round to cross its neighbour. Self-crossing sources still offset.
+//! each other, a gap left at a notch, an arc grown back into a corner as a spur, sides of a
+//! narrow stretch offset past each other, and an arc grown round to cross its neighbour.
+//! Self-crossing sources still offset.
 
 use super::*;
 
@@ -87,11 +88,31 @@ fn a_gap_left_at_a_notch_is_refused() {
         offset(&doc, first, v(-5.0, -3.0), 0.9),
         Err(OffsetError::TooLarge)
     );
-    // By 0.4 they still meet, extended, and above it by any distance.
-    for (side, d) in [(v(-5.0, -3.0), 0.4), (v(-5.0, 3.0), 3.0)] {
-        let p = offset(&doc, first, side, d).unwrap();
-        assert!(joined(&doc, first, &p), "{p:?}");
-    }
+    // Above it, by any distance, they meet.
+    let p = offset(&doc, first, v(-5.0, 3.0), 3.0).unwrap();
+    assert!(joined(&doc, first, &p), "{p:?}");
+}
+
+#[test]
+fn an_arc_grown_back_into_a_corner_as_a_spur_is_refused() {
+    let (doc, first) = bump();
+    // Under the bump by 0.4 the lines and the arc (radius 0.6) meet only grown past the
+    // corners, at (±0.45, −0.4): the arc then runs back up into each corner, a spur.
+    assert_eq!(
+        offset(&doc, first, v(-5.0, -3.0), 0.4),
+        Err(OffsetError::TooLarge)
+    );
+    // Grown to meet where the arc bends the way the corner turns, it is an offset: a
+    // segment's chord and arc, outwards.
+    let (doc, chord) = segment();
+    let p = offset(&doc, chord, v(0.0, 5.0), 1.0).unwrap();
+    assert!(joined(&doc, chord, &p), "{p:?}");
+    // And lines grown to a mitre.
+    let mut doc = Document::default();
+    let ids = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)].map(|p| doc.add_point(p));
+    let first = doc.add_line(ids[0], ids[1]).unwrap();
+    doc.add_line(ids[1], ids[2]).unwrap();
+    assert!(offset(&doc, first, v(5.0, -5.0), 2.0).is_ok());
 }
 
 #[test]

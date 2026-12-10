@@ -24,8 +24,8 @@
 //!
 //! - `ui.resize` `{width, height, x?, y?}`: the window's inner size in pixels (and its outer
 //!   position on screen in pixels). Answers at once; `ui.inspect` shows when it has applied.
-//! - `ui.inspect` `{name?, contains?, world?}`: the window (size, place on screen,
-//!   `pixels_per_point`), the canvas's rectangle, the pointer, and the widgets that have a
+//! - `ui.inspect` `{name?, contains?, world?}`: the window (size, place on screen in points
+//!   of `native_pixels_per_point`), `pixels_per_point`, the canvas's rectangle, the pointer, and the widgets that have a
 //!   name in the accessibility tree: `name` exactly, else names containing `contains`, else
 //!   all of them, each `{name, role, rect: [x, y, w, h]}`. `world` (a list of `[x, y]` drawing
 //!   points in mm) adds where each is on screen.
@@ -509,9 +509,10 @@ impl ControlPlugin {
     /// The `ui.inspect` answer, from this frame's output.
     fn inspection(ctx: &egui::Context, output: &egui::FullOutput, p: &Value) -> Value {
         let ppp = ctx.pixels_per_point();
-        let (content, inner, outer, focused) = ctx.input(|i| {
+        let (content, inner, outer, native, focused) = ctx.input(|i| {
             let v = i.viewport();
-            (i.content_rect(), v.inner_rect, v.outer_rect, i.focused)
+            let native = v.native_pixels_per_point.unwrap_or(ppp);
+            (i.content_rect(), v.inner_rect, v.outer_rect, native, i.focused)
         });
         let rect = |r: Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         let name = p["name"].as_str();
@@ -555,6 +556,7 @@ impl ControlPlugin {
                 "pixels": [(content.width() * ppp).round(), (content.height() * ppp).round()],
                 "inner": inner.map(rect),
                 "outer": outer.map(rect),
+                "native_pixels_per_point": native,
                 "focused": focused,
             },
             "canvas": canvas.as_ref().map(|m| rect(m.rect)),

@@ -273,9 +273,13 @@ pub fn pieces(
                 // (arcs bending the way it turns). An arc bending against the turn grown to
                 // meet turns more, then folds back into the corner as a spur: the corner is
                 // cut straight across instead, as for fitted curves.
+                // (A cut too short to see keeps the plain join: its spur is as small.)
                 let spur = opened
+                    && end_i.distance(start_j) > d.abs() * SPUR_KEEP
                     && !curved(&into)
                     && !curved(&out)
+                    // (Lines grown to a mitre turn exactly as the chain does.)
+                    && !(matches!(into, Shape::Line { .. }) && matches!(out, Shape::Line { .. }))
                     && match (doc.shape(orig), doc.shape(chain[pieces[j].source].0)) {
                         (Some(a), Some(b)) => {
                             let chain_turn = turn(
@@ -325,6 +329,30 @@ pub fn pieces(
     // Arcs whose ends passed each other as they moved: what is left wraps the other way
     // round its circle. And what a line or arc grew by to meet its neighbour may come no
     // nearer the chain round that corner than the distance (a true offset never does).
+    // (Only arcs, and lines next to curves, need the chain's shapes: none for a polyline.)
+    let any_curve = pieces
+        .iter()
+        .any(|p| !matches!(p.shape, Shape::Line { .. }));
+    let sources: Vec<Option<(Shape, f64)>> = chain
+        .iter()
+        .map(|(id, _)| {
+            if !any_curve {
+                return None;
+            }
+            curve_shape(doc, *id).map(|c| {
+                // How much nearer than the distance a point may sit: next to a fitted
+                // offset, its fit (where a grown neighbour meets it a little early).
+                let fit = match c {
+                    Shape::Bezier { .. } | Shape::Ellipse { .. } => {
+                        2.0 * OFFSET_FIT * c.bounds().size().max_element().max(d.abs())
+                    }
+                    _ => 0.0,
+                };
+                let slack = (d.abs() * GROWN_SLACK).max(fit) + tol_for(&c).max(tolerance::SAME);
+                (c, slack)
+            })
+        })
+        .collect();
     for piece in pieces.iter().filter(|p| !p.bridge) {
         let Some(before) = untrimmed[piece.source] else {
             continue;
@@ -343,19 +371,31 @@ pub fn pieces(
                 return Err(OffsetError::TooLarge);
             }
         }
-        let near = |p: DVec2| {
-            let n = chain.len() as isize;
-            (-1..=1).any(|step| {
+        let n = chain.len() as isize;
+        let round: Vec<&(Shape, f64)> = (-1..=1)
+            .filter_map(|step| {
                 let at = piece.source as isize + step;
                 let at = if closed { at.rem_euclid(n) } else { at };
-                (0..n).contains(&at)
-                    && curve_shape(doc, chain[at as usize].0).is_some_and(|c| {
-                        crate::distance(&c, p)
-                            < d.abs() * (1.0 - GROWN_SLACK) - tol_for(&c).max(tolerance::SAME)
-                    })
+                (0..n)
+                    .contains(&at)
+                    .then(|| sources[at as usize].as_ref())?
             })
+            .collect();
+        // (A line grown to a mitre with lines either side stays outside them all.)
+        let lines = |s: &Shape| matches!(s, Shape::Line { .. });
+        if lines(&piece.shape) && round.iter().all(|(c, _)| lines(c)) {
+            continue;
+        }
+        let grown = grown_points(&before, &piece.shape);
+        if grown.is_empty() {
+            continue;
+        }
+        let near = |p: DVec2| {
+            round
+                .iter()
+                .any(|(c, slack)| crate::distance(c, p) < d.abs() - slack)
         };
-        if grown_points(&before, &piece.shape).into_iter().any(near) {
+        if grown.into_iter().any(near) {
             return Err(OffsetError::TooLarge);
         }
     }
@@ -385,50 +425,58 @@ pub fn pieces(
 /// join.
 fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
     let n = curves.len();
-    if n < 2 {
+    let line = |i: usize| matches!(curves[i].0, Shape::Line { .. });
+    // (Up to three lines are all neighbours, and neighbouring lines never cross: see below.)
+    if n < 2 || (n <= 3 && (0..n).all(line)) {
         return false;
     }
-    let tol = curves
+    // Each curve's box with its index, swept left to right: only curves whose boxes overlap
+    // are compared.
+    let mut boxes: Vec<(DVec2, DVec2, usize)> = curves
         .iter()
-        .map(|(s, _)| tol_for(s).max(tolerance::SAME) * 10.0)
-        .fold(0.0, f64::max);
-    let boxes: Vec<(DVec2, DVec2)> = curves
-        .iter()
-        .map(|(s, _)| {
+        .enumerate()
+        .map(|(i, (s, _))| {
             let b = s.bounds();
-            (b.min - DVec2::splat(tol), b.max + DVec2::splat(tol))
+            (b.min, b.max, i)
         })
         .collect();
+    // (As `tol_for` would give for each, at their largest.)
+    let reach = boxes
+        .iter()
+        .map(|(lo, hi, _)| lo.abs().max(hi.abs()).max_element())
+        .fold(0.0, f64::max);
+    let tol = intersect::tolerance(reach).max(tolerance::SAME) * 10.0;
+    for (lo, hi, _) in &mut boxes {
+        *lo -= DVec2::splat(tol);
+        *hi += DVec2::splat(tol);
+    }
+    boxes.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x));
     let join = |i: usize| piece_end(&curves[i].0, curves[i].1, true);
-    // Swept left to right by box: only curves whose boxes overlap are compared.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|a, b| boxes[*a].0.x.total_cmp(&boxes[*b].0.x));
-    let mut active: Vec<usize> = Vec::new();
-    for &b in &order {
-        let (b0, b1) = boxes[b];
-        active.retain(|&a| boxes[a].1.x >= b0.x);
-        for &a in &active {
-            let (a0, a1) = boxes[a];
+    let mut active: Vec<(DVec2, DVec2, usize)> = Vec::new();
+    for &(b0, b1, b) in &boxes {
+        active.retain(|(_, a1, _)| a1.x >= b0.x);
+        for &(a0, a1, a) in &active {
             if a1.y < b0.y || b1.y < a0.y {
                 continue;
             }
             let (i, j) = (a.min(b), a.max(b));
+            let next = j == i + 1;
+            let closing = closed && i == 0 && j == n - 1;
+            // (Two lines meeting end to end cross nowhere else unless one folds back along
+            // the other, which the lines' own direction check refuses.)
+            if (next || closing) && line(i) && line(j) {
+                continue;
+            }
             // Where the two join, if they are neighbours.
-            let mut joins = Vec::new();
-            if j == i + 1 {
-                joins.push(join(i));
-            }
-            if closed && i == 0 && j == n - 1 {
-                joins.push(join(j));
-            }
+            let joins = [next.then(|| join(i)), closing.then(|| join(j))];
             let crossing = intersect::intersect(&curves[i].0, &curves[j].0)
                 .into_iter()
-                .any(|h| joins.iter().all(|p| h.at.distance(*p) > tol));
+                .any(|h| joins.iter().flatten().all(|p| h.at.distance(*p) > tol));
             if crossing {
                 return true;
             }
         }
-        active.push(b);
+        active.push((b0, b1, b));
     }
     false
 }
@@ -524,21 +572,30 @@ fn bridge(a: DVec2, b: DVec2, source: usize) -> OffsetPiece {
 }
 
 /// Points along what `after` (a line in travel order, or an arc) grew by beyond `before`,
-/// its untrimmed self, at either end; none where it was only trimmed.
+/// its untrimmed self, at either end, as far as it is still on `after` (its other end may
+/// have been trimmed past where this one was); none where it was only trimmed.
 fn grown_points(before: &Shape, after: &Shape) -> Vec<DVec2> {
     let mut out = Vec::new();
-    let mut sample = |from: &dyn Fn(f64) -> DVec2| {
-        out.extend((1..=GROWN_SAMPLES).map(|i| from(i as f64 / GROWN_SAMPLES as f64)));
+    // Samples of `at` over `from..to` (parameters of `after`), when that isn't empty.
+    let mut sample = |at: &dyn Fn(f64) -> DVec2, from: f64, to: f64| {
+        if to > from {
+            out.extend(
+                (1..=GROWN_SAMPLES)
+                    .map(|i| at(from + (to - from) * i as f64 / GROWN_SAMPLES as f64)),
+            );
+        }
     };
     match (*before, *after) {
         (Shape::Line { a: a0, b: b0 }, Shape::Line { a, b }) => {
-            let dir = b0 - a0;
-            if (a0 - a).dot(dir) > 0.0 {
-                sample(&|t| a0.lerp(a, t));
-            }
-            if (b - b0).dot(dir) > 0.0 {
-                sample(&|t| b0.lerp(b, t));
-            }
+            // Along the piece: 0 at `a`, its length at `b`.
+            let dir = (b - a).normalize_or_zero();
+            let len = (b - a).dot(dir);
+            let at = |u: f64| a + dir * u;
+            let (u0, u1) = ((a0 - a).dot(dir), (b0 - a).dot(dir));
+            // Grown at its start: from `a` to where it began (or its end).
+            sample(&at, 0.0, u0.min(len));
+            // Grown at its end: from where it ended (or its start) to `b`.
+            sample(&at, u1.max(0.0), len);
         }
         (
             Shape::Arc {
@@ -553,19 +610,24 @@ fn grown_points(before: &Shape, after: &Shape) -> Vec<DVec2> {
                 sweep,
             },
         ) => {
-            let at = |angle: f64| center + DVec2::from_angle(angle) * radius;
+            // Along the arc from its start, in radians.
+            let at = |u: f64| center + DVec2::from_angle(start + u) * radius;
             let (grow_start, grow_end) = (wrap(start - s0), wrap(start + sweep - (s0 + w0)));
             if grow_start < 0.0 {
-                sample(&|t| at(s0 + grow_start * t));
+                sample(&at, 0.0, (-grow_start).min(sweep));
             }
             if grow_end > 0.0 {
-                sample(&|t| at(s0 + w0 + grow_end * t));
+                sample(&at, (sweep - grow_end).max(0.0), sweep);
             }
         }
         _ => {}
     }
     out
 }
+
+/// The smallest straight cut across a spur corner, as a share of the distance: a shorter one
+/// keeps the plain join, whose spur is as small.
+const SPUR_KEEP: f64 = 1e-3;
 
 /// The signed angle from direction `a` to `b` (positive = turning left).
 fn turn(a: DVec2, b: DVec2) -> f64 {

@@ -294,3 +294,86 @@ fn a_self_crossing_source_still_offsets() {
     assert_eq!(made.len(), 4);
     assert!(joined(&doc, first, &made), "{made:?}");
 }
+
+#[test]
+fn only_what_is_still_on_a_piece_is_checked_as_grown() {
+    // A line whose start was trimmed past where it ended, and whose end grew: only the
+    // part from its new start to its new end is on it.
+    let before = Shape::Line {
+        a: v(0.0, 0.0),
+        b: v(10.0, 0.0),
+    };
+    let after = Shape::Line {
+        a: v(12.0, 0.0),
+        b: v(15.0, 0.0),
+    };
+    let grown = grown_points(&before, &after);
+    assert!(!grown.is_empty());
+    assert!(
+        grown.iter().all(|p| (12.0..=15.0).contains(&p.x)),
+        "{grown:?}"
+    );
+    // Trimmed at both ends: nothing grew.
+    let after = Shape::Line {
+        a: v(2.0, 0.0),
+        b: v(8.0, 0.0),
+    };
+    assert!(grown_points(&before, &after).is_empty());
+    // An arc trimmed at its start past where it ended, grown at its end: the same.
+    let arc = |start: f64, sweep: f64| Shape::Arc {
+        center: DVec2::ZERO,
+        radius: 1.0,
+        start,
+        sweep,
+    };
+    let grown = grown_points(&arc(0.0, 1.0), &arc(1.2, 0.5));
+    assert!(!grown.is_empty());
+    assert!(
+        grown.iter().all(|p| {
+            let a = p.y.atan2(p.x);
+            (1.2 - 1e-9..=1.7 + 1e-9).contains(&a)
+        }),
+        "{grown:?}"
+    );
+}
+
+#[test]
+fn a_line_grown_to_a_fitted_curve_is_not_refused_for_its_fit() {
+    // A line, a pen curve and a line, offset 1.928 to one side: the first line grows to meet
+    // the curve's fitted offset a hair (its fit) nearer than the distance. It is an offset.
+    let mut doc = Document::default();
+    let [a, b, c1, c2, e, f] = [
+        v(-7.703, -2.772),
+        v(0.950, -5.621),
+        v(3.217, -6.394),
+        v(5.879, -4.953),
+        v(6.473, -2.633),
+        v(12.0, 1.0),
+    ]
+    .map(|p| doc.add_point(p));
+    let first = doc.add_line(a, b).unwrap();
+    doc.add_bezier(b, c1, c2, e).unwrap();
+    doc.add_line(e, f).unwrap();
+    let (chain, closed) = chain_through(&doc, first);
+    for d in [-1.928, -1.0, -0.5, 1.928] {
+        let p = pieces(&doc, &chain, closed, d);
+        assert!(p.is_ok(), "{d}: {p:?}");
+    }
+}
+
+#[test]
+fn a_cut_too_short_to_see_keeps_the_plain_join() {
+    // A line into an arc 1e-4 rad off tangent, bending the other way, offset 1: the cut
+    // would be 1e-4 long. The two meet instead, with no extra piece.
+    let mut doc = Document::default();
+    let e = 1e-4_f64;
+    let centre = v(5.0 * e.sin(), 5.0 * e.cos());
+    let [a, b, c] = [v(-10.0, 0.0), v(0.0, 0.0), centre].map(|p| doc.add_point(p));
+    let first = doc.add_line(a, b).unwrap();
+    let end =
+        doc.add_point(centre + DVec2::from_angle(-std::f64::consts::FRAC_PI_2 - e + 1.0) * 5.0);
+    doc.add_arc(c, b, end).unwrap();
+    let p = offset(&doc, first, v(1.0, 2.0), 1.0).unwrap();
+    assert!(joined(&doc, first, &p), "{p:?}");
+    assert!(p.iter().all(|p| !p.bridge), "{p:?}");
+}

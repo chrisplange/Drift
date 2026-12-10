@@ -6,15 +6,12 @@ use drift_core::{
     PaperSize, PlacedView, Revision, Sheet, SheetColours, SheetId, TitleBlock, ViewFrame, ViewId,
     Viewport,
 };
-#[cfg(not(feature = "demo"))]
 use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
-#[cfg(not(feature = "demo"))]
 use crate::output::PdfPlacement;
 use crate::*;
 
-#[cfg(not(feature = "demo"))]
 pub(crate) const PDF_FILE: FileType = FileType {
     name: "PDF",
     extensions: &["pdf"],
@@ -23,17 +20,14 @@ pub(crate) const SVG_FILE: FileType = FileType {
     name: "SVG",
     extensions: &["svg"],
 };
-#[cfg(not(feature = "demo"))]
 pub(crate) const DXF_FILE: FileType = FileType {
     name: "DXF",
     extensions: &["dxf"],
 };
-#[cfg(not(feature = "demo"))]
 pub(crate) const DWG_FILE: FileType = FileType {
     name: "DWG",
     extensions: &["dwg"],
 };
-#[cfg(not(feature = "demo"))]
 pub(crate) const PROFILES_FILE: FileType = FileType {
     name: "Drift profiles for Blender",
     extensions: &["json"],
@@ -244,7 +238,6 @@ fn next_revision(rev: Option<&str>) -> String {
 
 /// The prompt for how to place a drawing with no sheets on a PDF or print (#245), as it was
 /// when it opened.
-#[cfg(not(feature = "demo"))]
 pub(crate) struct PlacePrompt {
     /// What it makes: a PDF to export, or one to print.
     pub(crate) kind: Output,
@@ -774,7 +767,6 @@ impl DriftApp {
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn pages(&mut self, painter: &egui::Painter) -> Vec<Drawing> {
         let doc = &self.drawing.editor.doc;
         let mut sheets: Vec<(Sheet, Vec<PlacedView>)> = doc
@@ -802,13 +794,12 @@ impl DriftApp {
         })
     }
 
-    #[cfg(all(test, not(feature = "demo")))]
+    #[cfg(test)]
     /// [`Self::placed_pdf_bytes`] with no sheets fitted to A3 (for tests).
     pub(crate) fn pdf_bytes(&mut self, painter: &egui::Painter) -> Vec<u8> {
         self.placed_pdf_bytes(painter, PdfPlacement::Fit)
     }
 
-    #[cfg(not(feature = "demo"))]
     /// The sheets chosen for the PDF and print, as a PDF. Each keeps its number in the whole
     /// set ("2 / 5"), so a reissued sheet matches the set it belongs to. A drawing with no
     /// sheets is placed as `placement` says.
@@ -844,7 +835,6 @@ impl DriftApp {
         drift_io::pdf::write(&pages, &self.file_stem())
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Export a PDF: with several sheets, first a dialog to choose which; with none, first a
     /// prompt for how to place the drawing (#245).
     pub(crate) fn export_pdf(&mut self, painter: &egui::Painter) {
@@ -855,14 +845,12 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     fn write_pdf(&mut self, painter: &egui::Painter, placement: PdfPlacement) {
         let bytes = self.placed_pdf_bytes(painter, placement);
         let name = format!("{}.pdf", self.file_stem());
         self.files.export(&name, PDF_FILE, bytes);
     }
 
-    #[cfg(not(feature = "demo"))]
     /// The current sheet as SVG.
     pub(crate) fn svg_text(&mut self, painter: &egui::Painter) -> String {
         let pages = self.pages(painter);
@@ -873,7 +861,6 @@ impl DriftApp {
         drift_io::svg::write(&pages[index.min(pages.len() - 1)])
     }
 
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn export_svg(&mut self, painter: &egui::Painter) {
         let text = self.svg_text(painter);
         let name = format!("{}.svg", self.file_stem());
@@ -882,7 +869,6 @@ impl DriftApp {
 
     /// The model at true size on a page fitted to it: the selection, or (with nothing picked)
     /// everything that prints. `None` when there is nothing to draw.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn model_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
         self.sync_patterns();
         let only = self.model_scope();
@@ -900,7 +886,6 @@ impl DriftApp {
         (!d.items.is_empty()).then_some(d)
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Export the model (or the selection) at 1 : 1 as SVG or PDF.
     pub(crate) fn export_model(&mut self, painter: &egui::Painter, pdf: bool) {
         let Some(d) = self.model_page(painter) else {
@@ -919,7 +904,7 @@ impl DriftApp {
     }
 
     /// The model as DXF R12 text (for tests).
-    #[cfg(all(test, not(feature = "demo")))]
+    #[cfg(test)]
     pub(crate) fn dxf_text(&mut self, painter: &egui::Painter) -> String {
         let bytes = self
             .cad_bytes(painter, crate::output::CadFormat::DxfR12)
@@ -928,7 +913,6 @@ impl DriftApp {
     }
 
     /// The model at full size as a CAD file (see [`crate::output::cad_file`]).
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn cad_bytes(
         &mut self,
         painter: &egui::Painter,
@@ -942,12 +926,10 @@ impl DriftApp {
     }
 
     /// Export DWG / DXF: first the dialog choosing the format.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn export_dxf(&mut self) {
         self.cad_dialog = true;
     }
 
-    #[cfg(not(feature = "demo"))]
     fn write_cad(&mut self, painter: &egui::Painter, format: crate::output::CadFormat) {
         match self.cad_bytes(painter, format) {
             Ok(bytes) => {
@@ -963,7 +945,6 @@ impl DriftApp {
     }
 
     /// The Export DWG / DXF dialog: which format, then the file.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn cad_window(&mut self, ctx: &egui::Context) {
         use crate::output::CadFormat;
         if !self.cad_dialog {
@@ -1016,7 +997,6 @@ impl DriftApp {
 
     /// With no sheets, the scale the fitted A3 sheet of a PDF or print has, as the prompt
     /// labels it: `Fit to A3 (1:5)`.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn fit_label(&self) -> String {
         let sheet = self.fresh_sheet("Sheet 1");
         let imperial = self.imperial();
@@ -1030,7 +1010,6 @@ impl DriftApp {
 
     /// Open the prompt for how to place a drawing with no sheets: the 1 : 1 page is made once
     /// here, for its size, and preselected only when it is no bigger than A0 (#245).
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn open_place_prompt(&mut self, painter: &egui::Painter, kind: Output) {
         self.sync_patterns();
         let patterns = &self.hatch_patterns;
@@ -1055,7 +1034,6 @@ impl DriftApp {
 
     /// The 1 : 1 choice's label, with its page's size in the drawing's units: `1:1 on a
     /// 130 x 90 mm page`.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn true_scale_label(&self, page: Option<DVec2>) -> String {
         let Some(p) = page else {
             return "1:1 (nothing to print)".into();
@@ -1079,7 +1057,6 @@ impl DriftApp {
 
     /// Export PDF or Print with no sheets: how to place the drawing, at 1 : 1 or fitted to a
     /// sheet (#245). Cancel exports and prints nothing.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn pdf_place_window(&mut self, ctx: &egui::Context) {
         let Some(prompt) = &self.pdf_place_dialog else {
             return;
@@ -1147,7 +1124,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Print: with several sheets, first a dialog to choose which; with none, first a prompt
     /// for how to place the drawing (#245).
     pub(crate) fn print(&mut self, painter: &egui::Painter) {
@@ -1158,7 +1134,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Choose the sheets for a PDF or print, then make it.
     pub(crate) fn output_window(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.drawing.output_dialog else {
@@ -1253,7 +1228,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     /// What a PDF or print dialog's go button does: the PDF exported, or opened to print.
     fn make_output(&mut self, ctx: &egui::Context, kind: Output, placement: PdfPlacement) {
         let painter = ctx.layer_painter(egui::LayerId::background());
@@ -1263,7 +1237,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Export one sheet as a PDF, or print it, from its right-click menu: no dialog, since the
     /// sheet is chosen.
     pub(crate) fn output_sheet(&mut self, painter: &egui::Painter, id: SheetId, kind: Output) {
@@ -1275,7 +1248,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     /// One sheet as a PDF (keeping its number in the set). The others are left out of this
     /// one only: the PDF dialog's choice stays as it was.
     pub(crate) fn sheet_pdf_bytes(&mut self, painter: &egui::Painter, id: SheetId) -> Vec<u8> {
@@ -1293,51 +1265,12 @@ impl DriftApp {
         bytes
     }
 
-    #[cfg(not(feature = "demo"))]
     /// Open the chosen sheets as a PDF in the system viewer (a browser tab on the web) to
     /// print.
     fn open_to_print(&mut self, painter: &egui::Painter, placement: PdfPlacement) {
         let bytes = self.placed_pdf_bytes(painter, placement);
         let name = format!("{}.pdf", self.file_stem());
         self.files.open_externally(&name, &bytes);
-    }
-
-    // The demo's stand-ins: a note where the desktop app writes a file.
-    #[cfg(feature = "demo")]
-    pub(crate) fn export_pdf(&mut self, _: &egui::Painter) {
-        self.not_in_demo("Exporting a PDF");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn export_svg(&mut self, _: &egui::Painter) {
-        self.not_in_demo("Exporting an SVG");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn export_dxf(&mut self) {
-        self.not_in_demo("Exporting DWG or DXF");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn export_model(&mut self, _: &egui::Painter, pdf: bool) {
-        self.not_in_demo(if pdf {
-            "Exporting a PDF"
-        } else {
-            "Exporting an SVG"
-        });
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn print(&mut self, _: &egui::Painter) {
-        self.not_in_demo("Printing");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn output_sheet(&mut self, _: &egui::Painter, _: SheetId, kind: Output) {
-        self.not_in_demo(match kind {
-            Output::Pdf => "Exporting a PDF",
-            Output::Print => "Printing",
-        });
     }
 
     /// Say what an import brought in; what it left out or changed stays up in a report.
@@ -2329,7 +2262,6 @@ impl DriftApp {
     }
 
     /// What a model export is limited to: the pick, if anything is picked.
-    #[cfg(not(feature = "demo"))]
     fn model_scope(&self) -> Option<crate::output::Scope> {
         let dimension = self.drawing.selected_constraint.filter(|id| {
             self.drawing

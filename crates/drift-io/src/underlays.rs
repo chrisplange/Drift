@@ -63,7 +63,6 @@ pub(crate) struct ImageRecord {
     png: String,
 }
 
-#[cfg(not(feature = "demo"))]
 /// A picture as a PNG.
 fn encode_png(image: &UnderlayImage) -> Vec<u8> {
     let mut out = Vec::new();
@@ -123,7 +122,6 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[cfg(not(feature = "demo"))]
 fn prim_records(prims: &[RefPrim]) -> Vec<PrimRecord> {
     prims
         .iter()
@@ -149,7 +147,6 @@ fn prim_records(prims: &[RefPrim]) -> Vec<PrimRecord> {
         .collect()
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn underlay_record(id: UnderlayId, u: &Underlay) -> UnderlayRecord {
     UnderlayRecord {
         id: id.to_string(),

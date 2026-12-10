@@ -21,7 +21,6 @@ mod colour_picker;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
 /// Detail views called out on a sheet.
-#[cfg(not(feature = "demo"))]
 mod detail_views;
 /// Screenshots for the user guide.
 mod docs;
@@ -32,12 +31,10 @@ mod fresh;
 /// The last-resort guard: a panic in a tool, a command or a file's reader (#440).
 mod guard;
 /// Aligning a hatch on a shape: handles, Pattern alignment, Align to edge, Alt-click.
-#[cfg(not(feature = "demo"))]
 mod hatch_align;
 /// One way in for drawings: Import…, its presets and dropped files.
 mod import;
 /// The Inspector's first row is the Layer, for every kind of pick (#300).
-#[cfg(not(feature = "demo"))]
 mod inspector_layer;
 /// Assignable keys and presets (#499).
 mod keymap;
@@ -59,38 +56,30 @@ mod muted_points;
 /// What new drawings start with: Preferences → New drawings use (#495).
 mod new_drawing;
 /// Notes typed live on the canvas, as in a design app (#431).
-#[cfg(not(feature = "demo"))]
 mod note_typing;
 /// Selection filters you can combine.
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.
 mod pies;
 /// The quick-constrain bar on the canvas, and the message above it.
-#[cfg(not(feature = "demo"))]
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
 mod relations_shown;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.
 mod selection_move;
 /// A filled shape as one object in the Inspector: Stroke and Fill.
-#[cfg(not(feature = "demo"))]
 mod shapes;
 /// A sheet's own notes and dimensions: placed, picked, moved, edited and deleted (#432).
-#[cfg(not(feature = "demo"))]
 mod sheet_annotations;
-#[cfg(not(feature = "demo"))]
 mod sheet_fields;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
-#[cfg(not(feature = "demo"))]
 mod shell;
 /// The regression smoke suite (`cargo test -p drift-app smoke_`): docs/regression-checklist.md.
-#[cfg(not(feature = "demo"))]
 mod smoke;
 /// Solves that ease into place, and the preference that turns it off (#514).
 mod solve_motion;
 /// Print matches the screen: one stacking order for the canvas and the exports.
-#[cfg(not(feature = "demo"))]
 mod stacking;
 /// Text sizes in in, mm or pt (#645).
 mod text_size_units;
@@ -100,7 +89,6 @@ mod types_table;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
-#[cfg(not(feature = "demo"))]
 mod walls;
 mod weld;
 

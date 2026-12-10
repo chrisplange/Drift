@@ -2167,7 +2167,7 @@ impl DriftApp {
                     ui.spacing_mut().interact_size.y = 22.0;
                     self.zoom_control(ui);
                     self.sheet_readout(ui);
-                    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+                    #[cfg(not(target_arch = "wasm32"))]
                     self.link_pill(ui);
                     if !self.drawing.editor.doc.is_empty() {
                         let analysis = self.drawing.editor.analysis();

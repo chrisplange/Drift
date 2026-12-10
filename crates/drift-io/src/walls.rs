@@ -136,7 +136,6 @@ pub(crate) struct PropertyDimRecord {
 
 // ----- Keys as strings ------------------------------------------------------------------------
 
-#[cfg(not(feature = "demo"))]
 fn station(s: Station) -> String {
     match s {
         Station::SegStart => "start".into(),
@@ -148,7 +147,6 @@ fn station(s: Station) -> String {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 fn dir(d: Dir) -> char {
     match d {
         Dir::Fwd => '>',
@@ -156,7 +154,6 @@ fn dir(d: Dir) -> char {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 fn part(p: Part) -> String {
     match p {
         Part::Left => "L".into(),
@@ -177,17 +174,14 @@ fn part(p: Part) -> String {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn face_key(k: FaceKey) -> String {
     format!("{}{}@{}", part(k.part), k.seg, station(k.from))
 }
 
-#[cfg(not(feature = "demo"))]
 fn end_key(k: EndKey) -> String {
     format!("{}.{}@{}{}", k.wall, k.seg, station(k.at), dir(k.dir))
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn corner_key(k: CornerKey) -> String {
     match k {
         CornerKey::Pair(a, b) => format!("pair:{}|{}", end_key(a), end_key(b)),
@@ -198,7 +192,6 @@ pub(crate) fn corner_key(k: CornerKey) -> String {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 fn loop_key(k: LoopKey) -> String {
     format!("{}.{}", k.outer, k.hole)
 }
@@ -353,7 +346,6 @@ fn parse_loop_key(s: &str) -> Result<LoopKey, LoadError> {
 
 // ----- Writing --------------------------------------------------------------------------------
 
-#[cfg(not(feature = "demo"))]
 fn poche_record(s: &FillStyle) -> PocheRecord {
     let mut r = PocheRecord {
         kind: "solid".into(),
@@ -379,7 +371,6 @@ fn poche_record(s: &FillStyle) -> PocheRecord {
     r
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
     let end = |e: &WallEnd| EndRecord {
         join: e.join,
@@ -438,7 +429,6 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
     }
 }
 
-#[cfg(not(feature = "demo"))]
 pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> PropertyDimRecord {
     let (of, wall, offset) = match d.target {
         PropertyRef::WallThickness(w) => ("thickness", Some(w.to_string()), None),

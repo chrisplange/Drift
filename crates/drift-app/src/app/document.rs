@@ -14,7 +14,6 @@ pub(crate) const OLDER_RULES: &str =
     "Area and fill rules taken from your settings; save to keep them in the file";
 
 /// Said before a save that would leave out things a newer Drift wrote (see `drift_io::Saved`).
-#[cfg(not(feature = "demo"))]
 pub(crate) const LOSSY_SAVE: &str = "This drawing has things from a newer Drift that this \
      version doesn't know; saving here may lose them.";
 
@@ -81,7 +80,6 @@ impl Picking {
 }
 
 /// Why a drawing holding a value that isn't a number wasn't saved.
-#[cfg(not(feature = "demo"))]
 pub(crate) fn not_saved_non_finite(id: drift_core::EntityId) -> String {
     format!(
         "Not saved: {id} has a position that isn't a number, and the file couldn't be opened \
@@ -90,11 +88,11 @@ pub(crate) fn not_saved_non_finite(id: drift_core::EntityId) -> String {
 }
 
 /// Files the system asked to open (macOS Finder), waiting for the next frame.
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static OPEN_QUEUE: std::sync::Mutex<Vec<FilePath>> = std::sync::Mutex::new(Vec::new());
 
 /// The app's context, to wake it when a file is queued.
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 /// Whether a path names a sketch (by its extension).
@@ -381,7 +379,7 @@ impl DriftApp {
                 .collect();
         }
         // This window's session file: one left behind is taken over.
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sessions) = self.session_files.dir.clone() {
             let opening = self.session_files.opening.clone();
             match app::session::Slot::claim(&sessions, opening.is_none(), opening.as_deref()) {
@@ -419,11 +417,7 @@ impl DriftApp {
                 Err(e) => log::error!("no session file ({e}): the session goes in the settings"),
             }
         }
-        // The demo starts afresh each time (and never kept a drawing to restore).
-        let Some(text) = storage
-            .get_string(KEY_DOCUMENT)
-            .filter(|t| !t.is_empty() && cfg!(not(feature = "demo")))
-        else {
+        let Some(text) = storage.get_string(KEY_DOCUMENT).filter(|t| !t.is_empty()) else {
             return;
         };
         let dirty = storage.get_string(KEY_DIRTY).as_deref() == Some("1");
@@ -501,7 +495,7 @@ impl DriftApp {
     }
 
     /// Files the system asked Drift to open while it runs (see [`crate::queue_open`]).
-    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
         let queued = std::mem::take(&mut *OPEN_QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
         for path in self.open_requested(queued) {
@@ -516,7 +510,7 @@ impl DriftApp {
     /// Open files the system asked for: the first into this window if it holds a new drawing
     /// nothing has been done to yet (and nothing is waiting to open in it). Returns the rest,
     /// to open in windows of their own; one already open here is left out.
-    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) -> Vec<FilePath> {
         let mut untouched = self.drawing.file.path.is_none()
             && self.open_path.is_none()
@@ -545,7 +539,7 @@ impl DriftApp {
     /// into this one. A sketch joins the recent files once it has been read.
     pub fn open_file(&mut self, path: FilePath) {
         // The window was opened for this file and took over its unsaved session instead.
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+        #[cfg(not(target_arch = "wasm32"))]
         if self.session_files.take_over_opening(&path) {
             return;
         }
@@ -648,7 +642,6 @@ impl DriftApp {
         }
     }
 
-    #[cfg(not(feature = "demo"))]
     fn saved(&mut self) -> drift_io::Saved {
         let mut meta = self.drawing.file.meta.clone();
         meta.generator = Some(format!("Drift {}", drift_platform::VERSION));
@@ -656,12 +649,10 @@ impl DriftApp {
         drift_io::save_checked(&self.drawing.editor.doc_as_saved(), &meta)
     }
 
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn save(&mut self) {
         self.write_file(false, false);
     }
 
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn save_as(&mut self) {
         self.write_file(true, false);
     }
@@ -669,7 +660,6 @@ impl DriftApp {
     /// Save, or Save As (`as_new`). When that would leave out things from a newer Drift that
     /// this one doesn't know (a record that held them was deleted), ask first, unless that was
     /// `confirmed`.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn write_file(&mut self, as_new: bool, confirmed: bool) {
         // A value that isn't a number would make the file unreadable: write nothing.
         if let Some(id) = self.drawing.editor.doc.first_non_finite() {
@@ -697,23 +687,7 @@ impl DriftApp {
         }
     }
 
-    #[cfg(feature = "demo")]
-    pub(crate) fn save(&mut self) {
-        self.not_in_demo("Saving");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn save_as(&mut self) {
-        self.not_in_demo("Saving");
-    }
-
-    #[cfg(feature = "demo")]
-    pub(crate) fn export_profiles(&mut self) {
-        self.not_in_demo("Exporting Blender profiles");
-    }
-
     /// The Blender profiles file's text, or `None` when no block is marked as a profile.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn profiles_text(&self) -> Option<String> {
         let blocks = self.drawing.editor.blocks_as_drawn();
         drift_io::profiles::write(
@@ -723,7 +697,6 @@ impl DriftApp {
     }
 
     /// File → Export → Blender profiles: the profiles file, wherever it's wanted.
-    #[cfg(not(feature = "demo"))]
     pub(crate) fn export_profiles(&mut self) {
         match self.profiles_text() {
             Some(text) => {
@@ -746,7 +719,7 @@ impl DriftApp {
 
     /// After saving the drawing at `path`: write its Blender profiles beside it, or delete
     /// the ones left from before when no block is a profile now. What to add to "Saved …".
-    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+    #[cfg(not(target_arch = "wasm32"))]
     fn update_profiles_beside(&self, path: &std::path::Path) -> Result<String, String> {
         use drift_io::profiles::{Updated, update_beside};
         let blocks = self.drawing.editor.blocks_as_drawn();
@@ -794,15 +767,9 @@ impl DriftApp {
             }
             _ => {}
         }
-        // A failed write is tried again on the next change, and saving reports it. The demo
-        // writes no files.
-        #[cfg(not(feature = "demo"))]
-        {
-            let blocks = self.drawing.editor.blocks_as_drawn();
-            let _ = drift_io::profiles::update_beside(path, blocks.iter().map(|(id, b)| (*id, b)));
-        }
-        #[cfg(feature = "demo")]
-        let _ = path;
+        // A failed write is tried again on the next change, and saving reports it.
+        let blocks = self.drawing.editor.blocks_as_drawn();
+        let _ = drift_io::profiles::update_beside(path, blocks.iter().map(|(id, b)| (*id, b)));
         self.drawing.live_profiles = Some((revision, now));
         None
     }
@@ -914,12 +881,12 @@ impl DriftApp {
                     }
                 }
                 FileEvent::Saved { name, path } => {
-                    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+                    #[cfg(not(target_arch = "wasm32"))]
                     let profiles = match path.as_deref().filter(|p| is_sketch_file(p)) {
                         Some(p) => self.update_profiles_beside(p),
                         None => Ok(String::new()),
                     };
-                    #[cfg(any(target_arch = "wasm32", feature = "demo"))]
+                    #[cfg(target_arch = "wasm32")]
                     let profiles: Result<String, String> = Ok(String::new());
                     match profiles {
                         Ok(more) => self.set_status(format!("Saved {name}{more}"), false, now),
@@ -934,9 +901,7 @@ impl DriftApp {
                     }
                     // What was written: edits made while Save As's picker was open stay
                     // unsaved.
-                    #[cfg_attr(feature = "demo", allow(unused_mut))]
                     let mut written = self.drawing.editor.doc.revision();
-                    #[cfg(not(feature = "demo"))]
                     if let Some((carried, revision)) = self.drawing.saving.take() {
                         // The next save compares with this file.
                         self.drawing.file.meta.carried = carried;

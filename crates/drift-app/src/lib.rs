@@ -3,8 +3,6 @@
 //! The same [`DriftApp`] runs natively and in the browser via eframe. Editing logic lives in
 //! [`editor`] and [`tools`], which don't depend on egui.
 
-// The assistant tools read and write files, so they aren't in the demo.
-#[cfg(not(feature = "demo"))]
 pub mod agent;
 #[cfg(test)]
 mod anno_scale_tests;
@@ -119,7 +117,6 @@ const EMPTY_VIEW: Bounds = Bounds {
     max: DVec2::new(100.0, 60.0),
 };
 /// What Save As writes (File → Open takes these and every importable drawing).
-#[cfg(not(feature = "demo"))]
 const DRIFT_FILE: FileType = FileType {
     name: "Drift sketch",
     extensions: &[drift_io::EXTENSION],
@@ -156,8 +153,7 @@ const MAX_RECENT: usize = 10;
 struct FileState {
     name: String,
     path: Option<FilePath>,
-    // Kept for saving, which the demo doesn't do.
-    #[cfg_attr(feature = "demo", allow(dead_code))]
+    // Kept for saving.
     meta: Metadata,
     /// Document revision at the last save or load. `None` means never saved.
     clean_revision: Option<u64>,
@@ -302,12 +298,10 @@ struct Drawing {
     live_profiles: Option<(u64, f64)>,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
-    #[cfg(not(feature = "demo"))]
     lossy_save: Option<bool>,
     /// What the drawing carries from a newer Drift once the save in progress is written, and
     /// the document revision that was written: edits made while Save As's picker was open
     /// aren't in the file, so they stay unsaved.
-    #[cfg(not(feature = "demo"))]
     saving: Option<(drift_io::Carried, u64)>,
     /// The hint that the drawing scale leaves its annotations too small to read was closed
     /// (or acted on): it isn't shown again for this drawing.
@@ -400,7 +394,6 @@ struct Drawing {
     /// Sheets left out of the PDF and print (chosen in the output dialog, for this session).
     pdf_left_out: std::collections::BTreeSet<drift_core::SheetId>,
     /// The output dialog choosing the sheets for a PDF or print, while open.
-    #[cfg(not(feature = "demo"))]
     output_dialog: Option<app::sheets_ui::Output>,
     /// The model view picked in the Views list or on the canvas (its crop shows grips).
     picked_view: Option<drift_core::ViewId>,
@@ -657,7 +650,7 @@ pub struct DriftApp {
     /// The stored session couldn't be kept as a file either: it isn't autosaved over.
     hold_session: bool,
     /// This window's autosaved session file.
-    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+    #[cfg(not(target_arch = "wasm32"))]
     session_files: app::session::SessionFiles,
     /// The start panel over an empty sketch.
     show_start: bool,
@@ -726,13 +719,10 @@ pub struct DriftApp {
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
-    #[cfg(not(feature = "demo"))]
     cad_dialog: bool,
-    #[cfg(not(feature = "demo"))]
     cad_format: output::CadFormat,
     /// Export PDF and Print with no sheets ask how to place the drawing (#245): the prompt,
     /// while open.
-    #[cfg(not(feature = "demo"))]
     pdf_place_dialog: Option<app::sheets_ui::PlacePrompt>,
     /// Show views' crops and names on the canvas (View → View crops).
     show_view_crops: bool,
@@ -806,10 +796,8 @@ pub struct DriftApp {
     updates: app::update_ui::Updates,
     /// AI assistants may edit the open drawing through the live link (a preference).
     ai_link: bool,
-    #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+    #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
-    #[cfg(feature = "demo")]
-    demo: app::demo_ui::Demo,
 }
 
 /// Start the memory guard: past a hard limit the app ends itself rather than exhaust the
@@ -827,7 +815,7 @@ pub fn install_crash_log() {
 /// Open a file the system handed the running app (macOS sends files opened from Finder as an
 /// event, not on the command line): on the next frame, into this window if it holds a new
 /// drawing nothing has been done to, else in a window of its own. Any thread.
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn queue_open(path: std::path::PathBuf) {
     log::info!("asked to open {}", path.display());
     app::document::OPEN_QUEUE
@@ -918,7 +906,7 @@ impl DriftApp {
             discard_session: false,
             unrestored: None,
             hold_session: false,
-            #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+            #[cfg(not(target_arch = "wasm32"))]
             session_files: Default::default(),
             // Tests drive the bare canvas.
             show_start: !cfg!(test),
@@ -957,11 +945,8 @@ impl DriftApp {
             status_next: None,
             status_error_next: None,
             model_annotations: true,
-            #[cfg(not(feature = "demo"))]
             cad_dialog: false,
-            #[cfg(not(feature = "demo"))]
             cad_format: Default::default(),
-            #[cfg(not(feature = "demo"))]
             pdf_place_dialog: None,
             show_view_crops: true,
             show_hidden_annotations: false,
@@ -995,10 +980,8 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             ai_link: false,
-            #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+            #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
-            #[cfg(feature = "demo")]
-            demo: Default::default(),
         };
         app.drawing.view.fit_target = Some(EMPTY_VIEW);
         log::info!("Drift {} started", drift_platform::VERSION);
@@ -1032,7 +1015,7 @@ impl DriftApp {
         // The double-click time of the tool it starts with (see `sync_double_click`).
         sync_double_click(&cc.egui_ctx, app.tool.kind());
         // Each window autosaves to a session file of its own.
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo"), not(test)))]
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         {
             app.session_files.dir = drift_platform::crash::data_dir().map(|d| d.join("sessions"));
             // A window opened for a file (double-clicked) takes over only a session of that
@@ -1057,7 +1040,6 @@ impl DriftApp {
 impl DriftApp {
     /// Keep the drawing for next time: in this window's session file, or (without one, or if
     /// it can't be written) in eframe's storage.
-    #[cfg(not(feature = "demo"))]
     fn save_document(&mut self, storage: &mut dyn eframe::Storage) {
         // (With the last edit's fills followed: what is kept is a whole drawing.)
         self.drawing.editor.settle_areas();
@@ -1110,7 +1092,6 @@ type PreviewKey = (drift_core::GroupId, Vec<(drift_core::LayerId, bool, bool)>);
 
 /// The text an autosave keeps of the drawing: mid block edit, as if it had finished, so a
 /// restored session isn't doubled (#322).
-#[cfg(not(feature = "demo"))]
 fn session_text(editor: &mut Editor, file_meta: &drift_io::Metadata) -> String {
     let mut meta = file_meta.clone();
     meta.generator = Some(format!("Drift {}", drift_platform::VERSION));
@@ -1339,14 +1320,14 @@ impl eframe::App for DriftApp {
             self.set_status(text, true, now);
         }
         self.check_memory(now);
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = app::document::WAKE.set(ctx.clone());
             self.open_queued();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.updates_tick(&ctx, now);
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+        #[cfg(not(target_arch = "wasm32"))]
         self.link_tick(&ctx, now);
         // A sketch dropped on the window opens; another drawing asks how it comes in.
         let (dropped, more) = ctx.input(|i| {
@@ -1388,8 +1369,6 @@ impl eframe::App for DriftApp {
         let frame = |x: i8, y: i8| {
             egui::Frame::side_top_panel(&style).inner_margin(egui::Margin::symmetric(x, y))
         };
-        #[cfg(feature = "demo")]
-        self.demo_banner(ui);
         // The frame: three bars of a fixed height and the rail, each pane edged by a line the
         // frame paints itself (darker than the hairlines inside a pane, which egui's own
         // separator can't be).
@@ -1492,13 +1471,11 @@ impl eframe::App for DriftApp {
         } else if self.discard_session {
             // "Don't save" on quitting: start fresh next time.
             storage.set_string(KEY_DOCUMENT, String::new());
-            #[cfg(all(not(target_arch = "wasm32"), not(feature = "demo")))]
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(slot) = &mut self.session_files.slot {
                 slot.discard();
             }
         } else {
-            // The demo keeps nothing: a drawing in the browser's storage could be read out.
-            #[cfg(not(feature = "demo"))]
             self.save_document(storage);
         }
     }

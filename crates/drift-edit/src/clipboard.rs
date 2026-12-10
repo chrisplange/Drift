@@ -536,7 +536,6 @@ impl Editor {
     }
 
     /// The selection as clipboard text (`None` with nothing to copy).
-    #[cfg(not(feature = "demo"))]
     pub fn copy_selection(&self) -> Option<String> {
         let fragment = self.copy_fragment()?;
         Some(drift_io::save(&fragment, &drift_io::Metadata::default()))
@@ -550,7 +549,7 @@ impl Editor {
     }
 
     /// Copy the selection as clipboard text and delete it.
-    #[cfg(all(test, not(feature = "demo")))]
+    #[cfg(test)]
     pub fn cut_selection(&mut self) -> Option<String> {
         let text = self.copy_selection()?;
         self.delete_selection();

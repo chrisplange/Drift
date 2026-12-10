@@ -12,6 +12,8 @@ use drift_core::{DVec2, Document, EntityId, EntityKind, Shape, Side, tolerance};
 use crate::intersect::{self, intersect_unbounded};
 use crate::offset::{OffsetError, offset_curve};
 
+#[cfg(test)]
+mod detached_tests;
 pub mod regen;
 #[cfg(test)]
 #[allow(
@@ -271,7 +273,9 @@ pub fn pieces(
                 pieces.insert(k + 1, bridge);
                 k += 1;
             }
-            None => {}
+            // Lines and arcs that no longer cross have passed each other (#597): there is
+            // no offset at this distance.
+            None => return Err(OffsetError::TooLarge),
         }
         k += 1;
     }
@@ -287,7 +291,70 @@ pub fn pieces(
             }
         }
     }
+    // Pieces that cross each other where the chain doesn't: sides of a narrow stretch
+    // offset past each other, or an arc that grew round to cross its neighbour.
+    let made: Vec<(Shape, bool)> = pieces.iter().map(|p| (p.shape, p.forward)).collect();
+    if crosses_itself(&made, closed) {
+        // (Lines in travel order, as the pieces are.)
+        let source: Option<Vec<(Shape, bool)>> = chain
+            .iter()
+            .map(|&(id, forward)| {
+                curve_shape(doc, id).map(|s| match s {
+                    Shape::Line { a, b } if !forward => (Shape::Line { a: b, b: a }, forward),
+                    _ => (s, forward),
+                })
+            })
+            .collect();
+        if !source.is_some_and(|s| crosses_itself(&s, closed)) {
+            return Err(OffsetError::TooLarge);
+        }
+    }
     Ok(pieces)
+}
+
+/// Whether curves joined end to end in travel order (each with whether it runs as stored;
+/// the last back to the first when `closed`) cross or touch anywhere but where neighbours
+/// join.
+fn crosses_itself(curves: &[(Shape, bool)], closed: bool) -> bool {
+    let n = curves.len();
+    if n < 2 {
+        return false;
+    }
+    let tol = curves
+        .iter()
+        .map(|(s, _)| tol_for(s).max(tolerance::SAME) * 10.0)
+        .fold(0.0, f64::max);
+    let boxes: Vec<(DVec2, DVec2)> = curves
+        .iter()
+        .map(|(s, _)| {
+            let b = s.bounds();
+            (b.min - DVec2::splat(tol), b.max + DVec2::splat(tol))
+        })
+        .collect();
+    let join = |i: usize| piece_end(&curves[i].0, curves[i].1, true);
+    for i in 0..n {
+        for j in i + 1..n {
+            let ((a0, a1), (b0, b1)) = (boxes[i], boxes[j]);
+            if a1.x < b0.x || b1.x < a0.x || a1.y < b0.y || b1.y < a0.y {
+                continue;
+            }
+            // Where the two join, if they are neighbours.
+            let mut joins = Vec::new();
+            if j == i + 1 {
+                joins.push(join(i));
+            }
+            if closed && i == 0 && j == n - 1 {
+                joins.push(join(j));
+            }
+            let crossing = intersect::intersect(&curves[i].0, &curves[j].0)
+                .into_iter()
+                .any(|h| joins.iter().all(|p| h.at.distance(*p) > tol));
+            if crossing {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The signed offset distance for a chain so the result lies on the side of `side`.

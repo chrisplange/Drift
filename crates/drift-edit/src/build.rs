@@ -205,8 +205,8 @@ pub(crate) struct Movable {
     pub slides: Vec<OpeningId>,
 }
 
-/// The wall segment clicked last, and its wall's centreline as it was then: the segment's
-/// number means nothing once that has changed.
+/// A wall segment clicked, and its wall's centreline as it was then: the segment's number
+/// means nothing once that has changed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SegPick {
     wall: WallId,
@@ -223,12 +223,52 @@ impl Editor {
         Some((path.closed, curves))
     }
 
+    /// Whether a remembered segment still holds: its wall is picked and its centreline hasn't
+    /// gained, lost or joined curves since.
+    fn seg_holds(&self, pick: &SegPick) -> bool {
+        self.wall_picked(pick.wall) && self.centre_chain(pick.wall).as_ref() == Some(&pick.chain)
+    }
+
     /// The picked wall's segment clicked last: what its temporary dimensions are about. None
     /// once its wall isn't picked, or its centreline gains, loses or joins curves otherwise.
     pub fn picked_seg(&self) -> Option<(WallId, u16)> {
-        let pick = self.seg_pick.as_ref()?;
-        let chain = self.centre_chain(pick.wall)?;
-        (self.wall_picked(pick.wall) && chain == pick.chain).then_some((pick.wall, pick.seg))
+        let pick = self.seg_pick.last()?;
+        self.seg_holds(pick).then_some((pick.wall, pick.seg))
+    }
+
+    /// The segment clicked of each picked wall that was picked by a click (one each, in the
+    /// order clicked): what relations and dimensions on the picks are about.
+    pub fn picked_segs(&self) -> Vec<(WallId, u16)> {
+        let holds = self.seg_pick.iter().filter(|p| self.seg_holds(p));
+        holds.map(|p| (p.wall, p.seg)).collect()
+    }
+
+    /// The centreline curve of segment `seg` of wall `w`.
+    pub fn seg_curve(&self, w: WallId, seg: u16) -> Option<EntityId> {
+        self.wall_curves(w).get(usize::from(seg)).copied()
+    }
+
+    /// The picks relations and dimensions are made on: the selection, with a wall picked by
+    /// a click on it standing for the segment clicked (as its temporary dimensions do). A
+    /// wall picked by a box, or with Select All, stays whole.
+    pub fn constraint_picks(&self) -> std::borrow::Cow<'_, BTreeSet<EntityId>> {
+        let segs = self.picked_segs();
+        if segs.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.selection);
+        }
+        let mut picks = self.selection.clone();
+        for (w, seg) in segs {
+            // (A segment hidden or locked isn't picked: its wall stays whole.)
+            let Some(keep) = self.seg_curve(w, seg).filter(|c| picks.contains(c)) else {
+                continue;
+            };
+            for c in self.wall_curves(w) {
+                if c != keep {
+                    picks.remove(&c);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(picks)
     }
 
     /// Whether the whole wall is picked: every curve of its centreline that can be (a hidden
@@ -241,33 +281,48 @@ impl Editor {
         can.peek().is_some() && can.all(|c| self.selection.contains(&c))
     }
 
-    /// Remember the segment of `wall` nearest `p`, clicked in its poché.
-    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2) {
+    /// Remember the segment of `wall` nearest `p`, clicked in its poché (with `add`, as well
+    /// as the other walls' segments: a Shift or Ctrl click).
+    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2, add: bool) {
         let near = self
             .doc
             .wall(wall)
             .and_then(|w| nearest_seg(&self.doc, w, p));
-        self.set_picked_seg(near.map(|(_, seg)| BuildHit::Wall {
+        let hit = near.map(|(_, seg)| BuildHit::Wall {
             wall,
             seg,
             part: WallPart::Poche,
-        }));
+        });
+        if add {
+            self.add_picked_seg(hit);
+        } else {
+            self.set_picked_seg(hit);
+        }
     }
 
-    /// Remember the segment a click on a wall was on (an opening's or None clears it).
+    /// Remember only the segment a click on a wall was on (an opening's or None forgets
+    /// them all).
     pub(crate) fn set_picked_seg(&mut self, hit: Option<BuildHit>) {
-        self.seg_pick = match hit {
-            Some(BuildHit::Wall { wall, seg, .. }) => self
-                .centre_chain(wall)
-                .map(|chain| SegPick { wall, seg, chain }),
-            _ => None,
-        };
+        self.seg_pick.clear();
+        self.add_picked_seg(hit);
     }
 
-    /// Forget the segment clicked last for good once it no longer holds.
+    /// Remember the segment a Shift or Ctrl click on a wall was on, in place of its wall's
+    /// earlier one and with the other walls' (anything else changes nothing).
+    pub(crate) fn add_picked_seg(&mut self, hit: Option<BuildHit>) {
+        if let Some(BuildHit::Wall { wall, seg, .. }) = hit
+            && let Some(chain) = self.centre_chain(wall)
+        {
+            self.seg_pick.retain(|p| p.wall != wall);
+            self.seg_pick.push(SegPick { wall, seg, chain });
+        }
+    }
+
+    /// Forget for good the segments clicked that no longer hold.
     pub(crate) fn drop_stale_seg(&mut self) {
-        if self.seg_pick.is_some() && self.picked_seg().is_none() {
-            self.seg_pick = None;
+        if self.seg_pick.iter().any(|p| !self.seg_holds(p)) {
+            let picks = std::mem::take(&mut self.seg_pick);
+            self.seg_pick = picks.into_iter().filter(|p| self.seg_holds(p)).collect();
         }
     }
 

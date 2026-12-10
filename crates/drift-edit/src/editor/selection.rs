@@ -464,6 +464,7 @@ impl Editor {
         if chain.is_empty() {
             return 0;
         }
+        self.seg_pick.clear();
         // Within an open group, stay inside it.
         if let Some(g) = self.open_group.and_then(|g| self.doc.group(g)) {
             chain.retain(|id| g.members.contains(id));
@@ -875,6 +876,8 @@ impl Editor {
     pub fn select_all(&mut self) {
         let scoped = self.edit_scope().is_some();
         let filter = self.prefs.pick_filter;
+        // (Walls picked this way stay whole: no segment was clicked.)
+        self.seg_pick.clear();
         let shown = |doc: &drift_core::Document, layer: drift_core::LayerId| {
             doc.layer(layer).is_some_and(|l| l.visible && !l.locked)
         };

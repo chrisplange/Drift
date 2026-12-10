@@ -1006,7 +1006,12 @@ fn push_recorded(
     d: &mut Drawing,
 ) {
     let pen = Pen::new(THIN);
+    let paper_pen = Pen {
+        color: drift_core::Rgb([255, 255, 255]),
+        ..pen
+    };
     for r in recorded {
+        let paper_text = matches!(r, Recorded::Text { paper: true, .. });
         let prim = match r {
             Recorded::Line(points, _) => {
                 let points: Vec<DVec2> = points.into_iter().map(to_page).collect();
@@ -1057,6 +1062,7 @@ fn push_recorded(
                 text,
                 bold,
                 italic,
+                paper: _,
             } => Prim::Text {
                 at: to_page(baseline),
                 height: len(size) * drift_draft::font::cap_ratio(),
@@ -1074,6 +1080,8 @@ fn push_recorded(
         };
         // (Nothing that isn't a number reaches a page: a place too far off to draw exactly
         // is left out rather than written as `inf` or `NaN`.)
+        // Text cut out of a solid mark is written in the paper's colour.
+        let pen = if paper_text { paper_pen } else { pen };
         if prim_is_finite(&prim) {
             d.items.push(item(ANNOTATION_LAYER, pen, prim, clip));
         }
@@ -2578,5 +2586,55 @@ mod tests {
             ),
             (1, 2, 1)
         );
+    }
+
+    /// A solid flag prints as one filled teardrop with its label and sheet in the paper's
+    /// colour (white) over it; a ring's text prints in ink, over paper inside the ring.
+    #[test]
+    fn mark_styles_print_their_text_in_ink_or_cut_out() {
+        for style in drift_core::MarkStyle::ALL {
+            let mut doc = Document::new();
+            doc.set_draft_style(drift_core::DraftStyle {
+                mark: style,
+                ..drift_core::DraftStyle::default()
+            });
+            doc.add_annotation(drift_core::Annotation::Elevation {
+                at: DVec2::ZERO,
+                angle: 30.0,
+                label: "1".into(),
+                sheet: "A-401".into(),
+                view: None,
+            })
+            .unwrap();
+            let mut ed = Editor::new(doc);
+            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, true);
+            let texts: Vec<(&str, drift_core::Rgb)> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { text, .. } => Some((text.as_str(), i.pen.color)),
+                    _ => None,
+                })
+                .collect();
+            let ink = if style == drift_core::MarkStyle::Solid {
+                drift_core::Rgb([255, 255, 255])
+            } else {
+                Pen::BLACK
+            };
+            assert_eq!(texts, vec![("1", ink), ("A-401", ink)], "{style:?}");
+            // The label is bold, the sheet regular.
+            let bold: Vec<bool> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { style, .. } => Some(style.bold),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bold, vec![true, false], "{style:?}");
+            // A ring has paper inside it; the solid teardrop has none.
+            let masks = paper_patches(&d.items).len();
+            assert_eq!(masks, usize::from(style != drift_core::MarkStyle::Solid));
+        }
     }
 }

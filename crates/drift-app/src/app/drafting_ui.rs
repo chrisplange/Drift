@@ -3,7 +3,8 @@
 //! dimensions and annotations set their own style over the drawing's.
 
 use drift_core::{
-    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, Standard, StyleOverride, Tolerance,
+    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MarkStyle, Standard, StyleOverride,
+    Tolerance,
 };
 
 use crate::*;
@@ -79,6 +80,28 @@ impl DriftApp {
         theme::row(ui, "Arrow size", |ui| {
             mm_field(ui, &mut style.arrow_size, 0.5..=20.0);
         });
+        theme::row(ui, "Marks", |ui| {
+            let paper = ui.visuals().window_fill;
+            egui::ComboBox::from_id_salt("mark_style")
+                .icon(crate::theme::combo_icon)
+                .selected_text(style.mark.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for m in MarkStyle::ALL {
+                        ui.horizontal(|ui| {
+                            crate::flags::preview(ui, m, paper);
+                            ui.selectable_value(&mut style.mark, m, m.label())
+                        })
+                        .inner
+                        .on_hover_text(m.description());
+                    }
+                });
+        })
+        .response
+        .on_hover_text(
+            "How section and elevation marks are drawn: a ring with a solid pointer, one \
+             solid teardrop with the text cut out, or a ring with the sheet beside it",
+        );
         theme::row(ui, "Ext. gap", |ui| {
             mm_field(ui, &mut style.extension_gap, 0.0..=10.0);
         })

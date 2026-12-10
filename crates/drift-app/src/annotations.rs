@@ -1004,7 +1004,35 @@ impl Pen for ZoomPen<'_> {
         angle: f32,
         color: Color32,
     ) {
-        match self.shown_text(top_left, &galley, angle) {
+        self.zoomed_text(top_left, &galley, angle, color, false);
+    }
+
+    fn paper_text(
+        &self,
+        top_left: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        angle: f32,
+        paper: Color32,
+    ) {
+        self.zoomed_text(top_left, &galley, angle, paper, true);
+    }
+
+    fn highlight(&self, rect: Rect, color: Color32) {
+        self.inner.highlight(self.zoom.rect(rect), color);
+    }
+}
+
+impl ZoomPen<'_> {
+    /// Text taken through the zoom (see [`Pen::text`]), in the paper's colour if `paper`.
+    fn zoomed_text(
+        &self,
+        top_left: Pos2,
+        galley: &std::sync::Arc<egui::Galley>,
+        angle: f32,
+        color: Color32,
+        paper: bool,
+    ) {
+        match self.shown_text(top_left, galley, angle) {
             ShownText::Set(set) => {
                 // On the baseline it prints on (the screen's raster rounds differently from
                 // the page's, and its font may stand a little taller).
@@ -1015,7 +1043,7 @@ impl Pen for ZoomPen<'_> {
                     })
                 };
                 let rot = egui::emath::Rot2::from_angle(angle);
-                let at = self.zoom.p(top_left) + rot * (self.zoom.v(base(&galley)) - base(&set));
+                let at = self.zoom.p(top_left) + rot * (self.zoom.v(base(galley)) - base(&set));
                 // Past the top of the raster ladder a bitmap would only be stretched: set
                 // the letters as filled outlines instead, sharp at any size.
                 let shown = set
@@ -1026,7 +1054,11 @@ impl Pen for ZoomPen<'_> {
                 if shown > LADDER_MAX_PT && self.inner.outlined_text(at, &set, angle, color) {
                     return;
                 }
-                self.inner.text(at, set, angle, color);
+                if paper {
+                    self.inner.paper_text(at, set, angle, color);
+                } else {
+                    self.inner.text(at, set, angle, color);
+                }
             }
             ShownText::Greeked(bars) => {
                 let faint = color.gamma_multiply(0.35);
@@ -1035,10 +1067,6 @@ impl Pen for ZoomPen<'_> {
                 }
             }
         }
-    }
-
-    fn highlight(&self, rect: Rect, color: Color32) {
-        self.inner.highlight(self.zoom.rect(rect), color);
     }
 }
 
@@ -1444,6 +1472,18 @@ pub trait Pen {
         angle: f32,
         color: Color32,
     );
+    /// Text in the paper's colour (`paper`), cut out of a solid shape drawn under it: as
+    /// [`Pen::text`] on screen; a recorder marks it so the page writes it in its paper's
+    /// colour.
+    fn paper_text(
+        &self,
+        top_left: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        angle: f32,
+        paper: Color32,
+    ) {
+        self.text(top_left, galley, angle, paper);
+    }
     /// A picked or hovered outline (screen only).
     fn highlight(&self, rect: Rect, color: Color32);
     /// Large text as filled glyph outlines (see [`outline_text`]). `false` where this pen
@@ -1525,6 +1565,8 @@ pub enum Recorded {
         text: String,
         bold: bool,
         italic: bool,
+        /// In the paper's colour, cut out of a solid shape under it.
+        paper: bool,
     },
 }
 
@@ -1577,6 +1619,25 @@ impl Pen for Recorder<'_> {
         angle: f32,
         _color: Color32,
     ) {
+        self.record_text(top_left, &galley, angle, false);
+    }
+
+    fn paper_text(
+        &self,
+        top_left: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        angle: f32,
+        _paper: Color32,
+    ) {
+        self.record_text(top_left, &galley, angle, true);
+    }
+
+    fn highlight(&self, _rect: Rect, _color: Color32) {}
+}
+
+impl Recorder<'_> {
+    /// Keep text, one [`Recorded::Text`] per line.
+    fn record_text(&self, top_left: Pos2, galley: &egui::Galley, angle: f32, paper: bool) {
         let format = galley.job.sections.first().map(|s| &s.format);
         let size = format.map_or(12.0, |f| f.font_id.size);
         let bold = format.is_some_and(|f| crate::fonts::is_bold(&f.font_id.family));
@@ -1596,11 +1657,10 @@ impl Pen for Recorder<'_> {
                 text,
                 bold,
                 italic,
+                paper,
             });
         }
     }
-
-    fn highlight(&self, _rect: Rect, _color: Color32) {}
 }
 
 /// Draw a label laid out by [`label_galleys`], centred at `center` and rotated by `angle`.

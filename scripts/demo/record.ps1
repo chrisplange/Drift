@@ -31,7 +31,7 @@ What it writes, in -Out\<story>\:
   start.txt    when the recording's first frame was taken (wall-clock seconds)
   ffmpeg.log, drift.log
 
-Needs ffmpeg (with gdigrab, or ddagrab with -Capture ddagrab) and Python 3 on the PATH.
+Needs ffmpeg 7.0+ (with gdigrab, or ddagrab with -Capture ddagrab) and Python 3 on the PATH.
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$Story,
@@ -110,7 +110,7 @@ function Finish-Take {
             "[v1][1:v]overlay@cur=x=$($cursor[0]):y=$($cursor[1]):shortest=1,sendcmd=f=cursor.cmd[v]"
         [IO.File]::WriteAllText((Join-Path $take "overlay.graph"), $graph)
         ffmpeg -hide_banner -loglevel error -y -i raw.mp4 -loop 1 -i cursor.png -loop 1 -i ripple.png `
-            -filter_complex_script overlay.graph -map "[v]" `
+            -/filter_complex overlay.graph -map "[v]" `
             -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart real-time.mp4
         if ($LASTEXITCODE -ne 0) { throw "ffmpeg couldn't draw the overlays" }
         python (Join-Path $here "trim_idle.py") real-time.mp4 "$name.mp4" --rate $Rate

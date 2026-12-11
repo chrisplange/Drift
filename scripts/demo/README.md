@@ -12,7 +12,7 @@ data, so your own Drift and its session are never touched.
 scripts\demo\record.ps1 scripts\demo\stories\room.json
 ```
 
-Needs ffmpeg (`winget install Gyan.FFmpeg`) and Python 3 on the PATH, and builds
+Needs ffmpeg 7.0 or later (`winget install Gyan.FFmpeg`) and Python 3 on the PATH, and builds
 `target\release\drift.exe` if it isn't there (`-Drift` picks another). The take goes to
 `target\demo\<story>\`.
 

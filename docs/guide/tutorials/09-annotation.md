@@ -80,7 +80,8 @@ To mark several circles at once, pick them with **Select** and click **Add 4 cen
 ![A section mark (A) across the plate and an elevation mark (1), with the elevation's Inspector](../images/annotate-marks.png)
 
 Pick a mark to edit it in the **Inspector**: its **Label**, **On sheet** (the sheet it's
-drawn on, shown in the lower half of the flag, such as `A-201`), and which way it looks
+drawn on, shown under the label, such as `A-201`, or beside the flag in the **Ring with
+caption** style; see [The drafting style](#the-drafting-style)), and which way it looks
 (a section's **Direction** has **Flip**, to look the other way, and **Swap ends**; an
 elevation's **Facing** has an angle and →, ↑, ←, ↓ buttons). Drag a mark to move it whole.
 
@@ -189,6 +190,12 @@ settings… → Drafting**:
 - Text height, **Arrows** (closed, open, tick, dot) and **Arrow size**, extension line gap
   and overshoot (**Ext. gap**, **Ext. past**), leading and trailing **Zeros**, and
   **Dual units**.
+- **Marks**, how section and elevation marks are drawn: **Teardrop ring** (a ring with a
+  solid pointer, the label over a short rule and the sheet under it), **Solid teardrop**
+  (one solid shape with the label and sheet cut out of it; the default) or **Ring with
+  caption** (the label alone in the ring, the sheet written beside it). Every mark in the
+  drawing follows, on the canvas, on sheets and in exports. (DXF and DWG have no paper
+  to cut text out of, so a solid teardrop is written there as a teardrop ring.)
 - **Colour** on the canvas (paper output isn't affected), and a **Font** for all
   annotation and title-block text. A font you pick is kept inside the drawing, where its
   licence allows, so it looks the same on another computer and in PDFs.

@@ -3,7 +3,8 @@
 //! dimensions and annotations set their own style over the drawing's.
 
 use drift_core::{
-    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, Standard, StyleOverride, Tolerance,
+    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MarkStyle, Standard, StyleOverride,
+    Tolerance,
 };
 
 use crate::*;
@@ -22,6 +23,19 @@ fn mm_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<
     .changed()
 }
 
+/// `style` under a new dimension `standard`: the standard's preset, keeping what belongs to
+/// the drawing rather than to the standard (its scale, alternate units, colour and mark
+/// style).
+fn restandard(style: DraftStyle, standard: Standard) -> DraftStyle {
+    DraftStyle {
+        scale: style.scale,
+        alt_units: style.alt_units,
+        color: style.color,
+        mark: style.mark,
+        ..DraftStyle::preset(standard)
+    }
+}
+
 impl DriftApp {
     /// Preferences' Drafting section: the drawing's dimension standard and its settings.
     pub(crate) fn drafting_section(&mut self, ui: &mut egui::Ui) {
@@ -34,13 +48,7 @@ impl DriftApp {
             &[(Standard::Iso, "ISO 129"), (Standard::Asme, "ASME Y14.5")],
         ) && standard != style.standard
         {
-            // A new preset, keeping the drawing's scale and alternate units.
-            style = DraftStyle {
-                scale: style.scale,
-                alt_units: style.alt_units,
-                color: style.color,
-                ..DraftStyle::preset(standard)
-            };
+            style = restandard(style, standard);
         }
         ui.add_space(4.0);
         let imperial = self.imperial();
@@ -79,6 +87,28 @@ impl DriftApp {
         theme::row(ui, "Arrow size", |ui| {
             mm_field(ui, &mut style.arrow_size, 0.5..=20.0);
         });
+        theme::row(ui, "Marks", |ui| {
+            let paper = ui.visuals().window_fill;
+            egui::ComboBox::from_id_salt("mark_style")
+                .icon(crate::theme::combo_icon)
+                .selected_text(style.mark.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for m in MarkStyle::ALL {
+                        ui.horizontal(|ui| {
+                            crate::flags::preview(ui, m, paper);
+                            ui.selectable_value(&mut style.mark, m, m.label())
+                        })
+                        .inner
+                        .on_hover_text(m.description());
+                    }
+                });
+        })
+        .response
+        .on_hover_text(
+            "How section and elevation marks are drawn: a ring with a solid pointer, one \
+             solid teardrop with the text cut out, or a ring with the sheet beside it",
+        );
         theme::row(ui, "Ext. gap", |ui| {
             mm_field(ui, &mut style.extension_gap, 0.0..=10.0);
         })
@@ -679,6 +709,31 @@ impl DriftApp {
         }
         if open_settings {
             self.show_drawing_settings = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Switching ISO 129 / ASME Y14.5 takes the standard's preset but keeps the drawing's
+    /// own choices, the mark style among them.
+    #[test]
+    fn a_new_standard_keeps_the_drawings_own_settings() {
+        for mark in MarkStyle::ALL {
+            let style = DraftStyle {
+                scale: 20.0,
+                color: Some(drift_core::Rgb([10, 20, 30])),
+                mark,
+                ..DraftStyle::preset(Standard::Iso)
+            };
+            let asme = restandard(style, Standard::Asme);
+            assert_eq!(asme.standard, Standard::Asme);
+            assert_eq!(asme.mark, mark);
+            assert_eq!(asme.scale, 20.0);
+            assert_eq!(asme.color, style.color);
+            assert_eq!(restandard(asme, Standard::Iso).mark, mark);
         }
     }
 }

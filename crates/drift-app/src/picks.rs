@@ -110,12 +110,12 @@ pub(crate) fn note_in_box(l: &NoteLayout, r: Rect, crossing: bool) -> bool {
     for m in &l.marks {
         match m {
             Mark::Stroke(points) => pieces.push(Piece::Line(points.clone())),
-            Mark::Solid(points) | Mark::Blank(points) => {
+            Mark::Solid(points) | Mark::Band { outer: points, .. } => {
                 let mut ring = points.clone();
                 ring.extend(points.first().copied());
                 pieces.push(Piece::Line(ring));
             }
-            Mark::Text(t, _) => pieces.push(Piece::Rect(t.rect)),
+            Mark::Text(t, _) | Mark::PaperText(t, _) => pieces.push(Piece::Rect(t.rect)),
         }
     }
     in_box(&pieces, r, crossing)

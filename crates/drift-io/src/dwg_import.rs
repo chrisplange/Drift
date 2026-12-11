@@ -39,9 +39,20 @@ fn release(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// The most a DWG read may decompress, in bytes. Sections of 2004-and-later files are
+/// compressed and say how large they unpack to; a damaged or hostile file can claim far more
+/// than any real drawing, and acadrust then fails the read instead of reserving it. Real
+/// drawings unpack to a few times their file size, so this leaves room for a very large one.
+const MAX_DECOMPRESSED_BYTES: usize = 1 << 30;
+
 /// The drawing in a DWG file as ASCII DXF text. A file acadrust can't read whole is read
 /// again leniently, skipping what is damaged; the second value says so.
 pub fn to_dxf(bytes: &[u8]) -> Result<(String, bool), String> {
+    to_dxf_within(bytes, MAX_DECOMPRESSED_BYTES)
+}
+
+/// [`to_dxf`], decompressing at most `budget` bytes.
+fn to_dxf_within(bytes: &[u8], budget: usize) -> Result<(String, bool), String> {
     if !is_dwg(bytes) {
         return Err("not a DWG file".into());
     }
@@ -51,17 +62,22 @@ pub fn to_dxf(bytes: &[u8]) -> Result<(String, bool), String> {
             "this DWG version ({code}) isn't one Drift can read"
         ));
     };
-    let strict = unwinding(|| DwgReader::from_stream(Cursor::new(bytes)).read())
+    let read = |options: DwgReadOptions| {
+        unwinding(|| {
+            DwgReader::from_stream_with_options(
+                Cursor::new(bytes),
+                options.with_max_decompressed_bytes(budget),
+            )
+            .read()
+        })
+    };
+    let strict = read(DwgReadOptions::default())
         .map_err(|panic| format!("the reader failed: {panic}"))
         .and_then(|read| read.map_err(|e| e.to_string()));
     let (doc, partial) = match strict {
         Ok(doc) => (doc, false),
         Err(first) => {
-            let lenient = unwinding(|| {
-                DwgReader::from_stream_with_options(Cursor::new(bytes), DwgReadOptions::failsafe())
-                    .read()
-            });
-            match lenient {
+            match read(DwgReadOptions::failsafe()) {
                 // Something must have survived for the lenient read to count.
                 Ok(Ok(doc)) if doc.entities().next().is_some() => (doc, true),
                 _ => {
@@ -180,6 +196,17 @@ mod tests {
                 "{version:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_read_past_its_budget_fails_cleanly() {
+        let bytes = dwg(DxfVersion::AC1018);
+        assert!(to_dxf_within(&bytes, MAX_DECOMPRESSED_BYTES).is_ok());
+        let err = to_dxf_within(&bytes, 64).unwrap_err();
+        assert!(
+            err.contains("could not read this AutoCAD 2004 drawing"),
+            "{err}"
+        );
     }
 
     #[test]

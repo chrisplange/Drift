@@ -1936,7 +1936,9 @@ fn perf_relation_options_large_pick() {
 
 /// A drag's first frame (its parts found) where many small parts solve, on a drawing with a
 /// locked layer and a wall: the locked geometry and what the walls made are found once for
-/// the drag, not once per part (each finding walks the whole drawing).
+/// the drag, not once per part (each finding walks the whole drawing), and each part's solve
+/// looks for its locked geometry and the walls' corners among its own entities alone (#373:
+/// 3.5 s a frame before, each solve walking the drawing twice).
 #[test]
 #[ignore = "torture test: run with --release --ignored --nocapture"]
 fn perf_drag_many_solving_parts() {
@@ -1993,15 +1995,14 @@ fn perf_drag_many_solving_parts() {
         .flat_map(drift_solver::Param::point)
         .collect();
     println!();
-    report(
-        "first drag frame, 2,000 solving parts",
-        time(5, |_| {
-            ed.doc.begin();
-            assert!(ed.drag(&picked, v(0.5, 0.25), &dragged));
-            ed.doc.rollback();
-            ed.sync();
-        }),
-    );
+    let took = time(5, |_| {
+        ed.doc.begin();
+        assert!(ed.drag(&picked, v(0.5, 0.25), &dragged));
+        ed.doc.rollback();
+        ed.sync();
+    });
+    report("first drag frame, 2,000 solving parts", took);
+    assert!(took.2 < 500.0, "a first frame took {:.0} ms", took.2);
 }
 
 /// The Select tool moving picked curves of the 10,000-curve sketch, as the canvas drives it

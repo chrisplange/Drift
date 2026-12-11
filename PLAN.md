@@ -29,8 +29,8 @@ Project name: **Drift**. Crates use the `drift-` prefix, and documents use the `
 - **Full 2D toolset.** Covers everything you'd expect in a CAD sketch environment (see [FEATURES.md](FEATURES.md)).
 
 - **Cross-platform.** One codebase runs natively on Windows, macOS and Linux and in the
-  browser (WASM + WebGPU). The web build is a demo and trial.
-- **A paid product.** Closed source under an end-user licence (see §2.1).
+  browser (WASM + WebGPU). The web build is the full app, without the AI link.
+- **Open source.** Free software under GPL-3.0-or-later (see §2.1).
 
 **What Drift is for** (this drives prioritisation)
 Rapid, precise 2D drawing of all kinds: details, profiles, plans, elevations and diagrams.

@@ -543,42 +543,89 @@ impl Editor {
                 self.commit("Resize");
             }
             TempMove::Shift { curve, dir } => {
-                self.doc.begin();
-                let dragged: Vec<Param> = self
-                    .doc
-                    .defining_points([curve])
-                    .iter()
-                    .copied()
-                    .flat_map(Param::point)
+                // The geometry it is measured from stays where it is (#673): held there, the
+                // move is the picked side's alone. Else the solve shares each step between
+                // the two sides (a picked line tangent to an arc concentric with one tangent
+                // to the other side moved that side too), and the typed value was missed
+                // and refused. Only where nothing but moving that side too can reach the
+                // value is it let go, as before.
+                let own = self.doc.defining_points([curve]);
+                let measured_from: Vec<EntityId> = t
+                    .reference
+                    .map(|r| self.doc.defining_points([r]))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| !own.contains(p))
                     .collect();
-                if !self.drag_to(&[curve], dir * delta, &dragged) {
-                    // Too far for one solve: go in steps.
-                    const STEPS: u32 = 16;
-                    for _ in 0..STEPS {
-                        self.drag_to(&[curve], dir * delta / f64::from(STEPS), &dragged);
-                    }
-                }
-                // A drag follows closely rather than exactly: close what's left.
-                for _ in 0..4 {
-                    let Some(now) = drift_solver::measure(&self.doc, &t.constraint) else {
-                        break;
-                    };
-                    if (value - now).abs() < 1e-10 {
-                        break;
-                    }
-                    self.drag_to(&[curve], dir * (value - now), &dragged);
-                }
-                let reached = drift_solver::measure(&self.doc, &t.constraint)
-                    .is_some_and(|now| (now - value).abs() <= 1e-6 * (1.0 + value));
-                if !reached {
-                    self.doc.rollback();
-                    self.sync();
+                let went = (!measured_from.is_empty()
+                    && self.shift_to(t, curve, dir, value, &measured_from))
+                    || self.shift_to(t, curve, dir, value, &[]);
+                if !went {
                     return Err(held());
                 }
                 self.commit("Move");
             }
         }
         Ok(())
+    }
+
+    /// Shift `curve` along `dir` until `t` measures `value`, in a transaction it opens and
+    /// leaves open if it gets there, with `held` points pinned where they are for the move
+    /// alone (the pins are gone again either way). False, with nothing changed, if it can't.
+    fn shift_to(
+        &mut self,
+        t: &TempDim,
+        curve: EntityId,
+        dir: DVec2,
+        value: f64,
+        held: &[EntityId],
+    ) -> bool {
+        let Some(current) = drift_solver::measure(&self.doc, &t.constraint) else {
+            return false;
+        };
+        let delta = value - current;
+        self.doc.begin();
+        let pins: Vec<ConstraintId> = held
+            .iter()
+            .filter_map(|&point| {
+                let at = self.doc.point(point).ok()?;
+                self.doc.add_constraint(Constraint::Fix { point, at }).ok()
+            })
+            .collect();
+        let dragged: Vec<Param> = self
+            .doc
+            .defining_points([curve])
+            .iter()
+            .copied()
+            .flat_map(Param::point)
+            .collect();
+        if !self.drag_to(&[curve], dir * delta, &dragged) {
+            // Too far for one solve: go in steps.
+            const STEPS: u32 = 16;
+            for _ in 0..STEPS {
+                self.drag_to(&[curve], dir * delta / f64::from(STEPS), &dragged);
+            }
+        }
+        // A drag follows closely rather than exactly: close what's left.
+        for _ in 0..4 {
+            let Some(now) = drift_solver::measure(&self.doc, &t.constraint) else {
+                break;
+            };
+            if (value - now).abs() < 1e-10 {
+                break;
+            }
+            self.drag_to(&[curve], dir * (value - now), &dragged);
+        }
+        for pin in pins {
+            self.doc.remove_constraint(pin);
+        }
+        let reached = drift_solver::measure(&self.doc, &t.constraint)
+            .is_some_and(|now| (now - value).abs() <= 1e-6 * (1.0 + value));
+        if !reached {
+            self.doc.rollback();
+            self.sync();
+        }
+        reached
     }
 
     /// Make a temporary dimension a real one, its label `offset` from its anchor. If it would
@@ -839,5 +886,162 @@ mod tests {
         assert_eq!(value(&ed, &dims[0]), 20.0);
         ed.set_temp_dim(&dims[0], 30.0).unwrap();
         assert!((drift_solver::radius_of(&ed.doc, circle).unwrap() - 15.0).abs() < 1e-9);
+    }
+
+    /// Two parallel level lines with concentric arcs tangent to them (#673), at `o`: `low`
+    /// from (-13380, 0) to (0, 0), held level, with an arc of radius 4553 about (0, 4553)
+    /// starting at its end, tangent to it, and ending on an upright line tangent to it; a
+    /// second arc about its own centre, held concentric with the first, of radius 3214,
+    /// starting at (0, 1339), where `high` starts, held parallel to `low` and tangent to that
+    /// arc and running to (-8839, 1339), and ending on a second upright line, held parallel
+    /// to the first and tangent to it. As (editor, low, high, first arc, second arc).
+    fn concentric_between_parallels(o: DVec2) -> (Editor, EntityId, EntityId, EntityId, EntityId) {
+        let mut doc = Document::new();
+        let p = |doc: &mut Document, x: f64, y: f64| doc.add_point(o + DVec2::new(x, y));
+        let (l0, l1) = (p(&mut doc, -13380.0, 0.0), p(&mut doc, 0.0, 0.0));
+        let low = doc.add_line(l0, l1).unwrap();
+        let (c1, e1) = (p(&mut doc, 0.0, 4553.0), p(&mut doc, 4553.0, 4553.0));
+        let first = doc.add_arc(c1, l1, e1).unwrap();
+        let t1 = p(&mut doc, 4553.0, 11051.0);
+        let up1 = doc.add_line(e1, t1).unwrap();
+        let (c2, s2, e2) = (
+            p(&mut doc, 0.0, 4553.0),
+            p(&mut doc, 0.0, 1339.0),
+            p(&mut doc, 3214.0, 4553.0),
+        );
+        let second = doc.add_arc(c2, s2, e2).unwrap();
+        let h1 = p(&mut doc, -8839.0, 1339.0);
+        let high = doc.add_line(s2, h1).unwrap();
+        let t2 = p(&mut doc, 3214.0, 10732.0);
+        let up2 = doc.add_line(e2, t2).unwrap();
+        let mut ed = Editor::new(doc);
+        ed.add_constraints(
+            "Relations",
+            &[
+                Constraint::Horizontal { line: low },
+                Constraint::Tangent { a: low, b: first },
+                Constraint::Vertical { line: up1 },
+                Constraint::Tangent { a: up1, b: first },
+                Constraint::Concentric {
+                    a: first,
+                    b: second,
+                },
+                Constraint::Parallel { a: low, b: high },
+                Constraint::Tangent { a: high, b: second },
+                Constraint::Parallel { a: up1, b: up2 },
+                Constraint::Tangent { a: up2, b: second },
+            ],
+        )
+        .unwrap();
+        (ed, low, high, first, second)
+    }
+
+    /// A typed distance between parallel lines moves the picked line to exactly that value,
+    /// and the line it is measured from stays put (#673): the arcs between take up the
+    /// change. Before, nothing held `low`, the solve shared each step of the move between
+    /// the two, and the typed value was refused as held in place.
+    #[test]
+    fn a_typed_distance_moves_the_picked_line_and_not_the_one_measured_from() {
+        for (o, wanted) in [
+            (DVec2::ZERO, 1339.85),
+            (DVec2::ZERO, 1500.0),
+            (DVec2::ZERO, 1000.0),
+            (DVec2::new(-36630.0, 24387.0), 1339.85),
+        ] {
+            let (mut ed, low, high, ..) = concentric_between_parallels(o);
+            let low_was = ed.doc.shape(low).unwrap();
+            ed.selection = [high].into();
+            let dim = *ed
+                .temp_dims()
+                .iter()
+                .find(|t| t.reference == Some(low))
+                .expect("the distance to low");
+            assert!((value(&ed, &dim) - 1339.0).abs() < 1e-6);
+            ed.set_temp_dim(&dim, wanted)
+                .unwrap_or_else(|e| panic!("{wanted}: {e}"));
+            assert!(
+                (value(&ed, &dim) - wanted).abs() <= 1e-6 * wanted,
+                "{wanted}: {}",
+                value(&ed, &dim)
+            );
+            assert_eq!(ed.doc.shape(low).unwrap(), low_was, "{wanted}: low moved");
+            assert!(ed.analysis().conflicts.is_empty());
+            ed.undo();
+            assert!((value(&ed, &dim) - 1339.0).abs() < 1e-6, "one undo");
+        }
+    }
+
+    /// One that can't be reached is still refused, saying why: past the inner arc's
+    /// centre the outer arc would have to turn inside out (its radius can't go below the
+    /// inner arc's when the lines are pinned apart by a fixed low line and a fixed centre).
+    #[test]
+    fn a_typed_distance_that_cant_be_reached_is_refused() {
+        let (mut ed, low, high, inner, outer) = concentric_between_parallels(DVec2::ZERO);
+        let Some(EntityKind::Arc { center, .. }) = ed.doc.get(outer).map(|e| e.kind) else {
+            unreachable!()
+        };
+        let Some(EntityKind::Line { a, b }) = ed.doc.get(low).map(|e| e.kind) else {
+            unreachable!()
+        };
+        ed.doc.begin();
+        for point in [a, b, center] {
+            let at = ed.doc.point(point).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Fix { point, at })
+                .unwrap();
+        }
+        let r = drift_solver::radius_of(&ed.doc, outer).unwrap();
+        ed.doc
+            .add_constraint(Constraint::Radius {
+                curve: outer,
+                value: r,
+            })
+            .unwrap();
+        ed.commit("Fix");
+        let _ = inner;
+        ed.selection = [high].into();
+        let dim = *ed
+            .temp_dims()
+            .iter()
+            .find(|t| t.reference == Some(low))
+            .unwrap();
+        assert_eq!(
+            ed.set_temp_dim(&dim, 1500.0),
+            Err("its relations hold it in place".to_owned())
+        );
+        assert!((value(&ed, &dim) - 1339.0).abs() < 1e-6);
+    }
+
+    /// Typing a line's length moves its free end; its other end stays (#673's check of the
+    /// other kinds): `high`'s start is on the outer arc, tangent there.
+    #[test]
+    fn a_typed_length_keeps_the_other_end() {
+        let (mut ed, _, high, ..) = concentric_between_parallels(DVec2::ZERO);
+        let Some(EntityKind::Line { a, .. }) = ed.doc.get(high).map(|e| e.kind) else {
+            unreachable!()
+        };
+        let start = ed.doc.point(a).unwrap();
+        ed.selection = [high].into();
+        let dim = ed.temp_dims()[0];
+        assert!(matches!(dim.moves, TempMove::End { .. }));
+        ed.set_temp_dim(&dim, 9000.0).unwrap();
+        assert!((value(&ed, &dim) - 9000.0).abs() <= 1e-6 * 9000.0);
+        assert_eq!(ed.doc.point(a).unwrap(), start, "the other end moved");
+    }
+
+    /// Typing an arc's radius reaches it exactly and isn't refused (#673's check of the
+    /// other kinds: a Size has no side it is measured from to drift; it is solved as one
+    /// typed in the Inspector is).
+    #[test]
+    fn a_typed_radius_between_the_parallels_is_reached() {
+        let (mut ed, _, _, _, second) = concentric_between_parallels(DVec2::ZERO);
+        ed.selection = [second].into();
+        let dim = ed.temp_dims()[0];
+        assert!(matches!(dim.moves, TempMove::Size { .. }));
+        for r in [3000.0, 3500.0] {
+            ed.set_temp_dim(&dim, r).unwrap();
+            assert!((drift_solver::radius_of(&ed.doc, second).unwrap() - r).abs() < 1e-6);
+            assert!(ed.analysis().conflicts.is_empty());
+        }
     }
 }

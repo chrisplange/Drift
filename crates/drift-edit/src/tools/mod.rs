@@ -926,7 +926,9 @@ fn holds_as_drawn(ed: &Editor, relation: ConstraintId) -> bool {
     }
     let relations: drift_solver::Relations =
         lowered.into_iter().map(|l| (Some(relation), l)).collect();
-    drift_solver::meets_within(&ed.doc, &scope, &relations, lowering.as_deref(), None)
+    // (Its scope is the relation's own entities and their points, not closed under shared
+    // points: a point a locked curve outside it uses is pinned all the same, #674.)
+    drift_solver::meets_within_open(&ed.doc, &scope, &relations, lowering.as_deref(), None)
 }
 
 /// Where a chain's next point goes (Line, Wall): typed length/angle from the `last` point,

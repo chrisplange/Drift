@@ -360,7 +360,10 @@ impl System {
     }
 
     /// Build the system for the entities in `scope` only (everything if `None`). The scope
-    /// must be closed under shared points and constraints (see [`crate::connected`]).
+    /// must be closed under shared points and constraints (see [`crate::connected`]): its
+    /// locked geometry is looked for among it alone (#373), so a point locked by a curve
+    /// outside it would be missed. A scope that isn't closed goes through
+    /// [`build_in_open`](Self::build_in_open).
     /// `dragged` and `carried` are the parameters held where they are, in that order of rank.
     /// Relations are read through `lowering` where one is given. Tangencies `touching`
     /// names are lowered as it says, not as the geometry now touches.
@@ -374,6 +377,53 @@ impl System {
         lowering: Option<&Lowering>,
         relations: Option<&[(Option<ConstraintId>, Lowered)]>,
         touching: Option<&TouchingEnds>,
+    ) -> Self {
+        Self::build_scoped(
+            doc, dragged, carried, scope, radii, lowering, relations, touching, true,
+        )
+    }
+
+    /// [`build_in`](Self::build_in) for a scope that needn't be closed under shared points
+    /// (a relation's own entities and their points, say): its locked geometry is the
+    /// drawing's, found by walking the whole drawing, so a point locked by a curve outside
+    /// the scope is pinned as it would be in the whole drawing's system.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_in_open(
+        doc: &Document,
+        dragged: &[Param],
+        carried: &[Param],
+        scope: &std::collections::HashSet<EntityId>,
+        radii: &HashMap<EntityId, f64>,
+        lowering: Option<&Lowering>,
+        relations: Option<&[(Option<ConstraintId>, Lowered)]>,
+        touching: Option<&TouchingEnds>,
+    ) -> Self {
+        Self::build_scoped(
+            doc,
+            dragged,
+            carried,
+            Some(scope),
+            radii,
+            lowering,
+            relations,
+            touching,
+            false,
+        )
+    }
+
+    /// [`build_in`](Self::build_in), with `closed` saying whether `scope` is closed under
+    /// shared points (then its locked geometry is looked for among it alone).
+    #[allow(clippy::too_many_arguments)]
+    fn build_scoped(
+        doc: &Document,
+        dragged: &[Param],
+        carried: &[Param],
+        scope: Option<&std::collections::HashSet<EntityId>>,
+        radii: &HashMap<EntityId, f64>,
+        lowering: Option<&Lowering>,
+        relations: Option<&[(Option<ConstraintId>, Lowered)]>,
+        touching: Option<&TouchingEnds>,
+        closed: bool,
     ) -> Self {
         // The driving relations as lowered (or as given), with the extras under a stand-in
         // id.
@@ -392,14 +442,31 @@ impl System {
         // Walls' faces and corners are generated from their centrelines: never unknowns. A
         // corner someone's own curve was drawn from is in, pinned where it is.
         let generated = doc.generated_entities();
+        // (A scope's own entities, not the whole drawing's: a drag solving each of 2,000 small
+        // parts beside a wall walked every entity of the drawing for each, #373. A set, so the
+        // order they are found in doesn't matter.)
         let pinned: std::collections::HashSet<EntityId> = if generated.is_empty() {
             Default::default()
         } else {
-            doc.iter()
-                .filter(|(id, _)| !generated.contains(id) && scope.is_none_or(|s| s.contains(id)))
-                .flat_map(|(_, e)| e.kind.points())
-                .filter(|p| generated.contains(p))
-                .collect()
+            let corners = |e: &drift_core::Entity| {
+                e.kind
+                    .points()
+                    .filter(|p| generated.contains(p))
+                    .collect::<Vec<_>>()
+            };
+            match scope {
+                Some(scope) => scope
+                    .iter()
+                    .filter(|id| !generated.contains(id))
+                    .filter_map(|&id| doc.get(id))
+                    .flat_map(corners)
+                    .collect(),
+                None => doc
+                    .iter()
+                    .filter(|(id, _)| !generated.contains(id))
+                    .flat_map(|(_, e)| corners(e))
+                    .collect(),
+            }
         };
         let keep = |id: EntityId| {
             (!generated.contains(&id) || pinned.contains(&id))
@@ -1104,7 +1171,26 @@ impl System {
 
         // Geometry on locked layers is pinned where it is (marked with constraint id 0, which
         // is never reported as a conflict).
-        let mut stay: Vec<EntityId> = doc.locked_entities().into_iter().collect();
+        // (A closed scope's own, looked for among it alone: a point locked by its curve has
+        // that curve in it too. #373. An open scope's, the drawing's: see `build_in_open`.)
+        let locked = match scope {
+            Some(scope) if closed => doc.locked_entities_in(scope),
+            _ => doc.locked_entities(),
+        };
+        #[cfg(debug_assertions)]
+        if scope.is_some() && closed {
+            let whole: Vec<EntityId> = doc
+                .locked_entities()
+                .into_iter()
+                .filter(|id| keep(*id))
+                .collect();
+            let own: Vec<EntityId> = locked.iter().copied().filter(|id| keep(*id)).collect();
+            assert_eq!(
+                own, whole,
+                "a scope's locked geometry, found among it, isn't the drawing's"
+            );
+        }
+        let mut stay: Vec<EntityId> = locked.into_iter().collect();
         stay.extend(pinned.iter().copied());
         stay.sort_unstable();
         stay.dedup();

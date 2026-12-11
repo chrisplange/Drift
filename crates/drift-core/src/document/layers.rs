@@ -262,6 +262,36 @@ impl Document {
         out
     }
 
+    /// [`locked_entities`](Self::locked_entities) among `ids`, looking at those alone, not
+    /// the whole drawing: what a solve of one part needs. Exact where `ids` is closed under
+    /// shared points (as a solve's scope is): a point is locked by the curve on a locked layer
+    /// that uses it, and that curve is then among `ids` too. (Each of 2,000 small parts of a
+    /// drag beside a locked layer walked the whole drawing for this, #373.)
+    pub fn locked_entities_in(
+        &self,
+        ids: &std::collections::HashSet<EntityId>,
+    ) -> BTreeSet<EntityId> {
+        let locked: BTreeSet<LayerId> = self
+            .layers
+            .iter()
+            .filter(|(_, l)| l.locked)
+            .map(|(id, _)| *id)
+            .collect();
+        if locked.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut out = BTreeSet::new();
+        for &id in ids {
+            if let Some(e) = self.entities.get(&id)
+                && locked.contains(&e.layer)
+            {
+                out.insert(id);
+                out.extend(e.kind.points().filter(|p| ids.contains(p)));
+            }
+        }
+        out
+    }
+
     /// True if the entity's layer is visible.
     pub fn is_visible(&self, id: EntityId) -> bool {
         self.layer_of(id).visible

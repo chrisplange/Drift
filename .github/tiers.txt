@@ -40,6 +40,8 @@ crates/drift-app/src/app/document.rs
 # The AI link (reads and writes files, serves a local connection) and the updater.
 apps/mcp/**
 crates/drift-app/src/agent/**
+# The UI control channel (`--control PORT`): also serves a local connection.
+crates/drift-app/src/control/**
 crates/drift-app/src/update/**
 # Dependencies, versions and releases.
 Cargo.toml

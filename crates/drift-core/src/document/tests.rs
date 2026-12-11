@@ -15,6 +15,51 @@ mod editing {
         (p, l)
     }
 
+    /// A part's locked geometry found among it alone (#373) is the drawing's locked geometry
+    /// in it: a line on a locked layer locks its points even where they are on an open layer,
+    /// a lone point on a locked layer is locked, and a part with nothing locked has none.
+    #[test]
+    fn locked_entities_among_a_closed_part_are_the_drawings_in_it() {
+        let mut doc = Document::new();
+        let layer = doc.add_layer(crate::Layer {
+            locked: true,
+            ..crate::Layer::new("Locked")
+        });
+        let (sq_points, sq_lines) = square(&mut doc);
+        doc.set_entity_layer(sq_lines[0], layer).unwrap();
+        let lone = doc.add_point(v(5.0, 5.0));
+        doc.set_entity_layer(lone, layer).unwrap();
+        let (free_points, free_lines) = {
+            let a = doc.add_point(v(10.0, 0.0));
+            let b = doc.add_point(v(11.0, 0.0));
+            ([a, b], [doc.add_line(a, b).unwrap()])
+        };
+        let whole = doc.locked_entities();
+        let parts: [Vec<EntityId>; 3] = [
+            sq_points.iter().chain(&sq_lines).copied().collect(),
+            vec![lone],
+            free_points.iter().chain(&free_lines).copied().collect(),
+        ];
+        for part in parts {
+            let ids: std::collections::HashSet<EntityId> = part.iter().copied().collect();
+            let in_part: BTreeSet<EntityId> = whole
+                .iter()
+                .copied()
+                .filter(|id| ids.contains(id))
+                .collect();
+            assert_eq!(doc.locked_entities_in(&ids), in_part);
+        }
+        // (The square's locked line and both its ends; the lone point.)
+        let square_ids: std::collections::HashSet<EntityId> =
+            sq_points.iter().chain(&sq_lines).copied().collect();
+        assert_eq!(
+            doc.locked_entities_in(&square_ids),
+            [sq_lines[0], sq_points[0], sq_points[1]]
+                .into_iter()
+                .collect()
+        );
+    }
+
     #[test]
     fn views_are_shared_by_sheets_and_follow_their_crop() {
         use crate::sheets::{View, Viewport};

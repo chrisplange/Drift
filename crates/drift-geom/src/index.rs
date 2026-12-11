@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use drift_core::{Bounds, DVec2, Document, EntityId, EntityKind, Shape};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
@@ -43,6 +44,10 @@ impl RTreeObject for Entry {
     }
 }
 
+/// How many moved shapes a search tests one by one; from this many on, they go in a tree of
+/// their own ([`SceneIndex::query`]).
+const MOVED_TREE_FROM: usize = 64;
+
 /// Resolved shapes of a document plus an R-tree over them, for fast picking and snapping.
 /// Rebuild with [`update`](Self::update) whenever the document changes.
 pub struct SceneIndex {
@@ -52,9 +57,14 @@ pub struct SceneIndex {
     /// What each entity was at the last update (a change means roles need working out).
     kinds: HashMap<EntityId, EntityKind>,
     /// Shapes moved during a drag whose places in the tree are out of date. Searches test
-    /// them one by one; the tree is rebuilt once there are many of them. (Ordered, so results
-    /// don't depend on hash order.)
+    /// them where they are now; the tree is rebuilt once there are many of them. (Ordered, so
+    /// results don't depend on hash order.)
     moved: BTreeSet<EntityId>,
+    /// The moved shapes where they are now, in a tree of their own once there are more than
+    /// a few (`MOVED_TREE_FROM`): made by the first search after they changed. Without it a
+    /// search tests every moved shape, and a pass searching around each curve of a big
+    /// drawing (the overlap count after a move) tests each of them thousands of times (#253).
+    moved_tree: OnceLock<RTree<Entry>>,
     roles: HashMap<EntityId, PointRole>,
     /// The document indexed ([`Document::lineage`]).
     lineage: Option<u64>,
@@ -76,6 +86,7 @@ impl Default for SceneIndex {
             shapes: HashMap::new(),
             kinds: HashMap::new(),
             moved: BTreeSet::new(),
+            moved_tree: OnceLock::new(),
             roles: HashMap::new(),
             lineage: None,
             users: HashMap::new(),
@@ -165,6 +176,7 @@ impl SceneIndex {
     /// rebuilt only when something moved. Shapes moved by [`update_moved`](Self::update_moved)
     /// wait outside the tree until the document's transaction ends, or until there are many.
     pub fn update(&mut self, doc: &Document) {
+        self.moved_tree = OnceLock::new();
         if self.revision == Some(doc.revision()) {
             self.rebuild_if_many_moved(doc);
             return;
@@ -420,6 +432,7 @@ impl SceneIndex {
 
     fn rebuild_tree(&mut self) {
         self.moved.clear();
+        self.moved_tree = OnceLock::new();
         let entries = self
             .shapes
             .iter()
@@ -437,6 +450,7 @@ impl SceneIndex {
     /// they are now. An id that was added or deleted leaves the index for the next
     /// [`update`](Self::update) to bring up to date.
     pub fn update_moved(&mut self, doc: &Document, ids: impl IntoIterator<Item = EntityId>) {
+        self.moved_tree = OnceLock::new();
         let mut known = true;
         for id in ids {
             let shape = doc
@@ -578,17 +592,46 @@ impl SceneIndex {
     pub fn query(&self, rect: Bounds) -> impl Iterator<Item = EntityId> + '_ {
         let envelope = AABB::from_corners(rect.min.to_array(), rect.max.to_array());
         // Moved shapes are left out of the tree's answer (their places there are old) and
-        // tested where they are now.
-        let moved = self.moved.iter().copied().filter(move |id| {
-            self.shapes
-                .get(id)
-                .is_some_and(|s| self::envelope(s).intersects(&envelope))
+        // found where they are now: tested one by one while few, else in their own tree (its
+        // answer in id order, as testing them one by one gives it).
+        let few = self.moved.len() < MOVED_TREE_FROM;
+        let one_by_one = few
+            .then(|| {
+                self.moved.iter().copied().filter(move |id| {
+                    self.shapes
+                        .get(id)
+                        .is_some_and(|s| self::envelope(s).intersects(&envelope))
+                })
+            })
+            .into_iter()
+            .flatten();
+        let from_tree = (!few).then(|| {
+            let tree = self.moved_tree.get_or_init(|| {
+                RTree::bulk_load(
+                    self.moved
+                        .iter()
+                        .filter_map(|&id| {
+                            Some(Entry {
+                                id,
+                                envelope: self::envelope(self.shapes.get(&id)?),
+                            })
+                        })
+                        .collect(),
+                )
+            });
+            let mut found: Vec<EntityId> = tree
+                .locate_in_envelope_intersecting(envelope)
+                .map(|e| e.id)
+                .collect();
+            found.sort_unstable();
+            found
         });
         self.tree
             .locate_in_envelope_intersecting(envelope)
             .map(|e| e.id)
             .filter(|id| !self.moved.contains(id))
-            .chain(moved)
+            .chain(one_by_one)
+            .chain(from_tree.into_iter().flatten())
     }
 
     /// Entities within `tolerance` of `p`, with their distances.
@@ -1065,6 +1108,121 @@ mod tests {
         );
         assert_eq!(index.pick(v(7.0, 100.0), 0.1, |_| true), Some(points[7]));
         doc.commit("Move");
+    }
+
+    /// Searches find the shapes waiting outside the tree in their own tree once there are
+    /// many (#253), with the same answer, in the same order, as testing each of them: frame
+    /// after frame of a drag (each frame's moves making that tree again), and after the
+    /// drag's commit. The answer's set is what a fresh build finds.
+    #[test]
+    fn many_moved_shapes_are_found_as_one_by_one() {
+        let mut seed = 11u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut doc = Document::new();
+        let mut lines = Vec::new();
+        for _ in 0..1500 {
+            let a = v(rnd() * 1000.0, rnd() * 1000.0);
+            let b = a + v(rnd() * 120.0 - 60.0, rnd() * 120.0 - 60.0);
+            let (a, b) = (doc.add_point(a), doc.add_point(b));
+            lines.push((doc.add_line(a, b).unwrap(), a, b));
+        }
+        let mut index = SceneIndex::build(&doc);
+        // What testing each moved shape gives: the tree's answer without them, then each of
+        // them that meets `rect`, in id order.
+        let one_by_one = |index: &SceneIndex, rect: Bounds| -> Vec<EntityId> {
+            let envelope = AABB::from_corners(rect.min.to_array(), rect.max.to_array());
+            index
+                .tree
+                .locate_in_envelope_intersecting(envelope)
+                .map(|e| e.id)
+                .filter(|id| !index.moved.contains(id))
+                .chain(index.moved.iter().copied().filter(|id| {
+                    index
+                        .shapes
+                        .get(id)
+                        .is_some_and(|s| super::envelope(s).intersects(&envelope))
+                }))
+                .collect()
+        };
+        let mut rects: Vec<Bounds> = (0..200)
+            .map(|_| {
+                let min = v(rnd() * 1100.0 - 50.0, rnd() * 1100.0 - 50.0);
+                Bounds {
+                    min,
+                    max: min + v(rnd() * 80.0, rnd() * 80.0),
+                }
+            })
+            .collect();
+        // A point on a moved line's end, exactly: boxes that only touch are found too.
+        let corner = doc.point(lines[3].1).unwrap();
+        rects.push(Bounds {
+            min: corner + v(0.0, 25.0),
+            max: corner + v(10.0, 30.0),
+        });
+        let check = |index: &SceneIndex, what: &str| {
+            for (k, rect) in rects.iter().enumerate() {
+                let got: Vec<EntityId> = index.query(*rect).collect();
+                assert_eq!(got, one_by_one(index, *rect), "{what}, box {k}");
+            }
+        };
+        doc.begin();
+        // 150 lines (with their 300 ends) dragged up over four frames: more than are tested
+        // one by one, fewer than a drag rebuilds the tree for.
+        let dragged = &lines[..150];
+        for frame in 1..=4 {
+            for &(_, a, b) in dragged {
+                for p in [a, b] {
+                    let at = doc.point(p).unwrap();
+                    doc.set_point(p, at + v(0.0, 25.0 / 4.0)).unwrap();
+                }
+            }
+            index.update_moved(&doc, dragged.iter().flat_map(|&(l, a, b)| [l, a, b]));
+            index.rebuild_if_many_moved(&doc);
+            assert!(
+                index.moved.len() >= MOVED_TREE_FROM,
+                "frame {frame}: {} wait outside the tree",
+                index.moved.len()
+            );
+            check(&index, &format!("frame {frame}"));
+        }
+        assert!(
+            index
+                .query(rects[rects.len() - 1])
+                .any(|id| id == lines[3].0),
+            "the moved line found where it is now"
+        );
+        doc.commit("Move");
+        index.update(&doc);
+        check(&index, "after the commit");
+        // A move of 30 lines (90 entities) committed: they wait outside the tree after it.
+        doc.begin();
+        for &(_, a, b) in &lines[500..530] {
+            for p in [a, b] {
+                let at = doc.point(p).unwrap();
+                doc.set_point(p, at + v(15.0, -5.0)).unwrap();
+            }
+        }
+        doc.commit("Move");
+        index.update(&doc);
+        assert!(
+            (MOVED_TREE_FROM..index.moved_limit()).contains(&index.moved.len()),
+            "{} wait outside the tree",
+            index.moved.len()
+        );
+        check(&index, "after a smaller move");
+        let fresh = SceneIndex::build(&doc);
+        for rect in &rects {
+            let mut got: Vec<EntityId> = index.query(*rect).collect();
+            let mut want: Vec<EntityId> = fresh.query(*rect).collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]

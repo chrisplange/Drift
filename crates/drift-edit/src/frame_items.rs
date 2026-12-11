@@ -18,6 +18,21 @@ use crate::stack::Stack;
 /// Where an item goes among the lit-up ones: entities in draw order, then copies' items.
 type Order = (u8, usize, usize);
 
+/// What an entity's place in its list holds at rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Held {
+    /// Its item.
+    Item,
+    /// A blank, its item being among the lit-up ones (picked).
+    Lit,
+    /// A blank: an end or centre point kept out of the way.
+    Hidden,
+}
+
+/// An entity's place: its list, its index there, its place in draw order, and what the
+/// place holds.
+type Place = (usize, usize, usize, Held);
+
 /// What the lists were made for.
 #[derive(Clone)]
 struct Key {
@@ -46,9 +61,8 @@ pub struct ItemsCache {
     key: Option<Key>,
     /// One list per stack group, then the top list (the only one without a stack).
     lists: Vec<Vec<SketchItem>>,
-    /// Each entity's place: its list and index there, and its place in draw order (sorted
-    /// by entity, to look up the few that hovering changes).
-    slots: Vec<(EntityId, (usize, usize, usize))>,
+    /// Each entity's place (sorted by entity, to look up the few that hovering changes).
+    slots: Vec<(EntityId, Place)>,
     /// Each copy's items' places, and its place among copies.
     copy_slots: HashMap<InstanceId, (Vec<(usize, usize)>, usize)>,
     /// The lit-up items at rest (what is picked), in order.
@@ -59,6 +73,8 @@ pub struct ItemsCache {
     lengths: Vec<usize>,
     /// How many times the items of what moved were made again in place (tests).
     remade: usize,
+    /// How many of those gave every item its shape (most of the drawing moved; tests).
+    remade_all: usize,
     /// The stack the lists are grouped by, as it was when they were made (a stack is made
     /// again with each revision, most often the same).
     stack: Option<Stack>,
@@ -70,6 +86,18 @@ fn blank() -> SketchItem {
     item.kind = LineKind::Solid;
     item.line_type = LineType::None;
     item
+}
+
+/// Whether two sets of lists hold the same items (a NaN in a shape equal to itself).
+#[cfg(debug_assertions)]
+fn same_items(a: &[Vec<SketchItem>], b: &[Vec<SketchItem>]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a == b || format!("{a:?}") == format!("{b:?}"))
+        })
 }
 
 /// How many lists come before the top one (see [`ItemsCache::lists`]).
@@ -121,14 +149,13 @@ impl ItemsCache {
             k.revision == ed.doc.revision() && k.stack == stack_at && same_but_revision(k)
         });
         if !current {
-            let rest = ed.item_look(status_colors, dark, true);
-            // Only geometry moved since (a drag): only the items of what moved are made
-            // again, in their places.
+            // Only geometry moved since (a drag): the items of what moved take their new
+            // shapes, in their places.
             let moved = self
                 .key
                 .as_ref()
                 .filter(|k| {
-                    k.structure == ed.doc.structure()
+                    k.structure == ed.doc.make_up()
                         && k.lineage == ed.doc.lineage()
                         && same_but_revision(k)
                         // A stack made again for this revision that groups as the lists'
@@ -142,16 +169,33 @@ impl ItemsCache {
                             .eq(k.copies.iter().copied())
                 })
                 .and_then(|k| ed.doc.changes_since(k.lineage, k.revision))
-                .filter(|ch| !ch.layers && ch.entities.len() <= ed.doc.len() / 8);
-            let remade = moved.is_some_and(|ch| self.remake(ed, &rest, stack, &ch.entities));
+                .filter(|ch| !ch.layers);
+            let remade = moved.is_some_and(|ch| self.reshape(ed, &ch.entities));
             self.remade += usize::from(remade);
+            // (The look at rest copies the picks: made only to make the lists afresh.)
+            #[cfg(debug_assertions)]
+            if remade {
+                let mut fresh = Self::default();
+                fresh.build(ed, &ed.item_look(status_colors, dark, true), stack);
+                assert!(
+                    same_items(&fresh.lists, &self.lists)
+                        && fresh.slots == self.slots
+                        && fresh.lit.len() == self.lit.len()
+                        && fresh
+                            .lit
+                            .iter()
+                            .zip(&self.lit)
+                            .all(|(a, b)| { a.0 == b.0 && same_items(&[vec![a.1]], &[vec![b.1]]) }),
+                    "the items reshaped differ from the items made afresh"
+                );
+            }
             if !remade {
-                self.build(ed, &rest, stack);
+                self.build(ed, &ed.item_look(status_colors, dark, true), stack);
                 self.stack = stack.cloned();
             }
             self.key = Some(Key {
                 revision: ed.doc.revision(),
-                structure: ed.doc.structure(),
+                structure: ed.doc.make_up(),
                 lineage: ed.doc.lineage(),
                 copies: ed.doc.instances().map(|(c, i)| (c, *i)).collect(),
                 analyzed: ed.analyzed(),
@@ -206,7 +250,7 @@ impl ItemsCache {
             let Ok(at) = self.slots.binary_search_by_key(&id, |(e, _)| *e) else {
                 continue;
             };
-            let (list, index, order) = self.slots[at].1;
+            let (list, index, order, _) = self.slots[at].1;
             let Some(entity) = ed.doc.get(id) else {
                 continue;
             };
@@ -293,61 +337,54 @@ impl ItemsCache {
         }
     }
 
-    /// Make again, in their places, the items of `changed` and of the curves on changed
-    /// points: what a [`build`](Self::build) would give when only geometry changed since
-    /// the lists were made. False (the lists then half made) if something would go
-    /// elsewhere: an item that shows or hides, lights up or goes out, or changes list.
-    fn remake(
-        &mut self,
-        ed: &Editor,
-        rest: &crate::editor::ItemLook,
-        stack: Option<&Stack>,
-        changed: &[EntityId],
-    ) -> bool {
-        let groups = group_count(ed, stack);
+    /// Give the items of `changed`, and of the curves on changed points, their shapes as
+    /// they are now, in their places: what a [`build`](Self::build) would give when only
+    /// geometry changed since the lists were made (the same make-up, picks and look). An
+    /// item's look comes from its entity's kind, style, layer, role, owner and what is
+    /// picked, none of which a move changes, so only its shape is new, and its place holds
+    /// what it held. With much of the drawing changed (a move of most of it), every item is
+    /// given its shape: quicker than finding the curves on each changed point. False (the
+    /// lists then half made) if an entity with a place has no shape now.
+    fn reshape(&mut self, ed: &Editor, changed: &[EntityId]) -> bool {
+        if changed.len() > ed.doc.len() / 8 {
+            self.remade_all += 1;
+            for k in 0..self.slots.len() {
+                let (id, place) = self.slots[k];
+                if !self.reshape_one(ed, id, place) {
+                    return false;
+                }
+            }
+            return true;
+        }
         let mut ids: BTreeSet<EntityId> = changed.iter().copied().collect();
         for &id in changed {
             ids.extend(ed.index.users_of(id));
         }
-        let mut layer_of = None;
         for id in ids {
-            let entity = ed.doc.get(id);
-            let item = entity.and_then(|e| ed.entity_item_any_ends(rest, id, e, &mut layer_of));
+            // (No place: not shown, as at rest, whatever its shape.)
             let Ok(at) = self.slots.binary_search_by_key(&id, |(e, _)| *e) else {
-                if item.is_some() {
-                    return false;
-                }
                 continue;
             };
-            let (Some(entity), Some(t)) = (entity, item) else {
-                return false;
-            };
-            let (list, index, order) = self.slots[at].1;
-            let list_now = stack
-                .and_then(|s| s.group_of(t.entity, t.layer))
-                .filter(|k| *k < groups)
-                .unwrap_or(groups);
-            let lit = self.lit.binary_search_by_key(&(0, order, 0), |(o, _)| *o);
-            if list_now != list {
+            if !self.reshape_one(ed, id, self.slots[at].1) {
                 return false;
             }
-            if ed.end_hidden(rest, id, entity) {
-                if lit.is_ok() {
-                    return false;
-                }
-                self.lists[list][index] = blank();
-            } else if t.item.emphasis == Emphasis::Normal {
-                if lit.is_ok() {
-                    return false;
-                }
-                self.lists[list][index] = t.item;
-            } else {
-                let Ok(k) = lit else {
-                    return false;
-                };
-                self.lists[list][index] = blank();
-                self.lit[k].1 = t.item;
-            }
+        }
+        true
+    }
+
+    /// [`reshape`](Self::reshape) for one entity at its place.
+    fn reshape_one(&mut self, ed: &Editor, id: EntityId, place: Place) -> bool {
+        let Some(shape) = ed.index.shape(id) else {
+            return false;
+        };
+        let (list, index, order, held) = place;
+        match held {
+            Held::Item => self.lists[list][index].shape = *shape,
+            Held::Lit => match self.lit.binary_search_by_key(&(0, order, 0), |(o, _)| *o) {
+                Ok(k) => self.lit[k].1.shape = *shape,
+                Err(_) => return false,
+            },
+            Held::Hidden => {}
         }
         true
     }
@@ -377,15 +414,19 @@ impl ItemsCache {
                 continue;
             };
             let list = list_of(&t);
-            self.slots.push((id, (list, self.lists[list].len(), order)));
-            if ed.end_hidden(rest, id, entity) {
+            let at = self.lists[list].len();
+            let held = if ed.end_hidden(rest, id, entity) {
                 self.lists[list].push(blank());
+                Held::Hidden
             } else if t.item.emphasis == Emphasis::Normal {
                 self.lists[list].push(t.item);
+                Held::Item
             } else {
                 self.lists[list].push(blank());
                 self.lit.push(((0, order, 0), t.item));
-            }
+                Held::Lit
+            };
+            self.slots.push((id, (list, at, order, held)));
         }
         for (order, (copy, _)) in ed.doc.instances().enumerate() {
             let mut places = Vec::new();
@@ -541,9 +582,11 @@ mod tests {
 
     #[test]
     fn items_made_again_where_things_moved_draw_as_a_full_rebuild_does() {
-        // Random steps on the torture sketch with a hidden and a locked layer: points moved
-        // inside a move (some, or many), picks changed mid-move, hovering, a move ended or
-        // undone, a layer shown or hidden. After each, the kept lists draw as a full rebuild.
+        // Random steps on the torture sketch with a hidden and a locked layer and a few
+        // fills: points moved inside a move (some, many, or most of the drawing), picks
+        // changed mid-move, a fill restyled and reordered mid-move (as a carried hatch is
+        // rewritten every frame), hovering, a move ended or undone, a layer shown or hidden.
+        // After each, the kept lists draw as a full rebuild.
         let (doc, _) = crate::test_sketches::torture_sketch();
         let mut ed = Editor::new(doc);
         ed.sync();
@@ -577,6 +620,13 @@ mod tests {
         }
         ed.doc.commit("Layers");
         ed.sync();
+        let centroids: Vec<DVec2> = ed.regions().iter().take(3).map(|r| r.centroid).collect();
+        for c in centroids {
+            let _ = ed.add_fill_at(c);
+        }
+        ed.sync();
+        let fills: Vec<drift_core::FillId> = ed.doc.fills().map(|(id, _)| id).collect();
+        assert!(!fills.is_empty(), "fills to change");
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut rnd = move |n: usize| {
             seed ^= seed << 13;
@@ -593,17 +643,19 @@ mod tests {
                 14 => "move ended",
                 15 => "move undone",
                 16 => "a layer shown or hidden",
+                17 => "most points moved",
+                18 => "a fill changed",
                 _ => "many points moved",
             };
             match what {
-                "points moved" | "many points moved" => {
+                "points moved" | "many points moved" | "most points moved" => {
                     if !ed.doc.in_transaction() {
                         ed.doc.begin();
                     }
-                    let n = if what == "points moved" {
-                        1 + rnd(15)
-                    } else {
-                        points.len() / 12
+                    let n = match what {
+                        "points moved" => 1 + rnd(15),
+                        "many points moved" => points.len() / 12,
+                        _ => points.len() * 2,
                     };
                     let d = DVec2::new(rnd(9) as f64 - 4.0, rnd(9) as f64 - 4.0) * 0.5;
                     let mut moved = Vec::new();
@@ -616,6 +668,18 @@ mod tests {
                     }
                     // (As a drag tells the index: the curves on the points too.)
                     ed.index.update_moved_with_curves(&ed.doc, moved);
+                }
+                "a fill changed" => {
+                    if !ed.doc.in_transaction() {
+                        ed.doc.begin();
+                    }
+                    let id = fills[rnd(fills.len())];
+                    if let Some(f) = ed.doc.fill(id) {
+                        let mut f = f.clone();
+                        f.order += rnd(3) as i32 - 1;
+                        f.opacity = 0.25 + rnd(4) as f64 * 0.25;
+                        ed.doc.set_fill(id, f);
+                    }
                 }
                 "picks changed" => {
                     let (nc, np) = (rnd(60), rnd(4));
@@ -663,9 +727,10 @@ mod tests {
             );
         }
         assert!(
-            cache.remade > 30,
-            "made again in place {} times",
-            cache.remade
+            cache.remade > 30 && cache.remade_all > 3,
+            "made again in place {} times, {} of them every item",
+            cache.remade,
+            cache.remade_all
         );
     }
 

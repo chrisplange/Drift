@@ -82,7 +82,8 @@ pub const BAR: f64 = 1e-9;
 /// is met only to the bar; an analysis that held it to the same bar, with no room, called a
 /// relation a hair over it a conflict (#672: a Parallel 0.3 % over, from a drawing a commit
 /// had solved to a coarser bar than the analysis's; see `Frame::enter`). Solves, and the
-/// checks of what a solve left ([`meets_within`]), hold rows to the bar itself.
+/// checks of what a solve left ([`meets_within`]), hold rows to the bar itself, but for a row
+/// over pinned geometry alone, which no solve can move: a solve gives it this room too.
 pub const ANALYSIS_MARGIN: f64 = 4.0;
 
 /// A length bar never goes below this many ε of the largest stored coordinate it reads:
@@ -570,7 +571,7 @@ struct Reach {
     groups: Vec<usize>,
     /// Of `groups`, those its rows read: what sizes it (see [`Frame::enter`]). Not what only
     /// a kept shape reaches, though a shape joins its points to the part as unknowns (see
-    /// `components`): its size is its relations' (#672). Its unknowns, where it has no rows.
+    /// `components`): its size is its relations' (#672). All of `groups`, where it has no rows.
     sized: Vec<usize>,
     /// The longest length its rows ask for (see [`Frame::enter`]).
     asked: f64,
@@ -614,16 +615,16 @@ fn reach(sys: &System, unknowns: &[usize], rows: &[usize]) -> Reach {
     sized.dedup();
     let mut groups: Vec<usize> = unknowns.to_vec();
     groups.extend(&sized);
-    if sized.is_empty() {
-        // (A part of preferences alone, such as a drag's landing pass leaves a hanging line's
-        // free end: sized by its unknowns.)
-        sized = unknowns.to_vec();
-    }
     for &s in &shapes {
         groups.extend(sys.keep[s].params().iter().map(|p| sys.group_of[*p]));
     }
     groups.sort_unstable();
     groups.dedup();
+    if sized.is_empty() {
+        // (A part of preferences alone, such as a drag's landing pass leaves a hanging line's
+        // free end: sized by all it reads, as before, its pinned end included.)
+        sized = groups.clone();
+    }
     Reach {
         shapes,
         groups,
@@ -3166,6 +3167,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
     // (An analysis, which solves nothing, leaves its rows room: see `ANALYSIS_MARGIN`.)
     let margin = if iterate { 1.0 } else { ANALYSIS_MARGIN };
 
+    // A row over pinned geometry alone has the analysis's room in a solve too: no solve can
+    // move it, and one an analysis counts as met that every solve called a conflict made the
+    // drawing uneditable (each commit undone as conflicting).
     for &r in &constant_rows {
         let reach = reach(sys, &[], &[r]);
         let frame = Frame::enter(sys, &reach, &mut values, tol, &drawn);
@@ -3173,7 +3177,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
         let res = sys.rows[r]
             .equation
             .eval(&|p| values[sys.group_of[p]], &mut grad);
-        if res.abs() <= margin * row_tolerance(sys, r, frame.bar, &values) {
+        if res.abs() <= ANALYSIS_MARGIN * row_tolerance(sys, r, frame.bar, &values) {
             // Satisfied, but everything it involves is pinned: it adds nothing.
             report.dependent_equations += 1;
         } else {

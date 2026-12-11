@@ -1178,3 +1178,48 @@ fn a_commit_meets_a_part_to_its_own_bar_with_a_line_hanging_from_it() {
         );
     }
 }
+
+/// A relation over pinned geometry a hair over its bar is met for an edit as for an analysis
+/// (#672's review): the pair above with all four ends fixed, its Parallel 2.1e-5 mm off, just
+/// over its bar, which no solve can move. It shows no conflict, and an unrelated line and a
+/// relation on another line both commit. Held to the bar itself in the solve, while the
+/// analysis left it room, every commit was undone as a new conflict.
+#[test]
+fn a_pinned_relation_a_hair_over_its_bar_leaves_the_drawing_editable() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let o = v(-30000.0, 37000.0);
+    let ends = [
+        o,
+        o + v(28981.0, 0.0),
+        o + v(-90.0, 1315.0),
+        o + v(7174.0, 1315.0 + 2.1e-5),
+    ];
+    let p = ends.map(|at| ed.doc.add_point(at));
+    let a = ed.doc.add_line(p[0], p[1]).unwrap();
+    let b = ed.doc.add_line(p[2], p[3]).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Parallel { a, b })
+        .unwrap();
+    for (point, at) in p.into_iter().zip(ends) {
+        ed.doc
+            .add_constraint(Constraint::Fix { point, at })
+            .unwrap();
+    }
+    assert!(ed.commit("Pair"));
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+    ed.doc.begin();
+    let (c, ..) = line(&mut ed, v(0.0, 0.0), v(100.0, 3.0));
+    assert!(ed.commit("Line"), "{:?}", ed.out.notice);
+    ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: c }])
+        .unwrap();
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+}

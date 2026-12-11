@@ -162,6 +162,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Preferences and drawing settings. `crates/drift-app/src/app/start_ui.rs`
 - Update check. `crates/drift-app/src/app/update_ui.rs`
 - Report a problem; show logs folder. `crates/drift-app/src/commands.rs`
+- Web version, on the website at `/app/`: the full app without the AI link. It opens and saves files through the browser and keeps the drawing between visits. `apps/web/src/main.rs`, `.github/workflows/website.yml`
 
 ## Automation and AI
 - Standalone stdio MCP server. `apps/mcp/src/router.rs`
@@ -188,5 +189,4 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Min / max / step on a block's values, and a table of a block's types with every one checked: not built (#607 slices 2 and 3).
 - Script `room … walls` making real walls; it makes offset lines today (#314).
 - Non-PDF-compatible `.ai` files.
-- Web build (`apps/web`) is a build target, not a shipped product. (unverified)
 - XREF palette alias target. (unverified)

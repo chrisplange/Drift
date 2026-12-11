@@ -2540,95 +2540,44 @@ fn a_commit_may_turn_a_pair_round() {
     assert!(report.converged, "{report:?}");
 }
 
-/// A relation that a solve meets is never reported as a conflict (#672). A drawing like the
-/// one reported: a 28 981 mm level line and a 7 264 mm one held parallel to it, about 40 m
-/// from the origin, the shorter line's far end 2.1e-5 mm off level, so its angle row is just
-/// over its bar (the length bar over the shorter line). An analysis of the stored geometry
-/// called the Parallel a conflict, and with it every relation sharing its part; one solve
-/// step meets it.
+/// #674's review: a scope that isn't closed under shared points (a relation's own entities
+/// and their points, as the editor's `holds_as_drawn` judges a new relation on) is built by
+/// `System::build_in_open` with the drawing's locked geometry. A point there that a line on a
+/// locked layer outside the scope uses is pinned, as in the whole drawing's system, though
+/// the point itself is on an open layer; the drawn line's other end is free. (Looked for
+/// among the scope alone, the shared end was free: in a release build too, where the
+/// editor's test of it can't tell, a level line holding either way.)
 #[test]
-fn analysis_calls_a_relation_a_solve_meets_no_conflict() {
-    let build = |extra: bool| {
-        let mut doc = Document::new();
-        doc.begin();
-        let a0 = doc.add_point(v(-29848.5, 37370.75));
-        let a1 = doc.add_point(v(-867.5, 37370.75));
-        let b0 = doc.add_point(v(-29938.5, 38686.0));
-        let b1 = doc.add_point(v(-22674.5, 38686.0 + 2.1e-5));
-        let a = doc.add_line(a0, a1).unwrap();
-        let b = doc.add_line(b0, b1).unwrap();
-        let parallel = doc.add_constraint(Constraint::Parallel { a, b }).unwrap();
-        if extra {
-            // Relations that hold exactly, sharing the Parallel's part.
-            doc.add_constraint(Constraint::Horizontal { line: a })
-                .unwrap();
-            let c1 = doc.add_point(v(-29848.5, 30000.0));
-            let c = doc.add_line(a0, c1).unwrap();
-            doc.add_constraint(Constraint::Vertical { line: c })
-                .unwrap();
-        }
-        (doc, parallel)
-    };
-    for extra in [false, true] {
-        let (doc, parallel) = build(extra);
-        // As stored, the Parallel is over its bar: what made the analysis call it a conflict.
-        let scope: HashSet<EntityId> = doc.iter().map(|(id, _)| id).collect();
-        assert!(
-            !meets_within(&doc, &scope, &relations(&doc, None), None, None),
-            "extra {extra}: the stored geometry should be just over the bar"
-        );
-        let report = analyze(&doc);
-        assert!(
-            report.conflicts.is_empty(),
-            "extra {extra}: conflicts {:?} (the Parallel is {parallel:?})",
-            report.conflicts
-        );
-        assert!(report.converged, "extra {extra}");
-        assert!(report.exposed.is_empty(), "extra {extra}");
-        let mut cache = AnalysisCache::default();
-        let cached = analyze_cached(&doc, None, &mut cache);
-        assert!(
-            cached.conflicts.is_empty() && cached.converged,
-            "extra {extra}: cached conflicts {:?}",
-            cached.conflicts
-        );
-        // And a solve meets it.
-        let mut solved_doc = doc.clone();
-        assert!(solved(&mut solved_doc).converged, "extra {extra}");
-    }
-}
-
-/// A conflict a solve can't meet is still one, and only its own part is named: a triangle
-/// whose sides are dimensioned 10, 10 and 30 (no solve meets it: the least-squares
-/// compromise is all a solve finds), beside a level line that holds.
-#[test]
-fn analysis_still_reports_a_conflict_no_solve_meets() {
+fn an_open_scope_pins_a_point_a_locked_line_outside_it_uses() {
     let mut doc = Document::new();
-    doc.begin();
-    let p = doc.add_point(v(0.0, 0.0));
-    let q = doc.add_point(v(10.0, 1.0));
-    let r = doc.add_point(v(20.0, 0.0));
-    let mut sides = Vec::new();
-    for (a, b, value) in [(p, q, 10.0), (q, r, 10.0), (p, r, 30.0)] {
-        sides.push(
-            doc.add_constraint(Constraint::Distance { a, b, value })
-                .unwrap(),
-        );
-    }
-    let r0 = doc.add_point(v(100.0, 0.0));
-    let r1 = doc.add_point(v(130.0, 0.0));
-    let line = doc.add_line(r0, r1).unwrap();
-    let level = doc.add_constraint(Constraint::Horizontal { line }).unwrap();
-    for report in [
-        analyze(&doc),
-        analyze_cached(&doc, None, &mut AnalysisCache::default()).clone(),
-    ] {
-        assert!(!report.converged);
-        assert!(!report.conflicts.contains(&level));
-        assert!(
-            sides.iter().all(|c| report.conflicts.contains(c)),
-            "{:?}",
-            report.conflicts
-        );
-    }
+    let locked = doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Locked")
+    });
+    let a = doc.add_point(v(0.0, 0.0));
+    let shared = doc.add_point(v(10.0, 5.0));
+    let held = doc.add_line(a, shared).unwrap();
+    doc.set_entity_layer(held, locked).unwrap();
+    let free = doc.add_point(v(20.0, 5.0));
+    let drawn = doc.add_line(shared, free).unwrap();
+    let relations: Relations = vec![(
+        None,
+        Lowered::Relation(Constraint::Horizontal { line: drawn }),
+    )];
+    let scope: HashSet<EntityId> = [drawn, shared, free].into_iter().collect();
+    let sys = System::build_in_open(
+        &doc,
+        &[],
+        &[],
+        &scope,
+        &HashMap::new(),
+        None,
+        Some(relations.as_slice()),
+        None,
+    );
+    let fixed = |p: Param| sys.groups[sys.group_of[sys.param_index[&p]]].fixed;
+    assert!(fixed(Param::X(shared)) && fixed(Param::Y(shared)));
+    // (Its y is merged with the shared end's by the Horizontal, so pinned with it; its x
+    // is free.)
+    assert!(!fixed(Param::X(free)));
 }

@@ -1038,7 +1038,9 @@ pub fn unmet_with(
 /// Whether every row of `scope`'s system (its `relations` as lowered, and each curve's own
 /// geometry) holds as a solve with the default [`Tolerances`] judges it: in its component's
 /// frame, against the solver's own bar. Only the scope is built and read, so geometry
-/// elsewhere in the drawing, however far off, has no say, and the cost is the scope's.
+/// elsewhere in the drawing, however far off, has no say, and the cost is the scope's. The
+/// scope must be closed under shared points (see `System::build_in`); otherwise use
+/// [`meets_within_open`].
 pub fn meets_within(
     doc: &Document,
     scope: &HashSet<EntityId>,
@@ -1063,11 +1065,35 @@ pub fn meets_within(
         .all(|holds| holds)
 }
 
+/// [`meets_within`] for a scope that needn't be closed under shared points, such as a
+/// relation's own entities and their points: geometry locked by a curve outside it is still
+/// pinned, as in the whole drawing's system (see `System::build_in_open`). It walks the
+/// whole drawing once for that.
+pub fn meets_within_open(
+    doc: &Document,
+    scope: &HashSet<EntityId>,
+    relations: &Relations,
+    lowering: Option<&Lowering>,
+    touching: Option<&TouchingEnds>,
+) -> bool {
+    let tol = Tolerances::default();
+    let sys = System::build_in_open(
+        doc,
+        &[],
+        &[],
+        scope,
+        &HashMap::new(),
+        lowering,
+        Some(relations.as_slice()),
+        touching,
+    );
+    let (comps, constant_rows) = components(&sys, &tol);
+    rows_holding(&sys, &comps, &constant_rows, &tol)
+        .into_iter()
+        .all(|holds| holds)
+}
+
 /// Evaluate constraints and degrees of freedom without changing the document.
-///
-/// A part whose rows don't all hold at the stored values is a conflict only if a solve of it
-/// (on a copy; nothing is written) can't meet them either (#672): a part a solve meets
-/// reports converged and names no conflicts.
 pub fn analyze(doc: &Document) -> SolveReport {
     analyze_with(doc, None)
 }
@@ -3065,112 +3091,6 @@ pub(crate) fn exposed_and_broken(
     }
 }
 
-/// What a component reads besides its unknowns, as [`reach`] gives it.
-struct Reach<'a> {
-    shapes: &'a [usize],
-    groups: &'a [usize],
-    asked: f64,
-}
-
-/// Solve one component in its `frame` (already entered on `values`), as [`run`] does.
-#[allow(clippy::too_many_arguments)]
-fn solve_in_frame(
-    sys: &System,
-    comp: &Component,
-    reach: &Reach,
-    frame: &Frame,
-    values: &mut [f64],
-    options: &SolveOptions,
-    drawn: &Drawn,
-    across: f64,
-) -> ComponentOutcome {
-    let tol = &options.tolerances;
-    let bar = frame.bar;
-    // (The component's length bar at other values in its frame: its size there, measured on
-    // the values as they would be stored, as `Frame::enter` measured it, so the two agree to
-    // the bit where nothing moved; its floor and cap as it began.)
-    let shifts: HashMap<usize, f64> = frame
-        .moved
-        .iter()
-        .map(|&(g, _, shift)| (g, shift))
-        .collect();
-    let bar_now = |values: &[f64]| {
-        let stored = |g: usize| values[g] + shifts.get(&g).copied().unwrap_or(0.0);
-        let (_, size) = drawn_extent(sys, reach.groups, stored, drawn);
-        let mut length = Bar::new(size.max(reach.asked), 0.0, tol)
-            .length
-            .max(bar.floor);
-        if let Some(cap) = options.bar_cap {
-            length = length.min(cap).max(bar.floor);
-        }
-        length
-    };
-    newton(
-        sys,
-        comp,
-        reach.shapes,
-        values,
-        bar,
-        &bar_now,
-        !options.dragged.is_empty(),
-        across,
-        options.fold,
-    )
-}
-
-/// Whether a solve of a component (in its `frame`, entered on `values`) meets its rows: an
-/// analysis's test before it calls rows that fail at the stored values a conflict (#672).
-/// The solve runs on a copy of `values`; nothing is written.
-///
-/// A solved drawing is stored only to its bar, so a row may sit just over it at the stored
-/// values (an angle row, whose bar is the length bar over the shorter line, read a long way
-/// from the origin), though one solve step meets it. Called a conflict, that row turned its
-/// whole part red. A conflict is what no solve meets.
-///
-/// The solve's steps are limited by the part's own size, not the drawing's (as a solve's
-/// are, see [`drawing_across`]): what the analysis says of a part is the part's alone, so
-/// an analysis kept cluster by cluster ([`analyze_cached`]) says the same.
-fn solve_meets_in_frame(
-    sys: &System,
-    comp: &Component,
-    reach: &Reach,
-    frame: &Frame,
-    values: &[f64],
-    options: &SolveOptions,
-    drawn: &Drawn,
-) -> bool {
-    let (_, size) = drawn_extent(sys, reach.groups, |g| values[g], drawn);
-    let across = size.max(reach.asked);
-    if !(across.is_finite() && across > 0.0) {
-        return false;
-    }
-    let mut trial = values.to_vec();
-    solve_in_frame(sys, comp, reach, frame, &mut trial, options, drawn, across).converged
-}
-
-/// [`solve_meets_in_frame`] for a component of `sys` read at its stored values, in a frame
-/// of its own.
-fn solve_meets(sys: &System, comp: &Component, options: &SolveOptions, drawn: &Drawn) -> bool {
-    let mut values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
-    let (shapes, groups, asked) = reach(sys, &comp.unknowns, &comp.rows);
-    let frame = Frame::enter(sys, &groups, asked, &mut values, &options.tolerances, drawn);
-    let meets = solve_meets_in_frame(
-        sys,
-        comp,
-        &Reach {
-            shapes: &shapes,
-            groups: &groups,
-            asked,
-        },
-        &frame,
-        &values,
-        options,
-        drawn,
-    );
-    frame.leave(&mut values);
-    meets
-}
-
 /// What failed in a pass of the solve ([`run`]): its rows, sorted, and how many of its
 /// components failed (the rest of the rows are over pinned geometry alone).
 struct Failed {
@@ -3243,19 +3163,33 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
         }
         any_bar = any_bar.max(bar.length);
         let converged = if iterate {
-            let outcome = solve_in_frame(
+            // (The component's length bar at other values in its frame: its size there,
+            // measured on the values as they would be stored, as `Frame::enter` measured it, so
+            // the two agree to the bit where nothing moved; its floor and cap as it began.)
+            let shifts: HashMap<usize, f64> = frame
+                .moved
+                .iter()
+                .map(|&(g, _, shift)| (g, shift))
+                .collect();
+            let bar_now = |values: &[f64]| {
+                let stored = |g: usize| values[g] + shifts.get(&g).copied().unwrap_or(0.0);
+                let (_, size) = drawn_extent(sys, &groups, stored, &drawn);
+                let mut length = Bar::new(size.max(asked), 0.0, tol).length.max(bar.floor);
+                if let Some(cap) = options.bar_cap {
+                    length = length.min(cap).max(bar.floor);
+                }
+                length
+            };
+            let outcome = newton(
                 sys,
                 comp,
-                &Reach {
-                    shapes: &shapes,
-                    groups: &groups,
-                    asked,
-                },
-                &frame,
+                &shapes,
                 &mut values,
-                options,
-                &drawn,
+                bar,
+                &bar_now,
+                !options.dragged.is_empty(),
                 across,
+                options.fold,
             );
             for &g in &comp.unknowns {
                 bars[g] = outcome.bar;
@@ -3272,21 +3206,6 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             res.iter()
                 .zip(&comp.rows)
                 .all(|(f, r)| f.abs() <= row_tolerance(sys, *r, bar, &values))
-                // (Rows a hair over their bar at the stored values aren't a conflict if a
-                // solve meets them, #672: one is tried, on a copy, and nothing is written.)
-                || solve_meets_in_frame(
-                    sys,
-                    comp,
-                    &Reach {
-                        shapes: &shapes,
-                        groups: &groups,
-                        asked,
-                    },
-                    &frame,
-                    &values,
-                    options,
-                    &drawn,
-                )
         };
         if !converged {
             failed_components += 1;

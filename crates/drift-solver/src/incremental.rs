@@ -458,11 +458,8 @@ fn analyze_parts(
             entry(&mut parts, rep).dependent += 1;
         }
     }
-    // (A part whose rows fail at the stored values is a conflict only if a solve can't meet
-    // them either, as `crate::analyze` judges it: #672.)
-    let drawn = crate::Drawn::of(sys);
     for comp in &comps {
-        if comp.rows.iter().any(|&r| !holds[r]) && !crate::solve_meets(sys, comp, options, &drawn) {
+        if comp.rows.iter().any(|&r| !holds[r]) {
             failed_rows.extend(&comp.rows);
         }
     }

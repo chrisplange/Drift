@@ -499,3 +499,32 @@ fn a_walls_generated_corner_is_not_joined() {
     assert!(!ed.wall_owners().generated(start), "its own point");
     assert_ne!(start, corner);
 }
+
+/// #674's review: whether a new relation holds as drawn is judged on the relation's own
+/// entities and their points, a scope not closed under shared points. A point there that a
+/// line on a locked layer uses is pinned all the same, as in the whole drawing's system: the
+/// solver looks for locked geometry over the whole drawing for such a scope, not among the
+/// scope alone (in a debug build, the scoped lookup failed its check against the drawing's).
+#[test]
+fn a_relation_on_a_line_from_a_locked_lines_end_is_judged_with_that_end_pinned() {
+    let mut doc = Document::new();
+    let locked = doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Locked")
+    });
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(10.0, 5.0));
+    let held = doc.add_line(a, b).unwrap();
+    // (Only the line on the locked layer: its ends are on the open one, locked through it.)
+    doc.set_entity_layer(held, locked).unwrap();
+    let mut ed = Editor::new(doc);
+    ed.doc.begin();
+    let c = ed.doc.add_point(v(20.0, 5.0));
+    let drawn = ed.doc.add_line(b, c).unwrap();
+    let level = ed
+        .doc
+        .add_constraint(Constraint::Horizontal { line: drawn })
+        .unwrap();
+    assert!(holds_as_drawn(&ed, level));
+    ed.doc.rollback();
+}

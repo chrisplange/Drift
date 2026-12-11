@@ -15,7 +15,8 @@ pub enum OffsetError {
     Degenerate,
     /// The distance is more than a circle's or an arc's radius on the inside.
     LargerThanRadius,
-    /// A line of the chain would be offset past its length (its offset runs backwards).
+    /// The chain's offsets would no longer join up: a line offset past its length (running
+    /// backwards), neighbours that no longer meet, or pieces crossing where the chain doesn't.
     TooLarge,
     /// A chain curve isn't a curve.
     NotACurve,

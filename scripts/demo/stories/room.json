@@ -1,0 +1,35 @@
+{
+  "title": "Draw a room, dimension it, change a variable",
+  "description": "The README demo: a 12' x 10' room drawn with the Rectangle tool by typing its size, a 1/2\" = 1'-0\" drawing scale, its width named W, then W changed in the Parameters panel and the room follows. Imperial, from a fresh window.",
+  "steps": [
+    {"caption": "A new sketch", "click": "New sketch", "pause": 0.6},
+
+    {"caption": "Rectangle tool: click a corner, type the size", "click": "Rectangle"},
+    {"click": {"world": [0, 0]}},
+    {"move": {"canvas": [0.7, 0.3]}, "glide": 0.8},
+    {"type": "12'"},
+    {"key": "Tab"},
+    {"type": "10'", "enter": true, "pause": 0.8},
+    {"key": "Escape"},
+
+    {"caption": "A drawing scale, so dimensions read at room size", "click": {"contains": "Set drawing scale"}, "pause": 0.6},
+    {"scroll": {"window": [0.5, 0.66]}, "dy": -600, "glide": 0.3},
+    {"click": "Scale menu"},
+    {"click": "1/2\" = 1'-0\"", "pause": 0.6},
+    {"key": "Escape"},
+    {"key": "F", "modifiers": ["shift"], "pause": 0.4},
+    {"scroll": {"canvas": [0.5, 0.5]}, "dy": -160, "pause": 0.8},
+
+    {"caption": "Name the width: double-click its dimension, type W", "double": {"world": [1828.8, 260]}},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "W", "enter": true, "pause": 1.4},
+    {"key": "Escape"},
+
+    {"caption": "Change W in Parameters: the room follows", "click": "Parameters", "pause": 0.6},
+    {"click": {"value": "144 in"}},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "16'", "enter": true, "pause": 1.5},
+    {"key": "F", "modifiers": ["shift"], "pause": 0.5},
+    {"scroll": {"canvas": [0.5, 0.5]}, "dy": -160, "pause": 2.0}
+  ]
+}

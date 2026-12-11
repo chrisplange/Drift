@@ -82,7 +82,7 @@ class Player:
         if self.shown_at and shown < self.minimum_caption:
             time.sleep(self.minimum_caption - shown)
         self.shown_at = time.time()
-        print(f"  {text}", file=sys.stderr)
+        print(f"  {text}", flush=True)
         self.mark(caption=text)
 
     def wait(self, s):

@@ -2918,6 +2918,8 @@ SolidCraft (examples/demo)
     scripts/demo/control.py (from enclosure_mcp.py)
     scripts/demo/story.py (from enclosure_ui_mcp.py)
     scripts/demo/record.ps1 (from record_ui.sh)
+    scripts/demo/overlay.py (from overlay.py)
+    scripts/demo/trim_idle.py (from trim_idle.py)
 
 
 ============================================================================================

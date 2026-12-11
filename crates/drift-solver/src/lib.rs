@@ -3197,7 +3197,15 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
         frame.leave(&mut values);
     }
     for comp in &comps {
-        let reach = reach(sys, &comp.unknowns, &comp.rows);
+        let mut reach = reach(sys, &comp.unknowns, &comp.rows);
+        if !options.dragged.is_empty() {
+            // A drag's frame is sized by all it reads, kept shapes and all, as before #672: held
+            // to the tighter bar of its relations alone, a frame that carries lines hanging
+            // from the part along at their lengths stalled short of them and was refused (the
+            // heavy matrix's free_move_is_accepted, seed 19). What a drag leaves is solved
+            // again by the commit that ends it, to its relations' bar.
+            reach.sized = reach.groups.clone();
+        }
         let (shapes, asked) = (&reach.shapes, reach.asked);
         let mut frame = Frame::enter(sys, &reach, &mut values, tol, &drawn);
         if let Some(cap) = options.bar_cap {

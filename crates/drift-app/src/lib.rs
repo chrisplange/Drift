@@ -11,6 +11,9 @@ mod app;
 mod canvas;
 mod colour;
 mod commands;
+/// The UI control channel (`--control PORT`): scripts drive the interface for demo footage.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod control;
 #[cfg(test)]
 mod corpus_build;
 mod dim_crop;
@@ -1442,6 +1445,14 @@ impl eframe::App for DriftApp {
         self.announce_view_changes(now);
         self.update_title(&ctx);
         self.text_was_focused = ctx.text_edit_focused();
+        #[cfg(not(target_arch = "wasm32"))]
+        control::publish_canvas(
+            &ctx,
+            overlay::ScreenMap {
+                rect: self.drawing.view.canvas_rect,
+                camera: self.drawing.view.camera,
+            },
+        );
         // Panels drawn earlier in the frame may show stale state if a later panel (e.g. the
         // canvas) changed it. egui only repaints on input, so ask for one more frame.
         if self.ui_signature() != before {

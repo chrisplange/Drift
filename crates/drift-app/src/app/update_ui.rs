@@ -128,7 +128,8 @@ impl DriftApp {
     pub(crate) fn updates_tick(&mut self, ctx: &egui::Context, now: f64) {
         if !self.updates.launched {
             self.updates.launched = true;
-            if self.updates.auto_check && self.soak.is_none() {
+            // (Nor a window a script drives: a notice would spoil the take.)
+            if self.updates.auto_check && self.soak.is_none() && !crate::control::is_on(ctx) {
                 self.check_for_updates(ctx, false);
             }
         }

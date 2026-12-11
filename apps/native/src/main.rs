@@ -20,6 +20,9 @@ mod macos;
 /// something to show (see `DriftApp::maximize_when_shown`).
 static START_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
+/// The UI control channel, while it's on (`--control PORT`).
+static CONTROL: std::sync::Mutex<Option<drift_app::control::Started>> = std::sync::Mutex::new(None);
+
 fn main() -> eframe::Result {
     // To the console and to drift.log (the release app has no console).
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
@@ -50,8 +53,12 @@ fn main() -> eframe::Result {
         })),
         ..Default::default()
     };
-    // A soak test (DRIFT_SOAK) keeps its own settings and session.
-    let app_id = if std::env::var_os("DRIFT_SOAK").is_some() {
+    let (control, file) = command_line();
+    // A soak test (DRIFT_SOAK) keeps its own settings and session, and so does a window a
+    // script drives (`--control`), so a demo take never touches the user's own Drift.
+    let app_id = if control.is_some() {
+        "DriftControl"
+    } else if std::env::var_os("DRIFT_SOAK").is_some() {
         "DriftSoak"
     } else {
         "Drift"
@@ -59,22 +66,52 @@ fn main() -> eframe::Result {
     // Finder hands files over as an event, not on the command line.
     #[cfg(target_os = "macos")]
     macos::listen_for_opened_files();
-    eframe::run_native(
+    let result = eframe::run_native(
         app_id,
         options,
         Box::new(|cc| {
+            if let Some(port) = control {
+                let dir = drift_app::control::control_dir()
+                    .ok_or("--control: no folder for the token file")?;
+                let started = drift_app::control::start(&cc.egui_ctx, port, &dir)?;
+                if let Ok(mut s) = CONTROL.lock() {
+                    *s = Some(started);
+                }
+            }
             let mut app = drift_app::DriftApp::new(cc);
             if START_MAXIMIZED.load(Ordering::Relaxed) {
                 app.maximize_when_shown();
             }
             // A sketch named on the command line (double-clicked in the file manager on Windows
             // and Linux, or a window started for one) opens.
-            if let Some(path) = std::env::args_os().nth(1).map(std::path::PathBuf::from)
+            if let Some(path) = file
                 && path.is_file()
             {
                 app.open_file(path);
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Some(started) = CONTROL.lock().ok().and_then(|mut s| s.take()) {
+        drift_app::control::stop(&started);
+    }
+    result
+}
+
+/// `--control PORT` (the UI control channel, for demo recordings) and the drawing to open.
+fn command_line() -> (Option<u16>, Option<std::path::PathBuf>) {
+    let mut control = None;
+    let mut file = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--control" {
+            match args.next().and_then(|p| p.to_str()?.parse::<u16>().ok()) {
+                Some(port) => control = Some(port),
+                None => eprintln!("--control needs a port number"),
+            }
+        } else if file.is_none() {
+            file = Some(std::path::PathBuf::from(arg));
+        }
+    }
+    (control, file)
 }

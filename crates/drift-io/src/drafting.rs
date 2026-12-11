@@ -4,8 +4,8 @@
 use drift_core::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, DVec2, DimNote, Document,
     DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
-    LeaderEnd, LeaderShape, LineWeight, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb,
-    Shown, Standard, StyleOverride, TextAlign, Tolerance,
+    LeaderEnd, LeaderShape, LineWeight, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge,
+    Rgb, Shown, Standard, StyleOverride, TextAlign, Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1025,6 +1025,11 @@ pub(crate) struct DraftRecord {
     scale: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+    /// How section and elevation marks are drawn: `ring` or `caption` (an addition at 50,
+    /// fixture v50.1). Absent: the solid teardrop. A value this build doesn't know is read
+    /// as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
 }
 
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
@@ -1050,6 +1055,7 @@ pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
         }),
         scale: s.scale,
         color: s.color.map(Rgb::hex),
+        mark: (s.mark != MarkStyle::default()).then(|| s.mark.key().to_owned()),
     })
 }
 
@@ -1101,6 +1107,11 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
             Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
             None => None,
         },
+        mark: r
+            .mark
+            .as_deref()
+            .and_then(MarkStyle::parse)
+            .unwrap_or_default(),
     })
 }
 

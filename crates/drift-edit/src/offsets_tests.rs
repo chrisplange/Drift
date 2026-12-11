@@ -640,3 +640,31 @@ fn a_circles_and_an_ellipses_offset_add_no_freedom_and_follow() {
         far(&ed)
     );
 }
+
+#[test]
+fn a_line_and_arc_offset_past_each_other_are_refused_with_the_sketch_unchanged() {
+    // #597: a chord closed by an arc of radius 10, offset 1 inwards.
+    let mut ed = related();
+    ed.doc.begin();
+    let h = 3f64.sqrt() * 5.0;
+    let (p, q, c) = (
+        ed.doc.add_point(v(-5.0, h)),
+        ed.doc.add_point(v(5.0, h)),
+        ed.doc.add_point(v(0.0, 0.0)),
+    );
+    let chord = ed.doc.add_line(p, q).unwrap();
+    ed.doc.add_arc(c, q, p).unwrap();
+    ed.commit("Segment");
+    let (entities, offsets) = (ed.doc.len(), ed.doc.offsets().count());
+    let refused = ed.offset(chord, 1.0, v(0.0, 9.3));
+    assert!(
+        matches!(&refused, Err(EditError::Invalid(m)) if m.contains("too large")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (ed.doc.len(), ed.doc.offsets().count()),
+        (entities, offsets)
+    );
+    // Half as far, it is made.
+    assert!(ed.offset(chord, 0.5, v(0.0, 9.3)).is_ok());
+}

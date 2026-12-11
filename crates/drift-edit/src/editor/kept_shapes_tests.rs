@@ -1129,3 +1129,136 @@ fn a_typed_radius_grows_the_offset_round_beside_it() {
         }
     }
 }
+
+/// A commit solves a part to the bar an analysis judges it by, whatever hangs from it (#672).
+/// A 28 981 mm level line and a 7 264 mm one held parallel to it, 40 m out, the short line's
+/// far end 1.5e-5 mm off level: twice the Parallel's bar, and a 100 m line hanging from that
+/// end, in no relation. Its length and direction are kept in the commit's solve; counted
+/// towards the part's size, they made its bar some four times coarser, the commit took no
+/// step, and the Parallel stayed over the bar of the part an analysis sees. Without the
+/// hanging line, the commit always met it.
+#[test]
+fn a_commit_meets_a_part_to_its_own_bar_with_a_line_hanging_from_it() {
+    for hang in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let o = v(-30000.0, 37000.0);
+        let (a, ..) = line(&mut ed, o, o + v(28981.0, 0.0));
+        let (b, _, b1) = line(
+            &mut ed,
+            o + v(-90.0, 1315.0),
+            o + v(7174.0, 1315.0 + 1.5e-5),
+        );
+        ed.doc
+            .add_constraint(Constraint::Horizontal { line: a })
+            .unwrap();
+        ed.doc
+            .add_constraint(Constraint::Parallel { a, b })
+            .unwrap();
+        let mut part: HashSet<EntityId> = ed.doc.iter().map(|(id, _)| id).collect();
+        if hang {
+            let far = ed.doc.add_point(o + v(107_174.0, 1315.0));
+            ed.doc.add_line(b1, far).unwrap();
+        }
+        part.retain(|id| ed.doc.contains(*id));
+        let holds = |ed: &Editor| {
+            drift_solver::meets_within(
+                &ed.doc,
+                &part,
+                &drift_solver::relations(&ed.doc, None),
+                None,
+                None,
+            )
+        };
+        assert!(!holds(&ed), "hang {hang}: over the bar as drawn");
+        ed.commit("Lines");
+        assert!(
+            holds(&ed),
+            "hang {hang}: the commit left the Parallel over its bar"
+        );
+    }
+}
+
+/// A relation over pinned geometry a hair over its bar is met for an edit as for an analysis
+/// (#672's review): the pair above with all four ends fixed, its Parallel 2.1e-5 mm off, just
+/// over its bar, which no solve can move. It shows no conflict, and an unrelated line and a
+/// relation on another line both commit. Held to the bar itself in the solve, while the
+/// analysis left it room, every commit was undone as a new conflict.
+#[test]
+fn a_pinned_relation_a_hair_over_its_bar_leaves_the_drawing_editable() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let o = v(-30000.0, 37000.0);
+    let ends = [
+        o,
+        o + v(28981.0, 0.0),
+        o + v(-90.0, 1315.0),
+        o + v(7174.0, 1315.0 + 2.1e-5),
+    ];
+    let p = ends.map(|at| ed.doc.add_point(at));
+    let a = ed.doc.add_line(p[0], p[1]).unwrap();
+    let b = ed.doc.add_line(p[2], p[3]).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Parallel { a, b })
+        .unwrap();
+    for (point, at) in p.into_iter().zip(ends) {
+        ed.doc
+            .add_constraint(Constraint::Fix { point, at })
+            .unwrap();
+    }
+    assert!(ed.commit("Pair"));
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+    ed.doc.begin();
+    let (c, ..) = line(&mut ed, v(0.0, 0.0), v(100.0, 3.0));
+    assert!(ed.commit("Line"), "{:?}", ed.out.notice);
+    ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: c }])
+        .unwrap();
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+}
+
+/// The floor of a part's bar is its relations' too (#672's review): a 1 mm level line and a
+/// 0.8 mm one held parallel to it near the origin, the short one's end about six bars off level,
+/// and a line hanging from that end out to 10 km. Counted, the hanging line's far end raised
+/// the floor of ulps of the commit's bar far above the part's own, and the commit left the
+/// Parallel over the bar an analysis judges it by.
+#[test]
+fn a_commit_meets_a_small_part_to_its_own_floor_with_a_far_line_hanging_from_it() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (a, ..) = line(&mut ed, v(0.0, 0.0), v(1.0, 0.0));
+    let (b, _, b1) = line(&mut ed, v(0.1, 0.5), v(0.9, 0.5 + 1.5e-9));
+    ed.doc
+        .add_constraint(Constraint::Horizontal { line: a })
+        .unwrap();
+    ed.doc
+        .add_constraint(Constraint::Parallel { a, b })
+        .unwrap();
+    let part: HashSet<EntityId> = ed.doc.iter().map(|(id, _)| id).collect();
+    let far = ed.doc.add_point(v(10_000_000.0, 0.5));
+    ed.doc.add_line(b1, far).unwrap();
+    let holds = |ed: &Editor| {
+        drift_solver::meets_within(
+            &ed.doc,
+            &part,
+            &drift_solver::relations(&ed.doc, None),
+            None,
+            None,
+        )
+    };
+    assert!(!holds(&ed), "over the bar as drawn");
+    ed.commit("Lines");
+    assert!(holds(&ed), "the commit left the Parallel over its bar");
+    assert!(
+        ed.analysis().conflicts.is_empty(),
+        "{:?}",
+        ed.analysis().conflicts
+    );
+}

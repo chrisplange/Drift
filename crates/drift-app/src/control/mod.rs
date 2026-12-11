@@ -39,8 +39,9 @@
 //!   `primary` (default), `secondary` or `middle`; `world` is a drawing point in mm.
 //! - `ui.key` `{key, modifiers?, action?}`: a key by egui's name (`Enter`, `Escape`, `A`,
 //!   `F2`, ...), pressed and released (`press`, the default), or held `down` and let `up`.
-//!   `modifiers` is a list of `ctrl`, `shift`, `alt`, `command`; an empty `key` with
-//!   `action` `down`/`up` holds or lets go of just the modifiers.
+//!   `modifiers` is a list of `ctrl`, `shift`, `alt`, `command` (the shortcut key: Cmd on
+//!   the Mac, Ctrl elsewhere); an empty `key` with `action` `down`/`up` holds or lets go
+//!   of just the modifiers.
 //! - `ui.type` `{text}`: text typed, as one text event.
 //! - `ui.render` `{}`: a still of the window as `{png: <base64>, width, height}` (pixels).
 //!
@@ -450,12 +451,13 @@ impl ControlPlugin {
                 }
             }
         }
-        // `command` is Ctrl off the Mac (egui's shortcuts look at it).
-        if held.ctrl && !cfg!(target_os = "macos") {
-            held.command = true;
-        }
-        if held.command && !cfg!(target_os = "macos") {
-            held.ctrl = true;
+        // `command` is egui's shortcut key (shortcuts look at it): Cmd on the Mac, Ctrl
+        // elsewhere, where `ctrl` and `command` are the same key.
+        if cfg!(target_os = "macos") {
+            held.mac_cmd |= held.command;
+        } else {
+            held.command |= held.ctrl;
+            held.ctrl |= held.command;
         }
         let action = p["action"].as_str().unwrap_or("press");
         let name = p["key"].as_str().unwrap_or_default();

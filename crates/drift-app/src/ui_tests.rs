@@ -49,6 +49,8 @@ mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
+/// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
+mod mark_styles;
 /// Several texts and notes at once; typing as one undo step (#643, #604).
 mod multi_text;
 /// Kept corners and fillet centres drawn as muted crosses (#501).

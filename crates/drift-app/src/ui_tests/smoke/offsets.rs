@@ -253,7 +253,7 @@ fn smoke_offsets_a_pen_curve_has_one_distance_and_follows() {
 fn smoke_offsets_a_mixed_chain_follows_saves_and_detaches() {
     let Some(mut h) = harness() else { return };
     view(&mut h, DVec2::new(-20.0, -30.0), DVec2::new(80.0, 40.0));
-    // A line, a half-circle arc and a line: a slot's outline, open.
+    // A line, a half-circle arc round the far end and a line: a slot's outline, open.
     let (far, sides) = {
         let ed = &mut h.state_mut().drawing.editor;
         ed.doc.begin();
@@ -263,7 +263,7 @@ fn smoke_offsets_a_mixed_chain_follows_saves_and_detaches() {
         let p2 = ed.doc.add_point(DVec2::new(40.0, 20.0));
         let p3 = ed.doc.add_point(DVec2::new(0.0, 20.0));
         let l1 = ed.doc.add_line(p0, p1).unwrap();
-        let arc = ed.doc.add_arc(c, p2, p1).unwrap();
+        let arc = ed.doc.add_arc(c, p1, p2).unwrap();
         let l2 = ed.doc.add_line(p2, p3).unwrap();
         ed.commit("Slot");
         (p3, [l1, arc, l2])

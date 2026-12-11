@@ -1038,7 +1038,9 @@ pub fn unmet_with(
 /// Whether every row of `scope`'s system (its `relations` as lowered, and each curve's own
 /// geometry) holds as a solve with the default [`Tolerances`] judges it: in its component's
 /// frame, against the solver's own bar. Only the scope is built and read, so geometry
-/// elsewhere in the drawing, however far off, has no say, and the cost is the scope's.
+/// elsewhere in the drawing, however far off, has no say, and the cost is the scope's. The
+/// scope must be closed under shared points (see `System::build_in`); otherwise use
+/// [`meets_within_open`].
 pub fn meets_within(
     doc: &Document,
     scope: &HashSet<EntityId>,
@@ -1052,6 +1054,34 @@ pub fn meets_within(
         &[],
         &[],
         Some(scope),
+        &HashMap::new(),
+        lowering,
+        Some(relations.as_slice()),
+        touching,
+    );
+    let (comps, constant_rows) = components(&sys, &tol);
+    rows_holding(&sys, &comps, &constant_rows, &tol)
+        .into_iter()
+        .all(|holds| holds)
+}
+
+/// [`meets_within`] for a scope that needn't be closed under shared points, such as a
+/// relation's own entities and their points: geometry locked by a curve outside it is still
+/// pinned, as in the whole drawing's system (see `System::build_in_open`). It walks the
+/// whole drawing once for that.
+pub fn meets_within_open(
+    doc: &Document,
+    scope: &HashSet<EntityId>,
+    relations: &Relations,
+    lowering: Option<&Lowering>,
+    touching: Option<&TouchingEnds>,
+) -> bool {
+    let tol = Tolerances::default();
+    let sys = System::build_in_open(
+        doc,
+        &[],
+        &[],
+        scope,
         &HashMap::new(),
         lowering,
         Some(relations.as_slice()),

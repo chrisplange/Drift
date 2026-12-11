@@ -448,7 +448,7 @@ fn analyze_parts(
     }
     let (comps, constant_rows) = crate::components(sys, tol);
     // (Each row as a solve judges it: in its component's frame, against its bar.)
-    let holds = crate::rows_holding(sys, &comps, &constant_rows, tol);
+    let holds = crate::rows_holding(sys, &comps, &constant_rows, tol, crate::ANALYSIS_MARGIN);
     let values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
     let mut failed_rows: Vec<usize> = Vec::new();
     for &r in &constant_rows {

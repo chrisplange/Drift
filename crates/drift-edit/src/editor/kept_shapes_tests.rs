@@ -1129,3 +1129,52 @@ fn a_typed_radius_grows_the_offset_round_beside_it() {
         }
     }
 }
+
+/// A commit solves a part to the bar an analysis judges it by, whatever hangs from it (#672).
+/// A 28 981 mm level line and a 7 264 mm one held parallel to it, 40 m out, the short line's
+/// far end 1.5e-5 mm off level: twice the Parallel's bar, and a 100 m line hanging from that
+/// end, in no relation. Its length and direction are kept in the commit's solve; counted
+/// towards the part's size, they made its bar some four times coarser, the commit took no
+/// step, and the Parallel stayed over the bar of the part an analysis sees. Without the
+/// hanging line, the commit always met it.
+#[test]
+fn a_commit_meets_a_part_to_its_own_bar_with_a_line_hanging_from_it() {
+    for hang in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let o = v(-30000.0, 37000.0);
+        let (a, ..) = line(&mut ed, o, o + v(28981.0, 0.0));
+        let (b, _, b1) = line(
+            &mut ed,
+            o + v(-90.0, 1315.0),
+            o + v(7174.0, 1315.0 + 1.5e-5),
+        );
+        ed.doc
+            .add_constraint(Constraint::Horizontal { line: a })
+            .unwrap();
+        ed.doc
+            .add_constraint(Constraint::Parallel { a, b })
+            .unwrap();
+        let mut part: HashSet<EntityId> = ed.doc.iter().map(|(id, _)| id).collect();
+        if hang {
+            let far = ed.doc.add_point(o + v(107_174.0, 1315.0));
+            ed.doc.add_line(b1, far).unwrap();
+        }
+        part.retain(|id| ed.doc.contains(*id));
+        let holds = |ed: &Editor| {
+            drift_solver::meets_within(
+                &ed.doc,
+                &part,
+                &drift_solver::relations(&ed.doc, None),
+                None,
+                None,
+            )
+        };
+        assert!(!holds(&ed), "hang {hang}: over the bar as drawn");
+        ed.commit("Lines");
+        assert!(
+            holds(&ed),
+            "hang {hang}: the commit left the Parallel over its bar"
+        );
+    }
+}

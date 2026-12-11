@@ -10,6 +10,14 @@ fn v(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
 }
 
+/// Whether every relation of `doc` holds where it is stored, as a solve judges it: to the bar
+/// itself, not with the room an analysis leaves ([`ANALYSIS_MARGIN`]). What a test of what a
+/// solve wrote asks.
+fn holds_as_stored(doc: &Document) -> bool {
+    let scope: HashSet<EntityId> = doc.iter().map(|(id, _)| id).collect();
+    meets_within(doc, &scope, &relations(doc, None), None, None)
+}
+
 fn solved(doc: &mut Document) -> SolveReport {
     solve(
         doc,
@@ -524,7 +532,7 @@ proptest! {
         // Construction edits (making lines horizontal) can invalidate earlier dimensions, so
         // an unsatisfiable set is possible; it must then be reported, never silently "solved".
         if report.converged {
-            prop_assert!(analyze(&doc).converged);
+            prop_assert!(holds_as_stored(&doc));
         } else {
             prop_assert!(!report.conflicts.is_empty(), "{:?}\n{:?}", report, original);
         }
@@ -2207,8 +2215,9 @@ fn a_frame_round_trips_exactly() {
     let stored = values.clone();
     let drawn = Drawn::of(&sys);
     for comp in &comps {
-        let (_, groups, asked) = reach(&sys, &comp.unknowns, &comp.rows);
-        let frame = Frame::enter(&sys, &groups, asked, &mut values, &tol, &drawn);
+        let reach = reach(&sys, &comp.unknowns, &comp.rows);
+        let groups = &reach.groups;
+        let frame = Frame::enter(&sys, &reach, &mut values, &tol, &drawn);
         // (In the frame, the part's coordinates are about its own size.)
         assert!(
             groups.iter().all(|&g| values[g].abs() <= 64.0),
@@ -2501,7 +2510,7 @@ fn a_solve_meets_its_rows_to_the_bar_of_the_part_it_leaves() {
         }
     }
     assert!(solved(&mut doc).converged);
-    assert!(analyze(&doc).converged);
+    assert!(holds_as_stored(&doc));
 }
 
 /// Guard (#344): a commit meets a Parallel, Perpendicular or Angle pair either way round.
@@ -2580,4 +2589,72 @@ fn an_open_scope_pins_a_point_a_locked_line_outside_it_uses() {
     // (Its y is merged with the shared end's by the Horizontal, so pinned with it; its x
     // is free.)
     assert!(!fixed(Param::X(free)));
+}
+
+/// Two lines like the pair in #672, about 40 m out: a 28 981 mm level line and a 7 264 mm one
+/// held parallel to it, the shorter one's far end `off` mm above level, and with `pinned` all
+/// four ends fixed. As (drawing, the Parallel).
+fn parallel_pair_off_level(off: f64, pinned: bool) -> (Document, ConstraintId) {
+    let mut doc = Document::new();
+    doc.begin();
+    let ends = [
+        v(-29848.5, 37370.75),
+        v(-867.5, 37370.75),
+        v(-29938.5, 38686.0),
+        v(-22674.5, 38686.0 + off),
+    ];
+    let p = ends.map(|at| doc.add_point(at));
+    let a = doc.add_line(p[0], p[1]).unwrap();
+    let b = doc.add_line(p[2], p[3]).unwrap();
+    let parallel = doc.add_constraint(Constraint::Parallel { a, b }).unwrap();
+    if pinned {
+        for (point, at) in p.into_iter().zip(ends) {
+            doc.add_constraint(Constraint::Fix { point, at }).unwrap();
+        }
+    }
+    (doc, parallel)
+}
+
+/// A relation a hair over its bar is met as far as an analysis goes (#672): the pair, the
+/// short line's end 2.1e-5 mm off level, its Parallel just over its bar as stored. An
+/// analysis, whole or cached, names no conflict and is converged; fully pinned too, where no
+/// solve could take it under the bar.
+#[test]
+fn an_analysis_leaves_a_relation_a_hair_over_its_bar_met() {
+    for pinned in [false, true] {
+        let (doc, parallel) = parallel_pair_off_level(2.1e-5, pinned);
+        assert!(!holds_as_stored(&doc), "pinned {pinned}: just over the bar");
+        let report = analyze(&doc);
+        assert!(
+            report.converged && report.conflicts.is_empty() && report.exposed.is_empty(),
+            "pinned {pinned}: {:?} (the Parallel is {parallel:?})",
+            report.conflicts
+        );
+        let cached = analyze_cached(&doc, None, &mut AnalysisCache::default()).clone();
+        assert!(
+            cached.converged && cached.conflicts.is_empty(),
+            "pinned {pinned}: cached {:?}",
+            cached.conflicts
+        );
+    }
+}
+
+/// The room is a few bars, not a blind eye: the same pair 10 bars off (2e-4 mm) is still
+/// named, whole and cached, and so is a fully pinned one.
+#[test]
+fn an_analysis_still_names_a_relation_well_over_its_bar() {
+    for pinned in [false, true] {
+        let (doc, parallel) = parallel_pair_off_level(2e-4, pinned);
+        for report in [
+            analyze(&doc),
+            analyze_cached(&doc, None, &mut AnalysisCache::default()).clone(),
+        ] {
+            assert!(!report.converged, "pinned {pinned}");
+            assert!(
+                report.conflicts.contains(&parallel),
+                "pinned {pinned}: {:?}",
+                report.conflicts
+            );
+        }
+    }
 }

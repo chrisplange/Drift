@@ -77,6 +77,14 @@ pub struct Tolerances {
 /// from the origin (decision 2 of the solver audit).
 pub const BAR: f64 = 1e-9;
 
+/// How far over its bar an analysis still counts a row as met: this many bars. A solve stops
+/// once its rows are within the bar, wherever within it they are, so a drawing a solve left
+/// is met only to the bar; an analysis that held it to the same bar, with no room, called a
+/// relation a hair over it a conflict (#672: a Parallel 0.3 % over, from a drawing a commit
+/// had solved to a coarser bar than the analysis's; see `Frame::enter`). Solves, and the
+/// checks of what a solve left ([`meets_within`]), hold rows to the bar itself.
+pub const ANALYSIS_MARGIN: f64 = 4.0;
+
 /// A length bar never goes below this many ε of the largest stored coordinate it reads:
 /// geometry is stored in absolute coordinates between solves, so a row read from storage is
 /// off by a few ulps of them whatever a solve left. [`BAR`] of a part's size only meets this
@@ -488,10 +496,18 @@ struct Frame {
 }
 
 impl Frame {
-    /// Translate `groups` (a component's unknowns and every pinned group its rows and kept
-    /// shapes read, each once) into their frame, in `values`. `asked` is the longest length
-    /// its rows ask for, which counts towards its size: a line dimensioned at 100 is a part
-    /// 100 across once solved, however short it was drawn.
+    /// Translate `reach.groups` (a component's unknowns and every pinned group its rows and
+    /// kept shapes read, each once) into their frame, in `values`. Its size is that of
+    /// `reach.sized`, what its rows read, and of `reach.asked`, the longest
+    /// length its rows ask for: a line dimensioned at 100 is a part 100 across once solved,
+    /// however short it was drawn.
+    ///
+    /// Kept shapes don't size it (#672). A line hanging from the part, which no relation
+    /// names, has its length and direction kept in an edit's solve, which joins its far end to
+    /// the part; counted, that end made the part as large as the line is long: a commit solved the part to a coarser bar
+    /// than an analysis, which keeps no shapes, judges it by, and left a relation over the
+    /// analysis's bar that no later commit took a step on (a 28 m line hanging from a 7 m
+    /// part 40 m out: a Parallel 0.3 % over, shown as a conflict).
     ///
     /// Its size is what it draws: its points (each point an arc only centres on left out), an
     /// arc's ends and points along it, and each circle's reach. A nearly straight arc with a
@@ -501,18 +517,18 @@ impl Frame {
     /// stored coordinates.
     fn enter(
         sys: &System,
-        groups: &[usize],
-        asked: f64,
+        reach: &Reach,
         values: &mut [f64],
         tol: &Tolerances,
         drawn: &Drawn,
     ) -> Self {
+        let groups = &reach.groups;
         let largest = groups
             .iter()
             .map(|&g| values[g].abs())
             .fold(0.0f64, f64::max);
-        let (middle, size) = drawn_extent(sys, groups, |g| values[g], drawn);
-        let size = size.max(asked);
+        let (middle, size) = drawn_extent(sys, &reach.sized, |g| values[g], drawn);
+        let size = size.max(reach.asked);
         let mut moved = Vec::new();
         if size.is_finite() && size > 0.0 && middle.is_finite() {
             let grid = size.log2().floor().exp2();
@@ -520,7 +536,7 @@ impl Frame {
                 (middle.x / grid).round() * grid,
                 (middle.y / grid).round() * grid,
             ];
-            for &g in groups {
+            for &g in groups.iter() {
                 if let Some(axis) = axis_of(sys, g)
                     && shift[axis] != 0.0
                 {
@@ -546,10 +562,22 @@ impl Frame {
     }
 }
 
-/// What a component reads besides its unknowns: the indices of the kept shapes over any of
-/// them ([`System::keep`]), every group its rows and those shapes read (its unknowns among
-/// them, each once), and the longest length its rows ask for (see [`Frame::enter`]).
-fn reach(sys: &System, unknowns: &[usize], rows: &[usize]) -> (Vec<usize>, Vec<usize>, f64) {
+/// What a component reads besides its unknowns (see [`reach`]).
+struct Reach {
+    /// The indices of the kept shapes over any of its unknowns ([`System::keep`]).
+    shapes: Vec<usize>,
+    /// Every group its rows and those shapes read, its unknowns among them, each once.
+    groups: Vec<usize>,
+    /// Of `groups`, those its rows read: what sizes it (see [`Frame::enter`]). Not what only
+    /// a kept shape reaches, though a shape joins its points to the part as unknowns (see
+    /// `components`): its size is its relations' (#672). Its unknowns, where it has no rows.
+    sized: Vec<usize>,
+    /// The longest length its rows ask for (see [`Frame::enter`]).
+    asked: f64,
+}
+
+/// What a component of `unknowns` and `rows` reads besides its unknowns: see [`Reach`].
+fn reach(sys: &System, unknowns: &[usize], rows: &[usize]) -> Reach {
     let own: HashSet<usize> = unknowns.iter().copied().collect();
     let shapes: Vec<usize> = if own.is_empty() {
         Vec::new()
@@ -573,45 +601,61 @@ fn reach(sys: &System, unknowns: &[usize], rows: &[usize]) -> (Vec<usize>, Vec<u
             })
             .collect()
     };
-    let mut groups: Vec<usize> = unknowns.to_vec();
     let mut asked = 0.0f64;
+    let mut sized: Vec<usize> = Vec::new();
     for &r in rows {
         let eq = &sys.rows[r].equation;
-        groups.extend(eq.params().into_iter().map(|p| sys.group_of[p]));
+        sized.extend(eq.params().into_iter().map(|p| sys.group_of[p]));
         if let Some(length) = eq.length_asked() {
             asked = asked.max(length.abs());
         }
+    }
+    sized.sort_unstable();
+    sized.dedup();
+    let mut groups: Vec<usize> = unknowns.to_vec();
+    groups.extend(&sized);
+    if sized.is_empty() {
+        // (A part of preferences alone, such as a drag's landing pass leaves a hanging line's
+        // free end: sized by its unknowns.)
+        sized = unknowns.to_vec();
     }
     for &s in &shapes {
         groups.extend(sys.keep[s].params().iter().map(|p| sys.group_of[*p]));
     }
     groups.sort_unstable();
     groups.dedup();
-    (shapes, groups, asked)
+    Reach {
+        shapes,
+        groups,
+        sized,
+        asked,
+    }
 }
 
 /// Whether each row of `sys` holds where the geometry stands, as a solve judges it: in its
 /// component's frame, against that component's bar; a row over pinned geometry alone (one
-/// of `constant_rows`) in its own. False for a residual that isn't a number.
+/// of `constant_rows`) in its own. False for a residual that isn't a number. `margin` bars
+/// count as held: 1 as a solve judges, [`ANALYSIS_MARGIN`] as an analysis does.
 fn rows_holding(
     sys: &System,
     comps: &[Component],
     constant_rows: &[usize],
     tol: &Tolerances,
+    margin: f64,
 ) -> Vec<bool> {
     let mut values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
     let drawn = Drawn::of(sys);
     let mut holds = vec![true; sys.rows.len()];
     let mut grad = Vec::new();
     let mut judge = |unknowns: &[usize], rows: &[usize], values: &mut [f64]| {
-        let (_, groups, asked) = reach(sys, unknowns, rows);
-        let frame = Frame::enter(sys, &groups, asked, values, tol, &drawn);
+        let reach = reach(sys, unknowns, rows);
+        let frame = Frame::enter(sys, &reach, values, tol, &drawn);
         for &r in rows {
             grad.clear();
             let res = sys.rows[r]
                 .equation
                 .eval(&|p| values[sys.group_of[p]], &mut grad);
-            holds[r] = res.abs() <= row_tolerance(sys, r, frame.bar, values);
+            holds[r] = res.abs() <= margin * row_tolerance(sys, r, frame.bar, values);
         }
         frame.leave(values);
     };
@@ -1026,7 +1070,7 @@ pub fn unmet_with(
     };
     let sys = System::build(doc, &[], lowering);
     let (comps, constant_rows) = components(&sys, &tol);
-    let holds = rows_holding(&sys, &comps, &constant_rows, &tol);
+    let holds = rows_holding(&sys, &comps, &constant_rows, &tol, 1.0);
     sys.rows
         .iter()
         .zip(holds)
@@ -1060,7 +1104,7 @@ pub fn meets_within(
         touching,
     );
     let (comps, constant_rows) = components(&sys, &tol);
-    rows_holding(&sys, &comps, &constant_rows, &tol)
+    rows_holding(&sys, &comps, &constant_rows, &tol, 1.0)
         .into_iter()
         .all(|holds| holds)
 }
@@ -1088,7 +1132,7 @@ pub fn meets_within_open(
         touching,
     );
     let (comps, constant_rows) = components(&sys, &tol);
-    rows_holding(&sys, &comps, &constant_rows, &tol)
+    rows_holding(&sys, &comps, &constant_rows, &tol, 1.0)
         .into_iter()
         .all(|holds| holds)
 }
@@ -3119,15 +3163,17 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
     let mut unkept = 0;
     let across = drawing_across(sys, &values, !options.dragged.is_empty());
     let mut grad = Vec::new();
+    // (An analysis, which solves nothing, leaves its rows room: see `ANALYSIS_MARGIN`.)
+    let margin = if iterate { 1.0 } else { ANALYSIS_MARGIN };
 
     for &r in &constant_rows {
-        let (_, groups, asked) = reach(sys, &[], &[r]);
-        let frame = Frame::enter(sys, &groups, asked, &mut values, tol, &drawn);
+        let reach = reach(sys, &[], &[r]);
+        let frame = Frame::enter(sys, &reach, &mut values, tol, &drawn);
         grad.clear();
         let res = sys.rows[r]
             .equation
             .eval(&|p| values[sys.group_of[p]], &mut grad);
-        if res.abs() <= row_tolerance(sys, r, frame.bar, &values) {
+        if res.abs() <= margin * row_tolerance(sys, r, frame.bar, &values) {
             // Satisfied, but everything it involves is pinned: it adds nothing.
             report.dependent_equations += 1;
         } else {
@@ -3144,8 +3190,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
         frame.leave(&mut values);
     }
     for comp in &comps {
-        let (shapes, groups, asked) = reach(sys, &comp.unknowns, &comp.rows);
-        let mut frame = Frame::enter(sys, &groups, asked, &mut values, tol, &drawn);
+        let reach = reach(sys, &comp.unknowns, &comp.rows);
+        let (shapes, asked) = (&reach.shapes, reach.asked);
+        let mut frame = Frame::enter(sys, &reach, &mut values, tol, &drawn);
         if let Some(cap) = options.bar_cap {
             frame.bar.length = frame.bar.length.min(cap).max(frame.bar.floor);
             frame.bar.share = frame.bar.share.min(cap);
@@ -3173,7 +3220,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 .collect();
             let bar_now = |values: &[f64]| {
                 let stored = |g: usize| values[g] + shifts.get(&g).copied().unwrap_or(0.0);
-                let (_, size) = drawn_extent(sys, &groups, stored, &drawn);
+                let (_, size) = drawn_extent(sys, &reach.sized, stored, &drawn);
                 let mut length = Bar::new(size.max(asked), 0.0, tol).length.max(bar.floor);
                 if let Some(cap) = options.bar_cap {
                     length = length.min(cap).max(bar.floor);
@@ -3205,7 +3252,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             let (res, _) = evaluate(sys, &comp.rows, &values, &HashMap::new());
             res.iter()
                 .zip(&comp.rows)
-                .all(|(f, r)| f.abs() <= row_tolerance(sys, *r, bar, &values))
+                .all(|(f, r)| f.abs() <= margin * row_tolerance(sys, *r, bar, &values))
         };
         if !converged {
             failed_components += 1;
@@ -3219,7 +3266,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                     let res = sys.rows[r]
                         .equation
                         .eval(&|p| at[sys.group_of[p]], &mut Vec::new());
-                    res.abs() <= row_tolerance(sys, r, bar, at)
+                    res.abs() <= margin * row_tolerance(sys, r, bar, at)
                 },
                 &mut report.exposed,
                 &mut report.broken,

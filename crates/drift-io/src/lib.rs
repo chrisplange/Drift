@@ -151,7 +151,8 @@ pub const EXTENSION: &str = "drift";
 /// in (#645); an older build passes over it and the drawing's units decide; 50 = a block
 /// copy's box points and insertion point can be `block_points` too (#485): `spot` `corner1`
 /// to `corner4`, `side1` to `side4`, `box_centre` or `insert`, with no `curve`. Breaking:
-/// `reader` is 50 too.
+/// `reader` is 50 too. An addition at 50 (fixture v50.1): the drafting style's `mark` (how
+/// section and elevation marks are drawn); an older build passes over it and draws its own.
 pub const FORMAT_VERSION: u32 = 50;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -4294,5 +4295,51 @@ mod detail_view_tests {
         let got = read.view(id).unwrap();
         assert_eq!(got.size, DVec2::splat(40.0));
         assert_eq!(got.detail.as_ref().unwrap().parent, None);
+    }
+
+    #[test]
+    fn mark_style_round_trips_and_old_files_get_the_solid_teardrop() {
+        use drift_core::{DraftStyle, MarkStyle};
+        let meta = crate::Metadata::default();
+        // The default style writes no drafting record at all, as before.
+        let plain = Document::new();
+        assert_eq!(plain.draft_style().mark, MarkStyle::Solid);
+        let text = crate::save(&plain, &meta);
+        assert!(!text.contains("\"drafting\""), "{text}");
+        // Each style reads back as written; the default one isn't written.
+        for mark in MarkStyle::ALL {
+            let mut doc = Document::new();
+            doc.set_draft_style(DraftStyle {
+                mark,
+                scale: 20.0,
+                ..DraftStyle::default()
+            });
+            let text = crate::save(&doc, &meta);
+            assert_eq!(
+                text.contains("\"mark\""),
+                mark != MarkStyle::Solid,
+                "{mark:?}: {text}"
+            );
+            let read = crate::load(&text).unwrap().0;
+            assert_eq!(read.draft_style().mark, mark);
+            assert_eq!(read.draft_style(), doc.draft_style());
+        }
+        // A file from before the setting (a drafting record without `mark`) gets the solid
+        // teardrop, as does a value this build doesn't know.
+        let mut doc = Document::new();
+        doc.set_draft_style(DraftStyle {
+            mark: MarkStyle::Ring,
+            scale: 20.0,
+            ..DraftStyle::default()
+        });
+        let mut json: serde_json::Value = serde_json::from_str(&crate::save(&doc, &meta)).unwrap();
+        assert_eq!(json["drafting"]["mark"], "ring");
+        json["drafting"]["mark"] = "hexagon".into();
+        let read = crate::load(&json.to_string()).unwrap().0;
+        assert_eq!(read.draft_style().mark, MarkStyle::Solid);
+        json["drafting"].as_object_mut().unwrap().remove("mark");
+        let read = crate::load(&json.to_string()).unwrap().0;
+        assert_eq!(read.draft_style().mark, MarkStyle::Solid);
+        assert_eq!(read.draft_style().scale, 20.0);
     }
 }

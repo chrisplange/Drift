@@ -350,6 +350,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("curve ids")
         );
+        // (50.1) Section and elevation marks drawn as rings with captions; before, the
+        // solid teardrop that replaced the old mark.
+        let mark = if (version, addition) >= (50, 1) {
+            drift_core::MarkStyle::Caption
+        } else {
+            drift_core::MarkStyle::Solid
+        };
+        assert_eq!(doc.draft_style().mark, mark, "{}", at("mark style"));
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
         // (49.1) A boxed detail view called out from the plan, on the same sheet.
         let has_detail = (version, addition) >= (49, 1);
@@ -803,9 +811,11 @@ fn fixture_drawing() -> Document {
     // The fixtures' drawing has a layer 0, as every drawing did when they were first
     // written (#423): a file that has one keeps it.
     doc.set_layer(drift_core::LayerId::DEFAULT, Layer::new("0"));
-    // A plan at 1:50 (44.2: label offsets are kept on paper).
+    // A plan at 1:50 (44.2: label offsets are kept on paper), its marks rings with their
+    // sheets beside them (50.1).
     doc.set_draft_style(drift_core::DraftStyle {
         scale: 50.0,
+        mark: drift_core::MarkStyle::Caption,
         ..doc.draft_style()
     });
     // Text sizes shown in points (49.3).

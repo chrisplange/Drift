@@ -732,6 +732,58 @@ impl ArrowStyle {
     }
 }
 
+/// How section and elevation marks are drawn. Each is a circle with a wedge pointing the way
+/// the mark looks, the wedge's sides tangent to the circle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkStyle {
+    /// A ring with a solid wedge; the label over a short rule, the sheet under it.
+    Ring,
+    /// The circle and wedge as one solid shape, the label and sheet cut out of it.
+    #[default]
+    Solid,
+    /// A ring with a solid wedge holding the label alone; the sheet written beside it.
+    Caption,
+}
+
+impl MarkStyle {
+    pub const ALL: [MarkStyle; 3] = [MarkStyle::Ring, MarkStyle::Solid, MarkStyle::Caption];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkStyle::Ring => "Teardrop ring",
+            MarkStyle::Solid => "Solid teardrop",
+            MarkStyle::Caption => "Ring with caption",
+        }
+    }
+
+    /// What the style looks like, in a line (for tooltips).
+    pub fn description(self) -> &'static str {
+        match self {
+            MarkStyle::Ring => {
+                "A ring with a solid pointer; the label over a short rule, the sheet under it"
+            }
+            MarkStyle::Solid => {
+                "One solid teardrop; the label and the sheet cut out of it in the paper's colour"
+            }
+            MarkStyle::Caption => {
+                "A ring with a solid pointer holding the label alone; the sheet beside the ring"
+            }
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            MarkStyle::Ring => "ring",
+            MarkStyle::Solid => "solid",
+            MarkStyle::Caption => "caption",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.key() == s)
+    }
+}
+
 /// How dimensions and annotations are drawn: an ISO or ASME preset, adjustable. Sizes are
 /// millimetres on paper.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -758,6 +810,9 @@ pub struct DraftStyle {
     /// The colour dimensions and notes are drawn in on the canvas; `None` is the theme's
     /// (white on the dark canvas, charcoal on the light one).
     pub color: Option<crate::Rgb>,
+    /// How section and elevation marks are drawn (the drawing's alone: no annotation sets
+    /// its own).
+    pub mark: MarkStyle,
 }
 
 impl DraftStyle {
@@ -775,6 +830,7 @@ impl DraftStyle {
             alt_units: None,
             scale: 1.0,
             color: None,
+            mark: MarkStyle::Solid,
         }
     }
 
@@ -792,6 +848,7 @@ impl DraftStyle {
             alt_units: None,
             scale: 1.0,
             color: None,
+            mark: MarkStyle::Solid,
         }
     }
 
@@ -811,7 +868,7 @@ impl DraftStyle {
 }
 
 /// What one dimension or annotation sets for itself, over the drawing's style. Each `None`
-/// follows the drawing; the standard and the scale are the drawing's alone.
+/// follows the drawing; the standard, the scale and the mark style are the drawing's alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleOverride {
     pub text_height: Option<f64>,

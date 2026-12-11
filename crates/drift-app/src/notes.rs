@@ -211,12 +211,28 @@ pub struct LeaderPath {
 pub enum Mark {
     /// A thin line through these points.
     Stroke(Vec<Pos2>),
-    /// A filled convex shape (a flag's pointer, a cutting line's heavy end).
+    /// A filled convex shape (a flag's teardrop, a cutting line's heavy end).
     Solid(Vec<Pos2>),
-    /// A paper-coloured patch (the inside of a flag's ring).
-    Blank(Vec<Pos2>),
-    /// Text at a size (logical points).
+    /// A filled convex shape with a convex hole in it, paper showing in the hole (a ring
+    /// flag: its teardrop less the inside of its ring).
+    Band { outer: Vec<Pos2>, hole: Vec<Pos2> },
+    /// Text at a size (logical points), in the mark's colour (bold if the text is).
     Text(NoteText, f32),
+    /// Text in the paper's colour, cut out of a solid shape under it (a solid flag's label).
+    PaperText(NoteText, f32),
+}
+
+/// Whether `p` is inside the polygon `points` (closed from its last point to its first).
+pub(crate) fn in_polygon(points: &[Pos2], p: Pos2) -> bool {
+    let mut inside = false;
+    let n = points.len();
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + n - 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// An annotation laid out for drawing and picking.
@@ -254,10 +270,17 @@ impl NoteLayout {
             };
             (a + ab * t - p).length() <= 4.0
         };
+        // A flag picks anywhere on its teardrop (or a caption beside it), not just its edge.
         let on_mark = |m: &Mark| match m {
             Mark::Stroke(points) => points.windows(2).any(|w| near(w[0], w[1])),
-            Mark::Blank(points) => Rect::from_points(points).contains(p),
-            Mark::Solid(_) | Mark::Text(..) => false,
+            Mark::Solid(points) | Mark::Band { outer: points, .. } => {
+                in_polygon(points, p)
+                    || points
+                        .iter()
+                        .zip(points.iter().cycle().skip(1))
+                        .any(|(a, b)| near(*a, *b))
+            }
+            Mark::Text(t, _) | Mark::PaperText(t, _) => t.rect.expand(2.0).contains(p),
         };
         self.segments.iter().any(|[a, b]| near(*a, *b))
             || self.leader_at(p).is_some()
@@ -437,72 +460,9 @@ pub fn mark_reference(doc: &Document, a: &Annotation) -> Option<(String, String)
     })
 }
 
-/// A flag: a ring at `c` holding the label (over the sheet it refers to, if given), with a
-/// solid pointer towards `look` (a unit vector on screen).
-fn flag(
-    painter: &egui::Painter,
-    c: Pos2,
-    look: egui::Vec2,
-    label: &str,
-    sheet: &str,
-    font: f32,
-    marks: &mut Vec<Mark>,
-) {
-    let r = flag_radius(font);
-    let side = look.rot90();
-    marks.push(Mark::Solid(vec![
-        c + side * r,
-        c + look * (r * 1.62),
-        c - side * r,
-    ]));
-    let ring: Vec<Pos2> = (0..=40)
-        .map(|k| {
-            let a = k as f32 / 40.0 * std::f32::consts::TAU;
-            c + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    marks.push(Mark::Blank(ring.clone()));
-    marks.push(Mark::Stroke(ring));
-    let shown = if label.trim().is_empty() {
-        " "
-    } else {
-        label.trim()
-    };
-    if sheet.trim().is_empty() {
-        marks.push(Mark::Text(
-            place_text(painter, shown.to_owned(), c, 0.0, font),
-            font,
-        ));
-    } else {
-        // The label over a rule, and under it the sheet (smaller, to fit the ring).
-        marks.push(Mark::Stroke(vec![c - vec2(r, 0.0), c + vec2(r, 0.0)]));
-        let small = font * 0.72;
-        marks.push(Mark::Text(
-            place_text(
-                painter,
-                shown.to_owned(),
-                c - vec2(0.0, r * 0.45),
-                0.0,
-                font * 0.9,
-            ),
-            font * 0.9,
-        ));
-        marks.push(Mark::Text(
-            place_text(
-                painter,
-                sheet.trim().to_owned(),
-                c + vec2(0.0, r * 0.45),
-                0.0,
-                small,
-            ),
-            small,
-        ));
-    }
-}
-
-/// The radius of a mark's ring for a text size (logical points).
+/// The radius of a mark's flag for a text size (logical points).
 pub fn flag_radius(font: f32) -> f32 {
-    font * 1.15 + 3.0
+    crate::flags::flag_radius(font)
 }
 
 /// The value an ordinate dimension shows.
@@ -760,6 +720,10 @@ pub fn layout_annotations(
             marks: Vec::new(),
         };
         let (label, sheet) = mark_reference(doc, a).unwrap_or_default();
+        let mark = match style.mark {
+            drift_core::MarkStyle::Solid if !space.knockout => drift_core::MarkStyle::Ring,
+            m => m,
+        };
         match a {
             Annotation::Note {
                 text,
@@ -797,7 +761,8 @@ pub fn layout_annotations(
                     (*b - *a).normalize_or(DVec2::X).perp() * if *flip { -1.0 } else { 1.0 };
                 let look = vec2(world.x as f32, -world.y as f32);
                 let r = flag_radius(font);
-                // The cutting line, heavy where it leaves each flag.
+                // The cutting line, heavy at each end. The flags stand clear of its ends, so
+                // no line runs into a circle.
                 layout.marks.push(Mark::Stroke(vec![sa, sb]));
                 let heavy = (r * 1.4).min((sb - sa).length() * 0.3);
                 let w = look * 1.1;
@@ -809,11 +774,14 @@ pub fn layout_annotations(
                         end - w,
                     ]));
                 }
+                let reach = r + crate::flags::line_gap(r);
                 for (end, out) in [(sa, -along), (sb, along)] {
-                    flag(
+                    crate::flags::flag(
                         painter,
-                        end + out * r,
+                        mark,
+                        end + out * reach,
                         look,
+                        Some(-out),
                         &label,
                         &sheet,
                         font,
@@ -824,10 +792,12 @@ pub fn layout_annotations(
             Annotation::Elevation { at, angle, .. } => {
                 let d = DVec2::from_angle(angle.to_radians());
                 let look = vec2(d.x as f32, -d.y as f32);
-                flag(
+                crate::flags::flag(
                     painter,
+                    mark,
                     s(*at),
                     look,
+                    None,
                     &label,
                     &sheet,
                     font,
@@ -927,23 +897,15 @@ pub fn paint_annotation(
         AnnotationState::Conflict => colors.conflict,
         AnnotationState::Preview => colors.preview,
     };
+    // A mark's text is ink on paper, or paper cut out of ink: either way the colour must
+    // read against the paper (a light highlight on light paper doesn't).
+    let color = if layout.marks.is_empty() {
+        color
+    } else {
+        crate::annotations::legible(color, colors.text_background)
+    };
     let stroke = Stroke::new(1.0, color);
-    for mark in &layout.marks {
-        match mark {
-            Mark::Stroke(points) => pen.line(points, stroke),
-            Mark::Solid(points) => pen.polygon(points.clone(), color),
-            Mark::Blank(points) => pen.mask(points.clone(), colors.text_background),
-            Mark::Text(t, size) => {
-                let galley = pen.painter().layout(
-                    t.text.clone(),
-                    crate::fonts::drafting_font(*size, false),
-                    color,
-                    f32::INFINITY,
-                );
-                pen.text(t.center - galley.size() / 2.0, galley, 0.0, color);
-            }
-        }
-    }
+    paint_marks(pen, &layout.marks, color, colors.text_background);
     // Paper behind a masked note's text (and frame), under its leaders.
     if layout.mask
         && let Some(t) = &layout.text
@@ -981,6 +943,37 @@ pub fn paint_annotation(
         for [a, b] in &layout.segments {
             pen.dot(*a, 2.0, color);
             pen.dot(*b, 2.0, color);
+        }
+    }
+}
+
+/// A section or elevation mark's pieces, in `color` on `paper` (the paper's colour: inside a
+/// ring, and text cut out of a solid flag).
+pub fn paint_marks(pen: &dyn Pen, marks: &[Mark], color: Color32, paper: Color32) {
+    let stroke = Stroke::new(1.0, color);
+    for mark in marks {
+        match mark {
+            Mark::Stroke(points) => pen.line(points, stroke),
+            Mark::Solid(points) => pen.polygon(points.clone(), color),
+            Mark::Band { outer, hole } => pen.band(outer.clone(), hole.clone(), color, paper),
+            Mark::Text(t, size) => {
+                let galley = pen.painter().layout(
+                    t.text.clone(),
+                    crate::fonts::drafting_font(*size, t.bold),
+                    color,
+                    f32::INFINITY,
+                );
+                pen.text(t.center - galley.size() / 2.0, galley, 0.0, color);
+            }
+            Mark::PaperText(t, size) => {
+                let galley = pen.painter().layout(
+                    t.text.clone(),
+                    crate::fonts::drafting_font(*size, t.bold),
+                    paper,
+                    f32::INFINITY,
+                );
+                pen.paper_text(t.center - galley.size() / 2.0, galley, 0.0, paper);
+            }
         }
     }
 }
@@ -1080,8 +1073,12 @@ impl Mark {
         match self {
             Mark::Stroke(v) => Mark::Stroke(ps(v)),
             Mark::Solid(v) => Mark::Solid(ps(v)),
-            Mark::Blank(v) => Mark::Blank(ps(v)),
+            Mark::Band { outer, hole } => Mark::Band {
+                outer: ps(outer),
+                hole: ps(hole),
+            },
             Mark::Text(t, size) => Mark::Text(t.mapped(z), z.len(size)),
+            Mark::PaperText(t, size) => Mark::PaperText(t.mapped(z), z.len(size)),
         }
     }
 }
@@ -1141,6 +1138,164 @@ mod tests {
         assert_eq!(chamfer_text(&doc, chamfer).as_deref(), Some("2 × 45°"));
         doc.set_point(p[2], DVec2::new(0.0, 3.0)).unwrap();
         assert_eq!(chamfer_text(&doc, chamfer).as_deref(), Some("2 × 3"));
+    }
+
+    fn painter() -> egui::Painter {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        egui::Painter::new(
+            ctx,
+            egui::LayerId::background(),
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0)),
+        )
+    }
+
+    /// A section mark at `angle` degrees and an elevation mark, laid out on a 1200 × 800
+    /// screen in `style`.
+    fn marks(style: drift_core::MarkStyle, angle: f64) -> (Document, Vec<NoteLayout>) {
+        let mut doc = Document::new();
+        doc.set_draft_style(DraftStyle {
+            mark: style,
+            ..DraftStyle::default()
+        });
+        let d = DVec2::from_angle(angle.to_radians()) * 60.0;
+        doc.add_annotation(Annotation::Section {
+            a: -d,
+            b: d,
+            label: "A".into(),
+            sheet: "A-301".into(),
+            flip: false,
+            view: None,
+        })
+        .unwrap();
+        doc.add_annotation(Annotation::Elevation {
+            at: DVec2::new(0.0, -100.0),
+            angle,
+            label: "1".into(),
+            sheet: "A-401".into(),
+            view: None,
+        })
+        .unwrap();
+        let map = crate::ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: 2.0,
+            },
+        };
+        let space = AnnoSpace::screen(&map, 1.0);
+        let layouts = layout_annotations(&painter(), &doc, &space);
+        (doc, layouts)
+    }
+
+    /// The circles of a layout's flags: (centre, radius), from their teardrops.
+    fn circles(l: &NoteLayout) -> Vec<(Pos2, f32)> {
+        l.marks
+            .iter()
+            .filter_map(|m| match m {
+                // A teardrop: the tip, then points round its circle.
+                Mark::Solid(points) | Mark::Band { outer: points, .. } if points.len() > 8 => {
+                    // The circle through three of its points.
+                    let (a, b, c) = (
+                        points[1],
+                        points[points.len() / 2],
+                        points[points.len() - 1],
+                    );
+                    let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+                    let sq = |p: Pos2| p.to_vec2().length_sq();
+                    let centre = Pos2::new(
+                        (sq(a) * (b.y - c.y) + sq(b) * (c.y - a.y) + sq(c) * (a.y - b.y)) / d,
+                        (sq(a) * (c.x - b.x) + sq(b) * (a.x - c.x) + sq(c) * (b.x - a.x)) / d,
+                    );
+                    Some((centre, (a - centre).length()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_cutting_line_stops_short_of_its_flags() {
+        for style in drift_core::MarkStyle::ALL {
+            for angle in (0..360).step_by(15) {
+                let (_, layouts) = marks(style, f64::from(angle));
+                let section = &layouts[0];
+                let flags = circles(section);
+                assert_eq!(flags.len(), 2, "{style:?} {angle}");
+                let Mark::Stroke(line) = &section.marks[0] else {
+                    panic!("the cutting line first");
+                };
+                let (a, b) = (line[0], line[1]);
+                // No text on the line (a caption beside a flag keeps off it).
+                for m in &section.marks {
+                    if let Mark::Text(t, _) | Mark::PaperText(t, _) = m {
+                        let crossed = (0..=200).any(|i| {
+                            t.rect
+                                .shrink(1.0)
+                                .contains(a + (b - a) * (i as f32 / 200.0))
+                        });
+                        assert!(!crossed, "{style:?} {angle}: {} on the line", t.text);
+                    }
+                }
+                for (c, r) in flags {
+                    // The line's nearest point to the circle's centre is outside it, by the
+                    // gap.
+                    let ab = b - a;
+                    let t = ((c - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+                    let gap = (a + ab * t - c).length() - r;
+                    let want = crate::flags::line_gap(r);
+                    assert!(gap > 0.0, "{style:?} {angle}: into the circle by {gap}");
+                    assert!(
+                        (gap - want).abs() < 0.05 * r,
+                        "{style:?} {angle}: gap {gap}, want {want}"
+                    );
+                    // Close enough to read as the line's: under a radius away.
+                    assert!(gap < r);
+                    // Nor do the heavy ends (drawn next after the line) reach the circle.
+                    for m in &section.marks[1..3] {
+                        if let Mark::Solid(points) = m
+                            && points.len() == 4
+                        {
+                            for p in points {
+                                assert!((*p - c).length() > r, "{style:?} {angle}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flag_picks_anywhere_on_its_teardrop_and_caption() {
+        for style in drift_core::MarkStyle::ALL {
+            let (_, layouts) = marks(style, 0.0);
+            let elevation = &layouts[1];
+            let [(c, r)] = circles(elevation)[..] else {
+                panic!("one flag");
+            };
+            // Its middle, and inside the wedge near the tip (looking along +x).
+            assert!(elevation.hit(c), "{style:?}");
+            assert!(elevation.hit(c + egui::vec2(1.55 * r, 0.0)), "{style:?}");
+            // Clear of it, nothing.
+            assert!(!elevation.hit(c + egui::vec2(0.0, 2.0 * r)), "{style:?}");
+            if style == drift_core::MarkStyle::Caption {
+                // The caption, to the left (the wedge points right).
+                let caption = elevation
+                    .marks
+                    .iter()
+                    .find_map(|m| match m {
+                        Mark::Text(t, _) if t.text == "A-401" => Some(t.rect),
+                        _ => None,
+                    })
+                    .expect("a caption");
+                assert!(caption.right() < c.x - r);
+                assert!(elevation.hit(caption.center()));
+            }
+        }
     }
 
     #[test]

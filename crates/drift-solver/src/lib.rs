@@ -1064,6 +1064,10 @@ pub fn meets_within(
 }
 
 /// Evaluate constraints and degrees of freedom without changing the document.
+///
+/// A part whose rows don't all hold at the stored values is a conflict only if a solve of it
+/// (on a copy; nothing is written) can't meet them either (#672): a part a solve meets
+/// reports converged and names no conflicts.
 pub fn analyze(doc: &Document) -> SolveReport {
     analyze_with(doc, None)
 }

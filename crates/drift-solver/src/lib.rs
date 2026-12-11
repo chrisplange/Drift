@@ -3230,7 +3230,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             let outcome = newton(
                 sys,
                 comp,
-                &shapes,
+                shapes,
                 &mut values,
                 bar,
                 &bar_now,

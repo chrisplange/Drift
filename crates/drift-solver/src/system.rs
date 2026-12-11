@@ -392,14 +392,31 @@ impl System {
         // Walls' faces and corners are generated from their centrelines: never unknowns. A
         // corner someone's own curve was drawn from is in, pinned where it is.
         let generated = doc.generated_entities();
+        // (A scope's own entities, not the whole drawing's: a drag solving each of 2,000 small
+        // parts beside a wall walked every entity of the drawing for each, #373. A set, so the
+        // order they are found in doesn't matter.)
         let pinned: std::collections::HashSet<EntityId> = if generated.is_empty() {
             Default::default()
         } else {
-            doc.iter()
-                .filter(|(id, _)| !generated.contains(id) && scope.is_none_or(|s| s.contains(id)))
-                .flat_map(|(_, e)| e.kind.points())
-                .filter(|p| generated.contains(p))
-                .collect()
+            let corners = |e: &drift_core::Entity| {
+                e.kind
+                    .points()
+                    .filter(|p| generated.contains(p))
+                    .collect::<Vec<_>>()
+            };
+            match scope {
+                Some(scope) => scope
+                    .iter()
+                    .filter(|id| !generated.contains(id))
+                    .filter_map(|&id| doc.get(id))
+                    .flat_map(corners)
+                    .collect(),
+                None => doc
+                    .iter()
+                    .filter(|(id, _)| !generated.contains(id))
+                    .flat_map(|(_, e)| corners(e))
+                    .collect(),
+            }
         };
         let keep = |id: EntityId| {
             (!generated.contains(&id) || pinned.contains(&id))
@@ -1104,7 +1121,26 @@ impl System {
 
         // Geometry on locked layers is pinned where it is (marked with constraint id 0, which
         // is never reported as a conflict).
-        let mut stay: Vec<EntityId> = doc.locked_entities().into_iter().collect();
+        // (A scope's own, looked for among it alone: it is closed under shared points, so a
+        // point locked by its curve has that curve in it too. #373.)
+        let locked = match scope {
+            Some(scope) => doc.locked_entities_in(scope),
+            None => doc.locked_entities(),
+        };
+        #[cfg(debug_assertions)]
+        if scope.is_some() {
+            let whole: Vec<EntityId> = doc
+                .locked_entities()
+                .into_iter()
+                .filter(|id| keep(*id))
+                .collect();
+            let own: Vec<EntityId> = locked.iter().copied().filter(|id| keep(*id)).collect();
+            assert_eq!(
+                own, whole,
+                "a scope's locked geometry, found among it, isn't the drawing's"
+            );
+        }
+        let mut stay: Vec<EntityId> = locked.into_iter().collect();
         stay.extend(pinned.iter().copied());
         stay.sort_unstable();
         stay.dedup();

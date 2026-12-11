@@ -2539,3 +2539,45 @@ fn a_commit_may_turn_a_pair_round() {
     let report = solved(&mut doc);
     assert!(report.converged, "{report:?}");
 }
+
+/// #674's review: a scope that isn't closed under shared points (a relation's own entities
+/// and their points, as the editor's `holds_as_drawn` judges a new relation on) is built by
+/// `System::build_in_open` with the drawing's locked geometry. A point there that a line on a
+/// locked layer outside the scope uses is pinned, as in the whole drawing's system, though
+/// the point itself is on an open layer; the drawn line's other end is free. (Looked for
+/// among the scope alone, the shared end was free: in a release build too, where the
+/// editor's test of it can't tell, a level line holding either way.)
+#[test]
+fn an_open_scope_pins_a_point_a_locked_line_outside_it_uses() {
+    let mut doc = Document::new();
+    let locked = doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Locked")
+    });
+    let a = doc.add_point(v(0.0, 0.0));
+    let shared = doc.add_point(v(10.0, 5.0));
+    let held = doc.add_line(a, shared).unwrap();
+    doc.set_entity_layer(held, locked).unwrap();
+    let free = doc.add_point(v(20.0, 5.0));
+    let drawn = doc.add_line(shared, free).unwrap();
+    let relations: Relations = vec![(
+        None,
+        Lowered::Relation(Constraint::Horizontal { line: drawn }),
+    )];
+    let scope: HashSet<EntityId> = [drawn, shared, free].into_iter().collect();
+    let sys = System::build_in_open(
+        &doc,
+        &[],
+        &[],
+        &scope,
+        &HashMap::new(),
+        None,
+        Some(relations.as_slice()),
+        None,
+    );
+    let fixed = |p: Param| sys.groups[sys.group_of[sys.param_index[&p]]].fixed;
+    assert!(fixed(Param::X(shared)) && fixed(Param::Y(shared)));
+    // (Its y is merged with the shared end's by the Horizontal, so pinned with it; its x
+    // is free.)
+    assert!(!fixed(Param::X(free)));
+}

@@ -2600,8 +2600,15 @@ mod held_radii_tests {
             let x = k as f64 * 40.0;
             let c = ed.doc.add_point(v(x, 0.0));
             let s = ed.doc.add_point(v(x + 10.0, 0.0));
-            let e = ed.doc.add_point(v(x, 10.0));
-            let arc = ed.doc.add_arc(c, s, e).unwrap();
+            // (The last part's arc runs on smoothly into its line, from below, so the line
+            // can be offset: the others turn straight back into it, which has none.)
+            let arc = if k == 5 {
+                let e = ed.doc.add_point(v(x, -10.0));
+                ed.doc.add_arc(c, e, s).unwrap()
+            } else {
+                let e = ed.doc.add_point(v(x, 10.0));
+                ed.doc.add_arc(c, s, e).unwrap()
+            };
             let p = ed.doc.add_point(v(x + 10.0, 20.0));
             let line = ed.doc.add_line(s, p).unwrap();
             let q = ed.doc.add_point(v(x + 20.0, 25.0));
@@ -2663,7 +2670,7 @@ mod held_radii_tests {
             .unwrap();
         assert!(ed.commit("Wall"));
         let last = *dragged_ids.last().unwrap();
-        let _ = ed.offset(last, 3.0, v(215.0, 10.0));
+        ed.offset(last, 3.0, v(215.0, 10.0)).expect("an offset");
         assert!(ed.doc.has_walls() && ed.doc.has_offsets());
         assert!(!ed.doc.locked_entities().is_empty());
         let dragged: Vec<Param> = ed

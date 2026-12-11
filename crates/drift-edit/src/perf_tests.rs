@@ -2367,3 +2367,41 @@ fn perf_move_everything_crossed_fills() {
     );
     write_digest(&mut ed);
 }
+
+/// One offset of a long imported polyline (#597): an open zigzag of 10,000 lines and a
+/// closed 10,000-gon, offset outright (`pieces`, as every regeneration and drag frame of
+/// such an offset runs it).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_offset_long_chain() {
+    println!();
+    for closed in [false, true] {
+        let mut doc = drift_core::Document::new();
+        let n = 10_000;
+        let at = |i: usize| {
+            if closed {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                v(a.cos(), a.sin()) * 5_000.0
+            } else {
+                v(i as f64 * 10.0, if i.is_multiple_of(2) { 0.0 } else { 6.0 })
+            }
+        };
+        let ps: Vec<EntityId> = (0..n).map(|i| doc.add_point(at(i))).collect();
+        let lines = if closed { n } else { n - 1 };
+        let made: Vec<EntityId> = (0..lines)
+            .map(|i| doc.add_line(ps[i], ps[(i + 1) % n]).unwrap())
+            .collect();
+        let (chain, is_closed) = drift_geom::offsets::chain_through(&doc, made[0]);
+        assert_eq!((chain.len(), is_closed), (lines, closed));
+        report(
+            if closed {
+                "offset a closed 10,000-gon by 2"
+            } else {
+                "offset an open 10,000-line zigzag by 2"
+            },
+            time(8, |_| {
+                assert!(drift_geom::offsets::pieces(&doc, &chain, is_closed, 2.0).is_ok());
+            }),
+        );
+    }
+}

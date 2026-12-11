@@ -258,9 +258,12 @@ fn keys_pick_tools_and_open_the_palette() {
     assert_eq!(bad["ok"], false);
     drive(&mut h, &started, |s| {
         s.call("ui.key", json!({ "key": "Escape" }));
-        s.call("ui.key", json!({ "key": "K", "modifiers": ["ctrl"] }));
+        s.call("ui.key", json!({ "key": "K", "modifiers": ["command"] }));
     });
-    assert!(h.state().palette.is_some(), "Ctrl+K opens the palette");
+    assert!(
+        h.state().palette.is_some(),
+        "Ctrl+K (Cmd+K on the Mac) opens the palette"
+    );
 }
 
 #[test]
@@ -269,7 +272,7 @@ fn typed_text_goes_into_the_focused_field() {
         return;
     };
     let field = drive(&mut h, &started, |s| {
-        s.call("ui.key", json!({ "key": "K", "modifiers": ["ctrl"] }));
+        s.call("ui.key", json!({ "key": "K", "modifiers": ["command"] }));
         // The field takes the focus on the palette's first frame.
         s.call("ui.inspect", json!({}));
         s.call("ui.type", json!({ "text": "REC" }));

@@ -141,10 +141,11 @@ drawing rather than as a preference:
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).
 - **Closed areas and fills:** see [below](#closed-areas-and-fills).
 - **Drafting:** **ISO 129** or **ASME Y14.5**, then **Scale** (the drawing scale, from the
-  shared scale menu or typed), text height, **Arrows**,
-  **Arrow size**, **Ext. gap**, **Ext. past**, text placement, **Zeros**, **Dual units**,
-  **Colour** and the drawing's **Font**. A picked dimension or annotation can override
-  these for itself; see [The drafting style](../tutorials/09-annotation.md#the-drafting-style).
+  shared scale menu or typed), text height, **Arrows**, **Arrow size**, **Marks** (section
+  and elevation marks: **Teardrop ring**, **Solid teardrop** or **Ring with caption**),
+  **Ext. gap**, **Ext. past**, text placement, **Zeros**, **Dual units**, **Colour** and the
+  drawing's **Font**. A picked dimension or annotation can override these (all but the
+  scale and the marks) for itself; see [The drafting style](../tutorials/09-annotation.md#the-drafting-style).
 
 ### Closed areas and fills
 

@@ -19,6 +19,7 @@ mod dock;
 mod edit_session_tests;
 #[cfg(test)]
 mod export_crop_tests;
+mod flags;
 pub mod fonts;
 mod icons;
 mod keymap;

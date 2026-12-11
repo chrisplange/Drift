@@ -89,6 +89,26 @@ UPSTREAM = {
     ),
 }
 
+# Source files in Drift's repository taken from other projects (not built into the program),
+# each project with the licence it's used under, its licence file in scripts/upstream, its
+# copyright notice and the files. Every file listed keeps a header naming where it's from.
+BORROWED = [
+    (
+        "SolidCraft (examples/demo)",
+        "https://github.com/tangency-labs/solidcraft",
+        "Apache-2.0",
+        "SolidCraft-LICENSE-APACHE.txt",
+        "Copyright (c) 2026 SolidCraft contributors.",
+        [
+            ("scripts/demo/control.py", "enclosure_mcp.py"),
+            ("scripts/demo/story.py", "enclosure_ui_mcp.py"),
+            ("scripts/demo/record.ps1", "record_ui.sh"),
+            ("scripts/demo/overlay.py", "overlay.py"),
+            ("scripts/demo/trim_idle.py", "trim_idle.py"),
+        ],
+    ),
+]
+
 # Licence-template lines that mention copyright without stating one.
 PLACEHOLDER = re.compile(
     r"\[yyyy\]|\{yyyy\}|<year>|\[year\]|\[fullname\]|\[name of copyright owner\]|<copyright holders?>",
@@ -236,6 +256,20 @@ def generate():
         )
         entry["users"].extend(u for u in users if u not in entry["users"])
 
+    # The licences of the projects some scripts are taken from (see BORROWED).
+    borrowed = []
+    for project, url, licence_id, licence_file, notice, files in BORROWED:
+        files = [(f, origin) for f, origin in files if os.path.exists(os.path.join(ROOT, f))]
+        if not files:
+            continue
+        with open(os.path.join(ROOT, "scripts", "upstream", licence_file), encoding="utf-8") as f:
+            body = clean(f.read())
+        entry = texts.setdefault(
+            (licence_id, body), {"name": f"{project}'s licence", "id": licence_id, "users": []}
+        )
+        entry["users"].append((project, ""))
+        borrowed.append((project, url, licence_id, notice, files))
+
     fonts_crate = next(
         (c["package"] for c in about["crates"] if c["package"]["name"] == "epaint_default_fonts"),
         None,
@@ -251,8 +285,8 @@ def generate():
         wrap(
             "Drift is built with the open-source fonts and Rust crates listed here. Each is used "
             "under the licence named for it, and their licences ask that these notices go with "
-            "every copy of Drift. The full licence texts are in part 3. Drift's own licence is in "
-            "the files next to this one."
+            "every copy of Drift. The full licence texts are in the last part. Drift's own licence "
+            "is in the files next to this one."
         )
     )
     out.append("")
@@ -345,13 +379,37 @@ def generate():
     out.append("")
     out.append("")
 
-    # Part 3: the licence texts, once each, with the crates they cover.
-    out.append(heading("3. Licence texts"))
+    # Part 3: scripts in the repository taken from other projects.
+    part = 3
+    if borrowed:
+        out.append(heading("3. Scripts from other projects"))
+        out.append("")
+        out.append(
+            wrap(
+                "Source files in Drift's repository that come from other projects (they are not "
+                "built into Drift: the demo recorder's scripts). Each keeps a header saying where "
+                "it is from and what was changed."
+            )
+        )
+        for project, url, licence_id, notice, files in borrowed:
+            out.append("")
+            out.append(project)
+            out.append(wrap(f"Licence: {licence_id}", "    "))
+            out.append(wrap(notice, "    "))
+            out.append(f"    {url}")
+            for path, origin in files:
+                out.append(wrap(f"{path} (from {origin})", "    "))
+        out.append("")
+        out.append("")
+        part = 4
+
+    # The licence texts, once each, with the crates they cover.
+    out.append(heading(f"{part}. Licence texts"))
     order = sorted(texts.items(), key=lambda kv: (kv[1]["id"], sorted(kv[1]["users"])))
     for number, ((_, body), entry) in enumerate(order, 1):
-        users = ", ".join(f"{n} {v}" for n, v in sorted(entry["users"]))
+        users = ", ".join(f"{n} {v}".strip() for n, v in sorted(entry["users"]))
         out.append("")
-        title = f"3.{number} {entry['name']} ({entry['id']})"
+        title = f"{part}.{number} {entry['name']} ({entry['id']})"
         out.append(title)
         out.append("-" * len(title))
         out.append(wrap(f"Used by: {users}"))

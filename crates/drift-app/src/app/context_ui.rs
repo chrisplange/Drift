@@ -1058,14 +1058,34 @@ impl DriftApp {
                     self.make_view_from_mark(id);
                     ui.close();
                 }
-                if ui
-                    .button("Draw linked view")
+                // (A mark has one linked view: once placed, the menu adds guides to it.)
+                let ed = &self.drawing.editor;
+                let placed = ed.view_of_mark(id);
+                let member = placed.and_then(|v| ed.view_members(&v).first().copied());
+                if placed.is_none() {
+                    if ui
+                        .button("Draw linked view")
+                        .on_hover_text(
+                            "Place the linked view, then click the points and jambs to add guides",
+                        )
+                        .clicked()
+                    {
+                        self.start_project_from_mark(id);
+                        ui.close();
+                    }
+                } else if ui
+                    .add_enabled(
+                        member.is_some(),
+                        egui::Button::new("Add guides to linked view"),
+                    )
                     .on_hover_text(
-                        "Place the linked view, then click the points and jambs to add guides",
+                        "Click points and jambs to add guides to the mark's linked view. Pick the \
+                         mark to change its view range.",
                     )
                     .clicked()
+                    && let Some(i) = member
                 {
-                    self.start_project_from_mark(id);
+                    self.start_add_guides(i);
                     ui.close();
                 }
             }

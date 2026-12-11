@@ -193,7 +193,8 @@ fn mark_fields(
                 .desired_width(60.0),
         );
     });
-    theme::row(ui, "View", |ui| {
+    // ("Sheet view": the view on a sheet the flag reads, not the mark's linked view.)
+    theme::row(ui, "Sheet view", |ui| {
         let title = |v: drift_core::ViewId| doc.view(v).map_or("None", |v| v.title());
         egui::ComboBox::from_id_salt("mark_view")
             .icon(crate::theme::combo_icon)

@@ -708,3 +708,295 @@ fn view_range_cost() {
         ed.live_links().count()
     );
 }
+
+// ----- Review findings ----------------------------------------------------------------------
+
+/// A layer added to the drawing, shown or hidden, one undo step.
+fn layer(ed: &mut Editor, name: &str, visible: bool) -> LayerId {
+    ed.doc.begin();
+    let id = ed.doc.add_layer(drift_core::Layer {
+        visible,
+        ..drift_core::Layer::new(name)
+    });
+    assert!(ed.commit("Layer"));
+    id
+}
+
+/// Two corners come to sit at the same place along `u` (walls snapped into line): the guide
+/// of the nearer, seen corner keeps following it, and the farther one's tied guide, whose
+/// corner is still seen (grazing), keeps following too. Neither is called hidden.
+#[test]
+fn corners_in_line_keep_following_what_is_seen() {
+    let (mut ed, _, _) = sketch_view();
+    wall(&mut ed, &[v(2000.0, 4500.0), v(3000.0, 4500.0)], false);
+    let b = wall(&mut ed, &[v(3500.0, 2000.0), v(4500.0, 2000.0)], false);
+    let ia = link_at(&ed, 3000.0);
+    let ib = link_at(&ed, 3500.0);
+    tie(&mut ed, ia);
+    tie(&mut ed, ib);
+    move_wall(&mut ed, b, v(3000.0, 2000.0), v(4000.0, 2000.0));
+    for i in [ia, ib] {
+        let l = &ed.proof_links()[i];
+        assert!(
+            !l.broken && l.unseen.is_none(),
+            "{i}: {:?} {}",
+            l.unseen,
+            ed.link_broken_why(i)
+        );
+    }
+    // B's guide followed its corner to 3000.
+    let gb = ed.proof_links()[ib].guide;
+    assert!((ed.doc.point(gb.a).unwrap().x - 3000.0).abs() < 1e-6);
+    assert!(ed.out.notice.as_deref().is_none_or(|n| !n.contains("kept")));
+}
+
+/// Picking by hand where an automatic guide is: refused (the view has a guide there), and
+/// the automatic guide stays as it was.
+#[test]
+fn a_hand_pick_on_an_automatic_guide_is_refused() {
+    let (mut ed, _, id) = sketch_view();
+    let (_, a, _) = line(&mut ed, v(900.0, 500.0), v(600.0, 500.0));
+    let auto = link_at(&ed, 900.0);
+    tie(&mut ed, auto);
+    let n = ed.live_links().count();
+    let f = view(&ed, id).frame;
+    assert!(ed.add_proof_links(&[LinkSource::Point(a)], f).is_err());
+    assert_eq!(ed.live_links().count(), n);
+    let l = &ed.proof_links()[auto];
+    assert!(!l.broken && l.unseen.is_none());
+}
+
+/// Hiding a layer: its untied automatic guides go in the same step, a tied one stays broken
+/// saying the layer is hidden (not that a wall hides it); showing it again mends it.
+#[test]
+fn a_hidden_layer_says_so() {
+    let mut ed = editor();
+    let furniture = layer(&mut ed, "Furniture", true);
+    let (l, _, _) = line(&mut ed, v(-300.0, 4000.0), v(300.0, 4000.0));
+    ed.doc.begin();
+    for id in ed.doc.defining_points([l]).into_iter().chain([l]) {
+        ed.doc.set_entity_layer(id, furniture).unwrap();
+    }
+    assert!(ed.commit("To layer"));
+    let mark = elevation(&mut ed, v(0.0, -1000.0), 90.0);
+    let f = frame_of(&ed, mark);
+    ed.add_view(f, Some(mark), true).unwrap();
+    assert_xs(&xs(&ed), &[-300.0, 300.0]);
+    let i = link_at(&ed, 300.0);
+    tie(&mut ed, i);
+    let before = snapshot(&ed);
+    ed.set_layers_visible(&[(furniture, false)], "Hide layer");
+    assert_xs(&xs(&ed), &[300.0]);
+    assert_eq!(ed.proof_links()[i].unseen, Some(Unseen::LayerHidden));
+    assert_eq!(ed.link_broken_why(i), "its layer is hidden");
+    assert!(ed.undo());
+    assert_eq!(snapshot(&ed), before);
+    assert!(ed.redo());
+    ed.set_layers_visible(&[(furniture, true)], "Show layer");
+    assert_xs(&seen_xs(&ed), &[-300.0, 300.0]);
+    assert!(!ed.proof_links()[i].broken);
+}
+
+/// A line drawn onto the view's own guides: its tied guide says so, not that a wall hides
+/// it.
+#[test]
+fn drawn_on_the_views_guides_says_so() {
+    let (mut ed, _, _) = sketch_view();
+    let (_, a, _) = line(&mut ed, v(3300.0, 4000.0), v(3600.0, 4000.0));
+    let i = link_at(&ed, 3600.0);
+    tie(&mut ed, i);
+    let g = ed.proof_links()[link_at(&ed, 1100.0)].guide;
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::PointOnCurve {
+            point: a,
+            curve: g.line,
+        })
+        .unwrap();
+    assert!(ed.commit("On guide"), "{:?}", ed.out.notice);
+    assert_eq!(ed.proof_links()[i].unseen, Some(Unseen::OnViewGuides));
+    assert_eq!(ed.link_broken_why(i), "it is drawn on this view's guides");
+}
+
+/// A wall on a hidden layer neither makes guides nor hides what is behind it.
+#[test]
+fn a_wall_on_a_hidden_layer_is_not_seen() {
+    let mut ed = editor();
+    let hidden = layer(&mut ed, "Hidden", false);
+    let w = wall(&mut ed, &[v(-1000.0, 2000.0), v(1000.0, 2000.0)], false);
+    ed.doc.begin();
+    let mut wl = ed.doc.wall(w).unwrap().clone();
+    wl.layer = hidden;
+    ed.doc.set_wall(w, wl).unwrap();
+    assert!(ed.commit("Wall to layer"));
+    line(&mut ed, v(-300.0, 4000.0), v(300.0, 4000.0));
+    let mark = elevation(&mut ed, v(0.0, -1000.0), 90.0);
+    let f = frame_of(&ed, mark);
+    ed.add_view(f, Some(mark), true).unwrap();
+    assert_xs(&xs(&ed), &[-300.0, 300.0]);
+}
+
+/// Three rooms in a row and an interior elevation in the middle one: the default range is
+/// that room's (crop to its side walls' faces, depth to the wall it faces), so nothing in
+/// the rooms beside it gets a guide.
+#[test]
+fn an_interior_elevation_crops_to_its_room() {
+    let mut ed = editor();
+    for x in [0.0, 4000.0, 8000.0] {
+        wall(
+            &mut ed,
+            &[
+                v(x, 0.0),
+                v(x + 3800.0, 0.0),
+                v(x + 3800.0, 4000.0),
+                v(x, 4000.0),
+            ],
+            true,
+        );
+    }
+    line(&mut ed, v(1000.0, 2000.0), v(1500.0, 2000.0));
+    line(&mut ed, v(9000.0, 2000.0), v(9500.0, 2000.0));
+    let mark = elevation(&mut ed, v(5900.0, 600.0), 90.0);
+    let f = frame_of(&ed, mark);
+    let id = ed.add_view(f, Some(mark), true).unwrap();
+    let r = view(&ed, id).range;
+    assert!(
+        (r.crop[0] + 1800.0).abs() < 1e-6 && (r.crop[1] - 1800.0).abs() < 1e-6,
+        "{r:?}"
+    );
+    assert!(r.far() >= 3300.0 - 1e-6 && r.far() < 3500.0, "{r:?}");
+    assert_xs(&xs(&ed), &[4100.0, 7700.0]);
+}
+
+/// The view goes with its mark: deleting the mark takes the view and its untied automatic
+/// guides in the same step (a tied one stays, as a guide picked by hand), and nothing comes
+/// back on later edits. Undo brings them all back. A mark's view can't be placed twice.
+#[test]
+fn a_view_goes_with_its_mark() {
+    let (mut ed, mark, id) = sketch_view();
+    let i = link_at(&ed, 900.0);
+    tie(&mut ed, i);
+    let before = snapshot(&ed);
+    let f = view(&ed, id).frame;
+    let again = LinkFrame {
+        t_origin: f.t_origin + v(3000.0, 0.0),
+        ..f
+    };
+    assert!(
+        ed.add_view(again, Some(mark), true).is_err(),
+        "placed twice"
+    );
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    assert!(ed.commit("Delete mark"));
+    assert!(ed.proof_views().is_empty());
+    assert!(ed.view_of_mark(mark).is_none());
+    assert_xs(&xs(&ed), &[900.0]);
+    assert!(!ed.auto_guide_wanted(i));
+    wall(&mut ed, &[v(2000.0, 4500.0), v(3000.0, 4500.0)], false);
+    assert_xs(&xs(&ed), &[900.0]);
+    assert!(ed.undo());
+    assert!(ed.undo());
+    assert_eq!(snapshot(&ed), before);
+    assert_eq!(ed.proof_views().len(), 1);
+}
+
+/// A line end a hair (0.01 mm) off a wall corner gives no second guide.
+#[test]
+fn a_hair_apart_is_one_guide() {
+    let (mut ed, _, _) = sketch_view();
+    line(&mut ed, v(900.01, 1000.0), v(900.01, 1200.0));
+    assert_eq!(xs(&ed).len(), 4, "{:?}", xs(&ed));
+}
+
+/// The cost on a plan of 150 closed rooms (15 by 10, each one wall), 8 furniture lines in
+/// each (1200 lines), with an exterior view and an interior view of a room in the first row:
+/// placing each, its sight, a line's commit and an undo (release: `cargo test -p drift-edit
+/// --release --lib view_range_cost_rooms -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn view_range_cost_rooms() {
+    use std::time::Instant;
+    let build = || {
+        let mut ed = editor();
+        for i in 0..15 {
+            for j in 0..10 {
+                let (x, y) = (f64::from(i) * 4000.0, f64::from(j) * 4000.0);
+                wall(
+                    &mut ed,
+                    &[
+                        v(x, y),
+                        v(x + 3800.0, y),
+                        v(x + 3800.0, y + 3800.0),
+                        v(x, y + 3800.0),
+                    ],
+                    true,
+                );
+                ed.doc.begin();
+                for k in 0..8 {
+                    let (px, py) = (x + 400.0 + f64::from(k) * 350.0, y + 1500.0);
+                    let a = ed.doc.add_point(v(px, py));
+                    let b = ed.doc.add_point(v(px + 200.0, py + 300.0));
+                    ed.doc.add_line(a, b).unwrap();
+                }
+                assert!(ed.commit("Furniture"));
+            }
+        }
+        ed
+    };
+    let n = 10;
+    let commit = |ed: &mut Editor| {
+        let t = Instant::now();
+        for k in 0..n {
+            let y = 1000.0 + f64::from(k) * 10.0;
+            line(ed, v(28500.0, y), v(28600.0, y));
+        }
+        t.elapsed() / n
+    };
+    let mut plain = build();
+    let without = commit(&mut plain);
+    println!(
+        "{} walls, {} entities; a line's commit with no view {without:?}",
+        plain.doc.walls().count(),
+        plain.doc.iter().count()
+    );
+    for (name, at, front) in [
+        ("exterior", v(30000.0, -2000.0), 0),
+        ("interior", v(29900.0, 600.0), 0),
+        ("exterior, 300 lines in front", v(30000.0, -3000.0), 300),
+    ] {
+        let mut ed = build();
+        // (Short lines between the mark and the plan, each end a guide.)
+        ed.doc.begin();
+        for k in 0..front {
+            let x = f64::from(k) * 200.0;
+            let a = ed.doc.add_point(v(x, -1500.0));
+            let b = ed.doc.add_point(v(x + 100.0, -1200.0));
+            ed.doc.add_line(a, b).unwrap();
+        }
+        assert!(ed.commit("Front"));
+        let mark = elevation(&mut ed, at, 90.0);
+        let f = frame_of(&ed, mark);
+        let t = Instant::now();
+        let id = ed.add_view(f, Some(mark), true).unwrap();
+        let placed = t.elapsed();
+        let vw = view(&ed, id);
+        let t = Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(ed.view_sight(&vw));
+        }
+        let sight = t.elapsed() / n;
+        let with = commit(&mut ed);
+        let t = Instant::now();
+        for _ in 0..n {
+            assert!(ed.undo());
+        }
+        let undo = t.elapsed() / n;
+        println!(
+            "{name}: {} guides, range {:?}: place {placed:?}, sight {sight:?}, a line's commit \
+             {with:?}, undo {undo:?}",
+            ed.view_guide_counts(&view(&ed, id)).0,
+            vw.range
+        );
+    }
+}

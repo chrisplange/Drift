@@ -1013,6 +1013,15 @@ fn smoke_view_range_auto_guides() {
         (min, max),
         far,
     );
+    // (The pointer on the far handle: it lights, and the cursor says it can be dragged.)
+    assert_eq!(
+        h.state().range_handle_under_pointer(),
+        Some(drift_edit::editor::RangeHandle::Depth)
+    );
+    assert_eq!(
+        h.state().range_handle_cursor(),
+        Some(egui::CursorIcon::Grab)
+    );
     // The far handle dragged in to y 45, between the L and the room: the room drops out.
     let steps = h.state().drawing.editor.history.undo_depth();
     drag(&mut h, far, DVec2::new(far.x, 45.0), 6);

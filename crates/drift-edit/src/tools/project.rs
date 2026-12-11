@@ -621,17 +621,22 @@ impl Tool for ProjectTool {
                                             .proof_view(id)
                                             .map_or(0, |v| ed.view_guide_counts(&v).0);
                                         if auto {
-                                            ed.out.inform(match n {
+                                            let placed = match n {
                                                 0 => "Linked view placed: it sees nothing in \
                                                       its range yet"
                                                     .to_owned(),
                                                 1 => "Linked view placed with 1 guide".into(),
                                                 n => format!("Linked view placed with {n} guides"),
-                                            });
+                                            };
+                                            ed.out.inform(format!(
+                                                "{placed}. Pick its mark to drag the view range"
+                                            ));
                                         }
                                     }
                                     Err(e) => {
-                                        ed.out.notice = Some(format!("Can't place the view: {e}"))
+                                        // (Not placed: no view to pick in.)
+                                        ed.out.notice = Some(format!("Can't place the view: {e}"));
+                                        return;
                                     }
                                 }
                             }
@@ -715,6 +720,18 @@ impl Tool for ProjectTool {
         Some(self.stage_name())
     }
 
+    fn project_bar(&self, ed: &Editor) -> Option<(usize, bool)> {
+        let Stage::Pick { f, made, .. } = &self.stage else {
+            return None;
+        };
+        let live: Vec<usize> = ed
+            .live_links()
+            .filter(|(_, l)| l.frame().same(f))
+            .map(|(i, _)| i)
+            .collect();
+        Some((live.len(), made.iter().any(|i| live.contains(i))))
+    }
+
     fn cancel(&mut self, ed: &mut Editor) -> bool {
         self.adopt(ed);
         self.picked = Hovered::default();
@@ -782,12 +799,19 @@ impl Tool for ProjectTool {
                 };
                 out = Self::frame_lines(f, ed.plan_extent(&start).as_ref());
                 // The view's range, faint with the frame.
+                // (As the select tool draws it with the mark picked: solid, the near plane
+                // heavier; the app keeps each line's weight.)
                 if let Some(v) = ed.proof_views().iter().find(|v| v.frame.same(f)) {
-                    for (a, b) in ed.view_range_lines(v, &v.range) {
+                    for (k, (a, b)) in ed.view_range_lines(v, &v.range).into_iter().enumerate() {
                         out.push(
                             preview(Shape::Line { a, b })
-                                .with_kind(LineKind::Construction)
-                                .with_emphasis(Emphasis::Normal),
+                                .with_kind(LineKind::Solid)
+                                .with_emphasis(Emphasis::Normal)
+                                .with_look(
+                                    None,
+                                    if k == 0 { 50 } else { 0 },
+                                    drift_core::LineType::Continuous,
+                                ),
                         );
                     }
                 }

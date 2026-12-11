@@ -32,9 +32,14 @@ use super::*;
 /// What follows the guides layer's own name in it: the views.
 const PAYLOAD: char = '\u{1}';
 
-/// How close (mm) two things are for the range to count them as one place: a point on the
-/// near plane is in, two sources at the same `s` give one guide.
+/// How close (mm) a point is to the range's edge to be in it, or to a face's end not to be
+/// hidden by it.
 const EPS: f64 = 1e-6;
+
+/// How close (mm) two places along `u` are for the range to count them as one: sources
+/// there give one guide, and a guide there already has it. (Far below what a drawing shows:
+/// an imported or hand-drawn line end a hair off a wall's corner gives no second guide.)
+pub const SAME_PLACE: f64 = 0.1;
 
 /// The view range (in the view's frame: `s` along `u`, `d` along the look from `S`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +90,14 @@ pub enum Unseen {
     Hidden,
     /// It is outside the range (before the near plane, past the far plane, or cropped).
     OutOfRange,
+    /// Its layer (or its wall's) is hidden.
+    LayerHidden,
+    /// It was made construction geometry.
+    Construction,
+    /// It is drawn on this view's own guides (decision 11: it would feed them).
+    OnViewGuides,
+    /// The view no longer counts it for another reason (it became a wall's, or a guide's).
+    NotCounted,
 }
 
 impl Unseen {
@@ -94,6 +107,10 @@ impl Unseen {
             (Unseen::Hidden, true) => "its face is hidden from this view",
             (Unseen::Hidden, false) => "it is hidden behind a wall in this view",
             (Unseen::OutOfRange, _) => "it is outside the view range",
+            (Unseen::LayerHidden, _) => "its layer is hidden",
+            (Unseen::Construction, _) => "it is construction geometry now",
+            (Unseen::OnViewGuides, _) => "it is drawn on this view's guides",
+            (Unseen::NotCounted, _) => "the view range no longer counts it",
         }
     }
 }
@@ -385,14 +402,101 @@ impl Occluders {
     }
 }
 
+/// How far a ray from `from` along unit `dir` (in a view's terms) goes before it meets one of
+/// `all` (None: it meets none).
+fn first_hit(all: &[Occluder], from: DVec2, dir: DVec2) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let mut meet = |t: f64| {
+        if t > EPS && best.is_none_or(|b| t < b) {
+            best = Some(t);
+        }
+    };
+    for o in all {
+        match o {
+            Occluder::Segment { a, b } => {
+                let e = *b - *a;
+                let den = dir.perp_dot(e);
+                if den.abs() < 1e-12 {
+                    continue;
+                }
+                let w = *a - from;
+                let along = w.perp_dot(dir) / den;
+                if (-1e-9..=1.0 + 1e-9).contains(&along) {
+                    meet(w.perp_dot(e) / den);
+                }
+            }
+            Occluder::Arc {
+                c, r, from: f, to, ..
+            } => {
+                let w = from - *c;
+                let half = w.dot(dir);
+                let disc = half * half - (w.length_squared() - r * r);
+                if disc < 0.0 {
+                    continue;
+                }
+                for t in [-half - disc.sqrt(), -half + disc.sqrt()] {
+                    let p = from + dir * t - *c;
+                    if in_sweep(p.y.atan2(p.x), *f, *to) {
+                        meet(t);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
 /// What an automatic update did, to tell once the commit's links have followed.
 #[derive(Default)]
 pub(crate) struct AutoTold {
     added: usize,
     removed: usize,
     /// Guides newly kept broken, by why.
-    hidden: usize,
-    out_of_range: usize,
+    kept: Vec<(&'static str, usize)>,
+    /// Views taken out with their marks.
+    views_gone: usize,
+}
+
+impl AutoTold {
+    fn kept(&mut self, why: &'static str) {
+        match self.kept.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, k)) => *k += 1,
+            None => self.kept.push((why, 1)),
+        }
+    }
+}
+
+/// Whether a source is a wall's corner or jamb (its unseen reason speaks of its face).
+fn is_wall_source(s: LinkSource) -> bool {
+    matches!(s, LinkSource::Corner(_) | LinkSource::Jamb { .. })
+}
+
+/// What a view sees in its range ([`Editor::view_sight`]).
+pub struct Sight {
+    /// One source per place along `u`, with where each is: what the view's automatic guides
+    /// are made from.
+    pub wanted: Vec<(LinkSource, DVec2)>,
+    /// Every source the range looked at inside it, by place along `u` (sorted), and whether
+    /// it is seen (None) or why not.
+    looked: Vec<(f64, LinkSource, Option<Unseen>)>,
+}
+
+impl Sight {
+    /// What the range found for `source` at `s` along `u`: `Some(None)` seen, `Some(why)`
+    /// not; None if it wasn't looked at (outside the range, or never a candidate).
+    fn status(&self, source: LinkSource, s: f64) -> Option<Option<Unseen>> {
+        let from = self.looked.partition_point(|(x, ..)| *x < s - SAME_PLACE);
+        self.looked[from..]
+            .iter()
+            .take_while(|(x, ..)| *x <= s + SAME_PLACE)
+            .filter(|(_, src, _)| *src == source)
+            .map(|(_, _, st)| *st)
+            .min_by_key(|st| match st {
+                None => 0,
+                Some(Unseen::Hidden) => 1,
+                Some(_) => 2,
+            })
+    }
 }
 
 impl Editor {
@@ -421,6 +525,7 @@ impl Editor {
 
     /// The view a mark's Draw linked view recorded.
     pub fn view_of_mark(&self, mark: AnnotationId) -> Option<ProofView> {
+        self.doc.annotation(mark)?;
         self.proof_views()
             .iter()
             .find(|v| v.mark == Some(mark))
@@ -490,10 +595,13 @@ impl Editor {
             + 1
     }
 
-    /// The range a view placed with frame `f` starts with: the near plane through `S` (the
-    /// mark, the cut line, the first point aimed at); the crop the plan's span along `u`
-    /// ahead of it (a section's: its cut line), a little wider; the depth the plan's ahead of
-    /// it, a little deeper. Guides are left out.
+    /// The range a view placed with frame `f` starts with, the near plane through `S` (the
+    /// mark, the cut line, the first point aimed at). An elevation mark inside a room (walls
+    /// on all four sides of it): the room's, as Revit crops an interior elevation (see
+    /// [`Self::room_range`]). Otherwise the crop is the plan's span along `u` ahead of the near
+    /// plane (a section's: its cut line), and the depth the plan's reach ahead, each a little
+    /// more and rounded out to a round length (in display units, a hundredth of the plan's
+    /// size). Guides are left out.
     pub fn default_range(&self, f: &LinkFrame, mark: Option<&Annotation>) -> ViewRange {
         let probe = ProofView {
             id: 0,
@@ -506,6 +614,11 @@ impl Editor {
             },
             auto: false,
         };
+        if matches!(mark, Some(Annotation::Elevation { .. }))
+            && let Some(r) = self.room_range(&probe)
+        {
+            return r;
+        }
         let guides = self.guide_ids();
         let (u, look) = (f.u, f.look());
         let mut ahead: Option<(f64, f64, f64)> = None;
@@ -537,12 +650,19 @@ impl Editor {
         }
         let (lo, hi, far) = ahead.unwrap_or((-1000.0, 1000.0, 1000.0));
         let pad = 0.02 * (hi - lo).max(far).max(ViewRange::MIN * 50.0);
+        // (Round in display units, to a hundredth of the plan's size: 100 mm on a 12 m
+        // plan, 1 in on a 40 ft one.)
+        let unit = self.doc.units().length.mm_per_unit();
+        let size = (hi - lo).max(far).max(ViewRange::MIN) / unit;
+        let step = 10f64.powf(size.log10().floor() - 2.0) * unit;
+        let down = |x: f64| (x / step).floor() * step;
+        let up = |x: f64| (x / step).ceil() * step;
         let crop = match mark {
             Some(Annotation::Section { a, b, .. }) => {
                 let (sa, sb) = (probe.local(*a).x, probe.local(*b).x);
                 [sa.min(sb), sa.max(sb)]
             }
-            _ => [lo - pad, hi + pad],
+            _ => [down(lo - pad), up(hi + pad)],
         };
         let crop = if crop[1] - crop[0] < ViewRange::MIN {
             [crop[0], crop[0] + ViewRange::MIN]
@@ -551,9 +671,47 @@ impl Editor {
         };
         ViewRange {
             near: 0.0,
-            depth: (far + pad).max(ViewRange::MIN),
+            depth: up(far + pad).max(ViewRange::MIN),
             crop,
         }
+    }
+
+    /// An interior elevation's range, if `probe`'s mark stands inside a room: walls (on shown
+    /// layers) met straight ahead of it, behind it, and to either side. The crop runs between
+    /// the faces met either side; the depth reaches the deepest face met straight ahead
+    /// across that crop (and 1 mm on, behind that face). None outside, or with no walls.
+    fn room_range(&self, probe: &ProofView) -> Option<ViewRange> {
+        if !self.doc.has_walls() {
+            return None;
+        }
+        let mut all = Vec::new();
+        for (_, w) in self.doc.walls() {
+            if self.doc.layer(w.layer).is_none_or(|l| l.visible) {
+                all.extend(
+                    w.made
+                        .curves
+                        .values()
+                        .filter_map(|c| self.occluder(probe, *c)),
+                );
+            }
+        }
+        let o = DVec2::ZERO;
+        let ahead = first_hit(&all, o, DVec2::Y)?;
+        first_hit(&all, o, -DVec2::Y)?;
+        let left = first_hit(&all, o, -DVec2::X)?;
+        let right = first_hit(&all, o, DVec2::X)?;
+        let n = 32;
+        let depth = (1..n)
+            .filter_map(|k| {
+                let s = -left + (left + right) * f64::from(k) / f64::from(n);
+                first_hit(&all, DVec2::new(s, 0.0), DVec2::Y)
+            })
+            .fold(ahead, f64::max);
+        Some(ViewRange {
+            near: 0.0,
+            depth: (depth + 1.0).max(ViewRange::MIN),
+            crop: [-left, right],
+        })
     }
 
     /// Record a linked view with frame `f`, from mark `mark`, its range the default, its
@@ -570,6 +728,13 @@ impl Editor {
         }
         if self.proof_views().iter().any(|v| v.frame.same(&f)) {
             return Err(EditError::Invalid("That view is there already".into()));
+        }
+        if let Some(m) = mark
+            && self.view_of_mark(m).is_some()
+        {
+            return Err(EditError::Invalid(
+                "this mark has a linked view already: pick the mark to change its range".into(),
+            ));
         }
         let a = mark.and_then(|m| self.doc.annotation(m).cloned());
         let view = ProofView {
@@ -687,18 +852,26 @@ impl Editor {
     }
 
     /// The sources view `v` sees first in its range, one per place along `u`, with where
-    /// each is: what its automatic guides are made from.
-    ///
-    /// Only walls hide (their made curves: faces, ends and seams). A source is seen when no
-    /// wall curve crosses its line of sight between the near plane and it; a wall's own
-    /// corner is never hidden by the faces that meet there, and a face seen end on hides
-    /// nothing. Where what is seen passes from one face to another, the nearer face's corner
-    /// is seen, so its guide marks the change. Two sources at the same place along `u` give
-    /// one guide: a wall corner or jamb first, then a point, then a silhouette edge; the
-    /// nearer of two alike. Nothing drawn on the view's own guides is offered.
+    /// each is: what its automatic guides are made from (see [`Self::view_sight`]).
     pub fn view_wanted(&self, v: &ProofView) -> Vec<(LinkSource, DVec2)> {
+        self.view_sight(v).wanted
+    }
+
+    /// What view `v` sees in its range: the sources its automatic guides are made from, and
+    /// for every source it looked at, whether it is seen or why not.
+    ///
+    /// Only walls on shown layers hide (their made curves: faces, ends and seams). A source
+    /// is seen when no wall curve crosses its line of sight between the near plane and it; a
+    /// wall's own corner is never hidden by the faces that meet there, and a face seen end on
+    /// hides nothing. Where what is seen passes from one face to another, the nearer face's
+    /// corner is seen, so its guide marks the change. Sources within [`SAME_PLACE`] along `u`
+    /// give one guide: a wall corner or jamb first, then a point, then a silhouette edge; the
+    /// nearer of two alike. Not counted: anything on a hidden layer (walls too), construction
+    /// geometry, and anything drawn on the view's own guides.
+    pub fn view_sight(&self, v: &ProofView) -> Sight {
         let r = v.range;
         let mut cands: Vec<(LinkSource, DVec2, u8)> = Vec::new();
+        let mut looked: Vec<(f64, LinkSource, Option<Unseen>)> = Vec::new();
         let generated = self.doc.generated_entities();
         let offset_made: HashSet<EntityId> = self
             .doc
@@ -708,11 +881,13 @@ impl Editor {
         // Wall corners and jambs.
         let mut occluders = Vec::new();
         for (_, w) in self.doc.walls() {
+            let shown = self.doc.layer(w.layer).is_none_or(|l| l.visible);
             for (k, id) in &w.made.points {
                 let Ok(at) = self.doc.point(*id) else {
                     continue;
                 };
-                if !in_range(&r, v.local(at)) {
+                let q = v.local(at);
+                if !in_range(&r, q) {
                     continue;
                 }
                 let jamb = match k {
@@ -734,18 +909,23 @@ impl Editor {
                 let source = jamb
                     .filter(|s| self.source_pos(*s).is_some_and(|p| p.distance(at) <= EPS))
                     .or_else(|| self.wall_corner_source(*id));
-                if let Some(s) = source {
-                    cands.push((s, at, 0));
+                match source {
+                    Some(s) if shown => cands.push((s, at, 0)),
+                    Some(s) => looked.push((q.x, s, Some(Unseen::LayerHidden))),
+                    None => {}
                 }
             }
-            for c in w.made.curves.values() {
-                if let Some(o) = self.occluder(v, *c) {
-                    occluders.push(o);
+            if shown {
+                for c in w.made.curves.values() {
+                    if let Some(o) = self.occluder(v, *c) {
+                        occluders.push(o);
+                    }
                 }
             }
         }
         // The user's own drawing: line and pen-curve ends, circles' and arcs' edges, offset
-        // corners, lone points. Not wall centrelines, guides, construction, hidden layers.
+        // corners, lone points. Never wall centrelines or guides; on a hidden layer or
+        // construction, looked at but not counted.
         let guides = self.guide_ids();
         let mut centre: HashSet<EntityId> = HashSet::new();
         for (_, w) in self.doc.walls() {
@@ -764,7 +944,7 @@ impl Editor {
             }
         };
         let mut on_curve: HashSet<EntityId> = HashSet::new();
-        let mut drawn: Vec<(LinkSource, DVec2, u8)> = Vec::new();
+        let mut drawn: Vec<(LinkSource, DVec2, u8, Option<Unseen>)> = Vec::new();
         for (id, e) in self.doc.iter() {
             if e.kind.is_point() {
                 continue;
@@ -773,16 +953,21 @@ impl Editor {
             if guides.contains(&id)
                 || centre.contains(&id)
                 || (generated.contains(&id) && !offset_made.contains(&id))
-                || e.style == LineKind::Construction
-                || !self.doc.layer_of(id).visible
             {
                 continue;
             }
+            let why = if !self.doc.layer_of(id).visible {
+                Some(Unseen::LayerHidden)
+            } else if e.style == LineKind::Construction {
+                Some(Unseen::Construction)
+            } else {
+                None
+            };
             match e.kind {
                 EntityKind::Line { a, b } | EntityKind::Bezier { a, b, .. } => {
                     for p in [a, b] {
                         if let (Some(s), Ok(at)) = (name(p), self.doc.point(p)) {
-                            drawn.push((s, at, 1));
+                            drawn.push((s, at, 1, why));
                         }
                     }
                 }
@@ -790,7 +975,7 @@ impl Editor {
                     for toward in [-v.frame.u, v.frame.u] {
                         let s = LinkSource::Edge { curve: id, toward };
                         if let Some(at) = self.source_pos(s) {
-                            drawn.push((s, at, 2));
+                            drawn.push((s, at, 2, why));
                         }
                     }
                 }
@@ -801,7 +986,7 @@ impl Editor {
                         } else {
                             1
                         };
-                        drawn.push((s, at, rank));
+                        drawn.push((s, at, rank, why));
                     }
                 }
                 EntityKind::Point(_) => {}
@@ -813,41 +998,59 @@ impl Editor {
                 && !generated.contains(&id)
                 && !guides.contains(&id)
                 && !centre.contains(&id)
-                && self.doc.layer_of(id).visible
             {
-                drawn.push((LinkSource::Point(id), at, 1));
+                let why = (!self.doc.layer_of(id).visible).then_some(Unseen::LayerHidden);
+                drawn.push((LinkSource::Point(id), at, 1, why));
             }
         }
-        cands.extend(
-            drawn.into_iter().filter(|(s, at, _)| {
-                in_range(&r, v.local(*at)) && !self.follows_view(*s, &v.frame)
-            }),
-        );
+        // (What is drawn on the view's own guides would feed them: decision 11. Found once
+        // for the view, not per source.)
+        let fed = self.view_fed(&v.frame);
+        for (s, at, rank, why) in drawn {
+            let q = v.local(at);
+            if !in_range(&r, q) {
+                continue;
+            }
+            let why = why.or_else(|| {
+                (!fed.is_empty() && self.source_roots(s).iter().any(|e| fed.contains(e)))
+                    .then_some(Unseen::OnViewGuides)
+            });
+            match why {
+                None => cands.push((s, at, rank)),
+                Some(w) => looked.push((q.x, s, Some(w))),
+            }
+        }
         // Seen: no wall curve between the near plane and it.
         let occluders = Occluders::new(occluders, r.crop[0], r.crop[1]);
-        let mut seen: Vec<(LinkSource, DVec2, u8, DVec2)> = cands
-            .into_iter()
-            .map(|(s, at, rank)| (s, at, rank, v.local(at)))
-            .filter(|(_, _, _, q)| !occluders.hides(*q, r.near))
-            .collect();
+        let mut seen: Vec<(LinkSource, DVec2, u8, DVec2)> = Vec::new();
+        for (s, at, rank) in cands {
+            let q = v.local(at);
+            if occluders.hides(q, r.near) {
+                looked.push((q.x, s, Some(Unseen::Hidden)));
+            } else {
+                looked.push((q.x, s, None));
+                seen.push((s, at, rank, q));
+            }
+        }
         // One per place along u: by rank, then nearest.
         seen.sort_by(|a, b| a.3.x.total_cmp(&b.3.x));
-        let mut out: Vec<(LinkSource, DVec2)> = Vec::new();
+        let mut wanted: Vec<(LinkSource, DVec2)> = Vec::new();
         let mut k = 0;
         while k < seen.len() {
             let mut best = k;
             let mut j = k + 1;
-            while j < seen.len() && seen[j].3.x - seen[k].3.x <= EPS {
+            while j < seen.len() && seen[j].3.x - seen[k].3.x <= SAME_PLACE {
                 let (b, c) = (&seen[best], &seen[j]);
                 if (c.2, c.3.y) < (b.2, b.3.y) {
                     best = j;
                 }
                 j += 1;
             }
-            out.push((seen[best].0, seen[best].1));
+            wanted.push((seen[best].0, seen[best].1));
             k = j;
         }
-        out
+        looked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Sight { wanted, looked }
     }
 
     /// A wall curve as the range of `v` sees it (None for anything else).
@@ -874,21 +1077,38 @@ impl Editor {
         }
     }
 
-    /// Inside a commit's open transaction, after walls and offsets have followed: each view
-    /// with automatic guides on makes guides for the sources it now sees and has none for,
-    /// and lets go of the automatic guides it no longer sees (a guide nothing is drawn on
-    /// goes; one relations hold geometry on stays, broken where it was, with why). Nothing
-    /// runs for a drawing with no views.
+    /// Whether a live automatic guide of frame `f` that still follows its source stands at
+    /// `p`'s place along `u`: a guide picked by hand there would sit on it.
+    pub(crate) fn auto_guide_at(&self, f: &LinkFrame, p: DVec2) -> bool {
+        let s = (p - f.s_origin).dot(f.u);
+        self.live_links().any(|(i, l)| {
+            l.auto
+                && l.unseen.is_none()
+                && !l.broken
+                && l.frame().same(f)
+                && self
+                    .link_source_pos(i)
+                    .is_some_and(|q| ((q - f.s_origin).dot(f.u) - s).abs() <= SAME_PLACE)
+        })
+    }
+
+    /// Inside a commit's open transaction, after walls and offsets have followed: a view
+    /// whose mark is gone goes with it (its automatic guides nothing is drawn on with it);
+    /// each view with automatic guides on makes guides for the sources it now sees and has
+    /// none for, and lets go of the automatic guides it no longer sees (a guide nothing is
+    /// drawn on goes; one relations hold geometry on stays, broken where it was, with why).
+    /// Nothing runs for a drawing with no views.
     pub(crate) fn update_auto_views(&mut self) -> AutoTold {
         let mut told = AutoTold::default();
         let views = self.proof_views();
         if views.is_empty() {
             return told;
         }
-        for v in views.iter() {
+        let views = self.drop_orphan_views(&views, &mut told);
+        for v in &views {
             if v.auto {
-                let wanted = self.view_wanted(v);
-                self.apply_wanted(v, &wanted, false, &mut told);
+                let sight = self.view_sight(v);
+                self.apply_wanted(v, &sight, false, &mut told);
             } else {
                 for i in self.view_members(v) {
                     self.links[i].unseen = None;
@@ -896,6 +1116,37 @@ impl Editor {
             }
         }
         told
+    }
+
+    /// The views whose mark is still there; the others are taken out, inside the open
+    /// transaction, with their automatic guides nothing is drawn on (tied ones stay, and
+    /// follow their sources as guides picked by hand do).
+    fn drop_orphan_views(&mut self, views: &[ProofView], told: &mut AutoTold) -> Vec<ProofView> {
+        let (orphans, keep): (Vec<ProofView>, Vec<ProofView>) = views
+            .iter()
+            .partition(|v| v.mark.is_some_and(|m| self.doc.annotation(m).is_none()));
+        if orphans.is_empty() {
+            return keep;
+        }
+        let tied = self.tied_entities();
+        let mut gone = Vec::new();
+        for v in &orphans {
+            for i in self.view_members(v) {
+                if !self.links[i].auto {
+                    continue;
+                }
+                self.links[i].unseen = None;
+                if !self.links[i].guide.ids().iter().any(|e| tied.contains(e)) {
+                    gone.extend(self.links[i].guide.ids());
+                }
+            }
+        }
+        if !gone.is_empty() {
+            self.doc.delete(gone);
+        }
+        self.write_views(&keep);
+        told.views_gone += orphans.len();
+        keep
     }
 
     /// After undo and redo: which automatic guides their views no longer see, found again
@@ -907,24 +1158,22 @@ impl Editor {
             l.unseen = None;
         }
         for v in views.iter().filter(|v| v.auto) {
-            let wanted = self.view_wanted(v);
-            self.apply_wanted(v, &wanted, true, &mut told);
+            let sight = self.view_sight(v);
+            self.apply_wanted(v, &sight, true, &mut told);
         }
     }
 
-    /// Bring view `v`'s automatic guides to `wanted` (`dry`: only mark which aren't seen).
-    /// A wanted source is had when a guide of the view (automatic or hand-picked) is at its
-    /// place along `u` already.
-    fn apply_wanted(
-        &mut self,
-        v: &ProofView,
-        wanted: &[(LinkSource, DVec2)],
-        dry: bool,
-        told: &mut AutoTold,
-    ) {
+    /// Bring view `v`'s automatic guides to what it sees (`dry`: only mark which aren't
+    /// seen). Each wanted source keeps its own guide; one without makes a guide unless a
+    /// guide that follows is at its place already (picked by hand, or an automatic guide of
+    /// another source seen there). An automatic guide whose source isn't wanted: still seen
+    /// (another source stands for its place), it follows on if drawn on or alone at its
+    /// place, else goes; not seen, it goes, or, drawn on, stays broken saying why.
+    fn apply_wanted(&mut self, v: &ProofView, sight: &Sight, dry: bool, told: &mut AutoTold) {
         let members = self.view_members(v);
         let s_of = |ed: &Editor, i: usize| ed.link_source_pos(i).map(|p| v.local(p).x);
-        let hand: Vec<f64> = members
+        // Places a guide that follows stands at (sorted once they are all in).
+        let mut taken: Vec<f64> = members
             .iter()
             .filter(|i| !self.links[**i].auto)
             .filter_map(|i| s_of(self, *i))
@@ -934,55 +1183,96 @@ impl Editor {
             .filter(|i| self.links[**i].auto)
             .map(|i| (*i, s_of(self, *i)))
             .collect();
+        let mut by_s: Vec<(f64, usize)> = auto
+            .iter()
+            .filter_map(|(i, s)| s.map(|s| (s, *i)))
+            .collect();
+        by_s.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Each wanted source's own guide (its source is where it is, so at the same place).
         let mut matched: HashSet<usize> = HashSet::new();
-        let mut add: Vec<(LinkSource, DVec2)> = Vec::new();
-        for (source, at) in wanted {
+        let mut unhad: Vec<(LinkSource, DVec2, f64)> = Vec::new();
+        for (source, at) in &sight.wanted {
             let s = v.local(*at).x;
-            if hand.iter().any(|h| (h - s).abs() <= EPS) {
-                continue;
-            }
-            let had = auto.iter().find(|(i, si)| {
-                !matched.contains(i)
-                    && (self.links[*i].source == *source
-                        || si.is_some_and(|si| (si - s).abs() <= EPS))
-            });
-            match had {
-                Some((i, _)) => {
-                    matched.insert(*i);
+            let from = by_s.partition_point(|(x, _)| *x < s - SAME_PLACE);
+            let own = by_s[from..]
+                .iter()
+                .take_while(|(x, _)| *x <= s + SAME_PLACE)
+                .find(|(_, i)| !matched.contains(i) && self.links[*i].source == *source)
+                .map(|(_, i)| *i);
+            match own {
+                Some(i) => {
+                    matched.insert(i);
+                    self.links[i].unseen = None;
+                    taken.push(s);
                 }
-                None => add.push((*source, *at)),
+                None => unhad.push((*source, *at, s)),
             }
         }
-        let tied = if auto.iter().any(|(i, _)| !matched.contains(i)) {
-            self.tied_entities()
-        } else {
+        let rest: Vec<(usize, Option<f64>)> = auto
+            .iter()
+            .filter(|(i, _)| !matched.contains(i))
+            .copied()
+            .collect();
+        let tied = if rest.is_empty() {
             HashSet::new()
+        } else {
+            self.tied_entities()
         };
         let mut gone: Vec<EntityId> = Vec::new();
-        for (i, _) in &auto {
-            if matched.contains(i) {
-                self.links[*i].unseen = None;
+        let mut spare: Vec<(usize, f64)> = Vec::new();
+        for (i, s) in rest {
+            let source = self.links[i].source;
+            let status = s.and_then(|s| sight.status(source, s));
+            let is_tied = self.links[i].guide.ids().iter().any(|e| tied.contains(e));
+            if let (Some(None), Some(s)) = (status, s) {
+                // Seen, with another source standing for its place.
+                if is_tied || dry {
+                    self.links[i].unseen = None;
+                    taken.push(s);
+                } else {
+                    spare.push((i, s));
+                }
                 continue;
             }
-            let why = self.link_source_pos(*i).map(|p| {
-                if v.in_range(p) {
-                    Unseen::Hidden
+            let why = match (status, s) {
+                (_, None) => None,
+                (Some(Some(u)), _) => Some(u),
+                _ => Some(if self.link_source_pos(i).is_some_and(|p| v.in_range(p)) {
+                    Unseen::NotCounted
                 } else {
                     Unseen::OutOfRange
-                }
-            });
-            let is_tied = self.links[*i].guide.ids().iter().any(|e| tied.contains(e));
+                }),
+            };
             if dry || is_tied {
-                if why.is_some() && self.links[*i].unseen.is_none() && !dry {
-                    match why {
-                        Some(Unseen::Hidden) => told.hidden += 1,
-                        _ => told.out_of_range += 1,
-                    }
+                if let Some(u) = why
+                    && !dry
+                    && self.links[i].unseen != why
+                {
+                    told.kept(u.why(is_wall_source(source)));
                 }
-                self.links[*i].unseen = why;
+                self.links[i].unseen = why;
             } else {
-                gone.extend(self.links[*i].guide.ids());
+                gone.extend(self.links[i].guide.ids());
                 told.removed += 1;
+            }
+        }
+        taken.sort_by(f64::total_cmp);
+        let at_place = |taken: &[f64], s: f64| {
+            let k = taken.partition_point(|x| *x < s - SAME_PLACE);
+            taken.get(k).is_some_and(|x| *x <= s + SAME_PLACE)
+        };
+        let put = |taken: &mut Vec<f64>, s: f64| {
+            let k = taken.partition_point(|x| *x < s);
+            taken.insert(k, s);
+        };
+        // A spare guide (seen, untied, not wanted) stands for its place unless another does.
+        for (i, s) in spare {
+            if at_place(&taken, s) {
+                gone.extend(self.links[i].guide.ids());
+                told.removed += 1;
+            } else {
+                self.links[i].unseen = None;
+                put(&mut taken, s);
             }
         }
         if dry {
@@ -991,7 +1281,10 @@ impl Editor {
         if !gone.is_empty() {
             self.doc.delete(gone);
         }
-        for (source, at) in add {
+        for (source, at, s) in unhad {
+            if at_place(&taken, s) {
+                continue;
+            }
             let ends = v.frame.guide_ends(at);
             if ends.0.is_finite()
                 && ends.1.is_finite()
@@ -1001,37 +1294,34 @@ impl Editor {
                     .is_ok()
             {
                 told.added += 1;
+                put(&mut taken, s);
             }
         }
     }
 
-    /// Tell what the automatic updates kept broken (made and removed guides are seen).
+    /// Tell what the automatic updates kept broken, and views gone with their marks (made
+    /// and removed guides are seen).
     pub(super) fn tell_auto_views(&mut self, t: AutoTold) {
         let mut told = Vec::new();
-        let n = |k: usize| {
-            if k == 1 {
-                "1 guide kept, broken:".to_owned()
+        for (why, k) in &t.kept {
+            told.push(if *k == 1 {
+                format!("1 automatic guide with geometry drawn on it was kept, broken: {why}")
             } else {
-                format!("{k} guides kept, broken:")
-            }
-        };
-        if t.hidden > 0 {
-            told.push(format!(
-                "{} hidden from its view, and drawn on",
-                n(t.hidden)
-            ));
-        }
-        if t.out_of_range > 0 {
-            told.push(format!(
-                "{} outside its view range, and drawn on",
-                n(t.out_of_range)
-            ));
+                format!("{k} automatic guides with geometry drawn on them were kept, broken: {why}")
+            });
         }
         if !told.is_empty() {
             let text = told.join(". ");
             self.out.notice = Some(match self.out.notice.take() {
                 Some(was) => format!("{was}. {text}"),
                 None => text,
+            });
+        }
+        if t.views_gone > 0 {
+            self.out.inform(if t.views_gone == 1 {
+                "The linked view went with its mark".to_owned()
+            } else {
+                format!("{} linked views went with their marks", t.views_gone)
             });
         }
         let _ = (t.added, t.removed);

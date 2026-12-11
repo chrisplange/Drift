@@ -614,6 +614,12 @@ impl Editor {
                     "it is drawn on this view's guides".into(),
                 ));
             }
+            // (The view range keeps a guide there already: a second would sit on it.)
+            if self.auto_guide_at(&f, p) {
+                return Err(EditError::Invalid(
+                    "the view range has a guide there already".into(),
+                ));
+            }
             let (pa, pb) = f.guide_ends(p);
             if !(pa.is_finite() && pb.is_finite()) || pa == pb {
                 return Err(EditError::Invalid("That guide can't be".into()));
@@ -1135,23 +1141,27 @@ impl Editor {
         if self.links.is_empty() {
             return false;
         }
-        let roots = self.source_roots(source);
-        // (A guide of this view itself, or what comes from one: an offset of a guide.)
-        if self
-            .live_links()
-            .filter(|(_, l)| l.frame().same(f))
-            .any(|(_, l)| l.guide.ids().iter().any(|e| roots.contains(e)))
-        {
-            return true;
+        let fed = self.view_fed(f);
+        self.source_roots(source).iter().any(|e| fed.contains(e))
+    }
+
+    /// What a source of frame `f` must not come from (see [`Self::follows_view`]): the view's
+    /// own guides, and what the parts they hold hold (other views' guides left out). Found
+    /// once, to test many sources against.
+    pub(crate) fn view_fed(&self, f: &LinkFrame) -> HashSet<EntityId> {
+        let mut fed: HashSet<EntityId> = HashSet::new();
+        if self.links.is_empty() {
+            return fed;
+        }
+        for (_, l) in self.live_links().filter(|(_, l)| l.frame().same(f)) {
+            fed.extend(l.guide.ids());
         }
         let held = self.guide_held();
-        let Some((_, part)) = held.iter().find(|(g, _)| g.same(f)) else {
-            return false;
-        };
-        let guides = self.guide_ids();
-        roots
-            .iter()
-            .any(|e| part.contains(e) && !guides.contains(e))
+        if let Some((_, part)) = held.iter().find(|(g, _)| g.same(f)) {
+            let guides = self.guide_ids();
+            fed.extend(part.iter().filter(|e| !guides.contains(e)));
+        }
+        fed
     }
 
     /// The commit's link stages (§5.2, stages 3 to 5), inside the open transaction, after the

@@ -1342,7 +1342,8 @@ impl DriftApp {
             items.splice(
                 0..0,
                 frame.into_iter().map(|item| {
-                    item.with_look(Some(frame_rgb), 0, drift_core::LineType::Continuous)
+                    let weight = item.weight;
+                    item.with_look(Some(frame_rgb), weight, drift_core::LineType::Continuous)
                 }),
             );
         }
@@ -1944,7 +1945,10 @@ impl DriftApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         } else if response.hovered()
             && !self.tool.is_modal()
-            && let Some(icon) = self.transform_cursor().or_else(|| self.fillet_cursor())
+            && let Some(icon) = self
+                .range_handle_cursor()
+                .or_else(|| self.transform_cursor())
+                .or_else(|| self.fillet_cursor())
         {
             ui.ctx().set_cursor_icon(icon);
         }

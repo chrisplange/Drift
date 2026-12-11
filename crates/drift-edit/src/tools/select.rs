@@ -687,6 +687,13 @@ impl Tool for SelectTool {
         self.drag.is_some() || self.grab.is_some() || self.spin.is_some()
     }
 
+    fn dragged_range_handle(&self) -> Option<crate::editor::RangeHandle> {
+        match self.drag {
+            Some(SelectDrag::ViewRange { handle, .. }) => Some(handle),
+            _ => None,
+        }
+    }
+
     fn joins_points(&self) -> bool {
         self.grab
             .as_ref()

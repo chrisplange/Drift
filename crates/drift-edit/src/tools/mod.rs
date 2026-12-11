@@ -650,6 +650,17 @@ pub trait Tool {
         None
     }
 
+    /// The Project tool's bar while picking: how many guides the view being picked in has,
+    /// and whether Undo guide has a guide picked here to take back (None: not picking).
+    fn project_bar(&self, _ed: &Editor) -> Option<(usize, bool)> {
+        None
+    }
+
+    /// The linked view's range handle being dragged, if one is.
+    fn dragged_range_handle(&self) -> Option<crate::editor::RangeHandle> {
+        None
+    }
+
     /// A dimension being placed (and its label offset), for the overlay to preview.
     fn pending_dimension(
         &self,

@@ -199,9 +199,17 @@ point. Far = near + depth. A link gains `auto` (made by the range), `view` (its 
 `unseen` (an automatic guide its view no longer sees, kept, and why).
 
 - **Draw linked view → Place** records the view with the default range and makes its guides,
-  one undo step ("Draw linked view"). Default: the crop is the plan's span along `u` ahead of
-  the near plane, 2% wider each side (a section: exactly its cut line's span); the depth is
-  the plan's reach ahead, 2% deeper. Guides are left out of the plan's extent.
+  one undo step ("Draw linked view"). Default: an **elevation mark inside a room** (walls met
+  straight ahead, behind and to both sides of it) gets the room's range, as Revit crops an
+  interior elevation: the crop between the side walls' faces, the depth to the deepest face
+  met ahead across it (+1 mm). Otherwise the crop is the plan's span along `u` ahead of the
+  near plane and the depth the plan's reach ahead, each 2% more and rounded out to a round
+  length (a hundredth of the plan's size, in display units: 100 mm on a 12 m plan); a
+  section's crop is exactly its cut line's span. Guides are left out of the plan's extent.
+  A mark has one view: placing again from it is refused, and its menu then says "Add guides
+  to linked view". **Deleting the mark takes its view** in the same step: untied automatic
+  guides go with it, tied ones stay as guides that follow their sources (the notice says the
+  view went). Undo brings it all back.
 - **Two-point Project, and a mark's view with automatic guides off,** get their record with
   the first guide picked by hand (in that guide's step), automatic guides **off**. The plan
   said two-point views get a record; it didn't say auto. Off keeps hand picking as it was
@@ -216,10 +224,11 @@ as its bits in hex), which no panel shows. Every range change is a journalled la
 the edit's own step, and undo/redo give the range back exactly, with no editor-side history.
 Read once per make-up (`proof_views`). Slice 2 gives views a document record of their own.
 
-**Visibility rule.** Only walls hide: every curve a wall made (faces, ends, seams; lines and
-arcs, arcs exactly). Candidates inside the range (edges included, 1e-6):
+**Visibility rule.** Only walls on shown layers hide: every curve a wall made (faces, ends,
+seams; lines and arcs, arcs exactly). Candidates inside the range (edges included, 1e-6):
 
-- every wall corner and jamb (jambs named by their opening and the face they're on);
+- every wall corner and jamb on a shown layer (jambs named by their opening and the face
+  they're on);
 - the user's drawing: line and pen-curve ends, circle and ellipse silhouette edges, arc edges
   or end points (as the Project tool offers them), offset corners, lone points. Never wall
   centrelines, guides, construction curves, hidden layers, text, hatches, underlays, block
@@ -230,7 +239,7 @@ plane to it) strictly between the two. A curve never hides at its own ends: a co
 hidden by the faces that meet there, and the line of sight that grazes a corner passes. A face
 seen end on (along the look) hides nothing. Where what is seen passes from one face to a
 farther one, the nearer face's corner is seen, so its guide marks the change, as the plan
-said. Seen candidates at the same `s` (1e-6) give one guide: a wall corner or jamb first, then
+said. Seen candidates within 0.1 mm along `u` (`SAME_PLACE`) give one guide: a wall corner or jamb first, then
 a point, then an edge; of two alike, the nearer. So a face seen end on gives one guide.
 
 **Openings.** A door or window is a gap in its wall's made outline (the faces stop at the
@@ -238,23 +247,35 @@ jambs, the jamb returns run along the look), and opening-made geometry (leaf, sw
 not an occluder: what is behind a door shows through it. Tested.
 
 **Live update and undo.** In `commit`, after walls and offsets follow and before
-`follow_links_staged` (`update_auto_views`, only when a guides layer exists). For each auto
-view: work out the wanted set, and match it against the view's live guides by place along `u`
-(or the same source): a wanted source with a guide there (automatic or by hand) is had; else a
-guide is made. An automatic guide no longer wanted:
+`follow_links_staged` (`update_auto_views`, only when a guides layer exists). Views whose
+mark is gone are dropped first. For each auto view, `view_sight` gives the wanted set and,
+for every source it looked at, seen or why not. Matching (`apply_wanted`):
 
-- nothing tied to it (no relation or dimension on its line or points, no curve on its points):
-  deleted;
-- tied: kept, broken where it was (`unseen`: "its face is hidden from this view", "it is hidden
-  behind a wall in this view", or "it is outside the view range"), dashed red, in the broken
-  pill, the Inspector's Status, and a notice ("1 guide kept, broken: hidden from its view, and
-  drawn on"). When its source is seen again, it is matched again and follows.
+1. each wanted source keeps **its own** guide (same source, found by place along `u`);
+2. an automatic guide whose source is still seen but not wanted (another source stands for
+   its place, e.g. two corners snapped into line) keeps following if tied, or if no other
+   guide is at its place; else, untied, it goes;
+3. a wanted source without a guide gets one, unless a guide that follows (hand-picked, or
+   kept by 2) is at its place already;
+4. any other automatic guide: untied, deleted; tied, kept broken where it was (`unseen`), with
+   the true reason: "its face is hidden from this view" / "it is hidden behind a wall in this
+   view", "it is outside the view range", "its layer is hidden", "it is construction geometry
+   now", "it is drawn on this view's guides", or "the view range no longer counts it". Shown
+   dashed red, in the broken pill, the Inspector's Status, and a notice ("1 automatic guide
+   with geometry drawn on it was kept, broken: …"). When its source is seen again it is
+   matched again and follows.
+
+**Hidden layers** count as not seen, walls included (a wall on a hidden layer neither guides
+nor hides). Layers in Drift are global, so a hidden layer is hidden in the linked view too;
+hiding one is an undo step, and its untied automatic guides go in that step (tied ones say
+"its layer is hidden" and mend when it is shown).
 
 All of it is inside the edit's transaction, so one undo restores plan and guide set to the bit,
 and redo brings both back (tests compare every point's bits and the live guide set). `unseen`
 isn't journalled: after undo and redo it is found again from the drawing (`refresh_unseen`, the
 same matching without making or removing). Hand-picked guides are never touched; the range
-never adds a second guide where one is. A guide the range still wants can't be removed by hand
+never adds a second guide where one is, and a hand pick where an automatic guide already
+follows is refused ("the view range has a guide there already"). A guide the range still wants can't be removed by hand
 (it would come back on the next edit): Remove guide says to change the range or turn Automatic
 guides off. An unseen or broken one can be removed.
 
@@ -264,29 +285,39 @@ again: the set is made afresh. A new wall while off makes nothing.
 
 **Range editing.** With the select tool, when the view's mark is picked or a guide of it is
 picked (`active_view`; the app sets `view_pick` from the picked guide), the range draws under
-the drawing in `frame_rgb` (near plane heavier, far plane, crop edges) with five handles
-(transform-box squares outlined in `guide_color`): the far plane's middle (depth), its two
-ends and the near plane's two ends (crop). A drag previews the range (`view_range_drag`) and
-commits on release as one step ("Change view range"); the pointer snaps as other drags do. The
-Project tool draws the range faint while picking in a recorded view (no handles there). The
-Inspector's **Linked view** section (mark or guide picked): Depth, Crop left, Crop right (text
-fields in drawing units, expressions allowed), Automatic guides, and the guide count ("4 from
-the range · 1 by hand"). The guide Inspector says "Made by the view range" or "Picked by hand".
+the drawing in `frame_rgb` (near plane heavier, lineweight 0.50; nothing of the range is
+painted over the drawing) with five handles (transform-box squares outlined in
+`guide_color`, filled with it under the pointer, with a grab cursor): the far plane's middle
+(depth), its two ends and the near plane's two ends (crop). A drag previews the range
+(`view_range_drag`) and commits on release as one step ("Change view range"); the pointer
+snaps as other drags do. A range handle wins over other drags while the mark or a guide is
+picked (the range is what is being edited then). The Project tool draws the range in the same
+style while picking in a recorded view (no handles there), and Place's message says "Pick
+its mark to drag the view range". The Inspector's **Linked view** section (mark or guide
+picked): Depth, Crop left, Crop right (the Inspector's own value fields: Esc puts the old
+value back, a text that isn't a length says so), Automatic guides, and the guide count ("4
+from the view range · 1 by hand"). The mark's sheet-view row is now "Sheet view". The guide
+Inspector row "Made by" says "The view range" or "Picked by hand". The Project bar counts the
+guides of the view being picked in, and Undo guide is enabled only when a guide picked there
+can be taken back.
 
-**Cost.** Nothing runs without a guides layer (tested: the view cache is never read). 150
-walls (50 rooms as three walls each), 40 automatic guides:
+**Cost.** Nothing runs without a guides layer (tested: the view cache is never read). The
+first version tested every candidate with `follows_view`, which walked every link and rebuilt
+the guide set per call: candidates × guides, about 100 ms per commit on a furnished plan
+(review). Now the view's "fed" set is found once per sight (`view_fed`) and matching is by
+sorted place along `u`. `view_range_cost_rooms`: 150 closed rooms (one wall each), 1200
+furniture lines, 7230 entities; a line's commit without a view 2.1 ms release / 24 ms debug.
 
-| | release | debug |
-|---|---|---|
-| visibility sweep (`view_wanted`) | 0.31 ms | 4.0 ms |
-| Draw linked view (placing) | 2.4 ms | 26 ms |
-| a line's commit, with the view | 1.7 ms | 17 ms |
-| a line's commit, no view | 0.36 ms | 6.5 ms |
+| view | guides | sight | place | a line's commit | undo |
+|---|---|---|---|---|---|
+| exterior | 16 | 1.5 ms / 12 ms | 9 ms / 68 ms | 6.7 ms / 67 ms | 9.7 ms / 88 ms |
+| interior (room range) | 18 | 1.0 ms / 8.7 ms | 7.5 ms / 65 ms | 6.4 ms / 67 ms | 9.5 ms / 87 ms |
+| exterior, 300 lines in front | 601 | 1.9 ms / 17 ms | 13 ms / 107 ms | 11 ms / 110 ms | 14 ms / 122 ms |
 
-Most of the commit difference is the locked-layer stage-1 solve any guide brings (open 3
-above), not the sweep. Candidates are bucketed along `u`; wall corners are named straight from
-their keys (going through `point_source` made it 8 ms in release: it builds the generated set
-per call). Only on commits, undo and redo; never per frame.
+(release / debug.) The older bench (150 open walls, 40 guides): sight 0.25 ms, commit 1.3 ms
+with the view against 0.31 ms without. Most of the commit difference is the locked-layer
+stage-1 solve any guide brings (open 3 above), not the sight. Only on commits, undo and redo;
+never per frame.
 
 **Open questions.**
 
@@ -303,6 +334,12 @@ per call). Only on commits, undo and redo; never per frame.
 6. **The views in the layer name** are a stand-in: export writes that layer's name to DXF as is.
 7. **Removing a wanted automatic guide by hand** is refused; Revit-like "hide in view" would
    need a per-view exclusion list kept with the view.
+8. **The room range is found by rays** from the mark (ahead, behind, both sides, and 32 rays
+   ahead across the crop), not from the room's outline: an L-shaped room wider ahead than
+   at the mark is cropped at the mark's side walls. A room region of wall faces only would do
+   it properly.
+9. **Layer visibility is global**: hiding a layer hides it from linked views too. A per-view
+   visibility (Revit's VG) belongs with slice 2's view record.
 
 ## Open, for the design review
 

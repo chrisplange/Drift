@@ -524,7 +524,10 @@ impl Frame {
         drawn: &Drawn,
     ) -> Self {
         let groups = &reach.groups;
-        let largest = groups
+        // (Its floor of ulps too is its relations': a line hanging from a 1 mm part out to
+        // 10 km raised it far over the part's own bar, #672's review.)
+        let largest = reach
+            .sized
             .iter()
             .map(|&g| values[g].abs())
             .fold(0.0f64, f64::max);

@@ -271,7 +271,7 @@ fn dialogs(dark: bool) {
     let mut h = themed(dark);
     h.state_mut().show_settings = true;
     shot(dark, "40-preferences", &mut h);
-    h.get_by_label("Drawing aids").click();
+    h.get_by_label("Editing").click();
     shot(dark, "40-preferences-drawing", &mut h);
     h.get_by_label("General").click();
     h.run();

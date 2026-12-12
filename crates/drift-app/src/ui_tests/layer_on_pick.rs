@@ -1,6 +1,6 @@
-//! Picking an object and the layers (drift-releases#19): Preferences → Layers → "When I
-//! select an object" shows its layer in the Layers panel (the default), makes it current, or
-//! does nothing; and "Make its layer current" works whatever is chosen.
+//! Picking an object and the layers (drift-releases#19): Preferences → Editing → Selection →
+//! "Layer of a selected object" shows its layer in the Layers panel (the default), makes it
+//! current, or does nothing; and "Make its layer current" works whatever is chosen.
 
 use drift_core::{EntityId, LayerId};
 

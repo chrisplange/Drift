@@ -63,6 +63,7 @@ mod note_typing;
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.
 mod pies;
+mod preferences;
 /// The quick-constrain bar on the canvas, and the message above it.
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
@@ -87,7 +88,7 @@ mod stacking;
 mod text_size_units;
 /// The types table: a block's types edited, pasted and replaced (#610).
 mod types_table;
-/// The update notice and Preferences → Updates.
+/// The update notice and Preferences → General → Updates.
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
@@ -10978,36 +10979,6 @@ fn snap_kinds_turned_off_read_back() {
             "{bad}"
         );
     }
-}
-
-#[test]
-fn preferences_has_three_pages() {
-    let Some(mut h) = harness() else { return };
-    h.state_mut().show_settings = true;
-    h.run();
-    h.run();
-    h.get_by_label("Full screen");
-    h.get_by_label("Pan");
-    assert!(h.query_by_label("Show the grid").is_none(), "a View switch");
-    assert!(h.query_by_label("Reset panel layout").is_none());
-    h.get_by_label("Drawing aids").click();
-    h.run();
-    h.run();
-    h.get_by_label("Add relations automatically while drawing");
-    // Snapping to the grid and end points are in the View menu only.
-    assert!(h.query_by_label("Always show end points").is_none());
-    assert!(h.query_by_label("Snap to the grid").is_none());
-    assert!(
-        h.query_by_label("Find closed areas on each layer separately")
-            .is_none(),
-        "saved with the drawing"
-    );
-    save_png("drift_ui_preferences_drawing_aids.png", &mut h);
-    h.get_by_label("Updates & Labs").click();
-    h.run();
-    h.run();
-    h.get_by_label("Check for updates when Drift starts");
-    h.get_by_label("Let AI assistants edit the open drawing");
 }
 
 /// Screenshots for review at 3440 × 1440: the example and (when it is on this computer) the

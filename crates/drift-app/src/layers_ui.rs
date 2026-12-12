@@ -35,7 +35,7 @@ pub(crate) struct LayerList {
     seen: Option<PickSignature>,
 }
 
-/// What picking an object does in the Layers panel (Preferences → Layers, kept per user,
+/// What picking an object does in the Layers panel (Preferences → Editing → Selection, kept per user,
 /// not in the drawing; drift-releases#19).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LayerOnPick {
@@ -604,7 +604,7 @@ impl DriftApp {
     /// in place; then underlays.
     /// Only the rows in view are drawn, so a drawing with a thousand layers costs no more
     /// than one with ten.
-    /// After a new pick, what Preferences → Layers says (drift-releases#19): show the picked
+    /// After a new pick, what Preferences → Editing → Selection says (drift-releases#19): show the picked
     /// object's layer in the Layers panel (scrolled to and outlined), and make it current if
     /// asked, unless it is locked or hidden. A pick on several layers with no active element
     /// does nothing. Run once a frame, after the canvas.
@@ -657,7 +657,7 @@ impl DriftApp {
 
     /// Make its layer current: the picked object's layer becomes the current one (an undo
     /// step, as a click on its row; a locked or hidden layer too), and the Layers panel
-    /// opens to it. Under every Preferences → Layers setting (drift-releases#19).
+    /// opens to it. Under every Preferences → Editing → Selection setting (drift-releases#19).
     pub(crate) fn make_picked_layer_current(&mut self, now: f64) {
         let picked = self.drawing.editor.picked_layer();
         let Some(layer) = picked.layer else {

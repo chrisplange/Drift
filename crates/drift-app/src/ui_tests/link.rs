@@ -242,7 +242,7 @@ fn preferences_show_the_server_and_copy_its_config() {
     h.run();
     h.run();
     // Under Labs.
-    h.get_by_label("Updates & Labs").click();
+    h.get_by_label("Experimental").click();
     h.run();
     h.run();
     let shown = server.to_string_lossy().into_owned();

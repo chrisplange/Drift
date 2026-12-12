@@ -632,7 +632,8 @@ struct TransactionMoves<'a> {
     /// How far everything touched moved, if it all moved as one (and not by nothing): then
     /// nothing touched moved otherwise.
     common: Option<DVec2>,
-    /// ...and moved every point of the drawing: everything anywhere moved with any fill.
+    /// ...and moved every point a curve the index has uses: everything a fill's look round
+    /// it finds moved with any fill (points on no such curve are passed by).
     everything: bool,
 }
 
@@ -677,9 +678,17 @@ impl<'a> TransactionMoves<'a> {
         let common = common.filter(|c| as_one && *c != DVec2::ZERO);
         #[cfg(test)]
         let common = common.filter(|_| !tests::GENERAL_ONLY.get());
-        // ...and moved every point of the drawing: everything anywhere moved with any fill.
+        // ...and moved every point a curve the index has uses: everything a fill's look round
+        // it ([`carried`](Self::carried)) finds moved with any fill. (It passes by points on
+        // no such curve: a loose point, or the end of a curve on a hidden layer, which a move
+        // of all that shows leaves where it was.)
         let everything = common.is_some()
-            && moved_points == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count();
+            && (moved_points == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count()
+                || ed.doc.iter().all(|(id, e)| {
+                    e.kind.is_point()
+                        || ed.index.shape(id).is_none()
+                        || e.kind.points().all(|p| points.contains_key(&p))
+                }));
         Self {
             ed,
             touched,
@@ -800,13 +809,22 @@ impl<'a> TransactionMoves<'a> {
         });
         // Everything there now moved with it (but points on no curve, which bound no
         // area)...
+        let looked = |b: Bounds| {
+            ed.index.query(b).all(|e| {
+                self.moved_as(e, offset, size)
+                    || (ed.doc.get(e).is_some_and(|e| e.kind.is_point())
+                        && ed.index.users_of(e).next().is_none())
+            })
+        };
         let with_it = |b: Bounds| {
-            self.everything
-                || ed.index.query(b).all(|e| {
-                    self.moved_as(e, offset, size)
-                        || (ed.doc.get(e).is_some_and(|e| e.kind.is_point())
-                            && ed.index.users_of(e).next().is_none())
-                })
+            #[cfg(debug_assertions)]
+            if self.everything {
+                assert!(
+                    looked(b),
+                    "everything moved with the fill, but not round it"
+                );
+            }
+            self.everything || looked(b)
         };
         if !with_it(was) || !with_it(now) {
             return None;
@@ -4006,10 +4024,13 @@ mod tests {
 
     #[test]
     fn fills_moved_as_one_are_found_as_the_general_way_finds_them() {
-        // A grid of filled squares (some sharing sides), loose points on no curve, and a
-        // far line. Each round, inside one move: everything moved as one, some squares
-        // moved and the rest left, one part stopping while the others go on, a curve
-        // reshaped, and a point added. Every frame, the shapes kept are the general way's.
+        // A grid of filled squares (some sharing sides), loose points on no curve, a far
+        // line, and a line on a hidden layer from a square's corner. Each round, inside one
+        // move: everything moved as one, all that shows moved as one (the loose points and
+        // the hidden line's far end left, as a move of every curve shown leaves them), some
+        // squares moved and the rest left, one part stopping while the others go on, a
+        // curve reshaped, and a point added. Every frame, the shapes kept are the general
+        // way's.
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
         let mut rnd = move |n: u64| {
             seed ^= seed << 13;
@@ -4017,8 +4038,8 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        let mut as_one = 0;
-        for round in 0..24 {
+        let (mut as_one, mut shown_as_one) = (0, 0);
+        for round in 0..28 {
             let mut doc = Document::new();
             let mut squares: Vec<Vec<EntityId>> = Vec::new();
             for i in 0..4 {
@@ -4042,6 +4063,12 @@ mod tests {
                 doc.add_point(DVec2::new(420.0, 0.0)),
             );
             doc.add_line(a, b).unwrap();
+            let mut hidden = drift_core::Layer::new("Hidden");
+            hidden.visible = false;
+            let hidden = doc.add_layer(hidden);
+            let far = doc.add_point(DVec2::new(-30.0, -30.0));
+            let line = doc.add_line(squares[0][0], far).unwrap();
+            doc.set_entity_layer(line, hidden).unwrap();
             let mut ed = Editor::new(doc);
             ed.sync();
             // Area fills (as imports bring them), not shapes' fills.
@@ -4082,7 +4109,7 @@ mod tests {
                 .collect();
             ed.doc.begin();
             ed.fill_shapes();
-            let kind = round % 6;
+            let kind = round % 7;
             let step = DVec2::new(1.5 + rnd(5) as f64 * 0.7, -0.4 * rnd(4) as f64);
             for frame in 1..=6 {
                 let to = step * frame as f64;
@@ -4093,6 +4120,14 @@ mod tests {
                         // Some squares; the rest stay.
                         2 => {
                             if part.contains(&id) {
+                                to
+                            } else {
+                                DVec2::ZERO
+                            }
+                        }
+                        // All that shows: every point a shown curve uses.
+                        6 => {
+                            if ed.index.users_of(id).next().is_some() {
                                 to
                             } else {
                                 DVec2::ZERO
@@ -4130,14 +4165,19 @@ mod tests {
                 let general = moved_shapes(&ed, true);
                 let fast = moved_shapes(&ed, false);
                 assert_eq!(fast, general, "round {round} (kind {kind}), frame {frame}");
-                if kind <= 1 {
+                if kind <= 1 || kind == 6 {
                     assert!(general.0.matches("FillShape").count() >= 8, "{}", general.0);
                     as_one += 1;
+                }
+                if kind == 6 {
+                    // (Found by the short cut: everything round any fill moved with it.)
+                    assert!(TransactionMoves::of(&ed).everything, "round {round}");
+                    shown_as_one += 1;
                 }
             }
             ed.doc.rollback();
         }
-        assert!(as_one > 0);
+        assert!(as_one > 0 && shown_as_one > 0);
     }
 
     fn plate() -> (Editor, Vec<EntityId>) {

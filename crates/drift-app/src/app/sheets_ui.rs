@@ -523,7 +523,7 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
         } else {
             format!("Place on {label}")
         };
-        if ui.button(text).clicked() {
+        if theme::name_item(ui, &text).clicked() {
             chose = Some(ViewAction::Place(*sheet));
         }
     }
@@ -576,7 +576,7 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
     if !a.moves.is_empty() {
         ui.menu_button("Move to sheet", |ui| {
             for (sheet, label) in &a.moves {
-                if ui.button(label).clicked() {
+                if theme::name_item(ui, label).clicked() {
                     chose = Some(ViewAction::MoveTo(*sheet));
                 }
             }

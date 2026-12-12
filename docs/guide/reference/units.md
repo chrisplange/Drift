@@ -50,14 +50,17 @@ You can type any unit, whatever the display units:
 | `2in`, `3"` | inches |
 | `2ft`, `2'` | feet |
 | `1'6"`, `1'-6"`, `1'-6 1/2"` | feet and inches |
+| `1'-6`, `1'6`, `1' 6`, `1'-6 1/2`, `1 ft 6 in` | feet and inches too: after feet, the inch mark can be left off |
 | `6-1/2"`, `3/8"` | fractions of an inch |
 | `35 1/2` | a mixed number in the display unit |
 | `W + 60`, `spacing - 10` | bare numbers added to or taken from a length are in the display unit too, and are stored with it (`W + 60 mm`); in a product a bare number is just a factor (`W * 2`) |
 | `30deg`, `30°`, `pi/4 rad` | angles (bare numbers are degrees) |
 | `100mm + 2in` | mixed units in an expression |
 
-Note that `1'-6"` (no spaces) is one length, 1 foot 6 inches. With spaces, `2' - 6"` is a
-subtraction, as is `10-1/2` without an inch mark.
+Note that `1'-6"` (no spaces) is one length, 1 foot 6 inches, and so is `1'-6`. With
+spaces, `2' - 6"` is a subtraction, as is `10-1/2` without an inch mark. After feet, a number
+read as inches without its mark must end the term: `5'-2*W`, `5'-1/n`, `5'-6 mm` and
+`5'-6 in` are still 5 feet minus something.
 
 A unit after a term applies to the whole product before it: `100/2 mm` is 50 mm. See
 [Parameters](../tutorials/03-parameters.md#expressions) for the rest of the expression

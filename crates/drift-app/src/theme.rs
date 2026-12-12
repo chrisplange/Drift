@@ -1388,6 +1388,35 @@ pub fn stat(ui: &mut egui::Ui, value: usize, caption: &str, width: f32) {
     );
 }
 
+/// The widest a menu item that names a sheet or a view grows: past it the name ends in "…".
+pub const MENU_NAME_WIDTH: f32 = 320.0;
+
+/// A menu item that names something the user named (a sheet, a view): at most
+/// [`MENU_NAME_WIDTH`] wide, so a long name doesn't stretch its menu across the window. A name
+/// cut short ends in "…" and the item's tooltip gives it whole (#531).
+pub fn name_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let wide = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+        .size()
+        .x
+        + 2.0 * ui.spacing().button_padding.x;
+    let response = ui
+        .scope(|ui| {
+            // (Its own width when that fits: a button that may truncate asks for all the room
+            // it is given, which would widen every menu holding a short name.)
+            ui.set_max_width(wide.min(MENU_NAME_WIDTH));
+            ui.add(egui::Button::new(text).truncate())
+        })
+        .inner;
+    if wide > MENU_NAME_WIDTH {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
 /// Buttons of one width across the pane, in one row (or in rows of `per_row` when the pane
 /// is too narrow for their names). Returns the index of the one clicked, and each one's
 /// response to `each` (for its tooltip).
@@ -1562,13 +1591,21 @@ pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
 /// Returns whether the close button was clicked. Call it after setting the dialog's width.
 pub fn dialog_title(ui: &mut egui::Ui, title: &str, closable: bool) -> bool {
     let mut close = false;
+    // The close button from the right first, then the title in the room it leaves, wrapping
+    // there: a long file name ("Save …?") can't push the dialog wider or run under the button
+    // (#531).
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).text_style(TextStyle::Heading));
-        if closable {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if closable {
                 close = close_button(ui).clicked();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(title).text_style(TextStyle::Heading))
+                        .wrap(),
+                );
             });
-        }
+        });
     });
     ui.add_space(8.0);
     close

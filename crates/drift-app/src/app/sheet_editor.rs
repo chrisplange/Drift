@@ -556,7 +556,7 @@ impl DriftApp {
             egui::Popup::menu(&response).show(|ui| {
                 for k in &hidden {
                     let (id, label) = &tabs[*k];
-                    if ui.button(label).clicked() {
+                    if theme::name_item(ui, label).clicked() {
                         choose = Some(*id);
                         ui.close();
                     }

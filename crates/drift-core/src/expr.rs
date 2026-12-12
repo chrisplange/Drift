@@ -1325,7 +1325,8 @@ mod tests {
                 assert!(e.contains("too long or nests too deeply"), "{e}");
                 let none = |_: &str| None;
                 assert!(evaluate_input(text, Kind::Length, LengthFormat::Inch, &none).is_err());
-                assert_eq!(rename(text, "width", "w").len() <= text.len(), true);
+                // Renaming walks tokens, not the tree: it still works on such text.
+                assert!(!rename(text, "width", "w").contains("width"));
             }
             // Just inside the limit still parses and evaluates, on the same small stack.
             let at_limit = [

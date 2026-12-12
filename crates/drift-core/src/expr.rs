@@ -10,7 +10,9 @@
 //!   is 45°), except right before `^` (`3mm^2` is (3 mm)²): `mm cm m in ft deg rad`, and the
 //!   marks `' " °`.
 //!   Architectural forms like `1'-6"`, `1' 6 1/2"`, `6-1/2"` and `3/8"` are single literals,
-//!   so `1'-6"` means one foot six inches rather than a subtraction.
+//!   so `1'-6"` means one foot six inches rather than a subtraction. After feet, the inch
+//!   mark may be left off when nothing follows but `+ - ) ,` or the end (`5'-6`, `5'6`,
+//!   `1'-6 1/2`), and `5 ft 6 in` reads the same way; `5'-2*w` and `5'-6 in` stay arithmetic.
 //! - Lengths, angles and plain numbers are checked: adding a length to an angle is an error.
 //!   A plain number added to or taken from a length (or set beside one in `min`, `max`,
 //!   `hypot` and `atan2`) is read in the context's unit, as a plain number alone is; a plain
@@ -18,6 +20,8 @@
 //!   Trigonometry takes angles, or plain numbers as degrees (the CAD convention).
 //! - A result with no units is read in the context's unit (see [`evaluate_input`], which also
 //!   writes that unit into the stored text).
+//! - Text that nests deeper than [`MAX_DEPTH`] (parentheses, signs, powers, or a long run of
+//!   operators) is an error, not a crash, and so are units raised past what they can hold.
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -37,6 +41,18 @@ impl std::error::Error for ExprError {}
 
 fn err<T>(msg: impl Into<String>) -> Result<T, ExprError> {
     Err(ExprError(msg.into()))
+}
+
+/// How deep an expression may nest: parentheses, signs and powers inside each other, and
+/// operators in a row (`a + b + c` is three deep). Far past anything typed, and low enough
+/// that parsing and evaluating stay inside a 1 MB stack (Windows' main thread) even in a debug
+/// build, where one level of parentheses takes about 9 KB.
+pub const MAX_DEPTH: usize = 64;
+
+fn too_deep<T>() -> Result<T, ExprError> {
+    err(format!(
+        "the expression is too long or nests too deeply (at most {MAX_DEPTH} levels)"
+    ))
 }
 
 /// Unit names usable after a number: (name, base value, dimension).
@@ -204,9 +220,88 @@ impl Lexer<'_> {
         close(m).map(|end| (n + f, end))
     }
 
-    /// Feet with optional inches: `2'`, `1'-6"`, `1' 6 1/2"`, or inches alone.
+    /// A fraction below one, `1/2`: the only kind read as inches without a mark, so `5'-6/2`
+    /// stays arithmetic.
+    fn proper_fraction_at(&self, i: usize) -> Option<(f64, usize)> {
+        self.fraction_at(i).filter(|&(f, _)| f < 1.0)
+    }
+
+    /// True if the term ends at `j`: only spaces, then the end, `+`, `-`, `)` or `,`.
+    fn ends_term(&self, j: usize) -> bool {
+        let c = &self.chars;
+        let mut k = j;
+        while c.get(k) == Some(&' ') {
+            k += 1;
+        }
+        matches!(c.get(k), None | Some('+' | '-' | ')' | ','))
+    }
+
+    /// Inches after feet with no closing mark (#594): `6`, `6.5`, `1/2`, `6 1/2`, `6-1/2`,
+    /// ending the term. Anything after them that makes arithmetic (`*`, `/`, `^`, a unit, a
+    /// name, a mark) means they aren't inches: `5'-2*w`, `5'-1/n`, `5'-2^2` and `5'-6 in` keep
+    /// reading as feet minus something, as they always have.
+    fn bare_inches_at(&self, i: usize) -> Option<(f64, usize)> {
+        let c = &self.chars;
+        let (value, end) = if let Some(f) = self.proper_fraction_at(i) {
+            f
+        } else {
+            let (n, j) = self.number_at(i)?;
+            let mut k = j;
+            if c.get(k) == Some(&'-') {
+                k += 1;
+            } else {
+                while c.get(k) == Some(&' ') {
+                    k += 1;
+                }
+            }
+            match self.proper_fraction_at(k) {
+                Some((f, m)) if k > j => (n + f, m),
+                _ => (n, j),
+            }
+        };
+        self.ends_term(end).then_some((value, end))
+    }
+
+    /// The word `w` at `i` (after any spaces), not run into more letters (a digit may follow,
+    /// as in `5ft6in`): its end.
+    fn word_at(&self, i: usize, w: &str) -> Option<usize> {
+        let c = &self.chars;
+        let mut k = i;
+        while c.get(k) == Some(&' ') {
+            k += 1;
+        }
+        let n = w.chars().count();
+        let found = c.get(k..k + n)?.iter().copied().eq(w.chars());
+        let more = c
+            .get(k + n)
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == '_');
+        (found && !more).then_some(k + n)
+    }
+
+    /// `5 ft 6 in`, `5ft 6 1/2in`: feet and inches spelled out, as one literal.
+    fn feet_inches_words_at(&self, i: usize) -> Option<(f64, usize)> {
+        let c = &self.chars;
+        let (feet, j) = self.number_at(i)?;
+        let after_ft = self.word_at(j, "ft")?;
+        let mut k = after_ft;
+        while c.get(k) == Some(&' ') {
+            k += 1;
+        }
+        let (inches, m) = self
+            .mixed_at(k)
+            .or_else(|| self.proper_fraction_at(k))
+            .or_else(|| self.number_at(k))?;
+        let end = self.word_at(m, "in").or_else(|| self.word_at(m, "inch"))?;
+        Some((feet * 12.0 + inches, end))
+    }
+
+    /// Feet with optional inches: `2'`, `1'-6"`, `1' 6 1/2"`, `5'-6`, `5 ft 6 in`, or inches
+    /// alone.
     fn imperial_at(&self, i: usize) -> Option<(Quantity, usize)> {
         let c = &self.chars;
+        if let Some((inches, end)) = self.feet_inches_words_at(i) {
+            return Some((Quantity::length(inches * MM_PER_INCH), end));
+        }
         if let Some((feet, j)) = self.number_at(i)
             && c.get(j) == Some(&'\'')
         {
@@ -219,7 +314,7 @@ impl Lexer<'_> {
                     k += 1;
                 }
             }
-            if let Some((inches, end)) = self.inches_at(k) {
+            if let Some((inches, end)) = self.inches_at(k).or_else(|| self.bare_inches_at(k)) {
                 let total = feet * 12.0 + inches;
                 return Some((Quantity::length(total * MM_PER_INCH), end));
             }
@@ -306,6 +401,21 @@ struct Node {
     start: usize,
     end: usize,
     paren: bool,
+    /// Levels from here to the deepest leaf (a leaf is 1); at most [`MAX_DEPTH`], so walking
+    /// the tree recursively can't run out of stack.
+    depth: usize,
+}
+
+impl NodeKind {
+    /// The depth of a node of this kind: one more than its deepest child.
+    fn depth(&self) -> usize {
+        1 + match self {
+            NodeKind::Value(_) | NodeKind::Var(_) => 0,
+            NodeKind::Neg(a) => a.depth,
+            NodeKind::Bin(_, a, b) => a.depth.max(b.depth),
+            NodeKind::Call(_, args) => args.iter().map(|a| a.depth).max().unwrap_or(0),
+        }
+    }
 }
 
 /// A parsed expression.
@@ -318,6 +428,9 @@ struct Parser {
     /// Tokens with their character spans.
     toks: Vec<(Tok, usize, usize)>,
     pos: usize,
+    /// How many [`Parser::unary`] calls are open: every way the parser recurses passes
+    /// through it, so this bounds the parser's own stack.
+    nesting: usize,
 }
 
 impl Parser {
@@ -331,14 +444,20 @@ impl Parser {
         t
     }
 
-    /// A node spanning the tokens from `first` to the last one consumed.
-    fn node(&self, kind: NodeKind, first: usize) -> Node {
-        Node {
+    /// A node spanning the tokens from `first` to the last one consumed. An error if it would
+    /// make the tree deeper than [`MAX_DEPTH`].
+    fn node(&self, kind: NodeKind, first: usize) -> Result<Node, ExprError> {
+        let depth = kind.depth();
+        if depth > MAX_DEPTH {
+            return too_deep();
+        }
+        Ok(Node {
             kind,
             start: self.toks[first].1,
             end: self.toks[self.pos - 1].2,
             paren: false,
-        }
+            depth,
+        })
     }
 
     /// A node for the single token at `at`.
@@ -348,6 +467,7 @@ impl Parser {
             start: self.toks[at].1,
             end: self.toks[at].2,
             paren: false,
+            depth: 1,
         }
     }
 
@@ -357,7 +477,7 @@ impl Parser {
         while let Some(Tok::Op(op @ ('+' | '-'))) = self.peek().cloned() {
             self.pos += 1;
             let right = self.product()?;
-            left = self.node(NodeKind::Bin(op, Box::new(left), Box::new(right)), first);
+            left = self.node(NodeKind::Bin(op, Box::new(left), Box::new(right)), first)?;
         }
         Ok(left)
     }
@@ -374,7 +494,7 @@ impl Parser {
     }
 
     /// `left` times the unit `u` at `pos` (consumed here), spanning from token `first`.
-    fn times_unit(&mut self, left: Node, u: Quantity, first: usize) -> Node {
+    fn times_unit(&mut self, left: Node, u: Quantity, first: usize) -> Result<Node, ExprError> {
         let unit = self.leaf(NodeKind::Value(u), self.pos);
         self.pos += 1;
         self.node(NodeKind::Bin('*', Box::new(left), Box::new(unit)), first)
@@ -386,7 +506,7 @@ impl Parser {
         loop {
             // A unit applies to the product so far.
             if let Some(u) = self.unit_at(self.pos) {
-                left = self.times_unit(left, u, first);
+                left = self.times_unit(left, u, first)?;
                 continue;
             }
             let Some(Tok::Op(op @ ('*' | '/'))) = self.peek().cloned() else {
@@ -394,18 +514,28 @@ impl Parser {
             };
             self.pos += 1;
             let right = self.unary()?;
-            left = self.node(NodeKind::Bin(op, Box::new(left), Box::new(right)), first);
+            left = self.node(NodeKind::Bin(op, Box::new(left), Box::new(right)), first)?;
         }
         Ok(left)
     }
 
     fn unary(&mut self) -> Result<Node, ExprError> {
+        if self.nesting >= MAX_DEPTH {
+            return too_deep();
+        }
+        self.nesting += 1;
+        let node = self.signed();
+        self.nesting -= 1;
+        node
+    }
+
+    fn signed(&mut self) -> Result<Node, ExprError> {
         let first = self.pos;
         match self.peek() {
             Some(Tok::Op('-')) => {
                 self.pos += 1;
                 let inner = self.unary()?;
-                Ok(self.node(NodeKind::Neg(Box::new(inner)), first))
+                self.node(NodeKind::Neg(Box::new(inner)), first)
             }
             Some(Tok::Op('+')) => {
                 self.pos += 1;
@@ -422,12 +552,12 @@ impl Parser {
         if let Some(u) = self.unit_at(self.pos)
             && matches!(self.toks.get(self.pos + 1), Some((Tok::Op('^'), ..)))
         {
-            base = self.times_unit(base, u, first);
+            base = self.times_unit(base, u, first)?;
         }
         if let Some(Tok::Op('^')) = self.peek() {
             self.pos += 1;
             let exp = self.unary()?;
-            return Ok(self.node(NodeKind::Bin('^', Box::new(base), Box::new(exp)), first));
+            return self.node(NodeKind::Bin('^', Box::new(base), Box::new(exp)), first);
         }
         Ok(base)
     }
@@ -442,7 +572,7 @@ impl Parser {
                 match self.next() {
                     Some(Tok::RParen) => Ok(Node {
                         paren: true,
-                        ..self.node(inner.kind, first)
+                        ..self.node(inner.kind, first)?
                     }),
                     _ => err("missing `)`"),
                 }
@@ -466,7 +596,7 @@ impl Parser {
                             }
                         }
                     }
-                    return Ok(self.node(NodeKind::Call(name, args), first));
+                    return self.node(NodeKind::Call(name, args), first);
                 }
                 if name == "pi" {
                     return Ok(self.leaf(NodeKind::Value(Quantity::number(PI)), first));
@@ -495,7 +625,11 @@ pub fn parse(text: &str) -> Result<Expr, ExprError> {
     if toks.is_empty() {
         return err("empty expression");
     }
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        nesting: 0,
+    };
     let root = p.sum()?;
     if let Some(t) = p.peek() {
         return err(match t {
@@ -518,14 +652,39 @@ fn same_dim(op: &str, a: Quantity, b: Quantity) -> Result<(), ExprError> {
     }
 }
 
+/// The units of a product (`sign` 1) or quotient (`sign` -1): an error past what a [`Dim`]
+/// holds (`1mm^64 * 1mm^64`), rather than wrapping round.
+fn combine_dims(a: Dim, b: Dim, sign: i16) -> Result<Dim, ExprError> {
+    let add = |x: i8, y: i8| i8::try_from(i16::from(x) + sign * i16::from(y)).ok();
+    match (add(a.length, b.length), add(a.angle, b.angle)) {
+        (Some(length), Some(angle)) => Ok(Dim { length, angle }),
+        _ => err("the units' powers are too large"),
+    }
+}
+
+/// The units raised to the power `k`, if that is a whole power a [`Dim`] holds.
 fn scale_dim(d: Dim, k: f64) -> Option<Dim> {
     let l = f64::from(d.length) * k;
     let a = f64::from(d.angle) * k;
-    let int = |x: f64| ((x - x.round()).abs() < 1e-9).then_some(x.round() as i8);
+    let int = |x: f64| {
+        let r = x.round();
+        ((x - r).abs() < 1e-9 && (f64::from(i8::MIN)..=f64::from(i8::MAX)).contains(&r))
+            .then_some(r as i8)
+    };
     Some(Dim {
         length: int(l)?,
         angle: int(a)?,
     })
+}
+
+/// A number for a message: in exponent form when very large or small, so `1mm^1e300` doesn't
+/// answer with 301 digits.
+fn short_number(v: f64) -> String {
+    if v != 0.0 && !(1e-6..1e6).contains(&v.abs()) {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
 }
 
 /// Radians for a trigonometric argument: angles, or plain numbers taken as degrees.
@@ -622,10 +781,7 @@ impl Node {
                     }
                     '*' => Quantity {
                         value: x.value * y.value,
-                        dim: Dim {
-                            length: x.dim.length + y.dim.length,
-                            angle: x.dim.angle + y.dim.angle,
-                        },
+                        dim: combine_dims(x.dim, y.dim, 1)?,
                     },
                     '/' => {
                         if y.value == 0.0 {
@@ -633,10 +789,7 @@ impl Node {
                         }
                         Quantity {
                             value: x.value / y.value,
-                            dim: Dim {
-                                length: x.dim.length - y.dim.length,
-                                angle: x.dim.angle - y.dim.angle,
-                            },
+                            dim: combine_dims(x.dim, y.dim, -1)?,
                         }
                     }
                     _ => {
@@ -647,7 +800,7 @@ impl Node {
                             return err(format!(
                                 "can't raise {} to the power {}",
                                 x.dim.name(),
-                                y.value
+                                short_number(y.value)
                             ));
                         };
                         Quantity {
@@ -1046,6 +1199,163 @@ mod tests {
         assert_eq!(eval("35 1/2").unwrap(), Quantity::number(35.5));
         assert_eq!(eval("2 * 35 1/2").unwrap(), Quantity::number(71.0));
         assert!((mm("1' + 1\"") - 13.0 * inch).abs() < 1e-12);
+    }
+
+    const EVERY_LENGTH_FORMAT: [LengthFormat; 7] = [
+        LengthFormat::Millimetre,
+        LengthFormat::Centimetre,
+        LengthFormat::Metre,
+        LengthFormat::Inch,
+        LengthFormat::Foot,
+        LengthFormat::Architectural,
+        LengthFormat::FractionalInch,
+    ];
+
+    /// Feet then inches with no inch mark read as feet and inches in every display unit
+    /// (#594), as Revit and AutoCAD read them.
+    #[test]
+    fn feet_and_inches_without_the_inch_mark() {
+        let inch = MM_PER_INCH;
+        let none = |_: &str| None;
+        let cases: &[(&str, f64)] = &[
+            ("5'-6", 66.0),
+            ("5'6", 66.0),
+            ("5' 6", 66.0),
+            ("1'-6 1/2", 18.5),
+            ("1'-6-1/2", 18.5),
+            ("1'6.5", 18.5),
+            ("2'-1/2", 24.5),
+            ("5 ft 6 in", 66.0),
+            ("5ft 6in", 66.0),
+            ("5ft6in", 66.0),
+            ("5 ft 6 1/2 inch", 66.5),
+            ("(5'-6)", 66.0),
+            ("-5'-6", -66.0),
+        ];
+        for length in EVERY_LENGTH_FORMAT {
+            for (typed, inches) in cases {
+                let q = eval_in(typed, length).unwrap_or_else(|e| panic!("{typed}: {e}"));
+                assert_eq!(q.dim, Dim::LENGTH, "{typed} in {length:?}");
+                assert!(
+                    (q.value - inches * inch).abs() < 1e-9,
+                    "{typed} in {length:?}: {} mm",
+                    q.value
+                );
+                // Stored as typed: a literal needs no unit written after it.
+                let r = evaluate_input(typed, Kind::Length, length, &none).unwrap();
+                assert_eq!(r.text, *typed, "{typed} in {length:?}");
+            }
+        }
+        // Inches still join the sum around them.
+        assert!((mm("5'-6 + 1\"") - 67.0 * inch).abs() < 1e-9);
+        assert!((mm("5'-6 - 2'") - 42.0 * inch).abs() < 1e-9);
+        assert!((mm("max(5'-6, 1')") - 66.0 * inch).abs() < 1e-9);
+    }
+
+    /// Forms that saved text relies on keep the values they had before #594: after feet, a
+    /// number followed by arithmetic, a unit, an improper fraction or a spaced `-` isn't inches.
+    #[test]
+    fn feet_then_arithmetic_keeps_its_old_reading() {
+        let inch = MM_PER_INCH;
+        let feet5 = 60.0 * inch;
+        let cases: &[(&str, LengthFormat, f64)] = &[
+            ("5'-2*width", LengthFormat::Millimetre, feet5 - 240.0),
+            ("5'-6*n", LengthFormat::Millimetre, feet5 - 24.0),
+            ("5'-6*n", LengthFormat::Inch, feet5 - 24.0 * inch),
+            ("5'-1/n", LengthFormat::Millimetre, feet5 - 0.25),
+            ("5'-2^2", LengthFormat::Millimetre, feet5 - 4.0),
+            ("5'-2^2", LengthFormat::Inch, feet5 - 4.0 * inch),
+            ("5'-6 in", LengthFormat::Millimetre, feet5 - 6.0 * inch),
+            ("5'-6 in", LengthFormat::Inch, feet5 - 6.0 * inch),
+            ("5'-6 mm", LengthFormat::Inch, feet5 - 6.0),
+            ("5' - 6", LengthFormat::Millimetre, feet5 - 6.0),
+            ("5' - 6", LengthFormat::Inch, feet5 - 6.0 * inch),
+            ("5'-6/2", LengthFormat::Millimetre, feet5 - 3.0),
+            ("5'-6'", LengthFormat::Millimetre, -12.0 * inch),
+        ];
+        for (typed, length, want) in cases {
+            let q = eval_in(typed, *length).unwrap_or_else(|e| panic!("{typed}: {e}"));
+            assert!(
+                (q.value - want).abs() < 1e-9,
+                "{typed} in {length:?}: {} mm, want {want}",
+                q.value
+            );
+        }
+        // Spelled-out feet with no inches, or feet times something, is arithmetic as before.
+        assert!((mm("5 ft") - feet5).abs() < 1e-9);
+        assert!((mm("5 ft * 2") - 2.0 * feet5).abs() < 1e-9);
+        assert_eq!(
+            eval("5 ft 6").unwrap_err().0,
+            "unexpected text after the expression"
+        );
+    }
+
+    /// Run `f` on a thread with a 1 MB stack, as a hostile file or paste might meet it on a
+    /// small stack.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Over-long and over-deep text, and units raised past what they hold, are ordinary
+    /// errors (#600): never a stack overflow, never a wrapped exponent.
+    #[test]
+    fn hostile_expressions_are_errors_not_crashes() {
+        on_small_stack(|| {
+            let n = 20_000;
+            let deep = [
+                format!("{}1{}", "(".repeat(n), ")".repeat(n)),
+                format!("{}1", "-".repeat(n)),
+                format!("{}1", "+".repeat(n)),
+                format!("{}2", "2^".repeat(n)),
+                format!("{}1", "1+".repeat(n)),
+                format!("{}1", "1*".repeat(n)),
+                format!("{}width", "width - ".repeat(n)),
+                format!("{}n", "n*".repeat(n)),
+                format!("{}1{}", "sqrt(".repeat(n), ")".repeat(n)),
+                format!("{}1{}", "max(1, ".repeat(n), ")".repeat(n)),
+                format!("{}1", "1 mm * ".repeat(n)),
+            ];
+            for text in &deep {
+                let e = eval(text).unwrap_err().0;
+                assert!(e.contains("too long or nests too deeply"), "{e}");
+                let none = |_: &str| None;
+                assert!(evaluate_input(text, Kind::Length, LengthFormat::Inch, &none).is_err());
+                assert_eq!(rename(text, "width", "w").len() <= text.len(), true);
+            }
+            // Just inside the limit still parses and evaluates, on the same small stack.
+            let at_limit = [
+                format!(
+                    "{}1{}",
+                    "(".repeat(MAX_DEPTH - 1),
+                    ")".repeat(MAX_DEPTH - 1)
+                ),
+                format!("{}1", "-".repeat(MAX_DEPTH - 1)),
+                format!("{}1", "1+".repeat(MAX_DEPTH - 1)),
+                format!("{}spacing", "spacing + ".repeat(MAX_DEPTH - 1)),
+            ];
+            for text in &at_limit {
+                eval(text).unwrap_or_else(|e| panic!("{}…: {e}", &text[..20]));
+            }
+            let msg = |t: &str| eval(t).unwrap_err().0;
+            assert_eq!(msg("1mm^64 * 1mm^64"), "the units' powers are too large");
+            assert_eq!(
+                msg("1 / 1mm^100 / 1mm^100"),
+                "the units' powers are too large"
+            );
+            assert_eq!(msg("1mm^200"), "can't raise a length to the power 200");
+            assert_eq!(
+                msg("(1mm^100)^2"),
+                "can't raise length^100·angle^0 to the power 2"
+            );
+            assert_eq!(msg("1mm^1e300"), "can't raise a length to the power 1e300");
+            assert_eq!(eval("1mm^127").unwrap().dim.length, 127);
+            assert_eq!(eval("1 / 1mm^64 / 1mm^64").unwrap().dim.length, -128);
+        });
     }
 
     #[test]

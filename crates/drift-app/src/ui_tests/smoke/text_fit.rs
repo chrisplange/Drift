@@ -240,3 +240,169 @@ fn smoke_a_cut_short_palette_row_says_it_all_in_a_tooltip() {
         "a tooltip at {narrow} wide (the reason is {why} wide)"
     );
 }
+
+/// A file name with no spaces to break at, as an underlay's often is.
+const LONG_FILE: &str =
+    "Ground_floor_plan_with_the_furniture_layout_and_finishes_schedule_rev_C.pdf";
+
+/// The Layers panel docked on the right and in front, at the dock's own width. Returns the
+/// canvas's right edge (the dock's left).
+fn layers_docked(h: &mut Harness<'_, DriftApp>) -> f32 {
+    h.state_mut()
+        .layout
+        .move_to(Panel::Layers, Place::Dock(crate::dock::Side::Right), None);
+    h.state_mut().layout.active[1] = Some(Panel::Layers);
+    h.run_steps(6);
+    h.state().drawing.view.canvas_rect.right()
+}
+
+/// An underlay with a long name and file name, its pictures on a layer with a long name: the
+/// picked card ends each of them in "…" (the whole in a tooltip) and its rows of buttons wrap,
+/// so the docked Layers panel doesn't grow for it and nothing runs past its edge (#531).
+#[test]
+fn smoke_a_long_named_underlay_fits_the_layers_panel() {
+    let Some(mut h) = harness() else { return };
+    let edge = layers_docked(&mut h);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layer = ed.add_layer(LONG);
+        let mut u =
+            drift_core::Underlay::new(LONG_FILE, format!("{LONG_FILE}, page 2"), Vec::new());
+        u.images = std::sync::Arc::new(vec![drift_core::underlays::UnderlayImage {
+            width: 1,
+            height: 1,
+            rgba: std::sync::Arc::new(vec![0, 255, 255, 255]),
+            at: DVec2::ZERO,
+            across: DVec2::new(24.0, 0.0),
+            down: DVec2::new(0.0, -10.0),
+        }]);
+        u.layer = Some(layer);
+        ed.doc.begin();
+        let id = ed.doc.add_underlay(u);
+        ed.commit("Underlay");
+        ed.selected_underlay = Some(id);
+    }
+    h.run_steps(6);
+    save_png("drift_ui_long_underlay.png", &mut h);
+    let over = h.state().panel_overflow(Panel::Layers);
+    let now = h.state().drawing.view.canvas_rect.right();
+    assert!(over < 0.5, "the card runs {over} past the panel");
+    assert!(
+        now >= edge - 0.5,
+        "the dock grew for the card: its edge moved from {edge} to {now}"
+    );
+    assert!(
+        h.query_by_label("To back").is_some() && h.query_by_label("270").is_some(),
+        "the last order button and angle preset are there"
+    );
+}
+
+/// Open the view's menu by a right-click on its row in the Views list.
+fn open_view_menu(h: &mut Harness<'_, DriftApp>, view: drift_core::ViewId) {
+    let title = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .view(view)
+        .unwrap()
+        .title()
+        .to_owned();
+    h.get_all_by_label(&title).last().unwrap().scroll_to_me();
+    h.run();
+    let at = h.get_all_by_label(&title).last().unwrap().rect().center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: EguiModifiers::NONE,
+        });
+        h.run();
+    }
+}
+
+/// A menu item naming a sheet with a long name: no wider than the cap, its name ending in "…",
+/// and the whole in its tooltip (#531). A short name has no tooltip.
+#[test]
+fn smoke_a_long_sheet_name_in_a_menu_is_capped() {
+    let Some(mut h) = harness() else { return };
+    let ids = sheet_and_view(&mut h);
+    let (_, view) = ids;
+    rename(&mut h, ids, LONG);
+    h.state_mut().drawing.picked_view = Some(view);
+    h.run();
+    open_view_menu(&mut h, view);
+    let label = format!("Place again on A-101  {LONG}");
+    let item = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Place again on")))
+        .map(|n| n.rect())
+        .next()
+        .expect("Place again on the view's menu");
+    assert!(
+        item.width() <= crate::theme::MENU_NAME_WIDTH + 0.5,
+        "the item is {} wide",
+        item.width()
+    );
+    let before = labelled(&h, &label);
+    hold(&mut h, item.center());
+    assert_eq!(
+        labelled(&h, &label),
+        before + 1,
+        "the tooltip names the sheet"
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    // A short name fits: no tooltip.
+    rename(&mut h, ids, "Plan");
+    open_view_menu(&mut h, view);
+    let item = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Place again on")))
+        .map(|n| n.rect())
+        .next()
+        .expect("Place again on the view's menu");
+    hold(&mut h, item.center());
+    assert_eq!(tooltips(&h), 0, "no tooltip for a short name");
+}
+
+/// A dialog whose title names the file: a long file name with no spaces wraps inside the
+/// dialog instead of running past its edge (#531). A dialog with a close button keeps its
+/// title and button on one line.
+#[test]
+fn smoke_a_long_file_name_wraps_in_a_dialog_title() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().drawing.file.name = LONG_FILE.to_owned();
+    h.state_mut().drawing.lossy_save = Some(false);
+    h.run_steps(3);
+    save_png("drift_ui_long_dialog_title.png", &mut h);
+    let title = h
+        .query_by_label(&format!("Save {LONG_FILE}?"))
+        .expect("the dialog's title")
+        .rect();
+    let cancel = h.get_by_label("Cancel").rect();
+    assert!(
+        title.right() <= cancel.right() + 0.5,
+        "the title {title:?} runs past the dialog's buttons {cancel:?}"
+    );
+    assert!(title.height() > 30.0, "it wraps: {title:?}");
+    h.get_by_label("Cancel").click();
+    h.run();
+    // A closable dialog: its short title and the close button share the first line.
+    h.state_mut().show_shortcuts = true;
+    h.run_steps(3);
+    save_png("drift_ui_shortcuts_title.png", &mut h);
+    // (The window is named so too: the title is the smaller of the two.)
+    let title = h
+        .query_all_by_label("Keyboard shortcuts")
+        .map(|n| n.rect())
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the dialog's title");
+    let close = h
+        .query_all_by_label("Close window")
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - title.center().y).abs() < 12.0)
+        .expect("the close button beside the title");
+    assert!(close.left() > title.right(), "{title:?} {close:?}");
+}

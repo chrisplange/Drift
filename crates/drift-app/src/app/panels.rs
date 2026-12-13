@@ -1441,7 +1441,8 @@ impl DriftApp {
                 });
                 theme::section(ui, "Midpoint");
                 theme::row(ui, "Of", |ui| {
-                    ui.label(of);
+                    // (A long layer name ends in "…", whole in the tooltip.)
+                    ui.add(egui::Label::new(of).truncate());
                 });
                 theme::row(ui, "At", |ui| {
                     ui.label(format!(

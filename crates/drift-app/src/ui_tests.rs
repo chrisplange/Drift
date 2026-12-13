@@ -32,6 +32,7 @@ mod fresh;
 mod guard;
 /// Aligning a hatch on a shape: handles, Pattern alignment, Align to edge, Alt-click.
 mod hatch_align;
+mod hostile_values;
 /// One way in for drawings: Import…, its presets and dropped files.
 mod import;
 /// The Inspector's first row is the Layer, for every kind of pick (#300).

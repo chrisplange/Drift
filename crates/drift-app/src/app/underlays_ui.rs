@@ -65,25 +65,9 @@ impl DriftApp {
                     egui::Stroke::NONE
                 });
             frame.show(ui, |ui| {
+                // The switches from the right first, then the name in the room they leave, so a
+                // long name ends in "…" before them instead of running under them (#531).
                 ui.horizontal(|ui| {
-                    let name = egui::RichText::new(&u.name);
-                    let name = if picked {
-                        name.family(theme::bold())
-                    } else {
-                        name
-                    };
-                    if ui
-                        .add(
-                            egui::Label::new(name)
-                                .sense(egui::Sense::click())
-                                .truncate(),
-                        )
-                        .on_hover_text(&u.source)
-                        .clicked()
-                    {
-                        self.drawing.editor.selected_underlay =
-                            if picked { None } else { Some(id) };
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
@@ -125,6 +109,27 @@ impl DriftApp {
                             true,
                             "Show or hide",
                         );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let name = egui::RichText::new(&u.name);
+                            let name = if picked {
+                                name.family(theme::bold())
+                            } else {
+                                name
+                            };
+                            if ui
+                                .add(
+                                    egui::Label::new(name)
+                                        .sense(egui::Sense::click())
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                )
+                                .on_hover_text(format!("{}\n{}", u.name, u.source))
+                                .clicked()
+                            {
+                                self.drawing.editor.selected_underlay =
+                                    if picked { None } else { Some(id) };
+                            }
+                        });
                     });
                 });
                 if picked {
@@ -160,7 +165,9 @@ impl DriftApp {
     ) {
         let units = self.drawing.editor.doc.units();
         let dark = ui.visuals().dark_mode;
-        ui.label(egui::RichText::new(&u.source).small().weak());
+        // A file name often has no spaces to wrap at: it ends in "…", whole in its tooltip
+        // (the label's own, when it is cut short).
+        ui.add(egui::Label::new(egui::RichText::new(&u.source).small().weak()).truncate());
         ui.add_space(2.0);
         // Opacity: live while dragging, one undo step.
         theme::row(ui, "Opacity", |ui| {
@@ -208,6 +215,8 @@ impl DriftApp {
             theme::row(ui, "Pictures", |ui| {
                 egui::ComboBox::from_id_salt(("underlay_pictures", id.0))
                     .icon(crate::theme::combo_icon)
+                    .width(ui.available_width())
+                    .truncate()
                     .selected_text(name(u.layer))
                     .show_ui(ui, |ui| {
                         for l in std::iter::once(None).chain(layers.iter().map(|(id, _)| Some(*id)))
@@ -218,9 +227,10 @@ impl DriftApp {
                         }
                     })
                     .response
-                    .on_hover_text(
-                        "Beneath the drawing, or on a layer: over its fills, under its lines",
-                    );
+                    .on_hover_text(format!(
+                        "{}\nBeneath the drawing, or on a layer: over its fills, under its lines",
+                        name(u.layer)
+                    ));
             });
             if u.layer.is_some() {
                 self.arrange_row(ui);

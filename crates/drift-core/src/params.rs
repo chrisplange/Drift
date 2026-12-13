@@ -1,6 +1,5 @@
 //! Evaluating a document's variables and the dimensions linked to expressions.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::expr::{self, Evaluated, ExprError};
@@ -51,13 +50,7 @@ impl Evaluation {
 
 /// Evaluate all variables (in dependency order, detecting cycles) and linked dimensions.
 pub fn evaluate(doc: &Document) -> Evaluation {
-    let cache: RefCell<BTreeMap<VariableId, Result<Quantity, ExprError>>> = Default::default();
-    let stack: RefCell<Vec<VariableId>> = Default::default();
-    for (id, _) in doc.variables() {
-        // Results are cached; errors are read back from the cache.
-        let _ = eval_variable(doc, id, &cache, &stack);
-    }
-    let variables = cache.into_inner();
+    let variables = eval_variables(doc);
     let lookup = by_name(doc, &variables);
     let mut dimensions = BTreeMap::new();
     for (id, text) in doc.expressions() {
@@ -104,50 +97,101 @@ fn by_name<'a>(
     }
 }
 
-fn eval_variable(
-    doc: &Document,
-    id: VariableId,
-    cache: &RefCell<BTreeMap<VariableId, Result<Quantity, ExprError>>>,
-    stack: &RefCell<Vec<VariableId>>,
-) -> Result<Quantity, ExprError> {
-    if let Some(r) = cache.borrow().get(&id) {
-        return r.clone();
-    }
-    let Some(var) = doc.variable(id) else {
-        return Err(ExprError(format!("variable {id} does not exist")));
+/// Where the walk in [`eval_variables`] has got to with a variable.
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    /// On the current path: meeting it again closes a cycle.
+    Open,
+    Done,
+}
+
+/// Every variable's value. Variables are put in dependency order first, walking their
+/// references with a stack of its own rather than by recursion, so a long chain of variables
+/// (`v2 = v1 + 1`, `v3 = v2 + 1`, …) can't run out of stack (#600). A variable on a cycle gets
+/// the cycle's error, and one that uses it gets the same error.
+fn eval_variables(doc: &Document) -> BTreeMap<VariableId, Result<Quantity, ExprError>> {
+    // The variables one uses. Names that aren't variables are left for its evaluation to report.
+    let uses = |id: VariableId| -> std::vec::IntoIter<VariableId> {
+        doc.variable(id)
+            .and_then(|v| expr::parse(&v.expr).ok())
+            .map(|e| {
+                e.identifiers()
+                    .iter()
+                    .filter_map(|n| doc.variable_named(n))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
     };
-    if stack.borrow().contains(&id) {
-        let names: Vec<_> = stack
-            .borrow()
-            .iter()
-            .skip_while(|v| **v != id)
-            .chain(std::iter::once(&id))
-            .filter_map(|v| doc.variable(*v).map(|x| x.name.clone()))
-            .collect();
-        return Err(ExprError(format!(
-            "circular reference: {}",
-            names.join(" → ")
-        )));
-    }
-    stack.borrow_mut().push(id);
-    let lookup = |name: &str| {
-        let other = doc.variable_named(name)?;
-        Some(eval_variable(doc, other, cache, stack).map_err(|e| {
-            if e.0.starts_with("circular") {
-                e
-            } else {
-                ExprError(format!("`{name}`: {e}"))
+    let mut order = Vec::new();
+    let mut visits: BTreeMap<VariableId, Visit> = BTreeMap::new();
+    let mut cycles: BTreeMap<VariableId, ExprError> = BTreeMap::new();
+    for (root, _) in doc.variables() {
+        if visits.contains_key(&root) {
+            continue;
+        }
+        visits.insert(root, Visit::Open);
+        let mut path = vec![(root, uses(root))];
+        while let Some((id, next)) = path.last_mut() {
+            let id = *id;
+            let Some(other) = next.next() else {
+                visits.insert(id, Visit::Done);
+                order.push(id);
+                path.pop();
+                continue;
+            };
+            match visits.get(&other) {
+                None => {
+                    visits.insert(other, Visit::Open);
+                    path.push((other, uses(other)));
+                }
+                Some(Visit::Open) => {
+                    // A cycle: from `other` along the path to `id`, and back to `other`.
+                    let members: Vec<VariableId> = path
+                        .iter()
+                        .map(|(v, _)| *v)
+                        .skip_while(|v| *v != other)
+                        .collect();
+                    let names: Vec<_> = members
+                        .iter()
+                        .chain(std::iter::once(&other))
+                        .filter_map(|v| doc.variable(*v).map(|x| x.name.clone()))
+                        .collect();
+                    let e = ExprError(format!("circular reference: {}", names.join(" → ")));
+                    for v in members {
+                        cycles.entry(v).or_insert_with(|| e.clone());
+                    }
+                }
+                Some(Visit::Done) => {}
             }
-        }))
-    };
-    let result = expr::parse(&var.expr)
-        .and_then(|e| e.eval(&lookup, doc.units().length))
-        .and_then(|q| expr::to_kind(q, var.kind, doc.units().length))
-        .map(|v| expr::from_kind(v, var.kind));
-    stack.borrow_mut().pop();
-    // A variable on a cycle gets the cycle error; don't cache partial results mid-cycle.
-    cache.borrow_mut().insert(id, result.clone());
-    result
+        }
+    }
+    // In that order, everything a variable uses has its value first, except around a cycle,
+    // where the one not reached yet stands for the cycle's error.
+    let mut values: BTreeMap<VariableId, Result<Quantity, ExprError>> = BTreeMap::new();
+    for id in order {
+        let Some(var) = doc.variable(id) else {
+            continue;
+        };
+        let lookup = |name: &str| {
+            let other = doc.variable_named(name)?;
+            Some(match values.get(&other) {
+                Some(Ok(q)) => Ok(*q),
+                Some(Err(e)) if e.0.starts_with("circular") => Err(e.clone()),
+                Some(Err(e)) => Err(ExprError(format!("`{name}`: {e}"))),
+                None => Err(cycles
+                    .get(&other)
+                    .cloned()
+                    .unwrap_or_else(|| ExprError(format!("`{name}` has no value")))),
+            })
+        };
+        let result = expr::parse(&var.expr)
+            .and_then(|e| e.eval(&lookup, doc.units().length))
+            .and_then(|q| expr::to_kind(q, var.kind, doc.units().length))
+            .map(|v| expr::from_kind(v, var.kind));
+        values.insert(id, result);
+    }
+    values
 }
 
 /// Evaluate typed input for a value of `kind`, with the document's variables and units.
@@ -206,6 +250,89 @@ mod tests {
         let err = eval.value(&doc, c).unwrap().unwrap_err().0;
         assert!(err.contains("circular"), "{err}");
         assert!(eval.first_error(&doc).is_some());
+    }
+
+    /// A long chain of variables, each using the one before, and a long cycle, evaluate on a
+    /// 1 MB stack (#600): the walk keeps its own stack instead of recursing per variable.
+    #[test]
+    fn long_variable_chains_dont_overflow_the_stack() {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let n = 2000;
+                let mut doc = Document::new();
+                // Added last-first, so the walk meets each before what it uses.
+                let mut last = None;
+                for i in (0..n).rev() {
+                    let expr = if i == 0 {
+                        "1 mm".to_owned()
+                    } else {
+                        format!("v{} + 1 mm", i - 1)
+                    };
+                    let id = doc
+                        .add_variable(var(&format!("v{i}"), &expr, Kind::Length))
+                        .unwrap();
+                    last.get_or_insert(id);
+                }
+                let eval = evaluate(&doc);
+                assert!(eval.is_ok(), "{:?}", eval.first_error(&doc));
+                assert_eq!(eval.value(&doc, last.unwrap()), Some(Ok(n as f64)));
+
+                // A cycle through every variable: each gets the cycle's error.
+                let mut doc = Document::new();
+                let ids: Vec<_> = (0..n)
+                    .map(|i| {
+                        let next = (i + 1) % n;
+                        doc.add_variable(var(
+                            &format!("c{i}"),
+                            &format!("c{next} + 1 mm"),
+                            Kind::Length,
+                        ))
+                        .unwrap()
+                    })
+                    .collect();
+                let eval = evaluate(&doc);
+                for id in [ids[0], ids[n / 2], ids[n - 1]] {
+                    let e = eval.value(&doc, id).unwrap().unwrap_err().0;
+                    assert!(
+                        e.starts_with("circular reference: c0 → c1 → "),
+                        "{}",
+                        &e[..40]
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A variable or linked dimension holding hostile text shows an error on that value; the
+    /// rest of the drawing still evaluates.
+    #[test]
+    fn hostile_expressions_are_errors_on_their_value() {
+        let mut doc = Document::new();
+        let deep = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
+        let bad = doc.add_variable(var("bad", &deep, Kind::Length)).unwrap();
+        let big = doc
+            .add_variable(var("big", "1mm^64 * 1mm^64", Kind::Number))
+            .unwrap();
+        let ok = doc.add_variable(var("ok", "5'-6", Kind::Length)).unwrap();
+        let eval = evaluate(&doc);
+        assert!(
+            eval.value(&doc, bad)
+                .unwrap()
+                .unwrap_err()
+                .0
+                .contains("nests too deeply")
+        );
+        assert!(
+            eval.value(&doc, big)
+                .unwrap()
+                .unwrap_err()
+                .0
+                .contains("too large")
+        );
+        assert_eq!(eval.value(&doc, ok), Some(Ok(66.0 * MM_PER_INCH)));
     }
 
     #[test]

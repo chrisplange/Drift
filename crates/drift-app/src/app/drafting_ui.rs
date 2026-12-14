@@ -536,17 +536,16 @@ impl DriftApp {
         let mut edit: Option<StyleEdit> = None;
         let mut open_settings = false;
         theme::section(ui, "Drafting style");
-        ui.horizontal(|ui| {
-            let text = if overridden == 0 {
-                format!("The drawing's style ({standard})")
-            } else {
-                format!(
-                    "The drawing's style ({standard}), {overridden} setting{} changed here",
-                    if overridden == 1 { "" } else { "s" }
-                )
-            };
-            theme::hint(ui, &text);
-        });
+        // (On its own line, so it wraps in a narrow Inspector.)
+        let text = if overridden == 0 {
+            format!("The drawing's style ({standard})")
+        } else {
+            format!(
+                "The drawing's style ({standard}), {overridden} setting{} changed here",
+                if overridden == 1 { "" } else { "s" }
+            )
+        };
+        theme::hint(ui, &text);
         if !notes {
             let mut v = shown.text_height;
             let unit = doc.units().text_size_unit();

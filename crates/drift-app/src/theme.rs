@@ -1395,6 +1395,17 @@ pub const MENU_NAME_WIDTH: f32 = 320.0;
 /// [`MENU_NAME_WIDTH`] wide, so a long name doesn't stretch its menu across the window. A name
 /// cut short ends in "…" and the item's tooltip gives it whole (#531).
 pub fn name_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    name_item_with(ui, text, None, None)
+}
+
+/// [`name_item`] that is picked when `selected` is `Some(true)` (a choice in a list), with
+/// `tip` as its tooltip instead of the whole name (a recent file's path).
+pub fn name_item_with(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: Option<bool>,
+    tip: Option<&str>,
+) -> egui::Response {
     let font = TextStyle::Button.resolve(ui.style());
     let wide = ui
         .painter()
@@ -1407,14 +1418,27 @@ pub fn name_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
             // (Its own width when that fits: a button that may truncate asks for all the room
             // it is given, which would widen every menu holding a short name.)
             ui.set_max_width(wide.min(MENU_NAME_WIDTH));
-            ui.add(egui::Button::new(text).truncate())
+            let button = match selected {
+                Some(on) => egui::Button::selectable(on, text),
+                None => egui::Button::new(text),
+            };
+            ui.add(button.truncate())
         })
         .inner;
-    if wide > MENU_NAME_WIDTH {
-        response.on_hover_text(text)
-    } else {
-        response
+    match tip {
+        Some(tip) => response.on_hover_text(tip),
+        None if wide > MENU_NAME_WIDTH => response.on_hover_text(text),
+        None => response,
     }
+}
+
+/// `text` no longer than `most` characters: cut short, it ends in "…".
+pub fn shortened(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    if text.chars().count() <= most {
+        return text.into();
+    }
+    let kept: String = text.chars().take(most.saturating_sub(1)).collect();
+    format!("{}\u{2026}", kept.trim_end()).into()
 }
 
 /// Buttons of one width across the pane, in one row (or in rows of `per_row` when the pane
@@ -2210,6 +2234,16 @@ pub fn toggle_chip(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_text_is_shortened_with_an_ellipsis() {
+        assert_eq!(shortened("Undo Change x", 60), "Undo Change x");
+        let long = format!("Undo Change {}", "w".repeat(80));
+        let short = shortened(&long, 20);
+        assert_eq!(short.chars().count(), 20);
+        assert!(short.ends_with('\u{2026}'));
+        assert_eq!(shortened("Ünïcödé ñames", 8), "Ünïcödé\u{2026}");
+    }
 
     /// Relative luminance of an opaque colour (WCAG 2).
     fn luminance(c: Color32) -> f64 {

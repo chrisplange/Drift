@@ -405,6 +405,8 @@ struct Drawing {
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.
     confirm_delete_sheet: Option<drift_core::SheetId>,
+    /// A block with copies that Delete block was chosen for, waiting for a yes (#615).
+    confirm_delete_block: Option<drift_core::BlockId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
     /// The type picker of the picked copies' block, while open.

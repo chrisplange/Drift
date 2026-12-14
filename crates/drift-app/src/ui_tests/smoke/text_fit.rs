@@ -406,3 +406,73 @@ fn smoke_a_long_file_name_wraps_in_a_dialog_title() {
         .expect("the close button beside the title");
     assert!(close.left() > title.right(), "{title:?} {close:?}");
 }
+
+/// Screens for #531's first "Done when": the app at 3440×1440, at 4K and in a narrow window,
+/// with long names everywhere a user names something (a sheet, a view, a layer, an underlay,
+/// a block found by the Blocks search), each panel in front in turn. Writes
+/// `target/tmp/drift_531_<size>_<panel>.png` and says how far each panel's contents ran past
+/// it (0 everywhere is the goal). Ignored: rendering 4K is slow under the software renderer.
+/// `cargo test -p drift-app screens_531 -- --ignored --nocapture`
+#[test]
+#[ignore = "writes screenshots for review (#531)"]
+fn screens_531_long_names_at_each_size() {
+    if !crate::test_gpu::available() {
+        return;
+    }
+    let mut over_all = Vec::new();
+    for (tag, size) in [
+        ("3440x1440", [3440.0, 1440.0]),
+        ("4k", [3840.0, 2160.0]),
+        ("narrow", [900.0, 700.0]),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(size)
+            .wgpu_setup(crate::test_gpu::setup())
+            .build_eframe(|cc| DriftApp::new(cc));
+        h.run();
+        let ids = sheet_and_view(&mut h);
+        rename(&mut h, ids, LONG);
+        {
+            let ed = &mut h.state_mut().drawing.editor;
+            let start = ed.doc.current_layer();
+            let layer = ed.add_layer(LONG);
+            ed.set_current_layer(start);
+            let mut u =
+                drift_core::Underlay::new(LONG_FILE, format!("{LONG_FILE}, page 2"), Vec::new());
+            u.layer = Some(layer);
+            ed.doc.begin();
+            let id = ed.doc.add_underlay(u);
+            let a = ed.doc.add_point(DVec2::new(200.0, 0.0));
+            let b = ed.doc.add_point(DVec2::new(260.0, 0.0));
+            let line = ed.doc.add_line(a, b).unwrap();
+            ed.doc.set_entity_layer(line, layer).unwrap();
+            ed.commit("Long names");
+            ed.selected_underlay = Some(id);
+            ed.selection = [line].into();
+        }
+        h.state_mut().drawing.file.name = LONG_FILE.to_owned();
+        h.state_mut().block_search = "ground".into();
+        for panel in [
+            Panel::Inspector,
+            Panel::Layers,
+            Panel::Sheets,
+            Panel::Blocks,
+            Panel::Parameters,
+        ] {
+            h.state_mut().show_panel(panel);
+            h.run_steps(6);
+            save_png(
+                &format!("drift_531_{tag}_{panel:?}.png").to_lowercase(),
+                &mut h,
+            );
+            let over = h.state().panel_overflow(panel);
+            eprintln!("{tag} {panel:?}: runs {over:.1} past the panel");
+            over_all.push((tag, panel, over));
+        }
+    }
+    let past: Vec<_> = over_all.iter().filter(|(_, _, o)| *o >= 0.5).collect();
+    assert!(
+        past.is_empty(),
+        "panels whose contents run past them: {past:?}"
+    );
+}

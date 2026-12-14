@@ -74,5 +74,11 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 DMG="$DIST/Drift-$VERSION-macos-universal.dmg"
 rm -f "$DMG"
-hdiutil create -volname "Drift" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# Its size given, not guessed: hdiutil's own guess from -srcfolder can come out short of
+# what the copy needs ("create failed - No space left on device", Package run 48998340114).
+# The staged app in MB, plus a fifth and 20 MB of room for the file system; UDZO compresses
+# the free space away, so the download doesn't grow.
+STAGED_MB=$(du -sm "$STAGE" | cut -f1)
+hdiutil create -volname "Drift" -srcfolder "$STAGE" -size "$((STAGED_MB * 6 / 5 + 20))m" \
+    -fs HFS+ -ov -format UDZO "$DMG"
 echo "wrote $DMG"

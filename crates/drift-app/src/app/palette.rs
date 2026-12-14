@@ -356,6 +356,7 @@ impl DriftApp {
                 }
             }
             Command::Explode => self.drawing.editor.explode_selected(),
+            Command::PurgeBlocks => self.purge_blocks(now),
             Command::BlockFromGroup => {
                 if let Some(g) = self.drawing.editor.convertible_group() {
                     self.block_from_group(g, now);

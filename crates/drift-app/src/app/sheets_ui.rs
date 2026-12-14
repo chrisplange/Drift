@@ -1868,6 +1868,7 @@ impl DriftApp {
             View(ViewId),
             Views,
             Sheet(SheetId),
+            Block(drift_core::BlockId),
         }
         let what = if let Some(v) = self.drawing.confirm_delete_view {
             What::View(v)
@@ -1875,6 +1876,8 @@ impl DriftApp {
             What::Views
         } else if let Some(s) = self.drawing.confirm_delete_sheet {
             What::Sheet(s)
+        } else if let Some(b) = self.drawing.confirm_delete_block {
+            What::Block(b)
         } else {
             return;
         };
@@ -1930,6 +1933,19 @@ impl DriftApp {
                     "Delete sheet",
                 )
             }
+            What::Block(b) => {
+                let name = doc.block(*b).map(|b| b.name.clone()).unwrap_or_default();
+                let n = doc.instances().filter(|(_, i)| i.block == *b).count();
+                (
+                    format!("Delete the block \u{201c}{name}\u{201d}?"),
+                    if n == 1 {
+                        "Its copy in the drawing goes with it.".to_owned()
+                    } else {
+                        format!("All {n} of its copies in the drawing go with it.")
+                    },
+                    "Delete block",
+                )
+            }
         };
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("confirm_delete"))
@@ -1956,12 +1972,14 @@ impl DriftApp {
                 What::View(v) => self.delete_view(v),
                 What::Views => self.delete_picked_views(),
                 What::Sheet(s) => self.delete_sheet(s),
+                What::Block(b) => self.delete_block(b, ctx.input(|i| i.time)),
             }
         }
         if yes || no {
             self.drawing.confirm_delete_view = None;
             self.drawing.confirm_delete_set = false;
             self.drawing.confirm_delete_sheet = None;
+            self.drawing.confirm_delete_block = None;
         }
     }
 

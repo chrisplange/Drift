@@ -30,6 +30,7 @@ impl DriftApp {
             || self.drawing.confirm_delete_view.is_some()
             || self.drawing.confirm_delete_set
             || self.drawing.confirm_delete_sheet.is_some()
+            || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()

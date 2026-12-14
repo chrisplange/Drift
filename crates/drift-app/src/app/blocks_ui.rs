@@ -95,9 +95,29 @@ fn library_tile(
     width: f32,
     caption_height: f32,
 ) -> egui::Response {
+    let look = Tile {
+        name: &entry.name,
+        items: entry.drawn().0,
+        caption: &entry.type_name,
+        outlined: added,
+    };
+    tile(ui, &look, width, caption_height)
+}
+
+/// What a tile shows: `name` for screen readers, the `items` drawn, the `caption` under
+/// them, and an `outlined` thumbnail (a library block the drawing has).
+struct Tile<'a> {
+    name: &'a str,
+    items: &'a [drift_core::BlockItem],
+    caption: &'a str,
+    outlined: bool,
+}
+
+/// A block as a tile of the Blocks tab: its thumbnail over its caption.
+fn tile(ui: &mut egui::Ui, look: &Tile<'_>, width: f32, caption_height: f32) -> egui::Response {
     let size = egui::vec2(width, width + 2.0 + caption_height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let name = entry.name.clone();
+    let name = look.name.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name.clone())
     });
@@ -111,7 +131,7 @@ fn library_tile(
     };
     ui.painter()
         .rect_filled(thumb, theme::radius::CONTROL, fill);
-    if added {
+    if look.outlined {
         ui.painter().rect_stroke(
             thumb,
             theme::radius::CONTROL,
@@ -122,11 +142,11 @@ fn library_tile(
     paint_block(
         ui.painter(),
         thumb.shrink(7.0),
-        entry.drawn().0,
+        look.items,
         visuals.text_color(),
     );
     let ink = visuals.weak_text_color();
-    let galley = tile_caption(ui, &entry.type_name, size.x);
+    let galley = tile_caption(ui, look.caption, size.x);
     // (Centred lines are laid out about their middle.)
     ui.painter().galley(
         egui::pos2(rect.center().x, thumb.bottom() + 2.0),
@@ -208,6 +228,52 @@ impl DriftApp {
         );
     }
 
+    /// Delete a block with its copies, asking first if it has any (#615).
+    pub(crate) fn request_delete_block(&mut self, block: BlockId, now: f64) {
+        let copies = self
+            .drawing
+            .editor
+            .copy_counts()
+            .get(&block)
+            .copied()
+            .unwrap_or(0);
+        if copies == 0 {
+            self.delete_block(block, now);
+        } else {
+            self.drawing.confirm_delete_block = Some(block);
+        }
+    }
+
+    /// Delete a block and its copies (one undo step), saying so.
+    pub(crate) fn delete_block(&mut self, block: BlockId, now: f64) {
+        let name = self
+            .drawing
+            .editor
+            .doc
+            .block(block)
+            .map(|b| b.name.clone())
+            .unwrap_or_default();
+        match self.drawing.editor.delete_block(block) {
+            Ok(()) => self.set_status(
+                format!("Removed the block \u{201c}{name}\u{201d}"),
+                false,
+                now,
+            ),
+            Err(e) => self.set_status(e, true, now),
+        }
+    }
+
+    /// Delete the blocks with no copies, saying how many.
+    pub(crate) fn purge_blocks(&mut self, now: f64) {
+        let n = self.drawing.editor.purge_unused_blocks();
+        let said = match n {
+            0 => "Every block in the drawing has copies".to_owned(),
+            1 => "Purged 1 unused block".to_owned(),
+            n => format!("Purged {n} unused blocks"),
+        };
+        self.set_status(said, false, now);
+    }
+
     /// The Blocks tab.
     pub(crate) fn blocks_panel(&mut self, ui: &mut egui::Ui) {
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -248,9 +314,119 @@ impl DriftApp {
         }
         ui.add_space(4.0);
         let width = ui.available_width();
-        theme::search_field(ui, &mut self.block_search, "Search the library", width);
+        theme::search_field(ui, &mut self.block_search, "Search blocks", width);
         let search = self.block_search.trim().to_owned();
+        if !search.is_empty() {
+            self.drawing_blocks_section(ui, &search, now);
+        }
         self.library_section(ui, &search, now);
+    }
+
+    /// The drawing's own blocks that match a search (#615), as tiles: click one to place
+    /// copies, right-click for its types, its copies and deleting it. With no search the
+    /// list stays hidden; blocks with no copies are found here, and purged from Modify.
+    fn drawing_blocks_section(&mut self, ui: &mut egui::Ui, search: &str, now: f64) {
+        let needle = search.to_lowercase();
+        let ed = &self.drawing.editor;
+        let counts = ed.copy_counts();
+        let found: Vec<(BlockId, drift_core::Block, usize)> = ed
+            .doc
+            .blocks()
+            .filter(|(_, b)| {
+                b.name.to_lowercase().contains(&needle)
+                    || b.types()
+                        .iter()
+                        .any(|(_, t)| t.name.to_lowercase().contains(&needle))
+            })
+            .map(|(id, b)| (id, b.clone(), counts.get(&id).copied().unwrap_or(0)))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        theme::section(ui, "This drawing");
+        let mut place = None;
+        let mut edit_types = None;
+        let mut select = None;
+        let mut delete = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            let room = ui.available_width();
+            let across = ((room + 6.0) / (62.0 + 6.0)).floor().max(1.0);
+            let width = ((room - 6.0 * (across - 1.0)) / across).floor();
+            for row in found.chunks(across as usize) {
+                let caption_height = row
+                    .iter()
+                    .map(|(_, b, _)| tile_caption(ui, &b.name, width).size().y)
+                    .fold(0.0, f32::max);
+                ui.horizontal_top(|ui| {
+                    for (id, b, copies) in row {
+                        let look = Tile {
+                            name: &b.name,
+                            items: &b.items,
+                            caption: &b.name,
+                            outlined: false,
+                        };
+                        let copies_said = match copies {
+                            0 => "No copies in the drawing".to_owned(),
+                            1 => "1 copy in the drawing".to_owned(),
+                            n => format!("{n} copies in the drawing"),
+                        };
+                        let types = b.types();
+                        let first = types.first().map_or(drift_core::blocks::AS_DRAWN, |t| t.0);
+                        let response =
+                            tile(ui, &look, width, caption_height).on_hover_text(format!(
+                                "{}\n{copies_said}\nClick to place copies; right-click for more",
+                                b.name
+                            ));
+                        if response.clicked() {
+                            place = Some((*id, first));
+                        }
+                        response.context_menu(|ui| {
+                            if ui.button("Place").clicked() {
+                                place = Some((*id, first));
+                            }
+                            if !types.is_empty() {
+                                ui.menu_button("Place type", |ui| {
+                                    for (set, t) in &types {
+                                        if theme::name_item(ui, &t.name).clicked() {
+                                            place = Some((*id, *set));
+                                        }
+                                    }
+                                });
+                            }
+                            if b.is_parametric() && ui.button("Edit types…").clicked() {
+                                edit_types = Some(*id);
+                            }
+                            if *copies > 0 && ui.button("Select all copies").clicked() {
+                                select = Some(*id);
+                            }
+                            ui.separator();
+                            let what = if *copies == 0 {
+                                "Delete block".to_owned()
+                            } else {
+                                "Delete block and copies…".to_owned()
+                            };
+                            if ui.button(what).clicked() {
+                                delete = Some(*id);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        if let Some((id, set)) = place {
+            self.start_placing_type(id, set);
+        }
+        if let Some(id) = edit_types {
+            self.drawing.type_picker = None;
+            self.open_types_table(id, None);
+        }
+        if let Some(id) = select {
+            self.drawing.editor.select_copies(id);
+        }
+        if let Some(id) = delete {
+            self.request_delete_block(id, now);
+        }
     }
 
     /// The library: a category (or a search across all of them), its families and their
@@ -606,8 +782,27 @@ impl DriftApp {
             }
         });
         ui.add_space(12.0);
-        if theme::danger_button(ui, "Delete").clicked() {
-            self.drawing.editor.delete_selection();
+        let mut delete_block = false;
+        ui.horizontal_wrapped(|ui| {
+            if theme::danger_button(ui, "Delete")
+                .on_hover_text("Delete what is picked; the block stays for placing again")
+                .clicked()
+            {
+                self.drawing.editor.delete_selection();
+            }
+            delete_block = theme::danger_button(ui, "Delete block…")
+                .on_hover_text(format!(
+                    "Delete the block and {}",
+                    if copies == 1 {
+                        "its copy".to_owned()
+                    } else {
+                        format!("all {copies} of its copies")
+                    }
+                ))
+                .clicked();
+        });
+        if delete_block {
+            self.request_delete_block(first.block, now);
         }
         true
     }

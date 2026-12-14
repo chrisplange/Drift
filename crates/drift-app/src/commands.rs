@@ -93,6 +93,8 @@ pub(crate) enum Command {
     ChangeType,
     /// The types table of the picked copies' parametric block.
     EditTypes,
+    /// Delete the drawing's blocks that have no copies (#615).
+    PurgeBlocks,
     /// Walls along the picked curves.
     WallsFromCurves,
     /// Walls found among the picked lines (pairs of faces).
@@ -337,6 +339,8 @@ pub(crate) enum When {
     Copies,
     /// Copies of one parametric block picked (and nothing else).
     TypedCopies,
+    /// The drawing has a block with no copies.
+    UnusedBlocks,
     Clipboard,
     CanUndo,
     CanRedo,
@@ -393,6 +397,7 @@ impl When {
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
             When::TypedCopies => ed.picked_parametric_block().is_some(),
+            When::UnusedBlocks => !ed.unused_blocks().is_empty(),
             When::Clipboard if app.drawing.view.sheet_preview => {
                 app.drawing.view.sheet_clipboard.is_some()
             }
@@ -447,6 +452,7 @@ impl When {
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
             When::TypedCopies => "Pick copies of one parametric block",
+            When::UnusedBlocks => "Every block in the drawing has copies",
             When::Clipboard => "Nothing copied yet",
             When::CanUndo => "Nothing to undo",
             When::CanRedo => "Nothing to redo",
@@ -1278,6 +1284,15 @@ fn table() -> Vec<Spec> {
         .keys(const { &[shift_alt(Key::T)] })
         .when(When::TypedCopies)
         .aliases(&["TYPES"]),
+        Spec::new(
+            "edit.purge_blocks",
+            C::Edit,
+            K::PurgeBlocks,
+            "Purge unused blocks",
+            "Delete the drawing's blocks that have no copies",
+        )
+        .when(When::UnusedBlocks)
+        .aliases(&["PURGE", "PU"]),
         Spec::new(
             "edit.select_all",
             C::Edit,

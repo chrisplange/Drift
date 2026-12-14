@@ -91,7 +91,8 @@ The **Inspector** shows the copy, laid out as it shows a group:
   **Mirror**.
 - **Array:** linear or circular copies of the copy, previewed until applied (see
   [Arrays](04-editing.md#arrays)).
-- **Set base point**, **Select all copies** and **Delete**.
+- **Set base point**, **Select all copies**, **Delete** (the picked copies; the block stays
+  for placing again) and **Delete block…** (the block and every copy of it, after asking).
 
 ![A block copy picked: its Layer, Name, Definition, Placement and Array in the Inspector](../images/block-copy.png)
 
@@ -101,6 +102,17 @@ lines or fills beneath them.
 
 Tools snap to copies: to the corners, side middles and centre of each copy's box, its
 insertion point, and the ends, middles and centres of its own curves.
+
+### Your drawing's own blocks
+
+The **Blocks** panel's search also finds the blocks in your drawing, by name or type, under
+**This drawing** above the library. Each tile's tooltip says how many copies it has, even
+none: a block stays in the file when its last copy is deleted. Click a tile to place copies.
+Right-click it to place one of its types, open **Edit types…**, **Select all copies** or
+**Delete block**.
+
+**Modify → Purge unused blocks** (or `PURGE` in the command palette) deletes every block with
+no copies, such as the ones **Add all** brought in. Undo brings them back.
 
 ## 5. Make your own block
 

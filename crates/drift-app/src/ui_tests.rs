@@ -60,6 +60,8 @@ mod muted_points;
 mod new_drawing;
 /// Notes typed live on the canvas, as in a design app (#431).
 mod note_typing;
+/// The drawing's own blocks with no copy picked: found, placed, deleted, purged (#615).
+mod own_blocks;
 /// Selection filters you can combine.
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.

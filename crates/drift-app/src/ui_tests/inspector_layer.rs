@@ -343,3 +343,53 @@ fn a_fill_by_layer_shows_its_layers_colour() {
         .map(|v| v.to_string());
     assert_eq!(value.as_deref(), Some("By layer, #E5484D"));
 }
+
+/// A layer with a long name in the Layer row's list: its item is no wider than a menu's name
+/// cap and ends in "…", so the list doesn't run past the Inspector (#531). Picking it still
+/// moves the line there.
+#[test]
+fn a_long_layer_name_in_the_layer_list_is_capped() {
+    const LONG: &str =
+        "Ground floor plan with the furniture layout, the finishes schedule and the notes";
+    let Some((mut h, _)) = inspector_harness(DVec2::new(-10.0, -10.0), DVec2::new(60.0, 40.0))
+    else {
+        return;
+    };
+    let start = h.state().drawing.editor.doc.current_layer();
+    let long = h.state_mut().drawing.editor.add_layer(LONG);
+    h.state_mut().drawing.editor.set_current_layer(start);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(DVec2::ZERO);
+    let b = ed.doc.add_point(DVec2::new(50.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    ed.selection = [line].into();
+    h.run();
+    let row = layer_row_above(&h, "Length");
+    let combo = layer_combo(&h, row).rect().center();
+    for pressed in [true, false] {
+        button(&h, combo, pressed);
+        h.run();
+    }
+    let item = h
+        .query_all_by_label(LONG)
+        .map(|n| n.rect())
+        .filter(|r| r.top() > row.top())
+        .min_by(|a, b| {
+            a.center()
+                .distance(combo)
+                .total_cmp(&b.center().distance(combo))
+        })
+        .expect("the long layer in the list");
+    assert!(
+        item.width() <= crate::theme::MENU_NAME_WIDTH + 0.5,
+        "the item is {} wide",
+        item.width()
+    );
+    for pressed in [true, false] {
+        button(&h, item.center(), pressed);
+        h.run();
+    }
+    assert_eq!(entity_layers(&h, &[line]), vec![long]);
+}

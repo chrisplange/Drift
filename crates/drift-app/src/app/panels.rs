@@ -353,8 +353,15 @@ fn size_rows(ui: &mut egui::Ui, ed: &Editor, id: drift_core::EntityId) -> Option
             .unwrap_or_else(|| units.format_length(measured));
         theme::row(ui, label, |ui| {
             if driven {
-                ui.label(format!("({shown})"))
-                    .on_hover_text("A reference dimension: it follows the geometry");
+                // (A long expression ends in "…": the whole is in the tooltip.)
+                ui.add(
+                    egui::Label::new(format!("({shown})"))
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                )
+                .on_hover_text(format!(
+                    "({shown})\nA reference dimension: it follows the geometry"
+                ));
                 return;
             }
             let tip = if existing.is_some() {
@@ -486,7 +493,8 @@ impl DriftApp {
         if spec.when.hidden() {
             return false;
         }
-        let label = self.menu_label(spec);
+        // (Undo and Redo name what they undo, which can quote a long variable's name.)
+        let label = theme::shortened(&self.menu_label(spec), 60).into_owned();
         // A menu's shortcut runs that very item, so a cycle's later tools (Ellipse after
         // Circle's C) show none: the key is on the cycle's first tool, and the tooltip says
         // what pressing it again does.
@@ -874,11 +882,9 @@ impl DriftApp {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    if ui
-                        .button(name)
-                        .on_hover_text(path.to_string_lossy())
-                        .clicked()
-                    {
+                    // (A long name ends in "…": the path is in the tooltip.)
+                    let path = path.to_string_lossy();
+                    if theme::name_item_with(ui, &name, None, Some(&path)).clicked() {
                         chosen = Some(i);
                     }
                 }
@@ -1013,6 +1019,7 @@ impl DriftApp {
                     Some(C::BlockFromGroup),
                     Some(C::Explode),
                     Some(C::ExplodeToGroup),
+                    Some(C::PurgeBlocks),
                     None,
                     Some(C::Construction),
                     None,
@@ -1308,7 +1315,8 @@ impl DriftApp {
                 .truncate()
                 .show_ui(ui, |ui| {
                     for (id, name) in layers {
-                        if ui.selectable_label(!mixed && id == first, name).clicked() {
+                        let on = !mixed && id == first;
+                        if theme::name_item_with(ui, &name, Some(on), None).clicked() {
                             target = Some(id);
                         }
                     }

@@ -1631,17 +1631,46 @@ impl Editor {
         Ok(())
     }
 
-    /// Delete the blocks that have no copies (but not one being edited). Returns how many.
-    #[cfg(test)]
-    pub fn purge_unused_blocks(&mut self) -> usize {
+    /// The blocks with no copies in the drawing (not one being edited): what
+    /// [`purge_unused_blocks`](Self::purge_unused_blocks) would delete.
+    pub fn unused_blocks(&self) -> Vec<BlockId> {
         let counts = self.copy_counts();
-        let unused: Vec<BlockId> = self
-            .doc
+        self.doc
             .blocks()
             .map(|(id, _)| id)
             .filter(|id| counts.get(id).copied().unwrap_or(0) == 0)
             .filter(|id| self.block_edit.is_none_or(|e| e.block != *id))
+            .collect()
+    }
+
+    /// Delete a block and every copy of it, as one undo step (#615). Not while the block
+    /// is open for editing.
+    pub fn delete_block(&mut self, block: BlockId) -> Result<(), String> {
+        if self.block_edit.is_some_and(|e| e.block == block) {
+            return Err("Finish editing the block first".into());
+        }
+        if self.doc.block(block).is_none() {
+            return Ok(());
+        }
+        let copies: BTreeSet<InstanceId> = self
+            .doc
+            .instances()
+            .filter(|(_, i)| i.block == block)
+            .map(|(id, _)| id)
             .collect();
+        self.doc.begin();
+        self.doc.remove_block(block);
+        self.commit("Delete block");
+        self.selected_instances.retain(|i| !copies.contains(i));
+        if self.place_block == Some(block) {
+            self.place_block = None;
+        }
+        Ok(())
+    }
+
+    /// Delete the blocks that have no copies (but not one being edited). Returns how many.
+    pub fn purge_unused_blocks(&mut self) -> usize {
+        let unused = self.unused_blocks();
         if unused.is_empty() {
             return 0;
         }
@@ -2613,6 +2642,32 @@ mod tests {
         assert_eq!(ed.purge_unused_blocks(), 0, "the placed one stays");
         ed.undo();
         assert_eq!(ed.doc.blocks().count(), doors.len());
+    }
+
+    /// #615: a block goes with all its copies in one undo step, and picks of them are
+    /// dropped; one open for editing is refused.
+    #[test]
+    fn a_block_is_deleted_with_its_copies() {
+        let lib = crate::library::all();
+        let (mut ed, _) = square();
+        let door = ed.library_block(&lib[0]);
+        ed.place_instance(door, DVec2::ZERO, 0.0, false);
+        ed.place_instance(door, DVec2::new(5000.0, 0.0), 0.0, false);
+        let a = ed.doc.instances().next().unwrap().0;
+        ed.selected_instances.insert(a);
+        let blocks = ed.doc.blocks().count();
+        assert_eq!(ed.unused_blocks(), Vec::<BlockId>::new());
+        ed.delete_block(door).unwrap();
+        assert!(ed.doc.block(door).is_none());
+        assert_eq!(ed.doc.instances().count(), 0);
+        assert!(ed.selected_instances.is_empty());
+        assert_eq!(ed.doc.blocks().count(), blocks - 1);
+        ed.undo();
+        assert!(ed.doc.block(door).is_some());
+        assert_eq!(ed.doc.instances().count(), 2, "undo brings the copies back");
+        ed.edit_block(a);
+        assert!(ed.delete_block(door).is_err(), "not while it is edited");
+        assert!(ed.doc.block(door).is_some());
     }
 
     /// The issue's case (#354): a library chair placed twice, well apart, one opened for

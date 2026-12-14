@@ -1258,7 +1258,8 @@ impl Editor {
     /// transaction. The solve then has nothing to move, where it would otherwise be free to
     /// swing the lines. Does nothing for other curves, or a radius the lines have no room for,
     /// or a fillet whose centre more than the fillet holds (#678): a relation on the centre, a
-    /// round concentric or coradial with it, or another curve about the same centre. Moved
+    /// round concentric or coradial with it, or another curve about the same centre (not one an
+    /// offset or a wall makes from it). Moved
     /// into the corner, its centre would take that geometry along (a concentric arc and the
     /// lines tangent to it); left where it is, the typed size keeps it there and only the
     /// fillet's own lines move, by the change.
@@ -1271,8 +1272,12 @@ impl Editor {
         let Some(f) = self.fillet_at(arc) else {
             return;
         };
+        // (What walls and offsets make follows its source and holds nothing: an offset's
+        // round about the same centre is made again from this one.)
+        let made = (self.doc.has_walls() || self.doc.has_offsets()).then(|| self.wall_owners());
+        let follows = |e: EntityId| made.as_ref().is_some_and(|m| m.generated(e));
         let centre_held = self.doc.constraints_on(f.center).next().is_some()
-            || self.doc.users_of(f.center).any(|e| e != arc)
+            || self.doc.users_of(f.center).any(|e| e != arc && !follows(e))
             || self.doc.constraints_on(arc).any(|id| {
                 matches!(
                     self.doc.constraint(id),

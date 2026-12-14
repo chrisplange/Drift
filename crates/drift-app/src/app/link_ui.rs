@@ -156,16 +156,16 @@ impl DriftApp {
                  undo steps like yours. Click to disconnect it."
             } else {
                 "AI assistants (through drift-mcp) can connect to edit this drawing. Turn it \
-                 off in Preferences → Updates & Labs."
+                 off in Preferences → Experimental."
             });
         if click.clicked() && connected > 0 {
             server.disconnect_all();
         }
     }
 
-    /// Preferences → Updates & Labs → Labs: the AI link.
+    /// Preferences → Experimental: the AI link.
     pub(crate) fn link_prefs(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Labs");
+        theme::section(ui, "AI assistants");
         ui.label(
             egui::RichText::new("Still taking shape: it may change between versions.")
                 .small()

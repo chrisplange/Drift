@@ -177,7 +177,7 @@ need to go back.
   target, and a snap holds a little way before letting go, so dragged shapes don't jitter.
 - **The right button no longer pans.** Pan with the middle button or scrolling. A right-click
   that wobbles or is held a moment still finishes the tool.
-- **G can pick a base point first:** turn on **Preferences → General → G picks a base point
+- **G can pick a base point first:** turn on **Preferences → Editing → G picks a base point
   first**. Nothing moves until you click the base point, then the destination.
 - **Fill tool: H again** switches between Solid and the last hatch pattern.
 - **Tangent arc: Space** steps through tangent, reverse tangent and free.
@@ -219,10 +219,10 @@ need to go back.
 
 ## Your settings
 
-- **Change any keyboard shortcut** in **Preferences → Keyboard**. Search for a command,
+- **Change any keyboard shortcut** in **Preferences → Input**. Search for a command,
   click its key and press a new one. Start from **Drift default**, **AutoCAD-style** or **Illustrator-style**; your
   changes become your own preset, which you can rename or reset.
-- **New drawings use your units.** Set **New drawings use** in **Preferences → General**. On
+- **New drawings use your units.** Set **New drawings** in **Preferences → General**. On
   first run Drift follows your computer's region.
 - **Your title block logo carries over.** Choosing a logo on a sheet makes it the one new
   drawings start with.

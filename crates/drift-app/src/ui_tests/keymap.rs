@@ -1,4 +1,4 @@
-//! Assignable keys (#499): Preferences → Keyboard changes a command's key and the canvas uses
+//! Assignable keys (#499): Preferences → Input → Keyboard shortcuts changes a command's key and the canvas uses
 //! it; a key another command has is asked about; the keymap round-trips through the settings.
 
 use super::*;
@@ -11,7 +11,7 @@ fn keyboard_page(query: &str) -> Option<Harness<'static, DriftApp>> {
     keymap::install(keymap::Keymap::default());
     h.state_mut().show_settings = true;
     h.ctx
-        .data_mut(|d| d.insert_temp(egui::Id::new("preferences_page"), PrefsPage::Keyboard));
+        .data_mut(|d| d.insert_temp(egui::Id::new("preferences_page"), PrefsPage::Input));
     h.run();
     h.get_by_role(egui::accesskit::Role::TextInput).focus();
     h.run();

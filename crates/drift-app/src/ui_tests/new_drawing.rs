@@ -19,9 +19,7 @@ fn units(h: &Harness<'_, DriftApp>) -> Units {
 fn imperial_new_drawings_from_preferences() {
     let Some(mut h) = harness() else { return };
     assert_eq!(h.state().new_drawing.units, NewUnits::Metric);
-    h.state_mut().show_settings = true;
-    h.run();
-    h.run();
+    open_new_drawing_prefs(&mut h);
     save_png("drift_ui_prefs_new_drawings.png", &mut h);
     h.get_by_label("Imperial (ft-in)").click();
     h.run();
@@ -231,9 +229,7 @@ fn the_default_logo_is_cleared_or_replaced_in_preferences() {
     );
     assert_eq!(h.state().new_drawing.logo, LOGO_SVG);
     // ...until Use this drawing's.
-    h.state_mut().show_settings = true;
-    h.run();
-    h.run();
+    open_new_drawing_prefs(&mut h);
     save_png("drift_ui_prefs_default_logo.png", &mut h);
     h.get_by_label("Use this drawing's").click();
     h.run();
@@ -289,9 +285,7 @@ fn the_untouched_blank_follows_the_default_logo() {
     h.run();
     assert_eq!(logo(&h), LOGO_SVG, "the kept blank drawing gets it");
     assert!(!h.state().is_dirty());
-    h.state_mut().show_settings = true;
-    h.run();
-    h.run();
+    open_new_drawing_prefs(&mut h);
     h.get_by_label("Clear").click();
     h.run();
     assert!(h.state().new_drawing.logo.is_empty());
@@ -366,9 +360,7 @@ fn an_opened_empty_drawing_keeps_its_units_and_logo() {
     doc.set_logo(OTHER_LOGO.into());
     h.state_mut()
         .replace_document(doc, "Template.drift".into(), None, Default::default(), true);
-    h.state_mut().show_settings = true;
-    h.run();
-    h.run();
+    open_new_drawing_prefs(&mut h);
     h.get_by_label("Imperial (ft-in)").click();
     h.run();
     h.get_by_label("Use this drawing's").click();
@@ -483,4 +475,17 @@ fn the_unit_switch_slides_to_a_new_pick() {
         (snapped - start).abs() <= 2.0,
         "back on Metric at once: {start} → {snapped}"
     );
+}
+
+/// Preferences open on General, where New drawings is.
+fn open_new_drawing_prefs(h: &mut Harness<'_, DriftApp>) {
+    h.ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new("preferences_page"),
+            crate::app::start_ui::PrefsPage::General,
+        )
+    });
+    h.state_mut().show_settings = true;
+    h.run();
+    h.run();
 }

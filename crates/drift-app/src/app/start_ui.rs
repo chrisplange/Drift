@@ -634,9 +634,16 @@ impl DriftApp {
                         |ui| {
                             ui.set_min_size(egui::vec2(140.0, room));
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            for p in PrefsPage::ALL {
-                                if theme::list_row(ui, page == p, p.label()).clicked() {
-                                    page = p;
+                            // In groups, a gap between, as Blender's preferences are: how it
+                            // looks, how it works, input, and the app itself.
+                            for (k, group) in PrefsPage::GROUPS.iter().enumerate() {
+                                if k > 0 {
+                                    ui.add_space(10.0);
+                                }
+                                for &p in *group {
+                                    if theme::list_row(ui, page == p, p.label()).clicked() {
+                                        page = p;
+                                    }
                                 }
                             }
                         },
@@ -708,33 +715,27 @@ impl DriftApp {
 
     fn settings(&mut self, ui: &mut egui::Ui, page: PrefsPage) {
         match page {
-            PrefsPage::General => self.general_prefs(ui),
-            PrefsPage::Drawing => self.drawing_prefs(ui),
-            PrefsPage::Layers => self.layer_prefs(ui),
-            PrefsPage::Keyboard => self.keyboard_prefs(ui),
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsPage::Updates => {
+            PrefsPage::General => {
+                self.new_drawing_prefs(ui);
+                #[cfg(not(target_arch = "wasm32"))]
                 self.updates_section(ui);
-                self.link_prefs(ui);
             }
+            PrefsPage::Interface => self.interface_prefs(ui),
+            PrefsPage::Editing => self.editing_prefs(ui),
+            PrefsPage::Input => {
+                self.mouse_prefs(ui);
+                self.keyboard_prefs(ui);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            PrefsPage::Experimental => self.link_prefs(ui),
         }
         ui.add_space(4.0);
     }
 
-    fn general_prefs(&mut self, ui: &mut egui::Ui) {
+    /// Preferences → Interface: how Drift looks and moves, and the pointer's crosshair.
+    fn interface_prefs(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Appearance");
         theme::appearance(ui);
-        self.new_drawing_prefs(ui);
-        theme::section(ui, "Crosshair");
-        self.crosshair_prefs(ui);
-        self.mouse_prefs(ui);
-        theme::section(ui, "Move");
-        crate::theme::checkbox(ui, &mut self.g_base_point, "G picks a base point first")
-            .on_hover_text(
-                "On: G works like B during a move: click a base point, then the destination \
-                 (snaps apply to both). Nothing moves until the base point is picked; Esc \
-                 cancels. Off: G grabs from where the pointer is",
-            );
         theme::section(ui, "Motion");
         crate::theme::checkbox(ui, &mut self.animate_solves, "Animate solves").on_hover_text(
             "When a typed value, a new relation, an undo or a redo moves geometry, it eases \
@@ -750,16 +751,31 @@ impl DriftApp {
                 .weak(),
             );
         }
+        theme::section(ui, "Crosshair");
+        self.crosshair_prefs(ui);
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "What the canvas shows (grid, end points, dimensions, relations, line \
+                 weights, status colors) and snapping to the grid are in the View menu.",
+            )
+            .small()
+            .weak(),
+        );
     }
 
     /// Preferences → General → New drawings: what a new drawing starts with (#495).
     fn new_drawing_prefs(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "New drawings use");
+        theme::section(ui, "New drawings");
         let options = [
             (NewUnits::Metric, "Metric (mm)"),
             (NewUnits::Imperial, "Imperial (ft-in)"),
         ];
-        if let Some(units) = theme::segmented(ui, self.new_drawing.units, &options) {
+        let mut chosen = None;
+        theme::row(ui, "Units", |ui| {
+            chosen = theme::segmented(ui, self.new_drawing.units, &options);
+        });
+        if let Some(units) = chosen {
             self.new_drawing.units = units;
             // A blank drawing nothing has been done to yet starts again in them.
             self.refresh_untouched_drawing();
@@ -820,10 +836,12 @@ impl DriftApp {
         );
     }
 
-    /// Preferences → Layers: what picking an object does to the layers (drift-releases#19).
+    /// Preferences → Editing → Selection: what picking an object does to the layers
+    /// (drift-releases#19).
     fn layer_prefs(&mut self, ui: &mut egui::Ui) {
         use crate::layers_ui::LayerOnPick;
-        theme::section(ui, "When I select an object");
+        ui.add_space(4.0);
+        ui.label("Layer of a selected object");
         egui::ComboBox::from_id_salt("layer_on_pick")
             .icon(crate::theme::combo_icon)
             .selected_text(self.layer_on_pick.label())
@@ -844,8 +862,9 @@ impl DriftApp {
         );
     }
 
-    fn drawing_prefs(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "While drawing");
+    /// Preferences → Editing: relations, snapping, moving and selecting.
+    fn editing_prefs(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Relations");
         crate::theme::checkbox(
             ui,
             &mut self.drawing.editor.prefs.auto_relations,
@@ -863,6 +882,7 @@ impl DriftApp {
         .on_hover_text(
             format!("Auto merge: a dragged point dropped on another, or a line or arc drawn on another shape's point, shares it (on the same layer only). Ctrl flips it for one drop{}", crate::commands::key_suffix("view.auto_merge")),
         );
+        theme::section(ui, "Snapping");
         let mut perp_tangent = self.perp_tangent_snap;
         crate::theme::checkbox(ui, &mut perp_tangent, "Snap perpendicular and tangent")
             .on_hover_text(
@@ -890,7 +910,14 @@ impl DriftApp {
             "A scale handle with Alt steps the picked geometry's width and height through \
              round sizes in the document's units, finer as you zoom in. Off: any size",
         );
-        theme::section(ui, "Picked geometry");
+        theme::section(ui, "Move");
+        crate::theme::checkbox(ui, &mut self.g_base_point, "G picks a base point first")
+            .on_hover_text(
+                "On: G works like B during a move: click a base point, then the destination \
+                 (snaps apply to both). Nothing moves until the base point is picked; Esc \
+                 cancels. Off: G grabs from where the pointer is",
+            );
+        theme::section(ui, "Selection");
         crate::theme::checkbox(
             ui,
             &mut self.show_temp_dims,
@@ -911,11 +938,11 @@ impl DriftApp {
             "With the Select tool, the relations and dimensions that fit what is picked are \
              offered on a bar at the foot of the canvas, as they are in the Inspector",
         );
+        self.layer_prefs(ui);
+        ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
-                "What the canvas shows (grid, end points, dimensions, relations, line \
-                 weights, status colors) and snapping to the grid are in the View menu. How \
-                 a drawing's areas and fills behave is saved with it, in File → Drawing \
+                "How a drawing's areas and fills behave is saved with it, in File → Drawing \
                  settings.",
             )
             .small()
@@ -923,9 +950,10 @@ impl DriftApp {
         );
     }
 
+    /// Preferences → Input → Navigation: how the wheel and trackpad move the view.
     fn mouse_prefs(&mut self, ui: &mut egui::Ui) {
         use crate::app::view::WheelMode;
-        theme::section(ui, "Mouse and trackpad");
+        theme::section(ui, "Navigation");
         let options = WheelMode::ALL.map(|m| (m, m.label()));
         if let Some(mode) = theme::segmented(ui, self.wheel.mode, &options) {
             self.wheel.mode = mode;
@@ -1034,38 +1062,38 @@ impl DriftApp {
 pub(crate) enum PrefsPage {
     #[default]
     General,
-    Drawing,
-    Layers,
-    Keyboard,
+    Interface,
+    Editing,
+    Input,
     #[cfg(not(target_arch = "wasm32"))]
-    Updates,
+    Experimental,
 }
 
 impl PrefsPage {
+    /// The pages in the sidebar, in groups as Blender's are: the app, how it looks and works,
+    /// input, and what is still taking shape.
     #[cfg(not(target_arch = "wasm32"))]
-    const ALL: [PrefsPage; 5] = [
-        PrefsPage::General,
-        PrefsPage::Drawing,
-        PrefsPage::Layers,
-        PrefsPage::Keyboard,
-        PrefsPage::Updates,
+    const GROUPS: &[&[PrefsPage]] = &[
+        &[PrefsPage::General],
+        &[PrefsPage::Interface, PrefsPage::Editing],
+        &[PrefsPage::Input],
+        &[PrefsPage::Experimental],
     ];
     #[cfg(target_arch = "wasm32")]
-    const ALL: [PrefsPage; 4] = [
-        PrefsPage::General,
-        PrefsPage::Drawing,
-        PrefsPage::Layers,
-        PrefsPage::Keyboard,
+    const GROUPS: &[&[PrefsPage]] = &[
+        &[PrefsPage::General],
+        &[PrefsPage::Interface, PrefsPage::Editing],
+        &[PrefsPage::Input],
     ];
 
     fn label(self) -> &'static str {
         match self {
             PrefsPage::General => "General",
-            PrefsPage::Drawing => "Drawing aids",
-            PrefsPage::Layers => "Layers",
-            PrefsPage::Keyboard => "Keyboard",
+            PrefsPage::Interface => "Interface",
+            PrefsPage::Editing => "Editing",
+            PrefsPage::Input => "Input",
             #[cfg(not(target_arch = "wasm32"))]
-            PrefsPage::Updates => "Updates & Labs",
+            PrefsPage::Experimental => "Experimental",
         }
     }
 }

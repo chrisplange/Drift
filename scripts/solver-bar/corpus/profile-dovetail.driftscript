@@ -1,7 +1,6 @@
 # A dovetail: a block with a flared tongue, its flanks at a set angle, mirrored about its
 # centre line.
 construction line axis from 0,-5 to 0,45
-vertical axis
 line base from -30,0 to 30,0
 line sider from base.end to 30,20
 line shoulderr from sider.end to 8,20

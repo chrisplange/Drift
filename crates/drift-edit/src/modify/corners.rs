@@ -1256,7 +1256,12 @@ impl Editor {
     /// Before a radius or diameter dimension on a fillet is solved for: put the fillet where
     /// that radius has it (ends along their lines, centre on the bisector), inside the open
     /// transaction. The solve then has nothing to move, where it would otherwise be free to
-    /// swing the lines. Does nothing for other curves, or a radius the lines have no room for.
+    /// swing the lines. Does nothing for other curves, or a radius the lines have no room for,
+    /// or a fillet whose centre more than the fillet holds (#678): a relation on the centre, a
+    /// round concentric or coradial with it, or another curve about the same centre. Moved
+    /// into the corner, its centre would take that geometry along (a concentric arc and the
+    /// lines tangent to it); left where it is, the typed size keeps it there and only the
+    /// fillet's own lines move, by the change.
     pub(crate) fn settle_fillet(&mut self, sized: &Constraint) {
         let (arc, r) = match *sized {
             Constraint::Radius { curve, value } => (curve, value),
@@ -1266,6 +1271,17 @@ impl Editor {
         let Some(f) = self.fillet_at(arc) else {
             return;
         };
+        let centre_held = self.doc.constraints_on(f.center).next().is_some()
+            || self.doc.users_of(f.center).any(|e| e != arc)
+            || self.doc.constraints_on(arc).any(|id| {
+                matches!(
+                    self.doc.constraint(id),
+                    Some(Constraint::Concentric { .. } | Constraint::Coradial { .. })
+                )
+            });
+        if centre_held {
+            return;
+        }
         if let Ok((t1, t2, c, _)) = fillet_geometry(f.corner, f.arms, r, Reach::Short) {
             for (id, at) in [(f.ends[0], t1), (f.ends[1], t2), (f.center, c)] {
                 let _ = self.doc.set_point(id, at);

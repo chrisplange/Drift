@@ -481,6 +481,54 @@ fn a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes() {
     }
 }
 
+/// #377's random census case 5049, pinned (#491): a drag holds the radius of an arc whose
+/// only dragged end is fixed, in the solver as in the editor. Two lines are dragged; the
+/// second ends at the arc's end, which is fixed, so the drag moves none of the arc's points
+/// and the editor holds its radius (`find_held_shapes`). The solver dropped the radius's
+/// keep for any arc with an end in a dragged group, fixed or not, so the radius went
+/// whichever way the solve fell: main shrank it from 8 to 5.7, and #489's steps grew it to
+/// 8.12 and were refused on every frame. SolidWorks keeps an arc's radius through a drag
+/// even with nothing holding it (the owner's test on #491). Every frame goes, at 8.
+#[test]
+fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(0.0, 10.0),
+            p(9.659258262890683, 12.588190451025207),
+            p(7.500000000000002, -2.9903810567665783),
+            p(14.42820323027551, 1.0096189432334213),
+            p(6.700796619962964, 3.0801713040535876),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Line(1, 2),
+            Curve::Line(1, 3),
+            Curve::Arc(4, 5, 3),
+        ],
+        rels: vec![Rel::Vertical(0), Rel::Tangent(2, 3), Rel::Fix(3)],
+    };
+    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+    let ids = [built.curves[0], built.curves[2]];
+    let before = radii(&built);
+    let run = drag(
+        &mut built,
+        &ids,
+        p(12.274087542322695, 11.545516328251997),
+        4,
+    )
+    .unwrap();
+    assert_eq!(run.refused, 0, "a frame was refused");
+    assert!(run.committed);
+    for (was, now) in before.iter().zip(radii(&built)) {
+        assert!(
+            (now - was).abs() <= 1e-6 * was,
+            "the radius went {was} to {now}"
+        );
+    }
+}
+
 /// Row 2 of `docs/solver-audit-references.md` 3.1 (the owner's answer of 2026-11-18 on #362: a
 /// point kept from the pointer only by relations still goes, as near as it can): a point held
 /// on a line whose ends are fixed, dragged off it in 20 frames along a slant. Every frame goes,

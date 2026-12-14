@@ -7,7 +7,6 @@ tangent flanka head
 tangent flankb head
 circle eye r 8 at 0,40
 concentric eye head
-horizontal base
 dim base = 60
 dim r head = 20
 fix base.start

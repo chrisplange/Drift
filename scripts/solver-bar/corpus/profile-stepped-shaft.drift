@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -28,20 +28,20 @@
   ],
   "constraints": [
     {"type":"horizontal","id":"c1","line":"e3"},
-    {"type":"fix","id":"c3","point":"e1","at":[-5.0,0.0]},
-    {"type":"vertical","id":"c4","line":"e12"},
-    {"type":"horizontal","id":"c5","line":"e13"},
-    {"type":"vertical","id":"c6","line":"e14"},
-    {"type":"horizontal","id":"c7","line":"e15"},
-    {"type":"vertical","id":"c8","line":"e16"},
-    {"type":"horizontal","id":"c9","line":"e17"},
-    {"type":"vertical","id":"c10","line":"e18"},
-    {"type":"point_on_curve","id":"c11","point":"e4","curve":"e3"},
-    {"type":"point_on_curve","id":"c12","point":"e11","curve":"e3"},
-    {"type":"collinear","id":"c20","a":"e13","b":"e17"},
-    {"type":"equal","id":"c21","a":"e13","b":"e17"},
-    {"type":"distance","id":"c22","a":"e7","b":"e8","value":60.0,"label":[-0.0,10.4],"paper_label":[-0.0,10.4]},
-    {"type":"distance","id":"c23","a":"e4","b":"e5","value":10.0,"label":[-10.4,0.0],"paper_label":[-10.4,0.0]}
+    {"type":"fix","id":"c2","point":"e1","at":[-5.0,0.0]},
+    {"type":"vertical","id":"c3","line":"e12"},
+    {"type":"horizontal","id":"c4","line":"e13"},
+    {"type":"vertical","id":"c5","line":"e14"},
+    {"type":"horizontal","id":"c6","line":"e15"},
+    {"type":"vertical","id":"c7","line":"e16"},
+    {"type":"horizontal","id":"c8","line":"e17"},
+    {"type":"vertical","id":"c9","line":"e18"},
+    {"type":"point_on_curve","id":"c10","point":"e4","curve":"e3"},
+    {"type":"point_on_curve","id":"c11","point":"e11","curve":"e3"},
+    {"type":"collinear","id":"c12","a":"e13","b":"e17"},
+    {"type":"equal","id":"c13","a":"e13","b":"e17"},
+    {"type":"distance","id":"c14","a":"e7","b":"e8","value":60.0,"label":[-0.0,10.4],"paper_label":[-0.0,10.4]},
+    {"type":"distance","id":"c15","a":"e4","b":"e5","value":10.0,"label":[-10.4,0.0],"paper_label":[-10.4,0.0]}
   ],
   "figures": [
     {"id":"d1","curves":["e3"]},

@@ -2,8 +2,6 @@
 rect plate about 100 x 100 centred at 0,0
 construction line vaxis from 0,-60 to 0,60
 construction line haxis from -60,0 to 60,0
-vertical vaxis
-horizontal haxis
 midpoint vaxis.start of plate.south
 midpoint haxis.start of plate.west
 circle bore r 18 at 0,0

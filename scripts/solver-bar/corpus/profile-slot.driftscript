@@ -8,6 +8,5 @@ tangent lower enda
 tangent lower endb
 tangent upper enda
 tangent upper endb
-equal enda endb
 dim r enda = 10
 dim enda.center to endb.center = 60

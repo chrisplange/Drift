@@ -8,10 +8,6 @@ arc cse centre 70,10 from south.end to east.start
 arc cne centre 70,40 from east.end to north.start
 arc cnw centre 10,40 from north.end to west.start
 arc csw centre 10,10 from west.end to south.start
-horizontal south
-vertical east
-horizontal north
-vertical west
 tangent south cse
 tangent east cse
 tangent east cne

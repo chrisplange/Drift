@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -79,7 +79,7 @@
     {"type":"perpendicular","id":"c32","a":"e40","b":"e6"},
     {"type":"distance","id":"c33","a":"e31","b":"e33","value":1200.0,"label":[0.0,-500.0],"paper_label":[0.0,-500.0]},
     {"type":"equal","id":"c34","a":"e41","b":"e42"},
-    {"type":"fix","id":"c37","point":"e4","at":[0.0,100.0]}
+    {"type":"fix","id":"c35","point":"e4","at":[0.0,100.0]}
   ],
   "figures": [
     {"id":"d1","curves":["e3"]},

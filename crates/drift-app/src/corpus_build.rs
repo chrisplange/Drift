@@ -128,6 +128,16 @@ fn raw_constraint(
     })
 }
 
+/// Script lines the build skips as already implied that aren't (#592's check): a script
+/// starting with this text, the line, and why. Each must still be skipped, so one fixed is
+/// taken off.
+const KNOWN_SKIPS: [(&str, u64, &str); 1] = [(
+    "# A scissor lift stage",
+    11,
+    "`fix bara.start` pins the stage's slide along the floor, but the analysis reads the pin's \
+     x as dependent once the point is on the fixed floor line (dof stays 2): not #593's cause",
+)];
+
 /// Build one sketch from its script: the drawing, as saved.
 fn build(script: &str) -> Result<(String, Session), String> {
     let mut s = Session::new();
@@ -136,6 +146,26 @@ fn build(script: &str) -> Result<(String, Session), String> {
         return Err(out.json["error"]
             .as_str()
             .map_or_else(|| out.json.to_string(), str::to_owned));
+    }
+    // Every relation and fix the script states is in the drawing: one the build skips as
+    // already implied is a script that says what the drawing doesn't hold (#592). (Save the
+    // known ones, which must still be skipped: see [`KNOWN_SKIPS`].)
+    let skipped: Vec<u64> = out.json["skipped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["line"].as_u64())
+        .collect();
+    let known: Vec<u64> = KNOWN_SKIPS
+        .iter()
+        .filter(|(text, ..)| script.starts_with(text))
+        .map(|&(_, line, _)| line)
+        .collect();
+    if skipped != known {
+        return Err(format!(
+            "lines skipped as already implied: {} (known: {known:?})",
+            out.json["skipped"]
+        ));
     }
     let mut names: BTreeMap<String, String> = out.json["names"]
         .as_object()

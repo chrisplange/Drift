@@ -463,11 +463,18 @@ impl Editor {
     }
 
     /// What stays put when a size is typed for constraint `c` (#348, as for a relation
-    /// since #333): the [active](Self::active) element if `c` names it; else the line of a
-    /// point-to-line distance (the reference: the point moves); else the first element `c`
-    /// names (a distance's first point, so a line's start; an angle's first line). Whether
-    /// it can stay is [`kept_entity`](Self::kept_entity)'s to say.
+    /// since #333): a round's centre for its radius or diameter (#678: the round grows or
+    /// shrinks about it, and what is tangent to it moves by the change alone, as in
+    /// SolidWorks, Onshape and Fusion); else the [active](Self::active) element if `c` names
+    /// it; else the line of a point-to-line distance (the reference: the point moves); else
+    /// the first element `c` names (a distance's first point, so a line's start; an angle's
+    /// first line). Whether it can stay is [`kept_entity`](Self::kept_entity)'s to say.
     pub(super) fn typed_keep(&self, c: &Constraint) -> Option<EntityId> {
+        if let Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } = *c
+            && let Some(centre) = self.centre_of(curve)
+        {
+            return Some(centre);
+        }
         if let Some(active) = self.active()
             && c.entities().any(|e| e == active)
         {
@@ -563,7 +570,9 @@ impl Editor {
         named: &HashSet<EntityId>,
         before: &SolveReport,
     ) -> Option<EntityId> {
-        let keep = keep.filter(|k| named.contains(k))?;
+        let keep = keep.filter(|k| {
+            named.contains(k) || named.iter().any(|e| self.centre_of(*e) == Some(*k))
+        })?;
         let lowered = self
             .lowering()
             .is_some_and(|l| ids.iter().any(|id| l.of.contains_key(id)));
@@ -574,6 +583,14 @@ impl Editor {
             )
         };
         (!lowered && named.iter().any(|e| *e != keep && free(e))).then_some(keep)
+    }
+
+    /// The centre of an arc or a circle.
+    fn centre_of(&self, round: EntityId) -> Option<EntityId> {
+        match self.doc.get(round)?.kind {
+            EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        }
     }
 
     /// The solver parameters of entities: their defining points' coordinates and, for

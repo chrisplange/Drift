@@ -514,7 +514,7 @@ fn analyze_parts(
             .enumerate()
             .map(|(c, g)| (*g, c))
             .collect();
-        let (_, jac) = crate::evaluate(sys, &comp.rows, &values, &col_of);
+        let jac = crate::rank_rows(sys, &comp.rows, &values, &col_of);
         let (rank, movable) = crate::sparse_rank(&jac, n);
         if let Some(rep) = comp.unknowns.first().and_then(|g| group_cluster[*g]) {
             let p = entry(&mut parts, rep);

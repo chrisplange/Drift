@@ -704,6 +704,7 @@ pub fn label_spot(ed: &Editor, t: &TempDim, out: f64) -> Option<DVec2> {
 mod tests {
     use super::*;
     use drift_core::Document;
+    use std::collections::HashMap;
 
     /// Two walls 100 apart (y = 0 and y = 100), 400 long, and a third further up.
     fn walls() -> (Editor, [EntityId; 3]) {
@@ -1040,8 +1041,176 @@ mod tests {
         assert!(matches!(dim.moves, TempMove::Size { .. }));
         for r in [3000.0, 3500.0] {
             ed.set_temp_dim(&dim, r).unwrap();
-            assert!((drift_solver::radius_of(&ed.doc, second).unwrap() - r).abs() < 1e-6);
+            // (To the solver's bar: a billionth of the sketch, here about 5e-6 mm.)
+            assert!((drift_solver::radius_of(&ed.doc, second).unwrap() - r).abs() < 1e-8 * r);
             assert!(ed.analysis().conflicts.is_empty());
+        }
+    }
+
+    /// #678: a radius typed in an under-defined sketch moves only what it must, as in
+    /// SolidWorks, Onshape and Fusion. In #673's setup (two level lines, concentric arcs
+    /// tangent to them, plumb lines tangent at the arcs' far ends; nothing fixed), the outer
+    /// arc's centre stays where it is, the lines tangent to it move by the radius's change
+    /// alone (the level one up or down, the plumb one sideways), and nothing else moves.
+    /// Before, the solve shared the change over everything free: the centre moved and the
+    /// tangent lines shifted about 120 mm. Typed in the temporary dimension and in the
+    /// Inspector alike.
+    #[test]
+    fn a_typed_radius_keeps_the_centre_and_moves_the_tangent_lines_by_the_change() {
+        for inspector in [false, true] {
+            for wanted in [3000.0, 3500.0] {
+                let (mut ed, low, high, first, second) = concentric_between_parallels(DVec2::ZERO);
+                let was: HashMap<EntityId, DVec2> = ed
+                    .doc
+                    .iter()
+                    .filter(|(_, e)| e.kind.is_point())
+                    .map(|(id, _)| (id, ed.doc.point(id).unwrap()))
+                    .collect();
+                let r0 = drift_solver::radius_of(&ed.doc, second).unwrap();
+                let change = wanted - r0;
+                ed.selection = [second].into();
+                if inspector {
+                    ed.set_size(
+                        Constraint::Radius {
+                            curve: second,
+                            value: wanted,
+                        },
+                        &format!("{wanted}"),
+                    )
+                    .unwrap();
+                } else {
+                    let dim = ed.temp_dims()[0];
+                    assert!(matches!(dim.moves, TempMove::Size { .. }));
+                    ed.set_temp_dim(&dim, wanted).unwrap();
+                }
+                let how = if inspector { "inspector" } else { "temporary" };
+                let r = drift_solver::radius_of(&ed.doc, second).unwrap();
+                // (To the solver's bar, about 5e-6 mm here; and every move to a tenth of a µm.)
+                assert!(
+                    (r - wanted).abs() < 1e-8 * wanted,
+                    "{how} {wanted}: radius {r}"
+                );
+                assert!(ed.analysis().conflicts.is_empty());
+                let moved = |p: EntityId| ed.doc.point(p).unwrap() - was[&p];
+                let Some(EntityKind::Arc { center, start, end }) =
+                    ed.doc.get(second).map(|e| e.kind)
+                else {
+                    unreachable!()
+                };
+                assert!(
+                    moved(center).length() < 1e-4,
+                    "{how} {wanted}: the centre moved {}",
+                    moved(center)
+                );
+                // The level line tangent at the arc's start goes down by the change, the
+                // plumb one at its end out by it.
+                let Some(EntityKind::Line { a: h0, b: h1 }) = ed.doc.get(high).map(|e| e.kind)
+                else {
+                    unreachable!()
+                };
+                for p in [start, h0, h1] {
+                    assert!(
+                        moved(p).distance(DVec2::new(0.0, -change)) < 1e-4,
+                        "{how} {wanted}: {p} moved {}",
+                        moved(p)
+                    );
+                }
+                let up2 = ed
+                    .doc
+                    .iter()
+                    .find_map(|(id, e)| match e.kind {
+                        EntityKind::Line { a, b } if a == end => Some((id, b)),
+                        _ => None,
+                    })
+                    .unwrap();
+                for p in [end, up2.1] {
+                    assert!(
+                        moved(p).distance(DVec2::new(change, 0.0)) < 1e-4,
+                        "{how} {wanted}: {p} moved {}",
+                        moved(p)
+                    );
+                }
+                // Nothing else moves: the level line below, the inner arc and its plumb line.
+                let others = ed.doc.defining_points([low, first]);
+                let rest: Vec<EntityId> = was
+                    .keys()
+                    .copied()
+                    .filter(|p| ![center, start, end, h0, h1, up2.1].contains(p))
+                    .collect();
+                assert!(others.iter().all(|p| rest.contains(p)));
+                for p in rest {
+                    assert!(
+                        moved(p).length() < 1e-4,
+                        "{how} {wanted}: {p} moved {}",
+                        moved(p)
+                    );
+                }
+            }
+        }
+    }
+
+    /// #678: a radius that can be met only by moving the centre still is. With the far ends
+    /// of the two lines tangent to the outer arc fixed, the lines stay where they are (each
+    /// is held level or plumb by its parallel), so the arc can't shrink about its centre:
+    /// the centre moves into the corner the lines make, to (214, 4339) for 3000, the radius
+    /// is met, and the fixed ends don't move.
+    #[test]
+    fn a_typed_radius_that_needs_the_centre_moved_still_is_met() {
+        for inspector in [false, true] {
+            let (mut ed, _, high, _, second) = concentric_between_parallels(DVec2::ZERO);
+            let Some(EntityKind::Arc { center, end, .. }) = ed.doc.get(second).map(|e| e.kind)
+            else {
+                unreachable!()
+            };
+            let up2 = ed
+                .doc
+                .iter()
+                .find_map(|(id, e)| match e.kind {
+                    EntityKind::Line { a, .. } if a == end => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            let far = |line: EntityId| match ed.doc.get(line).map(|e| e.kind) {
+                Some(EntityKind::Line { b, .. }) => b,
+                _ => unreachable!(),
+            };
+            let fixed = [far(high), far(up2)];
+            ed.doc.begin();
+            for &point in &fixed {
+                let at = ed.doc.point(point).unwrap();
+                ed.doc
+                    .add_constraint(Constraint::Fix { point, at })
+                    .unwrap();
+            }
+            ed.commit("Fix");
+            let was: Vec<DVec2> = fixed.iter().map(|p| ed.doc.point(*p).unwrap()).collect();
+            let c0 = ed.doc.point(center).unwrap();
+            ed.selection = [second].into();
+            let wanted = 3000.0;
+            if inspector {
+                ed.set_size(
+                    Constraint::Radius {
+                        curve: second,
+                        value: wanted,
+                    },
+                    &format!("{wanted}"),
+                )
+                .unwrap();
+            } else {
+                let dim = ed.temp_dims()[0];
+                ed.set_temp_dim(&dim, wanted).unwrap();
+            }
+            let r = drift_solver::radius_of(&ed.doc, second).unwrap();
+            assert!((r - wanted).abs() < 1e-8 * wanted, "radius {r}");
+            let c1 = ed.doc.point(center).unwrap();
+            assert!(c0 != c1);
+            assert!(
+                c1.distance(DVec2::new(214.0, 4339.0)) < 1e-4,
+                "the centre went to {c1}"
+            );
+            for (p, at) in fixed.iter().zip(was) {
+                assert_eq!(ed.doc.point(*p).unwrap(), at);
+            }
         }
     }
 }

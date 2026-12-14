@@ -2658,3 +2658,86 @@ fn an_analysis_still_names_a_relation_well_over_its_bar() {
         }
     }
 }
+
+/// The corpus L section (`profile-l-angle`, #593): six sides drawn level and plumb (each held
+/// so), the legs' ends equal, the long leg 80 and its corner fixed. Two freedoms are left,
+/// the short leg's length and the thickness, and the inner corner e4 moves with both.
+fn l_section(doc: &mut Document) -> [EntityId; 6] {
+    let corners = [
+        v(0.0, 0.0),
+        v(60.0, 0.0),
+        v(60.0, 8.0),
+        v(8.0, 8.0),
+        v(8.0, 80.0),
+        v(0.0, 80.0),
+    ];
+    let p = corners.map(|c| doc.add_point(c));
+    let l = [0, 1, 2, 3, 4, 5].map(|i| doc.add_line(p[i], p[(i + 1) % 6]).unwrap());
+    for (i, line) in l.iter().enumerate() {
+        let c = if i % 2 == 0 {
+            Constraint::Horizontal { line: *line }
+        } else {
+            Constraint::Vertical { line: *line }
+        };
+        doc.add_constraint(c).unwrap();
+    }
+    for c in [
+        Constraint::Equal { a: l[1], b: l[4] },
+        Constraint::Distance {
+            a: p[5],
+            b: p[0],
+            value: 80.0,
+        },
+        Constraint::Fix {
+            point: p[0],
+            at: v(0.0, 0.0),
+        },
+    ] {
+        doc.add_constraint(c).unwrap();
+    }
+    l
+}
+
+/// #593: a square between a line held level and one held plumb holds nothing new. Its row,
+/// summed over each line's merged ends, is round-off; the rank analysis scaled it up to an
+/// equation of its own, so each such square took a freedom the sketch still had (the L read
+/// 1 freedom, not 2, with the inner corner fully defined though a solve moves it), and a
+/// relation or fix added after them was refused as implied (#592). Now each is dependent
+/// and takes nothing, whole and cached alike.
+#[test]
+fn a_square_between_level_and_plumb_lines_takes_no_freedom() {
+    let mut doc = Document::new();
+    let l = l_section(&mut doc);
+    let inner = EntityId(4);
+    assert_eq!(doc.point(inner).unwrap(), v(8.0, 8.0));
+    let base = analyze(&doc);
+    assert_eq!(base.dof, Some(2));
+    assert_eq!(base.dependent_equations, 0);
+    assert_eq!(base.definitions.get(&inner), Some(&Definition::Under));
+    for (k, (a, b)) in [(l[0], l[1]), (l[1], l[2]), (l[2], l[3]), (l[3], l[4])]
+        .into_iter()
+        .enumerate()
+    {
+        doc.add_constraint(Constraint::Perpendicular { a, b })
+            .unwrap();
+        for report in [
+            analyze(&doc),
+            analyze_cached(&doc, None, &mut AnalysisCache::default()).clone(),
+        ] {
+            assert_eq!(report.dof, Some(2), "{} squares", k + 1);
+            assert_eq!(report.dependent_equations, k + 1, "{} squares", k + 1);
+            assert_eq!(report.definitions.get(&inner), Some(&Definition::Under));
+        }
+    }
+    // And the inner corner does move: a thicker section (the short leg's end, from 8 to 10)
+    // moves it out along both legs.
+    doc.add_constraint(Constraint::Distance {
+        a: EntityId(2),
+        b: EntityId(3),
+        value: 10.0,
+    })
+    .unwrap();
+    assert!(solved(&mut doc).converged);
+    let moved = doc.point(inner).unwrap();
+    assert!(moved.distance(v(10.0, 10.0)) < 1e-9, "{moved}");
+}

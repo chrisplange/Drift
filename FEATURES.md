@@ -72,7 +72,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Metric and imperial units. `crates/drift-core/src/units.rs`
 - Options: saved variants (values only or whole sketch). `crates/drift-core/src/params.rs`
 - Curvature combs. `crates/drift-app/src/commands.rs`
-- Solves ease into place (typed values, new relations, undo, redo) over 120 ms; display only, never while dragging; Preferences → General → Animate solves (on by default), and reduced motion in the browser turns it off. `crates/drift-app/src/motion.rs`
+- Solves ease into place (typed values, new relations, undo, redo) over 120 ms; display only, never while dragging; Preferences → Interface → Animate solves (on by default), and reduced motion in the browser turns it off. `crates/drift-app/src/motion.rs`
 
 ## Walls and openings
 - Wall tool with thickness. `crates/drift-edit/src/tools/wall.rs`
@@ -155,7 +155,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## UI
 - Command palette with CAD aliases (LINE, TRIM, HATCH…). `crates/drift-app/src/app/palette.rs`
-- Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, Illustrator-style, your own): Preferences → Keyboard. `crates/drift-app/src/keymap.rs`
+- Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, Illustrator-style, your own): Preferences → Input. `crates/drift-app/src/keymap.rs`
 - Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; reset layout. `crates/drift-app/src/app/dock_ui.rs`
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`
 - Colour picker: preview, hex, HSL / RGB / OKLCH sliders with typed numbers, an eyedropper for anything in the window, and swatch groups (this drawing, recent, Tailwind, Material, Apple, RAL Classic, AutoCAD colour index, Drift's own palettes, the user's own groups kept in settings), always led by the unset swatch (Ink, By layer, Match stroke). `crates/drift-app/src/colour/picker.rs`

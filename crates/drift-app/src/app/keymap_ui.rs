@@ -1,4 +1,4 @@
-//! Preferences → Keyboard (#499): every command's keys, to search, change, add, remove and
+//! Preferences → Input → Keyboard shortcuts (#499): every command's keys, to search, change, add, remove and
 //! reset, and the presets (Drift default, AutoCAD-style and the user's own).
 //!
 //! A key cap is clicked to change that key, + adds one; the next key pressed is taken (Esc
@@ -114,10 +114,10 @@ impl DriftApp {
             }
         }
 
-        theme::section(ui, "Preset");
+        theme::section(ui, "Keyboard preset");
         self.preset_row(ui, &mut page);
 
-        theme::section(ui, "Shortcuts");
+        theme::section(ui, "Keyboard shortcuts");
         ui.horizontal(|ui| {
             let width = ui.available_width() - 130.0;
             theme::search_field(ui, &mut page.search, "Search commands or keys", width);

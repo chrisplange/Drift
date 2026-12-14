@@ -1,5 +1,5 @@
 //! Updates (native only): the check at start and from Help → Check for updates…, the notice
-//! that offers a newer release, and Preferences → Updates.
+//! that offers a newer release, and Preferences → General → Updates.
 //!
 //! The network runs on a worker thread; it reports over a channel that each frame reads, so
 //! nothing here waits on it. A failure is only a status message.
@@ -458,7 +458,7 @@ impl DriftApp {
         }
     }
 
-    /// Preferences → Updates.
+    /// Preferences → General → Updates.
     pub(crate) fn updates_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Updates");
         crate::theme::checkbox(

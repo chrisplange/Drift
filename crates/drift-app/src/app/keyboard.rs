@@ -156,7 +156,7 @@ impl DriftApp {
             let now = ctx.input(|i| i.time);
             self.placing_type_stepped(now);
         }
-        // Preferences → G picks a base point first: the grab goes straight to B's base-point
+        // Preferences → Editing → G picks a base point first: the grab goes straight to B's base-point
         // pick (#532).
         if g_claimed && self.g_base_point {
             self.tool_modal_key(ToolKey::B);

@@ -145,9 +145,9 @@ const KEY_DIRTY: &str = "drift.dirty";
 const KEY_RECENT: &str = "drift.recent";
 /// Which dark look (Midnight or Obsidian) is chosen.
 const KEY_DARK_LOOK: &str = "drift.dark_look";
-/// Preferences → General → Animate solves ("1" or "0").
+/// Preferences → Interface → Animate solves ("1" or "0").
 const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
-/// Preferences → General → G picks a base point first ("1" or "0").
+/// Preferences → Editing → G picks a base point first ("1" or "0").
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
 /// How many recent files are remembered.
 const MAX_RECENT: usize = 10;
@@ -664,10 +664,10 @@ pub struct DriftApp {
     /// About → Licences: the third-party notices.
     show_licences: bool,
     show_settings: bool,
-    /// Preferences → General → Animate solves: geometry a solve moves eases into place
+    /// Preferences → Interface → Animate solves: geometry a solve moves eases into place
     /// (#514). Kept with the app's settings, not in drawings.
     animate_solves: bool,
-    /// Preferences → General → G picks a base point first: G starts the B base-point move
+    /// Preferences → Editing → G picks a base point first: G starts the B base-point move
     /// (pick a base point, then the destination) instead of the free grab (#532).
     g_base_point: bool,
     /// The solves easing into place on the canvas.
@@ -1438,7 +1438,7 @@ impl eframe::App for DriftApp {
         self.floating_panels(&ctx);
         self.pattern_browser_floating(&ctx);
         self.dock_drag(&ctx);
-        // A new pick: its layer shown, or made current (Preferences → Layers).
+        // A new pick: its layer shown, or made current (Preferences → Editing).
         self.follow_pick(now);
 
         self.dialogs(&ctx);
@@ -1508,7 +1508,7 @@ impl eframe::App for DriftApp {
 }
 
 impl DriftApp {
-    /// Preferences → General → Animate solves, as saved with the app's settings.
+    /// Preferences → Interface → Animate solves, as saved with the app's settings.
     fn load_motion_pref(&mut self, storage: &dyn eframe::Storage) {
         if let Some(on) = storage.get_string(KEY_ANIMATE_SOLVES) {
             self.animate_solves = on != "0";

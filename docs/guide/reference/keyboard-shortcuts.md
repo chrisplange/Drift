@@ -3,7 +3,7 @@
 Press ? in Drift (or **Help → Keyboard shortcuts**) for this list, with a filter. On a Mac,
 use Cmd for Ctrl and Option for Alt.
 
-These are Drift's default keys. Change any of them in **Preferences → Keyboard**: click a
+These are Drift's default keys. Change any of them in **Preferences → Input**: click a
 key to change it, + to add one, and pick a preset:
 
 - **Drift default**

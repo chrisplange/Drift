@@ -1,4 +1,4 @@
-//! The update notice, its buttons, and Preferences → Updates. No network: the worker's
+//! The update notice, its buttons, and Preferences → General → Updates. No network: the worker's
 //! messages are handed to the app directly, and nothing is installed.
 
 use egui_kittest::kittest::Queryable as _;
@@ -179,7 +179,13 @@ fn preferences_have_an_updates_section() {
     h.state_mut().show_settings = true;
     h.run();
     h.run();
-    h.get_by_label("Updates & Labs").click();
+    // (Its page opened directly.)
+    h.ctx.data_mut(|d| {
+        d.insert_temp(
+            eframe::egui::Id::new("preferences_page"),
+            crate::app::start_ui::PrefsPage::General,
+        )
+    });
     h.run();
     h.run();
     assert!(

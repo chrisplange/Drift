@@ -91,7 +91,7 @@ impl Crosshair {
 }
 
 impl DriftApp {
-    /// Preferences → Cursor.
+    /// Preferences → Interface → Crosshair.
     pub(crate) fn crosshair_prefs(&mut self, ui: &mut egui::Ui) {
         let x = &mut self.crosshair;
         theme::row(ui, "Size", |ui| {

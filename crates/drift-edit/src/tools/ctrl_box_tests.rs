@@ -628,3 +628,60 @@ fn a_walls_grips_go_with_it_with_points_alone() {
     sweep(&mut ed, v(-50.0, -50.0), v(50.0, 50.0), false, CTRL);
     assert!(ed.selection.is_empty());
 }
+
+/// A box takes nothing on a locked or hidden layer: no curve, shape or fill, block copy or
+/// text, and no such member of a group whose other members it takes.
+#[test]
+fn a_box_takes_nothing_on_a_locked_or_hidden_layer() {
+    for (locked, crossing) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut ed, [(sides, fill), (other, _)]) = two_shapes();
+        // The second shape becomes a block copy.
+        ed.selection = other.iter().copied().collect();
+        let copy = ed.make_block("Plate").unwrap();
+        ed.selection.clear();
+        ed.selected_instances.clear();
+        ed.doc.begin();
+        let text = ed.doc.add_text(SketchText::new("NOTE", v(0.0, 30.0), 5.0));
+        let ends = [(0.0, 50.0), (20.0, 50.0), (0.0, 60.0), (20.0, 60.0)]
+            .map(|(x, y)| ed.doc.add_point(v(x, y)));
+        let open = ed.doc.add_line(ends[0], ends[1]).unwrap();
+        let shut = ed.doc.add_line(ends[2], ends[3]).unwrap();
+        ed.commit("More");
+        ed.selection = [open, shut].into();
+        ed.make_group().unwrap();
+        ed.selection.clear();
+        let layer = ed.add_layer("Off limits");
+        let what = crate::editor::LayerMove {
+            entities: sides.iter().copied().chain([shut]).collect(),
+            fills: [fill].into(),
+            instances: [copy].into(),
+            texts: [text].into(),
+        };
+        ed.put_on_layer(layer, &what).unwrap();
+        let mut l = ed.doc.layer(layer).cloned().unwrap();
+        if locked {
+            l.locked = true;
+        } else {
+            l.visible = false;
+        }
+        ed.update_layer(layer, l);
+        let off: BTreeSet<EntityId> = ed
+            .doc
+            .iter()
+            .filter(|(_, e)| e.layer == layer)
+            .map(|(id, _)| id)
+            .collect();
+
+        sweep(&mut ed, v(-5.0, -5.0), v(60.0, 70.0), crossing, PLAIN);
+        let case = format!("locked {locked}, crossing {crossing}");
+        let taken: Vec<_> = ed.selection.intersection(&off).collect();
+        assert!(taken.is_empty(), "{case}: curves {taken:?}");
+        assert!(!ed.selected_fills.contains(&fill), "{case}: the fill");
+        assert!(!ed.selected_instances.contains(&copy), "{case}: the copy");
+        assert!(!ed.selected_texts.contains(&text), "{case}: the text");
+        assert!(
+            ed.selection.contains(&open),
+            "{case}: the open member is taken"
+        );
+    }
+}

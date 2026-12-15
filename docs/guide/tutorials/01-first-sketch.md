@@ -99,7 +99,8 @@ and a small **+** marks it. Then move away: a dashed guide appears when the poin
 with it or straight above or below it. A point you click on while drawing is marked at once,
 and the start of the chain you're drawing always counts. Up to five points are marked; rest on
 a **+** again to drop it. They all go when you finish, cancel or change tools. These guides add
-no relation.
+no relation. Where a guide, or the line you're drawing level or plumb,
+meets a curve, another guide or an angle step, the point goes exactly there.
 
 Lines drawn nearly horizontal or vertical snap straight and get the relation. That holds when
 a line ends on a snapped point too: close a loop on its start point with a level side and the

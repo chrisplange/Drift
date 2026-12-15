@@ -211,63 +211,25 @@ impl DriftApp {
             {
                 pointer.snap = Some(again);
             }
-            // Inference lines apply unless an exact snap decides the position; with grid
-            // snapping they start from the grid point, so both coordinates stay on the grid.
-            // None starts from where something moving with the drag is, or started (#498).
-            if pointer.exact_snap().is_none() {
-                let from = pointer
-                    .snap
-                    .map_or_else(|| self.tool.guided_point(raw), |grid| grid.at);
-                let tol = pointer.tolerance;
-                pointer.guide = self.inference(from, tol, |q, entity| {
-                    entity.is_some_and(|id| tool.snap_excludes(ed, id))
-                        || tool.guide_excludes(ed, q, tol * 1e-3)
-                });
+            // The points guides start from: none that something moving with the drag is at, or
+            // was (#498).
+            let tol = pointer.tolerance * 1e-3;
+            let sources = self.drawing.guide_sources.iter();
+            let drawn = tool.guide_points(ed).into_iter().flatten();
+            let from = sources
+                .filter(|s| !s.entity.is_some_and(|id| tool.snap_excludes(ed, id)))
+                .map(|s| s.at)
+                .chain(drawn)
+                .filter(|q| !tool.guide_excludes(ed, *q, tol));
+            for (slot, q) in pointer.sources.iter_mut().zip(from) {
+                *slot = Some(q);
             }
-        }
-        if snap {
+            pointer.held = self.drawing.view.pointer.and_then(|p| p.guide);
+            drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
+        } else if snap {
             self.tool.refine_pointer(&mut pointer);
         }
         pointer
-    }
-
-    /// Align `at` horizontally / vertically with the guide sources and the points of what is
-    /// being drawn, passing over those `skip` names. Of two as near, the one used last, and
-    /// what is being drawn, come first.
-    pub(crate) fn inference(
-        &self,
-        at: DVec2,
-        tol: f64,
-        skip: impl Fn(DVec2, Option<drift_core::EntityId>) -> bool,
-    ) -> Option<Guide> {
-        let mut x_ref: Option<(f64, DVec2)> = None;
-        let mut y_ref: Option<(f64, DVec2)> = None;
-        let sources = self.drawing.guide_sources.iter().map(|s| (s.at, s.entity));
-        let drawn = self.tool.guide_points(&self.drawing.editor);
-        let drawn = drawn.into_iter().flatten().map(|q| (q, None));
-        for (q, entity) in sources.chain(drawn) {
-            if (at - q).length() <= tol || skip(q, entity) {
-                continue;
-            }
-            let (dx, dy) = ((at.x - q.x).abs(), (at.y - q.y).abs());
-            if dx <= tol && x_ref.is_none_or(|(d, _)| dx <= d) {
-                x_ref = Some((dx, q));
-            }
-            if dy <= tol && y_ref.is_none_or(|(d, _)| dy <= d) {
-                y_ref = Some((dy, q));
-            }
-        }
-        if x_ref.is_none() && y_ref.is_none() {
-            return None;
-        }
-        Some(Guide {
-            at: DVec2::new(
-                x_ref.map_or(at.x, |(_, q)| q.x),
-                y_ref.map_or(at.y, |(_, q)| q.y),
-            ),
-            kind: GuideKind::Aligned,
-            from: [x_ref.map(|r| r.1), y_ref.map(|r| r.1)],
-        })
     }
 
     /// The canvas as it was last laid out.
@@ -2481,7 +2443,10 @@ impl DriftApp {
         {
             let at = map.to_screen(guide.at);
             let stroke = egui::Stroke::new(1.0, colors.preview.gamma_multiply(0.8));
-            if p.exact_snap().is_none() {
+            // (Where it crosses a curve, the guide decides too.)
+            if p.exact_snap()
+                .is_none_or(|s| s.kind == drift_geom::SnapKind::OnCurve)
+            {
                 for from in guide.from.iter().flatten() {
                     crate::overlay::dashed(painter, &[map.to_screen(*from), at], stroke, 4.0, 3.0);
                 }
@@ -2491,7 +2456,7 @@ impl DriftApp {
                 GuideKind::Vertical => Some(GlyphKind::Vertical),
                 GuideKind::Perpendicular(_) => Some(GlyphKind::Perpendicular),
                 GuideKind::Tangent(_) => Some(GlyphKind::Tangent),
-                GuideKind::Aligned => None,
+                GuideKind::Aligned | GuideKind::Direction => None,
             };
             if let Some(kind) = kind.filter(|_| self.drawing.editor.prefs.auto_relations) {
                 annotations::paint_auto_relation(
@@ -2916,7 +2881,7 @@ fn relation_name(kind: GuideKind) -> Option<&'static str> {
         GuideKind::Vertical => Some("Vertical"),
         GuideKind::Perpendicular(_) => Some("Perpendicular"),
         GuideKind::Tangent(_) => Some("Tangent"),
-        GuideKind::Aligned => None,
+        GuideKind::Aligned | GuideKind::Direction => None,
     }
 }
 

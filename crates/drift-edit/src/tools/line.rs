@@ -296,23 +296,34 @@ pub(super) fn follow_guides(from: DVec2, guides: &[(GuideKind, DVec2)], p: &mut 
             continue;
         }
         let along = d.dot(dir);
-        let off = (d - dir * along).length();
+        // (Last frame's guide holds a little further.)
+        let held = p
+            .held
+            .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
+        let off = (d - dir * along).length() / if held { drift_geom::SNAP_HOLD } else { 1.0 };
         let level = dir.x.abs() <= 1e-12 || dir.y.abs() <= 1e-12;
         if along.abs() <= tol || off > tol || (level && matches!(kind, GuideKind::Perpendicular(_)))
         {
             continue;
         }
         if best.is_none_or(|(o, ..)| off < o) {
-            best = Some((off, from + dir * along, kind));
+            best = Some((off, dir * along, kind));
         }
     }
-    let Some((_, at, kind)) = best else {
+    let Some((_, along, kind)) = best else {
         return false;
     };
+    // As long as the snap says, else a source it comes level or plumb with.
+    let source = match snapped {
+        None => along
+            .try_normalize()
+            .and_then(|u| crate::guides::along_to_source(p, from, u, along.length())),
+        Some(_) => None,
+    };
     p.guide = Some(Guide {
-        at: snapped.map_or(at, |s| s.at),
+        at: snapped.map_or(source.map_or(from + along, |(at, _)| at), |s| s.at),
         kind,
-        from: [Some(from), None],
+        from: [Some(from), source.map(|(_, q)| q)],
     });
     true
 }
@@ -336,13 +347,13 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
         // sets how far along it goes (shown with a guide line from the target); it is only
         // reused if it lies exactly on the axis.
         let u = axis.dir();
-        let target = p.pos();
-        let at = from + u * (target - from).dot(u);
-        // With no snap on geometry, an alignment guide across the axis sets it, and shows.
+        // With no snap on geometry, a source it is level or plumb with sets it, and shows.
         let across = match p.exact_snap() {
-            None => p.guide.and_then(|g| g.across(axis)),
+            None => beside(axis, from, p),
             Some(_) => None,
         };
+        let target = across.or(p.snap.map(|s| s.at)).unwrap_or(p.raw);
+        let at = from + u * (target - from).dot(u);
         let reference = p.snap.filter(|s| s.at != at);
         if reference.is_some() {
             // Marked on the canvas with where the click lands (#200).
@@ -388,33 +399,56 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
         }
         let degrees = (d.y.atan2(d.x).to_degrees() / step).round() * step;
         let u = exact_rotor(degrees);
+        // Where it comes level or plumb with a source, it stops there.
+        let source = crate::guides::along_to_source(p, from, u, (p.raw - from).dot(u));
         p.guide = Some(Guide {
-            at: from + u * d.dot(u).max(0.0),
-            kind: relation_for_angle(degrees).unwrap_or(GuideKind::Aligned),
-            from: [Some(from), None],
+            at: source.map_or_else(|| from + u * d.dot(u).max(0.0), |(at, _)| at),
+            kind: relation_for_angle(degrees).unwrap_or(GuideKind::Direction),
+            from: [Some(from), source.map(|(_, q)| q)],
         });
         return;
     }
-    let at = p.pos();
-    let d = at - from;
+    // Level or plumb with where it starts, before any source: that says a relation, and one a
+    // hair off level would take it away. (On the grid, a grid point that comes out so counts
+    // too.)
+    let target = p.snap.map_or(p.raw, |grid| grid.at);
     let tol = p.tolerance;
-    let (kind, at) = if d.y.abs() <= tol && d.x.abs() > tol {
-        (GuideKind::Horizontal, DVec2::new(at.x, from.y))
-    } else if d.x.abs() <= tol && d.y.abs() > tol {
-        (GuideKind::Vertical, DVec2::new(from.x, at.y))
+    let keeps = |kind: GuideKind, slot: usize| {
+        let held = p
+            .held
+            .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
+        let hold = if held { drift_geom::SNAP_HOLD } else { 1.0 };
+        let off = (p.raw - from)[slot].abs() / hold;
+        off <= tol || (target - from)[slot].abs() <= tol
+    };
+    let d = p.raw - from;
+    let (kind, axis) = if d.x.abs() > tol && keeps(GuideKind::Horizontal, 1) {
+        (GuideKind::Horizontal, Axis::X)
+    } else if d.y.abs() > tol && keeps(GuideKind::Vertical, 0) {
+        (GuideKind::Vertical, Axis::Y)
     } else {
         return;
     };
-    // The guide across it sets how long it is.
-    let across = if kind == GuideKind::Horizontal {
-        Axis::X
-    } else {
-        Axis::Y
-    };
-    let other = p.guide.and_then(|g| g.across(across));
+    // A source across it, else the grid, sets how long it is.
+    let other = beside(axis, from, p);
+    let end = other.unwrap_or(target);
     p.guide = Some(Guide {
-        at,
+        at: if axis == Axis::X {
+            DVec2::new(end.x, from.y)
+        } else {
+            DVec2::new(from.x, end.y)
+        },
         kind,
         from: [Some(from), other],
     });
+}
+
+/// The source a segment from `from` along `axis` ends in line with, near the pointer.
+fn beside(axis: Axis, from: DVec2, p: &Pointer) -> Option<DVec2> {
+    let slot = usize::from(axis == Axis::Y);
+    crate::guides::nearest(p, p.raw[slot], slot, |q| {
+        // (Not one right at its start: it would go nowhere.)
+        (q.distance(p.raw) > p.tolerance && (q - from)[slot].abs() > p.tolerance).then_some(q[slot])
+    })
+    .map(|(_, q)| q)
 }

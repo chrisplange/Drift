@@ -2406,3 +2406,60 @@ fn perf_offset_long_chain() {
         );
     }
 }
+
+/// What guides add to a pointer move on the 10,000-curve sketch: deciding where the pointer
+/// goes with seven sources, over the snap alone.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_guides() {
+    use crate::tools::{Input, LineTool, Modifiers, Tool, ToolKey};
+    let (doc, _) = torture_sketch();
+    let ed = Editor::new(doc);
+    let mut scratch = Editor::default();
+    let points = || ed.doc.iter().filter_map(|(id, _)| ed.doc.point(id).ok());
+    let min = points().fold(DVec2::INFINITY, DVec2::min);
+    let size = points().fold(DVec2::NEG_INFINITY, DVec2::max) - min;
+    let places: Vec<DVec2> = (0..2000)
+        .map(|k| {
+            let k = f64::from(k);
+            min + size * v((k * 0.618_034).fract(), (k * 0.414_214).fract())
+        })
+        .collect();
+    let tolerance = size.x / 200.0;
+    let options = SnapOptions {
+        tolerance,
+        grid: None,
+        from: None,
+    };
+    let mut tool = LineTool::default();
+    let start = crate::editor::Pointer::new(places[0], tolerance);
+    tool.handle(Input::Click(start, Modifiers::default()), &mut scratch);
+    println!();
+    for lock in [false, true] {
+        if lock {
+            assert!(tool.key(ToolKey::X, None, &mut scratch));
+        }
+        let (mut plain, mut full) = (Vec::new(), Vec::new());
+        for at in &places {
+            let mut p = crate::editor::Pointer::new(*at, tolerance);
+            for (slot, q) in p.sources.iter_mut().zip(&places[10..]) {
+                *slot = Some(*q);
+            }
+            let t = Instant::now();
+            p.snap = ed.snap_excluding(*at, options, |_| false, |_| false);
+            plain.push(t.elapsed().as_secs_f64() * 1e3);
+            let t = Instant::now();
+            crate::guides::decide(&mut p, &tool, &ed, None);
+            std::hint::black_box(p.pos());
+            full.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        let mean = full.iter().sum::<f64>() / full.len() as f64;
+        let name = if lock { " (locked)" } else { "" };
+        println!(
+            "guides{name}: mean {mean:.4} ms, worst {:.4} ms a pointer move (snap alone: mean {:.4} ms)",
+            full.iter().copied().fold(0.0, f64::max),
+            plain.iter().sum::<f64>() / plain.len() as f64,
+        );
+        assert!(mean < 0.5, "guides {mean:.3} ms a pointer move");
+    }
+}

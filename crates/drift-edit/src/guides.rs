@@ -1,11 +1,14 @@
-//! What smart guides start from: the points the pointer rested on or clicked, marked with
+//! Smart guides: what they start from, and which one wins.
+//!
+//! They start from the points the pointer rested on or clicked, marked with
 //! a + on the canvas (docs/smart-guides-design.md, §3.1). Each remembers the entity it came
 //! from, so it goes where the geometry goes, and goes away with it.
 
-use drift_core::{DVec2, EntityId};
-use drift_geom::{Snap, SnapKind, SnapOptions};
+use drift_core::{DVec2, EntityId, Shape};
+use drift_geom::{SNAP_HOLD, Snap, SnapKind, SnapOptions};
 
-use crate::editor::{Editor, Pointer};
+use crate::editor::{Editor, Guide, GuideKind, Pointer};
+use crate::tools::Tool;
 
 /// How long the pointer rests on a point to make it a source, in seconds: passing over it on
 /// the way elsewhere is quicker.
@@ -182,7 +185,7 @@ impl GuideSources {
 /// Where the place `s` on the entity `id` is now: `None` if it is gone or hidden.
 fn same_place(ed: &Editor, id: EntityId, s: &Snap) -> Option<DVec2> {
     let shape = ed.index.shape(id)?;
-    if let drift_core::Shape::Point(at) = *shape {
+    if let Shape::Point(at) = *shape {
         return Some(at);
     }
     // A middle is one place; of a circle's quadrants, it is the one it was.
@@ -195,6 +198,241 @@ fn same_place(ed: &Editor, id: EntityId, s: &Snap) -> Option<DVec2> {
         }
     });
     best
+}
+
+/// How much lighter a guide alone is than a point: the share of the capture radius within
+/// which it takes the pointer.
+const ALONE: f64 = 5.0 / 8.0;
+
+/// How far from the pointer, in capture radii, a guide and a curve both within its reach may
+/// cross and still be where it goes.
+const CROSSING: f64 = 2.0;
+
+/// Where the pointer goes: the one place this is decided, for every tool and for moves (the
+/// design note's §3.2). `p` has its snap, its sources and the last frame's guide. In order:
+///
+/// 1. a locked direction, which everything below only says how far to go along;
+/// 2. points (and perpendicular and tangent feet): an exact snap other than along a curve;
+/// 3. where a guide crosses a curve, another guide or an angle step;
+/// 4. a guide alone, the grid (spacing `grid`) setting how far along it;
+/// 5. along a curve;
+/// 6. the grid.
+pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
+    if let Some(on) = p.snap.filter(|s| s.kind == SnapKind::OnCurve)
+        && let Some(curve) = ed.curve_snapped(on)
+        && let Some(q) = guided_over(p, on, &curve, tool, ed, grid)
+    {
+        *p = q;
+        return;
+    }
+    if p.exact_snap().is_none() {
+        // On the grid a move puts its base point where the pointer is.
+        let at = if p.snap.is_some() {
+            p.raw
+        } else {
+            tool.guided_point(p.raw)
+        };
+        p.guide = align(p, at, ALONE);
+    }
+    tool.refine_pointer(p);
+}
+
+/// The pointer `p`, on the curve `curve` by the snap `on`, where a guide says it goes instead:
+/// where the two cross, else on the guide.
+fn guided_over(
+    p: &Pointer,
+    on: Snap,
+    curve: &Shape,
+    tool: &dyn Tool,
+    ed: &Editor,
+    grid: Option<f64>,
+) -> Option<Pointer> {
+    let on_grid = grid
+        .filter(|g| *g > 0.0 && ed.prefs.snap_kinds.has(SnapKind::Grid))
+        .map(|g| Snap {
+            at: (p.raw / g).round() * g,
+            kind: SnapKind::Grid,
+            entity: None,
+        });
+    // As if the curve weren't there.
+    let guided = |at: DVec2, reach: f64| {
+        let mut q = *p;
+        q.snap = on_grid;
+        q.guide = align(&q, at, reach);
+        tool.refine_pointer(&mut q);
+        q
+    };
+    let locked = tool.axis_lock().is_some();
+    if let Some(g) = guided(p.raw, 1.0).guide
+        && !(locked && g.kind == GuideKind::Aligned)
+        && let Some(g) = cross(&g, curve, p)
+    {
+        let mut q = *p;
+        q.snap = Some(Snap { at: g.at, ..on });
+        q.guide = Some(g);
+        return Some(q);
+    }
+    if locked {
+        return None;
+    }
+    let at = if on_grid.is_some() {
+        p.raw
+    } else {
+        tool.guided_point(p.raw)
+    };
+    let q = guided(at, ALONE);
+    // (Angle steps hold a line however far off the pointer is: near a curve, only close by.)
+    q.guide
+        .filter(|g| off(g, p.raw) <= p.tolerance * SNAP_HOLD)
+        .map(|_| q)
+}
+
+/// How far `at` is from the direction `g` keeps to (none for an alignment).
+fn off(g: &Guide, at: DVec2) -> f64 {
+    match (g.kind, g.from[0]) {
+        (GuideKind::Aligned, _) | (_, None) => 0.0,
+        (_, Some(from)) => (g.at - from)
+            .try_normalize()
+            .map_or(0.0, |u| u.perp_dot(at - from).abs()),
+    }
+}
+
+/// Where a guide crosses `curve`, near the pointer: the guide, ending there. Not if it has a
+/// nearer crossing with another guide.
+pub fn cross(g: &Guide, curve: &Shape, p: &Pointer) -> Option<Guide> {
+    let same = drift_core::tolerance::same(p.raw.abs().max_element());
+    let held = |at: DVec2| p.held.is_some_and(|h| h.at.distance(at) <= same);
+    let near = |at: DVec2| at.distance(p.raw) / if held(at) { SNAP_HOLD } else { 1.0 };
+    // Already on it, as when the curve runs along the guide.
+    if drift_geom::nearest_point(curve, g.at).distance(g.at) <= same
+        && near(g.at) <= CROSSING * p.tolerance
+    {
+        return Some(*g);
+    }
+    let lines = match g.kind {
+        GuideKind::Aligned => [
+            g.from[0].map(|q| (q, DVec2::Y, [Some(q), None])),
+            g.from[1].map(|q| (q, DVec2::X, [None, Some(q)])),
+        ],
+        _ => {
+            let from = g.from[0]?;
+            let u = (g.at - from).try_normalize()?;
+            [Some((from, u, [Some(from), None])), None]
+        }
+    };
+    let best = lines
+        .into_iter()
+        .flatten()
+        .flat_map(|(q, u, from)| {
+            let foot = q + u * (p.raw - q).dot(u);
+            let reach = u * (2.0 * CROSSING * SNAP_HOLD * p.tolerance);
+            let along = Shape::Line {
+                a: foot - reach,
+                b: foot + reach,
+            };
+            drift_geom::intersect::intersect(curve, &along)
+                .into_iter()
+                .map(move |hit| {
+                    // Exactly level or plumb with where the guide starts.
+                    let at = if u.y == 0.0 {
+                        DVec2::new(hit.at.x, q.y)
+                    } else if u.x == 0.0 {
+                        DVec2::new(q.x, hit.at.y)
+                    } else {
+                        hit.at
+                    };
+                    (q, u, Guide { at, from, ..*g })
+                })
+        })
+        // (A segment goes on from its start, and somewhere.)
+        .filter(|(q, u, c)| {
+            c.kind == GuideKind::Aligned
+                || ((c.at - *q).dot((g.at - *q).normalize_or_zero()) > p.tolerance && u.is_finite())
+        })
+        .map(|(_, _, c)| c)
+        .filter(|c| near(c.at) <= CROSSING * p.tolerance)
+        .min_by(|a, b| near(a.at).total_cmp(&near(b.at)))?;
+    let guides_cross = g.from.iter().all(Option::is_some);
+    (!guides_cross || near(best.at) <= near(g.at)).then_some(best)
+}
+
+/// The source nearest `along` one coordinate (`of` a point), within the capture radius, and
+/// how far off it is; `slot` is where an alignment guide names it. One the last frame's
+/// guide used holds a little further.
+pub(crate) fn nearest(
+    p: &Pointer,
+    along: f64,
+    slot: usize,
+    of: impl Fn(DVec2) -> Option<f64>,
+) -> Option<(f64, DVec2)> {
+    let mut best: Option<(f64, DVec2)> = None;
+    for q in p.sources.into_iter().flatten() {
+        let Some(c) = of(q) else { continue };
+        let held = p.held.is_some_and(|h| match h.kind {
+            GuideKind::Aligned => h.from[slot] == Some(q),
+            _ => h.from[1] == Some(q),
+        });
+        let d = (c - along).abs() / if held { SNAP_HOLD } else { 1.0 };
+        // Of two as near, the later: the one used last, or what is being drawn.
+        if d <= p.tolerance && best.is_none_or(|(b, _)| d <= b) {
+            best = Some((d, q));
+        }
+    }
+    best
+}
+
+/// `at` plumb and level with sources: with one of each where the two guides cross, with one
+/// alone within `reach` of the capture radius.
+fn align(p: &Pointer, at: DVec2, reach: f64) -> Option<Guide> {
+    let away = |q: DVec2| at.distance(q) > p.tolerance;
+    let x = nearest(p, at.x, 0, |q| away(q).then_some(q.x));
+    let y = nearest(p, at.y, 1, |q| away(q).then_some(q.y));
+    let (x, y) = match (x, y) {
+        (Some(x), Some(y)) => (Some(x), Some(y)),
+        (x, y) => {
+            let close = |r: &(f64, DVec2)| r.0 <= reach * p.tolerance;
+            (x.filter(close), y.filter(close))
+        }
+    };
+    if x.is_none() && y.is_none() {
+        return None;
+    }
+    // Along a guide alone, the grid still counts.
+    let free = p.snap.map_or(at, |grid| grid.at);
+    Some(Guide {
+        at: DVec2::new(x.map_or(free.x, |r| r.1.x), y.map_or(free.y, |r| r.1.y)),
+        kind: GuideKind::Aligned,
+        from: [x.map(|r| r.1), y.map(|r| r.1)],
+    })
+}
+
+/// How far along the direction `u` from `from` the pointer goes, where a guide from a source
+/// crosses it near `along`: that distance, the place exactly level or plumb with the source,
+/// and the source.
+pub(crate) fn along_to_source(
+    p: &Pointer,
+    from: DVec2,
+    u: DVec2,
+    along: f64,
+) -> Option<(DVec2, DVec2)> {
+    // (A direction all but level meets no level guide anywhere in particular.)
+    let meets = |c: f64, f: f64, u: f64| (u.abs() > 1e-6).then(|| (c - f) / u);
+    let here = from + u * along;
+    let away = |q: DVec2| here.distance(q) > p.tolerance;
+    let ahead = |t: &f64| *t > p.tolerance;
+    let x = nearest(p, along, 1, |q| {
+        away(q).then(|| meets(q.x, from.x, u.x))?.filter(ahead)
+    });
+    let y = nearest(p, along, 1, |q| {
+        away(q).then(|| meets(q.y, from.y, u.y))?.filter(ahead)
+    });
+    let plumb = |q: DVec2| DVec2::new(q.x, from.y + u.y * (q.x - from.x) / u.x);
+    let level = |q: DVec2| DVec2::new(from.x + u.x * (q.y - from.y) / u.y, q.y);
+    match (x, y) {
+        (Some((dx, q)), y) if y.is_none_or(|(dy, _)| dx <= dy) => Some((plumb(q), q)),
+        (_, Some((_, q))) => Some((level(q), q)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ use drift_edit::{checker, clipboard, fills, frame_items, library, texts};
 use crate::annotations::{AnnotationColors, AnnotationState, DimLayout, GlyphKind};
 use crate::canvas::CanvasPainter;
 use crate::overlay::{OverlayColors, ScreenMap};
-use drift_edit::editor::{EditPrefs, Editor, Guide, GuideKind, Pointer};
+use drift_edit::editor::{EditPrefs, Editor, GuideKind, Pointer};
 use drift_edit::tools::{Axis, Input, Modifiers, Overlay, Tool, ToolKey, ToolKind};
 
 /// The steps angle snapping offers, in degrees.

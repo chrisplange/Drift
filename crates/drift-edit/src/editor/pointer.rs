@@ -5,8 +5,10 @@ use super::*;
 /// Why the pointer was moved off its raw position other than by a snap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuideKind {
-    /// Aligned horizontally and/or vertically with recently hovered points (inference lines).
+    /// Aligned horizontally and/or vertically with the points guides start from.
     Aligned,
+    /// Along an angle step from the previous point: no relation says it.
+    Direction,
     /// Made exactly horizontal from the previous point; the new line gets a Horizontal relation.
     Horizontal,
     /// Made exactly vertical from the previous point; the new line gets a Vertical relation.
@@ -52,6 +54,10 @@ pub struct Pointer {
     pub tolerance: f64,
     /// Inference adjustment, used unless the pointer snapped to an existing point.
     pub guide: Option<Guide>,
+    /// The points guides start from, the one used last and what is being drawn at the end.
+    pub sources: [Option<DVec2>; crate::guides::MOST + 2],
+    /// The last frame's guide, which holds a little past its reach.
+    pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
     /// (automatic relations).
     pub relations: bool,
@@ -86,6 +92,8 @@ impl Pointer {
             snap: None,
             tolerance,
             guide: None,
+            sources: [None; crate::guides::MOST + 2],
+            held: None,
             relations: true,
             merge: true,
             units: Units::default(),
@@ -154,7 +162,7 @@ impl Pointer {
         self.guide
             .filter(|g| self.exact_snap().is_none_or(|s| s.at == g.at))
             .map(|g| g.kind)
-            .filter(|k| *k != GuideKind::Aligned)
+            .filter(|k| !matches!(k, GuideKind::Aligned | GuideKind::Direction))
     }
 
     /// The existing point entity under the pointer, if it snapped to one.

@@ -328,10 +328,15 @@ impl Editor {
     }
 
     /// Copies inside a selection box (all of a copy inside it, or any part for a crossing box).
+    /// Copies on hidden or locked layers are left out.
     pub fn instances_in(&self, rect: &Bounds, crossing: bool) -> Vec<InstanceId> {
         self.doc
             .instances()
-            .filter(|(_, i)| self.instance_visible(i))
+            .filter(|(_, i)| {
+                self.doc
+                    .layer(i.layer)
+                    .is_none_or(|l| l.visible && !l.locked)
+            })
             .map(|(id, _)| id)
             .filter(|id| {
                 let b = self.instance_bounds(*id);

@@ -311,7 +311,7 @@ impl Editor {
     }
 
     /// The curve an on-curve snap is on: the sketch's, or a block copy's or underlay's.
-    fn curve_snapped(&self, snap: Snap) -> Option<Shape> {
+    pub(crate) fn curve_snapped(&self, snap: Snap) -> Option<Shape> {
         if let Some(id) = snap.entity {
             return self.index.shape(id).copied();
         }

@@ -23,7 +23,7 @@ fn ptr(ed: &Editor, tool: &dyn Tool, at: DVec2) -> Pointer {
             |id| tool.snap_excludes(ed, id),
         );
     }
-    tool.refine_pointer(&mut p);
+    crate::guides::decide(&mut p, tool, ed, None);
     p
 }
 
@@ -2204,7 +2204,7 @@ fn ptr_grid(ed: &Editor, tool: &dyn Tool, at: DVec2, grid: Option<f64>) -> Point
             |id| tool.snap_excludes(ed, id),
         );
     }
-    tool.refine_pointer(&mut p);
+    crate::guides::decide(&mut p, tool, ed, grid);
     p
 }
 
@@ -6687,7 +6687,7 @@ fn ptr_square(ed: &Editor, tool: &dyn Tool, at: DVec2) -> Pointer {
         },
         |id| tool.snap_excludes(ed, id),
     );
-    tool.refine_pointer(&mut p);
+    crate::guides::decide(&mut p, tool, ed, None);
     p
 }
 
@@ -9249,14 +9249,14 @@ fn rotating_shows_no_alignment_guide() {
 fn a_vertical_line_shows_the_guide_that_sets_its_length() {
     let (beside, above) = (v(40.0, 10.1), v(0.1, 50.0));
     let mut p = Pointer::new(v(0.2, 10.0), TOL);
-    p.guide = Some(aligned(v(0.1, 10.1), Some(above), Some(beside)));
+    (p.sources[0], p.sources[1]) = (Some(above), Some(beside));
     line::steer(v(0.0, 0.0), None, &mut p);
     let g = p.guide.unwrap();
     assert_eq!((g.kind, g.at), (GuideKind::Vertical, v(0.0, 10.1)));
     assert_eq!(g.from[1], Some(beside));
     // Level, the one plumb with its end.
     let mut p = Pointer::new(v(39.8, 0.2), TOL);
-    p.guide = Some(aligned(v(40.0, 0.2), Some(beside), None));
+    p.sources[0] = Some(beside);
     line::steer(v(0.0, 0.0), None, &mut p);
     assert_eq!(p.guide.unwrap().from[1], Some(beside));
 }
@@ -9265,7 +9265,7 @@ fn a_vertical_line_shows_the_guide_that_sets_its_length() {
 fn a_locked_line_shows_what_it_is_level_with() {
     let source = v(40.0, 25.0);
     let mut p = Pointer::new(v(40.2, 9.0), TOL);
-    p.guide = Some(aligned(v(40.0, 9.0), Some(source), None));
+    p.sources[0] = Some(source);
     line::steer(v(0.0, 0.0), Some(Axis::X), &mut p);
     let g = p.guide.unwrap();
     assert_eq!((g.at, g.from[1]), (v(40.0, 0.0), Some(source)));
@@ -9293,4 +9293,184 @@ fn a_point_kept_level_with_what_moves_starts_no_guide() {
         let from = ed.doc.point(a).unwrap();
         assert_eq!(tool.guide_excludes(&ed, from, 1e-6), level);
     }
+}
+
+// ---- Guides work with geometry (docs/smart-guides-design.md, slice 4) ----
+
+/// The pointer at `at` as the canvas decides it, with guides from `sources`, on from `held`.
+fn guided(
+    ed: &Editor,
+    tool: &dyn Tool,
+    at: DVec2,
+    sources: &[DVec2],
+    grid: Option<f64>,
+    held: Option<Guide>,
+) -> Pointer {
+    let mut p = Pointer::new(at, TOL);
+    let options = SnapOptions {
+        tolerance: TOL,
+        grid,
+        from: None,
+    };
+    p.snap = ed.snap_excluding(at, options, |id| tool.snap_excludes(ed, id), |_| false);
+    for (slot, q) in p.sources.iter_mut().zip(sources) {
+        *slot = Some(*q);
+    }
+    p.held = held;
+    crate::guides::decide(&mut p, tool, ed, grid);
+    p
+}
+
+/// A slanted line, crossing y = 0 at (40, 0).
+fn slanted() -> Editor {
+    let mut ed = with_auto_relations();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(30.0, -20.0));
+    let b = ed.doc.add_point(v(60.0, 40.0));
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Wall");
+    ed.sync();
+    ed
+}
+
+#[test]
+fn a_level_line_stops_where_it_meets_a_wall_face() {
+    for relations in [true, false] {
+        for locked in [false, true] {
+            let mut ed = slanted();
+            ed.prefs.auto_relations = relations;
+            let mut tool = LineTool::default();
+            click(&mut ed, &mut tool, v(0.0, 0.0));
+            if locked {
+                assert!(tool.lock_axis(Axis::X));
+            }
+            let p = guided(&ed, &tool, v(40.0 - 0.3 * TOL, 0.4 * TOL), &[], None, None);
+            assert!(p.pos().distance(v(40.0, 0.0)) < 1e-9, "{:?}", p.pos());
+            assert_eq!(p.pos().y, 0.0);
+            assert_eq!(p.snap.map(|s| s.kind), Some(drift_geom::SnapKind::OnCurve));
+            assert_eq!(p.guide.map(|g| g.kind), Some(GuideKind::Horizontal));
+            // Well off it, the line is level and goes by.
+            let p = guided(&ed, &tool, v(30.0, 0.4 * TOL), &[], None, None);
+            assert_eq!(p.pos(), v(30.0, 0.0));
+        }
+    }
+}
+
+#[test]
+fn a_guide_crosses_a_curve_where_the_point_goes() {
+    let ed = slanted();
+    // Level with a source, before the first click.
+    let tool = LineTool::default();
+    let source = v(0.0, 16.0);
+    let p = guided(&ed, &tool, v(48.2, 16.3), &[source], None, None);
+    assert!(p.pos().distance(v(48.0, 16.0)) < 1e-9, "{:?}", p.pos());
+    assert!(p.on_curve().is_some());
+    assert_eq!(p.guide.unwrap().from, [None, Some(source)]);
+}
+
+#[test]
+fn a_45_degree_line_stops_level_with_a_source() {
+    let mut ed = with_auto_relations();
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(0.0, 0.0));
+    let source = v(50.0, 20.0);
+    let mut p = Pointer::new(v(20.3, 19.6), TOL);
+    p.angle_step = Some(45.0);
+    p.sources[0] = Some(source);
+    crate::guides::decide(&mut p, &tool, &ed, None);
+    assert!(p.pos().distance(v(20.0, 20.0)) < 1e-9, "{:?}", p.pos());
+    assert_eq!(p.pos().y, 20.0);
+    let g = p.guide.unwrap();
+    assert_eq!((g.kind, g.from[1]), (GuideKind::Direction, Some(source)));
+    assert_eq!(p.auto_relation(), None);
+}
+
+#[test]
+fn a_guide_holds_on_small_moves() {
+    let ed = Editor::default();
+    let tool = LineTool::default();
+    let source = [v(50.0, 20.0)];
+    let at = |d: f64| v(0.0, 20.0 + d * TOL);
+    let fresh = |d| guided(&ed, &tool, at(d), &source, None, None).guide;
+    let held = fresh(0.5);
+    assert!(held.is_some());
+    assert!(
+        fresh(0.7).is_none(),
+        "a guide alone is lighter than a point"
+    );
+    let on = guided(&ed, &tool, at(0.7), &source, None, held);
+    assert_eq!(on.pos().y, 20.0, "held");
+    assert!(
+        guided(&ed, &tool, at(0.9), &source, None, held)
+            .guide
+            .is_none()
+    );
+}
+
+#[test]
+fn an_off_grid_source_still_guides_with_grid_snap() {
+    let ed = Editor::default();
+    let tool = LineTool::default();
+    let source = v(12.4 * TOL, 0.0);
+    let grid = Some(5.0 * TOL);
+    let p = guided(&ed, &tool, v(12.1 * TOL, 50.3 * TOL), &[source], grid, None);
+    assert!(p.pos().distance(v(source.x, 50.0 * TOL)) < 1e-9);
+}
+
+/// Along a level wall the line stays on it, held to it.
+#[test]
+fn a_guide_along_a_curve_keeps_to_it() {
+    let mut ed = with_auto_relations();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(10.0, 0.0));
+    let b = ed.doc.add_point(v(60.0, 0.0));
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Wall");
+    ed.sync();
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(0.0, 0.0));
+    let p = guided(&ed, &tool, v(47.0, 0.3 * TOL), &[], None, None);
+    assert_eq!(p.pos(), v(47.0, 0.0));
+    assert!(p.on_curve().is_some());
+}
+
+/// An arc's end goes where a guide crosses its circle, or shows none.
+#[test]
+fn an_arcs_end_goes_where_a_guide_crosses_its_circle() {
+    let mut ed = Editor::default();
+    let mut tool = ArcTool::default();
+    click(&mut ed, &mut tool, v(0.0, 0.0));
+    click(&mut ed, &mut tool, v(50.0, 0.0));
+    let source = v(100.0, 30.0);
+    let p = guided(&ed, &tool, v(40.1, 30.2), &[source], None, None);
+    assert!(p.pos().distance(v(40.0, 30.0)) < 1e-9, "{:?}", p.pos());
+    let p = guided(&ed, &tool, v(20.0, 30.2), &[source], None, None);
+    assert_eq!(p.guide, None, "off the circle it says nothing");
+}
+
+/// A point dragged to where a guide meets a wall face lands there, held to the face.
+#[test]
+fn a_dragged_point_lands_where_a_guide_meets_a_face() {
+    let mut ed = slanted();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 30.0));
+    let b = ed.doc.add_point(v(10.0, 35.0));
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    ed.sync();
+    let mut tool = SelectTool::default();
+    let m = Modifiers::default();
+    let grab = ptr(&ed, &tool, v(10.0, 35.0));
+    tool.handle(Input::DragStart(grab, m), &mut ed);
+    let p = guided(&ed, &tool, v(48.1, 16.2), &[v(90.0, 16.0)], None, None);
+    assert!(p.pos().distance(v(48.0, 16.0)) < 1e-9, "{:?}", p.pos());
+    tool.handle(Input::Drag(p), &mut ed);
+    assert!(tool.reached_guide(&ed, &p.guide.unwrap()));
+    tool.handle(Input::DragEnd(p, m), &mut ed);
+    assert!(ed.doc.point(b).unwrap().distance(v(48.0, 16.0)) < 1e-6);
+    let held = ed
+        .doc
+        .constraints()
+        .any(|(_, c)| matches!(c, Constraint::PointOnCurve { point, .. } if *point == b));
+    assert!(held);
 }

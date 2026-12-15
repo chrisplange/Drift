@@ -200,10 +200,16 @@ impl Tool for ArcTool {
         let (Some(center), Some(start), None) = (self.center, self.start, self.typed[0]) else {
             return;
         };
+        let radius = start.pos.distance(center.pos);
         let Some(snap) = p.exact_snap() else {
+            // A guide counts where it crosses the circle.
+            let circle = Shape::Circle {
+                center: center.pos,
+                radius,
+            };
+            p.guide = p.guide.and_then(|g| crate::guides::cross(&g, &circle, p));
             return;
         };
-        let radius = start.pos.distance(center.pos);
         let d = snap.at - center.pos;
         if (d.length() - radius).abs() <= 1e-9 * radius.max(1.0) || d == DVec2::ZERO {
             return;

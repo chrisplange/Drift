@@ -319,3 +319,34 @@ fn smoke_drawing_guides_start_from_points_rested_on() {
     }
     assert!(h.state().drawing.guide_sources.is_empty(), "cancelled");
 }
+
+/// A level line near a slanted one ends where the two meet, on both.
+#[test]
+fn smoke_drawing_a_level_line_stops_on_the_line_it_meets() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(50.0, 0.0));
+    let b = ed.doc.add_point(v(80.0, 60.0));
+    let wall = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Wall");
+    h.run();
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, v(0.0, 40.0));
+    hover_world(&mut h, v(69.6, 40.5));
+    let p = h.state().drawing.view.pointer.expect("a pointer");
+    assert!(p.pos().distance(v(70.0, 40.0)) < 1e-9, "{:?}", p.pos());
+    assert_eq!(p.snap.and_then(|s| s.entity), Some(wall));
+    click_world(&mut h, v(69.6, 40.5));
+    let doc = &h.state().drawing.editor.doc;
+    let has = |f: &dyn Fn(&Constraint) -> bool| doc.constraints().any(|(_, c)| f(c));
+    assert!(has(&|c| matches!(c, Constraint::Horizontal { .. })));
+    assert!(has(
+        &|c| matches!(c, Constraint::PointOnCurve { curve, .. } if *curve == wall)
+    ));
+    assert_eq!(doc.point(a).unwrap(), v(50.0, 0.0), "the wall stays put");
+    assert_eq!(doc.point(b).unwrap(), v(80.0, 60.0));
+}

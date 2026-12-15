@@ -564,7 +564,9 @@ impl Editor {
             let walls = self.walls_for_picks(faces);
             self.selection.extend(walls);
         }
-        let extra = self.pick_sets(self.selection.iter().copied());
+        let mut extra = self.pick_sets(self.selection.iter().copied());
+        // (A group's members on a locked or hidden layer stay out.)
+        extra.retain(|id| self.can_stay_picked(*id));
         self.selection.extend(extra);
         self.sync_group_fills();
     }

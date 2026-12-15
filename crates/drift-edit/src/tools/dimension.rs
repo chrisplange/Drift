@@ -35,15 +35,24 @@ pub(super) enum Way {
     Square { dir: DVec2, at: DVec2 },
 }
 
-/// A row of dimensions continuing from the last one placed: chained end to end, or all
-/// from the same base (baseline), each a step further out.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A row of dimensions continuing from the last one placed: chained end to end, each from
+/// the entity picked before (as SolidWorks' chain dimensions), or all from the same base
+/// (baseline), each a step further out.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Run {
     base: Link,
-    last: Link,
+    /// What each dimension of the row went to, and the dimension. Each is its own undo
+    /// step: one undone drops off the end, and the row goes on from the one before.
+    links: Vec<(Link, ConstraintId)>,
     way: Way,
     baseline: bool,
-    count: u32,
+}
+
+impl Run {
+    /// The entity the next chain dimension goes from.
+    fn last(&self) -> Link {
+        self.links.last().map_or(self.base, |l| l.0)
+    }
 }
 
 /// Baseline rows step out by this many pick radii.
@@ -68,6 +77,10 @@ pub struct DimensionTool {
     continuous: bool,
     /// The last baseline step (for an overall placed when the row ends by a key).
     step: f64,
+    /// What a click at the pointer would add to the row, for the preview.
+    hover_link: Option<Link>,
+    /// The second of the pair picked: a row goes on from it.
+    second: Option<Target>,
 }
 
 /// Lines within this of parallel are dimensioned by the distance between them: lines drawn
@@ -240,7 +253,10 @@ impl DimensionTool {
         }
     }
 
-    pub(super) fn place(&mut self, ed: &mut Editor, base: DimBase, at: DVec2) {
+    /// Place the dimension for `base` with its label at `at`. `ask_value` opens its value
+    /// to type (not when it was placed by the next click of a chain, which goes on).
+    pub(super) fn place(&mut self, ed: &mut Editor, base: DimBase, at: DVec2, ask_value: bool) {
+        let second = self.second;
         self.reset(ed);
         let Some(c) = Self::dimension(ed, base, at) else {
             return;
@@ -262,7 +278,7 @@ impl DimensionTool {
         match ed.add_dimension(c, offset) {
             Ok(id) => {
                 // (One on a block copy has no value to type.)
-                if !ed.doc.measures_block_copy(id) {
+                if ask_value && !ed.doc.measures_block_copy(id) {
                     ed.out.pending_edit = Some(id);
                 }
                 // Horizontal and vertical dimensions, and those square to a line (between
@@ -270,10 +286,9 @@ impl DimensionTool {
                 let baseline = ed.prefs.dim_mode == crate::editor::DimMode::Baseline;
                 let run = |base, last, way| Run {
                     base,
-                    last,
+                    links: vec![(last, id)],
                     way,
                     baseline,
-                    count: 1,
                 };
                 self.run = match c {
                     Constraint::HorizontalDistance { a, b, .. } => Some(run(
@@ -312,6 +327,18 @@ impl DimensionTool {
                     }
                     _ => None,
                 };
+                // The row goes on from the second pick (a dimension's ends may be the other
+                // way round: a point to a line).
+                if let (Some(run), Some(t)) = (&mut self.run, second) {
+                    let picked = match t {
+                        Target::Midpoint(l) => Link::Line(l),
+                        Target::Entity(e) if is_line(ed, e) => Link::Line(e),
+                        Target::Entity(e) => Link::Point(e),
+                    };
+                    if run.base == picked && run.links[0].0 != picked {
+                        std::mem::swap(&mut run.base, &mut run.links[0].0);
+                    }
+                }
             }
             Err(e) => ed.out.notice = Some(format!("{}: {e}", c.type_name())),
         }
@@ -394,32 +421,31 @@ impl DimensionTool {
         Some((c, at))
     }
 
-    /// The next dimension of a run, to `q`, and where its label goes, and whether it goes
-    /// on from the row's first end (a chain goes on from whichever end `q` is nearer).
-    fn run_dimension(
-        ed: &Editor,
-        run: &Run,
-        q: Link,
-        step: f64,
-    ) -> Option<(Constraint, DVec2, bool)> {
+    /// The next dimension of a run, to `q`, and where its label goes: a chain's from the
+    /// entity picked before, on the row's line; a baseline's from the base, a step further
+    /// out than the last.
+    fn run_dimension(ed: &Editor, run: &Run, q: Link, step: f64) -> Option<(Constraint, DVec2)> {
         if run.baseline {
-            let (c, at) = Self::link_dimension(ed, run, run.base, q, step * f64::from(run.count))?;
-            return Some((c, at, false));
+            let out = step * run.links.len() as f64;
+            return Self::link_dimension(ed, run, run.base, q, out);
         }
-        let near = |l: Link| link_distance(ed, l, q).unwrap_or(f64::INFINITY);
-        let from_base = run.count > 0 && near(run.base) < near(run.last);
-        let from = if from_base { run.base } else { run.last };
-        let (c, at) = Self::link_dimension(ed, run, from, q, 0.0)?;
-        Some((c, at, from_base))
+        // (Nothing between an entity and itself, or one at the same place.)
+        if link_distance(ed, run.last(), q).is_some_and(|d| d <= 1e-9) {
+            return None;
+        }
+        Self::link_dimension(ed, run, run.last(), q, 0.0)
     }
 
     /// Continue the run to `q`. Dimensions that would over-define the sketch are added as
     /// driven (reference) dimensions.
     fn extend_run(&mut self, ed: &mut Editor, q: Link, step: f64) -> bool {
-        let Some(mut run) = self.run else {
+        // A point past the row's line moves the line out beyond it (the dimensions
+        // already placed go with it, in the new one's undo step): the row stays one line.
+        let moved = self.clear_line(ed, q);
+        let Some(run) = &self.run else {
             return false;
         };
-        let Some((c, at, from_base)) = Self::run_dimension(ed, &run, q, step) else {
+        let Some((c, at)) = Self::run_dimension(ed, run, q, step) else {
             return false;
         };
         let offset = crate::labels::dimension_anchor(&ed.doc, &c)
@@ -435,23 +461,134 @@ impl DimensionTool {
                 None
             }
         };
-        if added.is_none() {
+        let Some(id) = added else {
+            if let (Some(run), Some(was)) = (&mut self.run, moved) {
+                run.way = was;
+            }
             return false;
+        };
+        if let Some(run) = &mut self.run {
+            run.links.push((q, id));
+            if moved.is_some() {
+                Self::restack(ed, run);
+            }
         }
-        if from_base {
-            run.base = q;
-        } else {
-            run.last = q;
-        }
-        run.count += 1;
-        self.run = Some(run);
         true
+    }
+
+    /// For a chain between points: if `q` reaches further toward the row's line than the
+    /// points already in the row, move the line out by as much, keeping the row's clearance
+    /// from its geometry. Returns the row's way before.
+    fn clear_line(&mut self, ed: &Editor, q: Link) -> Option<Way> {
+        let run = self.run.as_mut()?;
+        let Way::Axis { horizontal, line } = run.way else {
+            return None;
+        };
+        if run.baseline {
+            return None;
+        }
+        let across = |l: Link| match l {
+            Link::Point(p) => ed
+                .doc
+                .ref_point(p)
+                .map(|p| if horizontal { p.y } else { p.x }),
+            Link::Line(_) => None,
+        };
+        let away = if line >= across(run.base)? { 1.0 } else { -1.0 };
+        let reach = |links: &mut dyn Iterator<Item = Link>| {
+            links
+                .filter_map(across)
+                .map(|c| away * c)
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let row = reach(&mut std::iter::once(run.base).chain(run.links.iter().map(|l| l.0)));
+        let further = reach(&mut std::iter::once(q)) - row;
+        if further.is_nan() || further <= 1e-9 {
+            return None;
+        }
+        let was = run.way;
+        run.way = Way::Axis {
+            horizontal,
+            line: line + away * further,
+        };
+        Some(was)
+    }
+
+    /// Put the row's dimensions on its line again (after the line moved), folded into the
+    /// last undo step.
+    fn restack(ed: &mut Editor, run: &Run) {
+        let Way::Axis { horizontal, line } = run.way else {
+            return;
+        };
+        ed.doc.begin();
+        for (_, id) in &run.links {
+            let Some(c) = ed.doc.constraint(*id).copied() else {
+                continue;
+            };
+            let Some(anchor) = crate::labels::dimension_anchor(&ed.doc, &c) else {
+                continue;
+            };
+            let at = if horizontal {
+                DVec2::new(anchor.x, line)
+            } else {
+                DVec2::new(line, anchor.y)
+            };
+            let offset = crate::labels::centred_offset(&ed.doc, &c, at - anchor);
+            let _ = ed.doc.set_placement(*id, ed.paper_offset(offset));
+        }
+        let tx = ed.doc.commit("Chain dimension");
+        ed.history.merge_into_last(tx);
+        ed.sync();
+    }
+
+    /// Drop the row's dimensions that are gone (undone) off its end: it goes on from the
+    /// entity before them. With none left, there is no row.
+    fn prune(&mut self, ed: &Editor) {
+        let Some(run) = &mut self.run else { return };
+        while run
+            .links
+            .last()
+            .is_some_and(|(_, id)| ed.doc.constraint(*id).is_none())
+        {
+            run.links.pop();
+        }
+        if run.links.is_empty() {
+            self.run = None;
+        }
+    }
+
+    /// Where the first dimension of a chain goes when the next click is on an entity rather
+    /// than a place for it: horizontal or vertical as the pair runs (whichever way they're
+    /// further apart), above or to the right of them; a distance square to a line, beside
+    /// it.
+    fn chain_place(ed: &Editor, base: DimBase, step: f64) -> Option<DVec2> {
+        let off = 2.0 * step;
+        match base {
+            DimBase::Points(a, b) => {
+                let (pa, pb) = (ed.doc.ref_point(a)?, ed.doc.ref_point(b)?);
+                let (d, mid) = (pb - pa, (pa + pb) * 0.5);
+                if d.length() <= 1e-9 {
+                    None
+                } else if d.x.abs() >= d.y.abs() {
+                    Some(DVec2::new(mid.x, pa.y.max(pb.y) + off))
+                } else {
+                    Some(DVec2::new(pa.x.max(pb.x) + off, mid.y))
+                }
+            }
+            DimBase::PointLine(point, line) => {
+                let p = ed.doc.ref_point(point)?;
+                let foot = crate::labels::foot(&ed.doc, p, line)?;
+                Some((p + foot) * 0.5 + line_dir(ed, line)? * off)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn reset(&mut self, ed: &mut Editor) {
         self.first = None;
         self.base = None;
         self.run = None;
+        self.second = None;
         ed.highlight.clear();
         ed.selected_midpoints.clear();
     }
@@ -459,17 +596,19 @@ impl DimensionTool {
     /// End a chain: with Overall on and two or more dimensions in it, an overall dimension
     /// (a reference, since the chain already holds it) a step outside the row.
     fn end_run(&mut self, ed: &mut Editor, step: f64) {
+        self.prune(ed);
+        self.hover_link = None;
         let Some(run) = self.run.take() else {
             return;
         };
         if !ed.prefs.dim_overall
             || ed.prefs.dim_mode != crate::editor::DimMode::Chain
             || run.baseline
-            || run.count < 2
+            || run.links.len() < 2
         {
             return;
         }
-        let Some((c, at)) = Self::link_dimension(ed, &run, run.base, run.last, step) else {
+        let Some((c, at)) = Self::link_dimension(ed, &run, run.base, run.last(), step) else {
             return;
         };
         let offset = crate::labels::dimension_anchor(&ed.doc, &c)
@@ -486,8 +625,8 @@ impl DimensionTool {
             Way::Axis { .. } => Self::run_point(ed, t, at).map(Link::Point),
             Way::Square { .. } => match t {
                 Target::Entity(id) | Target::Midpoint(id) if is_line(ed, id) => {
-                    let (Link::Line(last) | Link::Point(last)) = run.last;
-                    let parallel = match run.last {
+                    let (Link::Line(last) | Link::Point(last)) = run.last();
+                    let parallel = match run.last() {
                         Link::Line(l) => alongside(ed, l, id),
                         Link::Point(_) => match run.base {
                             Link::Line(b) => alongside(ed, b, id),
@@ -545,16 +684,16 @@ impl Tool for DimensionTool {
     }
 
     fn hint(&self) -> String {
-        if let Some(run) = self.run
+        if let Some(run) = &self.run
             && self.first.is_none()
             && self.base.is_none()
         {
             return match (self.continuous, run.baseline) {
                 (true, true) => "Click points or lines for baseline dimensions from the same \
-                                 base · B: chain · Enter, Esc or an empty click ends"
+                                 base · B: chain · Enter, Esc or right-click ends"
                     .into(),
-                (true, false) => "Click points or lines to chain dimensions along the row · \
-                                  B: baseline · Enter, Esc or an empty click ends"
+                (true, false) => "Click the next point or line to chain on from the last · \
+                                  B: baseline · Enter, Esc or right-click ends"
                     .into(),
                 (false, true) => {
                     "Shift+click points for baseline dimensions from the same base (B: chain)"
@@ -573,6 +712,9 @@ impl Tool for DimensionTool {
             (_, Some(DimBase::Circular(..))) => {
                 "Click to place the dimension, or a concentric circle or arc for the gap".into()
             }
+            _ if self.continuous => {
+                "Click to place the dimension, or click the next point or line to chain on".into()
+            }
             _ => "Click to place the dimension, or click another entity to change it".into(),
         }
     }
@@ -582,11 +724,20 @@ impl Tool for DimensionTool {
             Input::Hover(p) => {
                 ed.hovered = None;
                 ed.hovered_midpoint = None;
-                match pick_target_or_copy(ed, &p) {
+                self.prune(ed);
+                let picked = pick_target_or_copy(ed, &p);
+                match picked {
                     Some(Target::Entity(id)) => ed.hovered = Some(id),
                     Some(Target::Midpoint(line)) => ed.hovered_midpoint = Some(line),
                     None => {}
                 }
+                self.step = p.tolerance * BASELINE_STEP;
+                self.hover_link = match &self.run {
+                    Some(run) if !self.is_busy() => {
+                        picked.and_then(|t| Self::run_link(ed, run, t, p.raw))
+                    }
+                    _ => None,
+                };
             }
             Input::Click(p, mods) => {
                 // On a sheet, picks belong to the sheet and viewport they were made through.
@@ -607,21 +758,52 @@ impl Tool for DimensionTool {
                 let step = p.tolerance * BASELINE_STEP;
                 self.step = step;
                 // Continuing a chain / baseline row: in Chain or Baseline mode a click on a
-                // point or line adds the next one (Shift+click, in Single mode). A click on
-                // nothing ends the row.
+                // point or line adds the next one (Shift+click, in Single mode, where any
+                // other click ends the row).
                 self.continuous = ed.prefs.dim_mode != crate::editor::DimMode::Single;
+                self.prune(ed);
                 if self.run.is_some() && self.first.is_none() && self.base.is_none() {
-                    if (mods.shift || self.continuous)
-                        && let Some(run) = self.run
-                        && let Some(q) = picked.and_then(|t| Self::run_link(ed, &run, t, p.raw))
+                    let next = match &self.run {
+                        Some(run) if mods.shift || self.continuous => {
+                            picked.and_then(|t| Self::run_link(ed, run, t, p.raw))
+                        }
+                        _ => None,
+                    };
+                    if let Some(q) = next
                         && self.extend_run(ed, q, step)
                     {
                         return;
                     }
-                    self.end_run(ed, step);
-                    if self.continuous && picked.is_none() {
+                    // In Chain or Baseline mode only Esc, Enter or a right-click ends the
+                    // row: a click that misses, or on what can't join it, is let go.
+                    if self.continuous {
+                        if picked.is_some() && next.is_none() {
+                            ed.out.notice =
+                                Some("Dimension: click a point or line along the row".into());
+                        }
                         return;
                     }
+                    self.end_run(ed, step);
+                }
+                // Chain or Baseline mode, a pair picked and the next click on a point or line:
+                // the first dimension goes in by itself (its way from the pair) and the click
+                // chains on from it, so entities are clicked in a row.
+                if self.continuous
+                    && self.first.is_none()
+                    && let Some(base) = self.base
+                    && let Some(t) = picked
+                    && Self::run_point(ed, t, p.raw).is_some()
+                    && let Some(at) = Self::chain_place(ed, base, step)
+                {
+                    self.place(ed, base, at, false);
+                    let next = self
+                        .run
+                        .as_ref()
+                        .and_then(|run| Self::run_link(ed, run, t, p.raw));
+                    if let Some(q) = next {
+                        self.extend_run(ed, q, step);
+                    }
+                    return;
                 }
                 // A second pick combines with the first; otherwise a click places.
                 if let (Some(first), Some(t)) = (self.first, picked)
@@ -630,15 +812,17 @@ impl Tool for DimensionTool {
                 {
                     self.base = Some(base);
                     self.first = None;
+                    self.second = Some(t);
                     Self::show_pick(ed, t, false);
                     return;
                 }
                 if let Some(base) = self.base {
-                    self.place(ed, base, p.raw);
+                    self.place(ed, base, p.raw, true);
                     return;
                 }
                 if let Some(t) = picked {
                     self.first = Some(t);
+                    self.second = None;
                     self.base = Self::single(ed, t);
                     Self::show_pick(ed, t, true);
                 }
@@ -678,6 +862,14 @@ impl Tool for DimensionTool {
         ed: &Editor,
         pointer: Option<&Pointer>,
     ) -> Option<(Constraint, DVec2)> {
+        // Chaining: the dimension a click on what's under the pointer would add.
+        if let Some(run) = &self.run
+            && !self.is_busy()
+        {
+            let (c, at) = Self::run_dimension(ed, run, self.hover_link?, self.step)?;
+            let anchor = crate::labels::dimension_anchor(&ed.doc, &c)?;
+            return Some((c, crate::labels::centred_offset(&ed.doc, &c, at - anchor)));
+        }
         let at = pointer?.raw;
         let c = Self::dimension(ed, self.base?, at)?;
         let anchor = crate::labels::dimension_anchor(&ed.doc, &c)?;

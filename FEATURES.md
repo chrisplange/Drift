@@ -102,6 +102,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
+- Chain and baseline dimensions (the Dimension tool's Chain / Baseline mode): click a base point or line, then entities in a row; each click adds the next dimension from the one before, all on one line (it moves out past a point that reaches it), until Esc, Enter or right-click; each link is one undo step. `crates/drift-edit/src/tools/dimension.rs`
 - Dimensions to block copies: the Dimension tool picks a copy's ends, midpoints, centres, lines, circles and arcs, and its box's corners, side middles and centre and its insertion point (model and sheets); reference only, they follow the copy and block edits. `crates/drift-edit/src/block_dims.rs`, `crates/drift-core/src/document/block_refs.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
 - Measure tool (Ctrl+D; MEASUREGEOM, DIST, AREA): two points (every snap) give distance, ΔX, ΔY and angle; a point then a line or circle, the distance to it; a click inside a closed area, its area and perimeter. Shown at the cursor and in the status bar until the next pick or Esc, copied as text with Ctrl+C; nothing is added and there is no undo step. On a sheet, the paper and the model distance. Same numbers as the AI link's `measure`. `crates/drift-edit/src/tools/measure.rs`, `crates/drift-edit/src/measure.rs`

@@ -190,6 +190,7 @@ With no key (use the Annotate menu or the command palette): **Section mark**, **
 
 | Key | Does |
 |---|---|
+| Chain mode: click entities in a row | Each click dimensions from the one before, all on one line; Esc, Enter or right-click ends; Ctrl+Z takes back the last |
 | Shift+click (after a horizontal or vertical dimension) | Chain dimensions along the row; B switches to baseline |
 | Double-click a dimension | Edit its value |
 | Drag a dimension | Move its label |

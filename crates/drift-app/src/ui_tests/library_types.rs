@@ -262,10 +262,10 @@ fn a_right_click_ends_placing_a_block() {
     assert!(!egui::Popup::is_any_open(&h.ctx));
 }
 
-/// A copy's length value steps by an inch as its label is dragged sideways (here the desk's
+/// A copy's length value steps by an inch as its field is dragged sideways (here the desk's
 /// Overhang, which tucks its task chair under the top), and the whole drag is one undo step.
 #[test]
-fn dragging_a_values_label_steps_it_by_an_inch() {
+fn dragging_a_value_steps_it_by_an_inch() {
     let Some(mut h) = harness() else { return };
     h.state_mut()
         .drawing
@@ -296,19 +296,29 @@ fn dragging_a_values_label_steps_it_by_an_inch() {
     };
     assert!(overhang(&h).abs() < 1e-9);
     let depth = h.state().drawing.editor.history.undo_depth();
-    let at = h.get_by_label("Overhang").rect().center();
+    // (The field, right of its label.)
+    let label = h.get_by_label("Overhang").rect();
+    let at = egui::pos2(
+        label.left() + crate::theme::LABEL_WIDTH + 30.0,
+        label.center().y,
+    );
     h.hover_at(at);
     h.run();
     button(&h, at, true);
     h.run();
-    // Three steps' worth, a few points at a time.
-    for k in 1..=6 {
+    // A few steps' worth, a few points at a time (past the drag's dead zone).
+    for k in 1..=8 {
         h.event(Event::PointerMoved(at + egui::vec2(3.0 * k as f32, 0.0)));
         h.run();
     }
-    button(&h, at + egui::vec2(18.0, 0.0), false);
+    button(&h, at + egui::vec2(24.0, 0.0), false);
     h.run();
-    assert!((overhang(&h) - 3.0 * 25.4).abs() < 1e-6, "{}", overhang(&h));
+    // Whole inches, more than none.
+    let inches = overhang(&h) / 25.4;
+    assert!(
+        inches >= 1.0 && (inches - inches.round()).abs() < 1e-6,
+        "{inches}"
+    );
     assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
     h.state_mut().drawing.editor.undo();
     h.run();

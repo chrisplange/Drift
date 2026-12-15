@@ -810,41 +810,7 @@ impl DriftApp {
     /// The values of the picked copies of a parametric block (#607): each of the block's
     /// variables, with what these copies have for it. Typing another gives the copies a
     /// value of their own (Enter); typing the block's goes back to it.
-    /// A copy value's label dragged (see [`theme::scrub_row`]): the value it steps to, as
-    /// text with its unit, when that differs from where the drag stands. A step is an inch
-    /// (10 mm in a metric drawing) for every 6 points dragged, from the value the drag began
-    /// at, rounded to a whole step.
-    fn scrub_value(&self, label: &egui::Response, variable: u32, value: f64) -> Option<String> {
-        const POINTS_PER_STEP: f32 = 6.0;
-        let (step, unit) = if self.imperial() {
-            (25.4, "in")
-        } else {
-            (10.0, "mm")
-        };
-        let id = egui::Id::new(("copy_value_scrub", variable));
-        let ctx = &label.ctx;
-        if label.drag_started() {
-            ctx.data_mut(|d| d.insert_temp(id, (value, 0.0_f32, 0_i64)));
-        }
-        if !label.dragged() {
-            if label.drag_stopped() {
-                ctx.data_mut(|d| d.remove::<(f64, f32, i64)>(id));
-            }
-            return None;
-        }
-        let (start, mut moved, was) = ctx.data(|d| d.get_temp::<(f64, f32, i64)>(id))?;
-        moved += label.drag_delta().x;
-        let steps = (moved / POINTS_PER_STEP).round() as i64;
-        ctx.data_mut(|d| d.insert_temp(id, (start, moved, steps)));
-        if steps == was {
-            return None;
-        }
-        let to = ((start / step).round() + steps as f64) * step;
-        let shown = to / if unit == "in" { 25.4 } else { 1.0 };
-        Some(format!("{} {unit}", (shown * 1e6).round() / 1e6))
-    }
-
-    /// Set a copy value from a drag of its label: the whole drag is one undo step.
+    /// Set a copy value from a drag of its field: the whole drag is one undo step.
     fn scrub_copy_value(&mut self, variable: drift_core::VariableId, text: &str) {
         let ed = &mut self.drawing.editor;
         let before = ed.history.undo_depth();
@@ -909,6 +875,27 @@ impl DriftApp {
         let mut revert = None;
         let mut set = None;
         let mut scrub = None;
+        // A plain length is a number field: dragged, it steps an inch (10 mm in a metric
+        // drawing) for every 6 points; clicked, it is typed in. (Other values, and lengths
+        // given by a formula, are typed.)
+        let units = self.drawing.editor.doc.units();
+        let (step, unit) = if self.imperial() {
+            (25.4, "in")
+        } else {
+            (10.0, "mm")
+        };
+        let in_unit = move |mm: f64| {
+            let shown = mm / if unit == "in" { 25.4 } else { 1.0 };
+            format!("{} {unit}", (shown * 1e6).round() / 1e6)
+        };
+        let parse = move |text: &str| {
+            let none = |_: &str| None;
+            drift_core::expr::evaluate_input(text, drift_core::Kind::Length, units.length, &none)
+                .ok()
+                .map(|r| r.value)
+                .filter(|v| v.is_finite())
+        };
+        let snap = move |mm: f64| (mm / step).round() * step;
         for v in &values {
             let kept = egui::Id::new(("copy_value_typed", v.variable.0));
             let mut typed = ui.data(|d| d.get_temp::<String>(kept)).unwrap_or_else(|| {
@@ -918,33 +905,76 @@ impl DriftApp {
                     v.expr.clone()
                 }
             });
-            // A length steps by an inch (10 mm in a metric drawing) as its label is dragged.
-            let scrubs = v.kind == drift_core::Kind::Length && !v.mixed && v.value.is_some();
-            let label = theme::scrub_row(ui, &v.name, |ui| {
-                let field = crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut typed)
-                        .desired_width(ui.available_width())
-                        .hint_text(if v.mixed { "Varies" } else { "" }),
-                )
-                .on_hover_text(if v.own {
+            let number = match v.value {
+                Some(value)
+                    if v.kind == drift_core::Kind::Length
+                        && !v.mixed
+                        && parse(&v.expr).is_some() =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            };
+            let mut started = false;
+            theme::row(ui, &v.name, |ui| {
+                let hover = if v.own {
                     "This copy's own value. Reset, or type its type's value (the block's, \
                      with no type), to follow that again"
                 } else {
                     "The block's value. Type another and press Enter to give this copy its own"
-                });
-                if field.has_focus() {
-                    ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
+                };
+                let field = if let Some(value) = number {
+                    // The drag's unrounded value, kept while it lasts.
+                    let raw_id = egui::Id::new(("copy_value_drag", v.variable.0));
+                    let dragging = ui.data(|d| d.get_temp::<f64>(raw_id));
+                    let mut raw = dragging.unwrap_or(value);
+                    let field = crate::theme::drag(
+                        ui,
+                        egui::DragValue::new(&mut raw)
+                            .speed(step / 6.0)
+                            .custom_formatter(move |x, _| {
+                                units.format_length(if dragging.is_some() { snap(x) } else { x })
+                            })
+                            .custom_parser(parse),
+                    )
+                    .on_hover_text(format!("{hover}. Drag it to step by 1 {unit}"));
+                    if field.drag_started() {
+                        started = true;
+                    }
+                    if field.dragged() {
+                        ui.data_mut(|d| d.insert_temp(raw_id, raw));
+                        if (snap(raw) - value).abs() > 1e-9 {
+                            scrub = Some((v.variable, in_unit(snap(raw))));
+                        }
+                    } else {
+                        ui.data_mut(|d| d.remove::<f64>(raw_id));
+                        if field.changed() && (raw - value).abs() > 1e-9 {
+                            set = Some((v.variable, in_unit(raw), v.name.clone()));
+                        }
+                    }
+                    field
                 } else {
-                    ui.data_mut(|d| d.remove::<String>(kept));
-                }
-                if field.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && !typed.trim().is_empty()
-                    && (v.mixed || typed.trim() != v.expr)
-                {
-                    set = Some((v.variable, typed.clone(), v.name.clone()));
-                }
+                    let field = crate::theme::field(
+                        ui,
+                        egui::TextEdit::singleline(&mut typed)
+                            .desired_width(ui.available_width())
+                            .hint_text(if v.mixed { "Varies" } else { "" }),
+                    )
+                    .on_hover_text(hover);
+                    if field.has_focus() {
+                        ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
+                    } else {
+                        ui.data_mut(|d| d.remove::<String>(kept));
+                    }
+                    if field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !typed.trim().is_empty()
+                        && (v.mixed || typed.trim() != v.expr)
+                    {
+                        set = Some((v.variable, typed.clone(), v.name.clone()));
+                    }
+                    field
+                };
                 // The copy's own value: back to its type's.
                 if v.own {
                     let spot = egui::Rect::from_center_size(
@@ -978,14 +1008,8 @@ impl DriftApp {
                     }
                 }
             });
-            if label.drag_started() {
+            if started {
                 self.drawing.scrubbing = None;
-            }
-            if scrubs
-                && let Some(value) = v.value
-                && let Some(step) = self.scrub_value(&label, v.variable.0, value)
-            {
-                scrub = Some((v.variable, step));
             }
         }
         if let Some((variable, text)) = scrub {

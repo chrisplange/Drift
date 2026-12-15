@@ -757,11 +757,23 @@ pub(crate) fn join_target(ed: &Editor, from: Option<EntityId>, onto: EntityId) -
 /// has just drawn, if automatic relations are on. Left out, with a notice saying so, if the
 /// relations already there imply it or it would conflict with them; the segment is drawn
 /// either way (#204, #306). `onto_point`: the segment ends on an existing point (closing a
-/// loop, say). Call inside the segment's transaction.
-fn auto_relation(ed: &mut Editor, relation: Option<GuideKind>, line: EntityId, onto_point: bool) {
+/// loop, say). `may_move`: all it is joined to was drawn with it, so it may be straightened to
+/// meet the relation; else a relation it doesn't meet as drawn is left out, as meeting it would
+/// move what was already there. Call inside the segment's transaction.
+fn auto_relation(
+    ed: &mut Editor,
+    relation: Option<GuideKind>,
+    line: EntityId,
+    onto_point: bool,
+    may_move: bool,
+) {
     let Some(id) = add_auto_relation(ed, relation, line) else {
         return;
     };
+    if !may_move && !holds_as_drawn(ed, id) {
+        ed.doc.remove_constraint(id);
+        return;
+    }
     // Ending on a point, a side drawn a hair off level only meets its relation once solved,
     // so it is always checked. Elsewhere the relations already there are met as drawn, so
     // one the new geometry doesn't meet isn't implied by them (the commit's solve decides

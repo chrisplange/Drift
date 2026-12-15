@@ -9,6 +9,8 @@ pub struct LineTool {
     pub(super) typed: [Option<f64>; 2],
     /// Axis the current segment is locked to; cleared when the segment is placed.
     pub(super) lock: Option<Axis>,
+    /// The chain touches geometry that was there before it.
+    pub(super) joined: bool,
     /// Guides from the curves ending at the last point: square to a line, along the tangent of
     /// an arc, elliptical arc or Bézier (the relation and the guide's direction).
     pub(super) guides: Vec<(GuideKind, DVec2)>,
@@ -32,6 +34,7 @@ impl LineTool {
         let Some(last) = self.last else {
             self.set_last(anchor, ed);
             self.chain_start = None;
+            self.joined = anchor.on_geometry();
             return;
         };
         if anchor.pos == last.pos {
@@ -49,7 +52,9 @@ impl LineTool {
         // by a relation when automatic relations are on.
         let relation = self.lock.map(Axis::relation).or(relation);
         // (Ending on a point: its own, or one held to another layer's, #428.)
-        auto_relation(ed, relation, line, anchor.existing.is_some());
+        let closes = self.chain_start == Some(b);
+        let may_move = closes && !self.joined;
+        auto_relation(ed, relation, line, anchor.existing.is_some(), may_move);
         if let Some(value) = length {
             ed.add_typed_dimension(0, Constraint::Distance { a, b, value });
         }
@@ -58,6 +63,7 @@ impl LineTool {
         }
         // Locks are per segment.
         self.lock = None;
+        self.joined |= !closes && anchor.on_geometry();
         let start = *self.chain_start.get_or_insert(a);
         if b == start {
             // Closed the loop.
@@ -86,6 +92,12 @@ impl LineTool {
                 _ => None,
             })
             .collect();
+    }
+
+    /// The pointer is on the chain's own start, and everything in the chain was drawn with it:
+    /// a side a hair off level may straighten it.
+    fn closes_own_loop(&self, p: &Pointer) -> bool {
+        !self.joined && self.chain_start.is_some() && p.snapped_point() == self.chain_start
     }
 
     pub(super) fn finish(&mut self) {
@@ -168,10 +180,11 @@ impl Tool for LineTool {
 
     fn refine_pointer(&self, p: &mut Pointer) {
         if let Some(last) = self.last {
-            if self.lock.is_none() && follow_guides(last.pos, &self.guides, p) {
+            let closes = self.closes_own_loop(p);
+            if self.lock.is_none() && follow_guides(last.pos, &self.guides, closes, p) {
                 return;
             }
-            steer(last.pos, self.lock, p);
+            steer(last.pos, self.lock, closes, p);
         }
     }
 
@@ -222,6 +235,7 @@ impl Tool for LineTool {
                 ed,
             );
             self.chain_start = None;
+            self.joined = true;
         }
     }
 
@@ -272,10 +286,15 @@ impl Tool for LineTool {
 }
 
 /// Put the pointer on a perpendicular or tangent guide through `from` when it is near one.
-/// An exact snap still decides where it goes: a snapped point near the guide only gets the
-/// guide's relation (#204). Square to a horizontal or vertical line is left to the horizontal
+/// An exact snap still decides where it goes, and gets the guide's relation if it is on the
+/// guide, or near it when the segment `closes` a loop of its own (#204). Square to a horizontal or vertical line is left to the horizontal
 /// / vertical guides, whose relations hold the same. True if a guide applied.
-pub(super) fn follow_guides(from: DVec2, guides: &[(GuideKind, DVec2)], p: &mut Pointer) -> bool {
+pub(super) fn follow_guides(
+    from: DVec2,
+    guides: &[(GuideKind, DVec2)],
+    closes: bool,
+    p: &mut Pointer,
+) -> bool {
     if !p.perp_tangent {
         return false;
     }
@@ -286,6 +305,7 @@ pub(super) fn follow_guides(from: DVec2, guides: &[(GuideKind, DVec2)], p: &mut 
     let target = p.snap.map_or(p.raw, |s| s.at);
     let d = target - from;
     let tol = p.tolerance;
+    let reach = relation_reach(p, closes);
     let mut best: Option<(f64, DVec2, GuideKind)> = None;
     for &(kind, dir) in guides {
         let snap_kind = match kind {
@@ -302,7 +322,9 @@ pub(super) fn follow_guides(from: DVec2, guides: &[(GuideKind, DVec2)], p: &mut 
             .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
         let off = (d - dir * along).length() / if held { drift_geom::SNAP_HOLD } else { 1.0 };
         let level = dir.x.abs() <= 1e-12 || dir.y.abs() <= 1e-12;
-        if along.abs() <= tol || off > tol || (level && matches!(kind, GuideKind::Perpendicular(_)))
+        if along.abs() <= tol
+            || off > reach
+            || (level && matches!(kind, GuideKind::Perpendicular(_)))
         {
             continue;
         }
@@ -328,6 +350,17 @@ pub(super) fn follow_guides(from: DVec2, guides: &[(GuideKind, DVec2)], p: &mut 
     true
 }
 
+/// How far off a direction a segment may end and still get its relation. On an exact snap
+/// only one that has the direction already: the relation would else move what it ends on to
+/// meet it. A loop closed on itself was all just drawn, and may straighten.
+fn relation_reach(p: &Pointer, closes: bool) -> f64 {
+    if closes || p.exact_snap().is_none() {
+        p.tolerance
+    } else {
+        drift_core::tolerance::same(p.pos().abs().max_element())
+    }
+}
+
 /// Whether a segment ending on an exact snap of this kind takes the direction relation it
 /// comes out with (horizontal, vertical, square or tangent). A perpendicular or tangent snap
 /// carries its own relation.
@@ -340,8 +373,9 @@ fn infers_direction(kind: drift_geom::SnapKind) -> bool {
 
 /// Steer the pointer for a segment from `from`: along a locked axis (X / Y), else in the
 /// document's angle steps, else onto the horizontal or vertical when it is nearly there.
-/// An exact snap still decides where an unlocked segment ends.
-pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
+/// An exact snap still decides where an unlocked segment ends. `closes`: it ends the loop it
+/// began, all of it just drawn.
+pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Pointer) {
     if let Some(axis) = lock {
         // Project onto the axis through `from`. A snap target off the axis still
         // sets how far along it goes (shown with a guide line from the target); it is only
@@ -373,9 +407,10 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
         // keeps its Horizontal / Vertical relation, as it would off the snap (#204).
         let d = snap.at - from;
         let tol = p.tolerance;
-        let kind = if d.y.abs() <= tol && d.x.abs() > tol {
+        let reach = relation_reach(p, closes);
+        let kind = if d.y.abs() <= reach && d.x.abs() > tol {
             GuideKind::Horizontal
-        } else if d.x.abs() <= tol && d.y.abs() > tol {
+        } else if d.x.abs() <= reach && d.y.abs() > tol {
             GuideKind::Vertical
         } else {
             return;

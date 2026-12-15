@@ -28,6 +28,8 @@ enum Join {
 pub struct WallTool {
     /// The run's corners so far (once placed, the points they are).
     corners: Vec<Anchor>,
+    /// The run touches points that were there before it.
+    joined: bool,
     /// Its segments, for the preview.
     segs: Vec<Seg>,
     /// The wall being drawn (from its first segment on).
@@ -187,6 +189,7 @@ impl WallTool {
         };
         if self.corners.is_empty() {
             let (anchor, join) = self.join_at(ed, p, at);
+            self.joined = anchor.existing.is_some() || anchor.hold;
             self.corners.push(anchor);
             self.start = join;
             return;
@@ -210,8 +213,21 @@ impl WallTool {
         } else {
             self.join_at(ed, p, at)
         };
+        let relation = self.lock.map(Axis::relation).or(p.auto_relation());
+        // A new corner put on the wall it joins is level or plumb there as the guide says.
+        let mut anchor = anchor;
+        if anchor.existing.is_none()
+            && !anchor.hold
+            && ed.prefs.auto_relations
+            && let Some(last) = self.last()
+        {
+            match relation {
+                Some(GuideKind::Horizontal) => anchor.pos.y = last.y,
+                Some(GuideKind::Vertical) => anchor.pos.x = last.x,
+                _ => {}
+            }
+        }
         if let Some(seg) = self.seg_to(anchor.pos, None, None) {
-            let relation = self.lock.map(Axis::relation).or(p.auto_relation());
             self.place(ed, anchor, join, seg, relation);
         }
     }
@@ -271,7 +287,8 @@ impl WallTool {
         };
         ed.doc.set_style(curve, LineKind::Construction);
         if matches!(seg, Seg::Line { .. }) {
-            auto_relation(ed, relation, curve, closes || to.existing.is_some() || held);
+            let onto = closes || to.existing.is_some() || held;
+            auto_relation(ed, relation, curve, onto, closes && !self.joined);
         }
         let end = |j: Option<Join>| drift_core::WallEnd {
             join: true,
@@ -327,6 +344,7 @@ impl WallTool {
         if !ed.commit("Wall") {
             return;
         }
+        self.joined |= !closes && (to.existing.is_some() || held);
         self.wall = Some(wall);
         self.segs.push(seg);
         let pos = ed.doc.point(b).unwrap_or(to.pos);
@@ -474,7 +492,11 @@ impl Tool for WallTool {
         if let Some(last) = self.last()
             && self.arc_end.is_none()
         {
-            line::steer(last, self.lock, p);
+            let closes = !self.joined
+                && self.corners.len() >= 2
+                && p.snapped_point().is_some()
+                && p.snapped_point() == self.corners[0].existing;
+            line::steer(last, self.lock, closes, p);
         }
     }
 

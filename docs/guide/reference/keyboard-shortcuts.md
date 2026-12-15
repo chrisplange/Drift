@@ -130,6 +130,7 @@ With no key (use the Modify menu or the command palette): **Scale**, **Join corn
 | Key | Command | Does |
 |---|---|---|
 | D | **Dimension** | Click geometry, then place the label: the type follows |
+| Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 | N | **Note** | Text, with a leader if you start on geometry |
 
 With no key (use the Annotate menu or the command palette): **Section mark**, **Elevation mark**, **Center mark**, **View**, **Align picked dimensions**, **Space picked dimensions evenly**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.

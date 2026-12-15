@@ -23,6 +23,7 @@ pub(crate) mod keymap_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
 pub(crate) mod mark_views;
+mod measure_ui;
 pub(crate) mod new_drawing;
 pub(crate) mod note_ui;
 pub(crate) mod offset_ui;

@@ -154,6 +154,11 @@ impl Tool for MeasureTool {
         }
     }
 
+    /// A right-click cancels, as Esc does: the first pick, or the readout.
+    fn secondary_click(&mut self, ed: &mut Editor) {
+        self.cancel(ed);
+    }
+
     fn cancel(&mut self, _ed: &mut Editor) -> bool {
         let had = self.first.is_some() || self.shown.is_some();
         self.first = None;

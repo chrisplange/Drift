@@ -163,3 +163,43 @@ fn ctrl_d_picks_the_measure_tool() {
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Measure);
 }
+
+/// A right-click on the canvas, where the world point `p` is.
+fn right_click_world(h: &mut Harness<'_, DriftApp>, p: DVec2) {
+    let pos = screen(h, p);
+    h.hover_at(pos);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: EguiModifiers::NONE,
+        });
+        h.run();
+    }
+}
+
+#[test]
+fn right_click_cancels_the_first_pick_and_clears_the_readout() {
+    let Some(mut h) = harness() else { return };
+    shapes(&mut h);
+    let before = snapshot(&h);
+    // Halfway through: the first pick goes.
+    click_world(&mut h, DVec2::new(0.0, 0.0));
+    assert!(h.state().tool.is_busy());
+    right_click_world(&mut h, DVec2::new(140.0, 80.0));
+    assert!(!h.state().tool.is_busy(), "the first pick is still there");
+    assert!(h.state().tool.measured().is_none());
+    // After a measurement: the readout goes, and the tool stays Measure.
+    click_world(&mut h, DVec2::new(0.0, 0.0));
+    click_world(&mut h, DVec2::new(100.0, 60.0));
+    assert!(h.state().tool.measured().is_some());
+    right_click_world(&mut h, DVec2::new(140.0, 80.0));
+    assert!(
+        h.state().tool.measured().is_none(),
+        "the readout is still there"
+    );
+    assert_eq!(h.state().tool.kind(), ToolKind::Measure);
+    assert_eq!(snapshot(&h), before, "measuring changed the drawing");
+}

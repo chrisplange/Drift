@@ -23,8 +23,6 @@ const CHAIR: (f64, f64) = (20.0, 22.0);
 /// A task chair: its width across the arms and its depth. At a desk its front is flush with
 /// the desk's front edge, or tucked under it by the desk's overhang.
 const TASK_CHAIR: (f64, f64) = (24.18, 21.505);
-/// A desk's drawer pedestal, at the right: its width.
-const PEDESTAL: f64 = 16.0;
 
 /// A bed size: its name, and the mattress's width and length.
 type BedSize = (&'static str, f64, f64);
@@ -362,27 +360,24 @@ fn desk() -> Par {
     let mut s = Par::new();
     s.rect(-width / 2.0, -depth, width / 2.0, 0.0);
     s.pen(Pen::Thin);
-    s.line(
-        pt(width / 2.0 - PEDESTAL, 0.0),
-        pt(width / 2.0 - PEDESTAL, -depth),
-    );
+    s.line(pt(width / 2.0 - 16.0, 0.0), pt(width / 2.0 - 16.0, -depth));
     // Opaque: the top and the pedestal.
     s.paper(pt(-width / 2.0 + 1.0, -depth / 2.0));
-    s.paper(pt(width / 2.0 - PEDESTAL / 2.0, -depth / 2.0));
+    s.paper(pt(width / 2.0 - 8.0, -depth / 2.0));
     s
 }
 
-/// A desk Width × Depth with its task chair in front, facing it, centred on the knee space
-/// beside the pedestal and tucked Overhang under the top, which hides what is beneath it.
+/// A desk Width × Depth, its corners rounded 1/2″, with its task chair in front, facing it,
+/// centred, and tucked Overhang under the top, which hides what is beneath it.
 fn desk_with_chair() -> Par {
-    let (depth, overhang) = (value(1), value(2));
-    let mut s = desk();
-    s.pen(Pen::Normal);
-    // (The knee space runs from the desk's left end to the pedestal: its middle is half the
-    // pedestal left of the desk's. A chair's base is its back, its depth out from its front.)
+    let (width, depth, overhang) = (value(0), value(1), value(2));
+    let mut s = Par::new();
+    s.rounded(-width / 2.0, -depth, width / 2.0, 0.0, 0.5);
+    s.paper(pt(0.0, -depth / 2.0));
+    // (A chair's base is its back, its depth out from its front.)
     s.place_under(
         &task_chair(),
-        pt(-PEDESTAL / 2.0, -depth - TASK_CHAIR.1 + overhang),
+        pt(0.0, -depth - TASK_CHAIR.1 + overhang),
         180.0,
     );
     s

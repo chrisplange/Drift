@@ -401,8 +401,8 @@ fn tables_exploded_together_share_their_levels() {
 }
 
 /// The desk with its task chair, as a table with its chairs: the chair faces the desk, its
-/// front flush with the desk's front, tucked by the Overhang under the top and pedestal,
-/// whose fills hide it; every area of the chair is filled, so it hides a floor too.
+/// front flush with the desk's front, tucked by the Overhang under the top, whose fill hides
+/// it; every area of the chair is filled, so it hides a floor too.
 #[test]
 fn a_desk_tucks_its_task_chair_in_by_the_overhang() {
     let desks: Vec<&Entry> = all()
@@ -415,7 +415,7 @@ fn a_desk_tucks_its_task_chair_in_by_the_overhang() {
         let (mut ed, copy) = placed(e);
         let (flush, fills) = drawn(&ed, copy);
         let (under, over): (Vec<&Fill>, Vec<&Fill>) = fills.iter().partition(|f| f.under);
-        assert_eq!((under.len(), over.len()), (12, 2), "{name}");
+        assert_eq!((under.len(), over.len()), (12, 1), "{name}");
         assert!(under.iter().all(|f| f.kind == FillKind::Paper), "{name}");
         // Every fill finds its area.
         assert_eq!(ed.copy_fills().len(), fills.len(), "{name}");

@@ -757,9 +757,13 @@ profile-keyhole e9p ok ok ok ok ok ok ok ok ok ok
 profile-keyhole e10c ok ok ok ok ok ok ok ok ok ok
 profile-l-angle e2p ok ok ok ok ok ok ok ok ok ok
 profile-l-angle e3p ok ok ok ok ok ok ok ok ok ok
-profile-l-angle e7c ok ok ok ok ok W ok ok W W
+profile-l-angle e4p ok ok ok ok ok ok ok ok ok ok
+profile-l-angle e5p ok ok ok ok ok ok ok ok ok ok
+profile-l-angle e7c ok ok ok ok ok ok ok ok ok ok
 profile-l-angle e8c ok ok ok ok ok ok ok ok ok ok
-profile-l-angle e9c ok ok ok ok ok ok ok W W ok
+profile-l-angle e9c ok ok ok ok ok ok ok ok H ok
+profile-l-angle e10c ok ok ok ok ok ok ok ok ok ok
+profile-l-angle e11c ok ok ok ok ok ok ok ok ok J
 profile-ogee e1p ok ok ok ok ok ok ok ok ok ok
 profile-ogee e2p ok ok ok ok ok ok ok ok ok ok
 profile-ogee e3c ok ok ok ok ok ok ok ok ok ok

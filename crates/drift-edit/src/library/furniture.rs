@@ -20,6 +20,9 @@ const HEADBOARD: f64 = 2.0;
 /// A dining chair: its width and depth. At a table its front is flush with the edge, or
 /// tucked under it by the table's overhang.
 const CHAIR: (f64, f64) = (20.0, 22.0);
+/// A task chair: its width across the arms and its depth. At a desk its front is flush with
+/// the desk's front edge, or tucked under it by the desk's overhang.
+const TASK_CHAIR: (f64, f64) = (24.18, 21.505);
 
 /// A bed size: its name, and the mattress's width and length.
 type BedSize = (&'static str, f64, f64);
@@ -209,6 +212,107 @@ fn desk_chair() -> Par {
     s
 }
 
+/// One side of the task chair (the left; the right mirrors it), facing down from its back
+/// at the origin: lines from one point to another.
+const TASK_SIDE_LINES: [[(f64, f64); 2]; 24] = [
+    [(-9.311, -2.721), (-8.181, -4.177)],
+    [(-8.181, -4.177), (-7.416, -5.163)],
+    [(-7.416, -5.163), (-7.2, -5.441)],
+    [(-7.2, -5.441), (-6.384, -5.833)],
+    [(-6.384, -5.833), (-5.39, -5.833)],
+    [(-5.39, -5.833), (-1.0, -5.833)],
+    [(-6.274, -6.959), (-6.384, -5.833)],
+    [(-5.39, -5.833), (-5.39, -6.749)],
+    [(-6.907, -6.959), (-6.274, -6.959)],
+    [(-6.274, -6.959), (-5.39, -6.749)],
+    [(-8.236, -7.022), (-7.745, -6.802)],
+    [(-7.745, -6.802), (-6.907, -6.959)],
+    [(-8.045, -18.303), (-8.382, -16.703)],
+    [(-8.853, -16.821), (-10.933, -16.821)],
+    [(-11.932, -15.872), (-12.089, -12.806)],
+    [(-11.934, -11.109), (-11.062, -7.447)],
+    [(-10.112, -6.679), (-9.64, -6.668)],
+    [(-9.64, -6.668), (-9.034, -6.654)],
+    [(-9.64, -6.668), (-9.383, -5.571)],
+    [(-9.383, -5.571), (-8.696, -4.384)],
+    [(-8.696, -4.384), (-8.181, -4.177)],
+    [(-9.034, -6.654), (-8.883, -6.009)],
+    [(-8.883, -6.009), (-8.196, -5.196)],
+    [(-8.196, -5.196), (-7.416, -5.163)],
+];
+/// Its arcs, each from one end through a point to the other.
+const TASK_SIDE_ARCS: [[(f64, f64); 3]; 11] = [
+    [(-9.311, -2.721), (-7.401, -1.244), (-5.121, -0.448)],
+    [(-8.045, -18.303), (-6.489, -19.972), (-4.425, -20.946)],
+    [(-5.39, -6.749), (-3.454, -6.174), (-1.0, -5.833)],
+    [(-9.034, -6.654), (-8.592, -6.746), (-8.236, -7.022)],
+    [(-8.236, -7.022), (-8.034, -7.439), (-8.043, -7.902)],
+    [(-8.043, -7.902), (-8.405, -11.463), (-7.873, -15.625)],
+    [(-7.873, -15.625), (-7.949, -16.248), (-8.382, -16.703)],
+    [(-8.382, -16.703), (-8.61, -16.791), (-8.853, -16.821)],
+    [(-10.933, -16.821), (-11.622, -16.546), (-11.932, -15.872)],
+    [(-12.089, -12.806), (-12.072, -11.952), (-11.934, -11.109)],
+    [(-11.062, -7.447), (-10.718, -6.901), (-10.112, -6.679)],
+];
+/// What crosses the middle once: the back's rear and the seat's front (arcs), and the
+/// back's front between where the seat's rear meets it (a line).
+const TASK_MIDDLE_ARCS: [[(f64, f64); 3]; 2] = [
+    [(-5.121, -0.448), (0.0, -0.0), (5.121, -0.448)],
+    [(-4.425, -20.946), (0.0, -21.505), (4.425, -20.946)],
+];
+const TASK_MIDDLE_LINE: [(f64, f64); 2] = [(-1.0, -5.833), (1.0, -5.833)];
+/// A point in each area of one side (mirrored too where off the middle): each gets a paper
+/// fill, so the chair hides the floor beneath it.
+const TASK_PAPER: [(f64, f64); 7] = [
+    (0.0, -1.703),
+    (0.0, -12.203),
+    (-10.0, -11.703),
+    (-9.15, -5.903),
+    (-5.85, -6.353),
+    (-3.2, -5.953),
+    (-7.6, -6.303),
+];
+
+/// The task chair in plan, 24.18″ across its arms and 21.505″ deep, based at the middle of
+/// its back and facing down: the back's curved rear and its front, a gap bridged to a seat
+/// with a bowed rear and front, padded arms either side on bars back to the back's slopes.
+/// Every area is opaque. No curve is drawn over or across another; one that another curve
+/// ends on is in two there, so the areas close.
+fn task_chair() -> Par {
+    let mut s = Par::new();
+    for side in [1.0, -1.0] {
+        let m = |p: (f64, f64)| (p.0 * side, p.1);
+        for [a, b] in TASK_SIDE_LINES {
+            let (a, b) = (m(a), m(b));
+            s.line(pt(a.0, a.1), pt(b.0, b.1));
+        }
+        for [a, via, b] in TASK_SIDE_ARCS {
+            arc_through(&mut s, m(a), m(via), m(b));
+        }
+    }
+    for [a, via, b] in TASK_MIDDLE_ARCS {
+        arc_through(&mut s, a, via, b);
+    }
+    let [a, b] = TASK_MIDDLE_LINE;
+    s.line(pt(a.0, a.1), pt(b.0, b.1));
+    for (x, y) in TASK_PAPER {
+        s.paper(pt(x, y));
+        if x != 0.0 {
+            s.paper(pt(-x, y));
+        }
+    }
+    s
+}
+
+/// The task chair as the library's own block.
+fn task_chair_entry() -> Entry {
+    let sketch = Sketch {
+        items: task_chair().items(&[]),
+        ..Sketch::default()
+    };
+    Entry::new(Category::Furniture, "Chair", "Task", TASK_CHAIR, sketch)
+}
+
 /// A rectangular dining table Width × Depth, centred, with `per_side` chairs along each
 /// long side and one at each end if `ends`, each tucked Overhang under the top, which hides
 /// what is beneath it.
@@ -260,6 +364,22 @@ fn desk() -> Par {
     // Opaque: the top and the pedestal.
     s.paper(pt(-width / 2.0 + 1.0, -depth / 2.0));
     s.paper(pt(width / 2.0 - 8.0, -depth / 2.0));
+    s
+}
+
+/// A desk Width × Depth, its corners rounded 1/2″, with its task chair in front, facing it,
+/// centred, and tucked Overhang under the top, which hides what is beneath it.
+fn desk_with_chair() -> Par {
+    let (width, depth, overhang) = (value(0), value(1), value(2));
+    let mut s = Par::new();
+    s.rounded(-width / 2.0, -depth, width / 2.0, 0.0, 0.5);
+    s.paper(pt(0.0, -depth / 2.0));
+    // (A chair's base is its back, its depth out from its front.)
+    s.place_under(
+        &task_chair(),
+        pt(0.0, -depth - TASK_CHAIR.1 + overhang),
+        180.0,
+    );
     s
 }
 
@@ -511,6 +631,7 @@ pub fn entries() -> Vec<Entry> {
             (32.0, 34.0),
         )],
     );
+    v.push(task_chair_entry());
     family(
         &mut v,
         c,
@@ -593,6 +714,36 @@ pub fn entries() -> Vec<Entry> {
             .chain(
                 [(1200.0, 600.0), (1400.0, 700.0), (1600.0, 800.0)]
                     .map(|(w, d)| Size::metric(metric_by(w, d), metric_by(w, d), &[w, d], (w, d))),
+            )
+            .collect(),
+    );
+    // A desk with its task chair, as a dining table with its chairs.
+    family(
+        &mut v,
+        c,
+        "Desk",
+        "Desk – Task Chair",
+        &desk_with_chair(),
+        &["Width", "Depth", "Overhang"],
+        [(48.0, 24.0), (60.0, 30.0), (72.0, 30.0)]
+            .map(|(w, d)| {
+                Size::new(
+                    format!("With Task Chair {}", by(w, d)),
+                    by(w, d),
+                    &[w, d, 0.0],
+                    (w, d),
+                )
+            })
+            .into_iter()
+            .chain(
+                [(1200.0, 600.0), (1400.0, 700.0), (1600.0, 800.0)].map(|(w, d)| {
+                    Size::metric(
+                        format!("With Task Chair {}", metric_by(w, d)),
+                        metric_by(w, d),
+                        &[w, d, 0.0],
+                        (w, d),
+                    )
+                }),
             )
             .collect(),
     );

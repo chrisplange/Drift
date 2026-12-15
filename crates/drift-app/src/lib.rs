@@ -373,6 +373,8 @@ struct Drawing {
     /// The message that a click or box hit only kinds the Selection filter leaves out (#496):
     /// while it shows, a click on it picks everything again.
     pick_all_offer: Option<String>,
+    /// The copy value whose label is being dragged to step it: its steps join one undo step.
+    scrubbing: Option<drift_core::VariableId>,
     /// The message that the current layer is locked or hidden, so the tool didn't start
     /// (#692), and that layer: while it shows, a click on it opens the layer.
     layer_offer: Option<(String, drift_core::LayerId)>,

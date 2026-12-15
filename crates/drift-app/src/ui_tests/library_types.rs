@@ -261,3 +261,56 @@ fn a_right_click_ends_placing_a_block() {
     // (And no menu opened for it.)
     assert!(!egui::Popup::is_any_open(&h.ctx));
 }
+
+/// A copy's length value steps by an inch as its label is dragged sideways (here the desk's
+/// Overhang, which tucks its task chair under the top), and the whole drag is one undo step.
+#[test]
+fn dragging_a_values_label_steps_it_by_an_inch() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut()
+        .drawing
+        .editor
+        .doc
+        .set_units(drift_core::Units::architectural());
+    let desk = library::all()
+        .iter()
+        .find(|e| e.block.name == "Desk – Task Chair")
+        .expect("the desk");
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.place_library(desk, DVec2::ZERO, 0.0, false);
+        let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+        ed.selected_instances = [copy].into();
+    }
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    let overhang = |h: &Harness<'_, DriftApp>| {
+        h.state()
+            .drawing
+            .editor
+            .copy_values()
+            .into_iter()
+            .find(|v| v.name == "Overhang")
+            .and_then(|v| v.value)
+            .expect("Overhang")
+    };
+    assert!(overhang(&h).abs() < 1e-9);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let at = h.get_by_label("Overhang").rect().center();
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    h.run();
+    // Three steps' worth, a few points at a time.
+    for k in 1..=6 {
+        h.event(Event::PointerMoved(at + egui::vec2(3.0 * k as f32, 0.0)));
+        h.run();
+    }
+    button(&h, at + egui::vec2(18.0, 0.0), false);
+    h.run();
+    assert!((overhang(&h) - 3.0 * 25.4).abs() < 1e-6, "{}", overhang(&h));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    h.state_mut().drawing.editor.undo();
+    h.run();
+    assert!(overhang(&h).abs() < 1e-9, "{}", overhang(&h));
+}

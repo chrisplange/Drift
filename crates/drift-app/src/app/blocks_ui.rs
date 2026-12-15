@@ -810,6 +810,58 @@ impl DriftApp {
     /// The values of the picked copies of a parametric block (#607): each of the block's
     /// variables, with what these copies have for it. Typing another gives the copies a
     /// value of their own (Enter); typing the block's goes back to it.
+    /// A copy value's label dragged (see [`theme::scrub_row`]): the value it steps to, as
+    /// text with its unit, when that differs from where the drag stands. A step is an inch
+    /// (10 mm in a metric drawing) for every 6 points dragged, from the value the drag began
+    /// at, rounded to a whole step.
+    fn scrub_value(&self, label: &egui::Response, variable: u32, value: f64) -> Option<String> {
+        const POINTS_PER_STEP: f32 = 6.0;
+        let (step, unit) = if self.imperial() {
+            (25.4, "in")
+        } else {
+            (10.0, "mm")
+        };
+        let id = egui::Id::new(("copy_value_scrub", variable));
+        let ctx = &label.ctx;
+        if label.drag_started() {
+            ctx.data_mut(|d| d.insert_temp(id, (value, 0.0_f32, 0_i64)));
+        }
+        if !label.dragged() {
+            if label.drag_stopped() {
+                ctx.data_mut(|d| d.remove::<(f64, f32, i64)>(id));
+            }
+            return None;
+        }
+        let (start, mut moved, was) = ctx.data(|d| d.get_temp::<(f64, f32, i64)>(id))?;
+        moved += label.drag_delta().x;
+        let steps = (moved / POINTS_PER_STEP).round() as i64;
+        ctx.data_mut(|d| d.insert_temp(id, (start, moved, steps)));
+        if steps == was {
+            return None;
+        }
+        let to = ((start / step).round() + steps as f64) * step;
+        let shown = to / if unit == "in" { 25.4 } else { 1.0 };
+        Some(format!("{} {unit}", (shown * 1e6).round() / 1e6))
+    }
+
+    /// Set a copy value from a drag of its label: the whole drag is one undo step.
+    fn scrub_copy_value(&mut self, variable: drift_core::VariableId, text: &str) {
+        let ed = &mut self.drawing.editor;
+        let before = ed.history.undo_depth();
+        let label = ed.history.undo_label().map(str::to_owned);
+        if ed.set_copy_value(variable, text).is_err() {
+            return;
+        }
+        // (Each step of the drag after its first joins the step before it.)
+        let joins = self.drawing.scrubbing == Some(variable)
+            && ed.history.undo_depth() == before + 1
+            && ed.history.undo_label().map(str::to_owned) == label;
+        if joins && let Some(tx) = ed.history.take_last() {
+            ed.history.merge_into_last(tx);
+        }
+        self.drawing.scrubbing = Some(variable);
+    }
+
     fn copy_values_section(&mut self, ui: &mut egui::Ui) {
         let values = self.drawing.editor.copy_values();
         if values.is_empty() {
@@ -856,6 +908,7 @@ impl DriftApp {
         }
         let mut revert = None;
         let mut set = None;
+        let mut scrub = None;
         for v in &values {
             let kept = egui::Id::new(("copy_value_typed", v.variable.0));
             let mut typed = ui.data(|d| d.get_temp::<String>(kept)).unwrap_or_else(|| {
@@ -865,7 +918,9 @@ impl DriftApp {
                     v.expr.clone()
                 }
             });
-            theme::row(ui, &v.name, |ui| {
+            // A length steps by an inch (10 mm in a metric drawing) as its label is dragged.
+            let scrubs = v.kind == drift_core::Kind::Length && !v.mixed && v.value.is_some();
+            let label = theme::scrub_row(ui, &v.name, |ui| {
                 let field = crate::theme::field(
                     ui,
                     egui::TextEdit::singleline(&mut typed)
@@ -923,6 +978,18 @@ impl DriftApp {
                     }
                 }
             });
+            if label.drag_started() {
+                self.drawing.scrubbing = None;
+            }
+            if scrubs
+                && let Some(value) = v.value
+                && let Some(step) = self.scrub_value(&label, v.variable.0, value)
+            {
+                scrub = Some((v.variable, step));
+            }
+        }
+        if let Some((variable, text)) = scrub {
+            self.scrub_copy_value(variable, &text);
         }
         if self.drawing.editor.copy_values_failed() {
             theme::hint(

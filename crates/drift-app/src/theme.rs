@@ -1226,6 +1226,38 @@ pub fn row(
     })
 }
 
+/// A [`row`] whose label can be dragged sideways to step its value (as in Figma or
+/// Affinity): the label's response, for the caller to read the drag from.
+pub fn scrub_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.set_min_height(ROW_HEIGHT);
+        let label = ui
+            .allocate_ui_with_layout(
+                Vec2::new(LABEL_WIDTH, ROW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(LABEL_WIDTH);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label).color(ui.visuals().weak_text_color()),
+                        )
+                        .truncate()
+                        .sense(egui::Sense::drag()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                },
+            )
+            .inner;
+        add(ui);
+        label
+    })
+    .inner
+}
+
 /// A [`row`] whose value needs `least` points of width (a segmented control, two controls
 /// side by side): beside its label where the pane has the room, under it where it hasn't,
 /// so a narrow pane never has to grow for it.

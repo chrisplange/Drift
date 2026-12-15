@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -20,11 +20,11 @@
   "constraints": [
     {"type":"horizontal","id":"c1","line":"e3"},
     {"type":"vertical","id":"c2","line":"e5"},
-    {"type":"distance","id":"c4","a":"e1","b":"e2","value":80.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]},
-    {"type":"corner","id":"c5","a":"e3","b":"e5","point":"e2"},
-    {"type":"tangent","id":"c6","a":"e3","b":"e9"},
-    {"type":"tangent","id":"c7","a":"e5","b":"e9"},
-    {"type":"radius","id":"c8","curve":"e9","value":15.0}
+    {"type":"distance","id":"c3","a":"e1","b":"e2","value":80.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]},
+    {"type":"corner","id":"c4","a":"e3","b":"e5","point":"e2"},
+    {"type":"tangent","id":"c5","a":"e3","b":"e9"},
+    {"type":"tangent","id":"c6","a":"e5","b":"e9"},
+    {"type":"radius","id":"c7","curve":"e9","value":15.0}
   ],
   "figures": [
     {"id":"d1","curves":["e3","e5","e9"]}

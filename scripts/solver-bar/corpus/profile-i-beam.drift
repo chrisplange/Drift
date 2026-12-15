@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -39,10 +39,10 @@
     {"type":"vertical","id":"c9","line":"e19"},
     {"type":"midpoint","id":"c10","line":"e7","point":"e17"},
     {"type":"midpoint","id":"c11","line":"e13","point":"e18"},
-    {"type":"equal","id":"c13","a":"e5","b":"e13"},
-    {"type":"equal","id":"c14","a":"e8","b":"e16"},
-    {"type":"distance","id":"c15","a":"e17","b":"e18","value":84.0,"label":[-10.0,0.0],"paper_label":[-10.0,0.0]},
-    {"type":"distance","id":"c16","a":"e1","b":"e2","value":80.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]}
+    {"type":"equal","id":"c12","a":"e5","b":"e13"},
+    {"type":"equal","id":"c13","a":"e8","b":"e16"},
+    {"type":"distance","id":"c14","a":"e17","b":"e18","value":84.0,"label":[-10.0,0.0],"paper_label":[-10.0,0.0]},
+    {"type":"distance","id":"c15","a":"e1","b":"e2","value":80.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]}
   ],
   "figures": [
     {"id":"d1","curves":["e5","e6","e7","e8"]},

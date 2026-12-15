@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// How far a typed radius may move any point of the sketch, as a multiple of the radius's
+/// change, and still keep its round's centre where it is ([`Editor::went_past_the_change`]).
+/// Kept, what is tangent to the round moves by the change itself, and a corner between two
+/// tangent lines by the change over sin(half its angle): twice at 60°, four times at about
+/// 29°. Four keeps the centre in every corner down to that (at two, round-off decided a 60°
+/// corner's, and a 30° triangle's centre moved where keeping it was the smaller move: the
+/// review of #687), and leaves no room for a line flung along itself, which goes hundreds of
+/// times the change.
+const PAST_THE_CHANGE: f64 = 4.0;
+
 /// Which shapes a relation's solve keeps (see [`Editor::check_new_constraints`]).
 #[derive(Clone, Copy)]
 enum Shapes {
@@ -455,19 +465,73 @@ impl Editor {
         let landed = !self.new_conflicts(&report)
             && !self.unfinished(&report)
             && !self.new_degeneracy(degenerate_before)
-            && at(&self.doc) == start;
+            && at(&self.doc) == start
+            && !self.went_past_the_change(ids, saved);
         if !landed {
             self.restore_geometry(saved);
         }
         landed
     }
 
+    /// Whether a typed radius or diameter among `ids`, solved with its round's centre kept
+    /// (#678), moved a point of the sketch more than [`PAST_THE_CHANGE`] times the radius's
+    /// change from where it was in `saved`. Keeping the centre is the smaller move where the
+    /// round grows or shrinks about it and what is tangent to it follows by the change; where
+    /// the sketch can only follow by going much further (a plumb line tangent to a circle, held
+    /// sideways at one end, slid 111 mm along itself for a change of 0.1: the review of #687),
+    /// the centre moves instead, as SolidWorks, Onshape and Fusion move as little as they can.
+    fn went_past_the_change(&self, ids: &[ConstraintId], saved: &Geometry) -> bool {
+        let was: HashMap<EntityId, DVec2> = saved.points.iter().copied().collect();
+        let radius_was = |round: EntityId| match self.doc.get(round).map(|e| e.kind) {
+            Some(EntityKind::Circle { .. }) => saved
+                .circles
+                .iter()
+                .find(|(id, _)| *id == round)
+                .map(|(_, r)| *r),
+            Some(EntityKind::Arc { center, start, .. }) => {
+                Some(was.get(&center)?.distance(*was.get(&start)?))
+            }
+            _ => None,
+        };
+        let change = ids
+            .iter()
+            .filter_map(|id| match self.doc.constraint(*id).copied()? {
+                Constraint::Radius { curve, value } => Some((curve, value)),
+                Constraint::Diameter { curve, value } => Some((curve, value / 2.0)),
+                _ => None,
+            })
+            .filter_map(|(round, r)| Some((r - radius_was(round)?).abs()))
+            .fold(None, |most: Option<f64>, c| {
+                Some(most.map_or(c, |m| m.max(c)))
+            });
+        let Some(change) = change else {
+            return false;
+        };
+        // (Measured with the bar the landing is judged by: nothing moves less than round-off.)
+        let size = was
+            .values()
+            .fold(0.0_f64, |m, p| m.max(p.abs().max_element()));
+        let bar = 1e-9 * (1.0 + size);
+        was.iter().any(|(id, p0)| {
+            self.doc
+                .point(*id)
+                .is_ok_and(|p| p.distance(*p0) > PAST_THE_CHANGE * change + bar)
+        })
+    }
+
     /// What stays put when a size is typed for constraint `c` (#348, as for a relation
-    /// since #333): the [active](Self::active) element if `c` names it; else the line of a
-    /// point-to-line distance (the reference: the point moves); else the first element `c`
-    /// names (a distance's first point, so a line's start; an angle's first line). Whether
-    /// it can stay is [`kept_entity`](Self::kept_entity)'s to say.
+    /// since #333): a round's centre for its radius or diameter (#678: the round grows or
+    /// shrinks about it, and what is tangent to it moves by the change alone, as in
+    /// SolidWorks, Onshape and Fusion); else the [active](Self::active) element if `c` names
+    /// it; else the line of a point-to-line distance (the reference: the point moves); else
+    /// the first element `c` names (a distance's first point, so a line's start; an angle's
+    /// first line). Whether it can stay is [`kept_entity`](Self::kept_entity)'s to say.
     pub(super) fn typed_keep(&self, c: &Constraint) -> Option<EntityId> {
+        if let Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } = *c
+            && let Some(centre) = self.centre_of(curve)
+        {
+            return Some(centre);
+        }
         if let Some(active) = self.active()
             && c.entities().any(|e| e == active)
         {
@@ -563,7 +627,9 @@ impl Editor {
         named: &HashSet<EntityId>,
         before: &SolveReport,
     ) -> Option<EntityId> {
-        let keep = keep.filter(|k| named.contains(k))?;
+        let keep = keep.filter(|k| {
+            named.contains(k) || named.iter().any(|e| self.centre_of(*e) == Some(*k))
+        })?;
         let lowered = self
             .lowering()
             .is_some_and(|l| ids.iter().any(|id| l.of.contains_key(id)));
@@ -574,6 +640,14 @@ impl Editor {
             )
         };
         (!lowered && named.iter().any(|e| *e != keep && free(e))).then_some(keep)
+    }
+
+    /// The centre of an arc or a circle.
+    fn centre_of(&self, round: EntityId) -> Option<EntityId> {
+        match self.doc.get(round)?.kind {
+            EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        }
     }
 
     /// The solver parameters of entities: their defining points' coordinates and, for
@@ -1625,9 +1699,22 @@ impl Editor {
     ) -> SolveReport {
         let kept = keep
             .is_some_and(|k| self.keep_in_place(&[id], named, k, degenerate_before, start, shapes));
+        // A round's radius or diameter whose centre can't stay (#678, the review of #687):
+        // the round it sizes takes up the change, as when the size is first typed in the
+        // Inspector (`solve_new_relations`), not the whole sketch as a plain solve would
+        // share it. So the temporary dimension and the Inspector move the same, and as
+        // little: the centre goes only where the radius needs it.
+        let sizes_a_round = matches!(
+            self.doc.constraint(id),
+            Some(Constraint::Radius { .. } | Constraint::Diameter { .. })
+        );
         match shapes {
             Shapes::Turned if !kept => {
                 self.solve_new_constraints(&[id], named.clone(), None, Shapes::Turned);
+                self.solve_commit()
+            }
+            Shapes::Kept if !kept && sizes_a_round => {
+                self.solve_new_constraints(&[id], named.clone(), None, Shapes::Kept);
                 self.solve_commit()
             }
             Shapes::Kept | Shapes::Turned => self.solve_commit(),

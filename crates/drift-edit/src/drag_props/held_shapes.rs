@@ -13,7 +13,8 @@ use super::*;
 /// at that end to a line through it, a second line square to that one from the arc's centre;
 /// the first line and an arc ending on the second are dragged. The drag can't land (the line
 /// square to the first must run through the fixed end and the centre), and the solve slid the
-/// centre out: the radius went from 8 to 52.6 for a drag of 0.078.
+/// centre out: the radius went from 8 to 52.6 for a drag of 0.078. Since #491 the solver keeps
+/// that radius (the arc's only dragged end is fixed), and the drag goes as near as it can.
 pub(super) fn seed_16() -> (Plan, Pick, DVec2) {
     let mut extras = vec![false; 48];
     extras[0] = true;
@@ -76,10 +77,53 @@ fn radii(built: &Built) -> Vec<f64> {
         .collect()
 }
 
-/// Seed 16's drag, at every size, turn and place: refused, nothing moved, no radius changed,
-/// nothing pushed.
+/// A drag that can only go by growing a radius it doesn't move: arc A (radius 5 about the
+/// origin) tangent to a fixed level line above it, and Equal to arc B, whose centre is fixed
+/// 30 to the right. A is dragged down, off its line: to stay tangent it must grow, and B with
+/// it, which the drag doesn't move. (`a_round_equal_to_a_fixed_centre_round_stops_when_dragged_
+/// off_its_tangent_line` as a sketch, for the similarities. Seed 16 was the case here until
+/// #491: its arc's growth came from the solver dropping the radius of an arc whose dragged
+/// end is fixed, and it now goes, keeping it; see `seed_16_goes_keeping_its_radius`.)
+/// The line's ends come first, so `with_old_conflict` hangs from a fixed point.
+fn equal_rounds() -> (Sketch, DVec2) {
+    let p = DVec2::new;
+    (
+        Sketch {
+            points: vec![
+                p(-10.0, 5.0),
+                p(10.0, 5.0),
+                p(0.0, 0.0),
+                p(5.0, 0.0),
+                p(-5.0, 0.0),
+                p(30.0, 0.0),
+                p(35.0, 0.0),
+                p(25.0, 0.0),
+            ],
+            curves: vec![Curve::Line(0, 1), Curve::Arc(2, 3, 4), Curve::Arc(5, 6, 7)],
+            rels: vec![
+                Rel::Tangent(0, 1),
+                Rel::Fix(0),
+                Rel::Fix(1),
+                Rel::Fix(5),
+                Rel::Equal(1, 2),
+            ],
+        },
+        p(0.0, -0.1),
+    )
+}
+
+/// What [`equal_rounds`] drags: arc A.
+fn equal_rounds_ids(built: &Built) -> Vec<EntityId> {
+    vec![built.curves[1]]
+}
+
+/// Seed 16 since #491, at every size, turn and place: the dragged line's end is the arc's
+/// fixed end, which the drag doesn't move, so the editor holds the arc's radius and now the
+/// solver keeps it too (before, the solver dropped it, grew it from 8 to 52.6, and the frame
+/// was refused). The drag can't land and goes as near as it can, that radius as it was, as
+/// SolidWorks keeps an arc's radius through a drag (the owner's test on #491).
 #[test]
-fn a_drag_that_cant_land_doesnt_grow_a_radius_it_doesnt_move() {
+fn seed_16_goes_keeping_its_radius() {
     let (plan, pick, offset) = seed_16();
     let sketch = plan.sketch().unwrap();
     for (scale, turn, shift) in [
@@ -95,6 +139,44 @@ fn a_drag_that_cant_land_doesnt_grow_a_radius_it_doesnt_move() {
         let t = Similarity { scale, turn, shift };
         let mut built = Built::new(&sketch, t).unwrap();
         let ids = pick.ids(&built);
+        let was = radii(&built);
+        let run = drag(&mut built, &ids, t.vector(offset), 1).unwrap();
+        assert_eq!(run.refused, 0, "{scale}× turned {turn} at {shift}");
+        assert!(run.committed, "{scale}× turned {turn} at {shift}");
+        // The held arc (R8 at 1×) keeps its radius; the other (R12), whose dragged end
+        // moves, may shrink, and nothing grows.
+        for (was, now) in was.iter().zip(radii(&built)) {
+            let held = (was / scale - 8.0).abs() < 1e-9;
+            assert!(
+                if held {
+                    (now - was).abs() <= 1e-6 * was
+                } else {
+                    now <= was * (1.0 + 1e-9)
+                },
+                "{scale}× turned {turn} at {shift}: radius {was} to {now}"
+            );
+        }
+    }
+}
+
+/// [`equal_rounds`]' drag, at every size, turn and place: refused, nothing moved, no radius
+/// changed, nothing pushed.
+#[test]
+fn a_drag_that_cant_land_doesnt_grow_a_radius_it_doesnt_move() {
+    let (sketch, offset) = equal_rounds();
+    for (scale, turn, shift) in [
+        (1.0, 0.0, DVec2::ZERO),
+        (10.0, 0.0, DVec2::ZERO),
+        (0.1, 0.0, DVec2::ZERO),
+        (1.0, 37.0, DVec2::ZERO),
+        (1.0, 0.0, DVec2::new(1e5, 0.0)),
+        (1.0, 0.0, DVec2::new(1e6, 0.0)),
+        (1.0, 0.0, DVec2::new(0.0, -1e6)),
+        (0.1, 0.0, DVec2::new(1e6, 0.0)),
+    ] {
+        let t = Similarity { scale, turn, shift };
+        let mut built = Built::new(&sketch, t).unwrap();
+        let ids = equal_rounds_ids(&built);
         let (start, was) = (built.positions(), radii(&built));
         let run = drag(&mut built, &ids, t.vector(offset), 1).unwrap();
         assert_eq!(run.refused, 1, "{scale}× turned {turn} at {shift}: went");
@@ -108,32 +190,30 @@ fn a_drag_that_cant_land_doesnt_grow_a_radius_it_doesnt_move() {
     }
 }
 
-/// The same over a sweep of offsets (the solve's growth goes from 25 to 650 times the offset
-/// across it): every frame refused, each at the cost of one solve, the same at any offset.
+/// The same over a sweep of offsets, from 0.0005 to 0.5: every frame refused, the same at any
+/// offset.
 #[test]
 fn a_radius_it_doesnt_move_stops_the_drag_at_any_offset() {
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    let (sketch, offset) = equal_rounds();
     for k in 0..=12 {
         let s = 0.0005 * 10f64.powf(f64::from(k) / 4.0);
         let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-        let ids = pick.ids(&built);
+        let ids = equal_rounds_ids(&built);
         let start = built.positions();
         let run = drag(&mut built, &ids, offset.normalize() * s, 1).unwrap();
         assert_eq!((run.refused, built.positions()), (1, start), "offset {s}");
     }
 }
 
-/// Radii are never grown, however slowly: seed 16's drag by a micron, whose radius grows some
-/// 25 times as fast as the pointer, is refused too. (Before PR 3 growth slower than the
-/// pointer's tenfold went; the user's rule is that a drag never grows an arc it doesn't move.)
-/// The same drag the other way, shrinking it, goes.
+/// Radii are never grown, however slowly: [`equal_rounds`]' drag by a micron, which grows B as
+/// fast as the pointer, is refused too. (Before PR 3 growth slower than the pointer's tenfold
+/// went; the user's rule is that a drag never grows an arc it doesn't move.) The same drag
+/// the other way, shrinking it, goes.
 #[test]
 fn slow_radius_growth_stops_too() {
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    let (sketch, offset) = equal_rounds();
     let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = pick.ids(&built);
+    let ids = equal_rounds_ids(&built);
     let start = built.positions();
     let run = drag(&mut built, &ids, offset.normalize() * 1e-6, 1).unwrap();
     assert_eq!((run.refused, built.positions()), (1, start));
@@ -142,50 +222,64 @@ fn slow_radius_growth_stops_too() {
     assert_eq!(run.refused, 0);
 }
 
-/// Seed 16's shape with its fixed point held other ways: by `FixX` and `FixY`, and by a second
-/// point joined to it by `Coincident` and fixed. Each a fixed coordinate the drag can't move,
-/// so the drag can't land either way, and is refused.
-#[test]
-fn a_point_fixed_any_way_is_one_the_drag_cant_move() {
-    for variant in ["fix x and y", "coincident with a fixed point"] {
-        let (plan, pick, offset) = seed_16();
-        let sketch = plan.sketch().unwrap();
-        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-        let ids = pick.ids(&built);
-        built.ed.doc.begin();
-        let fixes: Vec<_> = built
-            .ed
-            .doc
-            .constraints()
-            .filter(|(_, c)| matches!(c, Constraint::Fix { .. }))
-            .map(|(id, c)| (id, *c))
-            .collect();
-        for (cid, c) in fixes {
-            let Constraint::Fix { point, at } = c else {
-                unreachable!()
-            };
-            built.ed.doc.remove_constraint(cid);
-            if variant == "fix x and y" {
-                for c in [
-                    Constraint::FixX { point, x: at.x },
-                    Constraint::FixY { point, y: at.y },
-                ] {
-                    built.ed.doc.add_constraint(c).unwrap();
-                }
-            } else {
-                let q = built.ed.doc.add_point(at);
-                for c in [
-                    Constraint::Coincident { a: point, b: q },
-                    Constraint::Fix { point: q, at },
-                ] {
-                    built.ed.doc.add_constraint(c).unwrap();
-                }
+/// The ways a point is fixed that a drag reads as fixed (`Editor::find_held_shapes`) and the
+/// solver as a fixed group (#491's `dragged_and_moves`): a `Fix`, a `FixX` and a `FixY`, or a
+/// `Coincident` with a second point that is fixed.
+const FIXED_ANY_WAY: [&str; 3] = ["fix", "fix x and y", "coincident with a fixed point"];
+
+/// Hold every point `built` fixes the [`FIXED_ANY_WAY`] way `how`, in one commit.
+fn fix_points(built: &mut Built, how: &str) {
+    if how == "fix" {
+        return;
+    }
+    built.ed.doc.begin();
+    let fixes: Vec<_> = built
+        .ed
+        .doc
+        .constraints()
+        .filter(|(_, c)| matches!(c, Constraint::Fix { .. }))
+        .map(|(id, c)| (id, *c))
+        .collect();
+    for (cid, c) in fixes {
+        let Constraint::Fix { point, at } = c else {
+            unreachable!()
+        };
+        built.ed.doc.remove_constraint(cid);
+        if how == "fix x and y" {
+            for c in [
+                Constraint::FixX { point, x: at.x },
+                Constraint::FixY { point, y: at.y },
+            ] {
+                built.ed.doc.add_constraint(c).unwrap();
+            }
+        } else {
+            let q = built.ed.doc.add_point(at);
+            for c in [
+                Constraint::Coincident { a: point, b: q },
+                Constraint::Fix { point: q, at },
+            ] {
+                built.ed.doc.add_constraint(c).unwrap();
             }
         }
-        assert!(built.ed.commit("Fix"));
+    }
+    assert!(built.ed.commit("Fix"));
+}
+
+/// [`equal_rounds`]' drag with arc B's fixed centre dragged too, its centre fixed each
+/// [`FIXED_ANY_WAY`]: the drag picks the centre but can't move it, so it moves none of B's
+/// points and B is held. A can only follow by growing, B with it, so the drag is refused and
+/// nothing moves. (Were the centre read as moved, B would be free to grow and the drag would
+/// go: the editor's reading of each way of fixing is what refuses it.)
+#[test]
+fn a_point_fixed_any_way_is_one_the_drag_cant_move() {
+    for how in FIXED_ANY_WAY {
+        let (sketch, offset) = equal_rounds();
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids = vec![built.curves[1], built.points[5]];
+        fix_points(&mut built, how);
         let start = built.positions();
         let run = drag(&mut built, &ids, offset, 1).unwrap();
-        assert_eq!((run.refused, built.positions()), (1, start), "{variant}");
+        assert_eq!((run.refused, built.positions()), (1, start), "{how}");
     }
 }
 
@@ -481,6 +575,58 @@ fn a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes() {
     }
 }
 
+/// #377's random census case 5049, pinned (#491): a drag holds the radius of an arc whose
+/// only dragged end is fixed, in the solver as in the editor. Two lines are dragged; the
+/// second ends at the arc's end, which is fixed, so the drag moves none of the arc's points
+/// and the editor holds its radius (`find_held_shapes`). The solver dropped the radius's
+/// keep for any arc with an end in a dragged group, fixed or not, so the radius went
+/// whichever way the solve fell: main shrank it from 8 to 5.7, and #489's steps grew it to
+/// 8.12 and were refused on every frame. SolidWorks keeps an arc's radius through a drag
+/// even with nothing holding it (the owner's test on #491). Every frame goes, at 8, with the
+/// end fixed each [`FIXED_ANY_WAY`] (the solver reads each as a fixed group).
+#[test]
+fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
+    let p = DVec2::new;
+    let sketch = Sketch {
+        points: vec![
+            p(0.0, 0.0),
+            p(0.0, 10.0),
+            p(9.659258262890683, 12.588190451025207),
+            p(7.500000000000002, -2.9903810567665783),
+            p(14.42820323027551, 1.0096189432334213),
+            p(6.700796619962964, 3.0801713040535876),
+        ],
+        curves: vec![
+            Curve::Line(0, 1),
+            Curve::Line(1, 2),
+            Curve::Line(1, 3),
+            Curve::Arc(4, 5, 3),
+        ],
+        rels: vec![Rel::Vertical(0), Rel::Tangent(2, 3), Rel::Fix(3)],
+    };
+    for how in FIXED_ANY_WAY {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids = [built.curves[0], built.curves[2]];
+        fix_points(&mut built, how);
+        let before = radii(&built);
+        let run = drag(
+            &mut built,
+            &ids,
+            p(12.274087542322695, 11.545516328251997),
+            4,
+        )
+        .unwrap();
+        assert_eq!(run.refused, 0, "{how}: a frame was refused");
+        assert!(run.committed, "{how}");
+        for (was, now) in before.iter().zip(radii(&built)) {
+            assert!(
+                (now - was).abs() <= 1e-6 * was,
+                "{how}: the radius went {was} to {now}"
+            );
+        }
+    }
+}
+
 /// Row 2 of `docs/solver-audit-references.md` 3.1 (the owner's answer of 2026-11-18 on #362: a
 /// point kept from the pointer only by relations still goes, as near as it can): a point held
 /// on a line whose ends are fixed, dragged off it in 20 frames along a slant. Every frame goes,
@@ -698,15 +844,14 @@ fn a_drag_that_lands_may_change_a_radius_it_doesnt_move() {
     }
 }
 
-/// A refusal's reach: a drag of two parts, one of them seed 16's, the other a line held
-/// horizontal, is refused whole when seed 16's part trips the rule: the drag stops, as for any
-/// part that can't go. Neither part moves and nothing is pushed.
+/// A refusal's reach: a drag of two parts, one of them [`equal_rounds`]', the other a line held
+/// horizontal, is refused whole when the rounds' part trips the rule: the drag stops, as for
+/// any part that can't go. Neither part moves and nothing is pushed.
 #[test]
 fn one_part_that_grows_a_radius_stops_the_whole_drag() {
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    let (sketch, offset) = equal_rounds();
     let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let mut ids = pick.ids(&built);
+    let mut ids = equal_rounds_ids(&built);
     built.ed.doc.begin();
     let a = built.ed.doc.add_point(DVec2::new(100.0, 0.0));
     let b = built.ed.doc.add_point(DVec2::new(120.0, 0.0));
@@ -733,13 +878,13 @@ fn one_part_that_grows_a_radius_stops_the_whole_drag() {
 }
 
 /// After a refused frame the drag is where the last frame that went left it, nothing pushed:
-/// seed 16 dragged a micron back (goes: its radius shrinks), then on (refused: it grows).
+/// [`equal_rounds`] dragged a micron back (goes: the radii shrink), then on (refused: they
+/// grow).
 #[test]
 fn a_refused_frame_leaves_the_drag_at_the_last_that_went() {
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    let (sketch, offset) = equal_rounds();
     let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = pick.ids(&built);
+    let ids = equal_rounds_ids(&built);
     let dragged: Vec<Param> = built
         .ed
         .doc
@@ -974,15 +1119,24 @@ fn with_old_conflict(sketch: &Sketch) -> Built {
 }
 
 /// An old conflict elsewhere in the part excuses only what it holds, even where it shares a
-/// point with what the rule holds (it hangs from the sketch's first point, the pin's fixed end):
-/// the pin's crush and seed 16's growth are still refused beside it. (Driven directly: the
-/// harness wants every relation met after a drag, which a drawing in conflict never is.)
+/// point with what the rule holds (it hangs from the sketch's first point, the pin's fixed end,
+/// and the fixed line's of [`equal_rounds`]): the pin's crush and the rounds' growth are still
+/// refused beside it. (Driven directly: the harness wants every relation met after a drag,
+/// which a drawing in conflict never is.)
 #[test]
 fn an_old_conflict_elsewhere_doesnt_excuse_a_broken_shape() {
-    for (plan, pick, offset) in [the_pin(), seed_16()] {
-        let sketch = plan.sketch().unwrap();
+    let (plan, pick, pin_offset) = the_pin();
+    let (rounds, rounds_offset) = equal_rounds();
+    for (sketch, offset, pin) in [
+        (plan.sketch().unwrap(), pin_offset, true),
+        (rounds, rounds_offset, false),
+    ] {
         let mut built = with_old_conflict(&sketch);
-        let ids = pick.ids(&built);
+        let ids = if pin {
+            pick.ids(&built)
+        } else {
+            equal_rounds_ids(&built)
+        };
         let dragged: Vec<Param> = built
             .ed
             .doc
@@ -998,14 +1152,13 @@ fn an_old_conflict_elsewhere_doesnt_excuse_a_broken_shape() {
     }
 }
 
-/// A relation that holds but says nothing new (redundant) doesn't switch the rule off: seed 16
-/// with its fixed point's x fixed again is refused as before.
+/// A relation that holds but says nothing new (redundant) doesn't switch the rule off:
+/// [`equal_rounds`] with its fixed points' x fixed again is refused as before.
 #[test]
 fn a_redundant_relation_doesnt_excuse_a_broken_shape() {
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    let (sketch, offset) = equal_rounds();
     let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = pick.ids(&built);
+    let ids = equal_rounds_ids(&built);
     built.ed.doc.begin();
     let fixes: Vec<_> = built
         .ed
@@ -1221,11 +1374,10 @@ fn a_drag_refused_whole_leaves_the_history_as_any_refused_drag() {
         let undone = ed.undo();
         (undone, ed.doc.iter().count())
     }
-    // Seed 16's drag, refused by the radius rule.
-    let (plan, pick, offset) = seed_16();
-    let sketch = plan.sketch().unwrap();
+    // The equal rounds' drag, refused by the radius rule.
+    let (sketch, offset) = equal_rounds();
     let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = pick.ids(&built);
+    let ids = equal_rounds_ids(&built);
     let dragged: Vec<Param> = built
         .ed
         .doc

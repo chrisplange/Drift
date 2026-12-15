@@ -11,5 +11,3 @@ on posts[5].center ring
 on posts[6].center ring
 on posts[7].center ring
 on posts[8].center ring
-equal posts[1] posts[2] posts[3] posts[4]
-equal posts[5] posts[6] posts[7] posts[8]

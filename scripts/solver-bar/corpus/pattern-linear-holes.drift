@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -44,8 +44,8 @@
     {"type":"horizontal_distance","id":"c15","a":"e11","b":"e13","value":45.0,"label":[0.0,19.2],"paper_label":[0.0,19.2]},
     {"type":"horizontal_distance","id":"c16","a":"e13","b":"e15","value":45.0,"label":[0.0,19.2],"paper_label":[0.0,19.2]},
     {"type":"horizontal_distance","id":"c17","a":"e15","b":"e17","value":45.0,"label":[0.0,19.2],"paper_label":[0.0,19.2]},
-    {"type":"distance","id":"c19","a":"e1","b":"e2","value":240.0,"label":[0.0,-19.2],"paper_label":[0.0,-19.2]},
-    {"type":"point_line_distance","id":"c20","line":"e5","point":"e9","value":20.0}
+    {"type":"distance","id":"c18","a":"e1","b":"e2","value":240.0,"label":[0.0,-19.2],"paper_label":[0.0,-19.2]},
+    {"type":"point_line_distance","id":"c19","line":"e5","point":"e9","value":20.0}
   ],
   "figures": [
     {"id":"d1","curves":["e5","e6","e7","e8"]}

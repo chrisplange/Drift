@@ -30,8 +30,10 @@ python scripts/solver-bar/corpus.py run --update
 ```
 
 `cargo test -p drift-app --lib corpus_build` (in the normal test run) fails when a drawing
-isn't what its script makes, when a sketch is fully defined, or when the corpus no longer
-holds every relation kind. The kinds come from `Constraint` itself (a match with no catch-all
+isn't what its script makes, when a script line is skipped as already implied (every
+relation and fix a script states is in its drawing, #592: don't restate what a line drawn
+level or plumb, or a shape, already holds), when a sketch is fully defined, or when the
+corpus no longer holds every relation kind. The kinds come from `Constraint` itself (a match with no catch-all
 arm), so a new relation kind doesn't compile until it is named in `corpus_build.rs`, and
 then fails the test until a sketch holds it. `DRIFT_CORPUS_LIST=1` with `--nocapture` prints each sketch's
 size and degrees of freedom, and the count of each relation kind.

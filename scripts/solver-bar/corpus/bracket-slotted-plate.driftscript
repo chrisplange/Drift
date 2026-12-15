@@ -16,8 +16,6 @@ tangent sbl sb1
 tangent sbl sb2
 tangent sbu sb1
 tangent sbu sb2
-equal sa1 sa2 sb1 sb2
-parallel sal sbl
+equal sa1 sb1
 equal sal sbl
-parallel sal plate.south
 dim r sa1 = 5

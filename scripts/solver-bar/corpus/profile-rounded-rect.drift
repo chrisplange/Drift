@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -33,18 +33,18 @@
     {"type":"vertical","id":"c2","line":"e6"},
     {"type":"horizontal","id":"c3","line":"e9"},
     {"type":"vertical","id":"c4","line":"e12"},
-    {"type":"tangent","id":"c9","a":"e3","b":"e14"},
-    {"type":"tangent","id":"c10","a":"e6","b":"e14"},
-    {"type":"tangent","id":"c11","a":"e6","b":"e16"},
-    {"type":"tangent","id":"c12","a":"e9","b":"e16"},
-    {"type":"tangent","id":"c13","a":"e9","b":"e18"},
-    {"type":"tangent","id":"c14","a":"e12","b":"e18"},
-    {"type":"tangent","id":"c15","a":"e12","b":"e20"},
-    {"type":"tangent","id":"c16","a":"e3","b":"e20"},
-    {"type":"equal","id":"c17","a":"e14","b":"e16"},
-    {"type":"equal","id":"c18","a":"e16","b":"e18"},
-    {"type":"equal","id":"c19","a":"e18","b":"e20"},
-    {"type":"distance","id":"c20","a":"e19","b":"e13","value":60.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]}
+    {"type":"tangent","id":"c5","a":"e3","b":"e14"},
+    {"type":"tangent","id":"c6","a":"e6","b":"e14"},
+    {"type":"tangent","id":"c7","a":"e6","b":"e16"},
+    {"type":"tangent","id":"c8","a":"e9","b":"e16"},
+    {"type":"tangent","id":"c9","a":"e9","b":"e18"},
+    {"type":"tangent","id":"c10","a":"e12","b":"e18"},
+    {"type":"tangent","id":"c11","a":"e12","b":"e20"},
+    {"type":"tangent","id":"c12","a":"e3","b":"e20"},
+    {"type":"equal","id":"c13","a":"e14","b":"e16"},
+    {"type":"equal","id":"c14","a":"e16","b":"e18"},
+    {"type":"equal","id":"c15","a":"e18","b":"e20"},
+    {"type":"distance","id":"c16","a":"e19","b":"e13","value":60.0,"label":[0.0,-10.0],"paper_label":[0.0,-10.0]}
   ],
   "figures": [
     {"id":"d1","curves":["e3","e6","e9","e12","e14","e16","e18","e20"]}

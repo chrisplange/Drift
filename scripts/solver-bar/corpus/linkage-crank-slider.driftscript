@@ -8,7 +8,5 @@ line rod from crank.end to 120,0 length 100
 on rod.end guide
 rect slider about 30 x 20 centred at 120,0
 midpoint rod.end of slider.west
-horizontal slider.south
-equal slider.west slider.east
 dim slider.south = 30
 dim slider.west = 20

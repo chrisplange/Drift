@@ -1915,8 +1915,9 @@ fn a_move_past_a_crushed_arc_goes() {
 }
 
 /// J (fixed, #278): a drag that can't land took up the misfit by sliding an arc's centre out
-/// along its radius: the radius went from 8 to 52.6 for a drag of 0.078. The drag now stops,
-/// keeping the radius. (`small_drag_is_continuous_heavy`, seed 16.)
+/// along its radius: the radius went from 8 to 52.6 for a drag of 0.078. The drag stopped,
+/// keeping the radius; since #491 it goes as near as it can, keeping it.
+/// (`small_drag_is_continuous_heavy`, seed 16.)
 #[test]
 fn j_a_drag_that_cant_land_keeps_a_radius_it_doesnt_move() {
     let (plan, pick, offset) = super::held_shapes::seed_16();

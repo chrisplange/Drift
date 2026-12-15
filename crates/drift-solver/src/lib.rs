@@ -793,10 +793,21 @@ pub fn solve(doc: &mut Document, options: &SolveOptions) -> SolveReport {
                 .is_some_and(|&i| dragged_groups.contains(&sys.group_of[i]))
         })
     };
+    // A dragged point that is fixed in both coordinates (by `Fix`, a lock, or a point it is
+    // merged with) doesn't move, so an arc it ends keeps its radius: the editor's test for
+    // which arcs a drag holds (`find_held_shapes`, #491), and what SolidWorks does.
+    let dragged_and_moves = |p: EntityId| {
+        dragged_group(p)
+            && !Param::point(p).iter().all(|q| {
+                sys.param_index
+                    .get(q)
+                    .is_some_and(|&i| sys.groups[sys.group_of[i]].fixed)
+            })
+    };
     for &arc in options.radii.keys() {
         if let Some(EntityKind::Arc { center, start, end }) = doc.get(arc).map(|e| e.kind)
             && !ablation::off(Switch::DraggedEndDropsRadius)
-            && (dragged_group(start) || dragged_group(end))
+            && (dragged_and_moves(start) || dragged_and_moves(end))
         {
             let key = [
                 Param::X(center),
@@ -1954,6 +1965,32 @@ fn evaluate_with_own(
     ((residuals, jacobian), own)
 }
 
+/// Rows' gradients over a component's columns for a rank decision ([`analyze`],
+/// [`free_directions`] and the incremental analysis): as [`evaluate`] gives them, with a row
+/// whose gradient over the unknowns is round-off next to its own over its parameters
+/// ([`NEGLIGIBLE_ROW`], as [`row_scales`] reads it) left empty. Substitution or pinning took
+/// every way it had to move: a square between a line held level and one held plumb sums,
+/// over each line's merged ends, to a few ulps of its own gradient. Equilibrated, that
+/// round-off was scaled up to a unit row and counted as an equation of its own: it took a
+/// freedom the sketch still has, and a relation added after it was refused as implied
+/// (#593, #592). Empty, it counts towards no rank, and as an equation it is dependent.
+fn rank_rows(
+    sys: &System,
+    rows: &[usize],
+    values: &[f64],
+    col_of: &HashMap<usize, usize>,
+) -> Vec<Vec<(usize, f64)>> {
+    let ((_, mut jac), own) = evaluate_with_own(sys, rows, values, col_of);
+    // (Not a switch of the ledger's: no heuristic of the solve, but what a rank is.)
+    for (row, own) in jac.iter_mut().zip(own) {
+        let norm = row.iter().map(|(_, g)| g * g).sum::<f64>().sqrt();
+        if norm <= NEGLIGIBLE_ROW * own {
+            row.clear();
+        }
+    }
+    jac
+}
+
 /// A row whose gradient is this small next to the largest is left unscaled by
 /// [`scaled_rows`]: it is round-off (an angle between lines whose directions substitution
 /// has pinned, say), and scaled up to a unit gradient its residual, round-off too, would
@@ -2143,6 +2180,30 @@ fn newton(
         res.iter()
             .zip(&comp.rows)
             .all(|(f, r)| f.abs() <= row_tolerance(sys, *r, bar.get(), values))
+    };
+    // Where the rows hold, they hold to the bar of the part as the solve leaves it too, as an
+    // analysis of what it writes reads it: a solve that moves the geometry can make the part
+    // smaller than the solve found it, and a row met to the bar it began with would then be
+    // off to the drawing's own (`perturbed_satisfiable_sketches_converge`). Every verdict on
+    // values a step has moved is read this way: at the top of each step, and at each stop
+    // that follows a step (the second stage's trust region closing, the first stage's
+    // stationary point, the cap: #407).
+    let rows_hold_as_left = |res: &[f64], values: &[f64]| {
+        if !converged(res, values) {
+            return false;
+        }
+        if ablation::off(Switch::BarWhereItStands) {
+            return true;
+        }
+        let now = bar_now(values);
+        if now >= bar.get().length {
+            return true;
+        }
+        bar.set(Bar {
+            length: now,
+            ..bar.get()
+        });
+        converged(res, values)
     };
 
     let ((mut res, mut jac), mut own) = evaluate_with_own(sys, &comp.rows, values, &col_of);
@@ -2421,21 +2482,7 @@ fn newton(
         if !res.iter().all(|f| f.is_finite()) || !jac.iter().flatten().all(|(_, g)| g.is_finite()) {
             return finish(Stop::NoStep, iteration, false, wandered, false);
         }
-        let mut rows_hold = converged(&res, values);
-        // Where the rows hold, they hold to the bar of the part as the solve leaves it too, as
-        // an analysis of what it writes reads it: a solve that moves the geometry can make the
-        // part smaller than the solve found it, and a row met to the bar it began with would
-        // then be off to the drawing's own (`perturbed_satisfiable_sketches_converge`).
-        if rows_hold && !ablation::off(Switch::BarWhereItStands) {
-            let now = bar_now(values);
-            if now < bar.get().length {
-                bar.set(Bar {
-                    length: now,
-                    ..bar.get()
-                });
-                rows_hold = converged(&res, values);
-            }
-        }
+        let rows_hold = rows_hold_as_left(&res, values);
         // The shapes kept: arcs' radii, lines' lengths and directions, each as how far off
         // it is and the gradient of that over its columns.
         let value = |p: usize| values[sys.group_of[p]];
@@ -2812,7 +2859,7 @@ fn newton(
                 return finish(
                     Stop::Settled,
                     iteration + 1,
-                    converged(&res, values),
+                    rows_hold_as_left(&res, values),
                     wandered,
                     unkept(&free_radius, values),
                 );
@@ -3027,7 +3074,7 @@ fn newton(
         // still wouldn't hold. Every further step is smaller still (λ only grows on a refused
         // step), so the rows are as near as they get: a conflict, or the round-off floor.
         if before.sqrt() - model.max(0.0).sqrt() <= finest && model.max(0.0).sqrt() > finest {
-            let rows_hold = converged(&res, values);
+            let rows_hold = rows_hold_as_left(&res, values);
             return finish(
                 if rows_hold {
                     Stop::Settled
@@ -3041,13 +3088,14 @@ fn newton(
             );
         }
     }
-    if in_stage2 && converged(&res, values) {
+    let rows_hold = rows_hold_as_left(&res, values);
+    if in_stage2 && rows_hold {
         stage2(6, last_stationary);
     }
     finish(
         Stop::Cap,
         cap,
-        converged(&res, values),
+        rows_hold,
         wandered,
         unkept(&free_radius, values),
     )
@@ -3412,7 +3460,7 @@ fn analyze_dof(
             .enumerate()
             .map(|(c, g)| (*g, c))
             .collect();
-        let (_, jac) = evaluate(sys, &comp.rows, values, &col_of);
+        let jac = rank_rows(sys, &comp.rows, values, &col_of);
         let (rank, movable) = sparse_rank(&jac, n);
         dof += n - rank;
         report.dependent_equations += comp.rows.len().saturating_sub(rank);
@@ -3526,7 +3574,7 @@ pub fn free_directions_with(
             .enumerate()
             .map(|(c, g)| (*g, c))
             .collect();
-        let (_, jac) = evaluate(&sys, &comp.rows, &values, &col_of);
+        let jac = rank_rows(&sys, &comp.rows, &values, &col_of);
         // Equilibrate like the rank analysis, keeping the column scales to undo them.
         let rows: Vec<Vec<(usize, f64)>> = jac
             .iter()

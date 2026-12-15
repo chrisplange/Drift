@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -17,7 +17,7 @@
   "constraints": [
     {"type":"vertical","id":"c1","line":"e3"},
     {"type":"radius","id":"c2","curve":"e6","value":8.0},
-    {"type":"distance","id":"c5","a":"e1","b":"e2","value":60.0,"label":[-10.0,0.0],"paper_label":[-10.0,0.0]}
+    {"type":"distance","id":"c3","a":"e1","b":"e2","value":60.0,"label":[-10.0,0.0],"paper_label":[-10.0,0.0]}
   ],
   "figures": [
     {"id":"d1","curves":["e3","e5"]}

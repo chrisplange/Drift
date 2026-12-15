@@ -911,6 +911,7 @@ impl DriftApp {
              round sizes in the document's units, finer as you zoom in. Off: any size",
         );
         theme::section(ui, "Move");
+        self.nudge_prefs(ui);
         crate::theme::checkbox(ui, &mut self.g_base_point, "G picks a base point first")
             .on_hover_text(
                 "On: G works like B during a move: click a base point, then the destination \

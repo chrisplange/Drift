@@ -1687,7 +1687,11 @@ impl DriftApp {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let p = self.make_pointer(map, origin, snap);
-            self.tool_input(Input::DragStart(p, mods));
+            if self.refuse_on_closed_layer() {
+                self.drawing.refused_drag = true;
+            } else {
+                self.tool_input(Input::DragStart(p, mods));
+            }
         }
         self.drawing.view.pointer = pos.map(|pos| self.make_pointer(map, pos, snap));
         if self.drawing.view.pointer.is_some() {
@@ -1718,6 +1722,15 @@ impl DriftApp {
         snap: bool,
         dragging: bool,
     ) {
+        // A drag the tool didn't start (#692) goes nowhere until the button comes up.
+        if self.drawing.refused_drag {
+            if response.drag_stopped_by(PointerButton::Primary)
+                || !ui.input(|i| i.pointer.primary_down())
+            {
+                self.drawing.refused_drag = false;
+            }
+            return;
+        }
         if let Some(p) = self.drawing.view.pointer {
             if dragging {
                 self.tool_input(Input::Drag(p));
@@ -1735,10 +1748,11 @@ impl DriftApp {
             if response.drag_stopped_by(PointerButton::Primary) {
                 self.tool_input(Input::DragEnd(released, mods));
             }
-            if response.clicked_by(PointerButton::Primary) {
+            if response.clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::Click(released, mods));
             }
-            if response.double_clicked_by(PointerButton::Primary) {
+            if response.double_clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer()
+            {
                 self.tool_input(Input::DoubleClick(p));
             }
         } else {
@@ -2012,8 +2026,19 @@ impl DriftApp {
                 pivot,
                 from,
                 degrees,
+                pointer,
+                picking_reference,
+                referenced,
             }) => {
-                overlay::rotate_guide(painter, map, pivot, from, degrees, colors);
+                let guide = overlay::RotateGuide {
+                    pivot,
+                    from,
+                    degrees,
+                    pointer,
+                    picking_reference,
+                    referenced,
+                };
+                overlay::rotate_guide(painter, map, &guide, colors);
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();
@@ -2121,6 +2146,7 @@ impl DriftApp {
             ui.ctx().data_mut(|d| d.remove::<egui::Rect>(bar_id));
         }
         let mut offer = None;
+        let mut layer_offer = None;
         if let Some(status) = &self.status {
             let now = ui.input(|i| i.time);
             if now < status.until {
@@ -2137,6 +2163,11 @@ impl DriftApp {
                 ui.ctx().data_mut(|d| d.insert_temp(toast_id, shown));
                 if self.drawing.pick_all_offer.as_deref() == Some(status.text.as_str()) {
                     offer = Some(shown);
+                }
+                if let Some((text, layer)) = &self.drawing.layer_offer
+                    && *text == status.text
+                {
+                    layer_offer = Some((shown, *layer));
                 }
                 // Sleep until the fade starts, then animate it.
                 let remaining = status.until - now;
@@ -2164,6 +2195,22 @@ impl DriftApp {
             if response.clicked() {
                 self.set_pick_filter(drift_edit::editor::PickFilter::ALL);
                 self.status_next = Some("Selection filter off: everything can be picked".into());
+            }
+        }
+        // The locked or hidden layer's message (#692): a click on it opens the layer.
+        if let Some((shown, layer)) = layer_offer {
+            let response = ui
+                .interact(shown, ui.id().with("layer_offer"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    "Open the layer (locked or hidden layer message)",
+                )
+            });
+            if response.clicked() {
+                self.open_offered_layer(layer);
             }
         }
         quick_bar

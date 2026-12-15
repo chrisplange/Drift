@@ -149,6 +149,9 @@ const KEY_DARK_LOOK: &str = "drift.dark_look";
 const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
 /// Preferences → Editing → G picks a base point first ("1" or "0").
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
+/// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
+/// (empty: 1/16" or 1 mm) (#693).
+const KEY_NUDGE: &str = "drift.nudge";
 /// How many recent files are remembered.
 const MAX_RECENT: usize = 10;
 
@@ -370,6 +373,11 @@ struct Drawing {
     /// The message that a click or box hit only kinds the Selection filter leaves out (#496):
     /// while it shows, a click on it picks everything again.
     pick_all_offer: Option<String>,
+    /// The message that the current layer is locked or hidden, so the tool didn't start
+    /// (#692), and that layer: while it shows, a click on it opens the layer.
+    layer_offer: Option<(String, drift_core::LayerId)>,
+    /// A drag the tool didn't start for that reason: its moves and release go nowhere.
+    refused_drag: bool,
     leader_grip: Option<(drift_core::AnnotationId, app::note_ui::LeaderGrip)>,
     adding_leader: Option<drift_core::AnnotationId>,
     note_edit: Option<app::note_ui::NoteEdit>,
@@ -672,6 +680,10 @@ pub struct DriftApp {
     /// Preferences → Editing → G picks a base point first: G starts the B base-point move
     /// (pick a base point, then the destination) instead of the free grab (#532).
     g_base_point: bool,
+    /// Preferences → Editing → Arrow keys nudge by: a set distance or the grid step (#693).
+    nudge: app::nudge::Nudge,
+    /// The set nudge distance as typed, with its units (empty: the drawing's default).
+    nudge_text: String,
     /// The solves easing into place on the canvas.
     solve_motion: motion::SolveMotion,
     /// File → Drawing settings: the units and drafting style saved with the drawing.
@@ -922,6 +934,8 @@ impl DriftApp {
             show_settings: false,
             animate_solves: true,
             g_base_point: false,
+            nudge: Default::default(),
+            nudge_text: String::new(),
             solve_motion: Default::default(),
             show_drawing_settings: false,
             clipboard: None,
@@ -1518,6 +1532,9 @@ impl DriftApp {
         if let Some(on) = storage.get_string(KEY_G_BASE_POINT) {
             self.g_base_point = on == "1";
         }
+        if let Some(nudge) = storage.get_string(KEY_NUDGE) {
+            self.set_nudge_pref(&nudge);
+        }
     }
 
     fn save_motion_pref(&self, storage: &mut dyn eframe::Storage) {
@@ -1529,6 +1546,7 @@ impl DriftApp {
             KEY_G_BASE_POINT,
             if self.g_base_point { "1" } else { "0" }.into(),
         );
+        storage.set_string(KEY_NUDGE, self.nudge_pref());
     }
 }
 

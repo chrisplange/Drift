@@ -833,6 +833,7 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                     head: tool(T::Dimension),
                     more: &[tool(T::Ordinate)],
                 },
+                Slot::one(tool(T::Measure)),
                 Slot {
                     head: tool(T::Note),
                     more: &[tool(T::Callout)],
@@ -1928,6 +1929,11 @@ fn table() -> Vec<Spec> {
         tool("annotate.ordinate", C::Annotate, ToolKind::Ordinate)
             .aliases(&["DIMORDINATE", "DOR"])
             .when(When::Debug),
+        // Measure without adding a dimension (#694).
+        tool("annotate.measure", C::Annotate, ToolKind::Measure)
+            .keys(const { &[cmd(Key::D)] })
+            .aliases(&["MEASUREGEOM", "MEA", "DIST", "DI", "AREA", "AA"])
+            .words("tape distance area angle perimeter inquiry"),
         tool("annotate.note", C::Annotate, ToolKind::Note)
             .keys(const { &[plain(Key::N)] })
             .aliases(&["LEADER", "LE", "MLEADER", "MLD"]),

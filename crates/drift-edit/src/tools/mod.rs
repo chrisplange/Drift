@@ -36,6 +36,7 @@ mod fill;
 #[cfg(test)]
 mod fillet_drag_tests;
 mod line;
+mod measure;
 #[cfg(test)]
 mod mirror_tests;
 mod offset_mirror;
@@ -93,6 +94,7 @@ pub use self::{
     dimension::DimensionTool,
     ellipse::EllipseTool,
     line::LineTool,
+    measure::MeasureTool,
     point::PointTool,
     rectangle::RectangleTool,
     select::SelectTool,
@@ -273,6 +275,8 @@ pub enum ToolKind {
     Elevation,
     /// A view of the model: its crop.
     View,
+    /// Measure distances, angles and areas without adding anything (#694).
+    Measure,
     Fill,
     Trim,
     Extend,
@@ -290,7 +294,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 33] = [
+    pub const ALL: [ToolKind; 34] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -316,6 +320,7 @@ impl ToolKind {
         ToolKind::Section,
         ToolKind::Elevation,
         ToolKind::View,
+        ToolKind::Measure,
         ToolKind::Fill,
         ToolKind::Trim,
         ToolKind::Extend,
@@ -378,6 +383,7 @@ impl ToolKind {
             ToolKind::Section => "Section mark",
             ToolKind::Elevation => "Elevation mark",
             ToolKind::View => "View",
+            ToolKind::Measure => "Measure",
             ToolKind::Trim => "Trim",
             ToolKind::Extend => "Extend",
             ToolKind::Split => "Split",
@@ -432,6 +438,9 @@ impl ToolKind {
             ToolKind::Section => "A section's cutting line, with a lettered flag at each end",
             ToolKind::Elevation => "A numbered flag pointing the way an elevation looks",
             ToolKind::View => "Drag a crop of the model: a named view at a scale, for sheets",
+            ToolKind::Measure => {
+                "Distance, angle and area between picks, shown and copied: nothing is added"
+            }
             ToolKind::Trim => "Remove a piece up to the curves that cut it; drag to trim several",
             ToolKind::Extend => "Lengthen a line or arc to the next curve",
             ToolKind::Split => "Cut a curve in two at a point (a circle or ellipse into halves)",
@@ -488,6 +497,7 @@ impl ToolKind {
             ToolKind::Section => Box::<SectionTool>::default(),
             ToolKind::Elevation => Box::<ElevationTool>::default(),
             ToolKind::View => Box::<ViewTool>::default(),
+            ToolKind::Measure => Box::<MeasureTool>::default(),
             ToolKind::Trim => Box::<TrimTool>::default(),
             ToolKind::Extend => Box::<ExtendTool>::default(),
             ToolKind::Split => Box::<SplitTool>::default(),
@@ -655,6 +665,22 @@ pub trait Tool {
     /// While a sheet is shown: the curve of a block's copy under the pointer that a click
     /// would point a leader at (model geometry is [`Editor::hovered`] instead).
     fn sheet_hover_shape(&self) -> Option<Shape> {
+        None
+    }
+
+    /// Text Copy puts on the clipboard in place of the selection (the Measure tool's
+    /// readout), if any.
+    fn copy_text(&self, _ed: &Editor) -> Option<String> {
+        None
+    }
+
+    /// What the Measure tool measured last, while it shows it.
+    fn measured(&self) -> Option<crate::measure::Measurement> {
+        None
+    }
+
+    /// While a sheet is shown: a line the tool shows on the paper (mm), from and to.
+    fn paper_line(&self) -> Option<(DVec2, DVec2)> {
         None
     }
 }

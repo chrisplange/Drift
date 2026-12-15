@@ -21,6 +21,7 @@ pub mod fonts;
 pub mod frame_items;
 pub mod labels;
 pub mod library;
+pub mod measure;
 pub mod modify;
 pub mod offsets;
 #[cfg(test)]

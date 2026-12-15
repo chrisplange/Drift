@@ -247,6 +247,9 @@ fn slides_of(ed: &Editor, slides: &[drift_core::OpeningId]) -> Vec<crate::openin
 pub(super) struct Rest {
     points: std::collections::HashMap<EntityId, DVec2>,
     radii: std::collections::HashMap<EntityId, f64>,
+    /// The points relations keep level or plumb with what moves: lining up with one would
+    /// say nothing, and only hold the move where it began.
+    tied: std::collections::HashSet<EntityId>,
 }
 
 /// How far a point may drift (in mm) and still count as where it was: well under anything
@@ -254,8 +257,11 @@ pub(super) struct Rest {
 const REST_EPS: f64 = 1e-9;
 
 impl Rest {
-    pub(super) fn of(doc: &drift_core::Document) -> Self {
-        let mut rest = Self::default();
+    pub(super) fn of(doc: &drift_core::Document, moving: &BTreeSet<EntityId>) -> Self {
+        let mut rest = Self {
+            tied: tied_to(doc, moving),
+            ..Self::default()
+        };
         for (id, e) in doc.iter() {
             match e.kind {
                 EntityKind::Point(p) => {
@@ -315,7 +321,7 @@ impl Rest {
             if !near {
                 continue;
             }
-            if moving.contains(&id) || self.point_moved(doc, id) {
+            if moving.contains(&id) || self.tied.contains(&id) || self.point_moved(doc, id) {
                 moving_here = true;
             } else {
                 // A point that stays put sits here: a guide from it is a real one.
@@ -324,6 +330,50 @@ impl Rest {
         }
         moving_here
     }
+}
+
+/// The points relations keep level, or plumb, with one of `moving`, however many steps away.
+fn tied_to(
+    doc: &drift_core::Document,
+    moving: &BTreeSet<EntityId>,
+) -> std::collections::HashSet<EntityId> {
+    let ends = |line: EntityId| match doc.get(line).map(|e| e.kind) {
+        Some(EntityKind::Line { a, b }) => Some((a, b)),
+        _ => None,
+    };
+    // Which point is next to which, level and plumb.
+    let mut ties: [std::collections::HashMap<EntityId, Vec<EntityId>>; 2] = Default::default();
+    for (_, c) in doc.constraints() {
+        let (level, plumb, pair) = match *c {
+            Constraint::Horizontal { line } => (true, false, ends(line)),
+            Constraint::Vertical { line } => (false, true, ends(line)),
+            Constraint::HorizontalPoints { a, b } => (true, false, Some((a, b))),
+            Constraint::VerticalPoints { a, b } => (false, true, Some((a, b))),
+            Constraint::Coincident { a, b } => (true, true, Some((a, b))),
+            _ => continue,
+        };
+        let Some((a, b)) = pair else { continue };
+        for (on, ties) in [level, plumb].into_iter().zip(&mut ties) {
+            if on {
+                ties.entry(a).or_default().push(b);
+                ties.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let mut tied = std::collections::HashSet::new();
+    for ties in ties.iter().filter(|t| !t.is_empty()) {
+        let mut seen: std::collections::HashSet<EntityId> = moving.iter().copied().collect();
+        let mut todo: Vec<EntityId> = moving.iter().copied().collect();
+        while let Some(p) = todo.pop() {
+            for &q in ties.get(&p).into_iter().flatten() {
+                if seen.insert(q) {
+                    tied.insert(q);
+                    todo.push(q);
+                }
+            }
+        }
+    }
+    tied
 }
 
 #[derive(Default)]
@@ -347,7 +397,11 @@ impl SelectTool {
     /// moved yet when one starts).
     fn note_rest(&mut self, ed: &Editor) {
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
-            self.rest = Some(Rest::of(&ed.doc));
+            let moving = match (&self.grab, &self.spin) {
+                (Some(grab), _) => Some(&grab.points),
+                (None, spin) => spin.as_ref().map(|s| &s.points),
+            };
+            self.rest = moving.map(|points| Rest::of(&ed.doc, points));
         }
     }
 
@@ -1005,6 +1059,53 @@ impl Tool for SelectTool {
                 .any(|q| ed.doc.point(*q).is_ok_and(|p| p.distance(at) <= tol)),
             _ => false,
         }
+    }
+
+    fn guided_point(&self, raw: DVec2) -> DVec2 {
+        match &self.grab {
+            Some(grab) if !grab.picking_base => grab.base + (raw - grab.start),
+            _ => raw,
+        }
+    }
+
+    fn refine_pointer(&self, p: &mut Pointer) {
+        if let Some(grab) = self.grab.as_ref().filter(|g| !g.picking_base) {
+            if grab.typed_offset() {
+                p.guide = None;
+            } else if let (Some(axis), Some(guide)) = (grab.lock, p.guide) {
+                // Along a locked axis only the guide across it counts, and the base point
+                // lands where they cross.
+                let u = axis.dir();
+                p.guide = guide.across(axis).map(|from| Guide {
+                    at: grab.base + u * (guide.at - grab.base).dot(u),
+                    from: [Some(from), None],
+                    ..guide
+                });
+            }
+        } else if self.spin.as_ref().is_some_and(|s| !s.picking()) {
+            // A turn follows exact snaps and its own steps only.
+            p.guide = None;
+        }
+    }
+
+    fn reached_guide(&self, ed: &Editor, guide: &Guide) -> bool {
+        // (A glance at what moves: a large move is checked on its first points.)
+        const LOOK_AT: usize = 256;
+        let Some(grab) = self.grab.as_ref().filter(|g| !g.picking_base) else {
+            return true;
+        };
+        let near = |a: DVec2, b: DVec2| {
+            a.distance(b) <= 1e3 * drift_core::tolerance::same(b.abs().max_element())
+        };
+        near(grab.base + grab.applied, guide.at)
+            && self.rest.as_ref().is_none_or(|rest| {
+                grab.points.iter().take(LOOK_AT).all(|id| {
+                    match (rest.points.get(id), ed.doc.point(*id)) {
+                        (Some(was), Ok(now)) => near(now, *was + grab.applied),
+                        _ => true,
+                    }
+                })
+            })
     }
 
     fn snap_excludes_copy(&self, id: drift_core::InstanceId) -> bool {

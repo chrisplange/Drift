@@ -330,13 +330,18 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
         let u = axis.dir();
         let target = p.pos();
         let at = from + u * (target - from).dot(u);
+        // With no snap on geometry, an alignment guide across the axis sets it, and shows.
+        let across = match p.exact_snap() {
+            None => p.guide.and_then(|g| g.across(axis)),
+            Some(_) => None,
+        };
         let reference = p.snap.filter(|s| s.at != at);
         if reference.is_some() {
             // Marked on the canvas with where the click lands (#200).
             p.overridden = reference.filter(|s| s.kind != drift_geom::SnapKind::Grid);
             p.snap = None;
         }
-        let reference = reference.map(|s| s.at);
+        let reference = across.or(reference.map(|s| s.at));
         p.guide = Some(Guide {
             at,
             kind: axis.relation(),
@@ -392,7 +397,13 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, p: &mut Pointer) {
     } else {
         return;
     };
-    let other = p.guide.and_then(|g| g.from[0]);
+    // The guide across it sets how long it is.
+    let across = if kind == GuideKind::Horizontal {
+        Axis::X
+    } else {
+        Axis::Y
+    };
+    let other = p.guide.and_then(|g| g.across(across));
     p.guide = Some(Guide {
         at,
         kind,

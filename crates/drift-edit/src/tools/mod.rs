@@ -599,6 +599,18 @@ pub trait Tool {
     /// Adjust the pointer after snapping (e.g. lock a line horizontal).
     fn refine_pointer(&self, _pointer: &mut Pointer) {}
 
+    /// What an alignment guide lines up, with the pointer at `raw`: the pointer, or the base
+    /// point of what is being moved.
+    fn guided_point(&self, raw: DVec2) -> DVec2 {
+        raw
+    }
+
+    /// Whether what the tool is moving got to where `guide` says: else it isn't drawn (a
+    /// move its relations stopped short).
+    fn reached_guide(&self, _ed: &Editor, _guide: &Guide) -> bool {
+        true
+    }
+
     /// Where the segment being drawn starts, for perpendicular and tangent snaps.
     fn snap_from(&self) -> Option<DVec2> {
         None

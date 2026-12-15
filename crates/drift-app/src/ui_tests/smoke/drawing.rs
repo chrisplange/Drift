@@ -250,3 +250,27 @@ fn smoke_drawing_a_wobbly_right_click_finishes_without_panning() {
     let moved = screen(&h, v(0.0, 0.0)) - origin;
     assert!(moved.length() < 0.5, "the view didn't pan: moved {moved:?}");
 }
+
+/// With grid snap on, a guide from a point off the grid takes the point off it too: the HUD
+/// marks where the click lands, not the grid point.
+#[test]
+fn smoke_drawing_the_marker_is_where_the_click_lands_with_grid_snap() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    h.key_press(Key::L);
+    h.run();
+    h.state_mut().drawing.inference_points = vec![v(40.3, 0.0)];
+    h.state_mut().grid_snap = true;
+    h.run();
+    hover_world(&mut h, v(40.1, 50.0));
+    let p = h.state().drawing.view.pointer.expect("a pointer");
+    assert_eq!(p.pos(), v(40.3, 50.0), "on the guide and the grid line");
+    assert_eq!(h.state().snap_mark().map(|(at, _)| at), Some(v(40.3, 50.0)));
+    // On the grid alone, its own mark.
+    hover_world(&mut h, v(60.1, 50.1));
+    assert_eq!(
+        h.state().snap_mark(),
+        Some((v(60.0, 50.0), Some(SnapKind::Grid)))
+    );
+}

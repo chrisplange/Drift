@@ -25,8 +25,21 @@ pub enum GuideKind {
 pub struct Guide {
     pub at: DVec2,
     pub kind: GuideKind,
-    /// Up to two reference points (for drawing guide lines).
+    /// Up to two reference points (for drawing guide lines). Aligned: the point it is plumb
+    /// with, then the one it is level with.
     pub from: [Option<DVec2>; 2],
+}
+
+impl Guide {
+    /// The point an alignment guide across `axis` starts from: the one that says how far
+    /// along the axis the pointer is.
+    pub fn across(&self, axis: crate::tools::Axis) -> Option<DVec2> {
+        match (self.kind, axis) {
+            (GuideKind::Aligned, crate::tools::Axis::X) => self.from[0],
+            (GuideKind::Aligned, crate::tools::Axis::Y) => self.from[1],
+            _ => None,
+        }
+    }
 }
 
 /// Where the pointer is, in world coordinates, with its snap target (if any).

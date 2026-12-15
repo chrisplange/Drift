@@ -6,9 +6,10 @@ use crate::editor::{EditError, Editor};
 
 /// How far the selection moves for the pointer during a move from `start` (the pointer where
 /// the move began) with base point `base`: it follows the pointer's motion, and when the
-/// pointer snaps (to geometry or the grid), the base point lands exactly on the snap.
+/// pointer snaps (to geometry or the grid) or a guide takes the base point, the base point
+/// lands exactly there.
 pub fn move_offset(start: DVec2, base: DVec2, p: &crate::editor::Pointer) -> DVec2 {
-    if p.snap.is_some() {
+    if p.snap.is_some() || p.guide.is_some() {
         p.pos() - base
     } else {
         p.raw - start

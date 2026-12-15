@@ -1213,4 +1213,68 @@ mod tests {
             }
         }
     }
+
+    /// #678's Done when 2 where the centre must move (the review of #687): in #673's setup
+    /// with only the low line's start fixed, R1 typed from 4553 to 5000 must raise its
+    /// centre by 447, and nothing makes it go sideways. The temporary dimension and the
+    /// Inspector move everything the same, to the bit, and the centre goes up by the change
+    /// and sideways by under a millimetre (the temporary dimension moved it 63.9 mm sideways,
+    /// shared out by a solve of the whole sketch, where the Inspector's moved it 0.11 mm).
+    #[test]
+    fn a_typed_radius_that_must_move_the_centre_moves_it_the_same_both_ways() {
+        let mut landed: Vec<Vec<(EntityId, DVec2)>> = Vec::new();
+        for inspector in [false, true] {
+            let how = if inspector { "inspector" } else { "temporary" };
+            let (mut ed, low, _, first, _) = concentric_between_parallels(DVec2::ZERO);
+            let Some(EntityKind::Line { a, .. }) = ed.doc.get(low).map(|e| e.kind) else {
+                unreachable!()
+            };
+            let Some(EntityKind::Arc { center, .. }) = ed.doc.get(first).map(|e| e.kind) else {
+                unreachable!()
+            };
+            ed.doc.begin();
+            let at = ed.doc.point(a).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Fix { point: a, at })
+                .unwrap();
+            ed.commit("Fix");
+            let c0 = ed.doc.point(center).unwrap();
+            let r0 = drift_solver::radius_of(&ed.doc, first).unwrap();
+            assert!((r0 - 4553.0).abs() < 1e-6);
+            let wanted = 5000.0;
+            ed.selection = [first].into();
+            if inspector {
+                ed.set_size(
+                    Constraint::Radius {
+                        curve: first,
+                        value: wanted,
+                    },
+                    &format!("{wanted}"),
+                )
+                .unwrap();
+            } else {
+                let dim = ed.temp_dims()[0];
+                assert!(matches!(dim.moves, TempMove::Size { .. }));
+                ed.set_temp_dim(&dim, wanted).unwrap();
+            }
+            let r = drift_solver::radius_of(&ed.doc, first).unwrap();
+            assert!((r - wanted).abs() < 1e-8 * wanted, "{how}: radius {r}");
+            assert!(ed.analysis().conflicts.is_empty(), "{how}");
+            assert_eq!(ed.doc.point(a).unwrap(), at, "{how}: the fixed end moved");
+            let moved = ed.doc.point(center).unwrap() - c0;
+            assert!(
+                (moved.y - (wanted - r0)).abs() < 1e-4 && moved.x.abs() < 1.0,
+                "{how}: the centre moved {moved}"
+            );
+            let mut points: Vec<(EntityId, DVec2)> = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| e.kind.is_point())
+                .map(|(id, _)| (id, ed.doc.point(id).unwrap()))
+                .collect();
+            points.sort_by_key(|(id, _)| *id);
+            landed.push(points);
+        }
+        assert_eq!(landed[0], landed[1], "the two ways landed apart");
+    }
 }

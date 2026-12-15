@@ -222,49 +222,64 @@ fn slow_radius_growth_stops_too() {
     assert_eq!(run.refused, 0);
 }
 
-/// [`equal_rounds`]' shape with its fixed points held other ways: by `FixX` and `FixY`, and
-/// by a second point joined to each by `Coincident` and fixed. Each a fixed coordinate the
-/// drag can't move, so the drag can't land either way, and is refused.
-#[test]
-fn a_point_fixed_any_way_is_one_the_drag_cant_move() {
-    for variant in ["fix x and y", "coincident with a fixed point"] {
-        let (sketch, offset) = equal_rounds();
-        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-        let ids = equal_rounds_ids(&built);
-        built.ed.doc.begin();
-        let fixes: Vec<_> = built
-            .ed
-            .doc
-            .constraints()
-            .filter(|(_, c)| matches!(c, Constraint::Fix { .. }))
-            .map(|(id, c)| (id, *c))
-            .collect();
-        for (cid, c) in fixes {
-            let Constraint::Fix { point, at } = c else {
-                unreachable!()
-            };
-            built.ed.doc.remove_constraint(cid);
-            if variant == "fix x and y" {
-                for c in [
-                    Constraint::FixX { point, x: at.x },
-                    Constraint::FixY { point, y: at.y },
-                ] {
-                    built.ed.doc.add_constraint(c).unwrap();
-                }
-            } else {
-                let q = built.ed.doc.add_point(at);
-                for c in [
-                    Constraint::Coincident { a: point, b: q },
-                    Constraint::Fix { point: q, at },
-                ] {
-                    built.ed.doc.add_constraint(c).unwrap();
-                }
+/// The ways a point is fixed that a drag reads as fixed (`Editor::find_held_shapes`) and the
+/// solver as a fixed group (#491's `dragged_and_moves`): a `Fix`, a `FixX` and a `FixY`, or a
+/// `Coincident` with a second point that is fixed.
+const FIXED_ANY_WAY: [&str; 3] = ["fix", "fix x and y", "coincident with a fixed point"];
+
+/// Hold every point `built` fixes the [`FIXED_ANY_WAY`] way `how`, in one commit.
+fn fix_points(built: &mut Built, how: &str) {
+    if how == "fix" {
+        return;
+    }
+    built.ed.doc.begin();
+    let fixes: Vec<_> = built
+        .ed
+        .doc
+        .constraints()
+        .filter(|(_, c)| matches!(c, Constraint::Fix { .. }))
+        .map(|(id, c)| (id, *c))
+        .collect();
+    for (cid, c) in fixes {
+        let Constraint::Fix { point, at } = c else {
+            unreachable!()
+        };
+        built.ed.doc.remove_constraint(cid);
+        if how == "fix x and y" {
+            for c in [
+                Constraint::FixX { point, x: at.x },
+                Constraint::FixY { point, y: at.y },
+            ] {
+                built.ed.doc.add_constraint(c).unwrap();
+            }
+        } else {
+            let q = built.ed.doc.add_point(at);
+            for c in [
+                Constraint::Coincident { a: point, b: q },
+                Constraint::Fix { point: q, at },
+            ] {
+                built.ed.doc.add_constraint(c).unwrap();
             }
         }
-        assert!(built.ed.commit("Fix"));
+    }
+    assert!(built.ed.commit("Fix"));
+}
+
+/// [`equal_rounds`]' drag with arc B's fixed centre dragged too, its centre fixed each
+/// [`FIXED_ANY_WAY`]: the drag picks the centre but can't move it, so it moves none of B's
+/// points and B is held. A can only follow by growing, B with it, so the drag is refused and
+/// nothing moves. (Were the centre read as moved, B would be free to grow and the drag would
+/// go: the editor's reading of each way of fixing is what refuses it.)
+#[test]
+fn a_point_fixed_any_way_is_one_the_drag_cant_move() {
+    for how in FIXED_ANY_WAY {
+        let (sketch, offset) = equal_rounds();
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids = vec![built.curves[1], built.points[5]];
+        fix_points(&mut built, how);
         let start = built.positions();
         let run = drag(&mut built, &ids, offset, 1).unwrap();
-        assert_eq!((run.refused, built.positions()), (1, start), "{variant}");
+        assert_eq!((run.refused, built.positions()), (1, start), "{how}");
     }
 }
 
@@ -567,7 +582,8 @@ fn a_settle_that_grows_a_held_arc_is_undone_and_the_frame_goes() {
 /// keep for any arc with an end in a dragged group, fixed or not, so the radius went
 /// whichever way the solve fell: main shrank it from 8 to 5.7, and #489's steps grew it to
 /// 8.12 and were refused on every frame. SolidWorks keeps an arc's radius through a drag
-/// even with nothing holding it (the owner's test on #491). Every frame goes, at 8.
+/// even with nothing holding it (the owner's test on #491). Every frame goes, at 8, with the
+/// end fixed each [`FIXED_ANY_WAY`] (the solver reads each as a fixed group).
 #[test]
 fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
     let p = DVec2::new;
@@ -588,23 +604,26 @@ fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
         ],
         rels: vec![Rel::Vertical(0), Rel::Tangent(2, 3), Rel::Fix(3)],
     };
-    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = [built.curves[0], built.curves[2]];
-    let before = radii(&built);
-    let run = drag(
-        &mut built,
-        &ids,
-        p(12.274087542322695, 11.545516328251997),
-        4,
-    )
-    .unwrap();
-    assert_eq!(run.refused, 0, "a frame was refused");
-    assert!(run.committed);
-    for (was, now) in before.iter().zip(radii(&built)) {
-        assert!(
-            (now - was).abs() <= 1e-6 * was,
-            "the radius went {was} to {now}"
-        );
+    for how in FIXED_ANY_WAY {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids = [built.curves[0], built.curves[2]];
+        fix_points(&mut built, how);
+        let before = radii(&built);
+        let run = drag(
+            &mut built,
+            &ids,
+            p(12.274087542322695, 11.545516328251997),
+            4,
+        )
+        .unwrap();
+        assert_eq!(run.refused, 0, "{how}: a frame was refused");
+        assert!(run.committed, "{how}");
+        for (was, now) in before.iter().zip(radii(&built)) {
+            assert!(
+                (now - was).abs() <= 1e-6 * was,
+                "{how}: the radius went {was} to {now}"
+            );
+        }
     }
 }
 

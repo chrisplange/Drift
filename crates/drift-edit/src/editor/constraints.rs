@@ -1642,9 +1642,22 @@ impl Editor {
     ) -> SolveReport {
         let kept = keep
             .is_some_and(|k| self.keep_in_place(&[id], named, k, degenerate_before, start, shapes));
+        // A round's radius or diameter whose centre can't stay (#678, the review of #687):
+        // the round it sizes takes up the change, as when the size is first typed in the
+        // Inspector (`solve_new_relations`), not the whole sketch as a plain solve would
+        // share it. So the temporary dimension and the Inspector move the same, and as
+        // little: the centre goes only where the radius needs it.
+        let sizes_a_round = matches!(
+            self.doc.constraint(id),
+            Some(Constraint::Radius { .. } | Constraint::Diameter { .. })
+        );
         match shapes {
             Shapes::Turned if !kept => {
                 self.solve_new_constraints(&[id], named.clone(), None, Shapes::Turned);
+                self.solve_commit()
+            }
+            Shapes::Kept if !kept && keep.is_some() && sizes_a_round => {
+                self.solve_new_constraints(&[id], named.clone(), None, Shapes::Kept);
                 self.solve_commit()
             }
             Shapes::Kept | Shapes::Turned => self.solve_commit(),

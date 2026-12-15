@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// How far a typed radius may move any point of the sketch, as a multiple of the radius's
+/// change, and still keep its round's centre where it is ([`Editor::went_past_the_change`]).
+/// Kept, what is tangent to the round moves by the change itself (a slanted line's far end a
+/// little more where it turns): twice it leaves room for that, and none for a line flung
+/// along itself, which goes hundreds of times the change.
+const PAST_THE_CHANGE: f64 = 2.0;
+
 /// Which shapes a relation's solve keeps (see [`Editor::check_new_constraints`]).
 #[derive(Clone, Copy)]
 enum Shapes {
@@ -455,11 +462,58 @@ impl Editor {
         let landed = !self.new_conflicts(&report)
             && !self.unfinished(&report)
             && !self.new_degeneracy(degenerate_before)
-            && at(&self.doc) == start;
+            && at(&self.doc) == start
+            && !self.went_past_the_change(ids, saved);
         if !landed {
             self.restore_geometry(saved);
         }
         landed
+    }
+
+    /// Whether a typed radius or diameter among `ids`, solved with its round's centre kept
+    /// (#678), moved a point of the sketch more than [`PAST_THE_CHANGE`] times the radius's
+    /// change from where it was in `saved`. Keeping the centre is the smaller move where the
+    /// round grows or shrinks about it and what is tangent to it follows by the change; where
+    /// the sketch can only follow by going much further (a plumb line tangent to a circle, held
+    /// sideways at one end, slid 111 mm along itself for a change of 0.1: the review of #687),
+    /// the centre moves instead, as SolidWorks, Onshape and Fusion move as little as they can.
+    fn went_past_the_change(&self, ids: &[ConstraintId], saved: &Geometry) -> bool {
+        let was: HashMap<EntityId, DVec2> = saved.points.iter().copied().collect();
+        let radius_was = |round: EntityId| match self.doc.get(round).map(|e| e.kind) {
+            Some(EntityKind::Circle { .. }) => saved
+                .circles
+                .iter()
+                .find(|(id, _)| *id == round)
+                .map(|(_, r)| *r),
+            Some(EntityKind::Arc { center, start, .. }) => {
+                Some(was.get(&center)?.distance(*was.get(&start)?))
+            }
+            _ => None,
+        };
+        let change = ids
+            .iter()
+            .filter_map(|id| match self.doc.constraint(*id).copied()? {
+                Constraint::Radius { curve, value } => Some((curve, value)),
+                Constraint::Diameter { curve, value } => Some((curve, value / 2.0)),
+                _ => None,
+            })
+            .filter_map(|(round, r)| Some((r - radius_was(round)?).abs()))
+            .fold(None, |most: Option<f64>, c| {
+                Some(most.map_or(c, |m| m.max(c)))
+            });
+        let Some(change) = change else {
+            return false;
+        };
+        // (Measured with the bar the landing is judged by: nothing moves less than round-off.)
+        let size = was
+            .values()
+            .fold(0.0_f64, |m, p| m.max(p.abs().max_element()));
+        let bar = 1e-9 * (1.0 + size);
+        was.iter().any(|(id, p0)| {
+            self.doc
+                .point(*id)
+                .is_ok_and(|p| p.distance(*p0) > PAST_THE_CHANGE * change + bar)
+        })
     }
 
     /// What stays put when a size is typed for constraint `c` (#348, as for a relation
@@ -1656,7 +1710,7 @@ impl Editor {
                 self.solve_new_constraints(&[id], named.clone(), None, Shapes::Turned);
                 self.solve_commit()
             }
-            Shapes::Kept if !kept && keep.is_some() && sizes_a_round => {
+            Shapes::Kept if !kept && sizes_a_round => {
                 self.solve_new_constraints(&[id], named.clone(), None, Shapes::Kept);
                 self.solve_commit()
             }

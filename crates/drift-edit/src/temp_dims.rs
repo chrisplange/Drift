@@ -1277,4 +1277,105 @@ mod tests {
         }
         assert_eq!(landed[0], landed[1], "the two ways landed apart");
     }
+    /// The review of #687: a circle (R20) tangent to a level line and a plumb one, the plumb
+    /// line's top end held sideways (by a horizontal distance to a fixed point, by `FixX`, or
+    /// on a fixed plumb line). Kept, the centre would let the circle grow only with the plumb
+    /// line slid hundreds of millimetres along itself (111 mm for R20.1, 1,027 for R30), so
+    /// the centre moves instead, as on main and in SolidWorks, Onshape and Fusion: by the
+    /// change, both lines staying. Nothing moves more than twice the change, through the
+    /// Inspector and the temporary dimension, for a circle and for an arc filleting the corner.
+    #[test]
+    fn a_typed_radius_that_would_fling_a_tangent_line_moves_the_centre() {
+        for arc in [false, true] {
+            for hold in 0..3 {
+                for inspector in [false, true] {
+                    for wanted in [20.1, 21.0, 30.0, 16.0] {
+                        let mut doc = Document::new();
+                        let mut p = |x: f64, y: f64| doc.add_point(DVec2::new(x, y));
+                        let (a, b) = (p(-100.0, 0.0), p(if arc { 0.0 } else { 100.0 }, 0.0));
+                        let (d, e) = (p(20.0, if arc { 20.0 } else { -50.0 }), p(20.0, 90.0));
+                        let (c, o) = (p(0.0, 20.0), p(-150.0, -50.0));
+                        let (v0, v1) = (p(20.0, -300.0), p(20.0, 300.0));
+                        let level = doc.add_line(a, b).unwrap();
+                        let plumb = doc.add_line(d, e).unwrap();
+                        let fence = doc.add_line(v0, v1).unwrap();
+                        let round = if arc {
+                            doc.add_arc(c, b, d).unwrap()
+                        } else {
+                            doc.add_circle(c, 20.0).unwrap()
+                        };
+                        let mut ed = Editor::new(doc);
+                        let mut rel = vec![
+                            Constraint::Horizontal { line: level },
+                            Constraint::Tangent { a: level, b: round },
+                            Constraint::Tangent { a: plumb, b: round },
+                        ];
+                        for point in [o, v0, v1] {
+                            let at = ed.doc.point(point).unwrap();
+                            rel.push(Constraint::Fix { point, at });
+                        }
+                        rel.push(match hold {
+                            0 => Constraint::HorizontalDistance {
+                                a: o,
+                                b: e,
+                                value: 170.0,
+                            },
+                            1 => Constraint::FixX { point: e, x: 20.0 },
+                            _ => Constraint::PointOnCurve {
+                                point: e,
+                                curve: fence,
+                            },
+                        });
+                        ed.add_constraints("Relations", &rel).unwrap();
+                        let how = format!(
+                            "{} held {hold} by {} to {wanted}",
+                            if arc { "arc" } else { "circle" },
+                            if inspector { "inspector" } else { "temporary" }
+                        );
+                        let was: Vec<DVec2> = [a, b, d, e, c]
+                            .iter()
+                            .map(|q| ed.doc.point(*q).unwrap())
+                            .collect();
+                        ed.selection = [round].into();
+                        if inspector {
+                            ed.set_size(
+                                Constraint::Radius {
+                                    curve: round,
+                                    value: wanted,
+                                },
+                                &format!("{wanted} mm"),
+                            )
+                            .unwrap_or_else(|e| panic!("{how}: {e}"));
+                        } else {
+                            let dim = *ed
+                                .temp_dims()
+                                .iter()
+                                .find(|t| matches!(t.moves, TempMove::Size { .. }))
+                                .unwrap();
+                            let value =
+                                if matches!(dim.moves, TempMove::Size { diameter: true, .. }) {
+                                    2.0 * wanted
+                                } else {
+                                    wanted
+                                };
+                            ed.set_temp_dim(&dim, value)
+                                .unwrap_or_else(|e| panic!("{how}: {e}"));
+                        }
+                        let r = drift_solver::radius_of(&ed.doc, round).unwrap();
+                        assert!((r - wanted).abs() < 1e-6 * wanted, "{how}: radius {r}");
+                        let change = (wanted - 20.0_f64).abs();
+                        for (q, w) in [a, b, d, e, c].iter().zip(&was) {
+                            let moved = ed.doc.point(*q).unwrap().distance(*w);
+                            assert!(moved <= 2.0 * change + 1e-6, "{how}: {q} moved {moved}");
+                        }
+                        // The plumb line stays where it is held.
+                        assert!(
+                            (ed.doc.point(e).unwrap().x - 20.0).abs() < 1e-6,
+                            "{how}: the held end left"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

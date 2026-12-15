@@ -8,7 +8,13 @@ pub struct BlockTool {
     angle: f64,
     mirror: bool,
     hover: Option<DVec2>,
+    /// The copy's box from its insertion point, and what it was worked out for.
+    frame: Option<(Placed, Bounds)>,
+    around: crate::objects::Neighbours,
 }
+
+/// What the box of the copy being placed depends on.
+type Placed = (drift_core::Instance, u64);
 
 impl BlockTool {
     fn copy_at(&self, ed: &Editor, at: DVec2) -> Option<drift_core::Instance> {
@@ -46,6 +52,35 @@ impl Tool for BlockTool {
             },
             _ => {}
         }
+    }
+
+    fn look_around(&mut self, ed: &Editor, view: Bounds) {
+        let structure = ed.doc.structure();
+        let Some(copy) = self.copy_at(ed, DVec2::ZERO) else {
+            self.frame = None;
+            return;
+        };
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|(f, _)| *f != (copy, structure))
+        {
+            let bounds = ed.doc.block(copy.block).map_or(Bounds::EMPTY, |block| {
+                let items = block.drawn(copy.set).0.iter();
+                items
+                    .filter(|item| !matches!(item.shape, Shape::Point(_)))
+                    .fold(Bounds::EMPTY, |b, item| {
+                        b.union(copy.apply_shape(&item.shape).bounds())
+                    })
+            });
+            self.frame = Some(((copy, structure), bounds));
+        }
+        self.around.look(ed, view, structure, |_| false, |_| false);
+    }
+
+    fn neighbours(&self) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+        let (_, own) = self.frame.as_ref()?;
+        Some((&self.around, Some(*own).filter(|b| !b.is_empty())))
     }
 
     fn cancel(&mut self, _ed: &mut Editor) -> bool {

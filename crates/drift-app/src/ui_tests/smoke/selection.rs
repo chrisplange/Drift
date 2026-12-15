@@ -567,3 +567,41 @@ fn smoke_selection_drag_snaps_skip_itself_and_hold() {
     button(&h, spot(&h, 0.9), false);
     h.run();
 }
+
+/// A shape dragged near another lines up with it, without resting on anything: its middle goes
+/// exactly level with the other's.
+#[test]
+fn smoke_selection_a_dragged_shape_lines_up_with_its_neighbour() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 60.0));
+    let (moved, _) = rectangle(&mut h, v(0.0, 0.0), v(20.0, 10.0), Fill::No);
+    let (other, _) = rectangle(&mut h, v(50.0, 15.0), v(80.0, 35.0), Fill::No);
+    let (moved, other) = (curves(&h, &moved), curves(&h, &other));
+    h.state_mut().drawing.editor.selection = moved.iter().copied().collect();
+    h.run();
+    // By its top side, away from its ends and middle.
+    let (a, b) = (screen(&h, v(6.0, 10.0)), screen(&h, v(11.0, 30.3)));
+    h.hover_at(a);
+    h.run();
+    button(&h, a, true);
+    h.run();
+    for k in 1..=8 {
+        h.hover_at(a + (b - a) * (k as f32 / 8.0));
+        h.run();
+    }
+    let p = h.state().drawing.view.pointer.expect("a pointer");
+    assert!(p.objects[1].is_some(), "level with it: {p:?}");
+    button(&h, b, false);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    let middle = |ids: &[EntityId]| {
+        ids.iter()
+            .map(|id| doc.shape(*id).unwrap().bounds())
+            .reduce(|a, b| a.union(b))
+            .unwrap()
+            .center()
+    };
+    let off = middle(&moved).y - middle(&other).y;
+    assert!(off.abs() < 1e-9, "off by {off}");
+}

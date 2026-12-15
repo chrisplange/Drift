@@ -224,7 +224,9 @@ impl DriftApp {
             for (slot, q) in pointer.sources.iter_mut().zip(from) {
                 *slot = Some(q);
             }
-            pointer.held = self.drawing.view.pointer.and_then(|p| p.guide);
+            let last = self.drawing.view.pointer;
+            pointer.held = last.and_then(|p| p.guide);
+            pointer.held_objects = last.map_or([None; 2], |p| p.objects);
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
             self.tool.refine_pointer(&mut pointer);
@@ -1652,6 +1654,15 @@ impl DriftApp {
         {
             self.drawing.editor.pick_cycle.pointer_at(map.to_world(pos));
         }
+        // What a move, or a block being placed, could line up with.
+        if self.tool.wants_snap() {
+            let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
+            let view = drift_core::Bounds {
+                min: a.min(b),
+                max: a.max(b),
+            };
+            self.with_tool(|tool, ed| tool.look_around(ed, view));
+        }
         if !consumed
             && response.drag_started_by(PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -2449,6 +2460,11 @@ impl DriftApp {
             {
                 for from in guide.from.iter().flatten() {
                     crate::overlay::dashed(painter, &[map.to_screen(*from), at], stroke, 4.0, 3.0);
+                }
+                // From the objects what moves lines up with, to it.
+                for with in p.objects.iter().flatten() {
+                    let ends = with.line.map(|q| map.to_screen(q));
+                    crate::overlay::dashed(painter, &ends, stroke, 4.0, 3.0);
                 }
             }
             let kind = match guide.kind {

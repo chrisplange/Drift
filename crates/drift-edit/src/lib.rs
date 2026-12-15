@@ -24,6 +24,7 @@ pub mod labels;
 pub mod library;
 pub mod measure;
 pub mod modify;
+pub mod objects;
 pub mod offsets;
 #[cfg(test)]
 mod offsets_tests;

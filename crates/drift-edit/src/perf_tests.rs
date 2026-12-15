@@ -2463,3 +2463,53 @@ fn perf_guides() {
         assert!(mean < 0.5, "guides {mean:.3} ms a pointer move");
     }
 }
+
+/// Lining up whole objects on the 10,000-curve sketch, all of it in view: looking around (once
+/// a move, and as the view changes), then each pointer move.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_guides_objects() {
+    use crate::tools::{Input, SelectTool, Tool, ToolKey};
+    let (doc, _) = torture_sketch();
+    let mut ed = Editor::new(doc);
+    let points = || ed.doc.iter().filter_map(|(id, _)| ed.doc.point(id).ok());
+    let min = points().fold(DVec2::INFINITY, DVec2::min);
+    let max = points().fold(DVec2::NEG_INFINITY, DVec2::max);
+    let view = Bounds { min, max };
+    let size = max - min;
+    let some = ed
+        .doc
+        .iter()
+        .find(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id);
+    ed.selection = some.into_iter().collect();
+    let tolerance = size.x / 200.0;
+    let start = crate::editor::Pointer::new(min, tolerance);
+    let mut tool = SelectTool::default();
+    assert!(tool.key(ToolKey::G, Some(&start), &mut ed));
+    tool.handle(Input::Hover(start), &mut ed);
+    println!();
+    let t = Instant::now();
+    tool.look_around(&ed, view);
+    println!(
+        "looking around: {:.2} ms (once a move, or as the view changes)",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let mut times = Vec::new();
+    for k in 0..2000 {
+        let k = f64::from(k);
+        let at = min + size * v((k * 0.618_034).fract(), (k * 0.414_214).fract());
+        let mut p = crate::editor::Pointer::new(at, tolerance);
+        let t = Instant::now();
+        tool.look_around(&ed, view);
+        crate::guides::decide(&mut p, &tool, &ed, None);
+        std::hint::black_box(p.pos());
+        times.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    println!(
+        "lining up: mean {mean:.4} ms, worst {:.4} ms a pointer move",
+        times.iter().copied().fold(0.0, f64::max)
+    );
+    assert!(mean < 0.5, "lining up {mean:.3} ms a pointer move");
+}

@@ -2489,12 +2489,20 @@ fn perf_guides_objects() {
     assert!(tool.key(ToolKey::G, Some(&start), &mut ed));
     tool.handle(Input::Hover(start), &mut ed);
     println!();
-    let t = Instant::now();
-    tool.look_around(&ed, view);
-    println!(
-        "looking around: {:.2} ms (once a move, or as the view changes)",
-        t.elapsed().as_secs_f64() * 1e3
-    );
+    // As a move starts, then each frame of a pan.
+    let mut looks = Vec::new();
+    for k in 0..20 {
+        let panned = Bounds {
+            max: max + size * 1e-6 * f64::from(k),
+            min,
+        };
+        let t = Instant::now();
+        tool.look_around(&ed, panned);
+        looks.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let first = looks.remove(0);
+    let pan = looks.iter().copied().fold(0.0, f64::max);
+    println!("looking around: {first:.2} ms as a move starts, {pan:.4} ms a frame panning");
     let mut times = Vec::new();
     for k in 0..2000 {
         let k = f64::from(k);
@@ -2512,4 +2520,6 @@ fn perf_guides_objects() {
         times.iter().copied().fold(0.0, f64::max)
     );
     assert!(mean < 0.5, "lining up {mean:.3} ms a pointer move");
+    assert!(first < 60.0, "looking around {first:.1} ms");
+    assert!(pan < 1.0, "panning {pan:.1} ms a frame");
 }

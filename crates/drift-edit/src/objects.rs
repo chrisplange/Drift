@@ -62,13 +62,15 @@ pub enum Side {
 #[derive(Debug, Default)]
 pub struct Neighbours {
     seen: Option<(Bounds, u64)>,
+    /// The view as it was last frame, if it isn't the one looked at.
+    passing: Option<Bounds>,
     objects: Vec<Object>,
     edges: Vec<Object>,
 }
 
 impl Neighbours {
-    /// Look at what `view` shows, if it isn't what was looked at last (or `stamp` changed),
-    /// passing over what moves.
+    /// Look at what `view` shows, if it isn't what was looked at last (at once if `stamp`
+    /// changed too), passing over what moves.
     pub fn look(
         &mut self,
         ed: &Editor,
@@ -80,6 +82,11 @@ impl Neighbours {
         if self.seen == Some((view, stamp)) {
             return;
         }
+        // While it pans or zooms, what was seen serves: looked at again once it is still.
+        if self.seen.is_some_and(|(_, s)| s == stamp) && self.passing.replace(view) != Some(view) {
+            return;
+        }
+        self.passing = None;
         self.seen = Some((view, stamp));
         self.objects.clear();
         self.edges.clear();
@@ -88,15 +95,18 @@ impl Neighbours {
         let curves: Vec<(EntityId, Shape)> = ed
             .index
             .query(view)
-            .filter(|id| {
-                !hidden.contains(id)
+            // (Curves only, before anything else is asked: a point's layers take a pass over the
+            // drawing to find.)
+            .filter_map(|id| Some((id, *ed.index.shape(id)?)))
+            .filter(|(id, shape)| {
+                !matches!(shape, Shape::Point(_))
+                    && !hidden.contains(id)
                     && scope.as_ref().is_none_or(|s| s.contains(id))
                     && ed.snappable(*id)
                     && !skip(*id)
             })
-            .filter_map(|id| Some((id, *ed.index.shape(id)?)))
-            .filter(|(_, s)| !matches!(s, Shape::Point(_)))
             .collect();
+
         let mut in_loop = HashSet::new();
         for shape in closed_shapes(ed, &curves) {
             let mut bounds = Bounds::EMPTY;

@@ -578,12 +578,12 @@ fn smoke_rail_walls_in_build() {
 /// tighter gaps between the groups come before a second column.
 #[test]
 fn smoke_rail_one_column_with_tighter_groups_before_two() {
-    let Some(mut h) = harness_at(1280.0, 770.0) else {
+    let Some(mut h) = harness_at(1280.0, 800.0) else {
         return;
     };
     h.run();
     assert_eq!(rail_edge(&h), SLIM, "still one column");
-    let tiles = rail_in_view(&h, "1280 × 770");
+    let tiles = rail_in_view(&h, "1280 × 800");
     assert!(
         tiles
             .iter()

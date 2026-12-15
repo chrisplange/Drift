@@ -831,8 +831,9 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
             &[
                 Slot {
                     head: tool(T::Dimension),
-                    more: &[tool(T::Ordinate), tool(T::Measure)],
+                    more: &[tool(T::Ordinate)],
                 },
+                Slot::one(tool(T::Measure)),
                 Slot {
                     head: tool(T::Note),
                     more: &[tool(T::Callout)],

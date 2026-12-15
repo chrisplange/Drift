@@ -481,7 +481,11 @@ fn smoke_selection_drag_snaps_skip_itself_and_hold() {
     let top_right = corner(DVec2::new(40.0, 30.0));
     // A guide could start from where the corner beside it was (snapped to before).
     let beside = at(&h, corner(DVec2::new(0.0, 30.0)));
-    h.state_mut().drawing.inference_points.push(beside);
+    h.state_mut().drawing.guide_sources.add(drift_geom::Snap {
+        at: beside,
+        kind: drift_geom::SnapKind::Endpoint,
+        entity: None,
+    });
     // The top right corner dragged left, toward the left side: the corner beside it follows
     // (its side stays level), and the pointer comes within reach of where it is and was.
     let (from, to) = (at(&h, top_right), DVec2::new(beside.x + 0.4 * tol, 20.0));

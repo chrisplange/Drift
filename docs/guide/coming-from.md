@@ -32,7 +32,7 @@ What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, door
 | Typing a distance after picking a direction | The same: start drawing, point the way, type the length, Enter. Tab moves to the angle. |
 | Ortho (F8) / polar tracking | X and Y lock the segment to an axis; **Angle snap** in the status bar steps the angle (1°, 5°, 15°, 45°). |
 | Object snaps | End, mid, centre, quadrant, nearest and the origin, on unless you turn a kind off in the snap pie (Shift+S); perpendicular and tangent while drawing lines (**Perpendicular & tangent** in the status bar). Hold Alt to place without snapping. Intersection isn't a snap yet. |
-| Object snap tracking | Inference lines: hover a point, move away, and a dashed guide shows when you're level with it or above it. |
+| Object snap tracking | Smart guides: rest on a point until a small + marks it, move away, and a dashed guide shows when you're level with it or above it. |
 | Layers, ByLayer | The same model: colour, line weight and line type by layer unless set on the object. Layer **0** always exists. |
 | Blocks, INSERT, BEDIT, BASE, EXPLODE | **Make** block (then click its base point), **Place block** (I), double-click a copy to edit in place, **Set base point**, **Explode**. **Make block from group** and **Explode to group** turn groups and blocks into each other. Blocks go to and from DXF. |
 | BHATCH, pick points | **Fill / hatch** (H): click inside an area. Hatches are associative. `.pat` files import. |
@@ -81,7 +81,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Artboards | Sheets, at real paper sizes and true scale. |
 | Align and distribute | Not yet. Use relations (horizontal, vertical, symmetric, equal) instead; they keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |
-| Smart guides | Inference lines and snapping. |
+| Smart guides | Smart guides: rest on a point to mark it, then line up with it. |
 | Space to pan | Middle drag, or two fingers on a trackpad. |
 
 What's different: everything has a real size, in millimetres or inches, and is placed by

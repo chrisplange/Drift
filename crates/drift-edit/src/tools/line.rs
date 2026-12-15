@@ -175,6 +175,14 @@ impl Tool for LineTool {
         }
     }
 
+    fn guide_points(&self, ed: &Editor) -> [Option<DVec2>; 2] {
+        let start = self.chain_start.and_then(|id| ed.doc.point(id).ok());
+        [
+            start.filter(|s| self.last.is_some_and(|l| l.pos != *s)),
+            None,
+        ]
+    }
+
     fn snap_from(&self) -> Option<DVec2> {
         self.last.map(|last| last.pos)
     }

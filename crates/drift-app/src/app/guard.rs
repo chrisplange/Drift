@@ -25,7 +25,17 @@ impl DriftApp {
 
     /// Hand `input` to the tool in hand, guarded.
     pub(crate) fn tool_input(&mut self, input: Input) {
+        // A point clicked on is a guide source at once.
+        let clicked = match &input {
+            Input::Click(p, _) | Input::DragStart(p, _) => drift_edit::guides::source_under(p),
+            _ => None,
+        };
         self.with_tool(|tool, ed| tool.handle(input, ed));
+        if let Some(snap) = clicked
+            && self.tool.is_busy()
+        {
+            self.drawing.guide_sources.add(snap);
+        }
     }
 
     /// Abandon what the tool in hand is doing, guarded. False if there was nothing to cancel.
@@ -144,7 +154,7 @@ impl DriftApp {
         // planned for, and the drawing is already back.
         self.tool = ToolKind::Select.create();
         self.drawing.typing = None;
-        self.drawing.inference_points.clear();
+        self.drawing.guide_sources.clear();
         self.drawing.editor.sync();
         // Fewer steps to undo than before it: one it took off the history to amend (an
         // edit's fills following it, on a big drawing) was rolled back with it, and is gone.

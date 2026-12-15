@@ -94,9 +94,12 @@ an **On curve** or **Midpoint** relation (when **Auto relations** is on). A clos
 exactly there, but its points stay its own, so moving it later leaves the other shape alone.
 To join shapes, add a **Coincident** relation, or trim them into each other.
 
-**Inference lines** help you line things up. Hover over an existing point for a moment, then
-move away: a dashed guide appears when the pointer is level with it or straight above or
-below it. These guides add no relation.
+**Smart guides** help you line things up. Rest the pointer on an existing point for a moment
+and a small **+** marks it. Then move away: a dashed guide appears when the pointer is level
+with it or straight above or below it. A point you click on while drawing is marked at once,
+and the start of the chain you're drawing always counts. Up to five points are marked; rest on
+a **+** again to drop it. They all go when you finish, cancel or change tools. These guides add
+no relation.
 
 Lines drawn nearly horizontal or vertical snap straight and get the relation. That holds when
 a line ends on a snapped point too: close a loop on its start point with a level side and the

@@ -1107,7 +1107,7 @@ impl DriftApp {
         if self.tool.kind() != kind {
             self.abort_operation();
             self.drawing.typing = None;
-            self.drawing.inference_points.clear();
+            self.drawing.guide_sources.clear();
             self.drawing.editor.highlight.clear();
             self.tool = kind.create();
             self.drawing.editor.pick_cycle.reset();

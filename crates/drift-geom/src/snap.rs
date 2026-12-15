@@ -309,6 +309,47 @@ pub fn on_curve_to_grid(on: Snap, shape: &Shape, p: DVec2, g: f64) -> Snap {
     Snap { at, ..on }
 }
 
+/// The places on a curve that stay put wherever the pointer is: a line's middle, and the
+/// quadrants of a circle, an arc or an ellipse. (Its ends and centre are points of their own.)
+pub fn fixed_snaps(shape: &Shape, offer: &mut impl FnMut(DVec2, SnapKind)) {
+    let quarters = (0..4).map(|k| f64::from(k) * FRAC_PI_2);
+    match *shape {
+        Shape::Line { a, b } => offer((a + b) * 0.5, SnapKind::Midpoint),
+        Shape::Circle { center, radius } => {
+            for t in quarters {
+                offer(center + radius * DVec2::from_angle(t), SnapKind::Quadrant);
+            }
+        }
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
+            for t in quarters.filter(|t| angle_in_sweep(*t, start, sweep)) {
+                offer(center + radius * DVec2::from_angle(t), SnapKind::Quadrant);
+            }
+        }
+        // The ends of both axes (the two given ones are points already).
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => {
+            for t in quarters.filter(|t| angle_in_sweep(*t, start, sweep)) {
+                offer(
+                    drift_core::shape::ellipse_point(center, major, minor, t),
+                    SnapKind::Quadrant,
+                );
+            }
+        }
+        // Curves snap to their anchors (points) and along themselves.
+        Shape::Bezier { .. } | Shape::Point(_) => {}
+    }
+}
+
 impl SceneIndex {
     /// Find the best snap target near `p`. Entities for which `exclude` returns true are
     /// ignored (e.g. the geometry being dragged).
@@ -371,60 +412,13 @@ impl SceneIndex {
                         entity: Some(id),
                     });
                 }
-                Shape::Line { a, b } => {
+                _ => fixed_snaps(shape, &mut |at, kind| {
                     offer(Snap {
-                        at: (a + b) * 0.5,
-                        kind: SnapKind::Midpoint,
+                        at,
+                        kind,
                         entity: Some(id),
                     });
-                }
-                Shape::Circle { center, radius } => {
-                    for k in 0..4 {
-                        offer(Snap {
-                            at: center + radius * DVec2::from_angle(f64::from(k) * FRAC_PI_2),
-                            kind: SnapKind::Quadrant,
-                            entity: Some(id),
-                        });
-                    }
-                }
-                Shape::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } => {
-                    for k in 0..4 {
-                        let angle = f64::from(k) * FRAC_PI_2;
-                        if angle_in_sweep(angle, start, sweep) {
-                            offer(Snap {
-                                at: center + radius * DVec2::from_angle(angle),
-                                kind: SnapKind::Quadrant,
-                                entity: Some(id),
-                            });
-                        }
-                    }
-                }
-                Shape::Ellipse {
-                    center,
-                    major,
-                    minor,
-                    start,
-                    sweep,
-                } => {
-                    // The ends of both axes (the two given ones are points already).
-                    for k in 0..4 {
-                        let t = f64::from(k) * FRAC_PI_2;
-                        if angle_in_sweep(t, start, sweep) {
-                            offer(Snap {
-                                at: drift_core::shape::ellipse_point(center, major, minor, t),
-                                kind: SnapKind::Quadrant,
-                                entity: Some(id),
-                            });
-                        }
-                    }
-                }
-                // Curves snap to their anchors (points) and along themselves.
-                Shape::Bezier { .. } => {}
+                }),
             }
             if !matches!(shape, Shape::Point(_)) {
                 offer(Snap {

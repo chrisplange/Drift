@@ -399,3 +399,50 @@ fn tables_exploded_together_share_their_levels() {
     assert_eq!(chair_fills, chairs);
     assert!(chairs.first() < tops.first());
 }
+
+/// The desk with its task chair, as a table with its chairs: the chair faces the desk, its
+/// front flush with the desk's front, tucked by the Overhang under the top and pedestal,
+/// whose fills hide it; every area of the chair is filled, so it hides a floor too.
+#[test]
+fn a_desk_tucks_its_task_chair_in_by_the_overhang() {
+    let desks: Vec<&Entry> = all()
+        .iter()
+        .filter(|e| e.block.name == "Desk – Task Chair")
+        .collect();
+    assert_eq!(desks.len(), 6);
+    for e in desks {
+        let name = &e.name;
+        let (mut ed, copy) = placed(e);
+        let (flush, fills) = drawn(&ed, copy);
+        let (under, over): (Vec<&Fill>, Vec<&Fill>) = fills.iter().partition(|f| f.under);
+        assert_eq!((under.len(), over.len()), (12, 2), "{name}");
+        assert!(under.iter().all(|f| f.kind == FillKind::Paper), "{name}");
+        // Every fill finds its area.
+        assert_eq!(ed.copy_fills().len(), fills.len(), "{name}");
+        // Flush: the chair's front at the desk's front edge.
+        let depth = flush
+            .iter()
+            .filter(|i| !i.under)
+            .map(|i| -i.shape.bounds().min.y)
+            .fold(f64::MIN, f64::max);
+        assert!((reach(&flush, true) + depth).abs() < 1e-6, "{name}");
+        let var = overhang(&ed);
+        ed.set_copy_value(var, "4 in").unwrap();
+        let (tucked, _) = drawn(&ed, copy);
+        assert_eq!(flags(&tucked), flags(&flush), "{name}");
+        let moved = (reach(&tucked, true) - reach(&flush, true)) / INCH;
+        assert!((moved - 4.0).abs() < 1e-6, "{name}: moved {moved}");
+        assert_eq!(ed.copy_fills().len(), fills.len(), "{name}");
+    }
+}
+
+/// The task chair on its own: opaque, every area filled.
+#[test]
+fn the_task_chair_fills_every_area() {
+    let e = entry("Chair – Task").expect("the task chair");
+    let (mut ed, _) = placed(e);
+    let fills = e.drawn().1;
+    assert_eq!(fills.len(), 12);
+    assert!(fills.iter().all(|f| f.kind == FillKind::Paper));
+    assert_eq!(ed.copy_fills().len(), fills.len());
+}

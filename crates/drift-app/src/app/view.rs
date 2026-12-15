@@ -215,7 +215,9 @@ impl DriftApp {
             // snapping they start from the grid point, so both coordinates stay on the grid.
             // None starts from where something moving with the drag is, or started (#498).
             if pointer.exact_snap().is_none() {
-                let from = pointer.snap.map_or(raw, |grid| grid.at);
+                let from = pointer
+                    .snap
+                    .map_or_else(|| self.tool.guided_point(raw), |grid| grid.at);
                 let tol = pointer.tolerance;
                 pointer.guide =
                     self.inference(from, tol, |q| tool.guide_excludes(ed, q, tol * 1e-3));
@@ -2216,6 +2218,19 @@ impl DriftApp {
         quick_bar
     }
 
+    /// Where the HUD marks a snap, and with which kind's marker: none when a guide took the
+    /// point off the grid point snapped to, so the mark is only where the click lands.
+    pub(crate) fn snap_mark(&self) -> Option<(DVec2, Option<drift_geom::SnapKind>)> {
+        let p = self.drawing.view.pointer?;
+        let snap = p.snap?;
+        let held = p.exact_snap().is_some() || p.pos() == snap.at;
+        Some(if held {
+            (snap.at, Some(snap.kind))
+        } else {
+            (p.pos(), None)
+        })
+    }
+
     /// The HUD at the pointer: what was snapped to, the measurement, and the values being
     /// typed. (What can be typed is in the status bar's prompt.)
     fn paint_cursor_hud(
@@ -2229,7 +2244,16 @@ impl DriftApp {
             return;
         };
         let mut info = overlay::CursorInfo::default();
-        if let Some(snap) = p.snap {
+        if let Some((at, None)) = self.snap_mark() {
+            // A guide took the point off the grid: the marker is where the click lands.
+            overlay::landing_marker(painter, map, at, colors.snap);
+            info.snap = p.guide.map(|g| {
+                relation_name(g.kind)
+                    .filter(|_| self.drawing.editor.prefs.auto_relations)
+                    .unwrap_or("Aligned")
+                    .to_owned()
+            });
+        } else if let Some(snap) = p.snap {
             overlay::snap_marker(painter, map, &snap, colors.snap);
             let mut label = snap.kind.label().to_owned();
             // A click or drop here joins the point: say so, and fill the marker. (Not a
@@ -2434,6 +2458,7 @@ impl DriftApp {
         // snap only the relation shows: the snap decides the position (#204).
         if let Some(p) = self.drawing.view.pointer
             && let Some(guide) = p.guide
+            && self.tool.reached_guide(&self.drawing.editor, &guide)
         {
             let at = map.to_screen(guide.at);
             let stroke = egui::Stroke::new(1.0, colors.preview.gamma_multiply(0.8));

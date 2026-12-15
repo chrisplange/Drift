@@ -9121,3 +9121,176 @@ fn a_trim_drag_across_a_picked_rectangle_keeps_its_side() {
         );
     }
 }
+
+// ---- Smart guides that show are true (docs/smart-guides-design.md, slices 1 and 2) ----
+
+/// An alignment guide at `at`, plumb with `x` and level with `y`.
+fn aligned(at: DVec2, x: Option<DVec2>, y: Option<DVec2>) -> Guide {
+    Guide {
+        at,
+        kind: GuideKind::Aligned,
+        from: [x, y],
+    }
+}
+
+/// The pointer at `at` with a guide plumb with `x`, as the canvas makes it for `tool`.
+fn plumb_with(tool: &dyn Tool, at: DVec2, x: DVec2) -> Pointer {
+    let mut p = Pointer::new(at, TOL);
+    let q = tool.guided_point(at);
+    assert!((q.x - x.x).abs() <= TOL, "within reach of the guide");
+    p.guide = Some(aligned(v(x.x, q.y), Some(x), None));
+    tool.refine_pointer(&mut p);
+    p
+}
+
+/// G, and a mouse drag: the base point lands on the guide, grabbed beside it or not, and goes
+/// on following the pointer the other way.
+#[test]
+fn a_move_lands_on_the_guide_it_shows() {
+    for by_mouse in [false, true] {
+        let (mut ed, line, [a, b], _) = move_fixture();
+        ed.selection = [line].into();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, v(4.0, 0.1));
+        if by_mouse {
+            tool.handle(Input::DragStart(p, Modifiers::default()), &mut ed);
+        } else {
+            assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        }
+        let (base, start) = {
+            let g = tool.grab.as_ref().expect("moving");
+            (g.base, g.start)
+        };
+        let source = v(30.0, 20.0);
+        let to = v(start.x + (29.7 - base.x), start.y + 12.0);
+        let p = plumb_with(&tool, to, source);
+        tool.handle(
+            if by_mouse {
+                Input::Drag(p)
+            } else {
+                Input::Hover(p)
+            },
+            &mut ed,
+        );
+        let landed = v(30.0, base.y + 12.0);
+        let moved = ed.doc.point(a).unwrap();
+        assert!(
+            moved.distance(landed - base) < 1e-9,
+            "{by_mouse}: {moved:?}"
+        );
+        assert!(tool.reached_guide(&ed, &p.guide.unwrap()));
+        let end = if by_mouse {
+            Input::DragEnd(p, Modifiers::default())
+        } else {
+            Input::Click(p, Modifiers::default())
+        };
+        tool.handle(end, &mut ed);
+        let moved = ed.doc.point(b).unwrap();
+        assert!(moved.distance(v(10.0, 0.0) + landed - base) < 1e-9);
+    }
+}
+
+#[test]
+fn a_locked_or_typed_move_shows_only_a_guide_that_counts() {
+    let (mut ed, line, _, _) = move_fixture();
+    ed.selection = [line].into();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(5.0, 0.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    let source = v(30.0, 20.0);
+    tool.key(ToolKey::X, Some(&p), &mut ed);
+    let p = plumb_with(&tool, v(29.7, 4.0), source);
+    assert_eq!(p.guide.unwrap().at, v(30.0, 0.0), "where it lands");
+    tool.handle(Input::Hover(p), &mut ed);
+    assert!(tool.reached_guide(&ed, &p.guide.unwrap()));
+    // Locked to Y, being plumb with something does nothing.
+    tool.key(ToolKey::Y, Some(&p), &mut ed);
+    assert_eq!(plumb_with(&tool, v(29.7, 4.0), source).guide, None);
+    tool.key(ToolKey::Y, Some(&p), &mut ed);
+    tool.set_typed([Some(3.0), None]);
+    assert_eq!(plumb_with(&tool, v(29.7, 4.0), source).guide, None);
+}
+
+/// A line's end held by its length can't reach the guide: the guide isn't drawn.
+#[test]
+fn a_move_stopped_short_shows_no_guide() {
+    let (mut ed, _, [a, b], _) = move_fixture();
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: a,
+            at: v(0.0, 0.0),
+        })
+        .unwrap();
+    ed.doc
+        .add_constraint(Constraint::Distance { a, b, value: 10.0 })
+        .unwrap();
+    assert!(ed.commit("Hold"));
+    ed.selection = [b].into();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(10.0, 0.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    let p = plumb_with(&tool, v(29.7, 4.0), v(30.0, 20.0));
+    tool.handle(Input::Hover(p), &mut ed);
+    assert!(!tool.reached_guide(&ed, &p.guide.unwrap()));
+}
+
+#[test]
+fn rotating_shows_no_alignment_guide() {
+    let (mut ed, line, _, _) = move_fixture();
+    ed.selection = [line].into();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(9.0, 3.0));
+    assert!(tool.key(ToolKey::R, Some(&p), &mut ed));
+    assert_eq!(plumb_with(&tool, v(29.7, 4.0), v(30.0, 20.0)).guide, None);
+}
+
+#[test]
+fn a_vertical_line_shows_the_guide_that_sets_its_length() {
+    let (beside, above) = (v(40.0, 10.1), v(0.1, 50.0));
+    let mut p = Pointer::new(v(0.2, 10.0), TOL);
+    p.guide = Some(aligned(v(0.1, 10.1), Some(above), Some(beside)));
+    line::steer(v(0.0, 0.0), None, &mut p);
+    let g = p.guide.unwrap();
+    assert_eq!((g.kind, g.at), (GuideKind::Vertical, v(0.0, 10.1)));
+    assert_eq!(g.from[1], Some(beside));
+    // Level, the one plumb with its end.
+    let mut p = Pointer::new(v(39.8, 0.2), TOL);
+    p.guide = Some(aligned(v(40.0, 0.2), Some(beside), None));
+    line::steer(v(0.0, 0.0), None, &mut p);
+    assert_eq!(p.guide.unwrap().from[1], Some(beside));
+}
+
+#[test]
+fn a_locked_line_shows_what_it_is_level_with() {
+    let source = v(40.0, 25.0);
+    let mut p = Pointer::new(v(40.2, 9.0), TOL);
+    p.guide = Some(aligned(v(40.0, 9.0), Some(source), None));
+    line::steer(v(0.0, 0.0), Some(Axis::X), &mut p);
+    let g = p.guide.unwrap();
+    assert_eq!((g.at, g.from[1]), (v(40.0, 0.0), Some(source)));
+}
+
+/// A corner its side keeps level with the one dragged starts no guide: the two are level
+/// wherever they go. One joined by a plain line does.
+#[test]
+fn a_point_kept_level_with_what_moves_starts_no_guide() {
+    for level in [false, true] {
+        let (mut ed, line, [a, b], _) = move_fixture();
+        if level {
+            ed.doc.begin();
+            ed.doc
+                .add_constraint(Constraint::Horizontal { line })
+                .unwrap();
+            ed.commit("Level");
+        }
+        ed.selection = [b].into();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, v(10.0, 0.0));
+        assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        let hover = ptr(&ed, &tool, v(10.0, 0.0));
+        tool.handle(Input::Hover(hover), &mut ed);
+        let from = ed.doc.point(a).unwrap();
+        assert_eq!(tool.guide_excludes(&ed, from, 1e-6), level);
+    }
+}

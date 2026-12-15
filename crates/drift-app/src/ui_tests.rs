@@ -40,6 +40,7 @@ mod inspector_layer;
 /// Assignable keys and presets (#499).
 mod keymap;
 /// Picking an object shows its layer, or makes it current (drift-releases#19).
+mod layer_guard;
 mod layer_on_pick;
 /// The Layers panel's swatches, line cell, picked rows and filter.
 mod layer_panel;
@@ -61,6 +62,7 @@ mod muted_points;
 mod new_drawing;
 /// Notes typed live on the canvas, as in a design app (#431).
 mod note_typing;
+mod nudge;
 /// The drawing's own blocks with no copy picked: found, placed, deleted, purged (#615).
 mod own_blocks;
 /// Selection filters you can combine.
@@ -5320,8 +5322,10 @@ fn copy_paste_and_nudge_on_the_canvas() {
     h.run();
     assert!(!h.state().tool.is_modal());
     assert_eq!(lines(&h), 8);
-    // Arrow keys nudge the pasted copy by a grid step; Shift by ten.
-    let step = drift_render::grid_info(&h.state().drawing.view.camera, false).minor;
+    // Arrow keys nudge the pasted copy by the nudge distance (1 mm in a metric drawing,
+    // #693); Shift by ten.
+    let step = h.state().nudge_step();
+    assert!((step - 1.0).abs() < 1e-9, "{step}");
     h.key_press(Key::ArrowRight);
     h.run();
     h.key_press_modifiers(EguiModifiers::SHIFT, Key::ArrowUp);

@@ -21,6 +21,9 @@ pub(super) struct Spin {
     pub(super) picking_pivot: bool,
     /// Picking the reference point (R again): the turn is then measured from it.
     pub(super) picking_reference: bool,
+    /// A reference point was picked (`pivot + reference` is that point), so the overlay
+    /// draws a line to it (#695).
+    pub(super) referenced: bool,
     /// The angle the geometry is turned to now (so an unchanged angle isn't re-applied).
     pub(super) applied: Option<f64>,
     /// Copies of blocks turning too (as they were when the rotate began).
@@ -206,6 +209,7 @@ impl SelectTool {
             typed: None,
             picking_pivot: false,
             picking_reference: false,
+            referenced: false,
             applied: Some(0.0),
             instances,
             riders,
@@ -242,6 +246,7 @@ impl SelectTool {
             typed: None,
             picking_pivot: false,
             picking_reference: false,
+            referenced: false,
             applied: Some(0.0),
             instances: Vec::new(),
             riders: Default::default(),
@@ -324,6 +329,7 @@ impl SelectTool {
                     spin.picking_pivot = false;
                     // From a new pivot, angles are absolute again until a reference is picked.
                     spin.reference = DVec2::X;
+                    spin.referenced = false;
                     spin.angle = 0.0;
                     spin.typed = None;
                 } else if spin.picking_reference {
@@ -331,6 +337,7 @@ impl SelectTool {
                     let to = p.pos() - spin.pivot;
                     if to.length() > p.tolerance {
                         spin.reference = to;
+                        spin.referenced = true;
                         spin.pointer = p.pos();
                         spin.picking_reference = false;
                         spin.angle = 0.0;
@@ -379,6 +386,9 @@ impl SelectTool {
                 spin.pivot
             },
             from: spin.pivot + spin.reference,
+            pointer: spin.pointer,
+            picking_reference: spin.picking_reference,
+            referenced: spin.referenced,
             degrees: if spin.picking() {
                 None
             } else {

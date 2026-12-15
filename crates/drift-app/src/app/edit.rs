@@ -207,14 +207,15 @@ impl DriftApp {
         if let Some(text) = paste {
             self.paste(&text, shift, now);
         }
-        // Arrows nudge the selection by a grid step (ten with Shift), with the select tool.
+        // Arrows nudge the selection by the nudge distance (ten with Shift), with the select
+        // tool (#693).
         if self.tool.kind() != ToolKind::Select
             || self.tool.is_busy()
             || self.drawing.view.sheet_preview
         {
             return;
         }
-        let step = self.grid().minor;
+        let step = self.nudge_step();
         let mut delta = DVec2::ZERO;
         ctx.input(|i| {
             if i.modifiers.command || i.modifiers.alt {

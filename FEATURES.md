@@ -41,6 +41,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Modify
 - Move, rotate, scale, copy, mirror. `crates/drift-edit/src/modify.rs`
 - Rotate tool around a base point. `crates/drift-edit/src/tools/rotate.rs`
+- Rotate by reference (R again): a line from the pivot follows the pointer while the reference point is picked; turning, lines join the pivot to the reference point and to the pointer (#695). `crates/drift-app/src/overlay.rs`
+- Arrow keys nudge the selection by a set distance (default 1/16" imperial, 1 mm metric, or your own; Shift ×10) or by the grid step: Preferences → Editing → Move (#693). `crates/drift-app/src/app/nudge.rs`
 - Trim (click a piece, or drag across pieces as a power trim; every curve cuts, whatever is picked), extend (to the next curve, likewise whatever is picked), break at point. `crates/drift-edit/src/tools/curve_ops.rs`
 - Fillet and chamfer, editable by drag. `crates/drift-edit/src/tools/corners.rs`
 - A fillet may take the shorter side whole: the side goes (kept as construction for what is measured, related or annotated on it), its leaders move onto the arc, and the arc stays tangent where it runs on, its radius driven when that sets its size. `crates/drift-edit/src/modify.rs`
@@ -146,6 +148,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Restaurant dining tables have an Overhang (per copy or type; 0 is flush): the chairs tuck that far under the table, and the top's paper fill hides their hidden lines on the canvas, PDF, SVG, DWG and DXF R2018. The chairs are block curves drawn under the block's fills, whether or not fills are stacked, and stay so through Explode, Make block and Edit block. The hidden lines still pick and snap. DXF R12 can't mask: they show there. Drift's own DWG and DXF import doesn't read the WIPEOUT back. `crates/drift-edit/src/library/furniture.rs`, `crates/drift-edit/src/stack.rs`
 - Group, ungroup, rename. `crates/drift-app/src/app/groups_ui.rs`
 - Layers panel. `crates/drift-core/src/layers.rs`
+- Drawing on a locked or hidden current layer: the tool doesn't start, the status bar names the layer, and a click on the message unlocks and shows it (#692). `crates/drift-app/src/app/layer_guard.rs`
 - Draw order (front / back). `crates/drift-app/src/app/arrange_ui.rs`
 
 ## Selection and view

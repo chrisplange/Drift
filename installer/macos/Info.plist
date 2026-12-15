@@ -33,7 +33,9 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <!-- .drift files: Drift opens them (Finder sends them as an open-documents event, which
-         apps/native/src/macos.rs handles). The type is Drift's own, and is JSON text. -->
+         apps/native/src/macos.rs handles). The type is Drift's own. The file is JSON inside, but
+         the type is declared as plain data on purpose (not public.json or public.text), so
+         Finder and Quick Look show it as a document instead of its raw text. -->
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -62,8 +64,8 @@
             <string>Drift</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.json</string>
                 <string>public.data</string>
+                <string>public.content</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>

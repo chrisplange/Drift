@@ -175,11 +175,16 @@ pub enum Overlay {
         to: Option<DVec2>,
     },
     /// A modal rotate: the pivot, the reference direction's point, and the angle so far
-    /// (`None` while a new pivot is being picked).
+    /// (`None` while a new pivot or the reference is being picked); the pointer, whether the
+    /// reference point is being picked, and whether `from` is a picked reference point
+    /// (#695).
     Rotate {
         pivot: DVec2,
         from: DVec2,
         degrees: Option<f64>,
+        pointer: DVec2,
+        picking_reference: bool,
+        referenced: bool,
     },
     /// Highlight the closed area around a point (the Fill tool's preview).
     Region {

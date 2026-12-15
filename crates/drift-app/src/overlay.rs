@@ -301,23 +301,87 @@ pub fn base_point(painter: &egui::Painter, map: &ScreenMap, at: DVec2, colors: &
     painter.circle_stroke(c, 3.5, stroke);
 }
 
-/// A rotate in progress: the pivot, the reference ray, the current ray and the arc between.
+/// A rotate in progress, for [`rotate_guide`]: see `Overlay::Rotate`.
+pub struct RotateGuide {
+    pub pivot: DVec2,
+    pub from: DVec2,
+    pub degrees: Option<f64>,
+    pub pointer: DVec2,
+    pub picking_reference: bool,
+    pub referenced: bool,
+}
+
+/// The arc's radius in a rotate guide, and the least length of its rays (points).
+const ROTATE_ARC: f32 = 46.0;
+const ROTATE_RAY: f32 = ROTATE_ARC + 14.0;
+
+/// The lines of a rotate guide on screen (#695), pivot at `c`: while the reference point
+/// is picked, the line from the pivot to the pointer (`rubber`); while turning, the
+/// reference ray (`from`, dashed) and the turned ray (`to`), each out to the reference
+/// point and the pointer when they are further than the arc, so both points are joined
+/// to the pivot.
+#[derive(Debug, PartialEq)]
+pub struct RotateRays {
+    pub rubber: Option<[Pos2; 2]>,
+    pub from: Option<[Pos2; 2]>,
+    pub to: Option<[Pos2; 2]>,
+}
+
+pub fn rotate_rays(c: Pos2, guide: &RotateGuide, map: &ScreenMap) -> RotateRays {
+    let pointer = map.to_screen(guide.pointer);
+    let mut rays = RotateRays {
+        rubber: None,
+        from: None,
+        to: None,
+    };
+    if guide.picking_reference {
+        rays.rubber = Some([c, pointer]);
+        return rays;
+    }
+    let Some(deg) = guide.degrees else {
+        return rays;
+    };
+    let v = map.to_screen(guide.from) - c;
+    let a0 = v.y.atan2(v.x);
+    let dir = |a: f32| vec2(a.cos(), a.sin());
+    // Screen angles turn clockwise, so a counter-clockwise turn is negative.
+    let sweep = -((deg % 360.0).to_radians() as f32);
+    // Out to the picked reference point, and to the pointer, where they are past the arc.
+    let reach = if guide.referenced { v.length() } else { 0.0 };
+    let len = ROTATE_RAY.max(reach).max((pointer - c).length());
+    rays.from = Some([c, c + dir(a0) * ROTATE_RAY.max(reach)]);
+    rays.to = Some([c, c + dir(a0 + sweep) * len]);
+    rays
+}
+
+/// A rotate in progress: the pivot, the reference ray, the current ray and the arc between;
+/// while the reference point is picked, a line from the pivot to the pointer.
 pub fn rotate_guide(
     painter: &egui::Painter,
     map: &ScreenMap,
-    pivot: DVec2,
-    from: DVec2,
-    degrees: Option<f64>,
+    guide: &RotateGuide,
     colors: &OverlayColors,
 ) {
-    let c = map.to_screen(pivot);
+    let c = map.to_screen(guide.pivot);
     let stroke = Stroke::new(1.2, colors.snap);
     painter.circle_stroke(c, 5.0, stroke);
     painter.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], stroke);
     painter.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], stroke);
-    let Some(deg) = degrees else { return };
-    let r = 46.0;
-    let v = map.to_screen(from) - c;
+    let rays = rotate_rays(c, guide, map);
+    if let Some(line) = rays.rubber {
+        dashed(
+            painter,
+            &line,
+            Stroke::new(1.0, colors.snap.gamma_multiply(0.85)),
+            4.0,
+            3.0,
+        );
+    }
+    let (Some(deg), Some(from), Some(to)) = (guide.degrees, rays.from, rays.to) else {
+        return;
+    };
+    let r = ROTATE_ARC;
+    let v = from[1] - c;
     let a0 = v.y.atan2(v.x);
     let dir = |a: f32| vec2(a.cos(), a.sin());
     // Screen angles turn clockwise, so a counter-clockwise turn is negative. Whole turns
@@ -325,12 +389,15 @@ pub fn rotate_guide(
     let sweep = -((deg % 360.0).to_radians() as f32);
     dashed(
         painter,
-        &[c, c + dir(a0) * (r + 14.0)],
+        &from,
         Stroke::new(1.0, colors.snap.gamma_multiply(0.7)),
         4.0,
         3.0,
     );
-    painter.line_segment([c, c + dir(a0 + sweep) * (r + 14.0)], stroke);
+    if guide.referenced {
+        painter.circle_filled(map.to_screen(guide.from), 2.5, colors.snap);
+    }
+    painter.line_segment(to, stroke);
     let n = (sweep.abs() / 0.08).ceil().clamp(2.0, 128.0) as usize;
     let arc: Vec<Pos2> = (0..=n)
         .map(|k| c + dir(a0 + sweep * k as f32 / n as f32) * r)
@@ -737,6 +804,49 @@ pub fn turn_glyph(painter: &egui::Painter, at: Pos2, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rotating by reference (#695): while the reference point is picked, a line runs from
+    /// the pivot to the pointer; once it is picked, the reference ray reaches it and the
+    /// turned ray reaches the pointer, however far out they are.
+    #[test]
+    fn rotate_by_reference_draws_lines_to_its_points() {
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
+            camera: Camera::default(),
+        };
+        let c = map.to_screen(DVec2::ZERO);
+        let mut guide = RotateGuide {
+            pivot: DVec2::ZERO,
+            from: DVec2::X,
+            degrees: None,
+            pointer: DVec2::new(30.0, 40.0),
+            picking_reference: true,
+            referenced: false,
+        };
+        let rays = rotate_rays(c, &guide, &map);
+        assert_eq!(rays.rubber, Some([c, map.to_screen(guide.pointer)]));
+        assert_eq!((rays.from, rays.to), (None, None));
+        // Picked at (50, 0); the pointer is at (0, 60), so the turn is 90 degrees.
+        guide.picking_reference = false;
+        guide.referenced = true;
+        guide.from = DVec2::new(50.0, 0.0);
+        guide.pointer = DVec2::new(0.0, 60.0);
+        guide.degrees = Some(90.0);
+        let rays = rotate_rays(c, &guide, &map);
+        assert_eq!(rays.rubber, None);
+        let near = |a: Pos2, b: Pos2| (a - b).length() < 0.01;
+        let [_, from] = rays.from.expect("the reference ray");
+        assert!(near(from, map.to_screen(guide.from)), "{from:?}");
+        let [_, to] = rays.to.expect("the turned ray");
+        assert!(near(to, map.to_screen(guide.pointer)), "{to:?}");
+        // Absolute angles (no reference picked): short rays, as before.
+        guide.referenced = false;
+        guide.from = DVec2::new(1.0, 0.0);
+        guide.pointer = DVec2::new(0.0, 1.0);
+        let rays = rotate_rays(c, &guide, &map);
+        let [_, from] = rays.from.unwrap();
+        assert!(((from - c).length() - ROTATE_RAY).abs() < 0.01);
+    }
 
     fn ends(shapes: &[egui::Shape]) -> Vec<[Pos2; 2]> {
         shapes

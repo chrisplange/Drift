@@ -102,6 +102,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Annotation
 - Dimensions: aligned, linear, angular, radial, ordinate. `crates/drift-edit/src/tools/dimension.rs`
+- Chain and baseline dimensions (the Dimension tool's Chain / Baseline mode): click a base point or line, then entities in a row; each click adds the next dimension from the one before, all on one line (it moves out past a point that reaches it), until Esc, Enter or right-click; each link is one undo step. `crates/drift-edit/src/tools/dimension.rs`
 - Dimensions to block copies: the Dimension tool picks a copy's ends, midpoints, centres, lines, circles and arcs, and its box's corners, side middles and centre and its insertion point (model and sheets); reference only, they follow the copy and block edits. `crates/drift-edit/src/block_dims.rs`, `crates/drift-core/src/document/block_refs.rs`
 - Align and space dimensions. `crates/drift-app/src/app/dim_align.rs`
 - Single and multi-line text, edited in place (Ctrl+B / Ctrl+I or the Inspector: whole-text bold, italic). `crates/drift-edit/src/tools/text.rs`

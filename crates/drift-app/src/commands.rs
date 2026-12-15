@@ -2174,6 +2174,11 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
         "Dimensions",
         &[
             (
+                "Chain mode: click entities in a row",
+                "Each click dimensions from the one before, all on one line; Esc, Enter or \
+                 right-click ends; Ctrl+Z takes back the last",
+            ),
+            (
                 "Shift+click (after a horizontal or vertical dimension)",
                 "Chain dimensions along the row; B switches to baseline",
             ),

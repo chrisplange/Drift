@@ -6090,8 +6090,12 @@ fn chain_mode_runs_dimensions_along_a_row_and_ends_with_an_overall() {
         rows(&ed)[1..],
         [(p[1], p[2], 15.0, false), (p[2], foot, 15.0, false)]
     );
-    // A click on nothing ends it, with the overall outside the row, as a reference.
+    // A click on nothing is let go: the row goes on. Esc ends it, with the overall
+    // outside the row, as a reference.
     click(&mut ed, &mut tool, v(20.0, -30.0));
+    assert_eq!(rows(&ed).len(), 3);
+    assert!(tool.run.is_some(), "still chaining");
+    tool.cancel(&mut ed);
     let all = rows(&ed);
     assert_eq!(all.len(), 4, "{all:?}");
     assert_eq!(all[3], (p[0], foot, 40.0, true));

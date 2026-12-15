@@ -16,6 +16,8 @@ use drift_edit::tools::{Overlay, ToolKind};
 mod audit;
 /// The sheets and views workflow, step by step.
 mod audit_sheets;
+/// Chain dimensions: entities clicked in a row (#700).
+mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.
 mod colour_picker;
 /// The command registry: palette, menus, repeat-last.
@@ -8427,8 +8429,10 @@ fn chain_dimensions_from_wall_to_wall() {
     h.run();
     click_world(&mut h, DVec2::new(30.0, 13.0));
     h.run();
-    // An empty click ends it, with the overall as a reference.
+    // An empty click is let go (#700); Esc ends it, with the overall as a reference.
     click_world(&mut h, DVec2::new(0.0, -30.0));
+    assert_eq!(values(&h).len(), 3, "still chaining");
+    h.key_press(Key::Escape);
     h.run();
     assert_eq!(
         values(&h),

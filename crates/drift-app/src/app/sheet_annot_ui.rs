@@ -34,10 +34,13 @@ pub(crate) struct AnnoDrag {
 }
 
 impl DriftApp {
-    /// Whether the tool in hand works on a sheet: the Note tool (Leader is the same tool)
-    /// and the Dimension tool. Any other is the Select tool there.
+    /// Whether the tool in hand works on a sheet: the Note tool (Leader is the same tool),
+    /// the Dimension tool and the Measure tool. Any other is the Select tool there.
     pub(crate) fn sheet_tool(&self) -> bool {
-        matches!(self.tool.kind(), ToolKind::Note | ToolKind::Dimension)
+        matches!(
+            self.tool.kind(),
+            ToolKind::Note | ToolKind::Dimension | ToolKind::Measure
+        )
     }
 
     /// The sheet shown as a map: world is paper mm.
@@ -591,6 +594,7 @@ impl DriftApp {
         if !self.sheet_tool() {
             return;
         }
+        self.paint_paper_line(painter, &self.paper_map(rect), dark);
         let doc = &self.drawing.editor.doc;
         let map = self.paper_map(rect);
         let accent = theme::accent(dark);
@@ -716,7 +720,12 @@ impl DriftApp {
             return;
         }
         let busy = self.tool.is_busy();
+        let hint;
         let text = match self.tool.kind() {
+            ToolKind::Measure => {
+                hint = format!("Measure · {} · Esc for Select", self.tool.hint());
+                &hint
+            }
             ToolKind::Dimension if busy => {
                 "Click where the dimension goes, or another point or line · Esc cancels"
             }

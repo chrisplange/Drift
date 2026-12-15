@@ -358,6 +358,21 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.line((3.0, 3.0), (10.0, 3.0));
             p.poly(&[(7.0, 9.5), (13.0, 9.5), (13.0, 13.5), (7.0, 13.5)], true);
         }
+        ToolKind::Measure => {
+            // A ruler laid across, with its ticks.
+            p.poly(&[(2.5, 12.5), (12.5, 2.5), (17.5, 7.5), (7.5, 17.5)], true);
+            for (k, long) in [
+                (0.0, true),
+                (1.0, false),
+                (2.0, true),
+                (3.0, false),
+                (4.0, true),
+            ] {
+                let (x, y) = (4.5 + 2.0 * k, 10.5 - 2.0 * k);
+                let d = if long { 3.0 } else { 1.8 };
+                p.line((x, y), (x + d * 0.7, y + d * 0.7));
+            }
+        }
         ToolKind::Fill => {
             // An outline with three hatch lines (four read as a solid block at 16 px).
             p.poly(&[(3.5, 4.5), (16.5, 4.5), (16.5, 15.5), (3.5, 15.5)], true);

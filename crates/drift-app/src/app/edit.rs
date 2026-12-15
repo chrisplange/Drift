@@ -52,6 +52,9 @@ impl DriftApp {
 
     /// Copy the selection to the clipboard (and remember it, for Edit → Paste).
     pub(crate) fn copy(&mut self, ctx: &egui::Context) {
+        if self.copy_measurement(ctx) {
+            return;
+        }
         let now = ctx.input(|i| i.time);
         match self.drawing.editor.copy_fragment() {
             Some(fragment) => {

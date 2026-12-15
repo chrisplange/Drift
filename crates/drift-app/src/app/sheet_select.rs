@@ -505,7 +505,9 @@ impl DriftApp {
             }
             i.modifiers.shift
         });
-        if copy || cut {
+        if copy && self.copy_measurement(ctx) {
+            // (The Measure tool's readout, as text.)
+        } else if copy || cut {
             self.copy_on_sheet(ctx, cut);
         }
         if let Some(text) = paste {

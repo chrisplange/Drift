@@ -1378,4 +1378,114 @@ mod tests {
             }
         }
     }
+    /// A circle (R20, centre at (300, 200)) in a corner: tangent to `ang`° lines from a point
+    /// on its left, the lower one level, and a radius typed `wanted` in the Inspector, or by
+    /// editing a radius dimension already there (`edit`). Returns how far the centre moved and
+    /// the most any point moved, each over the radius's change.
+    fn typed_in_a_corner(triangle: bool, wanted: f64, edit: bool) -> (f64, f64) {
+        let (r0, c0) = (20.0, DVec2::new(300.0, 200.0));
+        let dir = |a: f64| DVec2::new(a.to_radians().cos(), a.to_radians().sin());
+        let mut doc = Document::new();
+        let c = doc.add_point(c0);
+        let round = doc.add_circle(c, r0).unwrap();
+        let mut rel = Vec::new();
+        if triangle {
+            // A 30°, 60°, 90° triangle about the circle, its 30° corner fixed.
+            let (p, q) = (30.0_f64, 60.0_f64);
+            let a0 = c0 + DVec2::new(-r0 / (p / 2.0).to_radians().tan(), -r0);
+            let b0 = c0 + DVec2::new(r0 / (q / 2.0).to_radians().tan(), -r0);
+            let side = (b0.x - a0.x) * q.to_radians().sin() / (p + q).to_radians().sin();
+            let (a, b) = (doc.add_point(a0), doc.add_point(b0));
+            let d = doc.add_point(a0 + dir(p) * side);
+            for (x, y) in [(a, b), (b, d), (d, a)] {
+                let line = doc.add_line(x, y).unwrap();
+                rel.push(Constraint::Tangent { a: line, b: round });
+            }
+            rel.push(Constraint::Fix { point: a, at: a0 });
+        } else {
+            // Two lines from a corner at 60°, the lower one level.
+            let apex = c0 + DVec2::new(-r0 / 30.0_f64.to_radians().tan(), -r0);
+            let a = doc.add_point(apex);
+            let b = doc.add_point(apex + dir(0.0) * 250.0);
+            let d = doc.add_point(apex + dir(60.0) * 250.0);
+            let level = doc.add_line(a, b).unwrap();
+            let slant = doc.add_line(a, d).unwrap();
+            rel.push(Constraint::Tangent { a: level, b: round });
+            rel.push(Constraint::Tangent { a: slant, b: round });
+            rel.push(Constraint::Horizontal { line: level });
+        }
+        let mut ed = Editor::new(doc);
+        ed.add_constraints("Relations", &rel).unwrap();
+        if edit {
+            ed.add_constraints(
+                "Radius",
+                &[Constraint::Radius {
+                    curve: round,
+                    value: r0,
+                }],
+            )
+            .unwrap();
+        }
+        let points: Vec<EntityId> = ed
+            .doc
+            .iter()
+            .filter(|(_, e)| e.kind.is_point())
+            .map(|(id, _)| id)
+            .collect();
+        let was: Vec<DVec2> = points.iter().map(|p| ed.doc.point(*p).unwrap()).collect();
+        ed.selection = [round].into();
+        ed.set_size(
+            Constraint::Radius {
+                curve: round,
+                value: wanted,
+            },
+            &format!("{wanted} mm"),
+        )
+        .unwrap();
+        let r = drift_solver::radius_of(&ed.doc, round).unwrap();
+        assert!((r - wanted).abs() < 1e-6 * wanted, "radius {r}");
+        let change = (wanted - r0).abs();
+        let most = points
+            .iter()
+            .zip(&was)
+            .map(|(p, w)| ed.doc.point(*p).unwrap().distance(*w))
+            .fold(0.0, f64::max);
+        (
+            ed.doc.point(c).unwrap().distance(c0) / change,
+            most / change,
+        )
+    }
+
+    /// The review of #687: a circle in a 60° corner keeps its centre whatever radius is typed,
+    /// and the corner's lines move to meet it (the corner by the change over sin 30°, twice
+    /// it). With the limit at twice the change, round-off decided: 20.1, 24 and 30 kept the
+    /// centre and 21 moved it. Typed and edited alike.
+    #[test]
+    fn a_typed_radius_in_a_sixty_degree_corner_keeps_its_centre_at_any_size() {
+        for edit in [false, true] {
+            for wanted in [20.1, 21.0, 24.0, 30.0, 16.0] {
+                let (centre, most) = typed_in_a_corner(false, wanted, edit);
+                assert!(
+                    centre < 1e-6 && (most - 2.0).abs() < 1e-6,
+                    "{wanted} (edit {edit}): the centre moved {centre}, a point {most} times the change"
+                );
+            }
+        }
+    }
+
+    /// The review of #687: a circle in a 30°, 60°, 90° triangle whose 30° corner is fixed
+    /// keeps its centre, moving points at most 2.85 times the radius's change. With the limit
+    /// at twice it, the centre moved instead, and points 5.5 times the change: further.
+    #[test]
+    fn a_typed_radius_in_a_triangle_fixed_at_its_sharp_corner_keeps_its_centre() {
+        for edit in [false, true] {
+            for wanted in [20.1, 21.0, 24.0, 30.0, 16.0] {
+                let (centre, most) = typed_in_a_corner(true, wanted, edit);
+                assert!(
+                    centre < 1e-6 && most < 3.0,
+                    "{wanted} (edit {edit}): the centre moved {centre}, a point {most} times the change"
+                );
+            }
+        }
+    }
 }

@@ -4,10 +4,13 @@ use super::*;
 
 /// How far a typed radius may move any point of the sketch, as a multiple of the radius's
 /// change, and still keep its round's centre where it is ([`Editor::went_past_the_change`]).
-/// Kept, what is tangent to the round moves by the change itself (a slanted line's far end a
-/// little more where it turns): twice it leaves room for that, and none for a line flung
-/// along itself, which goes hundreds of times the change.
-const PAST_THE_CHANGE: f64 = 2.0;
+/// Kept, what is tangent to the round moves by the change itself, and a corner between two
+/// tangent lines by the change over sin(half its angle): twice at 60°, four times at about
+/// 29°. Four keeps the centre in every corner down to that (at two, round-off decided a 60°
+/// corner's, and a 30° triangle's centre moved where keeping it was the smaller move: the
+/// review of #687), and leaves no room for a line flung along itself, which goes hundreds of
+/// times the change.
+const PAST_THE_CHANGE: f64 = 4.0;
 
 /// Which shapes a relation's solve keeps (see [`Editor::check_new_constraints`]).
 #[derive(Clone, Copy)]

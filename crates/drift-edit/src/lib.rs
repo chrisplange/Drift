@@ -19,6 +19,7 @@ mod fill_tests;
 pub mod fills;
 pub mod fonts;
 pub mod frame_items;
+pub mod guides;
 pub mod labels;
 pub mod library;
 pub mod measure;

@@ -599,6 +599,13 @@ pub trait Tool {
     /// Adjust the pointer after snapping (e.g. lock a line horizontal).
     fn refine_pointer(&self, _pointer: &mut Pointer) {}
 
+    /// Points of what is being drawn that guides always start from, the last one last: a
+    /// chain's start, and where it has got to if the tool doesn't keep the next segment level
+    /// or plumb itself.
+    fn guide_points(&self, _ed: &Editor) -> [Option<DVec2>; 2] {
+        [None, None]
+    }
+
     /// What an alignment guide lines up, with the pointer at `raw`: the pointer, or the base
     /// point of what is being moved.
     fn guided_point(&self, raw: DVec2) -> DVec2 {

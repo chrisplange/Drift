@@ -342,8 +342,8 @@ struct Drawing {
     /// into: its text, and whether to focus it on the next frame.
     property_edit: Option<(PropertyTarget, String, bool)>,
     typing: Option<Typing>,
-    /// Points the pointer recently snapped to; new points can align with them.
-    inference_points: Vec<DVec2>,
+    /// The points smart guides start from.
+    guide_sources: drift_edit::guides::GuideSources,
     /// The Parameters tab's state.
     params: parameters::ParamUi,
     /// Layer names being edited in the Layers tab.

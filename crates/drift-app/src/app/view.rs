@@ -219,8 +219,10 @@ impl DriftApp {
                     .snap
                     .map_or_else(|| self.tool.guided_point(raw), |grid| grid.at);
                 let tol = pointer.tolerance;
-                pointer.guide =
-                    self.inference(from, tol, |q| tool.guide_excludes(ed, q, tol * 1e-3));
+                pointer.guide = self.inference(from, tol, |q, entity| {
+                    entity.is_some_and(|id| tool.snap_excludes(ed, id))
+                        || tool.guide_excludes(ed, q, tol * 1e-3)
+                });
             }
         }
         if snap {
@@ -229,25 +231,29 @@ impl DriftApp {
         pointer
     }
 
-    /// Align `at` horizontally / vertically with recently snapped points (inference lines),
-    /// passing over those `skip` names.
+    /// Align `at` horizontally / vertically with the guide sources and the points of what is
+    /// being drawn, passing over those `skip` names. Of two as near, the one used last, and
+    /// what is being drawn, come first.
     pub(crate) fn inference(
         &self,
         at: DVec2,
         tol: f64,
-        skip: impl Fn(DVec2) -> bool,
+        skip: impl Fn(DVec2, Option<drift_core::EntityId>) -> bool,
     ) -> Option<Guide> {
         let mut x_ref: Option<(f64, DVec2)> = None;
         let mut y_ref: Option<(f64, DVec2)> = None;
-        for &q in &self.drawing.inference_points {
-            if (at - q).length() <= tol || skip(q) {
+        let sources = self.drawing.guide_sources.iter().map(|s| (s.at, s.entity));
+        let drawn = self.tool.guide_points(&self.drawing.editor);
+        let drawn = drawn.into_iter().flatten().map(|q| (q, None));
+        for (q, entity) in sources.chain(drawn) {
+            if (at - q).length() <= tol || skip(q, entity) {
                 continue;
             }
             let (dx, dy) = ((at.x - q.x).abs(), (at.y - q.y).abs());
-            if dx <= tol && x_ref.is_none_or(|(d, _)| dx < d) {
+            if dx <= tol && x_ref.is_none_or(|(d, _)| dx <= d) {
                 x_ref = Some((dx, q));
             }
-            if dy <= tol && y_ref.is_none_or(|(d, _)| dy < d) {
+            if dy <= tol && y_ref.is_none_or(|(d, _)| dy <= d) {
                 y_ref = Some((dy, q));
             }
         }
@@ -1840,6 +1846,22 @@ impl DriftApp {
         }
     }
 
+    /// A point the pointer rests on becomes a guide source; the sources follow the drawing,
+    /// and go when the tool is done.
+    fn keep_guide_sources(&mut self, ui: &egui::Ui) {
+        let sources = &mut self.drawing.guide_sources;
+        sources.tool_busy(self.tool.is_busy());
+        sources.follow(&self.drawing.editor);
+        let pointer = self.drawing.view.pointer.filter(|_| self.tool.wants_snap());
+        if let Some(guide) = pointer.and_then(|p| p.guide) {
+            sources.used(guide.from);
+        }
+        if let Some(left) = sources.rest(pointer.as_ref(), ui.input(|i| i.time)) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+    }
+
     /// What follows the frame's input: the document synced, what the tool asked for opened,
     /// and what is lit up. Returns where Drift's own crosshair is drawn, if it is.
     fn settle_input(&mut self, ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
@@ -1867,16 +1889,7 @@ impl DriftApp {
             self.set_tool(ToolKind::Select);
             self.pick_view_alone(id);
         }
-        // Remember points the pointer snapped to, for inference lines.
-        if let Some(snap) = self.drawing.view.pointer.and_then(|p| p.snap)
-            && snap.kind.is_point()
-            && !self.drawing.inference_points.contains(&snap.at)
-        {
-            self.drawing.inference_points.push(snap.at);
-            if self.drawing.inference_points.len() > 4 {
-                self.drawing.inference_points.remove(0);
-            }
-        }
+        self.keep_guide_sources(ui);
         // Show what a hovered or picked relation/dimension applies to.
         if self.tool.kind() != ToolKind::Dimension {
             self.drawing.editor.highlight = self
@@ -2453,6 +2466,12 @@ impl DriftApp {
                 ),
             };
             painter.line_segment(ends, egui::Stroke::new(1.5, color.gamma_multiply(0.85)));
+        }
+        // The points guides start from.
+        if self.tool.wants_snap() {
+            for s in self.drawing.guide_sources.iter() {
+                overlay::source_marker(painter, map, s.at, colors.preview);
+            }
         }
         // Inference guide lines and the automatic relation about to be added. On an exact
         // snap only the relation shows: the snap decides the position (#204).

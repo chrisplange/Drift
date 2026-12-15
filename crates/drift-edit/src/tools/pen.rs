@@ -243,6 +243,15 @@ impl PenTool {
 }
 
 impl Tool for PenTool {
+    fn guide_points(&self, _ed: &Editor) -> [Option<DVec2>; 2] {
+        // (Not while a handle is pulled: it goes where the pointer does.)
+        if self.press.is_some() {
+            return [None, None];
+        }
+        let at = |p: Option<&PathPoint>| p.map(|p| p.at.pos);
+        [at(self.path.first()), at(self.path.last())]
+    }
+
     fn is_busy(&self) -> bool {
         !self.path.is_empty() || self.press.is_some()
     }

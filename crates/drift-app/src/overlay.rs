@@ -243,6 +243,14 @@ pub fn landing_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color
     painter.circle_filled(c, 2.0, color);
 }
 
+/// A point smart guides start from: a small +.
+pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color: Color32) {
+    let c = map.to_screen(at);
+    for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
+        painter.line_segment([c - arm, c + arm], Stroke::new(1.5, color));
+    }
+}
+
 /// Window selection draws a solid blue box; crossing selection a dashed green one.
 pub fn selection_box(
     painter: &egui::Painter,

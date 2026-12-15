@@ -907,7 +907,11 @@ fn smoke_files_opening_another_drawing_forgets_the_last_ones_picks() {
             .layer_names
             .insert(drift_core::LayerId::DEFAULT, "Renaming".into());
         app.drawing.text_typing = Some(drift_core::TextId(1));
-        app.drawing.inference_points.push(DVec2::new(5.0, 5.0));
+        app.drawing.guide_sources.add(drift_geom::Snap {
+            at: DVec2::new(5.0, 5.0),
+            kind: drift_geom::SnapKind::Endpoint,
+            entity: None,
+        });
     }
     h.state_mut().drawing.file.clean_revision = Some(h.state().drawing.editor.doc.revision());
     h.state_mut().open_file(path.clone());
@@ -927,6 +931,6 @@ fn smoke_files_opening_another_drawing_forgets_the_last_ones_picks() {
     assert_eq!(app.drawing.temp_dims.subject, None);
     assert!(app.drawing.layer_names.is_empty());
     assert_eq!(app.drawing.text_typing, None);
-    assert!(app.drawing.inference_points.is_empty());
+    assert!(app.drawing.guide_sources.is_empty());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

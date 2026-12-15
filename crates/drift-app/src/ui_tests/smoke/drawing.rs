@@ -260,7 +260,14 @@ fn smoke_drawing_the_marker_is_where_the_click_lands_with_grid_snap() {
     view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
     h.key_press(Key::L);
     h.run();
-    h.state_mut().drawing.inference_points = vec![v(40.3, 0.0)];
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(v(40.3, 0.0));
+    ed.commit("Point");
+    h.run();
+    // Rested on, it is a source.
+    hover_world(&mut h, v(40.2, 0.1));
+    h.run_steps(4);
     h.state_mut().grid_snap = true;
     h.run();
     hover_world(&mut h, v(40.1, 50.0));
@@ -273,4 +280,42 @@ fn smoke_drawing_the_marker_is_where_the_click_lands_with_grid_snap() {
         h.state().snap_mark(),
         Some((v(60.0, 50.0), Some(SnapKind::Grid)))
     );
+}
+
+/// Passing over a point starts no guide; resting on it does, until the line is cancelled.
+#[test]
+fn smoke_drawing_guides_start_from_points_rested_on() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let end = v(50.0, 20.0);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(30.0, 10.0));
+    let b = ed.doc.add_point(end);
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    h.run();
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, v(0.0, 50.0));
+    // One frame on the point, then away.
+    let (on, off) = (screen(&h, end), screen(&h, v(end.x + 0.2, 60.0)));
+    h.hover_at(on);
+    h.step();
+    h.hover_at(off);
+    h.step();
+    assert!(h.state().drawing.guide_sources.is_empty());
+    h.hover_at(on);
+    h.run_steps(5);
+    assert_eq!(h.state().drawing.guide_sources.iter().count(), 1);
+    h.hover_at(off);
+    h.run();
+    let p = h.state().drawing.view.pointer.expect("a pointer");
+    assert_eq!(p.pos().x, end.x, "plumb with it");
+    while h.state().tool.is_busy() {
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    assert!(h.state().drawing.guide_sources.is_empty(), "cancelled");
 }

@@ -478,6 +478,11 @@ impl Tool for WallTool {
         }
     }
 
+    fn guide_points(&self, _ed: &Editor) -> [Option<DVec2>; 2] {
+        let start = self.corners.first().filter(|_| self.corners.len() > 1);
+        [start.map(|c| c.pos), None]
+    }
+
     fn snap_from(&self) -> Option<DVec2> {
         self.last()
     }

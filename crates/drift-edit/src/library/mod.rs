@@ -851,7 +851,12 @@ mod tests {
     fn parametric_furniture_draws_what_each_size_drew() {
         const TOLERANCE: f64 = 1e-6;
         // (The dining chair and tables were drawn anew for restaurants since.)
-        let redrawn = |name: &str| name == "Chair – Dining" || name.starts_with("Dining Table – ");
+        let redrawn = |name: &str| {
+            name == "Chair – Dining"
+                || name == "Chair – Task"
+                || name.starts_with("Dining Table – ")
+                || name.starts_with("Desk – ")
+        };
         let mut old = furniture_legacy::entries();
         old.retain(|e| !redrawn(&e.name));
         let new = all()
@@ -935,13 +940,14 @@ mod tests {
                 panic!("{name}, solved from the sketch: {d}");
             }
         }
-        // Furniture and lighting are all parametric, but for the dining chair, a real
-        // chair of one size; nothing else is yet.
+        // Furniture and lighting are all parametric, but for the dining and task chairs,
+        // real chairs of one size; nothing else is yet.
         for e in all() {
             assert_eq!(
                 e.block.is_parametric(),
                 matches!(e.category, Category::Furniture | Category::Lighting)
-                    && e.name != "Chair – Dining",
+                    && e.name != "Chair – Dining"
+                    && e.name != "Chair – Task",
                 "{}",
                 e.name
             );

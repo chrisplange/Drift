@@ -135,7 +135,7 @@ const KNOWN_SKIPS: [(&str, u64, &str); 1] = [(
     "# A scissor lift stage",
     11,
     "`fix bara.start` pins the stage's slide along the floor, but the analysis reads the pin's \
-     x as dependent once the point is on the fixed floor line (dof stays 2): not #593's cause",
+     x as dependent once the point is on the fixed floor line (dof stays 2): #688",
 )];
 
 /// Build one sketch from its script: the drawing, as saved.

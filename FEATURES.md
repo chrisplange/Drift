@@ -165,6 +165,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## UI
 - Command palette with CAD aliases (LINE, TRIM, HATCH…). `crates/drift-app/src/app/palette.rs`
+- Tool rail: Select (Lasso in its flyout) and Measure at the top, then Draw, Build, Transform (Move, Rotate, Scale, Mirror, Array), Modify (Offset, Trim, Fillet) and Annotate, each in the menus' order; a family shows its last used, and right-click or a hold opens the rest. Icons only, or rows with names (Show tool names at its foot). `crates/drift-app/src/app/rail.rs`, `crates/drift-app/src/commands.rs`
 - Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, Illustrator-style, your own): Preferences → Input. `crates/drift-app/src/keymap.rs`
 - Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; reset layout. `crates/drift-app/src/app/dock_ui.rs`
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`

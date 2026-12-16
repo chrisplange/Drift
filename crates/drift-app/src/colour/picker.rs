@@ -279,7 +279,7 @@ pub(super) fn remember(c: Rgb) {
 }
 
 /// A small square button with a painted icon.
-fn icon_button(
+pub(crate) fn icon_button(
     ui: &mut egui::Ui,
     label: &str,
     on: bool,
@@ -316,22 +316,42 @@ fn icon_button(
     resp
 }
 
-fn paint_dropper(p: &egui::Painter, r: Rect, c: Color32) {
-    let s = Stroke::new(1.5, c);
-    // The tube, corner to corner, and the bulb at its top.
-    let tip = r.left_bottom() + vec2(1.0, -1.0);
-    let neck = r.left_bottom() + vec2(8.0, -8.0);
-    p.line_segment([tip, neck], s);
-    p.line_segment(
-        [tip + vec2(0.0, -2.5), tip + vec2(2.5, 0.0)],
-        Stroke::new(1.0, c),
-    );
-    let bulb = r.right_top() + vec2(-3.5, 3.5);
-    p.line_segment([neck, bulb], Stroke::new(2.6, c));
-    p.circle_filled(bulb, 2.6, c);
+/// An eyedropper, for picking up a colour or a style: in outline, its nozzle at the lower
+/// left, the tube, the collar across it and the bulb at the upper right.
+pub(crate) fn paint_dropper(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.3, c);
+    // Along the dropper (lower left to upper right) and across it, in points.
+    let k = r.width() / 14.0 * 0.86;
+    let along = vec2(1.0, -1.0) * std::f32::consts::FRAC_1_SQRT_2 * k;
+    let across = vec2(1.0, 1.0) * std::f32::consts::FRAC_1_SQRT_2 * k;
+    let at = |t: f32, w: f32| r.center() + along * t + across * w;
+    // The tube and its nozzle, open where the collar covers it.
+    p.add(egui::Shape::line(
+        vec![
+            at(2.0, 1.9),
+            at(-4.6, 1.9),
+            at(-6.0, 0.8),
+            at(-8.6, 0.8),
+            at(-8.6, -0.8),
+            at(-6.0, -0.8),
+            at(-4.6, -1.9),
+            at(2.0, -1.9),
+        ],
+        s,
+    ));
     // The collar.
-    let collar = r.left_bottom() + vec2(9.0, -9.0);
-    p.line_segment([collar + vec2(-2.5, -2.5), collar + vec2(2.5, 2.5)], s);
+    p.add(egui::Shape::closed_line(
+        vec![at(2.0, -3.6), at(3.8, -3.6), at(3.8, 3.6), at(2.0, 3.6)],
+        s,
+    ));
+    // The bulb: straight sides and a round end.
+    let mut bulb = vec![at(3.8, 2.1), at(6.4, 2.1)];
+    bulb.extend((1..12).map(|i| {
+        let a = std::f32::consts::PI * (0.5 - i as f32 / 12.0);
+        at(6.4 + 2.1 * a.cos(), 2.1 * a.sin())
+    }));
+    bulb.extend([at(6.4, -2.1), at(3.8, -2.1)]);
+    p.add(egui::Shape::line(bulb, s));
 }
 
 fn paint_sliders_icon(p: &egui::Painter, r: Rect, c: Color32) {

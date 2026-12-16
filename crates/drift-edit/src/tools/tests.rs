@@ -9797,3 +9797,142 @@ fn a_copy_lines_up_its_middle_with_anothers() {
     tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
     assert!((middle(&ed, second) - was).distance(v(50.0, 0.0)) < 1e-9);
 }
+
+// ---- Crossings, extensions and parallels (docs/smart-guides-design.md, slice 11) ----
+
+/// The pointer at `at` with guides from the lines `lines`, drawn in `ed`.
+fn beside_lines(ed: &Editor, tool: &dyn Tool, at: DVec2, lines: &[EntityId]) -> Pointer {
+    let mut p = Pointer::new(at, TOL);
+    let options = SnapOptions {
+        tolerance: TOL,
+        grid: None,
+        from: None,
+    };
+    p.snap = ed.snap_excluding(at, options, |id| tool.snap_excludes(ed, id), |_| false);
+    for (slot, id) in p.lines.iter_mut().zip(lines) {
+        if let Some(Shape::Line { a, b }) = ed.doc.shape(*id) {
+            *slot = Some(crate::guides::LineSource {
+                a,
+                b,
+                entity: Some(*id),
+            });
+        }
+    }
+    crate::guides::decide(&mut p, tool, ed, None);
+    p
+}
+
+/// Lines between the points given, each alone.
+fn loose_lines(lines: &[(DVec2, DVec2)]) -> (Editor, Vec<EntityId>) {
+    let mut ed = with_auto_relations();
+    ed.doc.begin();
+    let ids = lines
+        .iter()
+        .map(|&(a, b)| {
+            let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+            ed.doc.add_line(a, b).unwrap()
+        })
+        .collect();
+    ed.commit("Lines");
+    ed.sync();
+    (ed, ids)
+}
+
+#[test]
+fn two_crossing_lines_snap_where_they_cross() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(30.0, 30.0)), (v(0.0, 20.0), v(50.0, 0.0))]);
+    let cross = 100.0 / 7.0;
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(-20.0, 40.0));
+    let p = ptr(&ed, &tool, v(cross + 0.2, cross - 0.1));
+    assert_eq!(p.snap.unwrap().kind, drift_geom::SnapKind::Intersection);
+    assert!(p.pos().distance(v(cross, cross)) < 1e-9);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    // Held to both.
+    for id in ids {
+        let held =
+            |c: &Constraint| matches!(c, Constraint::PointOnCurve { curve, .. } if *curve == id);
+        assert!(constraints(&ed).iter().any(held));
+    }
+    let (_, _, b) = newest_line(&ed);
+    assert!(b.distance(v(cross, cross)) < 1e-9);
+}
+
+#[test]
+fn a_marked_line_is_extended_past_its_ends() {
+    // Along (1, 2), ending at (10, 20).
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0)), (v(60.0, 0.0), v(50.0, 5.0))]);
+    let mut tool = LineTool::default();
+    let p = beside_lines(&ed, &tool, v(20.2, 39.9), &ids[..1]);
+    let at = p.pos();
+    assert!((at.y - 2.0 * at.x).abs() < 1e-9 && at.distance(v(20.2, 39.9)) < TOL);
+    let g = p.guide.unwrap();
+    assert_eq!(
+        (g.kind, g.from[0]),
+        (GuideKind::Direction, Some(v(10.0, 20.0)))
+    );
+    // Not marked: nothing.
+    assert_eq!(beside_lines(&ed, &tool, v(20.2, 39.9), &[]).guide, None);
+    // Two of them meet, though the lines don't: at (12, 24).
+    let p = beside_lines(&ed, &tool, v(12.2, 23.9), &ids);
+    assert!(p.pos().distance(v(12.0, 24.0)) < 1e-9, "{:?}", p.pos());
+    assert!(p.guide.unwrap().from.iter().all(Option::is_some));
+    // A level line stops on it, free or locked, and gets its own relation only.
+    click(&mut ed, &mut tool, v(-30.0, 40.0));
+    for locked in [false, true] {
+        if locked {
+            assert!(tool.lock_axis(Axis::X));
+        }
+        let p = beside_lines(&ed, &tool, v(20.2, 40.2), &ids[..1]);
+        assert!(p.pos().distance(v(20.0, 40.0)) < 1e-9, "{:?}", p.pos());
+        assert_eq!(p.auto_relation(), Some(GuideKind::Horizontal));
+        assert_eq!(p.guide.unwrap().from[1], Some(v(10.0, 20.0)));
+    }
+    let p = beside_lines(&ed, &tool, v(20.2, 40.2), &ids[..1]);
+    let before = ed.doc.constraints().count();
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    assert_eq!(ed.doc.constraints().count(), before + 1, "Horizontal");
+}
+
+#[test]
+fn an_extension_stops_on_a_curve_it_meets() {
+    let (ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0)), (v(0.0, 60.0), v(70.0, 60.0))]);
+    let tool = LineTool::default();
+    let p = beside_lines(&ed, &tool, v(30.2, 60.1), &ids[..1]);
+    assert!(p.pos().distance(v(30.0, 60.0)) < 1e-9, "{:?}", p.pos());
+    assert_eq!(p.on_curve(), Some(ids[1]));
+}
+
+#[test]
+fn a_line_beside_a_marked_one_comes_out_parallel() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0))]);
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(50.0, 0.0));
+    let p = beside_lines(&ed, &tool, v(60.2, 19.9), &ids);
+    assert_eq!(p.auto_relation(), Some(GuideKind::Parallel(ids[0])));
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    let (line, a, b) = newest_line(&ed);
+    assert!((b - a).normalize().perp_dot(v(1.0, 2.0)).abs() < 1e-9);
+    assert!(constraints(&ed).contains(&Constraint::Parallel { a: line, b: ids[0] }));
+    assert_eq!(ed.doc.shape(ids[0]).unwrap().bounds().max, v(10.0, 20.0));
+}
+
+/// What is moved lines its base point up with a line extended.
+#[test]
+fn a_move_lands_on_a_line_extended() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0)), (v(60.0, 0.0), v(70.0, 0.0))]);
+    ed.selection = [ids[1]].into();
+    let mut tool = SelectTool::default();
+    let from = v(65.0, 0.0);
+    let p = ptr(&ed, &tool, from);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    let base = tool.grab.as_ref().unwrap().base;
+    let to = v(30.1, 60.1);
+    let p = beside_lines(&ed, &tool, to, &ids[..1]);
+    tool.handle(Input::Hover(p), &mut ed);
+    let at = base + tool.grab.as_ref().unwrap().applied;
+    assert!(
+        (at.y - 2.0 * at.x).abs() < 1e-9 && at.distance(to) < TOL,
+        "{at:?}"
+    );
+}

@@ -207,6 +207,13 @@ pub fn snap_glyph(painter: &egui::Painter, c: egui::Pos2, kind: SnapKind, color:
             painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
             painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
         }
+        SnapKind::Intersection => {
+            // Two lines crossing, longer than along a curve and with a dot.
+            let s = s + 2.0;
+            painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+            painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
+            painter.circle_filled(c, 2.5, color);
+        }
         SnapKind::Origin => {
             // A ring round the crossing of the axes.
             painter.circle_stroke(c, s + 2.0, stroke);
@@ -249,6 +256,12 @@ pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color:
     for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
         painter.line_segment([c - arm, c + arm], Stroke::new(1.5, color));
     }
+}
+
+/// A line smart guides extend: lit along its length.
+pub fn source_line(painter: &egui::Painter, map: &ScreenMap, [a, b]: [DVec2; 2], color: Color32) {
+    let ends = [map.to_screen(a), map.to_screen(b)];
+    painter.line_segment(ends, Stroke::new(4.0, color.gamma_multiply(0.35)));
 }
 
 /// Window selection draws a solid blue box; crossing selection a dashed green one.

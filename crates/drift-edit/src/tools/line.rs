@@ -185,6 +185,9 @@ impl Tool for LineTool {
                 return;
             }
             steer(last.pos, self.lock, closes, p);
+            if self.lock.is_none() {
+                follow_parallels(last.pos, p);
+            }
         }
     }
 
@@ -386,7 +389,10 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
             None => beside(axis, from, p),
             Some(_) => None,
         };
-        let target = across.or(p.snap.map(|s| s.at)).unwrap_or(p.raw);
+        let target = across
+            .map(|(at, _)| at)
+            .or(p.snap.map(|s| s.at))
+            .unwrap_or(p.raw);
         let at = from + u * (target - from).dot(u);
         let reference = p.snap.filter(|s| s.at != at);
         if reference.is_some() {
@@ -394,7 +400,7 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
             p.overridden = reference.filter(|s| s.kind != drift_geom::SnapKind::Grid);
             p.snap = None;
         }
-        let reference = across.or(reference.map(|s| s.at));
+        let reference = across.map(|(_, q)| q).or(reference.map(|s| s.at));
         p.guide = Some(Guide {
             at,
             kind: axis.relation(),
@@ -466,7 +472,7 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
     };
     // A source across it, else the grid, sets how long it is.
     let other = beside(axis, from, p);
-    let end = other.unwrap_or(target);
+    let end = other.map_or(target, |(at, _)| at);
     p.guide = Some(Guide {
         at: if axis == Axis::X {
             DVec2::new(end.x, from.y)
@@ -474,16 +480,65 @@ pub(super) fn steer(from: DVec2, lock: Option<Axis>, closes: bool, p: &mut Point
             DVec2::new(from.x, end.y)
         },
         kind,
-        from: [Some(from), other],
+        from: [Some(from), other.map(|(_, q)| q)],
     });
 }
 
-/// The source a segment from `from` along `axis` ends in line with, near the pointer.
-fn beside(axis: Axis, from: DVec2, p: &Pointer) -> Option<DVec2> {
-    let slot = usize::from(axis == Axis::Y);
-    crate::guides::nearest(p, p.raw[slot], slot, |q| {
-        // (Not one right at its start: it would go nowhere.)
-        (q.distance(p.raw) > p.tolerance && (q - from)[slot].abs() > p.tolerance).then_some(q[slot])
-    })
-    .map(|(_, q)| q)
+/// Where a segment from `from` along `axis` stops for a guide near the pointer: the place, and
+/// where the guide comes from.
+fn beside(axis: Axis, from: DVec2, p: &Pointer) -> Option<(DVec2, DVec2)> {
+    let u = axis.dir();
+    let along = (p.raw - from).dot(u);
+    crate::guides::along_to_source(p, from, u * along.signum(), along.abs())
+}
+
+/// Put the pointer on a guide through `from` parallel to a line it rested on, when it is near
+/// one and nothing says level or plumb. (An exact snap decides where it goes, and gets the
+/// relation if it is on the guide.)
+pub(super) fn follow_parallels(from: DVec2, p: &mut Pointer) {
+    let directed = p.guide.is_some_and(|g| {
+        g.from[0] == Some(from) && !matches!(g.kind, GuideKind::Aligned | GuideKind::Direction)
+    });
+    let snapped = p.exact_snap();
+    if directed || snapped.is_some_and(|s| !infers_direction(s.kind)) {
+        return;
+    }
+    let d = p.pos() - from;
+    let d = if snapped.is_some() { d } else { p.raw - from };
+    let reach = relation_reach(p, false);
+    let mut best: Option<(f64, DVec2, GuideKind)> = None;
+    for line in p.lines.into_iter().flatten() {
+        let Some(u) = (line.b - line.a).try_normalize() else {
+            continue;
+        };
+        // (Level and plumb have guides and relations of their own. From a place on the line
+        // itself this is the line extended.)
+        let on_it = u.perp_dot(from - line.a).abs() <= p.tolerance * 1e-3;
+        if u.x.abs() <= 1e-9 || u.y.abs() <= 1e-9 || on_it {
+            continue;
+        }
+        let kind = line
+            .entity
+            .map_or(GuideKind::Direction, GuideKind::Parallel);
+        let held = p
+            .held
+            .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
+        let along = u * d.dot(u);
+        let off = (d - along).length() / if held { drift_geom::SNAP_HOLD } else { 1.0 };
+        if off <= reach && along.length() > p.tolerance && best.is_none_or(|(b, ..)| off < b) {
+            best = Some((off, along, kind));
+        }
+    }
+    let Some((_, along, kind)) = best else {
+        return;
+    };
+    let source = match snapped {
+        None => crate::guides::along_to_source(p, from, along.normalize(), along.length()),
+        Some(_) => None,
+    };
+    p.guide = Some(Guide {
+        at: snapped.map_or(source.map_or(from + along, |(at, _)| at), |s| s.at),
+        kind,
+        from: [Some(from), source.map(|(_, q)| q)],
+    });
 }

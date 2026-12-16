@@ -224,6 +224,15 @@ impl DriftApp {
             for (slot, q) in pointer.sources.iter_mut().zip(from) {
                 *slot = Some(q);
             }
+            let lines = self.drawing.guide_sources.lines();
+            let still = lines.filter(|l| !l.entity.is_some_and(|id| tool.snap_excludes(ed, id)));
+            for (slot, l) in pointer.lines.iter_mut().zip(still) {
+                // (What a wall or an offset makes takes no relation.)
+                *slot = Some(drift_edit::guides::LineSource {
+                    entity: l.entity.filter(|id| !ed.is_made(*id)),
+                    ..*l
+                });
+            }
             let last = self.drawing.view.pointer;
             pointer.held = last.and_then(|p| p.guide);
             pointer.held_objects = last.map_or([None; 2], |p| p.objects);
@@ -1829,7 +1838,9 @@ impl DriftApp {
         if let Some(guide) = pointer.and_then(|p| p.guide) {
             sources.used(guide.from);
         }
-        if let Some(left) = sources.rest(pointer.as_ref(), ui.input(|i| i.time)) {
+        if let Some(left) =
+            sources.rest(pointer.as_ref(), &self.drawing.editor, ui.input(|i| i.time))
+        {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
@@ -2442,6 +2453,9 @@ impl DriftApp {
         }
         // The points guides start from.
         if self.tool.wants_snap() {
+            for l in self.drawing.guide_sources.lines() {
+                overlay::source_line(painter, map, [l.a, l.b], colors.preview);
+            }
             for s in self.drawing.guide_sources.iter() {
                 overlay::source_marker(painter, map, s.at, colors.preview);
             }
@@ -2472,6 +2486,7 @@ impl DriftApp {
                 GuideKind::Vertical => Some(GlyphKind::Vertical),
                 GuideKind::Perpendicular(_) => Some(GlyphKind::Perpendicular),
                 GuideKind::Tangent(_) => Some(GlyphKind::Tangent),
+                GuideKind::Parallel(_) => Some(GlyphKind::Parallel),
                 GuideKind::Aligned | GuideKind::Direction => None,
             };
             if let Some(kind) = kind.filter(|_| self.drawing.editor.prefs.auto_relations) {
@@ -2897,6 +2912,7 @@ fn relation_name(kind: GuideKind) -> Option<&'static str> {
         GuideKind::Vertical => Some("Vertical"),
         GuideKind::Perpendicular(_) => Some("Perpendicular"),
         GuideKind::Tangent(_) => Some("Tangent"),
+        GuideKind::Parallel(_) => Some("Parallel"),
         GuideKind::Aligned | GuideKind::Direction => None,
     }
 }

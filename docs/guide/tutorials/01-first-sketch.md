@@ -102,6 +102,12 @@ a **+** again to drop it. They all go when you finish, cancel or change tools. T
 no relation. Where a guide, or the line you're drawing level or plumb,
 meets a curve, another guide or an angle step, the point goes exactly there.
 
+**Rest on a line** a little longer and it lights up: a guide then runs on past its ends, at
+whatever angle it has. Mark two lines and the guides show where they would meet, even if they
+don't reach. While drawing beside a marked line, the new one snaps **Parallel** to it. The
+extension adds no relation; Parallel does. Up to three lines are marked; rest on one again to
+drop it. Where two drawn lines cross, the crossing is a snap of its own, with nothing to mark.
+
 **Moving or placing lines up by itself**, with nothing to rest on first: the base point, edges
 and middle of what you move line up with the shapes, groups, block copies and straight edges
 near it, with a dashed guide from one to the other. Hold Alt to place freely. A move never adds

@@ -382,6 +382,62 @@ impl Document {
             .is_some_and(|j| j.contains_key(&Key::Entity(id)))
     }
 
+    /// Something on a locked layer the open transaction moved, resized or reshaped, if any.
+    /// What walls, openings and offsets make doesn't count (it follows what it is made from),
+    /// nor does what was added, deleted or put on the layer in the transaction, nor a curve
+    /// turned end for end.
+    pub fn locked_moved_in_transaction(&self) -> Option<EntityId> {
+        let journal = self.journal.as_ref()?;
+        if !self.layers.values().any(|l| l.locked) {
+            return None;
+        }
+        let touched = |id: EntityId| journal.contains_key(&Key::Entity(id));
+        let now = |id: EntityId| self.entities.get(&id).copied();
+        let before = |id: EntityId| {
+            if touched(id) {
+                self.entity_before_transaction(id)
+            } else {
+                now(id)
+            }
+        };
+        // Its points' places, in order, and a circle's radius.
+        let shape = |e: &Entity, at: &dyn Fn(EntityId) -> Option<Entity>| -> Vec<DVec2> {
+            match e.kind {
+                EntityKind::Point(p) => vec![p],
+                kind => kind
+                    .points()
+                    .filter_map(|p| match at(p)?.kind {
+                        EntityKind::Point(p) => Some(p),
+                        _ => None,
+                    })
+                    .chain(match kind {
+                        EntityKind::Circle { radius, .. } => Some(DVec2::new(radius, 0.0)),
+                        _ => None,
+                    })
+                    .collect(),
+            }
+        };
+        let same = |a: &[DVec2], b: &[DVec2]| {
+            let near = |(p, q): (&DVec2, &DVec2)| {
+                p.distance(*q) <= crate::tolerance::same(p.abs().max_element())
+            };
+            a.len() == b.len()
+                && (a.iter().zip(b).all(near) || a.iter().zip(b.iter().rev()).all(near))
+        };
+        let mut moved = self.entities.iter().filter(|(id, e)| {
+            self.layers.get(&e.layer).is_some_and(|l| l.locked)
+                && (touched(**id) || e.kind.points().any(touched))
+                && before(**id).is_some_and(|was| {
+                    was.layer == e.layer && !same(&shape(&was, &before), &shape(e, &now))
+                })
+        });
+        let (&first, _) = moved.next()?;
+        let generated = self.generated_entities();
+        std::iter::once(first)
+            .chain(moved.map(|(id, _)| *id))
+            .find(|id| !generated.contains(id))
+    }
+
     /// The entities the open transaction touched (sorted).
     pub fn entities_touched_in_transaction(&self) -> Vec<EntityId> {
         let Some(journal) = &self.journal else {

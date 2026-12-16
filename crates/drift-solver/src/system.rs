@@ -681,9 +681,12 @@ impl System {
         }
         let mut lock_of_set = lock.clone();
         // Two places this close are one, as far as a lock goes: a rounding error between them
-        // is no conflict.
-        let one_place =
-            |a: f64, b: f64| (a - b).abs() <= drift_core::tolerance::same(a.abs().max(b.abs()));
+        // is no conflict. (A millionth of a micron, or a few ulps of them far from the origin:
+        // not a share of the coordinates, which out there is more than a short line is long.)
+        let one_place = |a: f64, b: f64| {
+            let ulps = crate::FLOOR_ULPS * f64::EPSILON * a.abs().max(b.abs());
+            (a - b).abs() <= drift_core::tolerance::SAME.max(ulps)
+        };
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();
         // Points joined by coincident relations, by the root of their x parameter: curves

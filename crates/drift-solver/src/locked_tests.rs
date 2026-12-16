@@ -143,6 +143,18 @@ fn locking_geometry_that_meets_its_relations_reports_nothing_new() {
     }
 }
 
+/// Far from the origin, and on a short line, what isn't met is still a conflict.
+#[test]
+fn a_short_locked_line_far_out_off_its_relation_conflicts() {
+    let mut doc = Document::new();
+    let [g, ..] = line(&mut doc, v(1e6, 0.0), v(1e6 + 0.0005, 0.01));
+    lock(&mut doc, &[g]);
+    let cid = doc
+        .add_constraint(Constraint::Vertical { line: g })
+        .unwrap();
+    assert_eq!(solved(&mut doc).conflicts, vec![cid]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 

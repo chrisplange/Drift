@@ -219,3 +219,178 @@ fn a_relation_locked_geometry_cannot_meet_is_refused() {
     assert_eq!(ed.doc.point(other).unwrap(), before[1]);
     assert_eq!(places(&ed, locked), before);
 }
+
+/// A line from a locked end at (10, 40) to (50, 40), and a locked line from there down.
+fn level_from_a_locked_end() -> (Editor, EntityId, [EntityId; 2], [EntityId; 3]) {
+    let mut doc = Document::new();
+    let locked = line(&mut doc, v(10.0, 0.0), v(10.0, 40.0));
+    let far = doc.add_point(v(50.0, 40.0));
+    let drawn = doc.add_line(locked[2], far).unwrap();
+    lock(&mut doc, &[locked[0]]);
+    let mut ed = Editor::new(doc);
+    ed.prefs.auto_relations = false;
+    (ed, drawn, [locked[2], far], locked)
+}
+
+/// A quarter turn of a curve with a locked end lands where it was previewed: the relations the
+/// turn no longer meets are taken off and said so, not put back to pull the free end away, and
+/// a dimension doesn't quietly take another value (PR #726's review).
+#[test]
+fn a_quarter_turn_with_a_locked_end_lands_where_it_was_turned_to() {
+    let (_, drawn, [a, b], _) = level_from_a_locked_end();
+    for c in [
+        Constraint::Horizontal { line: drawn },
+        Constraint::HorizontalPoints { a, b },
+        Constraint::HorizontalDistance { a, b, value: 40.0 },
+    ] {
+        let (mut ed, drawn, [a, b], locked) = level_from_a_locked_end();
+        let before = places(&ed, locked);
+        ed.add_constraints("Relate", &[c]).unwrap();
+        let points = ed.doc.defining_points([drawn]);
+        ed.doc.begin();
+        let (ok, removed) = ed.rotate_geometry(&[drawn], &points, v(30.0, 40.0), 90.0);
+        assert!(ok);
+        ed.restore_after_rotation(&removed, 90.0);
+        assert!(ed.commit("Rotate"), "{c:?}: {:?}", ed.out.notice);
+        assert!(
+            ed.doc.point(b).unwrap().distance(v(30.0, 60.0)) < 1e-9,
+            "{c:?}"
+        );
+        assert_eq!(ed.doc.point(a).unwrap(), v(10.0, 40.0));
+        assert_eq!(places(&ed, locked), before);
+        assert_eq!(ed.doc.constraints().count(), 0, "{c:?}");
+        assert!(
+            ed.out.info.as_deref().is_some_and(|i| i.contains("locked")),
+            "{c:?}"
+        );
+    }
+}
+
+/// A relation between locked points isn't turned with the curves that share them.
+#[test]
+fn a_quarter_turn_leaves_relations_between_locked_points() {
+    let (mut ed, drawn, [a, _], locked) = level_from_a_locked_end();
+    ed.doc.begin();
+    let far = ed.doc.add_point(v(50.0, 0.0));
+    let low = ed.doc.add_line(locked[1], far).unwrap();
+    let upright = ed
+        .doc
+        .add_constraint(Constraint::VerticalPoints { a: locked[1], b: a })
+        .unwrap();
+    assert!(ed.commit("Draw"));
+    let ids = [drawn, low];
+    let points = ed.doc.defining_points(ids);
+    ed.doc.begin();
+    let (ok, removed) = ed.rotate_geometry(&ids, &points, v(30.0, 20.0), 90.0);
+    assert!(ok && removed.is_empty());
+    ed.restore_after_rotation(&removed, 90.0);
+    assert!(ed.commit("Rotate"), "{:?}", ed.out.notice);
+    assert_eq!(
+        ed.doc.constraint(upright),
+        Some(&Constraint::VerticalPoints { a: locked[1], b: a })
+    );
+}
+
+/// Edits that place ends themselves before they solve (a weld, a corner rounded or chamfered,
+/// a circle resized) are undone where that would change what is locked, and say so; the same
+/// edits go with the layer open.
+#[test]
+fn an_edit_that_would_change_locked_geometry_is_undone() {
+    type Edit = fn(&mut Editor, [EntityId; 5]);
+    let edits: [(&str, Edit); 5] = [
+        ("weld", |ed, [_, _, a, loose, _]| {
+            ed.selection = [a, loose].into();
+            ed.set_active(Some(loose));
+            let _ = ed.weld_points(crate::weld::WeldAt::Active);
+        }),
+        ("weld at centre", |ed, [_, _, a, loose, _]| {
+            ed.selection = [a, loose].into();
+            ed.set_active(None);
+            let _ = ed.weld_points(crate::weld::WeldAt::Centre);
+        }),
+        ("fillet", |ed, [_, _, a, ..]| {
+            let _ = ed.fillet(a, 5.0);
+        }),
+        ("chamfer", |ed, [_, _, a, ..]| {
+            let _ = ed.chamfer(a, 5.0, 5.0);
+        }),
+        ("resize", |ed, [.., circle]| {
+            ed.doc.begin();
+            ed.doc.set_radius(circle, 9.0).unwrap();
+            ed.commit("Resize");
+        }),
+    ];
+    for (what, edit) in edits {
+        for is_locked in [true, false] {
+            let mut doc = Document::new();
+            let l = line(&mut doc, v(10.0, 0.0), v(10.0, 40.0));
+            let far = doc.add_point(v(50.0, 40.0));
+            let m = doc.add_line(l[2], far).unwrap();
+            let loose = doc.add_point(v(15.0, 60.0));
+            let centre = doc.add_point(v(80.0, 0.0));
+            let circle = doc.add_circle(centre, 4.0).unwrap();
+            if is_locked {
+                lock(&mut doc, &[l[0], circle]);
+            }
+            let mut ed = Editor::new(doc);
+            ed.prefs.auto_relations = false;
+            let before = ed.doc.clone();
+            edit(&mut ed, [l[0], m, l[2], loose, circle]);
+            assert_eq!(ed.doc == before, is_locked, "{what}, locked {is_locked}");
+        }
+    }
+}
+
+/// A fillet between a locked leg and an open one isn't resized: the locked leg would be cut
+/// back or let out to meet it.
+#[test]
+fn a_fillet_on_a_locked_leg_is_not_resized() {
+    for is_locked in [true, false] {
+        let mut doc = Document::new();
+        let l = line(&mut doc, v(0.0, 0.0), v(50.0, 0.0));
+        let far = doc.add_point(v(50.0, 50.0));
+        doc.add_line(l[2], far).unwrap();
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let arc = ed.fillet(l[2], 5.0).unwrap();
+        ed.doc.begin();
+        if is_locked {
+            lock(&mut ed.doc, &[l[0]]);
+        }
+        ed.commit("Lock");
+        let leg = ed.doc.shape(l[0]);
+        let _ = ed.set_size(
+            Constraint::Radius {
+                curve: arc,
+                value: 9.0,
+            },
+            "9",
+        );
+        assert_eq!(ed.doc.shape(l[0]) == leg, is_locked);
+        let r = drift_solver::radius_of(&ed.doc, arc).unwrap();
+        assert!((r - if is_locked { 5.0 } else { 9.0 }).abs() < 1e-9, "{r}");
+    }
+}
+
+/// The checker doesn't close a gap by moving a locked end.
+#[test]
+fn a_fix_of_the_checkers_does_not_move_a_locked_end() {
+    for is_locked in [true, false] {
+        let mut doc = Document::new();
+        let l = line(&mut doc, v(0.0, 0.0), v(50.0, 0.0));
+        let m = line(&mut doc, v(50.01, 0.0), v(50.0, 50.0));
+        if is_locked {
+            lock(&mut doc, &[l[0]]);
+        }
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let fixed = ed.fix_issue(&crate::checker::Issue::Gap {
+            keep: m[1],
+            join: l[2],
+            distance: 0.01,
+        });
+        assert_eq!(fixed, !is_locked);
+        let end = if is_locked { 50.0 } else { 50.01 };
+        assert_eq!(ed.doc.shape(l[0]).map(|s| s.bounds().max.x), Some(end));
+    }
+}

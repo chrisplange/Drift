@@ -618,6 +618,17 @@ impl Editor {
             self.sync();
             return false;
         }
+        // Whatever the edit, it doesn't move what is on a locked layer: a fillet resized, a
+        // corner rounded or points welded take a locked line's end with them, which the solve
+        // above has no way to know (it pins locked geometry where it finds it).
+        if !self.importing && self.doc.locked_moved_in_transaction().is_some() {
+            self.doc.rollback();
+            self.out.notice = Some(format!(
+                "{label} undone: it would change geometry on a locked layer"
+            ));
+            self.sync();
+            return false;
+        }
         self.refresh_driven();
         // (Before adopting: a copy made in a block edit joins it as curves.)
         self.explode_copies_in_block_edit();
@@ -856,13 +867,18 @@ impl Editor {
             .map(|(id, c)| (id, *c))
             .collect();
         let mut removed = Vec::new();
+        let is_locked = |p: EntityId| locked.iter().any(|&(id, _)| id == p);
         for (id, c) in internal {
+            // (What is locked doesn't turn, so neither does what relates or fixes it alone.)
+            if self
+                .doc
+                .defining_points(c.entities())
+                .into_iter()
+                .all(is_locked)
+            {
+                continue;
+            }
             match c {
-                // (A locked point doesn't turn, so neither does what fixes it.)
-                Constraint::Fix { point, .. }
-                | Constraint::FixX { point, .. }
-                | Constraint::FixY { point, .. }
-                    if locked.iter().any(|&(id, _)| id == point) => {}
                 Constraint::Horizontal { .. }
                 | Constraint::Vertical { .. }
                 | Constraint::HorizontalPoints { .. }
@@ -911,10 +927,14 @@ impl Editor {
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
     /// a multiple of 90° (horizontal and vertical swap on a quarter turn). Dimensions take the
-    /// geometry's current values.
+    /// geometry's current values. One with an end on a locked layer, which didn't turn, is put
+    /// back only where what turned still meets it, a dimension at its own value: held to it,
+    /// the rest would leave where the turn put it. The outbox says how many weren't.
     pub fn restore_after_rotation(&mut self, removed: &[Constraint], degrees: f64) {
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
+        let locked = self.doc.locked_entities();
+        let mut left_off = 0;
         for c in removed {
             let c = if swap {
                 match *c {
@@ -933,12 +953,53 @@ impl Editor {
             } else {
                 *c
             };
+            let turned = |p: &EntityId| !locked.contains(p);
+            if !self.doc.defining_points(c.entities()).iter().all(turned) && !self.drawn_as(&c) {
+                left_off += 1;
+                continue;
+            }
             let c = match drift_solver::measure(&self.doc, &c) {
                 Some(v) if c.is_dimension() => c.with_value(v),
                 _ => c,
             };
             let _ = self.doc.add_constraint(c);
         }
+        if left_off > 0 {
+            self.out.inform(format!(
+                "{left_off} horizontal / vertical relation(s) to geometry on a locked layer no \
+                 longer applied and were removed"
+            ));
+        }
+    }
+
+    /// Whether the drawing meets a horizontal or vertical relation or dimension as it stands.
+    fn drawn_as(&self, c: &Constraint) -> bool {
+        let ends = match *c {
+            Constraint::Horizontal { line } | Constraint::Vertical { line } => {
+                match self.doc.get(line).map(|e| e.kind) {
+                    Some(EntityKind::Line { a, b }) => Some((a, b)),
+                    _ => None,
+                }
+            }
+            Constraint::HorizontalPoints { a, b }
+            | Constraint::VerticalPoints { a, b }
+            | Constraint::HorizontalDistance { a, b, .. }
+            | Constraint::VerticalDistance { a, b, .. } => Some((a, b)),
+            _ => None,
+        };
+        let at = |p| self.doc.ref_point(p);
+        let Some((p, q)) = ends.and_then(|(a, b)| at(a).zip(at(b))) else {
+            return false;
+        };
+        let d = (q - p).abs();
+        let off = match *c {
+            Constraint::Horizontal { .. } | Constraint::HorizontalPoints { .. } => d.y,
+            Constraint::Vertical { .. } | Constraint::VerticalPoints { .. } => d.x,
+            Constraint::HorizontalDistance { value, .. } => d.x - value,
+            Constraint::VerticalDistance { value, .. } => d.y - value,
+            _ => return false,
+        };
+        off.abs() <= drift_core::tolerance::same(p.abs().max(q.abs()).max_element())
     }
 
     /// Whether the drawing is big enough that its areas are found off the edit path: as

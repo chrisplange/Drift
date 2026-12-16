@@ -231,6 +231,13 @@ pub(super) struct DragSession {
     /// The transaction it's in.
     serial: u64,
     ids: Vec<EntityId>,
+    /// The ids [`Editor::drag`] was called with (before `ids` left out offsets' pieces and
+    /// took curves' handles), and whether they were all curves.
+    asked: Rc<Vec<EntityId>>,
+    curves: bool,
+    /// The drawing's [`make_up`](drift_core::Document::make_up) as the last frame took `end`
+    /// (with `geometry`, whether anything changed since).
+    frame_make_up: u64,
     dragged: Vec<Param>,
     /// The geometry as the drag found it, and the sizes and lengths it keeps.
     start: Geometry,
@@ -352,6 +359,12 @@ struct WholeMove {
     /// The points of the parts' arcs and ellipses: `normalize_arcs_using` may set them a
     /// little off where they were moved to, so a frame reads them back.
     rounds: HashSet<EntityId>,
+    /// Where the rounds' points are in `points` then `kept` (a frame's end reads them back).
+    read_back: Vec<usize>,
+    /// The parts' arcs and ellipses on moved points, in id order: those
+    /// `Document::normalize_arcs_using` would re-project, found once for the drag
+    /// ([`Editor::write_whole`]).
+    arcs: Vec<EntityId>,
 }
 
 /// The curves a frame's steps pushed along (an arc squeezed as small as it goes, a line that
@@ -478,19 +491,60 @@ impl Editor {
     /// Geometry joined to nothing else that is dragged goes on its own: each part of what is
     /// dragged (with what it's joined to) moves as if it alone were dragged.
     pub fn drag(&mut self, ids: &[EntityId], delta: DVec2, dragged: &[Param]) -> bool {
-        // (An offset's pieces aren't dragged: they follow their source.)
-        let ids = &self.without_offset_pieces(ids);
-        if ids.is_empty() {
-            return true;
-        }
-        let curves = ids
-            .iter()
-            .all(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point()));
-        // Anchors carry their curve handles.
-        let ids = &self.with_handles(ids);
-        // Only what's connected to the dragged geometry is solved, part by part.
-        let (scope, scope_parts) = self.drag_scope_and_parts(ids);
+        let asked = ids;
         let serial = self.doc.transaction_serial();
+        // The same drag going on, nothing in the drawing changed since its last frame (no
+        // entity, relation or layer): the ids asked for come to what that frame found, and so
+        // does the scope. (Looked for each frame, they cost a drag of a big drawing's every
+        // curve about a third of its frame, #253.) Debug builds look and compare.
+        let same = self.drag_session.as_ref().and_then(|s| {
+            (!self.drag_always_look
+                && self.doc.in_transaction()
+                && s.serial == serial
+                && s.lineage == self.doc.lineage()
+                && s.geometry == Some(self.doc.geometry())
+                && s.frame_make_up == self.doc.make_up()
+                && s.dragged == dragged
+                && *s.asked == *asked)
+                .then(|| (s.ids.clone(), s.curves, s.asked.clone(), s.scope.clone()))
+        });
+        let (ids, curves, asked, scope, scope_parts) = match same {
+            Some((ids, curves, asked, scope)) => {
+                #[cfg(debug_assertions)]
+                {
+                    let looked = self.with_handles(&self.without_offset_pieces(asked.as_slice()));
+                    assert_eq!(ids, looked, "a drag's ids, not looked at");
+                    assert_eq!(
+                        *scope,
+                        *self.drag_scope_and_parts(&ids).0,
+                        "a drag's scope, not looked at"
+                    );
+                }
+                (ids, curves, asked, scope, None)
+            }
+            None => {
+                // (An offset's pieces aren't dragged: they follow their source.)
+                let ids = self.without_offset_pieces(asked);
+                if ids.is_empty() {
+                    return true;
+                }
+                let curves = ids
+                    .iter()
+                    .all(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point()));
+                // Anchors carry their curve handles.
+                let ids = self.with_handles(&ids);
+                // Only what's connected to the dragged geometry is solved, part by part.
+                let (scope, scope_parts) = self.drag_scope_and_parts(&ids);
+                (
+                    ids,
+                    curves,
+                    Rc::new(asked.to_vec()),
+                    scope,
+                    Some(scope_parts),
+                )
+            }
+        };
+        let ids = &ids;
         let session = self.drag_session.take().filter(|s| {
             self.doc.in_transaction() && s.serial == serial && s.ids == *ids && s.dragged == dragged
         });
@@ -550,6 +604,7 @@ impl Editor {
             None => {
                 let lowering = self.lowering();
                 let start = self.drag_start(&scope, &now, curves, dragged);
+                let scope_parts = scope_parts.unwrap_or_else(|| self.drag_scope_and_parts(ids).1);
                 let parts = self.drag_parts(
                     &scope,
                     &scope_parts,
@@ -587,15 +642,7 @@ impl Editor {
         // What goes exactly where it is moved goes in one move, from where the drag found
         // it (as `Document::translate` would move it: arcs' ends kept on their circles).
         if !whole.points.is_empty() && !known {
-            for &(id, p) in &whole.points {
-                let at = p + to;
-                if self.doc.point(id).ok() != Some(at) {
-                    let _ = self.doc.set_point(id, at);
-                }
-            }
-            if to != DVec2::ZERO {
-                self.doc.normalize_arcs_using(&whole.moved);
-            }
+            self.write_whole(&whole, to);
             // (The index carries them by the offset: its tree isn't made again each frame.)
             self.index.update_carried(&self.doc, &whole.scope, to);
         }
@@ -679,6 +726,7 @@ impl Editor {
             now
         };
         let geometry = self.doc.geometry();
+        let frame_make_up = self.doc.make_up();
         let (fresh, followed, make_up) =
             carried.unwrap_or_else(|| (at_begin, false, self.doc.make_up()));
         // Walls follow their centrelines as they go (keeping their joins), and a hatch whose
@@ -718,6 +766,9 @@ impl Editor {
         self.drag_session = Some(DragSession {
             serial,
             ids: ids.clone(),
+            asked,
+            curves,
+            frame_make_up,
             dragged: dragged.to_vec(),
             start,
             offset: if ok { to } else { offset },
@@ -825,13 +876,7 @@ impl Editor {
         self.drag_folds_kept = 0;
         self.drag_length_tries = (0, 0, 0);
         self.drag_solved = 0;
-        for &(id, p) in &s.whole.points {
-            let at = p + offset;
-            if self.doc.point(id).ok() != Some(at) {
-                let _ = self.doc.set_point(id, at);
-            }
-        }
-        self.doc.normalize_arcs_using(&s.whole.moved);
+        self.write_whole(&s.whole, offset);
         // (Landed: what was carried goes back in the index's tree, which the searches after
         // a move use many times.)
         self.index
@@ -869,7 +914,22 @@ impl Editor {
     fn drag_end(&self, parts: &[DragPart], whole: &WholeMove, to: DVec2) -> Geometry {
         let mut end = Geometry::default();
         end.points.reserve(whole.points.len() + whole.kept.len());
-        for &(id, p) in whole.points.iter().chain(&whole.kept) {
+        // (Each moved point at its start plus `to`, the others where they were, and the
+        // rounds' points, which normalizing may have set a little off that, read back: found
+        // once for the drag, `WholeMove::read_back`.)
+        end.points
+            .extend(whole.points.iter().map(|&(id, p)| (id, p + to)));
+        end.points.extend_from_slice(&whole.kept);
+        for &i in &whole.read_back {
+            let (id, p) = if i < whole.points.len() {
+                whole.points[i]
+            } else {
+                whole.kept[i - whole.points.len()]
+            };
+            end.points[i].1 = self.doc.point(id).unwrap_or(p);
+        }
+        #[cfg(debug_assertions)]
+        for (k, &(id, p)) in whole.points.iter().chain(&whole.kept).enumerate() {
             let at = if whole.rounds.contains(&id) {
                 self.doc.point(id).unwrap_or(p)
             } else if whole.moved.contains(&id) {
@@ -877,7 +937,7 @@ impl Editor {
             } else {
                 p
             };
-            end.points.push((id, at));
+            assert_eq!(end.points[k], (id, at), "a whole move's end");
         }
         end.circles.extend_from_slice(&whole.circles);
         let mut runs = 0;
@@ -1591,7 +1651,64 @@ impl Editor {
             whole.moved.extend(moved);
             whole.scope.extend(part.scope.iter().copied());
         }
+        whole.arcs = (whole.scope.iter().copied())
+            .filter(|&id| {
+                self.doc.get(id).is_some_and(|e| {
+                    matches!(
+                        e.kind,
+                        EntityKind::Arc { .. }
+                            | EntityKind::Ellipse { .. }
+                            | EntityKind::EllipseArc { .. }
+                    ) && e.kind.points().any(|p| whole.moved.contains(&p))
+                })
+            })
+            .collect();
+        whole.arcs.sort_unstable();
+        whole.arcs.dedup();
+        whole.read_back = (whole.points.iter().chain(&whole.kept))
+            .enumerate()
+            .filter(|(_, (id, _))| whole.rounds.contains(id))
+            .map(|(i, _)| i)
+            .collect();
         whole
+    }
+
+    /// What a drag moves whole, written where it goes at offset `to` from where the drag
+    /// found it, in one go (#253): as `set_point` on each of its points (those not there
+    /// already) and `normalize_arcs_using` on them would leave it, which debug builds check.
+    fn write_whole(&mut self, whole: &WholeMove, to: DVec2) {
+        #[cfg(debug_assertions)]
+        let expected = {
+            let mut doc = self.doc.clone();
+            for &(id, p) in &whole.points {
+                let at = p + to;
+                if doc.point(id).ok() != Some(at) {
+                    let _ = doc.set_point(id, at);
+                }
+            }
+            if to != DVec2::ZERO {
+                doc.normalize_arcs_using(&whole.moved);
+            }
+            doc
+        };
+        self.doc.move_points(&whole.points, to);
+        if to != DVec2::ZERO {
+            debug_assert_eq!(
+                whole.arcs,
+                self.doc.arcs_using(&whole.moved),
+                "the arcs a whole move normalizes"
+            );
+            self.doc.normalize_arcs(&whole.arcs);
+        }
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                self.doc.revision(),
+                expected.revision(),
+                "a whole move's revision"
+            );
+            assert!(self.doc == expected, "a whole move written in one go");
+        }
     }
 
     /// Whether moving `ids` (dragging `dragged` of their points) would stretch a line

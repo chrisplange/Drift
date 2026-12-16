@@ -847,6 +847,18 @@ impl Document {
         self.revision += 1;
     }
 
+    /// [`record_touch`](Self::record_touch) after the change was made, with `before`, the
+    /// record as it was (what [`record`](Self::record) read then).
+    pub(super) fn record_touch_from(&mut self, key: Key, before: Option<Record>) {
+        self.note_change(key);
+        if self.journal.as_mut().is_some_and(|j| j.touch(key))
+            && let Some(journal) = &mut self.journal
+        {
+            journal.keep(key, before);
+        }
+        self.revision += 1;
+    }
+
     pub(super) fn touch(&mut self, id: EntityId) {
         self.touch_key(Key::Entity(id));
     }

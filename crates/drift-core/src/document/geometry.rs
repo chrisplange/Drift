@@ -446,10 +446,40 @@ impl Document {
         }
     }
 
-    /// Re-project the end point of every arc that uses one of `points` onto its circle.
-    pub fn normalize_arcs_using(&mut self, points: &BTreeSet<EntityId>) {
-        let arcs: Vec<_> = self
-            .entities
+    /// [`set_point`](Self::set_point) for each of `points` (a point and where it was) to where
+    /// it was plus `offset`, in that order, leaving those already there (as a drag's whole
+    /// move writes them: #253). The document, its journal and its change log end as the calls
+    /// one by one leave them, with one look-up of each point instead of several. Ids that
+    /// aren't the drawing's own points, and places that aren't finite, are left out, as
+    /// `set_point` refuses them.
+    pub fn move_points(&mut self, points: &[(EntityId, DVec2)], offset: DVec2) {
+        let mut moved: Vec<(EntityId, Entity)> = Vec::new();
+        {
+            // (Copied on write once, not once a point.)
+            let entities = &mut *self.entities;
+            for &(id, p) in points {
+                let at = p + offset;
+                if !at.is_finite() {
+                    continue;
+                }
+                if let Some(e) = entities.get_mut(&id)
+                    && let EntityKind::Point(now) = e.kind
+                    && now != at
+                {
+                    moved.push((id, *e));
+                    e.kind = EntityKind::Point(at);
+                }
+            }
+        }
+        for (id, before) in moved {
+            self.record_touch_from(Key::Entity(id), Some(Record::Entity(before)));
+        }
+    }
+
+    /// The arcs and ellipses that use one of `points`, in id order: those
+    /// [`normalize_arcs_using`](Self::normalize_arcs_using) re-projects.
+    pub fn arcs_using(&self, points: &BTreeSet<EntityId>) -> Vec<EntityId> {
+        self.entities
             .iter()
             .filter(|(_, e)| {
                 matches!(
@@ -460,8 +490,19 @@ impl Document {
                 ) && e.kind.points().any(|p| points.contains(&p))
             })
             .map(|(id, _)| *id)
-            .collect();
-        for arc in arcs {
+            .collect()
+    }
+
+    /// Re-project the end point of every arc that uses one of `points` onto its circle.
+    pub fn normalize_arcs_using(&mut self, points: &BTreeSet<EntityId>) {
+        let arcs = self.arcs_using(points);
+        self.normalize_arcs(&arcs);
+    }
+
+    /// [`normalize_arcs_using`](Self::normalize_arcs_using) with its arcs found beforehand
+    /// ([`arcs_using`](Self::arcs_using)): the drawing's entities aren't looked through.
+    pub fn normalize_arcs(&mut self, arcs: &[EntityId]) {
+        for &arc in arcs {
             self.normalize_arc(arc);
         }
     }

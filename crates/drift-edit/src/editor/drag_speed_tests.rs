@@ -476,6 +476,59 @@ fn a_drag_tells_where_its_points_are_as_looking_would() {
             ed.undo();
         }
     });
+    // A dragged curve put on a hidden layer, then a locked one, then back (no point moves):
+    // the ids and scope the drag found are looked for again (#253's frames that don't).
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        let line = curves(ed)[2];
+        let mut layer = drift_core::Layer::new("Aside");
+        match k {
+            3 => {
+                layer.visible = false;
+                let l = ed.doc.add_layer(layer);
+                ed.doc.set_entity_layer(line, l).unwrap();
+            }
+            5 => {
+                layer.locked = true;
+                let l = ed.doc.add_layer(layer);
+                ed.doc.set_entity_layer(line, l).unwrap();
+            }
+            8 => ed
+                .doc
+                .set_entity_layer(line, drift_core::LayerId::DEFAULT)
+                .unwrap(),
+            _ => {}
+        }
+    });
+    // A relation added between frames that joins a curve the drag didn't reach to one it
+    // moves (no entity changes): its scope grows, as looking finds.
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        if k == 4 {
+            let moved = curves(ed)[0];
+            let far = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
+                .map(|(id, _)| id)
+                .last()
+                .unwrap();
+            ed.doc
+                .add_constraint(Constraint::Parallel { a: moved, b: far })
+                .unwrap();
+        }
+    });
+    // A curve the drag doesn't move deleted between frames.
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        if k == 4 {
+            let last = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| !e.kind.is_point())
+                .map(|(id, _)| id)
+                .last()
+                .unwrap();
+            ed.doc.delete([last]);
+        }
+    });
 }
 
 #[test]

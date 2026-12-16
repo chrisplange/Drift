@@ -197,7 +197,7 @@ impl Grab {
                 _ => d,
             },
             None if any_typed(self.typed) => {
-                let [x, y] = self.line_axes.unwrap_or(local_axes::PAGE);
+                let [x, y] = self.line_axes.unwrap_or(local_axes::GLOBAL);
                 x * self.typed[0].unwrap_or(0.0) + y * self.typed[1].unwrap_or(0.0)
             }
             None => d,
@@ -241,6 +241,10 @@ impl Grab {
             Some(l) if l.is_local() => match l.axis {
                 Axis::X => "X locked along the line",
                 Axis::Y => "Y locked square to the line",
+            },
+            Some(l) if self.line_axes.is_some_and(|a| a != local_axes::GLOBAL) => match l.axis {
+                Axis::X => "X locked, global",
+                Axis::Y => "Y locked, global",
             },
             Some(l) => match l.axis {
                 Axis::X => "X locked",
@@ -1029,7 +1033,7 @@ impl Tool for SelectTool {
             Some(lock) => Some(lock.axes),
             None => g.line_axes,
         });
-        axes.unwrap_or(local_axes::PAGE)
+        axes.unwrap_or(local_axes::GLOBAL)
     }
 
     fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {

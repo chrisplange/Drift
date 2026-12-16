@@ -111,7 +111,7 @@ pub use self::{
     tangent_arc::{ArcMode, TangentArcTool},
     three_point_arc::ThreePointArcTool,
 };
-pub use local_axes::{CoordinateBase, PAGE};
+pub use local_axes::{CoordinateBase, GLOBAL};
 
 pub(crate) use self::picking::Pick;
 
@@ -710,14 +710,14 @@ pub trait Tool {
         None
     }
 
-    /// The directions X and Y go in: the page's, or along a line rested on during a move and
+    /// The directions X and Y go in: the global ones, or along a line rested on during a move and
     /// square to it.
     fn axis_dirs(&self) -> [DVec2; 2] {
-        local_axes::PAGE
+        local_axes::GLOBAL
     }
 
     /// The directions X and Y follow in the moves to come, when no line is rested on (the
-    /// coordinate base's); none: the page's.
+    /// coordinate base's); none: the global ones.
     fn set_base_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
 
     /// Where the axes of a line rested on are drawn, while X and Y follow it, locked or not: at

@@ -817,14 +817,15 @@ fn smoke_selection_a_turned_block_slides_along_its_own_side() {
     assert!(now.distance(was.at + v(0.0, 10.0)) < 1e-9, "{now}");
 }
 
-/// Shift+right-click, or Shift+B, sets the coordinate base to what is under the pointer and
-/// keeps what is picked; on nothing it clears it. Turned off, the click opens the menu.
+/// Shift+right-click sets the coordinate base to what is under the pointer and keeps what is
+/// picked; on nothing it clears it. Turned off, it opens the menu. Shift+B sets it to what is
+/// picked, whatever is under the pointer, and again clears it.
 #[test]
 fn smoke_selection_the_coordinate_base_is_set_at_the_pointer() {
     let Some(mut h) = harness() else { return };
     let v = DVec2::new;
     view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
-    line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
+    let wall = line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
     let moved = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
     h.state_mut().drawing.editor.selection = [moved].into();
     let click = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
@@ -844,24 +845,29 @@ fn smoke_selection_the_coordinate_base_is_set_at_the_pointer() {
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         h.run();
     };
-    let shift_b = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
-        h.hover_at(screen(h, p));
-        h.run();
+    let (on, off) = (v(28.0, 26.0), v(80.0, 5.0));
+    click(&mut h, on);
+    assert!(h.state().base_axes().is_some());
+    assert_eq!(h.state().drawing.editor.selection, [moved].into());
+    assert!(h.query_by_label("Select chain").is_none(), "no menu");
+    click(&mut h, off);
+    assert!(h.state().base_axes().is_none(), "cleared");
+    let shift_b = |h: &mut Harness<'_, DriftApp>| {
         h.key_press_modifiers(egui::Modifiers::SHIFT, Key::B);
         h.run();
     };
-    let (on, off) = (v(28.0, 26.0), v(80.0, 5.0));
-    for by_key in [false, true] {
-        let set = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
-            if by_key { shift_b(h, p) } else { click(h, p) }
-        };
-        set(&mut h, on);
-        assert!(h.state().base_axes().is_some());
-        assert_eq!(h.state().drawing.editor.selection, [moved].into());
-        assert!(h.query_by_label("Select chain").is_none(), "no menu");
-        set(&mut h, off);
-        assert!(h.state().base_axes().is_none(), "cleared");
-    }
+    // The pointer on the slanted line, the level one picked: that is global already.
+    h.hover_at(screen(&h, on));
+    h.run();
+    shift_b(&mut h);
+    assert!(h.state().base_axes().is_none(), "not what is hovered");
+    h.hover_at(screen(&h, off));
+    h.state_mut().drawing.editor.selection = [wall].into();
+    h.run();
+    shift_b(&mut h);
+    assert!(h.state().base_axes().is_some());
+    shift_b(&mut h);
+    assert!(h.state().base_axes().is_none(), "cleared");
     h.state_mut().shift_click_base = false;
     click(&mut h, on);
     assert!(h.state().base_axes().is_none(), "the menu, as ever");

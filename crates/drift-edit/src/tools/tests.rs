@@ -9613,3 +9613,202 @@ fn a_wall_joined_to_another_never_moves_it() {
         }
     }
 }
+
+// ---- Whole objects line up (docs/smart-guides-design.md, slice 8) ----
+
+/// A rectangle from `min` to `max`, its sides in order from the bottom, none related.
+fn box_of(ed: &mut Editor, min: DVec2, max: DVec2) -> Vec<EntityId> {
+    ed.doc.begin();
+    let c = [min, v(max.x, min.y), max, v(min.x, max.y)].map(|p| ed.doc.add_point(p));
+    let sides = (0..4)
+        .map(|i| ed.doc.add_line(c[i], c[(i + 1) % 4]).unwrap())
+        .collect();
+    ed.commit("Box");
+    ed.sync();
+    sides
+}
+
+const VIEW: Bounds = Bounds {
+    min: DVec2::splat(-200.0),
+    max: DVec2::splat(200.0),
+};
+
+/// The pointer at `at` as the canvas decides it, after `tool` looked around.
+fn around(ed: &Editor, tool: &mut dyn Tool, at: DVec2, last: Option<Pointer>) -> Pointer {
+    tool.look_around(ed, VIEW);
+    let mut p = Pointer::new(at, TOL);
+    if let Some(last) = last {
+        (p.held, p.held_objects) = (last.guide, last.objects);
+    }
+    let options = SnapOptions {
+        tolerance: TOL,
+        grid: None,
+        from: None,
+    };
+    p.snap = ed.snap_excluding(
+        at,
+        options,
+        |id| tool.snap_excludes(ed, id),
+        |c| tool.snap_excludes_copy(c),
+    );
+    crate::guides::decide(&mut p, tool, ed, None);
+    p
+}
+
+#[test]
+fn a_shape_lines_up_its_edges_and_middle_with_anothers() {
+    let start = [v(0.0, 0.0), v(10.0, 6.0)];
+    // Another, 20 wide and 8 high, its middle at (50, 24).
+    for (to, lands) in [
+        // Left edges, middles, and the moved one's right with the other's left.
+        (v(40.2, 60.0), v(40.0, 60.0)),
+        (v(44.8, 60.0), v(45.0, 60.0)),
+        (v(30.2, 60.0), v(30.0, 60.0)),
+        // Level: the bottoms, beside it.
+        (v(90.0, 20.2), v(90.0, 20.0)),
+        // Both at once.
+        (v(44.8, 50.0), v(45.0, 50.0)),
+        // Near nothing.
+        (v(80.0, 61.0), v(80.0, 61.0)),
+    ] {
+        let mut ed = Editor::default();
+        let sides = box_of(&mut ed, start[0], start[1]);
+        box_of(&mut ed, v(40.0, 20.0), v(60.0, 28.0));
+        ed.selection = sides.iter().copied().collect();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, v(3.3, 2.2));
+        assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        let p = around(&ed, &mut tool, v(3.3, 2.2) + to, None);
+        tool.handle(Input::Hover(p), &mut ed);
+        let corner = ed.doc.shape(sides[0]).unwrap().bounds().min;
+        assert!(corner.distance(lands) < 1e-9, "{to:?} landed {corner:?}");
+        let moved = lands != to;
+        assert_eq!(p.objects.iter().any(Option::is_some), moved);
+        if moved {
+            assert!(tool.reached_guide(&ed, &p.guide.unwrap()));
+        }
+        let before = ed.doc.constraints().count();
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        assert_eq!(ed.doc.constraints().count(), before, "no relation added");
+        let corner = ed.doc.shape(sides[0]).unwrap().bounds().min;
+        assert!(corner.distance(lands) < 1e-9);
+    }
+}
+
+#[test]
+fn nothing_moving_is_a_source() {
+    // A shape joined by a line to another point, alone: wherever it goes, it lines up with
+    // nothing, not where it was, nor what it pulls along.
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.0, 0.0), v(10.0, 6.0));
+    ed.selection = sides.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(3.3, 2.2));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    for d in [v(0.2, 0.1), v(0.1, 30.0), v(10.1, 0.2), v(5.1, 3.1)] {
+        let p = around(&ed, &mut tool, v(3.3, 2.2) + d, None);
+        assert_eq!(p.objects, [None; 2], "{d:?}");
+        tool.handle(Input::Hover(p), &mut ed);
+    }
+}
+
+#[test]
+fn an_alignment_holds_and_a_lock_keeps_what_is_across_it() {
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.0, 0.0), v(10.0, 6.0));
+    box_of(&mut ed, v(40.0, 20.0), v(60.0, 28.0));
+    ed.selection = sides.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let from = v(3.3, 2.2);
+    let p = ptr(&ed, &tool, from);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    let at = |d: f64| from + v(40.0 + d * TOL, 60.0);
+    let on = around(&ed, &mut tool, at(0.5), None);
+    assert!(on.objects[0].is_some());
+    assert!(around(&ed, &mut tool, at(0.7), None).objects[0].is_none());
+    assert!(around(&ed, &mut tool, at(0.7), Some(on)).objects[0].is_some());
+    // Along X, what is level with it says nothing.
+    tool.key(ToolKey::X, Some(&on), &mut ed);
+    let p = around(&ed, &mut tool, from + v(40.2, 20.2), None);
+    assert!(p.objects[0].is_some() && p.objects[1].is_none());
+    tool.handle(Input::Hover(p), &mut ed);
+    let corner = ed.doc.shape(sides[0]).unwrap().bounds().min;
+    assert!(corner.distance(v(40.0, 0.0)) < 1e-9, "{corner:?}");
+}
+
+#[test]
+fn a_groups_edge_lines_up_with_a_wall_face() {
+    let mut ed = Editor::default();
+    let mut members = box_of(&mut ed, v(0.0, 0.0), v(10.0, 6.0));
+    members.extend(box_of(&mut ed, v(12.0, 0.0), v(15.0, 4.0)));
+    ed.selection = members.iter().copied().collect();
+    ed.make_group().expect("a group");
+    // A lone plumb line: a face.
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(70.0, -50.0));
+    let b = ed.doc.add_point(v(70.0, 50.0));
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Face");
+    ed.sync();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(3.3, 2.2));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    // Its right edge, 15 from its left.
+    let p = around(&ed, &mut tool, v(3.3, 2.2) + v(55.2, 12.0), None);
+    tool.handle(Input::Hover(p), &mut ed);
+    let corner = ed.doc.shape(members[0]).unwrap().bounds().min;
+    assert!(corner.distance(v(55.0, 12.0)) < 1e-9, "{corner:?}");
+}
+
+/// A block copy, moved and placed, lines up its middle with another's.
+#[test]
+fn a_copy_lines_up_its_middle_with_anothers() {
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.0, 0.0), v(10.0, 6.0));
+    ed.selection = sides.iter().copied().collect();
+    let first = ed.make_block("Chair").expect("a block");
+    ed.sync();
+    let middle = |ed: &Editor, id| ed.instance_bounds(id).center();
+    let was = middle(&ed, first);
+    ed.place_block = ed.doc.instance(first).map(|i| i.block);
+    let offset = ed.doc.instance(first).unwrap().at - was;
+    let mut tool = BlockTool::default();
+    // Placed above it, and off to the side by a hair.
+    let p = around(&ed, &mut tool, was + offset + v(0.2, 40.0), None);
+    tool.handle(Input::Hover(p), &mut ed);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    ed.sync();
+    let second = ed
+        .doc
+        .instances()
+        .map(|(id, _)| id)
+        .find(|id| *id != first)
+        .expect("placed");
+    assert!((middle(&ed, second) - was).distance(v(0.0, 40.0)) < 1e-9);
+    // Then moved beside it.
+    ed.selection.clear();
+    ed.selected_instances = [second].into();
+    let mut tool = SelectTool::default();
+    let from = middle(&ed, second) + offset;
+    let p = ptr(&ed, &tool, from);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    let p = around(&ed, &mut tool, from + v(50.0, -39.8), None);
+    tool.handle(Input::Hover(p), &mut ed);
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    assert!((middle(&ed, second) - was).distance(v(50.0, 0.0)) < 1e-9);
+}
+
+/// Before the pointer moves, nothing does: a copy pasted near another stays where it landed.
+#[test]
+fn a_move_that_has_gone_nowhere_lines_up_with_nothing() {
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.2, 0.0), v(10.2, 6.0));
+    box_of(&mut ed, v(0.0, 30.0), v(20.0, 38.0));
+    ed.selection = sides.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let from = v(3.3, 2.2);
+    let p = ptr(&ed, &tool, from);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    assert_eq!(around(&ed, &mut tool, from, None).objects, [None; 2]);
+    assert!(around(&ed, &mut tool, from + v(0.0, 2.0), None).objects[0].is_some());
+}

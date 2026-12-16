@@ -102,6 +102,11 @@ a **+** again to drop it. They all go when you finish, cancel or change tools. T
 no relation. Where a guide, or the line you're drawing level or plumb,
 meets a curve, another guide or an angle step, the point goes exactly there.
 
+**Moving or placing lines up by itself**, with nothing to rest on first: the base point, edges
+and middle of what you move line up with the shapes, groups, block copies and straight edges
+near it, with a dashed guide from one to the other. Hold Alt to place freely. A move never adds
+a relation.
+
 Lines drawn nearly horizontal or vertical snap straight and get the relation. That holds when
 a line ends on a snapped point too: close a loop on its start point with a level side and the
 side gets its **Horizontal** as well as joining the point. The label by the pointer names both

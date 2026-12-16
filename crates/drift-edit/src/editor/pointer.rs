@@ -56,6 +56,11 @@ pub struct Pointer {
     pub guide: Option<Guide>,
     /// The points guides start from, the one used last and what is being drawn at the end.
     pub sources: [Option<DVec2>; crate::guides::MOST + 2],
+    /// How what is moved or placed lines up with the objects near it, where the guide says so:
+    /// across x, then y.
+    pub objects: [Option<crate::objects::Alignment>; 2],
+    /// The last frame's, which hold like its guide.
+    pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The last frame's guide, which holds a little past its reach.
     pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
@@ -94,6 +99,8 @@ impl Pointer {
             guide: None,
             sources: [None; crate::guides::MOST + 2],
             held: None,
+            objects: [None; 2],
+            held_objects: [None; 2],
             relations: true,
             merge: true,
             units: Units::default(),

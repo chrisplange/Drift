@@ -618,6 +618,16 @@ pub trait Tool {
         true
     }
 
+    /// Look at the objects in `view` that what is being moved or placed could line up with
+    /// (each frame, before the pointer's place is decided).
+    fn look_around(&mut self, _ed: &Editor, _view: Bounds) {}
+
+    /// What is around the thing being moved or placed, and its box from its base point, with
+    /// the pointer at `p` (none before a move has gone anywhere).
+    fn neighbours(&self, _p: &Pointer) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+        None
+    }
+
     /// Where the segment being drawn starts, for perpendicular and tangent snaps.
     fn snap_from(&self) -> Option<DVec2> {
         None

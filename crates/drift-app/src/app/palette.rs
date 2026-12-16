@@ -219,7 +219,16 @@ impl DriftApp {
         let painter = ctx.layer_painter(egui::LayerId::background());
         let now = ctx.input(|i| i.time);
         match command {
-            Command::Tool(kind) => self.switch_tool(kind),
+            Command::Tool(kind) => {
+                if kind == ToolKind::Select {
+                    self.drawing.editor.prefs.select_lasso = false;
+                }
+                self.switch_tool(kind);
+            }
+            Command::LassoSelect => {
+                self.drawing.editor.prefs.select_lasso = true;
+                self.switch_tool(ToolKind::Select);
+            }
             Command::Toggle(ViewFlag::PerpTangent) => {
                 self.set_perp_tangent_snap(!self.perp_tangent_snap);
             }

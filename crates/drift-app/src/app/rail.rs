@@ -346,11 +346,19 @@ impl DriftApp {
     /// The current tool, if it's in a family, is what that family shows from now on (picked
     /// by key, menu or palette as much as on the rail).
     fn note_family_tool(&mut self) {
-        let current = Command::Tool(self.tool.kind());
+        let current = self.current_tool_command();
         if let Some(slot) = commands::rail_slot(current)
             && slot.is_family()
         {
             self.show_in_family(slot.head, current);
+        }
+    }
+
+    /// The rail's command for the tool in hand: Lasso is the select tool too.
+    pub(crate) fn current_tool_command(&self) -> Command {
+        match self.tool.kind() {
+            ToolKind::Select if self.drawing.editor.prefs.select_lasso => Command::LassoSelect,
+            kind => Command::Tool(kind),
         }
     }
 
@@ -381,7 +389,7 @@ impl DriftApp {
         let command = self.rail_shows(slot);
         let spec = commands::spec(command)?;
         let family = slot.is_family();
-        let selected = command == Command::Tool(self.tool.kind());
+        let selected = command == self.current_tool_command();
         let enabled = spec.when.holds(self);
         let label = spec.title.trim_end_matches('…');
         let mac = cfg!(target_os = "macos");
@@ -409,9 +417,12 @@ impl DriftApp {
             })
             .inner;
         // (A click on the Selection filter's mark is a click on the tool.)
-        let badge = (command == Command::Tool(ToolKind::Select))
-            .then(|| self.pick_filter_badge(ui, &response, edge))
-            .flatten();
+        let badge = matches!(
+            command,
+            Command::Tool(ToolKind::Select) | Command::LassoSelect
+        )
+        .then(|| self.pick_filter_badge(ui, &response, edge))
+        .flatten();
         let badge_hovered = badge.as_ref().is_some_and(|b| b.hovered());
         let clicked = response.clicked() || badge.as_ref().is_some_and(|b| b.clicked());
         // A family's flyout: right-click, or hold the button down.

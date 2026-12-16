@@ -477,6 +477,11 @@ impl DriftApp {
             self.set_status(what, false, now);
             return;
         }
+        if kind == ToolKind::Select {
+            // S again: Lasso (and again, Select with its box).
+            let ed = &mut self.drawing.editor;
+            ed.prefs.select_lasso = current == ToolKind::Select && !ed.prefs.select_lasso;
+        }
         if kind == ToolKind::Fillet && current == ToolKind::Fillet {
             // F again: chamfer (and again, fillet).
             kind = ToolKind::Chamfer;

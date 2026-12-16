@@ -6,12 +6,20 @@ use super::picking::{
 use super::*;
 use crate::build::BuildHit;
 use crate::picks::{BoxMode, toggle_each};
+use drift_geom::SelectArea;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SelectDrag {
     Box {
         start: DVec2,
         current: DVec2,
+    },
+    /// A freehand selection lasso (Alt+drag from nothing): the points so far, a little apart,
+    /// and whether it is a crossing lasso: as in AutoCAD, set by which way the drag first
+    /// went (left: crossing), until then a window; Space swaps it.
+    Lasso {
+        points: Vec<DVec2>,
+        crossing: Option<bool>,
     },
     /// Dragging a sketch text by its body.
     Text {
@@ -434,6 +442,9 @@ pub struct SelectTool {
     frame: Option<Bounds>,
     /// What is around it.
     around: crate::objects::Neighbours,
+    /// Lasso ([`EditPrefs::select_lasso`](crate::editor::EditPrefs)), as of the last
+    /// input: for the hint.
+    lasso_mode: bool,
 }
 
 impl SelectTool {
@@ -983,6 +994,14 @@ impl Tool for SelectTool {
             Some(SelectDrag::Box { .. }) => {
                 "Drag right for window selection, left for crossing selection".into()
             }
+            Some(SelectDrag::Lasso { crossing, .. }) => {
+                let kind = if *crossing == Some(true) {
+                    "Crossing lasso: takes what it touches"
+                } else {
+                    "Window lasso: takes what is wholly inside"
+                };
+                format!("{kind} · Space: swap · release to select · Esc to cancel")
+            }
             Some(SelectDrag::Text { .. }) => "Moving text · Esc to cancel".into(),
             Some(SelectDrag::Opening { .. }) => {
                 "Sliding the opening along its wall (it keeps clear of corners; snaps to \
@@ -1003,13 +1022,17 @@ impl Tool for SelectTool {
             Some(SelectDrag::Scale { .. }) => "Scaling: dimensions hold · Shift: keep the \
                  shape · Ctrl: about the middle · Alt: scale the dimensions too · Esc to cancel"
                 .into(),
+            None if self.lasso_mode => "Lasso: drag round what to select (right first: \
+                 window, left: crossing) · Shift adds · Ctrl toggles · Alt: box · Tab: chain"
+                .into(),
             None => "Click to select · Shift adds (the last picked is active) · Ctrl toggles · \
-                 drag to move or box-select · Tab: chain"
+                 drag to move or box-select (Alt: lasso) · Tab: chain"
                 .into(),
         }
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
+        self.lasso_mode = ed.prefs.select_lasso;
         self.forget_rest();
         self.handle_select(input, ed);
         self.note_rest(ed);
@@ -1041,7 +1064,7 @@ impl Tool for SelectTool {
                 ed.sync();
                 true
             }
-            Some(SelectDrag::Box { .. }) => true,
+            Some(SelectDrag::Box { .. } | SelectDrag::Lasso { .. }) => true,
             // Esc first leaves an open group.
             None if ed.open_group.is_some() => {
                 ed.close_open_group();
@@ -1082,6 +1105,10 @@ impl Tool for SelectTool {
                     crossing: current.x < start.x,
                 })
             }
+            Some(SelectDrag::Lasso { points, crossing }) => Some(Overlay::SelectionLasso {
+                points: points.clone(),
+                crossing: *crossing == Some(true),
+            }),
             _ => None,
         }
     }
@@ -1391,7 +1418,7 @@ impl SelectTool {
             Some(Pick::Copy(c)) => self.start_copy_drag(c, p, mods, ed),
             _ if ed.prefs.pick_filter.areas() && self.start_region_drag(p, ed) => {}
             // (No midpoints for a drag start: one from a line's middle moves the line.)
-            _ => self.start_fill_drag_or_box(target, p, ed),
+            _ => self.start_fill_drag_or_box(target, p, mods, ed),
         }
     }
 
@@ -1510,8 +1537,14 @@ impl SelectTool {
         self.grab = Some(grab);
     }
 
-    /// Dragging inside a picked fill moves its area; elsewhere, box-select.
-    fn start_fill_drag_or_box(&mut self, target: Option<Pick>, p: &Pointer, ed: &mut Editor) {
+    /// Dragging inside a picked fill moves its area; elsewhere, box-select (with Alt, lasso).
+    fn start_fill_drag_or_box(
+        &mut self,
+        target: Option<Pick>,
+        p: &Pointer,
+        mods: Modifiers,
+        ed: &mut Editor,
+    ) {
         let picked_fill = target
             .and_then(Pick::fill)
             .is_some_and(|f| ed.selected_fills.contains(&f));
@@ -1525,6 +1558,12 @@ impl SelectTool {
                 } else {
                     self.grab_area(ids, centre, p, ed);
                 }
+            }
+            None if mods.alt != ed.prefs.select_lasso => {
+                self.drag = Some(SelectDrag::Lasso {
+                    points: vec![p.raw],
+                    crossing: None,
+                });
             }
             None => {
                 self.drag = Some(SelectDrag::Box {
@@ -1552,6 +1591,7 @@ impl SelectTool {
     fn drag_to(&mut self, p: &Pointer, ed: &mut Editor) {
         match &mut self.drag {
             Some(SelectDrag::Box { current, .. }) => *current = p.raw,
+            Some(SelectDrag::Lasso { points, crossing }) => lasso_to(points, crossing, p),
             Some(SelectDrag::Opening { id, press, from }) => {
                 drag_opening(ed, p, *id, *press, *from);
             }
@@ -1598,6 +1638,13 @@ impl SelectTool {
     fn drag_end(&mut self, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
         match self.drag.take() {
             Some(SelectDrag::Box { start, .. }) => box_pick(ed, start, p, mods),
+            Some(SelectDrag::Lasso {
+                mut points,
+                crossing,
+            }) => {
+                lasso_to(&mut points, &mut Some(crossing.unwrap_or(false)), p);
+                lasso_pick(ed, points, crossing == Some(true), mods);
+            }
             Some(SelectDrag::Radius { .. }) => {
                 ed.commit("Resize circle");
             }
@@ -1624,6 +1671,13 @@ impl SelectTool {
     }
 
     fn key_select(&mut self, key: ToolKey, pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
+        // Space swaps a lasso between window and crossing (AutoCAD cycles its lasso so).
+        if let Some(SelectDrag::Lasso { crossing, .. }) = &mut self.drag {
+            if key == ToolKey::Space {
+                *crossing = Some(*crossing != Some(true));
+            }
+            return true;
+        }
         if self.spin.is_some() {
             return self.spin_key(key, ed);
         }
@@ -1945,8 +1999,9 @@ fn offset_drag_distance(ed: &Editor, p: &Pointer, d: f64) -> f64 {
     }
 }
 
-/// The curves and points a selection box takes, by the Selection filter.
-fn box_found(ed: &Editor, rect: &Bounds, crossing: bool) -> Vec<EntityId> {
+/// The curves and points a selection box or lasso takes, by the Selection filter.
+fn area_found(ed: &Editor, area: &SelectArea, crossing: bool) -> Vec<EntityId> {
+    let rect = &area.bounds();
     let hidden = ed.hidden_handles();
     // (No centre that isn't drawn, #259.)
     let ends = ed.shown_ends();
@@ -1961,16 +2016,15 @@ fn box_found(ed: &Editor, rect: &Bounds, crossing: bool) -> Vec<EntityId> {
         ed.index
             .query(*rect)
             .filter(|id| {
-                matches!(ed.index.shape(*id), Some(Shape::Point(q))
-                        if q.x >= rect.min.x && q.x <= rect.max.x
-                            && q.y >= rect.min.y && q.y <= rect.max.y)
+                matches!(ed.index.shape(*id), Some(q @ Shape::Point(_))
+                        if area.takes_shape(q, false))
                     && ed.pickable(*id, &hidden)
                     && !ed.end_unseen(&ends, *id)
             })
             .collect()
     } else {
         ed.index
-            .select_in_rect(rect, crossing)
+            .select_in(area, crossing)
             .into_iter()
             .filter(|id| ed.pickable(*id, &hidden) && !ed.end_unseen(&ends, *id))
             .collect()
@@ -1983,8 +2037,65 @@ fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
     let mut rect = Bounds::from_point(start);
     rect.include(p.raw);
     let crossing = p.raw.x < start.x;
+    area_pick(ed, &SelectArea::Rect(rect), None, crossing, mods);
+}
+
+/// The farthest apart, in picking tolerances, a lasso keeps its points (closer ones are let
+/// go as the pointer moves), and the most it keeps.
+const LASSO_STEP: f64 = 0.5;
+const LASSO_MOST: usize = 2048;
+
+/// A lasso's pointer moved to `p`: a point is kept once it is a little way from the last,
+/// and the first sideways move sets window (right) or crossing (left).
+fn lasso_to(points: &mut Vec<DVec2>, crossing: &mut Option<bool>, p: &Pointer) {
+    let step = (p.tolerance * LASSO_STEP).max(f64::MIN_POSITIVE);
+    if let (None, Some(first)) = (*crossing, points.first()) {
+        let dx = p.raw.x - first.x;
+        if dx.abs() >= p.tolerance {
+            *crossing = Some(dx < 0.0);
+        }
+    }
+    if points
+        .last()
+        .is_none_or(|last| last.distance(p.raw) >= step)
+    {
+        points.push(p.raw);
+    }
+    // A very long lasso: every other point goes (the outline stays within a few steps).
+    if points.len() > LASSO_MOST {
+        let last = points.last().copied();
+        let mut k = 0;
+        points.retain(|_| {
+            k += 1;
+            k % 2 == 1
+        });
+        if points.last().copied() != last {
+            points.extend(last);
+        }
+    }
+}
+
+/// A selection lasso let go: what's in it is picked, added (Shift) or toggled (Ctrl), as
+/// with a box. One too small to enclose anything picks nothing (and a plain one lets go of
+/// nothing either).
+fn lasso_pick(ed: &mut Editor, points: Vec<DVec2>, crossing: bool, mods: Modifiers) {
+    let Some(lasso) = drift_geom::Lasso::new(&points) else {
+        return;
+    };
+    area_pick(ed, &SelectArea::Lasso(&lasso), Some(points), crossing, mods);
+}
+
+/// What a selection box or lasso takes is picked, added (Shift) or toggled (Ctrl).
+fn area_pick(
+    ed: &mut Editor,
+    area: &SelectArea,
+    lasso: Option<Vec<DVec2>>,
+    crossing: bool,
+    mods: Modifiers,
+) {
+    let rect = area.bounds();
     let filter = ed.prefs.pick_filter;
-    let found = box_found(ed, &rect, crossing);
+    let found = area_found(ed, area, crossing);
     let mode = BoxMode::of(mods);
     let toggle = mode == BoxMode::Toggle;
     // A box picks no active element (none was picked last).
@@ -1997,7 +2108,7 @@ fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
     // or texts, its own fills.)
     let scoped = ed.edit_scope().is_some();
     if filter.blocks() && !scoped {
-        let copies = ed.instances_in(&rect, crossing);
+        let copies = ed.instances_in_area(area, crossing);
         any |= !copies.is_empty();
         if toggle {
             toggle_each(&mut ed.selected_instances, copies);
@@ -2007,7 +2118,7 @@ fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
     }
     let mut fills = Vec::new();
     if filter.fills() {
-        fills = ed.fills_in(&rect, crossing);
+        fills = ed.fills_in_area(area, crossing);
         fills.retain(|f| ed.fill_in_scope(*f));
         any |= !fills.is_empty();
     }
@@ -2019,7 +2130,7 @@ fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
         ed.selected_fills.extend(fills);
     }
     if filter.texts() && !scoped {
-        let texts = ed.texts_in(&rect, crossing);
+        let texts = ed.texts_in_area(area, crossing);
         any |= !texts.is_empty();
         if toggle {
             toggle_each(&mut ed.selected_texts, texts);
@@ -2028,13 +2139,14 @@ fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
         }
     }
     if !any && !filter.is_all() {
-        filtered_out_box(ed, rect, crossing);
+        filtered_out_box(ed, area, crossing);
     }
     // Dimensions and annotations are laid out on screen: the app picks them.
     ed.out.box_pick = Some(crate::picks::BoxPick {
         rect,
         crossing,
         mode,
+        lasso,
     });
 }
 
@@ -2132,8 +2244,9 @@ fn filtered_out_click(ed: &mut Editor, p: &Pointer) {
 
 /// A box that picked nothing with the Selection filter narrowed: the kinds it would have picked
 /// without the filter, for the app to say (#496).
-fn filtered_out_box(ed: &mut Editor, rect: Bounds, crossing: bool) {
+fn filtered_out_box(ed: &mut Editor, area: &SelectArea, crossing: bool) {
     use crate::editor::PickKind;
+    let rect = area.bounds();
     let filter = ed.prefs.pick_filter;
     let hidden = ed.hidden_handles();
     let scoped = ed.edit_scope().is_some();
@@ -2143,7 +2256,7 @@ fn filtered_out_box(ed: &mut Editor, rect: Bounds, crossing: bool) {
             kinds.push(k);
         }
     };
-    for id in ed.index.select_in_rect(&rect, crossing) {
+    for id in ed.index.select_in(area, crossing) {
         if ed.is_locked(id) || hidden.contains(&id) || !ed.in_scope(id) {
             continue;
         }
@@ -2154,14 +2267,14 @@ fn filtered_out_box(ed: &mut Editor, rect: Bounds, crossing: bool) {
             PickKind::Edges
         });
     }
-    if !scoped && !ed.instances_in(&rect, crossing).is_empty() {
+    if !scoped && !ed.instances_in_area(area, crossing).is_empty() {
         add(PickKind::Blocks);
     }
-    let fills = ed.fills_in(&rect, crossing);
+    let fills = ed.fills_in_area(area, crossing);
     if fills.into_iter().any(|f| ed.fill_in_scope(f)) {
         add(PickKind::Fills);
     }
-    if !scoped && !ed.texts_in(&rect, crossing).is_empty() {
+    if !scoped && !ed.texts_in_area(area, crossing).is_empty() {
         add(PickKind::Text);
     }
     kinds.sort_by_key(|k| PickKind::ALL.iter().position(|a| a == k));

@@ -672,6 +672,12 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     assert_eq!(h.state().drawing.guide_sources.lines().count(), 1);
     // At once, without the pointer moving on.
     assert!(h.state().tool.local_axes().is_some(), "with the lit line");
+    // Rested on again, it stays (a move is often along that very line).
+    hover_world(&mut h, v(30.0, 10.0));
+    hover_world(&mut h, v(44.0, 38.0));
+    h.run_steps(8);
+    assert_eq!(h.state().drawing.guide_sources.lines().count(), 1);
+    assert!(h.state().tool.local_axes().is_some(), "still lit");
     hover_world(&mut h, v(30.0, 10.0));
     assert!(h.state().tool.local_axes().is_some(), "its axes are drawn");
     assert_eq!(h.state().tool.fields(), ["Along", "Across"]);
@@ -679,6 +685,7 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     save_png("drift_ui_local_axes.png", &mut h);
     h.key_press(Key::X);
     h.run();
+    assert!(h.state().tool.local_axes().is_some(), "still there, locked");
     save_png("drift_ui_local_axis_locked.png", &mut h);
     type_text(&mut h, "25");
     h.key_press(Key::Enter);

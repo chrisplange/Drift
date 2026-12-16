@@ -2,6 +2,7 @@
 //! selection box and cursor labels. Geometry itself is always drawn by the GPU renderer.
 
 use drift_core::{Bounds, DVec2};
+use drift_edit::tools::Axis;
 use drift_geom::{Snap, SnapKind};
 use drift_render::Camera;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
@@ -367,17 +368,38 @@ pub fn axis_line(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dir: DVec2
 /// The length of the axes drawn at a move's base point (points).
 const LOCAL_AXIS: f32 = 40.0;
 
-/// A line's axes at `at`, where X and Y would go: a short arm each way a positive distance
-/// goes, with its letter.
-pub fn local_axes(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dirs: [DVec2; 2]) {
+/// A line's axes at `at`, where X and Y go: a short arm each way a positive distance goes, with
+/// its letter. With one `locked`, the other is dim.
+pub fn local_axes(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    at: DVec2,
+    dirs: [DVec2; 2],
+    locked: Option<Axis>,
+) {
     let c = map.to_screen(at);
-    for ((dir, color), name) in dirs.into_iter().zip(AXES).zip(["X", "Y"]) {
+    for (slot, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+        let (dir, name) = (dirs[slot], ["X", "Y"][slot]);
+        let lit = locked.is_none_or(|l| l == axis);
+        let color = AXES[slot].gamma_multiply(if lit { 1.0 } else { 0.35 });
+        let width = if locked == Some(axis) { 3.0 } else { 2.0 };
         let way = vec2(dir.x as f32, -dir.y as f32);
         // (Clear of the base point's ring.)
         let ends = [c + way * 8.0, c + way * LOCAL_AXIS];
-        painter.line_segment(ends, Stroke::new(2.0, color));
+        painter.line_segment(ends, Stroke::new(width, color));
+        // An arrowhead: along a locked axis's own line, it alone says which way is positive.
+        let side = way.rot90();
+        let (tip, back) = (c + way * (LOCAL_AXIS + 8.0), c + way * (LOCAL_AXIS - 3.0));
+        let head = vec![tip, back + side * 5.0, back - side * 5.0];
+        painter.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
+        // Its letter: past the arrow, or beside it, off a locked axis's line.
+        let letter = if locked == Some(axis) {
+            c + way * LOCAL_AXIS - side * 13.0
+        } else {
+            tip + way * 8.0
+        };
         painter.text(
-            c + way * (LOCAL_AXIS + 9.0),
+            letter,
             egui::Align2::CENTER_CENTER,
             name,
             egui::FontId::proportional(12.0),

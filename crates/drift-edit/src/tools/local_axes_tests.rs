@@ -110,6 +110,16 @@ fn the_axes_go_with_what_moves() {
     assert_eq!(tool.local_axes(), Some(v(12.0, 1.0)));
     hover(&mut tool, &mut ed, v(9.0, 4.0), Some(WALL));
     assert_eq!(tool.local_axes(), Some(v(14.0, 4.0)));
+    // Locked too: which way is positive matters most when a distance is typed.
+    tool.key(ToolKey::X, None, &mut ed);
+    let on = v(5.0, 0.0) + ALONG * v(9.0, 4.0).dot(ALONG);
+    assert!(tool.local_axes().is_some_and(|at| at.distance(on) < 1e-9));
+    // An ordinary lock shows none.
+    tool.cancel(&mut ed);
+    let p = pointer(&tool, &ed, v(0.0, 0.0), None);
+    tool.key(ToolKey::G, Some(&p), &mut ed);
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.local_axes(), None);
 }
 
 #[test]

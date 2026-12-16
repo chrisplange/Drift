@@ -715,8 +715,8 @@ pub trait Tool {
         local_axes::PAGE
     }
 
-    /// Where a line's axes are drawn, while X and Y would follow one and neither is locked: at
-    /// the base point, where it has been moved to.
+    /// Where a line's axes are drawn, while X and Y follow one, locked or not: at the base
+    /// point, where it has been moved to.
     fn local_axes(&self) -> Option<DVec2> {
         None
     }

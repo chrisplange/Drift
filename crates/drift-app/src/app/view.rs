@@ -1915,14 +1915,16 @@ impl DriftApp {
             sources.used(guide.from);
         }
         let ed = &self.drawing.editor;
-        let points = sources.iter().last().copied();
+        let moving = self.tool.kind() == ToolKind::Select && self.tool.is_busy();
+        sources.keep_lines(moving);
+        let points = (sources.iter().count(), sources.iter().last().copied());
         let lines = sources.lines().last().copied();
         let left = sources.rest(pointer.as_ref(), ed, ui.input(|i| i.time));
         // Moving: a line's middle gives its direction too.
-        if sources.iter().last().copied() != points
-            && self.tool.kind() == ToolKind::Select
-            && self.tool.is_busy()
-        {
+        // (Not when one is dropped, and an older one is the last again.)
+        let added =
+            sources.iter().count() >= points.0 && sources.iter().last().copied() != points.1;
+        if moving && added {
             sources.add_line_of_middle(ed);
         }
         // What X and Y follow changed: shown at once, not when the pointer next moves.
@@ -2671,10 +2673,11 @@ impl DriftApp {
                 paint(painter, at + egui::vec2(-14.0, -16.0), kind, &colors);
             }
         }
-        // With a line rested on while moving, and no lock yet: which way X and Y would go. Over
+        // With a line rested on while moving: which way X and Y go, the locked one lit. Over
         // the lit line and the guides, which run the same way from the same place.
         if let Some(at) = self.tool.local_axes() {
-            overlay::local_axes(painter, map, at, self.tool.axis_dirs());
+            let locked = self.tool.axis_lock().map(|(_, axis)| axis);
+            overlay::local_axes(painter, map, at, self.tool.axis_dirs(), locked);
         }
     }
 

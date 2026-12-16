@@ -1016,7 +1016,8 @@ impl Tool for SelectTool {
 
     fn local_axes(&self) -> Option<DVec2> {
         let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
-        (grab.lock.is_none() && grab.line_axes.is_some()).then_some(grab.base + grab.applied)
+        let local = grab.line_axes.is_some() || grab.lock.is_some_and(|l| l.is_local());
+        local.then_some(grab.base + grab.applied)
     }
 
     fn began_at(&self) -> &[Shape] {

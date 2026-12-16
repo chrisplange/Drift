@@ -9250,14 +9250,14 @@ fn a_vertical_line_shows_the_guide_that_sets_its_length() {
     let (beside, above) = (v(40.0, 10.1), v(0.1, 50.0));
     let mut p = Pointer::new(v(0.2, 10.0), TOL);
     (p.sources[0], p.sources[1]) = (Some(above), Some(beside));
-    line::steer(v(0.0, 0.0), None, &mut p);
+    line::steer(v(0.0, 0.0), None, false, &mut p);
     let g = p.guide.unwrap();
     assert_eq!((g.kind, g.at), (GuideKind::Vertical, v(0.0, 10.1)));
     assert_eq!(g.from[1], Some(beside));
     // Level, the one plumb with its end.
     let mut p = Pointer::new(v(39.8, 0.2), TOL);
     p.sources[0] = Some(beside);
-    line::steer(v(0.0, 0.0), None, &mut p);
+    line::steer(v(0.0, 0.0), None, false, &mut p);
     assert_eq!(p.guide.unwrap().from[1], Some(beside));
 }
 
@@ -9266,7 +9266,7 @@ fn a_locked_line_shows_what_it_is_level_with() {
     let source = v(40.0, 25.0);
     let mut p = Pointer::new(v(40.2, 9.0), TOL);
     p.sources[0] = Some(source);
-    line::steer(v(0.0, 0.0), Some(Axis::X), &mut p);
+    line::steer(v(0.0, 0.0), Some(Axis::X), false, &mut p);
     let g = p.guide.unwrap();
     assert_eq!((g.at, g.from[1]), (v(40.0, 0.0), Some(source)));
 }
@@ -9473,4 +9473,143 @@ fn a_dragged_point_lands_where_a_guide_meets_a_face() {
         .constraints()
         .any(|(_, c)| matches!(c, Constraint::PointOnCurve { point, .. } if *point == b));
     assert!(held);
+}
+
+// ---- Relations never move what was there (docs/smart-guides-design.md, slice 5) ----
+
+/// Two loose lines whose near ends are a hair off level, and off plumb, with the origin.
+fn near_level() -> (Editor, Vec<(EntityId, DVec2)>) {
+    let mut ed = with_auto_relations();
+    ed.doc.begin();
+    let mut all = Vec::new();
+    for at in [v(20.0, 0.45), v(30.0, 9.0), v(0.4, 20.0), v(9.0, 30.0)] {
+        all.push((ed.doc.add_point(at), at));
+    }
+    ed.doc.add_line(all[0].0, all[1].0).unwrap();
+    ed.doc.add_line(all[2].0, all[3].0).unwrap();
+    ed.commit("Lines");
+    ed.sync();
+    (ed, all)
+}
+
+#[test]
+fn a_relation_never_moves_the_geometry_it_lands_on() {
+    // Onto an end and a middle, level and plumb, each way round.
+    for (to, free) in [
+        (v(20.0, 0.45), v(0.0, 0.0)),
+        (v(0.4, 20.0), v(0.0, 0.0)),
+        (v(25.0, 4.725), v(0.0, 4.3)),
+        (v(4.7, 25.0), v(4.3, 0.0)),
+    ] {
+        for back in [false, true] {
+            let (mut ed, all) = near_level();
+            let mut tool = LineTool::default();
+            let (from, end) = if back { (to, free) } else { (free, to) };
+            click(&mut ed, &mut tool, from);
+            let p = ptr(&ed, &tool, end);
+            if !back {
+                assert_eq!(p.auto_relation(), None, "the label promises none: {to:?}");
+            }
+            click(&mut ed, &mut tool, end);
+            for &(id, at) in &all {
+                assert_eq!(ed.doc.point(id).unwrap(), at, "{to:?} {back}");
+            }
+            assert_eq!(lines(&ed.doc), 3, "the line is drawn");
+        }
+    }
+}
+
+/// On a point that is exactly level the relation is added, and nothing moves.
+#[test]
+fn an_exactly_level_end_on_other_geometry_gets_its_relation() {
+    let (mut ed, all) = near_level();
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(-10.0, 0.45));
+    let p = ptr(&ed, &tool, v(20.1, 0.4));
+    assert_eq!(p.snapped_point(), Some(all[0].0));
+    assert_eq!(p.auto_relation(), Some(GuideKind::Horizontal));
+    tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    assert_eq!(horizontals(&ed.doc), 1);
+    for (id, at) in all {
+        assert!(ed.doc.point(id).unwrap().distance(at) < 1e-9);
+    }
+}
+
+#[test]
+fn closing_your_own_loop_keeps_its_horizontal() {
+    // Begun on other geometry, the loop leaves that where it is: no relation a hair off.
+    for joined in [false, true] {
+        let mut ed = with_auto_relations();
+        let mut was = None;
+        if joined {
+            ed.doc.begin();
+            let a = ed.doc.add_point(v(0.0, 0.0));
+            let b = ed.doc.add_point(v(-9.0, -9.0));
+            ed.doc.add_line(a, b).unwrap();
+            ed.commit("Line");
+            ed.sync();
+            was = Some((a, b));
+        }
+        let mut tool = LineTool::default();
+        for at in [v(0.0, 0.0), v(0.0, 10.0), v(20.0, 10.0), v(20.0, 0.3)] {
+            click(&mut ed, &mut tool, at);
+        }
+        let label = ptr(&ed, &tool, v(0.1, 0.1)).auto_relation();
+        click(&mut ed, &mut tool, v(0.1, 0.1));
+        assert!(tool.last.is_none(), "closed");
+        assert_eq!(horizontals(&ed.doc), if joined { 1 } else { 2 });
+        assert_eq!(label, (!joined).then_some(GuideKind::Horizontal));
+        if let Some((a, b)) = was {
+            assert_eq!(ed.doc.point(a).unwrap(), v(0.0, 0.0));
+            assert_eq!(ed.doc.point(b).unwrap(), v(-9.0, -9.0));
+        }
+    }
+}
+
+/// A wall run ending a hair off level on another wall, or on its corner, leaves that wall be.
+#[test]
+fn a_wall_joined_to_another_never_moves_it() {
+    for end in [v(5000.0, 60.0), v(5000.0, 3000.0)] {
+        let mut ed = with_auto_relations();
+        let mut tool = WallTool::default();
+        for at in [v(5000.0, 60.0), v(5000.0, 6000.0)] {
+            click(&mut ed, &mut tool, at);
+        }
+        tool.handle(Input::Finish, &mut ed);
+        ed.sync();
+        let was: Vec<(EntityId, DVec2)> = ed
+            .doc
+            .iter()
+            .filter_map(|(id, e)| match e.kind {
+                EntityKind::Point(p) if !ed.is_made(id) => Some((id, p)),
+                _ => None,
+            })
+            .collect();
+        let mut tool = WallTool::default();
+        let mut go = |at: DVec2, ed: &mut Editor| {
+            let mut p = Pointer::new(at, 80.0);
+            p.snap = ed.index.snap(
+                at,
+                SnapOptions {
+                    tolerance: 80.0,
+                    grid: None,
+                    from: None,
+                },
+                |_| false,
+            );
+            crate::guides::decide(&mut p, &tool, ed, None);
+            tool.handle(Input::Hover(p), ed);
+            tool.handle(Input::Click(p, Modifiers::default()), ed);
+        };
+        go(v(0.0, end.y - 50.0), &mut ed);
+        go(end, &mut ed);
+        assert_eq!(ed.doc.walls().count(), 2, "drawn");
+        for (id, at) in was {
+            assert!(
+                ed.doc.point(id).unwrap().distance(at) < 1e-9,
+                "{end:?}: {at:?} went to {:?}",
+                ed.doc.point(id)
+            );
+        }
+    }
 }

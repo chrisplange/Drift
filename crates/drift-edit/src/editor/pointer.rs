@@ -146,7 +146,8 @@ impl Pointer {
 
     /// The automatic relation implied by a perpendicular or tangent snap, else by the guide.
     /// With another exact snap deciding the position, a tool sets a guide only when the
-    /// segment comes out level, plumb, square or tangent on the snapped point (#204).
+    /// segment comes out level, plumb, square or tangent on the snapped point (#204): exactly,
+    /// unless it closes a loop of its own.
     pub fn auto_relation(&self) -> Option<GuideKind> {
         if let Some(snap) = self.exact_snap() {
             match (snap.kind, snap.entity) {
@@ -219,6 +220,11 @@ impl Anchor {
     /// relation when `hold` (pass the automatic relations preference).
     pub fn held(self, hold: bool) -> Self {
         Self { hold, ..self }
+    }
+
+    /// Whether geometry that was there holds what is drawn from here.
+    pub(crate) fn on_geometry(&self) -> bool {
+        self.existing.is_some() || self.midpoint_of.is_some() || self.on_curve.is_some()
     }
 
     /// An existing point, at `pos`.

@@ -348,6 +348,44 @@ pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color:
     }
 }
 
+/// X's colour, and Y's.
+const AXES: [Color32; 2] = [
+    Color32::from_rgb(0xe8, 0x4a, 0x5f),
+    Color32::from_rgb(0x7c, 0xc4, 0x4e),
+];
+
+/// A locked axis (0: X, 1: Y) through `at`, going `dir`: a line across the whole canvas.
+pub fn axis_line(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dir: DVec2, slot: usize) {
+    // (From the place on it nearest the canvas's middle, however far off `at` is.)
+    let middle = map.to_world(map.rect.center());
+    let near = map.to_screen(at + dir * (middle - at).dot(dir));
+    let reach = vec2(dir.x as f32, -dir.y as f32) * map.rect.size().length();
+    let stroke = Stroke::new(1.5, AXES[slot].gamma_multiply(0.85));
+    painter.line_segment([near - reach, near + reach], stroke);
+}
+
+/// The length of the axes drawn at a move's base point (points).
+const LOCAL_AXIS: f32 = 40.0;
+
+/// A line's axes at `at`, where X and Y would go: a short arm each way a positive distance
+/// goes, with its letter.
+pub fn local_axes(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dirs: [DVec2; 2]) {
+    let c = map.to_screen(at);
+    for ((dir, color), name) in dirs.into_iter().zip(AXES).zip(["X", "Y"]) {
+        let way = vec2(dir.x as f32, -dir.y as f32);
+        // (Clear of the base point's ring.)
+        let ends = [c + way * 8.0, c + way * LOCAL_AXIS];
+        painter.line_segment(ends, Stroke::new(2.0, color));
+        painter.text(
+            c + way * (LOCAL_AXIS + 9.0),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(12.0),
+            color,
+        );
+    }
+}
+
 /// A line smart guides extend: lit along its length.
 pub fn source_line(painter: &egui::Painter, map: &ScreenMap, [a, b]: [DVec2; 2], color: Color32) {
     let ends = [map.to_screen(a), map.to_screen(b)];

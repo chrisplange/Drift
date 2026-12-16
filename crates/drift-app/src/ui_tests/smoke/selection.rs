@@ -640,3 +640,53 @@ fn smoke_selection_a_dragged_end_keeps_the_lines_direction() {
         undo(&mut h);
     }
 }
+
+/// Moving, a slanted line rested on lends X its direction: X, a distance and Enter go that far
+/// along it, and nothing ties the two.
+#[test]
+fn smoke_selection_a_move_goes_along_a_line_rested_on() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let hover_world = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
+        h.hover_at(screen(h, p));
+        h.run();
+    };
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut add = |a: DVec2, b: DVec2| {
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        (ed.doc.add_line(a, b).unwrap(), a, b)
+    };
+    let (_, w0, w1) = add(v(20.0, 20.0), v(60.0, 50.0));
+    let (moved, a, b) = add(v(0.0, 0.0), v(10.0, 0.0));
+    ed.commit("Lines");
+    ed.selection = [moved].into();
+    h.run();
+    hover_world(&mut h, v(0.0, 0.0));
+    h.key_press(Key::G);
+    h.run();
+    assert!(h.state().tool.local_axes().is_none());
+    hover_world(&mut h, v(36.0, 32.0));
+    h.run_steps(8);
+    assert_eq!(h.state().drawing.guide_sources.lines().count(), 1);
+    hover_world(&mut h, v(30.0, 10.0));
+    assert!(h.state().tool.local_axes().is_some(), "its axes are drawn");
+    assert_eq!(h.state().tool.fields(), ["Along", "Across"]);
+    save_png("drift_ui_local_axes.png", &mut h);
+    h.key_press(Key::X);
+    h.run();
+    save_png("drift_ui_local_axis_locked.png", &mut h);
+    type_text(&mut h, "25");
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(at(&h, a).distance(v(20.0, 15.0)) < 1e-9, "{:?}", at(&h, a));
+    assert!(at(&h, b).distance(v(30.0, 15.0)) < 1e-9, "{:?}", at(&h, b));
+    assert_eq!(at(&h, w0), v(20.0, 20.0), "the line rested on stays");
+    assert_eq!(at(&h, w1), v(60.0, 50.0));
+    assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+    assert!(
+        h.state().drawing.guide_sources.is_empty(),
+        "only for this move"
+    );
+}

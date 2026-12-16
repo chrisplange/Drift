@@ -1,5 +1,6 @@
 //! Select: pick, box-select, drag, and the Blender-style modal move (G).
 
+use super::local_axes::{self, Lock};
 use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
@@ -86,7 +87,9 @@ pub(super) struct Grab {
     /// The pointer's offset before locks and typed values (see `move_offset`).
     pub(super) delta: DVec2,
     pub(super) picking_base: bool,
-    pub(super) lock: Option<Axis>,
+    pub(super) lock: Option<Lock>,
+    /// Along the line rested on last during the move, and square to it: X and Y follow them.
+    pub(super) line_axes: Option<[DVec2; 2]>,
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
     pub(super) applied: DVec2,
@@ -138,6 +141,7 @@ impl Grab {
             delta: DVec2::ZERO,
             picking_base: false,
             lock: None,
+            line_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
             slides: Vec::new(),
@@ -178,8 +182,8 @@ impl Grab {
     pub(super) fn offset(&self) -> DVec2 {
         let d = self.delta;
         match self.lock {
-            Some(axis) => {
-                let u = axis.dir();
+            Some(lock) => {
+                let u = lock.dir();
                 u * self.typed[0].unwrap_or(d.dot(u))
             }
             // A mouse drag: the typed distance along base → pointer (back through the base
@@ -189,7 +193,8 @@ impl Grab {
                 _ => d,
             },
             None if any_typed(self.typed) => {
-                DVec2::new(self.typed[0].unwrap_or(0.0), self.typed[1].unwrap_or(0.0))
+                let [x, y] = self.line_axes.unwrap_or(local_axes::PAGE);
+                x * self.typed[0].unwrap_or(0.0) + y * self.typed[1].unwrap_or(0.0)
             }
             None => d,
         }
@@ -209,6 +214,31 @@ impl Grab {
             Some(_) => self.typed[0].is_some(),
             None if self.by_mouse.is_some() => self.typed_distance().is_some(),
             None => any_typed(self.typed),
+        }
+    }
+
+    /// The line the pointer rested on last is the one X and Y follow. (Not while an offset is
+    /// typed, which would change under the typing; and Alt only hides it.)
+    fn follow_line(&mut self, p: &Pointer) {
+        if !p.alt && !any_typed(self.typed) {
+            let last = p.lines.iter().flatten().last();
+            self.line_axes = last.and_then(local_axes::along_line);
+        }
+    }
+
+    /// What X and Y do, for the hint.
+    fn lock_hint(&self) -> &'static str {
+        match self.lock {
+            Some(l) if l.is_local() => match l.axis {
+                Axis::X => "X locked along the line",
+                Axis::Y => "Y locked square to the line",
+            },
+            Some(l) => match l.axis {
+                Axis::X => "X locked",
+                Axis::Y => "Y locked",
+            },
+            None if self.line_axes.is_some() => "X: along the line · Y: square to it",
+            None => "X / Y: lock",
         }
     }
 
@@ -901,7 +931,20 @@ impl Tool for SelectTool {
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
         let grab = self.grab.as_ref()?;
-        Some((grab.base, grab.lock?))
+        Some((grab.base, grab.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        let axes = self.grab.as_ref().and_then(|g| match g.lock {
+            Some(lock) => Some(lock.axes),
+            None => g.line_axes,
+        });
+        axes.unwrap_or(local_axes::PAGE)
+    }
+
+    fn local_axes(&self) -> Option<DVec2> {
+        let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
+        (grab.lock.is_none() && grab.line_axes.is_some()).then_some(grab.base)
     }
 
     fn fields(&self) -> &'static [&'static str] {
@@ -918,6 +961,8 @@ impl Tool for SelectTool {
                 } else if grab.by_mouse.is_some() {
                     // A mouse drag takes a typed distance once it has left its base point.
                     if grab.left_base { &["Distance"] } else { &[] }
+                } else if grab.line_axes.is_some() {
+                    &["Along", "Across"]
                 } else {
                     &["dX", "dY"]
                 }
@@ -1005,15 +1050,28 @@ impl Tool for SelectTool {
             return None;
         }
         let d = grab.offset();
+        let length = |l: f64| p.units.format_readout(l);
         let lock = grab
             .lock
-            .map_or(String::new(), |axis| format!("  [{axis:?} locked]"));
-        Some(format!(
-            "dX {}  dY {}  D {}{lock}",
-            p.units.format_readout(d.x),
-            p.units.format_readout(d.y),
-            p.units.format_readout(d.length())
-        ))
+            .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
+        Some(match (grab.lock, grab.line_axes) {
+            (Some(l), _) if l.is_local() => {
+                let name = ["Along", "Across"][l.slot()];
+                format!("{name} {}{lock}", length(d.dot(l.dir())))
+            }
+            (None, Some([x, y])) => format!(
+                "Along {}  Across {}  D {}",
+                length(d.dot(x)),
+                length(d.dot(y)),
+                length(d.length())
+            ),
+            _ => format!(
+                "dX {}  dY {}  D {}{lock}",
+                length(d.x),
+                length(d.y),
+                length(d.length())
+            ),
+        })
     }
 
     fn hint(&self) -> String {
@@ -1035,8 +1093,8 @@ impl Tool for SelectTool {
         }
         if let Some(grab) = &self.grab {
             let lock = match grab.lock {
-                Some(axis) => format!("{axis:?} locked: type a distance"),
-                None => "X / Y: lock".into(),
+                Some(_) => format!("{}: type a distance", grab.lock_hint()),
+                None => grab.lock_hint().into(),
             };
             return if let Some(m) = grab.by_mouse {
                 // How far it has moved, or the distance typed (drift-releases#25).
@@ -1065,10 +1123,7 @@ impl Tool for SelectTool {
             } else if grab.picking_base {
                 "Click the base point (snaps to points and the centroid) · Esc: cancel".into()
             } else {
-                let lock = match grab.lock {
-                    Some(axis) => format!("{axis:?} locked"),
-                    None => "X / Y: lock".into(),
-                };
+                let lock = grab.lock_hint();
                 format!(
                     "Move: click / Enter to place · type offset · {lock} · B: base · Esc: cancel"
                 )
@@ -1285,7 +1340,22 @@ impl Tool for SelectTool {
         if let Some(grab) = self.grab.as_ref().filter(|g| !g.picking_base) {
             if grab.typed_offset() {
                 p.guide = None;
-            } else if let (Some(axis), Some(guide)) = (grab.lock, p.guide) {
+            } else if let Some(lock) = grab.lock.filter(Lock::is_local) {
+                // Along a line's direction, the base point stops where that comes level or plumb
+                // with a source, or meets a line extended.
+                p.objects = [None; 2];
+                let u = lock.dir();
+                let along = (p.raw - grab.start).dot(u);
+                let stop = p.exact_snap().is_none().then(|| {
+                    let u = u * along.signum();
+                    crate::guides::along_to_source(p, grab.base, u, along.abs())
+                });
+                p.guide = stop.flatten().map(|(at, from)| Guide {
+                    at,
+                    kind: GuideKind::Aligned,
+                    from: [None, Some(from)],
+                });
+            } else if let (Some(Lock { axis, .. }), Some(guide)) = (grab.lock, p.guide) {
                 // Along a locked axis only the guide across it counts, and the base point
                 // lands where they cross.
                 let u = axis.dir();
@@ -1395,6 +1465,7 @@ impl SelectTool {
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
+                grab.follow_line(&p);
                 grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                 grab.heading(&p);
                 let offset = grab.offset();
@@ -1418,6 +1489,7 @@ impl SelectTool {
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
+                grab.follow_line(&p);
                 if !grab.picking_base {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     let offset = grab.offset();
@@ -1812,7 +1884,10 @@ impl SelectTool {
             },
             (ToolKey::X | ToolKey::Y, Some(grab)) if !grab.picking_base => {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
-                grab.lock = (grab.lock != Some(axis)).then_some(axis);
+                if let Some(p) = pointer {
+                    grab.follow_line(p);
+                }
+                grab.lock = Lock::next(grab.lock, axis, grab.line_axes);
                 let to = grab.offset();
                 grab.apply(to, ed);
                 if grab.applied != to && grab.by_mouse.is_none() {

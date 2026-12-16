@@ -1,0 +1,162 @@
+//! Moves along a line rested on, and square to it.
+
+use super::select::SelectTool;
+use super::*;
+use crate::guides::LineSource;
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+/// A slanted line rested on: up 3 for 4 across.
+const WALL: LineSource = LineSource {
+    a: DVec2::new(100.0, 100.0),
+    b: DVec2::new(140.0, 130.0),
+    entity: None,
+};
+const ALONG: DVec2 = DVec2::new(0.8, 0.6);
+const ACROSS: DVec2 = DVec2::new(-0.6, 0.8);
+
+/// A level line 10 long from the origin, picked.
+fn drawn() -> (Editor, [EntityId; 2]) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 0.0));
+    let b = ed.doc.add_point(v(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    ed.selection = [line].into();
+    (ed, [a, b])
+}
+
+fn pointer(tool: &SelectTool, ed: &Editor, at: DVec2, line: Option<LineSource>) -> Pointer {
+    let mut p = Pointer::new(at, 0.5);
+    p.lines[0] = line;
+    crate::guides::decide(&mut p, tool, ed, None);
+    p
+}
+
+fn hover(tool: &mut SelectTool, ed: &mut Editor, at: DVec2, line: Option<LineSource>) {
+    let p = pointer(tool, ed, at, line);
+    tool.handle(Input::Hover(p), ed);
+}
+
+/// G, moved a little, with the slanted line rested on.
+fn moving() -> (Editor, [EntityId; 2], SelectTool) {
+    let (mut ed, pts) = drawn();
+    let mut tool = SelectTool::default();
+    let p = pointer(&tool, &ed, v(0.0, 0.0), None);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(WALL));
+    (ed, pts, tool)
+}
+
+fn place(tool: &mut SelectTool, ed: &mut Editor, typed: [Option<f64>; 2]) {
+    tool.set_typed(typed);
+    let p = pointer(tool, ed, v(7.0, 1.0), Some(WALL));
+    tool.commit_typed(&p, ed);
+}
+
+fn near(ed: &Editor, pts: [EntityId; 2], by: DVec2) {
+    for (id, was) in pts.into_iter().zip([v(0.0, 0.0), v(10.0, 0.0)]) {
+        let now = ed.doc.point(id).unwrap();
+        assert!(now.distance(was + by) < 1e-9, "{now} for {}", was + by);
+    }
+}
+
+#[test]
+fn x_goes_along_a_line_rested_on_and_takes_a_typed_distance() {
+    let (mut ed, pts, mut tool) = moving();
+    assert!(tool.key(ToolKey::X, None, &mut ed));
+    assert!(
+        tool.hint().contains("X locked along the line"),
+        "{}",
+        tool.hint()
+    );
+    assert_eq!(tool.fields(), ["Distance"]);
+    // By eye: the pointer's motion along it.
+    near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
+    place(&mut tool, &mut ed, [Some(25.0), None]);
+    near(&ed, pts, v(20.0, 15.0));
+    assert_eq!(ed.doc.constraints().count(), 0, "no relation");
+    assert!(ed.undo());
+    near(&ed, pts, DVec2::ZERO);
+}
+
+#[test]
+fn y_goes_square_to_it() {
+    let (mut ed, pts, mut tool) = moving();
+    assert!(tool.key(ToolKey::Y, None, &mut ed));
+    place(&mut tool, &mut ed, [Some(-5.0), None]);
+    near(&ed, pts, v(3.0, -4.0));
+}
+
+#[test]
+fn the_same_key_goes_to_the_page_then_off() {
+    let (mut ed, pts, mut tool) = moving();
+    tool.key(ToolKey::X, None, &mut ed);
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_dirs(), local_axes::PAGE);
+    near(&ed, pts, v(7.0, 0.0));
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_lock(), None);
+    near(&ed, pts, v(7.0, 1.0));
+    assert_eq!(tool.local_axes(), Some(v(5.0, 0.0)), "offered again");
+}
+
+#[test]
+fn typed_without_a_lock_goes_along_and_across() {
+    let (mut ed, pts, mut tool) = moving();
+    assert_eq!(tool.fields(), ["Along", "Across"]);
+    place(&mut tool, &mut ed, [Some(10.0), Some(5.0)]);
+    near(&ed, pts, ALONG * 10.0 + ACROSS * 5.0);
+}
+
+#[test]
+fn a_lock_keeps_its_line_and_typing_keeps_its_axes() {
+    let other = LineSource {
+        a: v(0.0, 50.0),
+        b: v(30.0, 90.0),
+        entity: None,
+    };
+    let (mut ed, pts, mut tool) = moving();
+    tool.set_typed([Some(10.0), None]);
+    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(other));
+    near(&ed, pts, ALONG * 10.0);
+    tool.set_typed([None; 2]);
+    tool.key(ToolKey::X, None, &mut ed);
+    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(other));
+    near(&ed, pts, ALONG * v(8.0, 2.0).dot(ALONG));
+    // Asked for, the other line's.
+    tool.key(ToolKey::X, None, &mut ed);
+    assert!(tool.axis_dirs()[0].distance(v(0.6, 0.8)) < 1e-12);
+}
+
+#[test]
+fn along_a_line_the_base_stops_level_with_a_source() {
+    let (mut ed, pts, mut tool) = moving();
+    tool.key(ToolKey::X, None, &mut ed);
+    let mut p = Pointer::new(v(16.2, 12.0), 0.5);
+    p.lines[0] = Some(WALL);
+    p.sources[0] = Some(v(60.0, 12.0));
+    crate::guides::decide(&mut p, &tool, &ed, None);
+    tool.handle(Input::Hover(p), &mut ed);
+    near(&ed, pts, v(16.0, 12.0));
+    assert!(p.guide.is_some_and(|g| tool.reached_guide(&ed, &g)));
+}
+
+#[test]
+fn a_mouse_drag_follows_the_line_too() {
+    let (mut ed, pts) = drawn();
+    let mut tool = SelectTool::default();
+    let p = pointer(&tool, &ed, v(3.0, 0.0), None);
+    tool.handle(Input::DragStart(p, Modifiers::default()), &mut ed);
+    let to = v(10.0, 1.0);
+    let p = pointer(&tool, &ed, to, Some(WALL));
+    tool.handle(Input::Drag(p), &mut ed);
+    tool.key(ToolKey::X, Some(&p), &mut ed);
+    tool.set_typed([Some(25.0), None]);
+    let p = pointer(&tool, &ed, to, Some(WALL));
+    tool.handle(Input::DragEnd(p, Modifiers::default()), &mut ed);
+    near(&ed, pts, v(20.0, 15.0));
+}

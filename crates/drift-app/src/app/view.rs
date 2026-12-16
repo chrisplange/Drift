@@ -2593,20 +2593,12 @@ impl DriftApp {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
         }
         // An axis lock: a full-width line through the segment's start, red for X, green for Y.
+        // With a line rested on while moving, and no lock yet: which way X and Y would go.
         if let Some((through, axis)) = self.tool.axis_lock() {
-            let at = map.to_screen(through);
-            let r = map.rect;
-            let (ends, color) = match axis {
-                Axis::X => (
-                    [egui::pos2(r.left(), at.y), egui::pos2(r.right(), at.y)],
-                    egui::Color32::from_rgb(0xe8, 0x4a, 0x5f),
-                ),
-                Axis::Y => (
-                    [egui::pos2(at.x, r.top()), egui::pos2(at.x, r.bottom())],
-                    egui::Color32::from_rgb(0x7c, 0xc4, 0x4e),
-                ),
-            };
-            painter.line_segment(ends, egui::Stroke::new(1.5, color.gamma_multiply(0.85)));
+            let slot = usize::from(axis == Axis::Y);
+            overlay::axis_line(painter, map, through, self.tool.axis_dirs()[slot], slot);
+        } else if let Some(at) = self.tool.local_axes() {
+            overlay::local_axes(painter, map, at, self.tool.axis_dirs());
         }
         // The points guides start from.
         if self.tool.wants_snap() {

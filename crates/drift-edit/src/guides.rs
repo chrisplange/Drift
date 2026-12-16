@@ -368,7 +368,7 @@ fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
     if !p.line_up || p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
         return;
     }
-    let Some((around, own)) = tool.neighbours() else {
+    let Some((around, own)) = tool.neighbours(p) else {
         return;
     };
     let found = around.line_up(ed, p, at, own, ALONE * p.tolerance);

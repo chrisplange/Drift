@@ -78,7 +78,7 @@ impl Tool for BlockTool {
         self.around.look(ed, view, structure, |_| false, |_| false);
     }
 
-    fn neighbours(&self) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+    fn neighbours(&self, _p: &Pointer) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
         let (_, own) = self.frame.as_ref()?;
         Some((&self.around, Some(*own).filter(|b| !b.is_empty())))
     }

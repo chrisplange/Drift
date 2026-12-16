@@ -9798,6 +9798,21 @@ fn a_copy_lines_up_its_middle_with_anothers() {
     assert!((middle(&ed, second) - was).distance(v(50.0, 0.0)) < 1e-9);
 }
 
+/// Before the pointer moves, nothing does: a copy pasted near another stays where it landed.
+#[test]
+fn a_move_that_has_gone_nowhere_lines_up_with_nothing() {
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.2, 0.0), v(10.2, 6.0));
+    box_of(&mut ed, v(0.0, 30.0), v(20.0, 38.0));
+    ed.selection = sides.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let from = v(3.3, 2.2);
+    let p = ptr(&ed, &tool, from);
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    assert_eq!(around(&ed, &mut tool, from, None).objects, [None; 2]);
+    assert!(around(&ed, &mut tool, from + v(0.0, 2.0), None).objects[0].is_some());
+}
+
 // ---- Crossings, extensions and parallels (docs/smart-guides-design.md, slice 11) ----
 
 /// The pointer at `at` with guides from the lines `lines`, drawn in `ed`.

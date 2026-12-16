@@ -891,6 +891,7 @@ impl DriftApp {
         if perp_tangent != self.perp_tangent_snap {
             self.set_perp_tangent_snap(perp_tangent);
         }
+        self.smart_guides_settings(ui);
         ui.horizontal(|ui| {
             ui.label("Angle snap");
             let mut options = vec![(None, "Off".to_owned())];

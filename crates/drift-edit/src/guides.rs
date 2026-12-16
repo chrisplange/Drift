@@ -321,7 +321,7 @@ fn same_place(ed: &Editor, id: EntityId, s: &Snap) -> Option<DVec2> {
 
 /// How much lighter a guide alone is than a point: the share of the capture radius within
 /// which it takes the pointer.
-const ALONE: f64 = 5.0 / 8.0;
+pub(crate) const ALONE: f64 = 5.0 / 8.0;
 
 /// How far from the pointer, in capture radii, a guide and a curve both within its reach may
 /// cross and still be where it goes.
@@ -363,6 +363,73 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
     if p.guide.is_none() {
         p.objects = [None; 2];
     }
+}
+
+/// Put the pointer on the direction of one of `lines` (each its other end, and where the end
+/// being dragged was), with that end at `at`: the nearest within a guide's reach. It stops
+/// where that comes in line with a source or an object, or meets a line extended.
+pub(crate) fn keep_direction(p: &mut Pointer, at: DVec2, lines: &[[DVec2; 2]]) {
+    let mut best: Option<(f64, [DVec2; 2], DVec2)> = None;
+    for &[from, was] in lines {
+        let Some(u) = (was - from).try_normalize() else {
+            continue;
+        };
+        let held = p
+            .held
+            .is_some_and(|h| h.kind == GuideKind::Direction && h.from[0] == Some(from));
+        let off = u.perp_dot(at - from).abs() / if held { SNAP_HOLD } else { 1.0 };
+        // (Past the other end the line would turn right round.)
+        if (at - from).dot(u) > p.tolerance
+            && off <= ALONE * p.tolerance
+            && best.is_none_or(|(b, ..)| off < b)
+        {
+            best = Some((off, [from, was], u));
+        }
+    }
+    let Some((_, [from, was], u)) = best else {
+        return;
+    };
+    let near = (at - from).dot(u);
+    let source = along_to_source(p, from, u, near);
+    // An object it would line up with, where this direction comes in line with that.
+    let mut object: Option<(f64, usize, DVec2, crate::objects::Alignment)> = None;
+    for slot in [0, 1] {
+        let with = p.objects[slot].take();
+        if source.is_none()
+            && let Some(mut with) = with
+            && u[slot].abs() > 1e-6
+        {
+            let t = (with.at - from[slot]) / u[slot];
+            let off = (t - near).abs();
+            if t > p.tolerance
+                && off <= p.tolerance
+                && object.as_ref().is_none_or(|(b, ..)| off < *b)
+            {
+                let mut end = from + u * t;
+                end[slot] = with.at;
+                let side = 1 - slot;
+                let [a, b] = with.line.map(|q| q[side]);
+                with.line[0][side] = a.min(b).min(end[side]);
+                with.line[1][side] = a.max(b).max(end[side]);
+                object = Some((off, slot, end, with));
+            }
+        }
+    }
+    let free = p.snap.map_or(near, |grid| (grid.at - from).dot(u));
+    let end = match (source, object) {
+        (Some((end, _)), _) => end,
+        (None, Some((_, slot, end, with))) => {
+            p.objects[slot] = Some(with);
+            end
+        }
+        (None, None) => from + u * free,
+    };
+    p.along = Some([from, was]);
+    p.guide = Some(Guide {
+        at: end,
+        kind: GuideKind::Direction,
+        from: [Some(from), source.map(|(_, q)| q)],
+    });
 }
 
 /// The intersection the pointer was on last frame, if it still holds: until the pointer is
@@ -424,7 +491,7 @@ fn held_meeting(p: &Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) ->
 /// near it do: what moves has its base point at `at`.
 fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
     // (On a line extended, there is nowhere to go for them.)
-    if p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
+    if !p.line_up || p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
         return;
     }
     let Some((around, own)) = tool.neighbours(p) else {

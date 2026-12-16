@@ -62,6 +62,12 @@ pub struct Pointer {
     /// How what is moved or placed lines up with the objects near it, where the guide says so:
     /// across x, then y.
     pub objects: [Option<crate::objects::Alignment>; 2],
+    /// Whether they count.
+    pub line_up: bool,
+    /// Whether a line's end being dragged may stick to the direction the line had.
+    pub keep_direction: bool,
+    /// It does: the line's other end, and where the dragged one was.
+    pub along: Option<[DVec2; 2]>,
     /// The last frame's, which hold like its guide.
     pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The lines guides extend, and the one each is (if it can take a relation).
@@ -112,6 +118,9 @@ impl Pointer {
             held_meeting: None,
             lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
+            line_up: true,
+            keep_direction: true,
+            along: None,
             held_objects: [None; 2],
             relations: true,
             merge: true,
@@ -228,6 +237,23 @@ impl Pointer {
         self.held_meeting = last
             .filter(|l| l.on_crossing() || l.crosses_curve)
             .and_then(|l| l.snap);
+    }
+
+    /// What to call a guide along a line's own direction, if the pointer is on one: past the
+    /// line's end it is its extension, and before it along the line.
+    pub fn line_guide_name(&self) -> Option<&'static str> {
+        let guide = self.guide.filter(|g| g.kind == GuideKind::Direction)?;
+        if let Some([from, was]) = self.along {
+            let past = guide.at.distance(from) >= was.distance(from);
+            return Some(if past { "Extension" } else { "Along line" });
+        }
+        let end = guide.from[0]?;
+        let marked = self
+            .lines
+            .iter()
+            .flatten()
+            .any(|l| l.a == end || l.b == end);
+        (marked && self.exact_snap().is_none()).then_some("Extension")
     }
 
     /// The pointer snapped to where two curves cross.

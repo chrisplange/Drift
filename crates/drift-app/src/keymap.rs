@@ -75,13 +75,14 @@ const fn cmd(key: Key) -> Shortcut {
 }
 
 /// AutoCAD-style: AutoCAD's function and Ctrl keys (F3 snaps, F7 grid, F9 snap to grid,
-/// Ctrl+1 properties, Ctrl+0 clean screen, Ctrl+9 the command line), and its one-letter
+/// F11 smart guides (its object snap tracking), Ctrl+1 properties, Ctrl+0 clean screen, Ctrl+9 the command line), and its one-letter
 /// command aliases where they differ from Drift's: M moves, E erases, T writes text. L line,
 /// C circle, A arc, O offset, F fillet, H hatch, I insert and D dimension are Drift's keys
 /// already. What AutoCAD gives two letters (TR trim, EX extend, MI mirror, RO rotate, SC
 /// scale, PL polyline) is typed into the command palette, as in AutoCAD.
 const AUTOCAD: &[(&str, &[Shortcut])] = &[
     ("view.perp_tangent", &[plain(Key::F3)]),
+    ("view.smart_guides", &[plain(Key::F11)]),
     ("view.grid", &[plain(Key::F7)]),
     ("view.snap", &[plain(Key::F9)]),
     ("view.hide_panels", &[cmd(Key::Num0)]),
@@ -116,7 +117,7 @@ const ILLUSTRATOR: &[(&str, &[Shortcut])] = &[
     ),
     ("view.zoom_life_size", &[cmd(Key::Num1)]),
     ("view.snap", &[k(true, true, false, Key::Quote)]),
-    ("view.perp_tangent", &[cmd(Key::U)]),
+    ("view.smart_guides", &[cmd(Key::U)]),
     ("view.palette", &[k(true, true, false, Key::P)]),
     ("edit.preferences", &[cmd(Key::K), cmd(Key::Comma)]),
     ("layers.panel", &[plain(Key::F7), cmd(Key::L)]),

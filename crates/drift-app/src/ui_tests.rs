@@ -10940,13 +10940,15 @@ fn saved_preferences_read_back_unchanged() {
     // (And whether the rail shows names since the Studio rail: appended, off unless set.)
     // (And where floating panels last stood: none here.)
     // (And the snap pie's kinds since: every kind, its default.)
+    // (And the smart guides switch since: all on, its default.)
     let written = h
         .state()
         .view_prefs()
         .replace("rels=all;", "")
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
-        .replace("snapoff=0;", "");
+        .replace("snapoff=0;", "")
+        .replace("guides=1;gpoints=1;gobjects=1;", "");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,
         drift_geom::SnapKinds::ALL

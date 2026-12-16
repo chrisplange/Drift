@@ -605,3 +605,38 @@ fn smoke_selection_a_dragged_shape_lines_up_with_its_neighbour() {
     let off = middle(&moved).y - middle(&other).y;
     assert!(off.abs() < 1e-9, "off by {off}");
 }
+
+/// A line's end dragged out nearly along the line lengthens it without turning it, and says so;
+/// with smart guides off it goes where the pointer does.
+#[test]
+fn smoke_selection_a_dragged_end_keeps_the_lines_direction() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 60.0));
+    for on in [true, false] {
+        h.state_mut().smart_guides.on = on;
+        let drawn = line(&mut h, v(10.0, 10.0), v(40.0, 20.0));
+        let (a, b) = ends(&h, drawn);
+        let (from, was) = (at(&h, a), at(&h, b));
+        let u = (was - from).normalize();
+        let (p, q) = (
+            screen(&h, was),
+            screen(&h, from + u * 65.0 + u.perp() * 0.6),
+        );
+        h.hover_at(p);
+        h.run();
+        button(&h, p, true);
+        h.run();
+        for k in 1..=6 {
+            h.hover_at(p + (q - p) * (k as f32 / 6.0));
+            h.run();
+        }
+        button(&h, q, false);
+        h.run();
+        let now = (at(&h, b) - from).normalize();
+        assert_eq!(now.perp_dot(u).abs() < 1e-9, on, "{now:?} {u:?}");
+        assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+        undo(&mut h);
+        undo(&mut h);
+    }
+}

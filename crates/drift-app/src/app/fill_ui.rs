@@ -383,6 +383,10 @@ impl DriftApp {
             return false;
         }
         if let Some(&first) = fills.first() {
+            #[expect(
+                clippy::expect_used,
+                reason = "fills holds only ids the document has a fill for (filtered above)"
+            )]
             let fill = self
                 .drawing
                 .editor

@@ -244,26 +244,31 @@ impl Keymap {
             Active::User(_) => BuiltIn::Drift,
         };
         let name = self.fresh_name();
+        let i = self.user.len();
         self.user.push(UserPreset {
             name,
             base,
             changes: BTreeMap::new(),
         });
-        self.active = Active::User(self.user.len() - 1);
-        self.user.last_mut().expect("just pushed")
+        self.active = Active::User(i);
+        &mut self.user[i]
     }
 
+    /// "My keys", or "My keys 2", 3, ...: the first name no preset has. One of the first
+    /// `user.len() + 1` is always free, so the loop ends.
     fn fresh_name(&self) -> String {
-        (1..)
-            .map(|n| {
-                if n == 1 {
-                    "My keys".to_owned()
-                } else {
-                    format!("My keys {n}")
-                }
-            })
-            .find(|name| self.user.iter().all(|p| &p.name != name))
-            .expect("a free name")
+        let mut n = 1;
+        loop {
+            let name = if n == 1 {
+                "My keys".to_owned()
+            } else {
+                format!("My keys {n}")
+            };
+            if self.user.iter().all(|p| p.name != name) {
+                return name;
+            }
+            n += 1;
+        }
     }
 
     /// Give `spec` exactly `keys`.

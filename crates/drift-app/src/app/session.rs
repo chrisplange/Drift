@@ -703,7 +703,9 @@ mod tests {
         );
         assert!(
             !a.slot
-                .write(stamp(1, "A.drift", true), || unreachable!())
+                .write(stamp(1, "A.drift", true), || panic!(
+                    "an unchanged session is drawn again"
+                ))
                 .unwrap()
         );
         assert!(

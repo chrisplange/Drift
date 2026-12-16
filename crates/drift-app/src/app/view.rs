@@ -236,6 +236,7 @@ impl DriftApp {
             }
             pointer.hold(self.drawing.view.pointer);
             pointer.line_up = self.smart_guides.objects_on();
+            pointer.keep_direction = self.smart_guides.points_on();
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
             self.tool.refine_pointer(&mut pointer);
@@ -2277,6 +2278,11 @@ impl DriftApp {
                 Some(relation) => format!("Intersection \u{b7} {relation}"),
                 None => "Intersection".to_owned(),
             });
+        } else if let Some(name) = p.line_guide_name()
+            && p.guide
+                .is_some_and(|g| self.tool.reached_guide(&self.drawing.editor, &g))
+        {
+            info.snap = Some(name.to_owned());
         } else if let Some((at, None)) = self.snap_mark() {
             // A guide took the point off the grid: the marker is where the click lands.
             overlay::landing_marker(painter, map, at, colors.snap);
@@ -2510,6 +2516,13 @@ impl DriftApp {
             {
                 for from in guide.from.iter().flatten() {
                     crate::overlay::dashed(painter, &[map.to_screen(*from), at], stroke, 4.0, 3.0);
+                }
+                // The direction a line pulled by its end keeps: on to the edge of the view.
+                // (Drawn from there, so its dashes stay put as the end moves.)
+                if let Some([from, _]) = p.along
+                    && let Some(edge) = overlay::edge_along(map.rect, map.to_screen(from), at)
+                {
+                    crate::overlay::dashed(painter, &[edge, at], stroke, 4.0, 3.0);
                 }
                 // From the objects what moves lines up with, to it.
                 for with in p.objects.iter().flatten() {

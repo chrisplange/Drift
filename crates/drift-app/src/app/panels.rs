@@ -17,6 +17,8 @@ use crate::*;
 pub(crate) struct PickMemo {
     key: Option<PickKey>,
     relations: Option<Vec<&'static str>>,
+    /// Whether they can be lined up with the one picked last, and which that was.
+    aligns: Option<(Option<drift_core::EntityId>, bool)>,
     constraints: Option<Vec<drift_core::ConstraintId>>,
     summary: Option<String>,
     curve_layers: Option<CurveLayers>,
@@ -39,6 +41,19 @@ struct PickKey {
 type CurveLayers = Option<(drift_core::LayerId, bool)>;
 
 impl PickMemo {
+    /// Whether what `ed` has picked can be lined up with the line picked last.
+    pub(crate) fn aligns(&mut self, ed: &Editor) -> bool {
+        let (last, memo) = (ed.active(), self.for_picks(ed));
+        match memo.aligns {
+            Some((of, aligns)) if of == last => aligns,
+            _ => {
+                let aligns = ed.picked_to_align().is_some();
+                memo.aligns = Some((last, aligns));
+                aligns
+            }
+        }
+    }
+
     /// Itself for `ed`'s picks and make-up: emptied if either changed. (Compared where they
     /// are: copying tens of thousands of picks every frame would cost what it saves.)
     fn for_picks(&mut self, ed: &Editor) -> &mut Self {

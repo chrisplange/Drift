@@ -81,7 +81,9 @@ fn turned(on: &Edge, e: &Edge) -> f64 {
 }
 
 /// Everything of the drawing that an alignment could change.
-fn state(ed: &Editor) -> (Vec<(EntityId, DVec2)>, Vec<(InstanceId, Instance)>, usize) {
+type State = (Vec<(EntityId, DVec2)>, Vec<(InstanceId, Instance)>, usize);
+
+fn state(ed: &Editor) -> State {
     (
         ed.doc
             .iter()
@@ -118,7 +120,10 @@ fn flush_is_exact_for_each_kind() {
             "line" => vec![line(&mut ed, v(20.0, 60.0), v(45.0, 52.0))],
             "hexagon" => {
                 let at: Vec<DVec2> = (0..6)
-                    .map(|k| v(40.0, 90.0) + DVec2::from_angle(f64::from(k) * 1.047_197_55) * 12.0)
+                    .map(|k| {
+                        v(40.0, 90.0)
+                            + DVec2::from_angle(f64::from(k) * std::f64::consts::FRAC_PI_3) * 12.0
+                    })
                     .collect();
                 ring(&mut ed, &at, false)
             }

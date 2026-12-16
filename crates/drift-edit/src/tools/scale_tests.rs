@@ -415,17 +415,18 @@ fn what_is_placed_is_what_was_shown_when_constraints_stop_it() {
     assert!(ed.out.notice.is_some(), "it says why");
 }
 
-/// By reference the new length is measured from the reference's first point, not from the
-/// base: picking the second end changes nothing (the pointer is on it, at 100%), and the
-/// pointer then stretches that end out to where the length should reach (#719).
+/// By reference the end picked second is the grip: picking it changes nothing (100%), and the
+/// pointer then drags it out from the base, as a handle is dragged, however short the
+/// reference is (#719).
 #[test]
-fn by_reference_starts_at_100_percent_and_stretches_the_far_end() {
+fn by_reference_the_end_picked_is_dragged_from_100_percent() {
     let mut ed = Editor::default();
     let (c, _) = rectangle(&mut ed);
-    // The base is the middle of the box, (5, 3): away from both ends of the reference.
+    let base = v(5.0, 3.0);
     let mut sel = start(&mut ed, v(30.0, 30.0));
     assert!(sel.key(ToolKey::R, None, &mut ed));
-    let (a, b) = (v(0.0, 0.0), v(10.0, 0.0));
+    // A short reference: 1 long, its second end at the box's lower right corner.
+    let (a, b) = (v(9.0, 0.0), v(10.0, 0.0));
     sel.handle(Input::Click(at(a), Modifiers::default()), &mut ed);
     sel.handle(Input::Hover(at(b)), &mut ed);
     sel.handle(Input::Click(at(b), Modifiers::default()), &mut ed);
@@ -433,11 +434,6 @@ fn by_reference_starts_at_100_percent_and_stretches_the_far_end() {
         close(placed(&ed, &c).1, v(10.0, 6.0)) && close(placed(&ed, &c).0, v(0.0, 0.0)),
         "no jump when the second end is picked: {:?}",
         placed(&ed, &c)
-    );
-    assert!(
-        matches!(sel.overlay(), Some(Overlay::Scale { factor: Some(f), .. }) if f == 1.0),
-        "{:?}",
-        sel.overlay()
     );
     // Not moving, or moving a hair: still 100%.
     for p in [b, b + v(0.05, 0.0)] {
@@ -447,29 +443,31 @@ fn by_reference_starts_at_100_percent_and_stretches_the_far_end() {
             "still 100% at {p:?}"
         );
     }
-    assert!(sel.hint().contains("far end"), "{}", sel.hint());
-    // 1.5 times as far from the first end as the second was: 150%, about the base.
-    let out = v(15.0, 0.0);
+    assert!(sel.hint().contains("Drag the end"), "{}", sel.hint());
+    // Dragged out half as far again from the base: 150% (not 15 times the short reference).
+    let out = base + (b - base) * 1.5;
     sel.handle(Input::Hover(at(out)), &mut ed);
-    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)), "150%");
     assert!(
-        close(placed(&ed, &c).0, v(5.0 - 7.5, 3.0 - 4.5)),
+        close(placed(&ed, &c).1, v(15.0, 9.0)),
+        "{:?}",
+        placed(&ed, &c)
+    );
+    assert!(
+        close(placed(&ed, &c).0, base - v(7.5, 4.5)),
         "the base stays put: {:?}",
         placed(&ed, &c)
     );
     let shown = sel.measurement(&at(out)).unwrap();
     assert!(shown.contains("150%") && shown.contains('→'), "{shown}");
-    // The line shown is the length being set: from the first end to the pointer.
+    // The reference shown at the length it comes to (1.5), where it goes.
     assert!(
         matches!(sel.overlay(), Some(Overlay::Scale { reference: Some((from, to)), .. })
-            if close(from, a) && close(to, out)),
+            if close(from, base + (a - base) * 1.5) && close(to, out)),
         "{:?}",
         sel.overlay()
     );
-    // Any way from the first end counts, in as well as out.
-    sel.handle(Input::Hover(at(v(0.0, -15.0))), &mut ed);
-    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)));
-    sel.handle(Input::Hover(at(v(5.0, 0.0))), &mut ed);
+    // In towards the base shrinks: half way, 50%.
+    sel.handle(Input::Hover(at(base + (b - base) * 0.5)), &mut ed);
     assert!(close(placed(&ed, &c).1, v(5.0, 3.0)), "half: 50%");
     // A click places it.
     sel.handle(Input::Hover(at(out)), &mut ed);
@@ -501,10 +499,10 @@ fn by_reference_a_typed_length_is_over_the_known_one_about_the_base() {
     );
 }
 
-/// B after a reference: the new base stays put, and the pointer still sets the new length
-/// from the reference's first point.
+/// B after a reference: the new base stays put; from it, 100% is where the pointer first
+/// moves out to (no jump), and a typed length is still the reference's new length.
 #[test]
-fn a_new_base_after_a_reference_still_measures_from_its_first_end() {
+fn a_new_base_after_a_reference_starts_again_from_100_percent() {
     let mut ed = Editor::default();
     let (c, _) = rectangle(&mut ed);
     let mut sel = start(&mut ed, v(30.0, 30.0));
@@ -526,16 +524,23 @@ fn a_new_base_after_a_reference_still_measures_from_its_first_end() {
         sel.overlay()
     );
     sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
-    assert!(close(placed(&ed, &c).1, v(10.0, 6.0)), "nothing yet");
-    // 9 from the reference's first end: 150%, the lower left corner staying put.
+    // Out to (10, 9): 100% there, nothing jumps; twice as far, 200%.
     sel.handle(Input::Hover(at(v(10.0, 9.0))), &mut ed);
+    assert!(
+        close(placed(&ed, &c).1, v(10.0, 6.0)),
+        "{:?}",
+        placed(&ed, &c)
+    );
+    sel.handle(Input::Hover(at(v(20.0, 18.0))), &mut ed);
     let (lo, size) = placed(&ed, &c);
     assert!(close(lo, v(0.0, 0.0)), "{lo:?}");
-    assert!(close(size, v(15.0, 9.0)), "{size:?}");
-    sel.handle(
-        Input::Click(at(v(10.0, 9.0)), Modifiers::default()),
-        &mut ed,
-    );
+    assert!(close(size, v(20.0, 12.0)), "{size:?}");
+    // Typed: the side becomes 9 (150%), about the new base.
+    typed(&mut sel, &mut ed, 9.0);
     assert!(!sel.is_busy());
-    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)));
+    let (lo, size) = placed(&ed, &c);
+    assert!(
+        close(lo, v(0.0, 0.0)) && close(size, v(15.0, 9.0)),
+        "{size:?}"
+    );
 }

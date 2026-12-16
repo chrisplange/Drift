@@ -91,10 +91,11 @@ impl Sizing {
     pub(super) fn track(&mut self, p: &Pointer) {
         self.dims = p.alt;
         self.pointer = p.exact_snap().map_or(p.raw, |s| s.at);
-        let (from, over) = match (self.reference, self.reach) {
-            (Reference::Picked(a, b), _) => (a, a.distance(b)),
-            (_, Some(reach)) => (self.base, reach),
-            (_, None) => {
+        // (By reference too: the reference's second end is the grip, as if it were dragged,
+        // 100% when it was picked; the known length only sets what a typed length means.)
+        let (from, over) = match self.reach {
+            Some(reach) => (self.base, reach),
+            None => {
                 self.reach = self.reach_from(self.pointer, p.tolerance);
                 return;
             }
@@ -283,7 +284,11 @@ impl SelectTool {
                             sizing.reference = Reference::Picked(a, at);
                             sizing.pointer = at;
                             sizing.typed = None;
-                            sizing.track(&p);
+                            // The end just picked is the grip: 100% here, and it follows
+                            // the pointer out from the base (or, on the base, 100% is
+                            // where the pointer first moves out to).
+                            sizing.factor = 1.0;
+                            sizing.reach = sizing.reach_from(at, p.tolerance);
                             sizing.apply(ed);
                         }
                         Reference::Second(_) => {}
@@ -335,8 +340,12 @@ impl SelectTool {
             pointer: sizing.pointer,
             reference: match sizing.reference {
                 Reference::Second(a) => Some((a, sizing.pointer)),
-                // (The length being set: from the reference's first point to the pointer.)
-                Reference::Picked(a, _) if !sizing.picking_base => Some((a, sizing.pointer)),
+                // (The reference as it is scaled: the length it comes to.)
+                Reference::Picked(a, b) if !sizing.picking_base => {
+                    let f = sizing.current();
+                    let to = |q: DVec2| sizing.base + (q - sizing.base) * f;
+                    Some((to(a), to(b)))
+                }
                 Reference::Picked(a, b) => Some((a, b)),
                 _ => None,
             },
@@ -399,9 +408,9 @@ impl SelectTool {
                     "Click the other end of the length you know · Esc: cancel".into()
                 }
                 Reference::Picked(..) => {
-                    "Stretch the length's far end to where it should reach, or type the \
-                     length it should be · click / Enter to place · B: base · \
-                     Alt: dimensions too · Esc: cancel"
+                    "Drag the end you picked to where it should reach (out from the base \
+                     grows), or type the length it should be · click / Enter to place · \
+                     B: base · Alt: dimensions too · Esc: cancel"
                         .into()
                 }
                 Reference::None => {

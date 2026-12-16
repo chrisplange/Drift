@@ -628,12 +628,14 @@ pub fn scale_guide(
     painter.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], stroke);
     painter.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], stroke);
     if let Some((a, b)) = reference {
-        // (By reference the length is measured along this line, not from the base.)
+        // (The reference: being picked, or the length it comes to as it scales.)
         let (a, b) = (map.to_screen(a), map.to_screen(b));
         painter.line_segment([a, b], stroke);
         painter.circle_filled(a, 2.5, colors.snap);
         painter.circle_filled(b, 2.5, colors.snap);
-        return;
+        if factor.is_none() {
+            return;
+        }
     }
     let p = map.to_screen(pointer);
     if factor.is_some() {

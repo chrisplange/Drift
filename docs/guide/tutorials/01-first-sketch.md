@@ -157,7 +157,8 @@ horizontal.)
 
 With **Auto relations** on, the line keeps what you snapped to: a **Perpendicular** or
 **Tangent** relation, with its end kept on the curve. A line square onto a circle runs
-through its centre. Edit the drawing and it stays square or tangent.
+through its centre. Edit the drawing and it stays square or tangent. With it off, the guides
+still steer the line: the plain symbol and the guide's name show which one, and nothing is added.
 
 Real points (end points, centres) win over these snaps, and they win over midpoints,
 quadrants and points along a curve. Turn either off in the snap pie (below). The dashed guides

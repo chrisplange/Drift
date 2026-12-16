@@ -26,6 +26,16 @@ pub enum GuideKind {
     Parallel(EntityId),
 }
 
+/// The way a guide steers a segment, whether or not it leaves a relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steer {
+    Horizontal,
+    Vertical,
+    Perpendicular,
+    Tangent,
+    Parallel,
+}
+
 /// An inference: the adjusted position and the points the dotted guide lines run from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Guide {
@@ -236,6 +246,35 @@ impl Pointer {
         self.held_meeting = last
             .filter(|l| l.on_crossing() || l.crosses_curve)
             .and_then(|l| l.snap);
+    }
+
+    /// The way the guide the pointer is on steers the segment being drawn.
+    pub fn steered(&self) -> Option<Steer> {
+        let guide = self.guide?;
+        match guide.kind {
+            GuideKind::Horizontal => return Some(Steer::Horizontal),
+            GuideKind::Vertical => return Some(Steer::Vertical),
+            GuideKind::Perpendicular(_) => return Some(Steer::Perpendicular),
+            GuideKind::Tangent(_) => return Some(Steer::Tangent),
+            GuideKind::Parallel(_) => return Some(Steer::Parallel),
+            GuideKind::Aligned => return None,
+            GuideKind::Direction => {}
+        }
+        // By a line that takes no relation (a block's, an underlay's, a wall's face).
+        let from = guide.from[0]?;
+        let u = (guide.at - from).try_normalize()?;
+        let marked = self.lines.iter().flatten().filter(|l| l.entity.is_none());
+        marked.into_iter().find_map(|l| {
+            let w = (l.b - l.a).try_normalize()?;
+            let beside = w.perp_dot(from - l.a).abs() > self.tolerance * 1e-3;
+            if u.dot(w).abs() <= 1e-9 {
+                Some(Steer::Perpendicular)
+            } else if beside && u.perp_dot(w).abs() <= 1e-9 {
+                Some(Steer::Parallel)
+            } else {
+                None
+            }
+        })
     }
 
     /// What to call a guide along a line's own direction, if the pointer is on one: past the

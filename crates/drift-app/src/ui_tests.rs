@@ -10292,6 +10292,24 @@ fn the_square_direction_goes_off_with_smart_guides() {
         on.guide.unwrap().kind,
         GuideKind::Perpendicular(_)
     ));
+    // With automatic relations off it still says which direction it keeps.
+    assert_eq!(
+        h.state().steered_only(&on),
+        None,
+        "the relation's badge says it"
+    );
+    save_png("drift_ui_square_relation.png", &mut h);
+    h.state_mut().drawing.editor.prefs.auto_relations = false;
+    h.run();
+    let off = h.state().drawing.view.pointer.unwrap();
+    assert_eq!(h.state().steered_only(&off), Some("Perpendicular"));
+    save_png("drift_ui_square_only.png", &mut h);
+    h.state_mut().drawing.editor.prefs.auto_relations = true;
+    let mut at = |p: DVec2| {
+        h.hover_at(screen(&h, p));
+        h.run();
+        h.state().drawing.view.pointer.unwrap()
+    };
     let foot = DVec2::new(40.2, -39.8);
     let square = |p: drift_edit::editor::Pointer| {
         p.snap

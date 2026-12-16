@@ -9938,6 +9938,38 @@ fn a_line_drawn_near_square_to_a_marked_one_comes_out_square() {
     }
 }
 
+/// A marked line that takes no relation (a block's) still says which way it steers.
+#[test]
+fn a_line_without_an_entity_says_how_it_steers() {
+    use crate::editor::Steer;
+    let (mut ed, _) = loose_lines(&[]);
+    let steer = |ed: &Editor, tool: &LineTool, at| {
+        let mut p = Pointer::new(at, TOL);
+        p.lines[0] = Some(crate::guides::LineSource {
+            a: v(0.0, 0.0),
+            b: v(10.0, 20.0),
+            entity: None,
+        });
+        crate::guides::decide(&mut p, tool, ed, None);
+        (p.steered(), p.line_guide_name())
+    };
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(50.0, 0.0));
+    assert_eq!(
+        steer(&ed, &tool, v(70.1, -9.9)).0,
+        Some(Steer::Perpendicular)
+    );
+    assert_eq!(steer(&ed, &tool, v(60.2, 19.9)).0, Some(Steer::Parallel));
+    tool.finish();
+    // On from its end: along it is its extension, not parallel to it.
+    click(&mut ed, &mut tool, v(10.0, 20.0));
+    assert_eq!(steer(&ed, &tool, v(20.1, 39.9)), (None, Some("Extension")));
+    assert_eq!(
+        steer(&ed, &tool, v(30.1, 10.1)).0,
+        Some(Steer::Perpendicular)
+    );
+}
+
 /// With automatic relations off the guides still steer, and leave nothing behind.
 #[test]
 fn without_auto_relations_the_guides_only_place_points() {

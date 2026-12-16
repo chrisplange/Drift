@@ -237,6 +237,51 @@ fn right_click_and_esc_let_go_then_leave() {
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
 }
 
+/// What was picked stays lit in the tool, the whole of what a click would move lights up, and
+/// so does the whole of what it lines up with, as the one that stays.
+#[test]
+fn what_moves_and_what_stays_are_lit() {
+    use drift_core::Emphasis;
+    let Some(mut h) = harness() else { return };
+    let places = [(v(60.0, 85.0), 20.0), (v(150.0, 95.0), -15.0)];
+    let (_, boxes) = room(&mut h, &places);
+    let lit = |h: &Harness<'_, DriftApp>, how: Emphasis, ids: &[EntityId]| {
+        let ed = &h.state().drawing.editor;
+        let items = h.state().tool.editor_preview(ed);
+        ids.iter().all(|id| {
+            let shape = ed.doc.shape(*id).unwrap();
+            items.iter().any(|i| i.emphasis == how && i.shape == shape)
+        })
+    };
+    let (chair, table) = (&boxes[0], &boxes[1]);
+    h.state_mut().drawing.editor.selection = chair.iter().copied().collect();
+    h.run();
+    start(&mut h);
+    hover(&mut h, v(110.0, 120.0));
+    assert!(lit(&h, Emphasis::Selected, chair), "still lit");
+    save_png("drift_align_lit_picked.png", &mut h);
+    let at = along(&h, table[0]);
+    hover(&mut h, at);
+    assert!(lit(&h, Emphasis::Hovered, table), "what would stay");
+    assert!(lit(&h, Emphasis::Active, &table[..1]), "by this edge");
+    click_line(&mut h, table[0]);
+    hover(&mut h, v(110.0, 120.0));
+    assert!(lit(&h, Emphasis::Hovered, table) && lit(&h, Emphasis::Selected, chair));
+    save_png("drift_align_lit_stays.png", &mut h);
+    let at = along(&h, chair[2]);
+    hover(&mut h, at);
+    save_png("drift_align_lit_both.png", &mut h);
+    click_line(&mut h, chair[2]);
+    assert!(lit(&h, Emphasis::Selected, chair), "where it went");
+    // One that wasn't picked lights up as it is pointed at.
+    h.key_press(Key::Escape);
+    h.run();
+    click_line(&mut h, chair[0]);
+    let at = along(&h, table[1]);
+    hover(&mut h, at);
+    assert!(lit(&h, Emphasis::Selected, table) && lit(&h, Emphasis::Hovered, chair));
+}
+
 #[test]
 fn starting_clears_the_pick() {
     let Some(mut h) = harness() else { return };

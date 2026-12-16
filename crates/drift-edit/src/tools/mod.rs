@@ -593,6 +593,12 @@ pub trait Tool {
         None
     }
 
+    /// The centroid of what is being moved, turned or scaled, while its base point is picked:
+    /// a place to snap to that nothing is drawn at.
+    fn own_centre(&self) -> Option<DVec2> {
+        None
+    }
+
     /// Whether the pointer should snap right now.
     fn wants_snap(&self) -> bool {
         true

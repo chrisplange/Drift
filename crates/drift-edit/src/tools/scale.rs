@@ -313,6 +313,7 @@ impl SelectTool {
                 sizing.picking_base = true;
                 sizing.typed = None;
                 sizing.apply(ed);
+                self.centre = ed.picked_centre(&sizing.frame.ids, None);
             }
             ToolKey::R if !sizing.picking_base => {
                 sizing.reference = Reference::First;
@@ -387,7 +388,8 @@ impl SelectTool {
     pub(super) fn sizing_hint(&self) -> Option<String> {
         let sizing = self.sizing.as_ref()?;
         Some(if sizing.picking_base {
-            "Click the base point: it stays put (snaps to points) · Esc: cancel".into()
+            "Click the base point: it stays put (snaps to points and the centroid) · Esc: cancel"
+                .into()
         } else {
             match sizing.reference {
                 Reference::First => {

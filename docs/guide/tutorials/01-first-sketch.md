@@ -105,7 +105,8 @@ meets a curve, another guide or an angle step, the point goes exactly there.
 **Rest on a line** a little longer and it lights up: a guide, its **Extension**, then runs on
 past its ends, at whatever angle it has. Mark two lines and the guides show where they would
 meet, even if they don't reach. While drawing beside a marked line, the new one snaps
-**Parallel** to it. The extension adds no relation; Parallel does. Up to three lines are
+**Parallel** to it, or **Perpendicular**: square to it, from anywhere. The extension adds no
+relation; Parallel and Perpendicular do. Up to three lines are
 marked; rest on one again to drop it. Where two drawn lines cross, the crossing is a snap of
 its own, with nothing to mark. A ringed **X** and the label **Intersection** show that the
 point is exactly where two lines or guides meet.
@@ -156,11 +157,12 @@ horizontal.)
 
 With **Auto relations** on, the line keeps what you snapped to: a **Perpendicular** or
 **Tangent** relation, with its end kept on the curve. A line square onto a circle runs
-through its centre. Edit the drawing and it stays square or tangent.
+through its centre. Edit the drawing and it stays square or tangent. With it off, the guides
+still steer the line: the plain symbol and the guide's name show which one, and nothing is added.
 
 Real points (end points, centres) win over these snaps, and they win over midpoints,
-quadrants and points along a curve. Turn them off with **Perpendicular & tangent** in the
-status bar, next to the grid snap.
+quadrants and points along a curve. Turn either off in the snap pie (below). The dashed guides
+are smart guides, and go off with those.
 
 ### Turning snaps on and off
 
@@ -172,12 +174,10 @@ Tap Shift+S and the ring stays open: click kinds, or press the letter shown on e
 turn off stay off, in every drawing and the next time you start Drift, until you turn them on
 again.
 
-**Perpendicular** and **Tangent** are the two halves of the **Perpendicular & tangent**
-switch: turn both off in the pie and the switch goes off, with its guides; turn one on while
-the switch is off and it comes on for that one alone. Turning the switch on in the status bar
-brings back both.
+**Object snaps**, in the canvas's right-click menu and the command palette, turns every kind
+but the grid's off at once, and back on as they were.
 
-**Angle snap**, in the status bar beside **Perpendicular & tangent**, makes lines turn in
+**Angle snap**, in the status bar beside **Snap to grid**, makes lines turn in
 steps: every 1°, 5°, 15° or 45° (it's also in **Edit → Preferences… → Drawing aids**).
 
 ### Place freely with Alt

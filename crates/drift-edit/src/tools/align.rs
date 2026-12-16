@@ -12,12 +12,19 @@ struct Hover {
     asked: (Option<Edge>, Ask, u64),
     /// Lining it up with the reference (none while the reference is being picked).
     plan: Option<Result<Plan, Refusal>>,
+    /// All of the thing it is part of: what would move, or stay.
+    whole: Vec<Shape>,
 }
 
 #[derive(Default)]
 pub struct AlignTool {
     started: bool,
     reference: Option<Edge>,
+    /// The whole of what the reference is part of, at the drawing's revision.
+    stays: (u64, Vec<Shape>),
+    /// What was picked when the tool began, still lit: it is what one means to move.
+    picked: Vec<EntityId>,
+    picked_copies: Vec<drift_core::InstanceId>,
     ask: Ask,
     /// The edges under the pointer, and which of them Tab has stepped to.
     under: Vec<Edge>,
@@ -32,6 +39,11 @@ impl AlignTool {
     fn look(&mut self, p: &Pointer, ed: &mut Editor) {
         // (An edge picked as the reference goes with an undo, or an edit, of what it is on.)
         self.reference = self.reference.and_then(|r| ed.edge_now(&r));
+        if let Some(r) = &self.reference
+            && self.stays.0 != ed.doc.revision()
+        {
+            self.stays = (ed.doc.revision(), ed.whole_of(r, false));
+        }
         let mut under = ed.edges_at(p.raw, p.tolerance);
         if let Some(r) = &self.reference {
             under.retain(|e| !ed.same_thing(r, e));
@@ -56,7 +68,13 @@ impl AlignTool {
             return;
         }
         let plan = self.reference.map(|r| ed.plan_align(&r, &edge, self.ask));
-        self.hover = Some(Hover { edge, asked, plan });
+        let whole = ed.whole_of(&edge, self.reference.is_some() && self.ask.side);
+        self.hover = Some(Hover {
+            edge,
+            asked,
+            plan,
+            whole,
+        });
     }
 
     fn click(&mut self, ed: &mut Editor) {
@@ -69,6 +87,7 @@ impl AlignTool {
         };
         let Some(reference) = self.reference else {
             self.reference = Some(edge);
+            self.stays = (ed.doc.revision(), ed.whole_of(&edge, false));
             self.hover = None;
             return;
         };
@@ -118,8 +137,14 @@ impl Tool for AlignTool {
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         if !self.started {
-            // What was picked doesn't change what moves.
+            // What was picked doesn't change what moves, but stays lit.
             self.started = true;
+            self.picked = match ed.selected_fill_curves() {
+                Some((ids, _)) if ed.selection.is_empty() => ids,
+                _ => ed.selection.iter().copied().collect(),
+            };
+            self.picked.extend(ed.selected_midpoints.iter().copied());
+            self.picked_copies = ed.selected_instances.iter().copied().collect();
             super::select::clear_all_picks(ed);
         }
         ed.hovered = None;
@@ -177,14 +202,45 @@ impl Tool for AlignTool {
 
     fn editor_preview(&self, ed: &Editor) -> Vec<SketchItem> {
         let line = |e: &Edge| Shape::Line { a: e.a, b: e.b };
+        let lit = |shape: Shape, how: Emphasis| SketchItem::new(shape).with_emphasis(how);
+        // What was picked, and what would move, look picked. Of what stays, the edge is lit as
+        // the active one of several picked is, which a relation between them keeps where it
+        // is, and the rest lightly, so it shows which edge it is.
         let mut items: Vec<SketchItem> = self
-            .held
+            .picked
             .iter()
             .filter_map(|id| ed.doc.shape(*id))
-            .map(|s| SketchItem::new(s).with_emphasis(Emphasis::Remove))
+            .chain(
+                self.picked_copies
+                    .iter()
+                    .flat_map(|id| ed.doc.instance_items(*id).into_iter().map(|i| i.shape)),
+            )
+            .filter(|s| !matches!(s, Shape::Point(_)))
+            .map(|s| lit(s, Emphasis::Selected))
             .collect();
         if let Some(h) = &self.hover {
-            items.push(SketchItem::new(line(&h.edge)).with_emphasis(Emphasis::Hovered));
+            let how = match (&self.reference, &h.plan) {
+                (None, _) => Some(Emphasis::Hovered),
+                (_, Some(Ok(_))) => Some(Emphasis::Selected),
+                // (Refused: nothing would move.)
+                _ => None,
+            };
+            items.extend(
+                how.into_iter()
+                    .flat_map(|e| h.whole.iter().map(move |s| lit(*s, e))),
+            );
+        }
+        if self.reference.is_some() {
+            items.extend(self.stays.1.iter().map(|s| lit(*s, Emphasis::Hovered)));
+        }
+        let held = self.held.iter().filter_map(|id| ed.doc.shape(*id));
+        items.extend(held.map(|s| lit(s, Emphasis::Remove)));
+        if let Some(h) = &self.hover {
+            let how = match self.reference {
+                None => Emphasis::Active,
+                Some(_) => Emphasis::Hovered,
+            };
+            items.push(lit(line(&h.edge), how));
             if let Some(Ok(plan)) = &h.plan
                 && !plan.is_still()
             {

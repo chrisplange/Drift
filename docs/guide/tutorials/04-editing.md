@@ -124,6 +124,11 @@ Without an axis lock, type the X offset, Tab, then the Y offset. Press B to choo
 different base point first: click a point (it snaps), then move. Click or Enter places; Esc
 or a right-click cancels. Snapped and typed moves land exactly.
 
+The move starts from the point of the selection nearest the pointer: an end, a middle or, with
+several things picked or a group, their **Centroid**. While you choose a base point with B, the
+centroid is marked and snaps too, for R and S as well. It is the area's own centroid for one closed
+outline, and otherwise the middle of the box around everything picked.
+
 G moves a line picked by its midpoint too, from the midpoint.
 
 ### Moving a picked area or hatch
@@ -203,6 +208,9 @@ parallel to it, without adding a relation between them:
 1. Click the edge that stays. It is tagged **Stays**.
 2. Click each edge to line up with it. A ghost shows where it will land, and the label says what
    moves.
+
+What you had picked stays lit, and so does the whole of what a click would move. The edge
+that stays is lit in yellow, and the rest of its shape faintly.
 
 A block copy, a group or a closed shape moves whole, and keeps to its side of the line. **Side**
 in the tool's bar moves only the side you click, stretching the shape. **P** switches between

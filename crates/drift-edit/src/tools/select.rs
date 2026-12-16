@@ -466,6 +466,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// The centroid of what moves, turns or scales, found when a new base point is asked for.
+    pub(super) centre: Option<DVec2>,
     /// The lines ending at a point moved alone: each one's other end, with where that and the
     /// point were.
     own: Vec<(EntityId, [DVec2; 2])>,
@@ -551,9 +553,16 @@ impl SelectTool {
         let (ids, base) = match (&region, fill) {
             (Some(r), _) => (ed.region_curves(r), r.centroid),
             (None, Some((ids, centre))) => (ids, centre),
-            // Only copies of blocks: their insertion point is the base.
+            // Only copies of blocks: their insertion point is the base, or of several the
+            // nearest, their centroid among them.
             (None, None) if !picked_geometry && !instances.is_empty() => {
-                (Vec::new(), instances[0].1.at)
+                let centre = ed.picked_centre(&[], instances.iter().map(|(id, _)| *id));
+                let base = instances
+                    .iter()
+                    .map(|(_, i)| i.at)
+                    .chain(centre)
+                    .min_by(|a, b| a.distance(p.raw).total_cmp(&b.distance(p.raw)));
+                (Vec::new(), base.unwrap_or(p.raw))
             }
             // Only text and annotations: the first text's anchor (or note's label) is the base.
             (None, None) if !picked_geometry && !riders.is_empty() => {
@@ -1013,7 +1022,7 @@ impl Tool for SelectTool {
         }
         if let Some(spin) = &self.spin {
             return if spin.picking_pivot {
-                "Click the pivot (snaps to points) · Esc: cancel".into()
+                "Click the pivot (snaps to points and the centroid) · Esc: cancel".into()
             } else if spin.picking_reference {
                 "Click the reference: a point to turn from, e.g. along an edge (snaps) · \
                  Esc: cancel"
@@ -1054,7 +1063,7 @@ impl Tool for SelectTool {
                     (false, None) => format!("Moving selection · {lock} · Esc to cancel"),
                 }
             } else if grab.picking_base {
-                "Click the base point (snaps to points) · Esc: cancel".into()
+                "Click the base point (snaps to points and the centroid) · Esc: cancel".into()
             } else {
                 let lock = match grab.lock {
                     Some(axis) => format!("{axis:?} locked"),
@@ -1195,6 +1204,13 @@ impl Tool for SelectTool {
         // Moving, and rotating: a new pivot snaps to geometry and the grid; while turning,
         // a snap onto geometry gives an exact angle.
         self.grab.is_some() || self.spin.is_some() || self.sizing.is_some()
+    }
+
+    fn own_centre(&self) -> Option<DVec2> {
+        let picking = self.grab.as_ref().is_some_and(|g| g.picking_base)
+            || self.spin.as_ref().is_some_and(|s| s.picking_pivot)
+            || self.sizing.as_ref().is_some_and(|s| s.picking_base);
+        self.centre.filter(|_| picking)
     }
 
     fn snap_excludes(&self, ed: &Editor, id: EntityId) -> bool {
@@ -1622,7 +1638,12 @@ impl SelectTool {
             ed.selected_instances.insert(c);
         }
         let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+        // (Or by the centroid of all that is picked, if that is nearer.)
         let base = ed.doc.instance(c).map_or(p.raw, |i| i.at);
+        let base = ed
+            .picked_centre(&ids, ed.selected_instances.iter().copied())
+            .filter(|centre| centre.distance(p.raw) < base.distance(p.raw))
+            .unwrap_or(base);
         let grab = Grab::dragged_by_mouse(&ids, base, p.raw, None, ed);
         ed.doc.begin();
         self.grab = Some(grab);
@@ -1815,6 +1836,7 @@ impl SelectTool {
                 // Put the geometry back while the new base is picked.
                 grab.apply(DVec2::ZERO, ed);
                 grab.picking_base = true;
+                self.centre = ed.picked_centre(&grab.ids, grab.instances.iter().map(|(id, _)| *id));
                 true
             }
             // Swallow other modal keys during a grab.

@@ -64,7 +64,7 @@ pub use layers::PickedShapes;
 pub use layers::{LayerFlag, LayerMove, point_layers, point_on_layer, points_share_layer};
 pub use options::ConstraintOption;
 pub use outbox::{FilteredOut, Outbox};
-pub use pointer::{Anchor, Guide, GuideKind, Pointer};
+pub use pointer::{Anchor, Guide, GuideKind, Pointer, Steer};
 pub(crate) use regions::RegionsKey;
 pub(crate) use regions::interior_point;
 pub use regions::{RegionMotion, Regions};

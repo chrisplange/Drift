@@ -28,7 +28,6 @@ pub enum Glyph {
     /// Auto merge: two lines whose ends meet in one shared point.
     AutoMerge,
     /// Perpendicular and tangent snaps: a circle touched by a line, with a line square to it.
-    PerpTangent,
     /// Smart guides: a marked point, and the dashed guides level and plumb with it.
     SmartGuides,
     // Panels.
@@ -662,12 +661,6 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             for y in [9.5, 5.0] {
                 p.line((4.5, y), (4.5, y - 2.8));
             }
-        }
-        Glyph::PerpTangent => {
-            p.circle(8.0, 12.5, 5.0);
-            p.line((2.0, 7.5), (18.0, 7.5));
-            p.line((14.5, 7.5), (14.5, 2.0));
-            p.dot(8.0, 7.5, 1.6);
         }
         Glyph::Endpoints => {
             p.line((5.0, 14.0), (15.0, 6.0));

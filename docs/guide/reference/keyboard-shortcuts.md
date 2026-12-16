@@ -7,7 +7,7 @@ These are Drift's default keys. Change any of them in **Preferences → Input**:
 key to change it, + to add one, and pick a preset:
 
 - **Drift default**
-- **AutoCAD-style**: F3 snaps, F7 grid, F9 snap to grid, F11 smart guides, Ctrl+1 the
+- **AutoCAD-style**: F3 object snaps, F7 grid, F9 snap to grid, F11 smart guides, Ctrl+1 the
   Inspector, M move, E erase, T text.
 - **Illustrator-style**: V or A select, \ line, M rectangle, L ellipse, T text, O mirror,
   S scale, C split, K fill, Ctrl+0 zoom to fit, Ctrl+1 life size, Ctrl+Shift+' snap to grid,

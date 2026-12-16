@@ -636,8 +636,8 @@ pub struct DriftApp {
     /// What scrolling does over the canvas, and the gesture in progress.
     wheel: app::view::Wheel,
     grid_snap: bool,
-    /// Perpendicular and tangent snaps and guides while drawing lines.
-    perp_tangent_snap: bool,
+    /// The kinds of snap that were on when all object snaps were last turned off at once.
+    snaps_before: Option<drift_geom::SnapKinds>,
     smart_guides: app::smart_guides::SmartGuides,
     files: Files,
     pending: Option<Pending>,
@@ -922,7 +922,7 @@ impl DriftApp {
                 Default::default()
             },
             grid_snap: false,
-            perp_tangent_snap: true,
+            snaps_before: None,
             smart_guides: Default::default(),
             files,
             pending: None,

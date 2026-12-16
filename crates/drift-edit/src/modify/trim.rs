@@ -202,9 +202,44 @@ impl Editor {
         out
     }
 
+    /// The centroid of several picked things together: of the area, where the curves are one
+    /// closed outline, else the middle of their box (what Rotate and Scale turn and scale
+    /// about). None for one thing alone, which has a middle or centre of its own.
+    pub fn picked_centre(
+        &self,
+        ids: &[EntityId],
+        copies: impl IntoIterator<Item = drift_core::InstanceId>,
+    ) -> Option<DVec2> {
+        /// The most curves an outline is looked for among.
+        const OUTLINE: usize = 256;
+        let curves: Vec<Shape> = ids.iter().filter_map(|id| self.curve_shape(*id)).collect();
+        let mut things = curves.len();
+        let mut bounds = drift_core::Bounds::EMPTY;
+        for copy in copies {
+            things += 1;
+            bounds = bounds.union(self.instance_bounds(copy));
+        }
+        if things < 2 {
+            return None;
+        }
+        if things == curves.len() && things <= OUTLINE {
+            let areas = drift_geom::regions::regions_reusing(&curves, &[]);
+            if let [area] = &areas[..]
+                && area.outer.curves().len() == things
+            {
+                return Some(area.centroid);
+            }
+        }
+        for shape in &curves {
+            bounds = bounds.union(shape.bounds());
+        }
+        (!bounds.is_empty()).then(|| bounds.center())
+    }
+
     /// The base point for moving `ids`: a single point is its own base, a line its
-    /// midpoint, a circle or arc its centre; otherwise the candidate nearest `near`. With
-    /// `nearest` (mouse drags), always the candidate nearest where the geometry was grabbed.
+    /// midpoint, a circle or arc its centre; otherwise the candidate nearest `near`, the
+    /// centroid of all that is picked among them. With `nearest` (mouse drags), always the
+    /// candidate nearest where the geometry was grabbed.
     pub fn move_base(&self, ids: &[EntityId], near: DVec2, nearest: bool) -> DVec2 {
         if !nearest && let [id] = ids {
             match self.doc.shape(*id) {
@@ -221,6 +256,7 @@ impl Editor {
         }
         self.base_candidates(ids)
             .into_iter()
+            .chain(self.picked_centre(ids, self.selected_instances.iter().copied()))
             .min_by(|a, b| a.distance(near).total_cmp(&b.distance(near)))
             .unwrap_or(near)
     }

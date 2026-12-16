@@ -6713,7 +6713,7 @@ fn a_dimension_that_a_reshape_would_break_refuses_it() {
 /// A pointer as the canvas makes it with perpendicular and tangent snaps on.
 fn ptr_square(ed: &Editor, tool: &dyn Tool, at: DVec2) -> Pointer {
     let mut p = Pointer::new(at, TOL);
-    p.perp_tangent = true;
+    p.directions = true;
     p.snap = ed.index.snap(
         at,
         SnapOptions {
@@ -6858,24 +6858,9 @@ fn drawing_on_from_a_line_follows_a_square_guide() {
 
     // Turned off: no guide, the point goes where the pointer is.
     let mut p = Pointer::new(on_guide, TOL);
-    p.perp_tangent = false;
+    p.directions = false;
     tool.refine_pointer(&mut p);
     assert_eq!(p.guide, None);
-    // Drawing on from the second line: near the guide square to it, with Perpendicular alone
-    // turned off (the snap pie), no guide; with only Tangent off, the square guide.
-    let near = on_guide + dir.perp() * 10.0 + dir * 0.3;
-    let guide_with = |off: drift_geom::SnapKind| {
-        let mut p = Pointer::new(near, TOL);
-        p.perp_tangent = true;
-        p.guide_kinds = drift_geom::SnapKinds::ALL.with(off, false);
-        tool.refine_pointer(&mut p);
-        p.guide.map(|g| g.kind)
-    };
-    assert_eq!(
-        guide_with(drift_geom::SnapKind::Tangent),
-        Some(GuideKind::Perpendicular(second))
-    );
-    assert_eq!(guide_with(drift_geom::SnapKind::Perpendicular), None);
 }
 
 #[test]
@@ -9969,6 +9954,84 @@ fn a_line_beside_a_marked_one_comes_out_parallel() {
     assert_eq!(ed.doc.shape(ids[0]).unwrap().bounds().max, v(10.0, 20.0));
 }
 
+/// Square to a line rested on, from anywhere beside it and from a place along it.
+#[test]
+fn a_line_drawn_near_square_to_a_marked_one_comes_out_square() {
+    for from in [v(50.0, 0.0), v(5.0, 10.0)] {
+        let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0))]);
+        let mut tool = LineTool::default();
+        click(&mut ed, &mut tool, from);
+        let near = from + v(20.1, -9.9);
+        // Not marked: nothing.
+        assert_eq!(beside_lines(&ed, &tool, near, &[]).guide, None);
+        let p = beside_lines(&ed, &tool, near, &ids);
+        assert_eq!(p.auto_relation(), Some(GuideKind::Perpendicular(ids[0])));
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let (line, a, b) = newest_line(&ed);
+        assert!((b - a).normalize().dot(v(1.0, 2.0)).abs() < 1e-9);
+        assert!(constraints(&ed).contains(&Constraint::Perpendicular { a: line, b: ids[0] }));
+        assert_eq!(ed.doc.shape(ids[0]).unwrap().bounds().max, v(10.0, 20.0));
+    }
+}
+
+/// A marked line that takes no relation (a block's) still says which way it steers.
+#[test]
+fn a_line_without_an_entity_says_how_it_steers() {
+    use crate::editor::Steer;
+    let (mut ed, _) = loose_lines(&[]);
+    let steer = |ed: &Editor, tool: &LineTool, at| {
+        let mut p = Pointer::new(at, TOL);
+        p.lines[0] = Some(crate::guides::LineSource {
+            a: v(0.0, 0.0),
+            b: v(10.0, 20.0),
+            entity: None,
+        });
+        crate::guides::decide(&mut p, tool, ed, None);
+        (p.steered(), p.line_guide_name())
+    };
+    let mut tool = LineTool::default();
+    click(&mut ed, &mut tool, v(50.0, 0.0));
+    assert_eq!(
+        steer(&ed, &tool, v(70.1, -9.9)).0,
+        Some(Steer::Perpendicular)
+    );
+    assert_eq!(steer(&ed, &tool, v(60.2, 19.9)).0, Some(Steer::Parallel));
+    tool.finish();
+    // On from its end: along it is its extension, not parallel to it.
+    click(&mut ed, &mut tool, v(10.0, 20.0));
+    assert_eq!(steer(&ed, &tool, v(20.1, 39.9)), (None, Some("Extension")));
+    assert_eq!(
+        steer(&ed, &tool, v(30.1, 10.1)).0,
+        Some(Steer::Perpendicular)
+    );
+}
+
+/// With automatic relations off the guides still steer, and leave nothing behind.
+#[test]
+fn without_auto_relations_the_guides_only_place_points() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0))]);
+    ed.prefs.auto_relations = false;
+    // Square to the marked line, along it, then square to the line drawn on from.
+    for (from, to) in [
+        (v(50.0, 0.0), v(70.1, -9.9)),
+        (v(50.0, 50.0), v(60.2, 69.9)),
+    ] {
+        let mut tool = LineTool::default();
+        click(&mut ed, &mut tool, from);
+        let mut p = beside_lines(&ed, &tool, to, &ids);
+        p.relations = false;
+        assert!(p.guide.is_some());
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let (_, a, b) = newest_line(&ed);
+        let on = b + (b - a).perp() + v(0.1, 0.0);
+        let mut p = ptr_square(&ed, &tool, on);
+        p.relations = false;
+        assert!(matches!(p.guide.unwrap().kind, GuideKind::Perpendicular(_)));
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    }
+    assert!(constraints(&ed).is_empty(), "{:?}", constraints(&ed));
+}
+
 /// What is moved lines its base point up with a line extended.
 #[test]
 fn a_move_lands_on_a_line_extended() {
@@ -10024,6 +10087,76 @@ fn intersections_are_marked_however_they_come_about() {
     assert!(at(&tool, &ed, v(12.1, 12.1), &[]), "level onto a line");
     assert!(!at(&tool, &ed, v(-10.0, 12.1), &[]), "only level");
 }
+
+/// A line's own end or middle is never an intersection, however near the pointer passes it,
+/// though the guides from it and from the others cross the line right there.
+#[test]
+fn a_lines_own_points_are_never_intersections() {
+    let sets: [&[(DVec2, DVec2)]; 4] = [
+        &[(v(0.0, 0.0), v(60.0, 0.0))],
+        &[(v(0.0, 0.0), v(50.0, 41.0))],
+        // A corner, and a side level with the other's end.
+        &[(v(0.0, 0.0), v(60.0, 0.0)), (v(60.0, 0.0), v(60.0, 40.0))],
+        &[(v(0.0, 0.0), v(40.0, 30.0)), (v(90.0, 30.0), v(130.0, 0.0))],
+    ];
+    let mut wrong = std::collections::BTreeMap::<String, usize>::new();
+    for (k, set) in sets.iter().enumerate() {
+        let (mut ed, ids) = loose_lines(set);
+        let spots: Vec<DVec2> = set
+            .iter()
+            .flat_map(|&(a, b)| [a, b, (a + b) / 2.0])
+            .collect();
+        for from in [None, Some(v(-40.0, 0.0)), Some(v(-35.0, 77.0))] {
+            let mut tool = LineTool::default();
+            if let Some(from) = from {
+                click(&mut ed, &mut tool, from);
+            }
+            for marked in [&spots[..], &spots[..1], &spots[2..3], &[]] {
+                for (i, spot) in spots.iter().enumerate() {
+                    let mut last = None;
+                    // In and out again round it, as a hand does.
+                    for n in 0..600 {
+                        let t = f64::from(n) * 0.11;
+                        let at = *spot + DVec2::from_angle(t) * TOL * 3.0 * (0.23 * t).sin().abs();
+                        let mut p = Pointer::new(at, TOL);
+                        p.directions = true;
+                        let options = SnapOptions {
+                            tolerance: TOL,
+                            grid: None,
+                            from: tool.snap_from(),
+                        };
+                        p.snap = ed.snap_excluding(at, options, |_| false, |_| false);
+                        for (slot, q) in p.sources.iter_mut().zip(marked) {
+                            *slot = Some(*q);
+                        }
+                        if !marked.is_empty() {
+                            for (slot, (id, &(a, b))) in
+                                p.lines.iter_mut().zip(ids.iter().zip(*set))
+                            {
+                                let entity = Some(*id);
+                                *slot = Some(crate::guides::LineSource { a, b, entity });
+                            }
+                        }
+                        p.hold(last);
+                        crate::guides::decide(&mut p, &tool, &ed, None);
+                        last = Some(p);
+                        if p.at_intersection() && spots.iter().any(|s| s.distance(p.pos()) < 1e-6) {
+                            let what = format!(
+                                "set {k} spot {i} from {from:?} marked {} {:?} {:?}",
+                                marked.len(),
+                                p.snap.map(|s| s.kind),
+                                p.guide.map(|g| (g.kind, g.from))
+                            );
+                            *wrong.entry(what).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// With the pointer moving about inside the mark round an intersection (a ring 1.1 capture
 /// radii wide), it stays the intersection, in one place: two lines crossing under a line being
 /// drawn, a level or 45° line onto another, and two lines extended. Only a perpendicular point
@@ -10075,7 +10208,7 @@ fn an_intersection_stays_put_while_the_pointer_moves_inside_its_mark() {
                 let t = f64::from(k) * 0.21;
                 let at = c + DVec2::from_angle(t) * tol * 1.1 * (0.37 * t).sin().abs();
                 let mut p = Pointer::new(at, tol);
-                p.perp_tangent = true;
+                p.directions = true;
                 p.angle_step = (mode == "45").then_some(45.0);
                 let options = SnapOptions {
                     tolerance: tol,
@@ -10240,4 +10373,118 @@ fn a_level_line_does_not_hold_its_end_back() {
     tool.handle(Input::DragStart(grab, Modifiers::default()), &mut ed);
     let p = around(&ed, &mut tool, v(40.0, 0.2), None);
     assert_eq!((p.along, p.guide), (None, None));
+}
+
+// ---- The centroid of what moves ----
+
+/// A right triangle, its sides joined: its centroid is (20, 10), and the middle of its box
+/// (30, 15).
+fn triangle(ed: &mut Editor) -> Vec<EntityId> {
+    ed.doc.begin();
+    let corners = [v(0.0, 0.0), v(60.0, 0.0), v(0.0, 30.0)].map(|p| ed.doc.add_point(p));
+    let ids = (0..3)
+        .map(|i| ed.doc.add_line(corners[i], corners[(i + 1) % 3]).unwrap())
+        .collect();
+    ed.commit("Triangle");
+    ed.sync();
+    ids
+}
+
+#[test]
+fn several_things_have_a_centroid() {
+    let mut ed = Editor::default();
+    let ids = triangle(&mut ed);
+    let near = |at: Option<DVec2>, to: DVec2| at.unwrap().distance(to) < 1e-9;
+    assert!(
+        near(ed.picked_centre(&ids, None), v(20.0, 10.0)),
+        "its area's"
+    );
+    // An open chain: the middle of its box. One line alone: none but its own middle.
+    assert!(near(ed.picked_centre(&ids[..2], None), v(30.0, 15.0)));
+    assert_eq!(ed.picked_centre(&ids[..1], None), None);
+    assert_eq!(ed.picked_centre(&[], None), None);
+}
+
+#[test]
+fn a_selection_moves_by_its_centroid_when_that_is_nearest() {
+    for (at, base) in [
+        (v(21.0, 11.0), v(20.0, 10.0)),
+        (v(57.0, 1.0), v(60.0, 0.0)),
+        (v(31.0, 2.0), v(30.0, 0.0)),
+    ] {
+        let mut ed = Editor::default();
+        ed.selection = triangle(&mut ed).into_iter().collect();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, at);
+        assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        assert!(
+            tool.grab.as_ref().unwrap().base.distance(base) < 1e-9,
+            "{at:?}"
+        );
+    }
+}
+
+/// B, then a click on the centroid: the move, the turn and the scale are based there.
+#[test]
+fn the_centroid_is_a_base_point_to_pick() {
+    let centre = v(20.0, 10.0);
+    for key in [ToolKey::G, ToolKey::R, ToolKey::Scale] {
+        let mut ed = Editor::default();
+        ed.selection = triangle(&mut ed).into_iter().collect();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, v(59.0, 1.0));
+        assert!(tool.key(key, Some(&p), &mut ed), "{key:?}");
+        assert_eq!(tool.own_centre(), None, "only while one is picked");
+        assert!(tool.key(ToolKey::B, None, &mut ed));
+        assert!(tool.own_centre().unwrap().distance(centre) < 1e-9);
+        // Out of reach, or with Alt or Center snaps off: not snapped to.
+        assert_eq!(ptr(&ed, &tool, centre + v(0.0, 1.5 * TOL)).snap, None);
+        let mut free = Pointer::new(centre + v(0.1, 0.0), TOL);
+        free.alt = true;
+        crate::guides::decide(&mut free, &tool, &ed, None);
+        assert_eq!(free.snap, None);
+        ed.prefs.snap_kinds = drift_geom::SnapKinds::ALL.with(drift_geom::SnapKind::Center, false);
+        assert_eq!(ptr(&ed, &tool, centre + v(0.1, 0.0)).snap, None);
+        ed.prefs.snap_kinds = drift_geom::SnapKinds::ALL;
+
+        let p = ptr(&ed, &tool, centre + v(0.2, -0.1));
+        assert_eq!(p.snap.unwrap().kind, drift_geom::SnapKind::Center);
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let base = match key {
+            ToolKey::G => tool.grab.as_ref().unwrap().base,
+            ToolKey::R => tool.spin.as_ref().unwrap().pivot,
+            _ => tool.sizing.as_ref().unwrap().base,
+        };
+        assert!(base.distance(centre) < 1e-9, "{key:?} {base:?}");
+        assert_eq!(tool.own_centre(), None);
+    }
+}
+
+/// Moved by its centroid, the centroid is what lands on the snap.
+#[test]
+fn a_centroid_lands_on_what_it_is_dropped_on() {
+    let mut ed = Editor::default();
+    let ids = triangle(&mut ed);
+    base_line(&mut ed, v(200.0, 100.0), v(260.0, 100.0));
+    ed.sync();
+    ed.selection = ids.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(21.0, 11.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    click(&mut ed, &mut tool, v(200.2, 100.1));
+    let at = ed.picked_centre(&ids, None).unwrap();
+    assert!(at.distance(v(200.0, 100.0)) < 1e-9, "{at:?}");
+}
+
+/// Copies of blocks picked together have one too.
+#[test]
+fn several_block_copies_move_by_their_centroid() {
+    let (mut ed, first, second, _, _) = block_edit_fixture();
+    ed.selection.clear();
+    ed.selected_instances = [first, second].into();
+    let centre = ed.picked_centre(&[], [first, second]).unwrap();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, centre + v(0.1, 0.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    assert_eq!(tool.grab.as_ref().unwrap().base, centre);
 }

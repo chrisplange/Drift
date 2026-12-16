@@ -646,6 +646,42 @@ impl System {
                 }
             }
         };
+        // Geometry on locked layers is pinned where it is (marked with constraint id 0, which
+        // is never reported as a conflict).
+        // (A closed scope's own, looked for among it alone: a point locked by its curve has
+        // that curve in it too. #373. An open scope's, the drawing's: see `build_in_open`.)
+        let locked = match scope {
+            Some(scope) if closed => doc.locked_entities_in(scope),
+            _ => doc.locked_entities(),
+        };
+        #[cfg(debug_assertions)]
+        if scope.is_some() && closed {
+            let whole: Vec<EntityId> = doc
+                .locked_entities()
+                .into_iter()
+                .filter(|id| keep(*id))
+                .collect();
+            let own: Vec<EntityId> = locked.iter().copied().filter(|id| keep(*id)).collect();
+            assert_eq!(
+                own, whole,
+                "a scope's locked geometry, found among it, isn't the drawing's"
+            );
+        }
+        // Where each locked coordinate is, by parameter, and (as the relations merge parameters)
+        // by the root of the set it is in.
+        let mut lock: HashMap<usize, f64> = HashMap::new();
+        for &id in locked.iter().filter(|id| keep(**id)) {
+            match doc.get(id).map(|e| e.kind) {
+                Some(EntityKind::Point(p)) => lock.extend([(x(id), p.x), (y(id), p.y)]),
+                Some(EntityKind::Circle { radius: r, .. }) => {
+                    lock.insert(param_index[&Param::Radius(id)], r);
+                }
+                _ => {}
+            }
+        }
+        let mut lock_of_set = lock.clone();
+        // (A rounding error between two locked places is no conflict.)
+        let one_place = drift_core::tolerance::one_place;
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();
         // Points joined by coincident relations, by the root of their x parameter: curves
@@ -671,6 +707,7 @@ impl System {
             let constraint = &constraint;
             let rows_before = rows.len();
             let mut joined = 0;
+            let mut apart = false;
             let mut equalities = Vec::new();
             match *constraint {
                 Constraint::Coincident { a, b } => {
@@ -1159,9 +1196,28 @@ impl System {
                 }
             }
             for (p, q) in &equalities {
+                if !lock_of_set.is_empty() {
+                    let (p, q) = (uf.find(*p), uf.find(*q));
+                    match (lock_of_set.get(&p), lock_of_set.get(&q)) {
+                        // Locked in two places: made one, the second would move to the first.
+                        // Left as they are, and the relation is met already or can't be.
+                        (Some(&a), Some(&b)) if p != q && a != b => {
+                            joined += 1;
+                            apart |= !one_place(a, b);
+                            continue;
+                        }
+                        (Some(&v), _) | (None, Some(&v)) => {
+                            lock_of_set.insert(p.min(q), v);
+                        }
+                        (None, None) => {}
+                    }
+                }
                 if uf.join(*p, *q) {
                     joined += 1;
                 }
+            }
+            if apart {
+                conflicts.push(cid);
             }
             // Entirely implied: every equality was already merged and nothing else was added.
             if !equalities.is_empty() && joined == 0 && rows.len() == rows_before {
@@ -1169,27 +1225,7 @@ impl System {
             }
         }
 
-        // Geometry on locked layers is pinned where it is (marked with constraint id 0, which
-        // is never reported as a conflict).
-        // (A closed scope's own, looked for among it alone: a point locked by its curve has
-        // that curve in it too. #373. An open scope's, the drawing's: see `build_in_open`.)
-        let locked = match scope {
-            Some(scope) if closed => doc.locked_entities_in(scope),
-            _ => doc.locked_entities(),
-        };
-        #[cfg(debug_assertions)]
-        if scope.is_some() && closed {
-            let whole: Vec<EntityId> = doc
-                .locked_entities()
-                .into_iter()
-                .filter(|id| keep(*id))
-                .collect();
-            let own: Vec<EntityId> = locked.iter().copied().filter(|id| keep(*id)).collect();
-            assert_eq!(
-                own, whole,
-                "a scope's locked geometry, found among it, isn't the drawing's"
-            );
-        }
+        // What stays put: locked geometry, and walls' corners a curve was drawn from.
         let mut stay: Vec<EntityId> = locked.into_iter().collect();
         stay.extend(pinned.iter().copied());
         stay.sort_unstable();
@@ -1421,7 +1457,18 @@ impl System {
                 .iter()
                 .filter_map(|i| fixed.get(i).copied())
                 .collect();
-            if let Some(&(v, _)) = pins.first() {
+            if let Some(&(first, first_cid)) = pins.first() {
+                // (Locked geometry stays where it is, whatever else pins what is merged with
+                // it: a Fix that says elsewhere conflicts.)
+                let locked_at = group.members.iter().find_map(|i| lock.get(i).copied());
+                if let Some(at) = locked_at
+                    && first_cid.0 != 0
+                    && !one_place(first, at)
+                    && !conflicts.contains(&first_cid)
+                {
+                    conflicts.push(first_cid);
+                }
+                let v = locked_at.unwrap_or(first);
                 group.value = v;
                 group.fixed = true;
                 let scale = v.abs().max(1.0);
@@ -1431,8 +1478,14 @@ impl System {
                     if cid.0 == 0 {
                         continue;
                     }
-                    if (other - v).abs() > PINS_AGREE * scale {
-                        conflicts.push(cid);
+                    let agree = match locked_at {
+                        Some(at) => one_place(other, at),
+                        None => (other - v).abs() <= PINS_AGREE * scale,
+                    };
+                    if !agree {
+                        if !conflicts.contains(&cid) {
+                            conflicts.push(cid);
+                        }
                     } else if !redundant.contains(&cid) {
                         redundant.push(cid);
                     }

@@ -592,6 +592,11 @@ impl Editor {
         {
             said.kept_for.push(name);
         }
+        // (Taken, a side is deleted or made construction: the check at commit only sees what
+        // is still there.)
+        if taken.iter().any(|&(curve, _)| self.is_locked(curve)) {
+            return Err(invalid("a side it would use up is on a locked layer"));
+        }
         if needed {
             for &(curve, _) in taken {
                 self.doc

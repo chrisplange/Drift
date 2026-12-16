@@ -3716,6 +3716,8 @@ fn write_back(doc: &mut Document, sys: &System) -> bool {
 }
 
 #[cfg(test)]
+mod locked_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

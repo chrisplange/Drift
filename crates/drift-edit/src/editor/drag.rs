@@ -596,8 +596,8 @@ impl Editor {
             if to != DVec2::ZERO {
                 self.doc.normalize_arcs_using(&whole.moved);
             }
-            self.index
-                .update_moved(&self.doc, whole.scope.iter().copied());
+            // (The index carries them by the offset: its tree isn't made again each frame.)
+            self.index.update_carried(&self.doc, &whole.scope, to);
         }
         for part in parts.iter().filter(|p| !p.moves_whole && !known) {
             self.restore_geometry(&part.start);
@@ -665,6 +665,9 @@ impl Editor {
         if !ok && !known {
             // Where the last frame left it.
             self.restore_geometry(&now);
+            if !whole.points.is_empty() {
+                self.index.update_carried(&self.doc, &whole.scope, offset);
+            }
             self.index.update_moved(&self.doc, scope.iter().copied());
         }
         self.index.rebuild_if_many_moved(&self.doc);
@@ -829,9 +832,11 @@ impl Editor {
             }
         }
         self.doc.normalize_arcs_using(&s.whole.moved);
+        // (Landed: what was carried goes back in the index's tree, which the searches after
+        // a move use many times.)
         self.index
             .update_moved(&self.doc, s.whole.scope.iter().copied());
-        self.index.rebuild_if_many_moved(&self.doc);
+        self.index.settle(&self.doc);
         if self.doc.has_walls() {
             let before = self.doc.revision();
             self.follow_walls_with(s.joins.as_deref());

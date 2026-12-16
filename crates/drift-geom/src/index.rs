@@ -36,6 +36,27 @@ fn envelope(shape: &Shape) -> AABB<[f64; 2]> {
     AABB::from_corners([low(b.min.x), low(b.min.y)], [high(b.max.x), high(b.max.y)])
 }
 
+/// How far box `now` is off box `then` moved by `shift` (the most of any side), and the
+/// size of the numbers involved (what rounding is measured against).
+fn off_by(now: &AABB<[f64; 2]>, then: &AABB<[f64; 2]>, shift: DVec2) -> (f64, f64) {
+    let (n0, n1, t0, t1) = (now.lower(), now.upper(), then.lower(), then.upper());
+    let mut off: f64 = 0.0;
+    let mut scale: f64 = shift.abs().max_element().max(1.0);
+    for k in 0..2 {
+        for (n, t) in [(n0[k], t0[k]), (n1[k], t1[k])] {
+            // (NaN counts as far off.)
+            let d = (n - (t + shift[k])).abs();
+            off = if d.is_nan() {
+                f64::INFINITY
+            } else {
+                off.max(d)
+            };
+            scale = scale.max(n.abs()).max(t.abs());
+        }
+    }
+    (off, scale)
+}
+
 impl RTreeObject for Entry {
     type Envelope = AABB<[f64; 2]>;
 
@@ -47,6 +68,27 @@ impl RTreeObject for Entry {
 /// How many moved shapes a search tests one by one; from this many on, they go in a tree of
 /// their own ([`SceneIndex::query`]).
 const MOVED_TREE_FROM: usize = 64;
+
+/// What a drag moves whole carries by one offset (#253): its shapes in a tree of their own,
+/// at the places they had when it was made, searched with the box shifted back. The main
+/// tree keeps their old places (left out of its answers) until the drag ends, so a frame
+/// that moves them all neither rebuilds the main tree nor makes a tree of them again.
+struct Carried {
+    /// The ids carried, as given to [`SceneIndex::update_carried`].
+    ids: Vec<EntityId>,
+    /// Each one's box when the tree was made (None: it had no shape in the index).
+    boxes: Vec<Option<AABB<[f64; 2]>>>,
+    /// Those in the tree.
+    set: HashSet<EntityId>,
+    tree: RTree<Entry>,
+    /// The offset they were at when the tree was made.
+    shift_from: DVec2,
+    /// How far they have gone since.
+    shift: DVec2,
+    /// The most any carried box is off its tree box moved by `shift` (rounding: one that's
+    /// further off waits in `moved` instead).
+    slack: f64,
+}
 
 /// Resolved shapes of a document plus an R-tree over them, for fast picking and snapping.
 /// Rebuild with [`update`](Self::update) whenever the document changes.
@@ -65,6 +107,9 @@ pub struct SceneIndex {
     /// search tests every moved shape, and a pass searching around each curve of a big
     /// drawing (the overlap count after a move) tests each of them thousands of times (#253).
     moved_tree: OnceLock<RTree<Entry>>,
+    /// What a drag moves whole, carried by one offset ([`update_carried`](Self::update_carried)).
+    /// Those of them also in `moved` are found as moved shapes are.
+    carried: Option<Carried>,
     roles: HashMap<EntityId, PointRole>,
     /// The document indexed ([`Document::lineage`]).
     lineage: Option<u64>,
@@ -87,6 +132,7 @@ impl Default for SceneIndex {
             kinds: HashMap::new(),
             moved: BTreeSet::new(),
             moved_tree: OnceLock::new(),
+            carried: None,
             roles: HashMap::new(),
             lineage: None,
             users: HashMap::new(),
@@ -177,6 +223,11 @@ impl SceneIndex {
     /// wait outside the tree until the document's transaction ends, or until there are many.
     pub fn update(&mut self, doc: &Document) {
         self.moved_tree = OnceLock::new();
+        // A drag's carried shapes go back in the tree once it is over (the shapes as the
+        // drag left them; what changed since is then looked at as always).
+        if self.carried.is_some() && !doc.in_transaction() {
+            self.rebuild_tree();
+        }
         if self.revision == Some(doc.revision()) {
             self.rebuild_if_many_moved(doc);
             return;
@@ -433,6 +484,7 @@ impl SceneIndex {
     fn rebuild_tree(&mut self) {
         self.moved.clear();
         self.moved_tree = OnceLock::new();
+        self.carried = None;
         let entries = self
             .shapes
             .iter()
@@ -490,6 +542,90 @@ impl SceneIndex {
         all.sort_unstable();
         all.dedup();
         self.update_moved(doc, all);
+    }
+
+    /// During a drag: [`update_moved`](Self::update_moved) for `ids` that all move as one,
+    /// by `offset` from where the drag found them (what it moves whole). The first call (or
+    /// one with other ids) puts them in a tree of their own; later ones only refresh their
+    /// shapes and how far they have gone, so the main tree isn't rebuilt for them every
+    /// frame (#253). A shape that didn't go by the offset (more than rounding) is found as
+    /// moved shapes are. The main tree takes them back when the drag is over.
+    pub fn update_carried(&mut self, doc: &Document, ids: &[EntityId], offset: DVec2) {
+        let Some(mut carried) = self.carried.take().filter(|c| c.ids == ids) else {
+            return self.carry(doc, ids, offset);
+        };
+        self.moved_tree = OnceLock::new();
+        let shift = offset - carried.shift_from;
+        let mut known = true;
+        let mut slack: f64 = 0.0;
+        for (&id, base) in ids.iter().zip(&carried.boxes) {
+            let shown = doc.is_visible(id)
+                && !(self.hidden_users.contains_key(&id) && !self.users.contains_key(&id));
+            let shape = doc.shape(id).filter(|_| shown);
+            match (shape, self.shapes.get_mut(&id)) {
+                (Some(shape), Some(old)) => {
+                    if *old != shape {
+                        *old = shape;
+                    }
+                    match base.map(|b| off_by(&envelope(&shape), &b, shift)) {
+                        Some((off, scale)) if off <= 1e-9 * scale => slack = slack.max(off),
+                        _ => {
+                            self.moved.insert(id);
+                        }
+                    }
+                }
+                (None, None) => {}
+                _ => known = false,
+            }
+        }
+        carried.shift = shift;
+        carried.slack = slack;
+        self.carried = Some(carried);
+        if known {
+            self.revision = Some(doc.revision());
+        }
+    }
+
+    /// Put what a drag carried back in the tree (its move has landed), else as
+    /// [`rebuild_if_many_moved`](Self::rebuild_if_many_moved).
+    pub fn settle(&mut self, doc: &Document) {
+        if self.carried.is_some() {
+            self.rebuild_tree();
+        } else {
+            self.rebuild_if_many_moved(doc);
+        }
+    }
+
+    /// Start carrying `ids` at `offset` ([`update_carried`](Self::update_carried)): their
+    /// shapes brought up to date, and put in a tree of their own where they are now.
+    fn carry(&mut self, doc: &Document, ids: &[EntityId], offset: DVec2) {
+        self.update_moved(doc, ids.iter().copied());
+        let boxes: Vec<Option<AABB<[f64; 2]>>> = ids
+            .iter()
+            .map(|id| self.shapes.get(id).map(envelope))
+            .collect();
+        let entries: Vec<Entry> = ids
+            .iter()
+            .zip(&boxes)
+            .filter_map(|(&id, b)| {
+                Some(Entry {
+                    id,
+                    envelope: (*b)?,
+                })
+            })
+            .collect();
+        for e in &entries {
+            self.moved.remove(&e.id);
+        }
+        self.carried = Some(Carried {
+            ids: ids.to_vec(),
+            set: entries.iter().map(|e| e.id).collect(),
+            boxes,
+            tree: RTree::bulk_load(entries),
+            shift_from: offset,
+            shift: DVec2::ZERO,
+            slack: 0.0,
+        });
     }
 
     /// For the full pass: note the curves on hidden layers and the points each uses (only
@@ -626,12 +762,49 @@ impl SceneIndex {
             found.sort_unstable();
             found
         });
+        // What a drag carries is looked for where it was when the drag began (the box moved
+        // back by how far it has gone, a little more for rounding), then tested where it is
+        // now; in id order. (Those also in `moved` are found with them.)
+        let carried = self.carried.as_ref().map(|c| {
+            let pad = c.slack
+                + 1e-9
+                    * rect
+                        .min
+                        .abs()
+                        .max(rect.max.abs())
+                        .max(c.shift.abs())
+                        .max_element()
+                        .max(1.0);
+            let back = AABB::from_corners(
+                (rect.min - c.shift - DVec2::splat(pad)).to_array(),
+                (rect.max - c.shift + DVec2::splat(pad)).to_array(),
+            );
+            let mut found: Vec<EntityId> = c
+                .tree
+                .locate_in_envelope_intersecting(back)
+                .map(|e| e.id)
+                .filter(|id| {
+                    !self.moved.contains(id)
+                        && self
+                            .shapes
+                            .get(id)
+                            .is_some_and(|s| self::envelope(s).intersects(&envelope))
+                })
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        });
         self.tree
             .locate_in_envelope_intersecting(envelope)
             .map(|e| e.id)
-            .filter(|id| !self.moved.contains(id))
+            .filter(|id| {
+                !self.moved.contains(id)
+                    && !self.carried.as_ref().is_some_and(|c| c.set.contains(id))
+            })
             .chain(one_by_one)
             .chain(from_tree.into_iter().flatten())
+            .chain(carried.into_iter().flatten())
     }
 
     /// Entities within `tolerance` of `p`, with their distances.
@@ -1295,5 +1468,146 @@ mod tests {
             tree.locate_in_envelope_intersecting(near)
                 .any(|e| e.id == EntityId(3))
         );
+    }
+
+    /// What a drag carries by one offset is found as a fresh build finds it: frame after
+    /// frame without the main tree being made again, with shapes that didn't go by the offset
+    /// and other moved shapes mixed in, a frame put back, and the drag's end.
+    #[test]
+    fn carried_shapes_are_found_as_a_fresh_build_finds_them() {
+        let mut seed = 17u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut doc = Document::new();
+        // (Far from the origin, as an imported drawing can be: rounding is bigger there.)
+        let far = v(2.0e6, -3.0e6);
+        let mut parts: Vec<Vec<EntityId>> = Vec::new();
+        for k in 0..1200 {
+            let at = far + v(rnd() * 1000.0, rnd() * 1000.0);
+            let a = doc.add_point(at);
+            let ids = if k % 4 == 0 {
+                let r = 5.0 + rnd() * 40.0;
+                let t0 = rnd() * 6.0;
+                let t1 = t0 + 0.5 + rnd() * 4.0;
+                let s = doc.add_point(at + r * v(t0.cos(), t0.sin()));
+                let e = doc.add_point(at + r * v(t1.cos(), t1.sin()));
+                vec![a, s, e, doc.add_arc(a, s, e).unwrap()]
+            } else {
+                let b = doc.add_point(at + v(rnd() * 120.0 - 60.0, rnd() * 120.0 - 60.0));
+                vec![a, b, doc.add_line(a, b).unwrap()]
+            };
+            parts.push(ids);
+        }
+        let mut index = SceneIndex::build(&doc);
+        let mut rects: Vec<Bounds> = (0..300)
+            .map(|_| {
+                let min = far + v(rnd() * 1400.0 - 200.0, rnd() * 1400.0 - 200.0);
+                Bounds {
+                    min,
+                    max: min + v(rnd() * 90.0, rnd() * 90.0),
+                }
+            })
+            .collect();
+        rects.push(Bounds {
+            min: far - v(1.0e4, 1.0e4),
+            max: far + v(1.0e4, 1.0e4),
+        });
+        let check = |index: &SceneIndex, doc: &Document, what: &str| {
+            let fresh = SceneIndex::build(doc);
+            for (k, rect) in rects.iter().enumerate() {
+                let got: Vec<EntityId> = index.query(*rect).collect();
+                let mut sorted = got.clone();
+                sorted.sort_unstable();
+                sorted.dedup();
+                assert_eq!(sorted.len(), got.len(), "{what}, box {k}: found twice");
+                let mut want: Vec<EntityId> = fresh.query(*rect).collect();
+                want.sort_unstable();
+                assert_eq!(sorted, want, "{what}, box {k}");
+            }
+            for (id, shape) in &fresh.shapes {
+                assert_eq!(index.shape(*id), Some(shape), "{what}: shape of {id:?}");
+            }
+        };
+        // Three in four parts carried; their points as a drag writes them, from where it
+        // found them plus the offset, arcs then normalised.
+        let carried: Vec<EntityId> = parts
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| k % 4 != 3)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        let points: Vec<(EntityId, DVec2)> = carried
+            .iter()
+            .filter_map(|&id| Some((id, doc.point(id).ok()?)))
+            .collect();
+        let moved: BTreeSet<EntityId> = points.iter().map(|(id, _)| *id).collect();
+        let others: Vec<EntityId> = parts
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| k % 4 == 3)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        let go = |doc: &mut Document, index: &mut SceneIndex, to: DVec2| {
+            for &(id, p) in &points {
+                doc.set_point(id, p + to).unwrap();
+            }
+            doc.normalize_arcs_using(&moved);
+            index.update_carried(doc, &carried, to);
+            index.rebuild_if_many_moved(doc);
+        };
+        doc.begin();
+        let mut tree_made = None;
+        let offsets = [
+            v(3.3, 1.7),
+            v(41.0, -12.5),
+            v(140.25, 77.0),
+            v(-300.1, 410.9),
+            v(0.1, 0.0),
+        ];
+        for (frame, &to) in offsets.iter().enumerate() {
+            go(&mut doc, &mut index, to);
+            let c = index.carried.as_ref().expect("carried");
+            let tree = (&c.tree as *const RTree<Entry>, c.shift_from);
+            assert_eq!(
+                *tree_made.get_or_insert(tree),
+                tree,
+                "frame {frame}: tree made again"
+            );
+            assert!(
+                index.moved.is_empty(),
+                "frame {frame}: {} off the offset",
+                index.moved.len()
+            );
+            check(&index, &doc, &format!("frame {frame}"));
+        }
+        // Some others moved as a drag's follow-ups move them, and one carried line's end
+        // moved off the offset: both found where they are now.
+        for &id in others.iter().step_by(7) {
+            if let Ok(p) = doc.point(id) {
+                doc.set_point(id, p + v(9.0, -4.0)).unwrap();
+            }
+        }
+        index.update_moved_with_curves(&doc, others.iter().copied());
+        let line = parts[1].clone();
+        let p = doc.point(line[1]).unwrap();
+        doc.set_point(line[1], p + v(250.0, 0.0)).unwrap();
+        index.update_moved(&doc, line.iter().copied());
+        index.rebuild_if_many_moved(&doc);
+        check(&index, &doc, "with others moved");
+        // The next frame carries that line's end back onto the offset; then a refused frame
+        // puts the last one back (a smaller offset than the tree's).
+        go(&mut doc, &mut index, v(22.0, 5.0));
+        check(&index, &doc, "the next frame");
+        go(&mut doc, &mut index, v(0.1, 0.0));
+        check(&index, &doc, "put back");
+        assert!(index.carried.is_some(), "still carried");
+        doc.commit("Move");
+        index.update(&doc);
+        assert!(index.carried.is_none(), "back in the tree after the drag");
+        check(&index, &doc, "after the commit");
     }
 }

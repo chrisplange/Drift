@@ -670,10 +670,12 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     hover_world(&mut h, v(36.0, 32.0));
     h.run_steps(8);
     assert_eq!(h.state().drawing.guide_sources.lines().count(), 1);
+    // At once, without the pointer moving on.
+    assert!(h.state().tool.local_axes().is_some(), "with the lit line");
     hover_world(&mut h, v(30.0, 10.0));
     assert!(h.state().tool.local_axes().is_some(), "its axes are drawn");
     assert_eq!(h.state().tool.fields(), ["Along", "Across"]);
-    assert_eq!(h.state().tool.moved_from().len(), 1, "and where it was");
+    assert!(!h.state().show_began, "no outline unless asked for");
     save_png("drift_ui_local_axes.png", &mut h);
     h.key_press(Key::X);
     h.run();
@@ -690,4 +692,29 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
         h.state().drawing.guide_sources.is_empty(),
         "only for this move"
     );
+}
+
+/// Resting on a line's middle while moving gives its direction, and lights the line.
+#[test]
+fn smoke_selection_a_lines_middle_gives_a_move_its_direction() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
+    let moved = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    h.state_mut().drawing.editor.selection = [moved].into();
+    h.hover_at(screen(&h, v(0.0, 0.0)));
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    h.hover_at(screen(&h, v(40.0, 35.0)));
+    h.run_steps(8);
+    assert_eq!(h.state().drawing.guide_sources.lines().count(), 1);
+    let [x, _] = h.state().tool.axis_dirs();
+    assert!(x.distance(v(0.8, 0.6)) < 1e-3, "{x}");
+    h.state_mut().show_began = true;
+    h.hover_at(screen(&h, v(30.0, 10.0)));
+    h.run();
+    assert_eq!(h.state().tool.began_at().len(), 1);
+    save_png("drift_ui_show_began.png", &mut h);
 }

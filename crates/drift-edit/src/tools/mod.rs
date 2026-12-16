@@ -721,9 +721,9 @@ pub trait Tool {
         None
     }
 
-    /// What a move in a line's directions takes along, as it was when the move began: its
-    /// distances are from there.
-    fn moved_from(&self) -> &[Shape] {
+    /// What is being moved, turned or scaled, as it was when that began (nothing while it is
+    /// there still).
+    fn began_at(&self) -> &[Shape] {
         &[]
     }
 

@@ -9,13 +9,14 @@ use crate::guides::LineSource;
 pub const PAGE: [DVec2; 2] = [DVec2::X, DVec2::Y];
 
 /// Along `line` and square to it, each the way that goes mostly right or up, so a positive
-/// distance does too. None for a level line: that is the page's own pair.
+/// distance does too. For a level line that is the page's
+/// own pair.
 pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     // (As good as level or plumb: exactly so.)
     const TRUE: f64 = 1e-9;
     let mut u = (line.b - line.a).try_normalize()?;
     if u.y.abs() <= TRUE {
-        return None;
+        return Some(PAGE);
     }
     if u.x.abs() <= TRUE {
         u = DVec2::Y;
@@ -71,15 +72,12 @@ impl Lock {
             axes: PAGE,
             passed,
         };
-        match now.filter(|l| l.axis == axis) {
-            None => Some(local.unwrap_or(page(false))),
-            // (Another line rested on since: that one's.)
-            Some(l) if l.is_local() => {
-                Some(local.filter(|new| new.axes != l.axes).unwrap_or(page(true)))
-            }
-            Some(l) if l.passed => None,
-            Some(_) => local,
-        }
+        let Some(l) = now.filter(|l| l.axis == axis) else {
+            return Some(local.unwrap_or(page(false)));
+        };
+        // (Another line rested on since: that one's.)
+        let other = local.filter(|new| !l.passed && new.axes != l.axes);
+        other.or(l.is_local().then(|| page(true)))
     }
 }
 
@@ -106,7 +104,7 @@ mod tests {
         assert!(steep[0].distance(DVec2::new(-0.6, 0.8)) < 1e-12);
         assert!(steep[1].distance(DVec2::new(0.8, 0.6)) < 1e-12);
         assert_eq!(axes([5.0, 9.0], [5.0, 1.0]), Some([DVec2::Y, DVec2::X]));
-        assert_eq!(axes([0.0, 2.0], [9.0, 2.0]), None, "the page's own");
+        assert_eq!(axes([9.0, 2.0], [0.0, 2.0]), Some(PAGE));
         assert_eq!(axes([1.0, 2.0], [1.0, 2.0]), None);
     }
 
@@ -118,6 +116,10 @@ mod tests {
         let second = Lock::next(first, Axis::X, line);
         assert_eq!(second.map(|l| l.dir()), Some(DVec2::X));
         assert_eq!(Lock::next(second, Axis::X, line), None);
+        // A level line is the page: on and off.
+        let level = Lock::next(None, Axis::X, Some(PAGE));
+        assert_eq!(level.map(|l| l.dir()), Some(DVec2::X));
+        assert_eq!(Lock::next(level, Axis::X, Some(PAGE)), None);
         // The other key starts afresh.
         assert_eq!(
             Lock::next(second, Axis::Y, line).map(|l| l.dir()),

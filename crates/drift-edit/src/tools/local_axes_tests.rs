@@ -105,24 +105,47 @@ fn the_same_key_goes_to_the_page_then_off() {
 }
 
 #[test]
-fn the_axes_go_with_what_moves_and_its_outline_stays() {
+fn the_axes_go_with_what_moves() {
     let (mut ed, _, mut tool) = moving();
+    assert_eq!(tool.local_axes(), Some(v(12.0, 1.0)));
+    hover(&mut tool, &mut ed, v(9.0, 4.0), Some(WALL));
+    assert_eq!(tool.local_axes(), Some(v(14.0, 4.0)));
+}
+
+#[test]
+fn a_level_line_shows_its_axes_too() {
+    let level = LineSource {
+        a: v(60.0, 40.0),
+        b: v(30.0, 40.0),
+        entity: None,
+    };
+    let (mut ed, pts, mut tool) = moving();
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(level));
+    assert!(tool.local_axes().is_some());
+    assert_eq!(tool.axis_dirs(), local_axes::PAGE);
+    tool.key(ToolKey::X, None, &mut ed);
+    near(&ed, pts, v(7.0, 0.0));
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_lock(), None, "already the page's: off at once");
+}
+
+#[test]
+fn where_a_move_a_turn_and_a_scale_began_is_known() {
     let start = [Shape::Line {
         a: v(0.0, 0.0),
         b: v(10.0, 0.0),
     }];
-    assert_eq!(tool.local_axes(), Some(v(12.0, 1.0)));
-    hover(&mut tool, &mut ed, v(9.0, 4.0), Some(WALL));
-    assert_eq!(tool.local_axes(), Some(v(14.0, 4.0)));
-    assert_eq!(tool.moved_from(), start);
-    // Locked too; not in an ordinary move, nor once it is over.
-    tool.key(ToolKey::X, None, &mut ed);
-    assert_eq!(tool.moved_from(), start);
-    tool.cancel(&mut ed);
-    let p = pointer(&tool, &ed, v(0.0, 0.0), None);
-    tool.key(ToolKey::G, Some(&p), &mut ed);
-    hover(&mut tool, &mut ed, v(7.0, 1.0), None);
-    assert!(tool.moved_from().is_empty());
+    for key in [ToolKey::G, ToolKey::R, ToolKey::Scale] {
+        let (mut ed, _) = drawn();
+        let mut tool = SelectTool::default();
+        let p = pointer(&tool, &ed, v(9.0, 0.0), None);
+        assert!(tool.key(key, Some(&p), &mut ed), "{key:?}");
+        assert!(tool.began_at().is_empty(), "{key:?}: there still");
+        hover(&mut tool, &mut ed, v(20.0, 9.0), None);
+        assert_eq!(tool.began_at(), start, "{key:?}");
+        tool.cancel(&mut ed);
+        assert!(tool.began_at().is_empty(), "{key:?}: over");
+    }
 }
 
 #[test]

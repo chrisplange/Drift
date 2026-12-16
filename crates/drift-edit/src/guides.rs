@@ -170,6 +170,33 @@ impl GuideSources {
         }
     }
 
+    /// The line whose middle the point marked last is becomes a source too: someone after a
+    /// line's direction aims at its middle as often as anywhere.
+    pub fn add_line_of_middle(&mut self, ed: &Editor) {
+        let Some(s) = self.list.last().filter(|s| s.kind == SnapKind::Midpoint) else {
+            return;
+        };
+        let on = Snap {
+            kind: SnapKind::OnCurve,
+            ..*s
+        };
+        if let Some(Shape::Line { a, b }) = ed.curve_snapped(on)
+            && a != b
+        {
+            let entity = s.entity;
+            self.add_line(LineSource { a, b, entity });
+        }
+    }
+
+    /// Make `line` a source, the latest.
+    fn add_line(&mut self, line: LineSource) {
+        self.lines.retain(|l| *l != line);
+        if self.lines.len() >= MOST_LINES {
+            self.lines.remove(0);
+        }
+        self.lines.push(line);
+    }
+
     /// The sources at `from` are in use: they are the last to go.
     pub fn used(&mut self, from: [Option<DVec2>; 2]) {
         for at in from.into_iter().flatten() {
@@ -235,12 +262,7 @@ impl GuideSources {
                 Some(i) => {
                     self.lines.remove(i);
                 }
-                None => {
-                    if self.lines.len() >= MOST_LINES {
-                        self.lines.remove(0);
-                    }
-                    self.lines.push(line);
-                }
+                None => self.add_line(line),
             },
         }
         None

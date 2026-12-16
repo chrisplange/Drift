@@ -130,8 +130,8 @@ X and Y can follow a line of the drawing instead of the page. To move something 
 slanted wall:
 
 1. Press G, then rest the pointer on the wall until it lights up. Small X and Y axes appear on
-   what you are moving, at its base point, turned to match the wall. A faint outline stays
-   where it started: distances are from there.
+   what you are moving, at its base point, turned to match the wall. Distances are from
+   where it started.
 2. Press X to go along the wall (Y goes square to it).
 3. Type `10` and press Enter.
 
@@ -140,6 +140,9 @@ distance **Along** the line, Tab, then the distance **Across** it. A positive di
 way the small axes point; a negative one goes back. Any straight line will do, in a block or an
 underlay too, as long as it isn't part of what is moving. It works when dragging with the mouse
 as well, with X or Y locked.
+
+To keep a faint outline where things started while you move, rotate or scale them, turn on
+**Preferences → Editing → Show where a move, rotate or scale began**.
 
 The axes last for that move only, and nothing ties what moved to the line. With smart guides
 off, X and Y always follow the page.

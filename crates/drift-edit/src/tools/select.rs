@@ -451,19 +451,22 @@ fn lines_dragged_by_an_end(ed: &Editor, grab: &Grab) -> Vec<(EntityId, [DVec2; 2
 /// The walls a move takes along.
 fn moving_walls(
     owners: &drift_core::walls::Owners,
-    grab: Option<&Grab>,
+    ids: &[EntityId],
 ) -> BTreeSet<drift_core::WallId> {
-    let ids = grab.into_iter().flat_map(|g| &g.ids);
-    ids.filter_map(|id| owners.wall(*id)).collect()
+    ids.iter().filter_map(|id| owners.wall(*id)).collect()
 }
 
 /// The box of what a move takes along, as drawn (a wall's by its faces): none for a lone
 /// point, or for text and notes alone.
-fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
+fn frame_of(
+    ed: &Editor,
+    ids: &[EntityId],
+    instances: &[(drift_core::InstanceId, drift_core::Instance)],
+) -> Option<Bounds> {
     let owners = ed.wall_owners();
-    let walls = moving_walls(&owners, Some(grab));
+    let walls = moving_walls(&owners, ids);
     let mut b = Bounds::EMPTY;
-    for id in &grab.ids {
+    for id in ids {
         if !owners.wall(*id).is_some_and(|w| walls.contains(&w))
             && let Some(shape) = ed.doc.shape(*id)
         {
@@ -479,42 +482,52 @@ fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
             }
         }
     }
-    for (id, _) in &grab.instances {
+    for (id, _) in instances {
         b = b.union(ed.instance_bounds(*id));
     }
     (!b.is_empty() && b.size() != DVec2::ZERO).then_some(b)
 }
 
-/// What a move takes along, as drawn (a wall by its faces, text and notes not): its box
-/// instead, `frame`, when that is a great many curves.
-fn outline_of(ed: &Editor, grab: &Grab, frame: Option<Bounds>) -> Vec<Shape> {
+/// What a transformation takes along, as drawn (a wall by its faces, text and notes not): its
+/// box instead when that is a great many curves.
+fn outline_of(
+    ed: &Editor,
+    ids: &[EntityId],
+    instances: &[(drift_core::InstanceId, drift_core::Instance)],
+) -> Vec<Shape> {
     const MOST: usize = 2000;
     let owners = ed.wall_owners();
-    let walls = moving_walls(&owners, Some(grab));
+    let walls = moving_walls(&owners, ids);
     let of_wall = |id: &EntityId| owners.wall(*id).is_some_and(|w| walls.contains(&w));
     let made = (!walls.is_empty()).then(|| owners.generated_set());
-    let curves = grab.ids.iter().copied().filter(|id| !of_wall(id));
+    let curves = ids.iter().copied().filter(|id| !of_wall(id));
     let faces = made.into_iter().flatten().filter(of_wall);
-    let copies = grab.instances.iter();
+    let copies = instances.iter();
     let copies = copies.flat_map(|(id, _)| ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
-    let mut shapes: Vec<Shape> = curves
+    let shapes: Vec<Shape> = curves
         .chain(faces)
         .filter_map(|id| ed.doc.shape(id))
         .chain(copies)
         .filter(|s| !matches!(s, Shape::Point(_)))
         .take(MOST + 1)
         .collect();
-    if shapes.len() > MOST {
-        shapes = frame.map_or_else(Vec::new, |f| {
-            let (a, c) = (f.min, f.max);
-            let (b, d) = (DVec2::new(c.x, a.y), DVec2::new(a.x, c.y));
-            [(a, b), (b, c), (c, d), (d, a)]
-                .map(|(a, b)| Shape::Line { a, b })
-                .into()
-        });
+    if shapes.len() <= MOST {
+        return shapes;
     }
-    shapes
+    frame_of(ed, ids, instances).map_or_else(Vec::new, |f| {
+        let (a, c) = (f.min, f.max);
+        let (b, d) = (DVec2::new(c.x, a.y), DVec2::new(a.x, c.y));
+        [(a, b), (b, c), (c, d), (d, a)]
+            .map(|(a, b)| Shape::Line { a, b })
+            .into()
+    })
 }
+
+/// Geometry and block copies.
+type Transformed<'a> = (
+    &'a [EntityId],
+    &'a [(drift_core::InstanceId, drift_core::Instance)],
+);
 
 #[derive(Default)]
 pub struct SelectTool {
@@ -527,8 +540,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
-    /// What moves, as drawn when the move began.
-    outline: Vec<Shape>,
+    /// What moves, turns or scales, as drawn when that began.
+    outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
     pub(super) centre: Option<DVec2>,
     /// The lines ending at a point moved alone: each one's other end, with where that and the
@@ -544,12 +557,31 @@ pub struct SelectTool {
 }
 
 impl SelectTool {
+    /// What a move, a turn or a scale under way takes along.
+    fn transformed(&self) -> Option<Transformed<'_>> {
+        if let Some(g) = &self.grab {
+            return Some((&g.ids, &g.instances));
+        }
+        if let Some(s) = &self.spin {
+            return Some((&s.ids, &s.instances));
+        }
+        if let Some(s) = &self.sizing {
+            return Some((&s.frame.ids, &[]));
+        }
+        match &self.drag {
+            Some(SelectDrag::Scale { frame, .. }) => Some((&frame.ids, &[])),
+            _ => None,
+        }
+    }
+
     /// Before input: a move or turn that has ended forgets where things were.
     fn forget_rest(&mut self) {
+        if self.transformed().is_none() {
+            self.outline = None;
+        }
         if self.grab.is_none() && self.spin.is_none() {
             self.rest = None;
             self.frame = None;
-            self.outline.clear();
             self.around = Default::default();
             self.own.clear();
             self.own_now.clear();
@@ -559,17 +591,19 @@ impl SelectTool {
     /// After input: a move or turn just begun remembers where everything is (nothing has
     /// moved yet when one starts).
     fn note_rest(&mut self, ed: &Editor) {
+        if self.outline.is_none()
+            && let Some((ids, instances)) = self.transformed()
+        {
+            self.outline = Some(outline_of(ed, ids, instances));
+        }
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
             let moving = match (&self.grab, &self.spin) {
                 (Some(grab), _) => Some(&grab.points),
                 (None, spin) => spin.as_ref().map(|s| &s.points),
             };
             self.rest = moving.map(|points| Rest::of(&ed.doc, points));
-            self.frame = self.grab.as_ref().and_then(|grab| frame_of(ed, grab));
-            self.outline = self
-                .grab
-                .as_ref()
-                .map_or_else(Vec::new, |grab| outline_of(ed, grab, self.frame));
+            let frame = |g: &Grab| frame_of(ed, &g.ids, &g.instances);
+            self.frame = self.grab.as_ref().and_then(frame);
             self.own = self
                 .grab
                 .as_ref()
@@ -985,12 +1019,21 @@ impl Tool for SelectTool {
         (grab.lock.is_none() && grab.line_axes.is_some()).then_some(grab.base + grab.applied)
     }
 
-    fn moved_from(&self) -> &[Shape] {
-        let shown = self.grab.as_ref().is_some_and(|g| {
-            let local = g.line_axes.is_some() || g.lock.is_some_and(|l| l.is_local());
-            local && !g.picking_base && g.applied != DVec2::ZERO
-        });
-        if shown { &self.outline } else { &[] }
+    fn began_at(&self) -> &[Shape] {
+        // (Not while a point is picked, when everything is back where it began.)
+        let away = if let Some(g) = &self.grab {
+            !g.picking_base && g.applied != DVec2::ZERO
+        } else if let Some(s) = &self.spin {
+            !s.picking() && s.applied.is_some_and(|a| a != 0.0)
+        } else if let Some(s) = &self.sizing {
+            !s.picking() && s.applied.is_some_and(|(f, _)| f != 1.0)
+        } else if let Some(SelectDrag::Scale { applied, .. }) = &self.drag {
+            applied.is_some()
+        } else {
+            false
+        };
+        let outline = self.outline.as_deref().filter(|_| away);
+        outline.unwrap_or_default()
     }
 
     fn fields(&self) -> &'static [&'static str] {
@@ -1347,7 +1390,8 @@ impl Tool for SelectTool {
         let mut around = std::mem::take(&mut self.around);
         // The faces a moving wall makes move with it.
         let owners = ed.wall_owners();
-        let walls = moving_walls(&owners, self.grab.as_ref());
+        let ids = self.grab.as_ref().map_or(&[][..], |g| &g.ids);
+        let walls = moving_walls(&owners, ids);
         around.look(
             ed,
             view,

@@ -5746,7 +5746,6 @@ fn control_bar_overlap_warning_and_corner_angles() {
     assert!(hint.left() < 20.0, "the hint starts the bar: {hint:?}");
     for name in [
         "Snap to grid",
-        "Perpendicular & tangent",
         "Angle snap",
         "Grid",
         "Origin axes",
@@ -10264,6 +10263,69 @@ fn an_annotation_can_be_drawn_in_some_views_only() {
     assert!(h.state().drawing.editor.doc.shown(r).sheets);
 }
 
+/// The direction square to the line drawn on from is a smart guide: it goes off with them. The
+/// point where a line meets another square is a snap, and stays.
+#[test]
+fn the_square_direction_goes_off_with_smart_guides() {
+    use drift_edit::editor::GuideKind;
+    let Some(mut h) = harness() else { return };
+    h.state_mut().drawing.editor.prefs.auto_relations = true;
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, DVec2::new(-60.0, -40.0));
+    click_world(&mut h, DVec2::new(60.0, -40.0));
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::L);
+    h.run();
+    click_world(&mut h, DVec2::new(0.0, 0.0));
+    click_world(&mut h, DVec2::new(40.0, 20.0));
+    let mut at = |p: DVec2| {
+        h.hover_at(screen(&h, p));
+        h.run();
+        h.state().drawing.view.pointer.unwrap()
+    };
+    // Square to (40, 20) from its end.
+    let beside = DVec2::new(27.5, 45.0);
+    let on = at(beside);
+    assert!(matches!(
+        on.guide.unwrap().kind,
+        GuideKind::Perpendicular(_)
+    ));
+    // With automatic relations off it still says which direction it keeps.
+    assert_eq!(
+        h.state().steered_only(&on),
+        None,
+        "the relation's badge says it"
+    );
+    save_png("drift_ui_square_relation.png", &mut h);
+    h.state_mut().drawing.editor.prefs.auto_relations = false;
+    h.run();
+    let off = h.state().drawing.view.pointer.unwrap();
+    assert_eq!(h.state().steered_only(&off), Some("Perpendicular"));
+    save_png("drift_ui_square_only.png", &mut h);
+    h.state_mut().drawing.editor.prefs.auto_relations = true;
+    let mut at = |p: DVec2| {
+        h.hover_at(screen(&h, p));
+        h.run();
+        h.state().drawing.view.pointer.unwrap()
+    };
+    let foot = DVec2::new(40.2, -39.8);
+    let square = |p: drift_edit::editor::Pointer| {
+        p.snap
+            .is_some_and(|s| s.kind == drift_geom::SnapKind::Perpendicular)
+    };
+    assert!(square(at(foot)));
+    h.state_mut().smart_guides.on = false;
+    let mut at = |p: DVec2| {
+        h.hover_at(screen(&h, p));
+        h.run();
+        h.state().drawing.view.pointer.unwrap()
+    };
+    assert_eq!(at(beside).guide, None);
+    assert!(square(at(foot)));
+}
+
 #[test]
 fn lines_snap_tangent_to_a_circle_and_square_onto_a_line() {
     use drift_core::Constraint;
@@ -10329,10 +10391,9 @@ fn lines_snap_tangent_to_a_circle_and_square_onto_a_line() {
     assert!((snap.at - foot).length() < 0.01);
     save_png("drift_ui_perpendicular_snap.png", &mut h);
 
-    // Turned off in the status bar: only on the curve.
-    h.get_by_label("Perpendicular & tangent").click();
-    h.run();
-    assert!(!h.state().perp_tangent_snap);
+    // Turned off in the snap pie or the Snap kinds menu: only on the curve.
+    let kinds = &mut h.state_mut().drawing.editor.prefs.snap_kinds;
+    *kinds = kinds.with(SnapKind::Perpendicular, false);
     h.hover_at(screen(&h, foot + DVec2::new(0.4, 0.4)));
     h.run();
     let snap = h
@@ -10959,7 +11020,8 @@ fn saved_preferences_read_back_unchanged() {
     // (And whether the rail shows names since the Studio rail: appended, off unless set.)
     // (And where floating panels last stood: none here.)
     // (And the snap pie's kinds since: every kind, its default.)
-    // (And the smart guides switch since: all on, its default.)
+    // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
+    // into it and the snap pie, so its key is read and no longer written.)
     let written = h
         .state()
         .view_prefs()
@@ -10967,7 +11029,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         .replace("snapoff=0;", "")
-        .replace("guides=1;gpoints=1;gobjects=1;", "");
+        .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,
         drift_geom::SnapKinds::ALL
@@ -11013,6 +11075,26 @@ fn snap_kinds_turned_off_read_back() {
             SnapKinds::ALL,
             "{bad}"
         );
+    }
+}
+
+/// The perpendicular & tangent switch of older builds, saved off, leaves both of those snaps
+/// off, whatever the snap pie's kinds said beside it.
+#[test]
+fn the_old_perpendicular_and_tangent_switch_reads_back() {
+    use drift_geom::{SnapKind, SnapKinds};
+    let both = SnapKinds::ALL
+        .with(SnapKind::Perpendicular, false)
+        .with(SnapKind::Tangent, false);
+    for (saved, kinds) in [
+        ("ptsnap=0;snapoff=0", both),
+        ("ptsnap=0;snapoff=8", both.with(SnapKind::Midpoint, false)),
+        ("ptsnap=1;snapoff=0", SnapKinds::ALL),
+    ] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().apply_view_prefs(saved);
+        assert_eq!(h.state().drawing.editor.prefs.snap_kinds, kinds, "{saved}");
+        assert!(h.state().smart_guides.on);
     }
 }
 

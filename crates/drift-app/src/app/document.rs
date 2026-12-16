@@ -180,7 +180,6 @@ impl DriftApp {
             ("grid", self.show_grid),
             ("axes", self.show_axes),
             ("snap", self.grid_snap),
-            ("ptsnap", self.perp_tangent_snap),
             ("guides", self.smart_guides.on),
             ("gpoints", self.smart_guides.points),
             ("gobjects", self.smart_guides.objects),
@@ -297,7 +296,6 @@ impl DriftApp {
                 "grid" => self.show_grid = on,
                 "axes" => self.show_axes = on,
                 "snap" => self.grid_snap = on,
-                "ptsnap" => self.perp_tangent_snap = on,
                 "guides" => self.smart_guides.on = on,
                 "gpoints" => self.smart_guides.points = on,
                 "gobjects" => self.smart_guides.objects = on,
@@ -358,6 +356,13 @@ impl DriftApp {
                 "upskip" => self.updates.skipped = semver::Version::parse(value).ok(),
                 _ => {}
             }
+        }
+        // Perpendicular and tangent snaps had a switch of their own once: off, they stay off.
+        // (After the snap pie's kinds, which that switch overruled.)
+        if pairs.contains(&("ptsnap", "0")) {
+            use drift_geom::SnapKind::{Perpendicular, Tangent};
+            let kinds = &mut self.drawing.editor.prefs.snap_kinds;
+            *kinds = kinds.with(Perpendicular, false).with(Tangent, false);
         }
     }
 

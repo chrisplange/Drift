@@ -47,7 +47,6 @@ impl DriftApp {
             ViewFlag::Grid => &mut self.show_grid,
             ViewFlag::Axes => &mut self.show_axes,
             ViewFlag::Snap => &mut self.grid_snap,
-            ViewFlag::PerpTangent => &mut self.perp_tangent_snap,
             ViewFlag::SmartGuides => &mut self.smart_guides.on,
             ViewFlag::Thin => &mut self.thin_lines,
             ViewFlag::Status => &mut self.status_colors,
@@ -68,6 +67,7 @@ impl DriftApp {
     pub(crate) fn command_state(&mut self, command: Command) -> Option<bool> {
         Some(match command {
             Command::Toggle(f) => *self.flag(f),
+            Command::ObjectSnaps => self.object_snaps(),
             Command::Relations => self.show_relations != ShowRelations::Off,
             Command::Panel(p) => self.layout.is_shown(p) && !self.dock_view.hide_all,
             Command::HideAllPanels => self.dock_view.hide_all,
@@ -229,8 +229,10 @@ impl DriftApp {
                 self.drawing.editor.prefs.select_lasso = true;
                 self.switch_tool(ToolKind::Select);
             }
-            Command::Toggle(ViewFlag::PerpTangent) => {
-                self.set_perp_tangent_snap(!self.perp_tangent_snap);
+            Command::ObjectSnaps => {
+                self.toggle_object_snaps();
+                let state = if self.object_snaps() { "on" } else { "off" };
+                self.set_status(format!("Object snaps {state}"), false, now);
             }
             Command::Toggle(f) => {
                 let v = self.flag(f);

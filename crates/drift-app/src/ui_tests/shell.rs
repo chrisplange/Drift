@@ -235,7 +235,6 @@ fn the_status_bar_reads_hint_snaps_shows_and_zoom() {
     assert!(hint.left() < 20.0, "the hint starts the bar: {hint:?}");
     let order = [
         "Snap to grid",
-        "Perpendicular & tangent",
         "Angle snap",
         "Auto relations",
         "Grid",

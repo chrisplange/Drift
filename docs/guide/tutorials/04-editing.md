@@ -124,6 +124,11 @@ Without an axis lock, type the X offset, Tab, then the Y offset. Press B to choo
 different base point first: click a point (it snaps), then move. Click or Enter places; Esc
 or a right-click cancels. Snapped and typed moves land exactly.
 
+The move starts from the point of the selection nearest the pointer: an end, a middle or, with
+several things picked or a group, their **Centroid**. While you choose a base point with B, the
+centroid is marked and snaps too, for R and S as well. It is the area's own centroid for one closed
+outline, and otherwise the middle of the box around everything picked.
+
 G moves a line picked by its midpoint too, from the midpoint.
 
 ### Moving a picked area or hatch

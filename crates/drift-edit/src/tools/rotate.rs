@@ -365,6 +365,7 @@ impl SelectTool {
                 spin.picking_reference = false;
                 spin.picking_pivot = true;
                 spin.apply(ed);
+                self.centre = ed.picked_centre(&spin.ids, spin.instances.iter().map(|(id, _)| *id));
             }
             ToolKey::R if !spin.picking_pivot => {
                 spin.picking_reference = true;

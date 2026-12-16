@@ -46,6 +46,8 @@ pub(crate) enum Command {
     SelectionFilterPie,
     /// The snap pie, to click (its key is held to flick, or tapped).
     SnapPie,
+    /// Every kind of snap but the grid's, off or back on.
+    ObjectSnaps,
     Panel(Panel),
     HideAllPanels,
     ResetPanels,
@@ -151,7 +153,6 @@ pub(crate) enum ViewFlag {
     Grid,
     Axes,
     Snap,
-    PerpTangent,
     SmartGuides,
     Thin,
     Status,
@@ -1575,13 +1576,14 @@ fn table() -> Vec<Spec> {
         .in_grab()
         .aliases(&["SNAP", "SN"]),
         Spec::new(
-            "view.perp_tangent",
+            "view.object_snaps",
             C::View,
-            K::Toggle(ViewFlag::PerpTangent),
-            "Perpendicular and tangent snaps",
-            "Snap perpendicular and tangent to curves while drawing",
+            K::ObjectSnaps,
+            "Object snaps",
+            "Turn every kind of snap but the grid's off, or back on as they were",
         )
-        .menu("Perpendicular & tangent")
+        .in_grab()
+        .words("osnap endpoint midpoint perpendicular tangent")
         .aliases(&["OSNAP"]),
         Spec::new(
             "view.smart_guides",
@@ -1591,7 +1593,7 @@ fn table() -> Vec<Spec> {
             "Line up with points and lines you rest on, and with objects near what you move",
         )
         .in_grab()
-        .words("inference align alignment object tracking extension parallel")
+        .words("inference align alignment object tracking extension parallel perpendicular tangent")
         .aliases(&["OTRACK", "AUTOSNAP"]),
         Spec::new(
             "view.thin",

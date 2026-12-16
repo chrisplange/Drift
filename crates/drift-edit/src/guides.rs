@@ -337,6 +337,66 @@ const CROSSING: f64 = 2.0;
 /// 5. along a curve;
 /// 6. the grid.
 pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
+    if let Some(at) = tool.own_centre()
+        && !p.alt
+        && ed.prefs.snap_kinds.has(SnapKind::Center)
+        && at.distance(p.raw) <= p.tolerance
+        && p.exact_snap().is_none_or(|s| {
+            s.kind.priority() > SnapKind::Center.priority()
+                || at.distance(p.raw) < s.at.distance(p.raw)
+        })
+    {
+        p.snap = Some(Snap {
+            at,
+            kind: SnapKind::Center,
+            entity: None,
+        });
+        p.guide = None;
+        return;
+    }
+    place(p, tool, ed, grid);
+    name_meeting(p, tool, ed);
+}
+
+/// Where guides meet, or one meets a curve, on a point the drawing has there (an end, a
+/// middle), the pointer is on that point: one place has one name, however it is come to.
+fn name_meeting(p: &mut Pointer, tool: &dyn Tool, ed: &Editor) {
+    if p.on_crossing() || !p.at_intersection() {
+        return;
+    }
+    let at = p.pos();
+    let options = SnapOptions {
+        tolerance: drift_core::tolerance::same(at.abs().max_element()),
+        grid: None,
+        from: None,
+    };
+    let Some(there) = ed
+        .snap_excluding(
+            at,
+            options,
+            |id| tool.snap_excludes(ed, id),
+            |copy| tool.snap_excludes_copy(copy),
+        )
+        .filter(|s| !matches!(s.kind, SnapKind::OnCurve | SnapKind::Grid))
+    else {
+        return;
+    };
+    p.snap = Some(there);
+    p.crosses_curve = false;
+    p.objects = [None; 2];
+    if tool.axis_lock().is_some() {
+        // (The lock's own guide says which relation it gets.)
+        if let Some(g) = &mut p.guide {
+            g.at = there.at;
+        }
+    } else {
+        p.guide = None;
+        tool.refine_pointer(p);
+    }
+}
+
+/// [`decide`], but for what a place where things meet is called.
+fn place(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
     if let Some(q) = held_meeting(p, tool, ed, grid) {
         *p = q;
         return;
@@ -532,9 +592,18 @@ fn guided_over(
             kind: SnapKind::Grid,
             entity: None,
         });
+    // A point of the curve's own, just out of the pointer's reach: its guides could only cross
+    // the curve at the point itself, and would widen its reach.
+    let same = drift_core::tolerance::same(p.raw.abs().max_element());
+    let own = |q: DVec2| {
+        q.distance(p.raw) <= CROSSING * SNAP_HOLD * p.tolerance
+            && drift_geom::nearest_point(curve, q).distance(q) <= same
+    };
+    let sources = p.sources.map(|q| q.filter(|q| !own(*q)));
     // As if the curve weren't there.
     let guided = |at: DVec2, reach: f64| {
         let mut q = *p;
+        q.sources = sources;
         q.snap = on_grid;
         q.guide = align(&q, at, reach);
         tool.refine_pointer(&mut q);
@@ -546,6 +615,7 @@ fn guided_over(
         && let Some(there) = cross(&g, curve, p)
     {
         let mut q = *p;
+        q.sources = sources;
         q.crosses_curve = there.at != g.at || !runs_along(&there, curve, p);
         let g = there;
         q.snap = Some(Snap { at: g.at, ..on });

@@ -186,7 +186,7 @@ impl Tool for LineTool {
             }
             steer(last.pos, self.lock, closes, p);
             if self.lock.is_none() {
-                follow_parallels(last.pos, p);
+                follow_lines(last.pos, p);
             }
         }
     }
@@ -298,7 +298,7 @@ pub(super) fn follow_guides(
     closes: bool,
     p: &mut Pointer,
 ) -> bool {
-    if !p.perp_tangent {
+    if !p.directions {
         return false;
     }
     let snapped = p.exact_snap();
@@ -311,13 +311,6 @@ pub(super) fn follow_guides(
     let reach = relation_reach(p, closes);
     let mut best: Option<(f64, DVec2, GuideKind)> = None;
     for &(kind, dir) in guides {
-        let snap_kind = match kind {
-            GuideKind::Tangent(_) => drift_geom::SnapKind::Tangent,
-            _ => drift_geom::SnapKind::Perpendicular,
-        };
-        if !p.guide_kinds.has(snap_kind) {
-            continue;
-        }
         let along = d.dot(dir);
         // (Last frame's guide holds a little further.)
         let held = p
@@ -492,10 +485,10 @@ fn beside(axis: Axis, from: DVec2, p: &Pointer) -> Option<(DVec2, DVec2)> {
     crate::guides::along_to_source(p, from, u * along.signum(), along.abs())
 }
 
-/// Put the pointer on a guide through `from` parallel to a line it rested on, when it is near
-/// one and nothing says level or plumb. (An exact snap decides where it goes, and gets the
+/// Put the pointer on a guide through `from` parallel or square to a line it rested on, when it
+/// is near one and nothing says level or plumb. (An exact snap decides where it goes, and gets the
 /// relation if it is on the guide.)
-pub(super) fn follow_parallels(from: DVec2, p: &mut Pointer) {
+pub(super) fn follow_lines(from: DVec2, p: &mut Pointer) {
     let directed = p.guide.is_some_and(|g| {
         g.from[0] == Some(from) && !matches!(g.kind, GuideKind::Aligned | GuideKind::Direction)
     });
@@ -512,22 +505,25 @@ pub(super) fn follow_parallels(from: DVec2, p: &mut Pointer) {
         let Some(u) = (line.b - line.a).try_normalize() else {
             continue;
         };
-        // (Level and plumb have guides and relations of their own. From a place on the line
-        // itself this is the line extended.)
-        let on_it = u.perp_dot(from - line.a).abs() <= p.tolerance * 1e-3;
-        if u.x.abs() <= 1e-9 || u.y.abs() <= 1e-9 || on_it {
+        // (Level and plumb have guides and relations of their own.)
+        if u.x.abs() <= 1e-9 || u.y.abs() <= 1e-9 {
             continue;
         }
-        let kind = line
-            .entity
-            .map_or(GuideKind::Direction, GuideKind::Parallel);
-        let held = p
-            .held
-            .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
-        let along = u * d.dot(u);
-        let off = (d - along).length() / if held { drift_geom::SNAP_HOLD } else { 1.0 };
-        if off <= reach && along.length() > p.tolerance && best.is_none_or(|(b, ..)| off < b) {
-            best = Some((off, along, kind));
+        // Along it, and square to it. From a place on the line itself, along it is the line
+        // extended.
+        let on_it = u.perp_dot(from - line.a).abs() <= p.tolerance * 1e-3;
+        let parallel = (!on_it).then_some((u, GuideKind::Parallel as fn(EntityId) -> GuideKind));
+        let square = (u.perp(), GuideKind::Perpendicular as fn(EntityId) -> _);
+        for (u, relation) in parallel.into_iter().chain([square]) {
+            let kind = line.entity.map_or(GuideKind::Direction, relation);
+            let held = p
+                .held
+                .is_some_and(|h| h.kind == kind && h.from[0] == Some(from));
+            let along = u * d.dot(u);
+            let off = (d - along).length() / if held { drift_geom::SNAP_HOLD } else { 1.0 };
+            if off <= reach && along.length() > p.tolerance && best.is_none_or(|(b, ..)| off < b) {
+                best = Some((off, along, kind));
+            }
         }
     }
     let Some((_, along, kind)) = best else {

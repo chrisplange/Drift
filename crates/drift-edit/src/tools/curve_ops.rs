@@ -253,12 +253,13 @@ impl Tool for TrimTool {
         false
     }
 
-    /// The path dragged so far, as SolidWorks' power trim leaves a trail.
+    /// The path dragged so far, as SolidWorks' power trim leaves a trail: red, as the pieces
+    /// it removes are, since everything it crosses goes.
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
         self.trail
             .windows(2)
             .map(|w| {
-                SketchItem::new(Shape::Line { a: w[0], b: w[1] }).with_emphasis(Emphasis::Preview)
+                SketchItem::new(Shape::Line { a: w[0], b: w[1] }).with_emphasis(Emphasis::Remove)
             })
             .collect()
     }
@@ -407,5 +408,26 @@ impl Tool for SplitTool {
 
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
         self.at.map(preview_vertex).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Pointer;
+    use drift_core::Document;
+
+    /// A Trim drag's trail is drawn red, as the pieces it removes are.
+    #[test]
+    fn the_trim_trail_is_red() {
+        let mut ed = Editor::new(Document::new());
+        let mut tool = TrimTool::default();
+        let at = |x: f64| Pointer::new(DVec2::new(x, 0.0), 5.0);
+        tool.handle(Input::DragStart(at(0.0), Modifiers::default()), &mut ed);
+        tool.handle(Input::Drag(at(100.0)), &mut ed);
+        tool.handle(Input::Drag(at(200.0)), &mut ed);
+        let trail = tool.preview(None);
+        assert_eq!(trail.len(), 2);
+        assert!(trail.iter().all(|i| i.emphasis == Emphasis::Remove));
     }
 }

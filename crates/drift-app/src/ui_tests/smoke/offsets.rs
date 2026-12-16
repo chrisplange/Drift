@@ -168,7 +168,7 @@ fn smoke_offsets_a_circle_has_one_distance_and_follows() {
     let circle = circle(&mut h, DVec2::ZERO, 10.0);
     let EntityKind::Circle { center, .. } = h.state().drawing.editor.doc.get(circle).unwrap().kind
     else {
-        unreachable!()
+        panic!("not a circle")
     };
     offset_with_tool(&mut h, DVec2::new(10.0, 0.0), DVec2::new(14.0, 0.0), "2");
     let x = the_offset(&h);

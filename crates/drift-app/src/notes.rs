@@ -639,8 +639,8 @@ pub fn bow_through(p: Pos2, [a, b]: [Pos2; 2]) -> f64 {
 fn callout_leader(tip: Pos2, text: &NoteText, end: LeaderEnd) -> LeaderPath {
     let points = leader_to(tip, text);
     LeaderPath {
-        landing: *points.last().expect("three points"),
-        points,
+        landing: points[2],
+        points: points.to_vec(),
         end,
         bend: None,
         shoulder: None,
@@ -650,7 +650,7 @@ fn callout_leader(tip: Pos2, text: &NoteText, end: LeaderEnd) -> LeaderPath {
 
 /// A leader from `tip` to a text box: it lands on the nearer side of the box with a short
 /// horizontal shoulder.
-fn leader_to(tip: Pos2, text: &NoteText) -> Vec<Pos2> {
+fn leader_to(tip: Pos2, text: &NoteText) -> [Pos2; 3] {
     let side = if tip.x <= text.center.x {
         text.rect.left()
     } else {
@@ -661,7 +661,7 @@ fn leader_to(tip: Pos2, text: &NoteText) -> Vec<Pos2> {
         landing.x + if tip.x <= text.center.x { -8.0 } else { 8.0 },
         landing.y,
     );
-    vec![tip, shoulder, landing]
+    [tip, shoulder, landing]
 }
 
 /// A note laid out from where its text's middle (`pos`) and its leaders' tips and bends are

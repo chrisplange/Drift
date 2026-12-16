@@ -480,6 +480,9 @@ struct CanvasView {
     pointer: Option<Pointer>,
     /// Where the pointer last was on the canvas, for Move and Rotate from a menu.
     last_pointer: Option<Pointer>,
+    /// A modal move, rotate or scale's pointer, put back at the other side of the canvas
+    /// when it reaches an edge (Blender's continuous grab).
+    wrap: Option<app::pointer_wrap::Wrap>,
     /// Where the canvas was laid out last frame.
     canvas_rect: egui::Rect,
     /// The fit last applied, and the window's rect then: a fit already shown is given up
@@ -585,6 +588,7 @@ impl Default for CanvasView {
             pan_anchor: None,
             pointer: None,
             last_pointer: None,
+            wrap: None,
             canvas_rect: egui::Rect::NOTHING,
             fitted: None,
             screen_rect: egui::Rect::NOTHING,

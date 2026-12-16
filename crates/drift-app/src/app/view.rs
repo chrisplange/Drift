@@ -434,15 +434,33 @@ impl DriftApp {
             return;
         }
         let r = egui::Rect::from_two_pos(map.to_screen(b.rect.min), map.to_screen(b.rect.max));
+        // A lasso, on screen as the labels are laid out.
+        let lasso = b.lasso.as_ref().and_then(|points| {
+            let on_screen: Vec<drift_core::DVec2> = points
+                .iter()
+                .map(|p| {
+                    let s = map.to_screen(*p);
+                    drift_core::DVec2::new(f64::from(s.x), f64::from(s.y))
+                })
+                .collect();
+            drift_geom::Lasso::new(&on_screen)
+        });
+        if b.lasso.is_some() && lasso.is_none() {
+            return;
+        }
+        let area = match &lasso {
+            Some(l) => crate::picks::Area::Lasso(l),
+            None => crate::picks::Area::Rect(r),
+        };
         let mut seen = std::collections::HashSet::new();
         let found: Vec<drift_core::AnnotationRef> = dims
             .iter()
-            .filter(|d| crate::picks::dimension_in_box(d, r, b.crossing))
+            .filter(|d| crate::picks::dimension_in(d, area, b.crossing))
             .filter_map(|d| d.id.map(drift_core::AnnotationRef::Dimension))
             .chain(
                 notes
                     .iter()
-                    .filter(|l| crate::picks::note_in_box(l, r, b.crossing))
+                    .filter(|l| crate::picks::note_in(l, area, b.crossing))
                     .map(|l| drift_core::AnnotationRef::Annotation(l.id)),
             )
             .filter(|f| seen.insert(*f))
@@ -2006,6 +2024,9 @@ impl DriftApp {
         match self.tool.overlay() {
             Some(Overlay::SelectionBox { rect: r, crossing }) => {
                 overlay::selection_box(painter, map, &r, crossing, colors);
+            }
+            Some(Overlay::SelectionLasso { points, crossing }) => {
+                overlay::selection_lasso(painter, map, &points, crossing, colors);
             }
             Some(Overlay::Move { base, to }) => {
                 overlay::move_guide(painter, map, base, to, colors);

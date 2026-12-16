@@ -266,7 +266,7 @@ fn sketch(doc: &mut Document, points: &[(f64, f64)], relations: &[[usize; 4]]) {
         p.extend([g[1], g[2]]);
     }
     let guides = [l[0], l[1]];
-    for pair in points.chunks_exact(2) {
+    for pair in points.windows(2).step_by(2).filter(|w| w[0] != w[1]) {
         let [g, a, b] = line(doc, v(pair[0].0, pair[0].1), v(pair[1].0, pair[1].1));
         l.push(g);
         p.extend([a, b]);

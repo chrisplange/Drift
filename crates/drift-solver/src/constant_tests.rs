@@ -323,10 +323,15 @@ proptest! {
         let mut whole = doc.clone();
         let report = solved(&mut whole);
         prop_assert_eq!(places(&whole), before.clone());
-        if report.converged && report.conflicts.is_empty() {
-            // (Judged with room: stored and read back, a relation the solve met can be a
-            // hair over the bar it was met to, constants or none. See `ANALYSIS_MARGIN`.)
-            let unmet = crate::unmet(&whole, 1e-7);
+        // (But for a line the relations leave no length, which the editor refuses: nothing can
+        // be judged to lie along it.)
+        if report.converged
+            && report.conflicts.is_empty()
+            && crate::degenerate_entities(&whole).is_empty()
+        {
+            // (With room over the bar a solve meets: read back from storage a relation can be
+            // a hair over it, constants or none. See `ANALYSIS_MARGIN`.)
+            let unmet = crate::unmet(&whole, 100.0 * crate::BAR);
             prop_assert!(unmet.is_empty(), "{:?}", unmet);
         }
         let free: Vec<EntityId> = doc

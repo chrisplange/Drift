@@ -348,3 +348,63 @@ fn an_edit_that_would_move_a_guide_is_undone() {
         }
     }
 }
+
+/// A constant that something generates (here an offset's line; a linked view's guides, once
+/// links make them) is kept where it is by the check at commit as any other.
+#[test]
+fn a_generated_constant_is_kept_where_it_is() {
+    for constant in [true, false] {
+        let mut doc = Document::new();
+        let own = line(&mut doc, v(0.0, 0.0), v(50.0, 0.0));
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        ed.offset(own[0], 5.0, v(25.0, 5.0)).unwrap();
+        let made = ed
+            .doc
+            .iter()
+            .filter(|(id, _)| ed.doc.generated_entities().contains(id))
+            .find(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id)
+            .unwrap();
+        ed.doc.set_constants(constant.then_some(made));
+        let before = ed.doc.shape(made);
+        ed.doc.begin();
+        for p in [own[1], own[2]] {
+            let at = ed.doc.point(p).unwrap();
+            ed.doc.set_point(p, at + v(0.0, 7.0)).unwrap();
+        }
+        assert_eq!(ed.commit("Move"), !constant);
+        assert_eq!(ed.doc.shape(made) == before, constant);
+    }
+}
+
+/// A selection scaled with a held circle in it: the circle keeps its size and place, on a
+/// locked layer or a constant, and the rest is scaled.
+#[test]
+fn scaling_with_a_held_circle_scales_the_rest() {
+    for locked in [true, false] {
+        let mut doc = Document::new();
+        let centre = doc.add_point(v(5.0, 5.0));
+        let circle = doc.add_circle(centre, 10.0).unwrap();
+        let own = line(&mut doc, v(40.0, 10.0), v(60.0, 12.0));
+        if locked {
+            let layer = doc.add_layer(drift_core::Layer {
+                locked: true,
+                ..drift_core::Layer::new("Locked")
+            });
+            doc.set_entity_layer(circle, layer).unwrap();
+        } else {
+            doc.set_constants([circle]);
+        }
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let before = ed.doc.shape(circle);
+        let ids = [circle, own[0]];
+        let points = ed.doc.defining_points(ids);
+        ed.doc.begin();
+        assert!(ed.scale_geometry(&ids, &points, DVec2::ZERO, v(2.0, 2.0), false));
+        assert!(ed.commit("Scale"), "{:?}", ed.out.notice);
+        assert_eq!(ed.doc.shape(circle), before);
+        assert_eq!(places(&ed, own), [v(80.0, 20.0), v(120.0, 24.0)]);
+    }
+}

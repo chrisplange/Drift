@@ -976,7 +976,7 @@ impl Editor {
         }
         if left_off > 0 {
             self.out.inform(format!(
-                "{left_off} horizontal / vertical relation(s) to geometry on a locked layer no \
+                "{left_off} horizontal / vertical relation(s) to locked geometry or a guide no \
                  longer applied and were removed"
             ));
         }

@@ -384,7 +384,8 @@ impl Document {
 
     /// Something [held](Self::held_entities), on a locked layer or a constant, that the open
     /// transaction moved, resized or reshaped, if any.
-    /// What walls, openings and offsets make doesn't count (it follows what it is made from),
+    /// What walls, openings and offsets make doesn't count (it follows what it is made from)
+    /// unless it is a constant,
     /// nor does what was added, deleted or put on the layer in the transaction, nor a curve
     /// turned end for end. Nor does anything on a layer the transaction locked or unlocked,
     /// or in one that restored a saved state of the drawing.
@@ -447,7 +448,7 @@ impl Document {
         let generated = self.generated_entities();
         std::iter::once(first)
             .chain(moved.map(|(id, _)| *id))
-            .find(|id| !generated.contains(id))
+            .find(|id| constants.contains(id) || !generated.contains(id))
     }
 
     /// The entities the open transaction touched (sorted).

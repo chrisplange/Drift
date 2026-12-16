@@ -324,14 +324,10 @@ proptest! {
         let report = solved(&mut whole);
         prop_assert_eq!(places(&whole), before.clone());
         if report.converged && report.conflicts.is_empty() {
-            let all: HashSet<EntityId> = whole.iter().map(|(id, _)| id).collect();
-            prop_assert!(crate::meets_within(
-                &whole,
-                &all,
-                &crate::relations(&whole, None),
-                None,
-                None
-            ));
+            // (Judged with room: stored and read back, a relation the solve met can be a
+            // hair over the bar it was met to, constants or none. See `ANALYSIS_MARGIN`.)
+            let unmet = crate::unmet(&whole, 1e-7);
+            prop_assert!(unmet.is_empty(), "{:?}", unmet);
         }
         let free: Vec<EntityId> = doc
             .iter()

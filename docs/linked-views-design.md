@@ -182,9 +182,17 @@ Left for later slices:
   that isn't named again after one of those would lose its protection without a word.
 - **An edit that would move a guide is undone,** whatever command made it, as one that would
   change a locked layer's geometry is: both are *held* (`Document::held_entities`). Drag,
-  rotate and scale stretch what shares a guide's end instead. So the steps of §5.2 that move
-  guides to follow their sources must come after that check in `Editor::commit`, and an edit
-  that moves them on purpose (a view's frame) has to go round it.
+  rotate and scale stretch what shares a guide's end instead. What slice 3 needs of it, for the
+  steps of §5.2 that move guides after their sources:
+  - **The guides follow after the check,** or it undoes them. Locked geometry then needs **a
+    second check after they have**: a line on a locked layer can share a guide's end, and the
+    guide would take it along unseen.
+  - **A drag's preview** can't leave guides moved: the check compares with the start of the
+    edit, so it would undo the whole drag on release. Put them back before the commit, or tell
+    the check which guides were meant to move.
+  - **Paths follow again** after the links; today they follow before the check.
+  - **An edit that moves guides on purpose** (a view's frame) needs its own way past the check,
+    as calibrating an import has.
 - **A guide's end dropped on something** stays, but the drop can still add a relation that pulls
   the other thing to it: a Coincident with a point on another layer (a line jumped 30 mm; guides
   on their own layer will make this the usual case), or a point on a line. Slice 4's guards

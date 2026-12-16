@@ -365,7 +365,10 @@ impl Editor {
         let locked = self.held_points(&scope);
         let mut dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
         for id in ids {
-            if let Some(EntityKind::Circle { radius, .. }) = self.doc.get(*id).map(|e| e.kind)
+            // (One that is held keeps its size, as its centre keeps its place.)
+            if !self.is_locked(*id)
+                && !self.doc.is_constant(*id)
+                && let Some(EntityKind::Circle { radius, .. }) = self.doc.get(*id).map(|e| e.kind)
                 && self.doc.set_radius(*id, radius * factor).is_ok()
             {
                 dragged.push(Param::Radius(*id));

@@ -1,3 +1,33 @@
+# What's new in Beta 2.0.1
+
+A quick update to Beta 2.0 (its notes are below). Drawings are still file format 50, so Beta 2.0
+and Beta 2.0.1 open each other's drawings.
+
+## Fixed
+
+- **Scale.** Three fixes that missed Beta 2.0. The dashed 100% ring is gone. Scale by reference
+  measures from the reference's first end, and the end picked second follows the pointer. After
+  choosing a base point with B, 100% sits a quarter of the part's size out from it, so a base
+  point close to the part no longer makes the scale jump.
+
+## Moves along a slanted line
+
+- **Rest on a line, and X and Y follow it.** During a move (G or a drag), rest the pointer on a
+  straight line: small axes turned to match it ride on what is moving. X goes along the line,
+  Y square to it, and a typed distance goes exactly that far. Without a lock, the typed boxes
+  are **Along** and **Across**. Press the key again for the page's axis, then again to let go.
+- **Set as coordinate base.** For several moves the same way, pick a line, a wall or a block
+  copy and press Shift+B (or Shift+right-click it, or use the canvas or Object menu). Moves
+  follow it until you click **Base at …°** in the status bar or clear it. A turned block copy
+  gives its own turn, so a turned chair can slide along its own side. It lasts for the session
+  and isn't saved in the drawing.
+- **New preference, off by default:** Preferences → Editing → Show where a move, rotate or scale
+  began keeps a faint outline at the start.
+- **Changed:** Shift+right-click with the Select tool sets or clears the coordinate base instead
+  of opening the menu. Preferences → Input turns that off.
+
+<!-- PRs: #732 #733 #735 -->
+
 # What's new in Beta 2.0
 
 Beta 2.0's notes (Beta 1.9's are below). Drawings saved by this version are file format 50.

@@ -115,6 +115,10 @@ and middle of what you move line up with the shapes, groups, block copies and st
 near it, with a dashed guide from one to the other. Hold Alt to place freely. A move never adds
 a relation.
 
+**Pulling a line by its end** keeps the direction it had, so you can make it longer or shorter
+without turning it: the label says **Same direction**. Pull clearly to the side and it lets go.
+It stops where that direction meets a curve or comes in line with something.
+
 The **Smart guides** button on the status bar turns all of these off, or only the ones from
 points and lines, or only lining up with objects. Lines still snap level and plumb with their
 own start.

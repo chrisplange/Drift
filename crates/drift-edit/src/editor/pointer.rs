@@ -64,6 +64,10 @@ pub struct Pointer {
     pub objects: [Option<crate::objects::Alignment>; 2],
     /// Whether they count.
     pub line_up: bool,
+    /// Whether a line's end being dragged may stick to the direction the line had.
+    pub keep_direction: bool,
+    /// It does: the line's other end, and where the dragged one was.
+    pub along: Option<[DVec2; 2]>,
     /// The last frame's, which hold like its guide.
     pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The lines guides extend, and the one each is (if it can take a relation).
@@ -115,6 +119,8 @@ impl Pointer {
             lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
             line_up: true,
+            keep_direction: true,
+            along: None,
             held_objects: [None; 2],
             relations: true,
             merge: true,

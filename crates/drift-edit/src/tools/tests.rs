@@ -10071,3 +10071,113 @@ fn an_intersection_stays_put_while_the_pointer_moves_inside_its_mark() {
         }
     }
 }
+
+// ---- A line pulled by its end keeps its direction ----
+
+/// A line from (0, 0) to (30, 10), its end being dragged, with the lines `others` there too:
+/// (editor, tool, end).
+fn end_dragged(others: &[(DVec2, DVec2)]) -> (Editor, SelectTool, EntityId) {
+    let mut lines = vec![(v(0.0, 0.0), v(30.0, 10.0))];
+    lines.extend(others);
+    let (mut ed, ids) = loose_lines(&lines);
+    let Some(EntityKind::Line { b, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
+        unreachable!()
+    };
+    let mut tool = SelectTool::default();
+    let grab = ptr(&ed, &tool, v(30.0, 10.0));
+    tool.handle(Input::DragStart(grab, Modifiers::default()), &mut ed);
+    assert_eq!(tool.grab.as_ref().unwrap().ids, [b]);
+    (ed, tool, b)
+}
+
+#[test]
+fn a_dragged_end_keeps_its_lines_direction_until_pulled_off_it() {
+    let (mut ed, mut tool, end) = end_dragged(&[]);
+    let u = v(3.0, 1.0).normalize();
+    // Longer and shorter, `off` capture radii to the side.
+    let mut last = None;
+    for (along, off, sticks) in [
+        (50.0, 0.5, true),
+        (12.0, -0.5, true),
+        (45.0, 0.7, true), // Held a little further...
+        (45.0, 0.9, false),
+        (45.0, 0.7, false), // ...than it takes to catch.
+        (45.0, 0.5, true),
+    ] {
+        let at = u * along + u.perp() * (off * TOL);
+        let p = around(&ed, &mut tool, at, last);
+        tool.handle(Input::Drag(p), &mut ed);
+        last = Some(p);
+        assert_eq!(p.along.is_some(), sticks, "{along} {off}");
+        let now = ed.doc.point(end).unwrap();
+        let want = if sticks { u * along } else { at };
+        assert!(now.distance(want) < 1e-9, "{along} {off}: {now:?}");
+        assert!(!sticks || tool.reached_guide(&ed, &p.guide.unwrap()));
+    }
+    let before = ed.doc.constraints().count();
+    tool.handle(Input::DragEnd(last.unwrap(), Modifiers::default()), &mut ed);
+    assert_eq!(ed.doc.constraints().count(), before, "no relation");
+}
+
+#[test]
+fn a_kept_direction_gives_way_to_points_and_stops_where_it_meets_things() {
+    let (mut ed, mut tool, _) = end_dragged(&[
+        (v(60.0, 20.3), v(60.0, 45.0)),
+        (v(90.0, -50.0), v(90.0, 80.0)),
+    ]);
+    // A point near it wins.
+    let p = around(&ed, &mut tool, v(60.0, 20.1), None);
+    assert_eq!((p.pos(), p.along), (v(60.0, 20.3), None));
+    // A curve across it: where the two meet.
+    let p = around(&ed, &mut tool, v(89.8, 30.1), None);
+    assert!(p.pos().distance(v(90.0, 30.0)) < 1e-9, "{:?}", p.pos());
+    assert!(p.at_intersection());
+    // A marked point it comes level with.
+    let mut p = Pointer::new(v(45.2, 15.1), TOL);
+    p.sources[0] = Some(v(-40.0, 15.0));
+    crate::guides::decide(&mut p, &tool, &ed, None);
+    assert!(p.pos().distance(v(45.0, 15.0)) < 1e-9, "{:?}", p.pos());
+    // Alt, the switch, and X and Y have no use for it.
+    let mut p = Pointer::new(v(45.0, 15.1), TOL);
+    p.keep_direction = false;
+    crate::guides::decide(&mut p, &tool, &ed, None);
+    assert_eq!(p.along, None);
+    tool.key(ToolKey::X, Some(&p), &mut ed);
+    let p = around(&ed, &mut tool, v(45.0, 15.1), None);
+    assert_eq!(p.along, None);
+}
+
+/// Along it, the end stops level with an edge nearby.
+#[test]
+fn a_kept_direction_stops_in_line_with_an_object() {
+    let (mut ed, mut tool, end) = end_dragged(&[(v(60.0, 18.0), v(70.0, 18.0))]);
+    let p = around(&ed, &mut tool, v(54.2, 18.1), None);
+    assert!(p.objects[1].is_some() && p.along.is_some());
+    tool.handle(Input::Drag(p), &mut ed);
+    assert!(ed.doc.point(end).unwrap().distance(v(54.0, 18.0)) < 1e-9);
+}
+
+/// A corner keeps to either of its two lines, and a line whose relation turns it has none.
+#[test]
+fn a_corner_keeps_to_either_line() {
+    let mut ed = Editor::default();
+    let sides = box_of(&mut ed, v(0.0, 0.0), v(40.0, 20.0));
+    let Some(EntityKind::Line { b: corner, .. }) = ed.doc.get(sides[1]).map(|e| e.kind) else {
+        unreachable!()
+    };
+    let mut tool = SelectTool::default();
+    let grab = ptr(&ed, &tool, v(40.0, 20.0));
+    tool.handle(Input::DragStart(grab, Modifiers::default()), &mut ed);
+    for (to, lands) in [
+        (v(55.0, 20.2), v(55.0, 20.0)),
+        (v(40.2, 33.0), v(40.0, 33.0)),
+        (v(55.0, 33.0), v(55.0, 33.0)),
+    ] {
+        let p = around(&ed, &mut tool, to, None);
+        tool.handle(Input::Drag(p), &mut ed);
+        assert!(
+            ed.doc.point(corner).unwrap().distance(lands) < 1e-9,
+            "{to:?}"
+        );
+    }
+}

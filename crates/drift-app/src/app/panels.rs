@@ -516,16 +516,21 @@ impl DriftApp {
         picked.filter(|d| self.drawing.coordinate_base != Some(*d))
     }
 
-    /// Set as coordinate base: moves follow the picked line or block copy, or the page again.
+    /// Set as coordinate base: moves follow the picked line or block copy, or global coordinates again.
     pub(crate) fn set_coordinate_base(&mut self, now: f64) {
-        self.set_base(self.base_to_set(), now);
+        let to = self.base_to_set();
+        if to.is_none() && self.base_axes().is_none() {
+            let text = "Pick one straight line, wall or block copy to set the coordinate base";
+            self.set_status(text.to_owned(), false, now);
+            return;
+        }
+        self.set_base(to, now);
     }
 
-    /// The same for what is under the pointer, whatever is picked (its key, and Shift+right-click
-    /// on the canvas). On nothing with a direction, or on the base itself: cleared.
+    /// The same for what is under the pointer, whatever is picked (Shift+right-click on the canvas). On nothing with a direction, or on the base itself: cleared.
     pub(crate) fn set_base_at_pointer(&mut self, now: f64) {
         let there = drift_edit::tools::CoordinateBase::under_pointer(&self.drawing.editor);
-        if there.is_none() && self.drawing.coordinate_base.is_none() {
+        if there.is_none() && self.base_axes().is_none() {
             let text =
                 "Point at a straight line, a wall or a block copy to set the coordinate base";
             self.set_status(text.to_owned(), false, now);
@@ -537,13 +542,13 @@ impl DriftApp {
 
     fn set_base(&mut self, to: Option<drift_edit::tools::CoordinateBase>, now: f64) {
         let axes = to.and_then(|d| d.axes(&self.drawing.editor));
-        // (Level, it is the page's X.)
-        let level = axes == Some(drift_edit::tools::PAGE);
+        // (Level, it is the global X.)
+        let level = axes == Some(drift_edit::tools::GLOBAL);
         self.drawing.coordinate_base = to.filter(|_| !level);
         let text = match to {
-            Some(_) if level => "That is level already: X and Y follow the page",
+            Some(_) if level => "That is level: the same as global coordinates",
             Some(_) => "Coordinate base set: X goes along it, Y square to it",
-            None => "Coordinate base cleared: X and Y follow the page",
+            None => "Coordinate base cleared: back to global coordinates",
         };
         self.set_status(text.to_owned(), false, now);
     }
@@ -2337,7 +2342,7 @@ impl DriftApp {
                         let text = format!("Base at {}", units.format_angle(angle));
                         let color = ui.visuals().weak_text_color();
                         let hover = "Coordinate base: moves go along it with X and square to \
-                                     it with Y. Click to clear it and follow the page";
+                                     it with Y. Click to go back to global coordinates";
                         if pill_button(ui, "coordinate_base", &text, color, hover) {
                             self.drawing.coordinate_base = None;
                         }

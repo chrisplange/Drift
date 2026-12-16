@@ -92,11 +92,12 @@ fn y_goes_square_to_it() {
 }
 
 #[test]
-fn the_same_key_goes_to_the_page_then_off() {
+fn the_same_key_goes_to_global_then_off() {
     let (mut ed, pts, mut tool) = moving();
     tool.key(ToolKey::X, None, &mut ed);
     tool.key(ToolKey::X, None, &mut ed);
-    assert_eq!(tool.axis_dirs(), local_axes::PAGE);
+    assert_eq!(tool.axis_dirs(), local_axes::GLOBAL);
+    assert!(tool.hint().contains("X locked, global"), "{}", tool.hint());
     near(&ed, pts, v(7.0, 0.0));
     tool.key(ToolKey::X, None, &mut ed);
     assert_eq!(tool.axis_lock(), None);
@@ -132,11 +133,11 @@ fn a_level_line_shows_its_axes_too() {
     let (mut ed, pts, mut tool) = moving();
     hover(&mut tool, &mut ed, v(7.0, 1.0), Some(level));
     assert!(tool.local_axes().is_some());
-    assert_eq!(tool.axis_dirs(), local_axes::PAGE);
+    assert_eq!(tool.axis_dirs(), local_axes::GLOBAL);
     tool.key(ToolKey::X, None, &mut ed);
     near(&ed, pts, v(7.0, 0.0));
     tool.key(ToolKey::X, None, &mut ed);
-    assert_eq!(tool.axis_lock(), None, "already the page's: off at once");
+    assert_eq!(tool.axis_lock(), None, "global already: off at once");
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn a_coordinate_base_is_followed_until_a_line_is_rested_on() {
 fn a_base_is_one_line_and_follows_it() {
     let (mut ed, [_, b]) = drawn();
     let kept = CoordinateBase::picked(&ed).unwrap();
-    assert_eq!(kept.axes(&ed), Some(local_axes::PAGE));
+    assert_eq!(kept.axes(&ed), Some(local_axes::GLOBAL));
     ed.doc.begin();
     ed.doc.set_point(b, v(8.0, 6.0)).unwrap();
     ed.commit("Turn");

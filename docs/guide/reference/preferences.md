@@ -44,8 +44,8 @@ zooms), **Zoom** (scrolling always zooms) or **Pan** (scrolling always pans; Ctr
 zooms). The middle mouse button drags the view either way.
 
 **Shift+right-click sets the coordinate base** (on): with the Select tool, it makes moves follow
-the straight line, wall or block copy there, and on empty canvas goes back to the page. Off, it
-opens the menu, as a right-click does. Shift+B does the same either way.
+the straight line, wall or block copy there, and on empty canvas goes back to global coordinates.
+Off, it opens the menu, as a right-click does. Shift+B sets it to what is picked either way.
 
 ## While drawing
 

@@ -1,22 +1,22 @@
-//! The directions X and Y go in during a move: the page's, or a line's. A line rested on while
+//! The directions X and Y go in during a move: the global ones, or a line's. A line rested on while
 //! moving (a smart guides source) lends the move its direction: X runs along it and Y square to
 //! it, until the move ends.
 
 use super::*;
 use crate::guides::LineSource;
 
-/// The page's X and Y.
-pub const PAGE: [DVec2; 2] = [DVec2::X, DVec2::Y];
+/// The global X and Y.
+pub const GLOBAL: [DVec2; 2] = [DVec2::X, DVec2::Y];
 
 /// Along `line` and square to it, each the way that goes mostly right or up, so a positive
-/// distance does too. For a level line that is the page's
-/// own pair.
+/// distance does too. For a level line that is the
+/// global pair.
 pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     // (As good as level or plumb: exactly so.)
     const TRUE: f64 = 1e-9;
     let mut u = (line.b - line.a).try_normalize()?;
     if u.y.abs() <= TRUE {
-        return Some(PAGE);
+        return Some(GLOBAL);
     }
     if u.x.abs() <= TRUE {
         u = DVec2::Y;
@@ -153,30 +153,30 @@ impl Lock {
         usize::from(self.axis == Axis::Y)
     }
 
-    /// Along or square to a line, not the page's.
+    /// Along or square to a line, not global.
     pub(super) fn is_local(&self) -> bool {
-        self.axes != PAGE
+        self.axes != GLOBAL
     }
 
     /// The lock after the key for `axis`, with `line` the axes of the line rested on: that
-    /// line's direction, then the page's, then none.
+    /// line's direction, then the global one, then none.
     pub(super) fn next(now: Option<Self>, axis: Axis, line: Option<[DVec2; 2]>) -> Option<Self> {
         let local = line.map(|axes| Self {
             axis,
             axes,
             passed: false,
         });
-        let page = |passed| Self {
+        let global = |passed| Self {
             axis,
-            axes: PAGE,
+            axes: GLOBAL,
             passed,
         };
         let Some(l) = now.filter(|l| l.axis == axis) else {
-            return Some(local.unwrap_or(page(false)));
+            return Some(local.unwrap_or(global(false)));
         };
         // (Another line rested on since: that one's.)
         let other = local.filter(|new| !l.passed && new.axes != l.axes);
-        other.or(l.is_local().then(|| page(true)))
+        other.or(l.is_local().then(|| global(true)))
     }
 }
 
@@ -203,34 +203,34 @@ mod tests {
         assert!(steep[0].distance(DVec2::new(-0.6, 0.8)) < 1e-12);
         assert!(steep[1].distance(DVec2::new(0.8, 0.6)) < 1e-12);
         assert_eq!(axes([5.0, 9.0], [5.0, 1.0]), Some([DVec2::Y, DVec2::X]));
-        assert_eq!(axes([9.0, 2.0], [0.0, 2.0]), Some(PAGE));
+        assert_eq!(axes([9.0, 2.0], [0.0, 2.0]), Some(GLOBAL));
         assert_eq!(axes([1.0, 2.0], [1.0, 2.0]), None);
     }
 
     #[test]
-    fn a_key_goes_to_the_line_then_the_page_then_off() {
+    fn a_key_goes_to_the_line_then_global_then_off() {
         let line = axes([0.0, 0.0], [40.0, 30.0]);
         let first = Lock::next(None, Axis::X, line);
         assert_eq!(first.map(|l| Some(l.axes)), Some(line));
         let second = Lock::next(first, Axis::X, line);
         assert_eq!(second.map(|l| l.dir()), Some(DVec2::X));
         assert_eq!(Lock::next(second, Axis::X, line), None);
-        // A level line is the page: on and off.
-        let level = Lock::next(None, Axis::X, Some(PAGE));
+        // A level line is global already: on and off.
+        let level = Lock::next(None, Axis::X, Some(GLOBAL));
         assert_eq!(level.map(|l| l.dir()), Some(DVec2::X));
-        assert_eq!(Lock::next(level, Axis::X, Some(PAGE)), None);
+        assert_eq!(Lock::next(level, Axis::X, Some(GLOBAL)), None);
         // The other key starts afresh.
         assert_eq!(
             Lock::next(second, Axis::Y, line).map(|l| l.dir()),
             line.map(|l| l[1])
         );
         // With no line rested on, on and off as ever.
-        let page = Lock::next(None, Axis::Y, None);
-        assert_eq!(page.map(|l| l.dir()), Some(DVec2::Y));
-        assert_eq!(Lock::next(page, Axis::Y, None), None);
-        // A line rested on after the page's lock: the same key takes it.
+        let global = Lock::next(None, Axis::Y, None);
+        assert_eq!(global.map(|l| l.dir()), Some(DVec2::Y));
+        assert_eq!(Lock::next(global, Axis::Y, None), None);
+        // A line rested on after the global lock: the same key takes it.
         assert_eq!(
-            Lock::next(page, Axis::Y, line).map(|l| l.dir()),
+            Lock::next(global, Axis::Y, line).map(|l| l.dir()),
             line.map(|l| l[1])
         );
     }

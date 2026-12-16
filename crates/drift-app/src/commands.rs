@@ -109,7 +109,7 @@ pub(crate) enum Command {
     DetachOffset,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
-    /// Moves follow the picked line or block copy, or the page again.
+    /// Moves follow the picked line or block copy, or global coordinates.
     CoordinateBase,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
@@ -1345,13 +1345,13 @@ fn table() -> Vec<Spec> {
             K::CoordinateBase,
             "Set as coordinate base",
             "Moves follow the picked line or block copy until this is cleared: X goes along it, \
-             Y square to it. By its key: whatever is under the pointer",
+             Y square to it.",
         )
         .keys(const { &[shift(Key::B)] })
         .guard(Guard::Idle)
         .when(When::CoordinateBase)
         .aliases(&["UCS"])
-        .words("local axes axis direction coordinates system use as x clear cursor angle slanted rotated page reset"),
+        .words("local axes axis direction coordinates system use as x clear cursor angle slanted rotated global reset"),
         Spec::new(
             "edit.select_all",
             C::Edit,

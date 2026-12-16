@@ -2686,16 +2686,17 @@ impl DriftApp {
             overlay::local_axes(painter, map, at, self.tool.axis_dirs(), Ok(locked));
         }
         // The coordinate base's stay on what was picked for it, dim while X and Y don't follow
-        // it: with a drawing tool in hand, or a move following a line rested on or the page.
+        // it: with a drawing tool in hand, or a move along a line rested on or a global axis.
         if let Some(base) = self.drawing.coordinate_base
             && let (Some(at), Some(dirs)) = (base.at(ed), base.axes(ed))
         {
             let lock = self.tool.axis_lock().map(|(_, axis)| axis);
-            let page = lock.is_some() && self.tool.axis_dirs() == drift_edit::tools::PAGE;
+            let global = lock.is_some() && self.tool.axis_dirs() == drift_edit::tools::GLOBAL;
             let followed =
-                self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none() && !page;
+                self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none() && !global;
             let look = if followed { Ok(lock) } else { Err(()) };
             overlay::local_axes(painter, map, at, dirs, look);
+            overlay::base_centre(painter, map, at, dark, followed);
         }
     }
 

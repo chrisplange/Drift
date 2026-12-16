@@ -129,7 +129,8 @@ pub fn hatch(
         if k1 < k0 {
             continue;
         }
-        if (k1 - k0) as usize > limit {
+        // abs_diff: the line numbers can be as far apart as i64::MIN and i64::MAX (#708).
+        if u128::from(k1.abs_diff(k0)) > limit as u128 {
             out.truncated = true;
             return out;
         }
@@ -1072,5 +1073,15 @@ mod tests {
                 .iter()
                 .all(|[a, b]| (a.x - b.x).abs() < 1e-9)
         );
+    }
+
+    #[test]
+    fn lines_too_many_to_count_are_cut_short_not_a_crash() {
+        // #708. An area reaching 1e300 either side of the family's origin: the line numbers either
+        // side run past what i64 holds, and counting them overflowed.
+        let p = tile("*LINES\n0, 0,0, 0,1\n");
+        let r = Region::rectangle(v(-1e300, -1e300), v(1e300, 1e300));
+        let h = hatch(&r, &p, &Placement::default(), None, 1000);
+        assert!(h.truncated && h.segments.is_empty());
     }
 }

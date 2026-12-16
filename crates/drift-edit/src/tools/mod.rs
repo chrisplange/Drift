@@ -203,13 +203,12 @@ pub enum Overlay {
         picking_reference: bool,
         referenced: bool,
     },
-    /// The Scale command: the base point, the pointer, the 100% ring's radius (none while
-    /// a point is picked or by reference), a reference's two points (the second following
-    /// the pointer while it is picked), and the factor (none while a point is picked).
+    /// The Scale command: the base point, the pointer, a reference's length (from its first
+    /// point to its second: to the pointer while the second is picked, and while the pointer
+    /// sets the new length), and the factor (none while a point is picked).
     Scale {
         base: DVec2,
         pointer: DVec2,
-        ring: Option<f64>,
         reference: Option<(DVec2, DVec2)>,
         factor: Option<f64>,
     },

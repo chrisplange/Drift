@@ -1,4 +1,4 @@
-//! The Scale command from the rail: a typed factor, and the pointer against the 100% ring.
+//! The Scale command from the rail: a typed factor, and the pointer from where it starts.
 
 use drift_core::EntityId;
 

@@ -2103,14 +2103,12 @@ impl DriftApp {
             Some(Overlay::Scale {
                 base,
                 pointer,
-                ring,
                 reference,
                 factor,
             }) => {
                 let guide = overlay::ScaleGuide {
                     base,
                     pointer,
-                    ring,
                     reference,
                     factor,
                 };

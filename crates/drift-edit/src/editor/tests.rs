@@ -2167,7 +2167,9 @@ mod big_moves {
             ed.doc.translate(all.clone(), v(1.0, 1.0));
             ed.sync();
         }
-        assert!(ed.commit("Move"));
+        // (Committed as an import: an edit that moves a locked line is undone, and this moves
+        // them all, locked too, to see what the caches make of it.)
+        assert!(ed.commit_import("Move"));
         assert_eq!(ed.analysis_cache.last_misses(), 72);
         let mut moves = 0;
         let mut kept = 0;
@@ -2197,7 +2199,7 @@ mod big_moves {
                     if rnd(5) == 0 {
                         ed.doc.rollback();
                         ed.sync();
-                    } else if ed.commit("Move") {
+                    } else if ed.commit_import("Move") {
                         // Only the clusters whose analysis reads their places are analysed
                         // again: at most the 72 there were as drawn (the random edits since
                         // join and split some, so the count isn't exact here).

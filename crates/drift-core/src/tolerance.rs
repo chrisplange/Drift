@@ -26,6 +26,14 @@ pub fn same(extent: f64) -> f64 {
     SAME * scale(extent)
 }
 
+/// Whether two coordinates are one place, as far as arithmetic can tell: within [`SAME`], or
+/// eight ulps of them far from the origin, where a coordinate can't be told finer. For
+/// geometry that must stay where it is. [`same`] allows a share of the coordinate, which far
+/// out is more than a short line is long.
+pub fn one_place(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME.max(8.0 * f64::EPSILON * a.abs().max(b.abs()))
+}
+
 /// Positions and numbers from files or measured off drawn geometry, relative to their size
 /// ([`scale`], or the drawing's size where a reader says so): this close, they are the same.
 /// Looser than [`SAME`]: what a writer rounded, not what arithmetic did. Imported ends join

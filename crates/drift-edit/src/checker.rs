@@ -315,7 +315,8 @@ impl Editor {
             hold.push(Param::Radius(curve));
         }
         let report = self.solve(&hold);
-        if self.new_conflicts(&report) {
+        // (Nor does a fix move what is on a locked layer: see `Editor::commit`.)
+        if self.new_conflicts(&report) || self.doc.locked_moved_in_transaction().is_some() {
             self.doc.rollback();
             self.sync();
             return false;

@@ -2400,9 +2400,10 @@ impl Editor {
         // Constants back where they are: the solve pins them where it finds them, and the
         // move above takes a guide's end along with a curve that shares it (or an arc's end
         // there, put back on its circle).
-        if !self.doc.constants().is_empty() {
+        let constants = self.doc.constants_in(frame.scope);
+        if !constants.is_empty() {
             for &(id, p) in &before.points {
-                if self.doc.constants().contains(&id) && self.doc.point(id).ok() != Some(p) {
+                if constants.contains(&id) && self.doc.point(id).ok() != Some(p) {
                     let _ = self.doc.set_point(id, p);
                 }
             }

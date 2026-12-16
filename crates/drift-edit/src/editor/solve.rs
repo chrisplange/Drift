@@ -734,6 +734,10 @@ impl Editor {
         let Some(old) = drift_solver::radius_of(&self.doc, circle) else {
             return false;
         };
+        // (The solver pins a constant at the size it finds.)
+        if self.doc.is_constant(circle) {
+            return false;
+        }
         // (Measured before the new radius is set: a drag stops short of crushing anything,
         // such as the inner circle a gap holds the dragged one to.)
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);

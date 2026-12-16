@@ -294,29 +294,53 @@ impl Document {
 
     /// Geometry that relations read as a constant: a solve takes it where it is and never
     /// moves it, whatever relates to it. The curves named by
-    /// [`set_constants`](Self::set_constants) and the points they use, in id order.
+    /// [`set_constants`](Self::set_constants) and the points they use now, in id order.
     ///
     /// Unlike [`locked_entities`](Self::locked_entities), which a relation that makes two
     /// coordinates one can still move (the first of the two places wins), a constant outranks
     /// every other pin, and a relation that would move it is a conflict. And alone it is
     /// nothing to solve.
-    pub fn constants(&self) -> &BTreeSet<EntityId> {
-        &self.constants
+    pub fn constants(&self) -> BTreeSet<EntityId> {
+        self.constants_of(self.constants.iter())
+    }
+
+    /// [`constants`](Self::constants) among `ids`, which is closed under shared points (as a
+    /// solve's scope is), without going through the drawing's others.
+    pub fn constants_in(&self, ids: &std::collections::HashSet<EntityId>) -> BTreeSet<EntityId> {
+        if self.constants.is_empty() {
+            return BTreeSet::new();
+        }
+        self.constants_of(ids.iter().filter(|id| self.constants.contains(id)))
+    }
+
+    fn constants_of<'a>(&self, curves: impl Iterator<Item = &'a EntityId>) -> BTreeSet<EntityId> {
+        let mut out = BTreeSet::new();
+        for id in curves {
+            if let Some(e) = self.entities.get(id) {
+                out.insert(*id);
+                out.extend(e.kind.points());
+            }
+        }
+        out
+    }
+
+    /// Whether `id` is one of the [`constants`](Self::constants).
+    pub fn is_constant(&self, id: EntityId) -> bool {
+        !self.constants.is_empty()
+            && (self.constants.contains(&id)
+                || self
+                    .constants
+                    .iter()
+                    .filter_map(|c| self.entities.get(c))
+                    .any(|e| e.kind.points().any(|p| p == id)))
     }
 
     /// Make `curves`, and the points they use, the drawing's [`constants`](Self::constants),
     /// in place of those it had. For what makes geometry from a source (a linked view's
     /// guides): such geometry follows its source, so a relation to it moves only the other
-    /// side. Not content: it is neither saved nor undone, so whoever makes the geometry names
-    /// it again after an undo.
+    /// side. Not content: it is neither saved nor undone.
     pub fn set_constants(&mut self, curves: impl IntoIterator<Item = EntityId>) {
-        let mut constants = BTreeSet::new();
-        for id in curves {
-            if let Some(e) = self.entities.get(&id) {
-                constants.insert(id);
-                constants.extend(e.kind.points());
-            }
-        }
+        let constants: BTreeSet<EntityId> = curves.into_iter().collect();
         if *self.constants == constants {
             return;
         }
@@ -331,7 +355,7 @@ impl Document {
     /// [`constants`](Self::constants).
     pub fn held_entities(&self) -> BTreeSet<EntityId> {
         let mut held = self.locked_entities();
-        held.extend(self.constants.iter().copied());
+        held.extend(self.constants());
         held
     }
 

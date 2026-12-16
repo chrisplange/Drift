@@ -119,8 +119,8 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
-    /// Geometry relations read as a constant (not part of the content: see
-    /// [`constants`](Self::constants)).
+    /// The curves that, with their points, relations read as a constant (not part of the
+    /// content: see [`constants`](Self::constants)).
     constants: Shared<BTreeSet<EntityId>>,
     next_id: u32,
     next_constraint_id: u32,

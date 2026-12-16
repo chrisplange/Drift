@@ -873,12 +873,16 @@ impl Document {
     }
 
     /// Merge point `from` into point `into`: every reference to `from` is redirected and `from`
-    /// is removed. Fails (changing nothing) if that would collapse a curve.
+    /// is removed. Fails (changing nothing) if that would collapse a curve, or if `from` is a
+    /// [constant](Self::constants)'s.
     pub fn merge_points(&mut self, from: EntityId, into: EntityId) -> Result<(), DocumentError> {
         self.own_point(from)?;
         self.own_point(into)?;
         if from == into {
             return Ok(());
+        }
+        if self.is_constant(from) {
+            return Err(DocumentError::Constant);
         }
         let users: Vec<_> = self.users_of(from).collect();
         for &user in &users {

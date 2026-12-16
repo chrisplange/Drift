@@ -154,3 +154,53 @@ fn a_drag_of_curves_from_a_guides_end_leaves_the_guide() {
         assert_eq!(places(&ed, guide), before, "{grabbed:?} committed");
     }
 }
+
+/// A guide's end never becomes another point, which would put the guide there: dropped on one
+/// (the merge a drop makes), welded at the centre between them, or joined by the checker. The
+/// user's end can become the guide's.
+#[test]
+fn a_guides_end_never_becomes_another_point() {
+    for own_first in [false, true] {
+        let mut doc = Document::new();
+        let (a, b) = ((v(0.0, 0.0), v(0.0, 20.0)), (v(30.0, 20.0), v(60.0, 25.0)));
+        let (guide, own) = if own_first {
+            let own = line(&mut doc, b.0, b.1);
+            (line(&mut doc, a.0, a.1), own)
+        } else {
+            (line(&mut doc, a.0, a.1), line(&mut doc, b.0, b.1))
+        };
+        doc.set_constants([guide[0]]);
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let before = places(&ed, guide);
+        let content = ed.doc.clone();
+        assert!(ed.doc.merge_points(guide[2], own[1]).is_err());
+        ed.selection = [guide[2], own[1]].into();
+        ed.set_active(None);
+        assert!(ed.weld_points(crate::weld::WeldAt::Centre).is_err());
+        ed.set_active(Some(own[1]));
+        assert!(ed.weld_points(crate::weld::WeldAt::Active).is_err());
+        assert_eq!(ed.doc, content, "nothing changed");
+        ed.selection = [guide[2], own[1]].into();
+        ed.set_active(Some(guide[2]));
+        assert_eq!(
+            ed.weld_points(crate::weld::WeldAt::Active).unwrap(),
+            guide[2]
+        );
+        assert_eq!(places(&ed, guide), before);
+        assert!(!ed.doc.contains(own[1]));
+    }
+}
+
+/// A constant circle keeps its size too: its rim can't be dragged.
+#[test]
+fn a_constant_circle_is_not_resized() {
+    let mut doc = Document::new();
+    let c = doc.add_point(v(5.0, 5.0));
+    let circle = doc.add_circle(c, 10.0).unwrap();
+    doc.set_constants([circle]);
+    let mut ed = Editor::new(doc);
+    ed.doc.begin();
+    assert!(!ed.drag_radius(circle, 17.0));
+    assert_eq!(drift_solver::radius_of(&ed.doc, circle), Some(10.0));
+}

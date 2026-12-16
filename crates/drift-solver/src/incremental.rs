@@ -155,7 +155,7 @@ pub fn analyze_cached<'a>(
     // What changed since: entities, and the entities of relations added, removed or changed.
     let since = cache
         .at
-        .filter(|_| cache.locked == locked && cache.constants == *doc.constants())
+        .filter(|_| cache.locked == locked && cache.constants == doc.constants())
         .and_then(|(lineage, revision)| doc.changes_since(lineage, revision));
     let Some(since) = since else {
         // Nothing to go by: every cluster is analysed.
@@ -404,7 +404,7 @@ fn finish<'a>(
     cache.unplaced = doc.iter().map(|(_, e)| unplaced(e)).collect();
     cache.driving = driving.to_vec();
     cache.locked = locked;
-    cache.constants.clone_from(doc.constants());
+    cache.constants = doc.constants();
     &cache.report
 }
 

@@ -350,3 +350,56 @@ proptest! {
         }
     }
 }
+
+/// Constants are worked out on other numbers than they were typed as (a guide projected from
+/// 30 m away carries that far's rounding wherever it lands), so a rounding error between two
+/// is none, near the origin too; and still isn't evened out.
+#[test]
+fn constants_a_rounding_error_apart_agree() {
+    for (off, met) in [(2e-12, true), (5e-10, true), (1e-6, false)] {
+        let mut doc = Document::new();
+        let [g, a, _] = line(&mut doc, v(0.0, 0.0), v(0.0, 100.0));
+        let [h, b, _] = line(&mut doc, v(off, 200.0), v(off, 300.0));
+        doc.set_constants([g, h]);
+        let before = places(&doc);
+        doc.add_constraint(Constraint::VerticalPoints { a, b })
+            .unwrap();
+        let report = solved(&mut doc);
+        assert_eq!(report.conflicts.is_empty(), met, "{off} apart");
+        assert_eq!(places(&doc), before);
+    }
+}
+
+/// A relation that can't be met isn't half met: where one coordinate is held apart the other
+/// isn't made one either, so what it names stays where it was.
+#[test]
+fn a_conflicting_relation_moves_nothing() {
+    let mut doc = Document::new();
+    let [g, a, _] = line(&mut doc, v(0.0, 0.0), v(0.0, 100.0));
+    let [h, b, _] = line(&mut doc, v(50.0, 10.0), v(50.0, 90.0));
+    doc.set_constants([g, h]);
+    let p = doc.add_point(v(0.0, 33.0));
+    doc.add_constraint(Constraint::VerticalPoints { a, b: p })
+        .unwrap();
+    let cid = doc
+        .add_constraint(Constraint::Coincident { a: p, b })
+        .unwrap();
+    let report = solved(&mut doc);
+    assert_eq!(report.conflicts, vec![cid]);
+    assert_eq!(doc.point(p).unwrap(), v(0.0, 33.0));
+}
+
+/// The points are the curve's as it is now: one put in place of another is held as that was.
+#[test]
+fn a_constants_points_are_those_it_has_now() {
+    let mut doc = Document::new();
+    let [g, a, b] = line(&mut doc, v(0.0, 0.0), v(0.0, 20.0));
+    let [_, c, _] = line(&mut doc, v(30.0, 20.0), v(60.0, 25.0));
+    doc.begin();
+    doc.merge_points(b, c).unwrap();
+    doc.set_constants([g]);
+    assert_eq!(doc.constants(), [g, a, c].into());
+    doc.rollback();
+    assert_eq!(doc.constants(), [g, a, b].into());
+    assert!(doc.is_constant(b) && !doc.is_constant(c));
+}

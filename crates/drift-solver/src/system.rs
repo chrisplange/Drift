@@ -647,23 +647,26 @@ impl System {
             }
         };
         // Where each constant is, by parameter, and (as the relations merge parameters) by the
-        // root of the set it is in. (Looked for among the scope's entities, not the scope among
-        // them: a drag can solve many small parts of a drawing with many guides, #373.)
+        // root of the set it is in. (A closed scope's own, looked for among it alone: a drag
+        // can solve many small parts of a drawing with many guides, #373.)
         let mut constant: HashMap<usize, f64> = HashMap::new();
-        if !doc.constants().is_empty() {
-            for &(id, entity) in in_scope
-                .iter()
-                .filter(|(id, _)| doc.constants().contains(id))
-            {
-                match entity.kind {
-                    EntityKind::Point(p) => constant.extend([(x(id), p.x), (y(id), p.y)]),
-                    EntityKind::Circle { radius: r, .. } => {
-                        constant.insert(param_index[&Param::Radius(id)], r);
-                    }
-                    _ => {}
+        let constants = match scope {
+            Some(scope) if closed => doc.constants_in(scope),
+            _ => doc.constants(),
+        };
+        for id in constants.into_iter().filter(|id| keep(*id)) {
+            match doc.get(id).map(|e| e.kind) {
+                Some(EntityKind::Point(p)) => constant.extend([(x(id), p.x), (y(id), p.y)]),
+                Some(EntityKind::Circle { radius: r, .. }) => {
+                    constant.insert(param_index[&Param::Radius(id)], r);
                 }
+                _ => {}
             }
         }
+        // (Where a constant was worked out from far away it carries that far's rounding, so
+        // two a rounding error apart agree.)
+        let one_place =
+            |a: f64, b: f64| (a - b).abs() <= drift_core::tolerance::same(a.abs().max(b.abs()));
         let mut constant_sets = constant.clone();
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();
@@ -690,7 +693,6 @@ impl System {
             let constraint = &constraint;
             let rows_before = rows.len();
             let mut joined = 0;
-            let mut apart = false;
             let mut equalities = Vec::new();
             match *constraint {
                 Constraint::Coincident { a, b } => {
@@ -1178,23 +1180,28 @@ impl System {
                     });
                 }
             }
-            for (p, q) in &equalities {
-                // Two constants are never made one (one would move to the other): they agree
-                // already, or the relation can't be met.
+            // Two constants are never made one (one would move to the other): they agree
+            // already, or the relation can't be met, and then makes nothing one.
+            let in_two_places = |uf: &mut UnionFind, sets: &HashMap<usize, f64>, p, q| {
+                let (p, q) = (uf.find(p), uf.find(q));
+                (p != q).then(|| sets.get(&p).copied().zip(sets.get(&q).copied()))?
+            };
+            let apart = !constant_sets.is_empty()
+                && equalities.iter().any(|&(p, q)| {
+                    in_two_places(&mut uf, &constant_sets, p, q)
+                        .is_some_and(|(a, b)| !one_place(a, b))
+                });
+            for &(p, q) in equalities.iter().filter(|_| !apart) {
                 if !constant_sets.is_empty() {
-                    let (p, q) = (uf.find(*p), uf.find(*q));
-                    let at = (constant_sets.get(&p), constant_sets.get(&q));
-                    if let (Some(&a), Some(&b)) = at
-                        && p != q
-                    {
-                        apart |= (a - b).abs() > PINS_AGREE * a.abs().max(1.0);
+                    if in_two_places(&mut uf, &constant_sets, p, q).is_some() {
                         continue;
                     }
-                    if let Some(&v) = at.0.or(at.1) {
+                    let (p, q) = (uf.find(p), uf.find(q));
+                    if let Some(&v) = constant_sets.get(&p).or(constant_sets.get(&q)) {
                         constant_sets.insert(p.min(q), v);
                     }
                 }
-                if uf.join(*p, *q) {
+                if uf.join(p, q) {
                     joined += 1;
                 }
             }
@@ -1460,7 +1467,8 @@ impl System {
                 .filter_map(|i| fixed.get(i).copied())
                 .collect();
             // (A constant's place comes before any pin's: they agree with it or conflict.)
-            if let Some(&v) = group.members.iter().find_map(|i| constant.get(i)) {
+            let constant_at = group.members.iter().find_map(|i| constant.get(i).copied());
+            if let Some(v) = constant_at {
                 pins.insert(0, (v, ConstraintId(0)));
             }
             if let Some(&(v, _)) = pins.first() {
@@ -1473,7 +1481,12 @@ impl System {
                     if cid.0 == 0 {
                         continue;
                     }
-                    if (other - v).abs() > PINS_AGREE * scale {
+                    let agree = if constant_at.is_some() {
+                        one_place(other, v)
+                    } else {
+                        (other - v).abs() <= PINS_AGREE * scale
+                    };
+                    if !agree {
                         conflicts.push(cid);
                     } else if !redundant.contains(&cid) {
                         redundant.push(cid);

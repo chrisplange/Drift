@@ -238,6 +238,9 @@ pub enum DocumentError {
     MissingLayer(LayerId),
     /// A relation, or a driving dimension, on a block copy's geometry.
     CopyOnlyMeasured,
+    /// A point of a constant ([`Document::constants`](super::Document::constants)) can't
+    /// become another point: that would put the constant there.
+    Constant,
 }
 
 impl std::fmt::Display for DocumentError {
@@ -259,6 +262,7 @@ impl std::fmt::Display for DocumentError {
             DocumentError::CopyOnlyMeasured => {
                 f.write_str("a block copy's geometry can only be measured")
             }
+            DocumentError::Constant => f.write_str("it stays where it is"),
         }
     }
 }

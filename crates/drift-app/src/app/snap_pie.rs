@@ -20,7 +20,7 @@ use crate::*;
 use drift_geom::{SnapKind, SnapKinds};
 
 /// The kinds each place turns on and off, counter-clockwise from the right, with its name.
-/// Points covers ends, standalone points and the origin.
+/// Points covers ends, standalone points and the origin; On curve, where curves cross too.
 pub(crate) const PLACES: [(&str, &[SnapKind]); 8] = [
     (
         "Points",
@@ -30,7 +30,7 @@ pub(crate) const PLACES: [(&str, &[SnapKind]); 8] = [
     ("Grid", &[SnapKind::Grid]),
     ("Center", &[SnapKind::Center]),
     ("Quadrant", &[SnapKind::Quadrant]),
-    ("On curve", &[SnapKind::OnCurve]),
+    ("On curve", &[SnapKind::OnCurve, SnapKind::Intersection]),
     ("Perpendicular", &[SnapKind::Perpendicular]),
     ("Tangent", &[SnapKind::Tangent]),
 ];

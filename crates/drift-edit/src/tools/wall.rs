@@ -497,6 +497,9 @@ impl Tool for WallTool {
                 && p.snapped_point().is_some()
                 && p.snapped_point() == self.corners[0].existing;
             line::steer(last, self.lock, closes, p);
+            if self.lock.is_none() {
+                line::follow_parallels(last, p);
+            }
         }
     }
 

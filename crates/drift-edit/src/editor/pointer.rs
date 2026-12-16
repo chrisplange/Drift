@@ -20,6 +20,9 @@ pub enum GuideKind {
     /// Tangent to this circle or arc (a guide from its end, or a tangent snap); the new line
     /// gets a Tangent relation.
     Tangent(EntityId),
+    /// Parallel to this line, which the pointer rested on; the new line gets a Parallel
+    /// relation.
+    Parallel(EntityId),
 }
 
 /// An inference: the adjusted position and the points the dotted guide lines run from.
@@ -61,6 +64,12 @@ pub struct Pointer {
     pub objects: [Option<crate::objects::Alignment>; 2],
     /// The last frame's, which hold like its guide.
     pub held_objects: [Option<crate::objects::Alignment>; 2],
+    /// The lines guides extend, and the one each is (if it can take a relation).
+    pub lines: [Option<crate::guides::LineSource>; crate::guides::MOST_LINES],
+    /// The guide goes to where it crosses the curve snapped to (not along it).
+    pub crosses_curve: bool,
+    /// The last frame's snap, if it was on an intersection, which holds too.
+    pub held_meeting: Option<Snap>,
     /// The last frame's guide, which holds a little past its reach.
     pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
@@ -99,6 +108,9 @@ impl Pointer {
             guide: None,
             sources: [None; crate::guides::MOST + 2],
             held: None,
+            crosses_curve: false,
+            held_meeting: None,
+            lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
             held_objects: [None; 2],
             relations: true,
@@ -125,10 +137,13 @@ impl Pointer {
     /// The curve the pointer snapped onto (anywhere along it, or at a quadrant), if a new point
     /// there should get an On curve relation.
     pub fn on_curve(&self) -> Option<EntityId> {
-        use drift_geom::SnapKind::{OnCurve, Perpendicular, Quadrant, Tangent};
+        use drift_geom::SnapKind::{Intersection, OnCurve, Perpendicular, Quadrant, Tangent};
         self.exact_snap()
             .filter(|s| {
-                matches!(s.kind, OnCurve | Quadrant | Perpendicular | Tangent) && self.relations
+                matches!(
+                    s.kind,
+                    OnCurve | Quadrant | Perpendicular | Tangent | Intersection
+                ) && self.relations
             })
             .and_then(|s| s.entity)
     }
@@ -186,12 +201,48 @@ impl Pointer {
         self.snapped_point().filter(|_| self.merge)
     }
 
+    /// Two things meet where the pointer goes, curves or guides: the canvas marks it.
+    pub fn at_intersection(&self) -> bool {
+        if self.on_crossing() || self.crosses_curve {
+            return true;
+        }
+        // (A guide's second start can also be what an axis lock or the grid said: only a point
+        // or line marked is a guide of its own.)
+        let marked = |q: DVec2| {
+            self.sources.contains(&Some(q))
+                || self.lines.iter().flatten().any(|l| l.a == q || l.b == q)
+        };
+        self.exact_snap().is_none()
+            && self.guide.is_some_and(|g| match g.from {
+                [Some(a), Some(b)] => {
+                    marked(b) && (g.kind != GuideKind::Aligned || marked(a)) && a != b
+                }
+                _ => false,
+            })
+    }
+
+    /// Go on from `last`, the last frame's pointer: what it was on holds a little further.
+    pub fn hold(&mut self, last: Option<Pointer>) {
+        self.held = last.and_then(|l| l.guide);
+        self.held_objects = last.map_or([None; 2], |l| l.objects);
+        self.held_meeting = last
+            .filter(|l| l.on_crossing() || l.crosses_curve)
+            .and_then(|l| l.snap);
+    }
+
+    /// The pointer snapped to where two curves cross.
+    pub fn on_crossing(&self) -> bool {
+        self.snap
+            .is_some_and(|s| s.kind == drift_geom::SnapKind::Intersection)
+    }
+
     pub fn anchor(&self) -> Anchor {
         Anchor {
             pos: self.pos(),
             existing: self.merge_point(),
             midpoint_of: self.midpoint_of(),
             on_curve: self.on_curve(),
+            crosses: self.on_crossing(),
             hold: self.relations,
         }
     }
@@ -206,6 +257,8 @@ pub struct Anchor {
     pub midpoint_of: Option<EntityId>,
     /// A new point here should be kept on this curve.
     pub on_curve: Option<EntityId>,
+    /// And on the curve crossing that one here.
+    pub crosses: bool,
     /// An existing point on another layer (snapped to, never shared) is held to the new
     /// point by a Coincident relation (automatic relations, #428).
     pub hold: bool,
@@ -219,6 +272,7 @@ impl Anchor {
             existing: None,
             midpoint_of: None,
             on_curve: None,
+            crosses: false,
             hold: false,
         }
     }
@@ -268,9 +322,31 @@ impl Editor {
                     self.add_snap_relation(Constraint::Midpoint { point, line });
                 } else if let Some(curve) = anchor.on_curve {
                     self.add_snap_relation(Constraint::PointOnCurve { point, curve });
+                    if anchor.crosses {
+                        self.hold_on_crossing(point, curve, anchor.pos);
+                    }
                 }
                 point
             }
+        }
+    }
+
+    /// Keep `point`, at `at` where a curve crosses `curve`, on that curve too. Call inside a
+    /// transaction.
+    pub(crate) fn hold_on_crossing(&mut self, point: EntityId, curve: EntityId, at: DVec2) {
+        let same = drift_geom::intersect::tolerance(at.abs().max_element());
+        let other = self.index.near(at, same).find_map(|(id, shape, _)| {
+            let holds = id != curve
+                && !matches!(shape, Shape::Point(_))
+                && self.snappable(id)
+                && !self
+                    .doc
+                    .get(id)
+                    .is_some_and(|e| e.kind.points().any(|q| q == point));
+            holds.then_some(id)
+        });
+        if let Some(curve) = other {
+            self.add_snap_relation(Constraint::PointOnCurve { point, curve });
         }
     }
 

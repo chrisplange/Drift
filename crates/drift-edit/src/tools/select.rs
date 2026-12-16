@@ -763,6 +763,9 @@ impl SelectTool {
             })
         {
             ed.add_snap_relation(Constraint::PointOnCurve { point: from, curve });
+            if p.on_crossing() {
+                ed.hold_on_crossing(from, curve, p.pos());
+            }
         }
         ed.commit("Move");
     }
@@ -1192,6 +1195,22 @@ impl Tool for SelectTool {
                 // Along a locked axis only the guide across it counts, and the base point
                 // lands where they cross.
                 let u = axis.dir();
+                // Where a line extended crosses the way it goes.
+                if guide.kind == GuideKind::Direction {
+                    let along = (p.raw - grab.start).dot(u);
+                    let stop = crate::guides::along_to_source(
+                        p,
+                        grab.base,
+                        u * along.signum(),
+                        along.abs(),
+                    );
+                    p.guide = stop.map(|(at, from)| Guide {
+                        at,
+                        kind: GuideKind::Direction,
+                        from: [Some(from), None],
+                    });
+                    return;
+                }
                 let slot = usize::from(axis == Axis::Y);
                 p.objects[1 - slot] = None;
                 let from = guide.across(axis);

@@ -350,3 +350,46 @@ fn smoke_drawing_a_level_line_stops_on_the_line_it_meets() {
     assert_eq!(doc.point(a).unwrap(), v(50.0, 0.0), "the wall stays put");
     assert_eq!(doc.point(b).unwrap(), v(80.0, 60.0));
 }
+
+/// Rested on, two slanted lines that don't reach each other show where they would meet, and a
+/// click lands there.
+#[test]
+fn smoke_drawing_two_lines_rested_on_give_where_they_would_meet() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    for (a, b) in [(v(0.0, 0.0), v(20.0, 20.0)), (v(90.0, 10.0), v(70.0, 20.0))] {
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        ed.doc.add_line(a, b).unwrap();
+    }
+    ed.commit("Lines");
+    h.run();
+    h.key_press(Key::L);
+    h.run();
+    for on in [v(6.0, 6.0), v(85.0, 12.5)] {
+        hover_world(&mut h, on);
+        h.run_steps(5);
+    }
+    assert_eq!(h.state().drawing.guide_sources.lines().count(), 2);
+    // y = x and y = 55 - x / 2.
+    let meet = v(110.0 / 3.0, 110.0 / 3.0);
+    hover_world(&mut h, meet + v(0.4, -0.3));
+    let p = h.state().drawing.view.pointer.expect("a pointer");
+    assert!(p.pos().distance(meet) < 1e-9, "{:?}", p.pos());
+    assert!(p.at_intersection(), "marked");
+    // Its ring closes in once: moving about inside it doesn't start that again.
+    let reached = |h: &Harness<'_, DriftApp>| {
+        let id = egui::Id::new("intersection_reached");
+        h.ctx
+            .data(|d| d.get_temp::<(DVec2, f64)>(id))
+            .expect("marked")
+            .1
+    };
+    let since = reached(&h);
+    for off in [v(0.2, 0.1), v(-0.7, 0.3), v(0.1, -0.9), v(0.9, 0.2)] {
+        hover_world(&mut h, meet + off);
+        assert_eq!(reached(&h), since, "still the same one at {off}");
+    }
+}

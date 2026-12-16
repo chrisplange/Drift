@@ -871,6 +871,7 @@ fn add_auto_relation(
             _ => return None,
         },
         Some(GuideKind::Tangent(curve)) => Constraint::Tangent { a: line, b: curve },
+        Some(GuideKind::Parallel(other)) => Constraint::Parallel { a: line, b: other },
         _ => return None,
     };
     ed.add_snap_relation(constraint)

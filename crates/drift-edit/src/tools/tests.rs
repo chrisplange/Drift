@@ -9938,6 +9938,32 @@ fn a_line_drawn_near_square_to_a_marked_one_comes_out_square() {
     }
 }
 
+/// With automatic relations off the guides still steer, and leave nothing behind.
+#[test]
+fn without_auto_relations_the_guides_only_place_points() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0))]);
+    ed.prefs.auto_relations = false;
+    // Square to the marked line, along it, then square to the line drawn on from.
+    for (from, to) in [
+        (v(50.0, 0.0), v(70.1, -9.9)),
+        (v(50.0, 50.0), v(60.2, 69.9)),
+    ] {
+        let mut tool = LineTool::default();
+        click(&mut ed, &mut tool, from);
+        let mut p = beside_lines(&ed, &tool, to, &ids);
+        p.relations = false;
+        assert!(p.guide.is_some());
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let (_, a, b) = newest_line(&ed);
+        let on = b + (b - a).perp() + v(0.1, 0.0);
+        let mut p = ptr_square(&ed, &tool, on);
+        p.relations = false;
+        assert!(matches!(p.guide.unwrap().kind, GuideKind::Perpendicular(_)));
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+    }
+    assert!(constraints(&ed).is_empty(), "{:?}", constraints(&ed));
+}
+
 /// What is moved lines its base point up with a line extended.
 #[test]
 fn a_move_lands_on_a_line_extended() {

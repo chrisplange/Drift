@@ -245,7 +245,7 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
 /// Where no source says how far along an axis a move or a block being placed goes, the objects
 /// near it do: what moves has its base point at `at`.
 fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
-    let Some((around, own)) = tool.neighbours() else {
+    let Some((around, own)) = tool.neighbours(p) else {
         return;
     };
     let found = around.line_up(ed, p, at, own, ALONE * p.tolerance);

@@ -622,8 +622,9 @@ pub trait Tool {
     /// (each frame, before the pointer's place is decided).
     fn look_around(&mut self, _ed: &Editor, _view: Bounds) {}
 
-    /// What is around the thing being moved or placed, and its box from its base point.
-    fn neighbours(&self) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+    /// What is around the thing being moved or placed, and its box from its base point, with
+    /// the pointer at `p` (none before a move has gone anywhere).
+    fn neighbours(&self, _p: &Pointer) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
         None
     }
 

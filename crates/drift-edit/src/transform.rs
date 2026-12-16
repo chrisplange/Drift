@@ -402,8 +402,10 @@ impl Editor {
         let mut report = self.solve_in(&dragged, scope.clone());
         // Where dimensions held a size, the solver met them by moving both sides: put the
         // anchor back where it was in the box (a corner stays put, the middle stays the
-        // middle).
-        if let (Some(fraction), Some(after)) = (fraction, extent(self)) {
+        // middle). Not where part of it is locked: that end stays while the box changes round
+        // it, and the rest is where the scale put it.
+        let part_locked = locked.iter().any(|(id, _)| points.contains(id));
+        if !part_locked && let (Some(fraction), Some(after)) = (fraction, extent(self)) {
             let shift = anchor - (after.min + (after.max - after.min) * fraction);
             if shift.length() > tolerance::same(anchor.abs().max_element()) {
                 self.doc.translate(points.iter().copied(), shift);

@@ -149,6 +149,20 @@ fn turning_or_scaling_a_curve_leaves_the_locked_end_it_shares() {
     }
 }
 
+/// The rest of the curve goes where the scale puts it, the locked end apart: the box's
+/// anchor, which a locked end moves about in it, isn't put back by shifting the free end.
+#[test]
+fn scaling_a_curve_sharing_a_locked_end_puts_its_other_end_where_it_says() {
+    let Shared {
+        mut ed, drawn, far, ..
+    } = shared();
+    let points = ed.doc.defining_points([drawn]);
+    ed.doc.begin();
+    assert!(ed.scale_geometry(&[drawn], &points, v(40.0, 45.0), v(1.5, 1.5), false));
+    let at = ed.doc.point(far).unwrap();
+    assert!(at.distance(v(85.0, 52.5)) < 1e-9, "{at}");
+}
+
 /// What fixes the locked end isn't turned with the curve either: turned, it would say the
 /// end is elsewhere and the turn would be refused.
 #[test]

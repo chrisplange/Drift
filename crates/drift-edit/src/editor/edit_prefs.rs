@@ -15,6 +15,9 @@ pub struct EditPrefs {
     pub auto_merge: bool,
     /// What the select tool picks: everything, or only edges (curves) or only points.
     pub pick_filter: PickFilter,
+    /// The select tool is Lasso: a drag from nothing draws a lasso, not a box (Alt
+    /// swaps the two either way).
+    pub select_lasso: bool,
     /// Which kinds of target the pointer snaps to (the snap pie, Shift+S).
     pub snap_kinds: drift_geom::SnapKinds,
     /// Drawing tools draw construction geometry (Alt+C with a drawing tool in hand).

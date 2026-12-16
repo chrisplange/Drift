@@ -41,6 +41,8 @@ mod import;
 mod inspector_layer;
 /// Assignable keys and presets (#499).
 mod keymap;
+/// The selection lasso: Alt+drag, Shift and Ctrl.
+mod lasso;
 /// Picking an object shows its layer, or makes it current (drift-releases#19).
 mod layer_guard;
 mod layer_on_pick;

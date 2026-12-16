@@ -12,6 +12,7 @@
 
 mod index;
 pub mod intersect;
+mod lasso;
 pub mod offset;
 pub mod offsets;
 mod primitives;
@@ -21,6 +22,7 @@ mod snap;
 pub mod walls;
 
 pub use index::{BoxIndex, PointRole, SceneIndex};
+pub use lasso::{Lasso, SelectArea};
 pub use primitives::{
     angle_in_sweep, circle_segment_intersections, distance, ellipse_segment_intersections,
     nearest_on_bezier, nearest_on_ellipse, nearest_point, param_of, shape_intersects_rect,

@@ -1882,6 +1882,7 @@ fn table() -> Vec<Spec> {
             "Scale the selection: point or type a factor, B picks the base point, R scales by \
              reference to a length; Alt scales the dimensions too",
         )
+        .modal("S (with a selection)")
         .when(When::Selection)
         .aliases(&["SCALE", "SC"])
         .words("resize stretch"),

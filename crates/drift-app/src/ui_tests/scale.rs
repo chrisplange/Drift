@@ -73,3 +73,51 @@ fn scale_from_the_rail_by_a_typed_factor_or_the_pointer() {
     let s = size(&h, &c);
     assert!(s.distance(v(10.0, 5.0)) < 0.05, "about 50%: {s:?}");
 }
+
+#[test]
+fn s_scales_picked_geometry_and_with_nothing_picked_is_select() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    h.state_mut().grid_snap = false;
+    h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds {
+        min: v(-40.0, -40.0),
+        max: v(60.0, 50.0),
+    });
+    h.run();
+    h.state_mut().drawing.view.fit_target = None;
+    h.run();
+    let c = picked_box(&mut h);
+    h.hover_at(screen(&h, v(30.0, 30.0)));
+    h.run();
+    // S with the box picked: a scale, as R turns it.
+    h.key_press(Key::S);
+    h.run();
+    assert!(h.state().tool.is_modal(), "S began a scale");
+    assert!(!h.state().drawing.editor.prefs.select_lasso, "not Lasso");
+    // S again mid-scale does nothing more.
+    h.key_press(Key::S);
+    h.run();
+    assert!(h.state().tool.is_modal());
+    type_text(&mut h, "0.5");
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(!h.state().tool.is_modal());
+    assert!(
+        size(&h, &c).distance(v(10.0, 5.0)) < 1e-6,
+        "{:?}",
+        size(&h, &c)
+    );
+    // Nothing picked: S is Select, and S again Lasso.
+    h.state_mut().drawing.editor.selection.clear();
+    h.run();
+    h.key_press(Key::S);
+    h.run();
+    assert!(!h.state().tool.is_modal());
+    assert!(
+        h.state().drawing.editor.prefs.select_lasso,
+        "S again: Lasso"
+    );
+    h.key_press(Key::S);
+    h.run();
+    assert!(!h.state().drawing.editor.prefs.select_lasso);
+}

@@ -1049,7 +1049,7 @@ impl Tool for SelectTool {
                  window, left: crossing) · Shift adds · Ctrl toggles · Alt: box · Tab: chain"
                 .into(),
             None => "Click to select · Shift adds (the last picked is active) · Ctrl toggles · \
-                 drag to move or box-select (Alt: lasso) · Tab: chain"
+                 drag to move or box-select (Alt: lasso) · G move · R rotate · S scale · Tab: chain"
                 .into(),
         }
     }

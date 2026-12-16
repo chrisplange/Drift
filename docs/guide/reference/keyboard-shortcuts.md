@@ -115,6 +115,7 @@ With no key (use the Build menu or the command palette): **Walls from curves**, 
 |---|---|---|
 | G | **Move** | Move the selection: X / Y lock an axis, type dX Tab dY, B picks the base point |
 | R (with a selection) | **Rotate** | Turn the selection: type an angle, B picks the pivot, R again rotates by reference |
+| S (with a selection) | **Scale** | Scale the selection: point or type a factor, B picks the base point, R scales by reference to a length; Alt scales the dimensions too |
 | M | **Mirror** | Mirror the selection about a line (kept symmetric) or two clicked points |
 | O | **Offset** | A parallel copy of a curve and the curves connected to it |
 | T | **Trim** | Remove a piece up to the curves that cut it; drag to trim several |
@@ -123,7 +124,7 @@ With no key (use the Build menu or the command palette): **Walls from curves**, 
 | 1 | **Weld to active point** | Make the picked points one point, where the point picked last is: the curves ending at the others now end there |
 | Shift+1 | **Weld at centre** | Make the picked points one point, at the middle of where they are |
 
-With no key (use the Modify menu or the command palette): **Scale**, **Linear array**, **Circular array**, **Detach offset**, **Split**, **Join corners**.
+With no key (use the Modify menu or the command palette): **Linear array**, **Circular array**, **Detach offset**, **Split**, **Join corners**.
 
 ## Annotate
 

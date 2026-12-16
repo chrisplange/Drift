@@ -544,3 +544,31 @@ fn a_new_base_after_a_reference_starts_again_from_100_percent() {
         "{size:?}"
     );
 }
+
+/// After B, the pointer is on the new base: small moves round it don't make the 100% distance
+/// (every later move would then be a big step); it is set once the pointer is a quarter of the
+/// part's size out, and the scale grows smoothly from there.
+#[test]
+fn after_b_scale_grows_smoothly_not_from_a_hair_off_the_base() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    sel.key(ToolKey::B, None, &mut ed);
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    // A hair off the base, then a little more: nothing scales yet.
+    for p in [v(1.0, 0.0), v(2.2, 0.0)] {
+        sel.handle(Input::Hover(at(p)), &mut ed);
+        assert!(
+            close(placed(&ed, &c).1, v(10.0, 6.0)),
+            "nothing yet at {p:?}"
+        );
+    }
+    // A quarter of the part's width and more out (10 wide: past 2.5): that is 100%.
+    sel.handle(Input::Hover(at(v(4.0, 0.0))), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(10.0, 6.0)));
+    // Twice as far: 200%, not the 400% a 2.2 start would have given.
+    sel.handle(Input::Hover(at(v(8.0, 0.0))), &mut ed);
+    let (lo, size) = placed(&ed, &c);
+    assert!(close(lo, v(0.0, 0.0)), "the base stays put: {lo:?}");
+    assert!(close(size, v(20.0, 12.0)), "{size:?}");
+}

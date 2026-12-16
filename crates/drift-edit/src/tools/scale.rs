@@ -14,8 +14,10 @@ use crate::transform::TransformBox;
 /// A pointer factor within this of a quarter step (25%, 50%, 75%, 100%, …) sticks to it.
 const MAGNET: f64 = 0.02;
 
-/// How far from the base, in picking tolerances, the pointer must be to set 100%.
+/// How far from the base the pointer must be to set 100%: this many picking tolerances, and
+/// this much of the size of what scales (from nearer, every small move would be a big step).
 const REACH: f64 = 4.0;
+const REACH_OF_SIZE: f64 = 0.25;
 
 /// Where a scale by reference is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,11 +68,13 @@ impl Sizing {
         }
     }
 
-    /// 100% from `at` if it is far enough from the base to measure from (a few picking
-    /// tolerances, so the factor doesn't race near the base).
+    /// 100% from `at` if it is far enough from the base to measure from: a few picking
+    /// tolerances, and a quarter of the size of what scales, so the factor doesn't race when
+    /// the pointer starts on or near the base (just after B, say).
     fn reach_from(&self, at: DVec2, tolerance: f64) -> Option<f64> {
         let d = at.distance(self.base);
-        (d > REACH * tolerance).then_some(d)
+        let size = (self.frame.bounds.max - self.frame.bounds.min).max_element();
+        (d > (REACH * tolerance).max(REACH_OF_SIZE * size)).then_some(d)
     }
 
     /// The factor now: typed (a factor, or by reference a new length), else the pointer's.
@@ -411,6 +415,11 @@ impl SelectTool {
                     "Drag the end you picked to where it should reach (out from the base \
                      grows), or type the length it should be · click / Enter to place · \
                      B: base · Alt: dimensions too · Esc: cancel"
+                        .into()
+                }
+                Reference::None if sizing.reach.is_none() => {
+                    "Scale: move away from the base to start (there is 100%) · type a \
+                     factor · B: base · R: by reference · Esc: cancel"
                         .into()
                 }
                 Reference::None => {

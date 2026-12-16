@@ -93,9 +93,11 @@ impl DriftApp {
             Command::Redo if menu => history
                 .redo_label()
                 .map_or_else(|| base.to_owned(), |l| format!("Redo {l}")),
-            // (Nothing new to follow is picked: it lets go of what X follows.)
-            Command::UseAsX if self.kept_axes().is_some() && self.direction_to_keep().is_none() => {
-                "X follows the page".to_owned()
+            // (Nothing new to follow is picked: it clears the base there is.)
+            Command::CoordinateBase
+                if self.base_axes().is_some() && self.base_to_set().is_none() =>
+            {
+                "Clear coordinate base".to_owned()
             }
             _ => base.to_owned(),
         }
@@ -436,7 +438,7 @@ impl DriftApp {
                 let walls: Vec<_> = self.drawing.editor.selected_walls().into_iter().collect();
                 self.drawing.editor.unjoin_walls(&walls);
             }
-            Command::UseAsX => self.use_as_x(now),
+            Command::CoordinateBase => self.set_coordinate_base(now),
             Command::Move => self.start_transform(ToolKey::G, now),
             Command::Rotate => self.start_transform(ToolKey::R, now),
             Command::Scale => self.start_transform(ToolKey::Scale, now),

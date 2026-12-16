@@ -216,15 +216,16 @@ fn a_mouse_drag_follows_the_line_too() {
 }
 
 #[test]
-fn a_kept_direction_is_followed_until_a_line_is_rested_on() {
+fn a_coordinate_base_is_followed_until_a_line_is_rested_on() {
     let (mut ed, pts) = drawn();
     let mut tool = SelectTool::default();
-    tool.set_kept_axes(local_axes::along_line(&WALL));
+    tool.set_base_axes(local_axes::along_line(&WALL));
     let p = pointer(&tool, &ed, v(0.0, 0.0), None);
     tool.key(ToolKey::G, Some(&p), &mut ed);
     assert_eq!(tool.fields(), ["Along", "Across"]);
+    assert_eq!(tool.local_axes(), None, "the base's stay on it");
     // As it was when the move began, whatever becomes of it meanwhile.
-    tool.set_kept_axes(None);
+    tool.set_base_axes(None);
     hover(&mut tool, &mut ed, v(7.0, 1.0), None);
     tool.key(ToolKey::X, None, &mut ed);
     near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
@@ -240,12 +241,13 @@ fn a_kept_direction_is_followed_until_a_line_is_rested_on() {
     };
     hover(&mut tool, &mut ed, v(7.0, 1.0), Some(other));
     assert!(tool.axis_dirs()[0].distance(v(0.6, 0.8)) < 1e-12);
+    assert!(tool.local_axes().is_some(), "that line's ride along");
 }
 
 #[test]
-fn a_direction_is_taken_from_one_line_and_follows_it() {
+fn a_base_is_one_line_and_follows_it() {
     let (mut ed, [_, b]) = drawn();
-    let kept = KeptDirection::picked(&ed).unwrap();
+    let kept = CoordinateBase::picked(&ed).unwrap();
     assert_eq!(kept.axes(&ed), Some(local_axes::PAGE));
     ed.doc.begin();
     ed.doc.set_point(b, v(8.0, 6.0)).unwrap();
@@ -259,5 +261,5 @@ fn a_direction_is_taken_from_one_line_and_follows_it() {
     assert!(ed.undo());
     assert!(kept.axes(&ed).is_some());
     ed.selection.clear();
-    assert_eq!(KeptDirection::picked(&ed), None);
+    assert_eq!(CoordinateBase::picked(&ed), None);
 }

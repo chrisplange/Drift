@@ -726,10 +726,10 @@ fn smoke_selection_a_lines_middle_gives_a_move_its_direction() {
     save_png("drift_ui_show_began.png", &mut h);
 }
 
-/// Use as X: moves follow the picked line, one after another, with nothing rested on, until the
+/// A coordinate base: moves follow the picked line, one after another, with nothing rested on, until the
 /// status bar's button lets go. With smart guides off too.
 #[test]
-fn smoke_selection_moves_follow_a_direction_kept() {
+fn smoke_selection_moves_follow_the_coordinate_base() {
     use crate::commands::Command;
     let Some(mut h) = harness() else { return };
     let v = DVec2::new;
@@ -747,10 +747,10 @@ fn smoke_selection_moves_follow_a_direction_kept() {
     h.state_mut().smart_guides.on = false;
     h.run();
     let ctx = h.ctx.clone();
-    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
     h.run();
-    assert!(h.state().kept_axes().is_some());
-    save_png("drift_ui_kept_direction.png", &mut h);
+    assert!(h.state().base_axes().is_some());
+    save_png("drift_ui_coordinate_base.png", &mut h);
     h.state_mut().drawing.editor.selection = [moved].into();
     for n in 1..=2 {
         let now = at(&h, a);
@@ -760,19 +760,26 @@ fn smoke_selection_moves_follow_a_direction_kept() {
         h.run();
         h.key_press(Key::X);
         h.run();
+        assert!(
+            h.state().tool.local_axes().is_none(),
+            "they stay on the base"
+        );
+        h.hover_at(screen(&h, now + v(30.0, 5.0)));
+        h.run();
+        save_png("drift_ui_coordinate_base_move.png", &mut h);
         type_text(&mut h, "10");
         h.key_press(Key::Enter);
         h.run();
         let to = v(8.0, 6.0) * f64::from(n);
         assert!(at(&h, a).distance(to) < 1e-9, "{:?}", at(&h, a));
     }
-    h.get_by_label("X at 36.87°").click();
+    h.get_by_label("Base at 36.87°").click();
     h.run();
-    assert!(h.state().kept_axes().is_none());
+    assert!(h.state().base_axes().is_none());
     // Level, there is nothing to keep.
-    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
     h.run();
-    assert!(h.state().kept_axes().is_none());
+    assert!(h.state().base_axes().is_none());
 }
 
 /// A block copy gives its own turn: turned, it slides along its own side.
@@ -796,7 +803,7 @@ fn smoke_selection_a_turned_block_slides_along_its_own_side() {
     ed.selected_instances = [copy].into();
     h.run();
     let ctx = h.ctx.clone();
-    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
     h.hover_at(screen(&h, was.at));
     h.run();
     h.key_press(Key::G);
@@ -808,4 +815,89 @@ fn smoke_selection_a_turned_block_slides_along_its_own_side() {
     h.run();
     let now = h.state().drawing.editor.doc.instance(copy).unwrap().at;
     assert!(now.distance(was.at + v(0.0, 10.0)) < 1e-9, "{now}");
+}
+
+/// Shift+right-click, or Shift+B, sets the coordinate base to what is under the pointer and
+/// keeps what is picked; on nothing it clears it. Turned off, the click opens the menu.
+#[test]
+fn smoke_selection_the_coordinate_base_is_set_at_the_pointer() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
+    let moved = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    h.state_mut().drawing.editor.selection = [moved].into();
+    let click = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
+        let pos = screen(h, p);
+        h.hover_at(pos);
+        h.run();
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::SHIFT,
+            });
+        }
+        h.run();
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run();
+    };
+    let shift_b = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
+        h.hover_at(screen(h, p));
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::B);
+        h.run();
+    };
+    let (on, off) = (v(28.0, 26.0), v(80.0, 5.0));
+    for by_key in [false, true] {
+        let set = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
+            if by_key { shift_b(h, p) } else { click(h, p) }
+        };
+        set(&mut h, on);
+        assert!(h.state().base_axes().is_some());
+        assert_eq!(h.state().drawing.editor.selection, [moved].into());
+        assert!(h.query_by_label("Select chain").is_none(), "no menu");
+        set(&mut h, off);
+        assert!(h.state().base_axes().is_none(), "cleared");
+    }
+    h.state_mut().shift_click_base = false;
+    click(&mut h, on);
+    assert!(h.state().base_axes().is_none(), "the menu, as ever");
+}
+
+/// A wall's face gives the wall's own line, which lasts when its faces are made again.
+#[test]
+fn smoke_selection_a_walls_face_gives_its_direction() {
+    use drift_edit::tools::CoordinateBase;
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-50.0, -50.0), v(500.0, 350.0));
+    let centre = line(&mut h, v(0.0, 0.0), v(400.0, 300.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection = [centre].into();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::WallsFromCurves);
+    h.run();
+    let ed = &mut h.state_mut().drawing.editor;
+    let faces: Vec<_> = ed
+        .doc
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| {
+            ed.is_made(*id) && matches!(ed.doc.shape(*id), Some(drift_core::Shape::Line { .. }))
+        })
+        .collect();
+    assert!(faces.len() >= 2, "{faces:?}");
+    let mut found = 0;
+    for face in faces {
+        ed.hovered = Some(face);
+        if let Some(CoordinateBase::Line(id)) = CoordinateBase::under_pointer(ed) {
+            assert!(!ed.is_made(id));
+            found += 1;
+        }
+    }
+    assert!(found >= 2, "both long faces");
 }

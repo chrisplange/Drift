@@ -146,13 +146,16 @@ To keep a faint outline where things started while you move, rotate or scale the
 
 Rest on another line to follow that one instead.
 
-For several moves the same way, set the direction once. Pick a straight line, a wall or a block
-copy, then right-click it and choose **Use as X** (also in the **Object** menu). Moves then
-follow it with nothing to rest on, until you click **X at 36.87°** in the status bar, or choose
-**X follows the page**. Its axes show on it meanwhile. A block copy gives its own turn, so a
-turned chair can slide along its own side: pick it, **Use as X**, G, X. Resting on another line
-still wins for that one move. It isn't saved with the drawing, and the arrow keys and drawing
-tools keep to the page.
+For several moves the same way, set a coordinate base. Pick a straight line, a wall or a block
+copy, then right-click it and choose **Set as coordinate base** (also in the **Object** menu).
+Quicker, point at it and press Shift+B, or Shift+right-click it: what you have picked stays
+picked. The same on empty canvas clears the base. (**Preferences → Input** turns the click off.)
+Moves then follow it with nothing to rest on, until you click **Base at 36.87°** in the status
+bar, or choose **Clear coordinate base**. Its axes stay on what you picked, and dim while X and
+Y follow something else. A block copy gives its own turn, so a turned chair can slide along its
+own side: pick it, **Set as coordinate base**, G, X. Resting on another line still wins for that
+one move. It isn't saved with the drawing, and the arrow keys and drawing tools keep to the
+page.
 
 Rested on, the axes last for that move only, and nothing ties what moved to the line. With smart guides
 off, X and Y always follow the page.

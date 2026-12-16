@@ -34,27 +34,65 @@ pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     Some([forward(u), forward(u.perp())].map(|d| d + DVec2::ZERO))
 }
 
-/// What X was set to follow, move after move (Use as X): a line, or a block copy's own turn.
+/// What moves follow, one after another (Set as coordinate base): a line, or a block copy's
+/// own turn.
 /// It is looked up each time, so it follows edits, and counts for nothing while it is deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeptDirection {
+pub enum CoordinateBase {
     Line(EntityId),
     Copy(drift_core::InstanceId),
 }
 
-impl KeptDirection {
+impl CoordinateBase {
     /// The one picked thing with a direction: a straight line (or its middle), a wall of one
     /// straight piece, or a block copy.
     pub fn picked(ed: &Editor) -> Option<Self> {
         let (curves, middles) = (&ed.selection, &ed.selected_midpoints);
         let copies = &ed.selected_instances;
         let one = match (curves.len(), middles.len(), copies.len()) {
-            (1, 0, 0) => Self::Line(*curves.first()?),
-            (0, 1, 0) => Self::Line(*middles.iter().next()?),
+            (1, 0, 0) => Self::of_curve(ed, *curves.first()?)?,
+            (0, 1, 0) => Self::of_curve(ed, *middles.first()?)?,
             (0, 0, 1) => Self::Copy(*copies.first()?),
             _ => return None,
         };
         one.axes(ed).map(|_| one)
+    }
+
+    /// The same, for what is under the pointer.
+    pub fn under_pointer(ed: &Editor) -> Option<Self> {
+        let curve = ed.hovered_midpoint.or(ed.hovered);
+        let one = match curve.and_then(|id| Self::of_curve(ed, id)) {
+            Some(line) => line,
+            None => Self::Copy(ed.hovered_instance?),
+        };
+        one.axes(ed).map(|_| one)
+    }
+
+    /// A straight line; a wall's face gives the part of the centreline it runs along, as faces
+    /// are made again with each edit.
+    fn of_curve(ed: &Editor, id: EntityId) -> Option<Self> {
+        let Shape::Line { a, b } = ed.doc.shape(id)? else {
+            return None;
+        };
+        let Some(wall) = ed.wall_owners().wall(id) else {
+            return Some(Self::Line(id));
+        };
+        let path = ed.doc.path(ed.doc.wall(wall)?.centre)?;
+        let (u, middle) = ((b - a).try_normalize()?, (a + b) * 0.5);
+        let mut best: Option<(f64, EntityId)> = None;
+        for &c in &path.curves {
+            let Some(shape @ Shape::Line { a, b }) = ed.doc.shape(c) else {
+                continue;
+            };
+            let along = (b - a)
+                .try_normalize()
+                .is_some_and(|w| w.perp_dot(u).abs() < 1e-6);
+            let off = drift_geom::nearest_point(&shape, middle).distance(middle);
+            if along && best.is_none_or(|(d, _)| off < d) {
+                best = Some((off, c));
+            }
+        }
+        best.map(|(_, c)| Self::Line(c))
     }
 
     fn line(self, ed: &Editor) -> Option<LineSource> {
@@ -77,7 +115,7 @@ impl KeptDirection {
         along_line(&self.line(ed)?)
     }
 
-    /// Where its axes are drawn between moves: the end of a line that X comes from (its middle
+    /// Where its axes are drawn: the end of a line that X comes from (its middle
     /// is where its length shows), a copy's base point.
     pub fn at(self, ed: &Editor) -> Option<DVec2> {
         let line = self.line(ed)?;

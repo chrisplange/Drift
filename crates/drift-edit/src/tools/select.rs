@@ -2057,10 +2057,17 @@ fn lasso_to(points: &mut Vec<DVec2>, crossing: &mut Option<bool>, p: &Pointer) {
 }
 
 /// A selection lasso let go: what's in it is picked, added (Shift) or toggled (Ctrl), as
-/// with a box. One too small to enclose anything picks nothing (and a plain one lets go of
-/// nothing either).
+/// with a box. One that encloses nothing (a stroke back and forth) picks as the box round it
+/// would, as a box that thin does.
 fn lasso_pick(ed: &mut Editor, points: Vec<DVec2>, crossing: bool, mods: Modifiers) {
     let Some(lasso) = drift_geom::Lasso::new(&points) else {
+        let mut rect = Bounds::EMPTY;
+        for p in &points {
+            rect.include(*p);
+        }
+        if !rect.is_empty() {
+            area_pick(ed, &SelectArea::Rect(rect), None, crossing, mods);
+        }
         return;
     };
     area_pick(ed, &SelectArea::Lasso(&lasso), Some(points), crossing, mods);

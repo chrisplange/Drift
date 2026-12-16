@@ -165,12 +165,24 @@ editor refuses those as redundant, so they come only from files or scripts. Slic
 replaces the locked layer: let a guide line and its two points into the system, pinned in
 `stay`. `refused_on_walls` then admits guides while still refusing offset pieces.
 
-**Slice 1 as built:** `Document::constants` names the guides and their points (`set_constants`;
-slice 2's link records will fill it, so it is neither saved nor undone by itself). A constant
-outranks every other pin. A relation that would make two constants one is a conflict by its own
-id and moves neither; where they agree already it is redundant. Guides alone give a commit
-nothing to solve. What is drawn against them does, as any relation in a drawing does today:
-the solve of only the parts a commit touched is §5.2's `solve_commit_in`, slice 3.
+**Slice 1 as built:** `Document::constants` is the guides and the points they use now; a
+constant outranks every other pin. A relation that would make two constants one is a conflict
+by its own id and moves nothing; where they agree already, to a rounding error, it is redundant.
+A constant's point can't be merged into another (a drop, a weld, the checker), which would put
+the guide there.
+
+Guides alone give a commit nothing to solve. **What is drawn against them does,** as any relation
+in a drawing does today, and that is what guides are for: so most of the 9 ms stays until the
+solve of only the parts a commit touched (§5.2's `solve_commit_in`, slice 3).
+
+Left for later slices:
+
+- **Slice 2 derives the constants from the link records**, as walls and offsets derive what they
+  own. `set_constants` is a stand-in: it is neither saved, undone nor rolled back, so a record
+  that isn't named again after one of those would lose its protection without a word.
+- **Commands that place points or sizes before they solve** move a constant, since the solver
+  pins it where it finds it. The drag puts constants back first; rotate and scale don't yet,
+  nor resizing a fillet or chamfer that ends on a guide (read, not reproduced).
 
 ### 5.2 Commit order
 
@@ -348,7 +360,7 @@ under `crates/drift-edit/src/editor/` or `crates/drift-core/` also runs the heav
 | # | What | Done when | Tier |
 |---|---|---|---|
 | 0 | **Proof and prototype, not merged.** Done 2026-12-09 and 2026-12-10 | the demo headless; no-link perf unchanged; decision 1 recoverable | — |
-| 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, removes the ~9 ms stage-1 solve | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
+| 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, and removes the ~9 ms stage-1 solve for guides nothing is drawn against (the rest with slice 3) | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
 | 2 | Records and file: `Link`, `LinkedView`, every source kind's lasting name (§4), generator, repair on load, undo; breaking bump; the §10 hedges if decision 16 says so | round trip, hostile files, fixture; a view range change is its own undo step; nothing view-related in DXF output | gated |
 | 3 | Staged commit, the roots cycle walk, the tie rule, failures. Leaves the stage for automatic guides in `commit` | every row of §6.1 has a test; the property test in CI, heavy in release | solver |
 | 4 | Project tool from two points and from a mark, guides on the canvas, entry points, broken state, with sketch, curve, edge and offset sources; no view range, no automatic guides | §2 steps 1, 2, 4 (sketch sources only) and 5, from smoke tests; a mark's view gets no automatic guides yet | auto |

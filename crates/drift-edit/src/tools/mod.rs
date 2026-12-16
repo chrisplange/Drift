@@ -56,6 +56,9 @@ mod rectangle;
 #[cfg(test)]
 mod relation_motion_tests;
 mod rotate;
+mod scale;
+#[cfg(test)]
+mod scale_tests;
 mod select;
 mod slot;
 mod tangent_arc;
@@ -194,6 +197,16 @@ pub enum Overlay {
         picking_reference: bool,
         referenced: bool,
     },
+    /// The Scale command: the base point, the pointer, the 100% ring's radius (none while
+    /// a point is picked or by reference), a reference's two points (the second following
+    /// the pointer while it is picked), and the factor (none while a point is picked).
+    Scale {
+        base: DVec2,
+        pointer: DVec2,
+        ring: Option<f64>,
+        reference: Option<(DVec2, DVec2)>,
+        factor: Option<f64>,
+    },
     /// Highlight the closed area around a point (the Fill tool's preview).
     Region {
         at: DVec2,
@@ -222,6 +235,8 @@ pub enum ToolKey {
     ArcNext,
     /// L mid-run: a straight segment next.
     LineNext,
+    /// Start scaling the selection (the Scale command; no key of its own).
+    Scale,
     /// Backspace: take back the last step.
     Backspace,
 }

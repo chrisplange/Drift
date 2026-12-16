@@ -1,0 +1,363 @@
+//! The Scale command (the rail's Scale, SC): a modal scale of the selection about a base
+//! point, by the pointer, a typed factor, or by reference.
+
+use super::*;
+use drift_core::Constraint;
+
+const TOL: f64 = 0.5;
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+fn at(p: DVec2) -> Pointer {
+    Pointer::new(p, TOL)
+}
+
+/// A 10 × 6 rectangle from the origin with horizontal and vertical sides, picked: its corner
+/// points and sides.
+fn rectangle(ed: &mut Editor) -> ([EntityId; 4], [EntityId; 4]) {
+    ed.doc.begin();
+    let c = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 6.0), v(0.0, 6.0)].map(|p| ed.doc.add_point(p));
+    let l = [0, 1, 2, 3].map(|i| ed.doc.add_line(c[i], c[(i + 1) % 4]).unwrap());
+    for (i, line) in l.iter().enumerate() {
+        let c = if i % 2 == 0 {
+            Constraint::Horizontal { line: *line }
+        } else {
+            Constraint::Vertical { line: *line }
+        };
+        ed.doc.add_constraint(c).unwrap();
+    }
+    ed.commit("Setup");
+    ed.selection = l.iter().copied().collect();
+    (c, l)
+}
+
+/// Where the rectangle's corners are now: its lower left and its size.
+fn placed(ed: &Editor, c: &[EntityId; 4]) -> (DVec2, DVec2) {
+    let lo = ed.doc.point(c[0]).unwrap();
+    (lo, ed.doc.point(c[2]).unwrap() - lo)
+}
+
+fn close(a: DVec2, b: DVec2) -> bool {
+    a.distance(b) < 1e-6
+}
+
+/// Start the Scale command with the pointer at `from`.
+fn start(ed: &mut Editor, from: DVec2) -> SelectTool {
+    let mut sel = SelectTool::default();
+    assert!(sel.key(ToolKey::Scale, Some(&at(from)), ed), "scale began");
+    assert!(sel.is_modal() && sel.is_busy());
+    sel
+}
+
+/// Type `value` into the scale's field and press Enter.
+fn typed(sel: &mut SelectTool, ed: &mut Editor, value: f64) {
+    sel.set_typed([Some(value), None]);
+    sel.commit_typed(&at(v(100.0, 100.0)), ed);
+}
+
+#[test]
+fn a_typed_factor_scales_about_the_middle_in_one_step() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    assert_eq!(sel.fields(), &["Factor"]);
+    assert!(sel.hint().starts_with("Scale"), "{}", sel.hint());
+    typed(&mut sel, &mut ed, 2.0);
+    assert!(!sel.is_busy(), "Enter places it");
+    // About the middle (5, 3): twice the size.
+    let (lo, size) = placed(&ed, &c);
+    assert!(close(lo, v(0.0, 0.0) - v(5.0, 3.0)), "{lo:?}");
+    assert!(close(size, v(20.0, 12.0)), "{size:?}");
+    // One undo step.
+    ed.undo();
+    assert!(close(placed(&ed, &c).1, v(10.0, 6.0)));
+}
+
+#[test]
+fn the_pointer_scales_against_the_ring_and_a_click_places_it() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let base = v(5.0, 3.0);
+    let mut sel = start(&mut ed, base);
+    // The ring (100%) runs through the corners: half the box's diagonal.
+    let ring = v(5.0, 3.0).length();
+    let Some(Overlay::Scale {
+        ring: Some(r),
+        factor,
+        ..
+    }) = sel.overlay()
+    else {
+        panic!("a scale overlay: {:?}", sel.overlay());
+    };
+    assert!((r - ring).abs() < 1e-9);
+    assert_eq!(factor, Some(1.0), "100% until the pointer moves");
+    // One and a half rings out (a little off: quarter steps stick).
+    let out = base + v(1.0, 0.0) * ring * 1.51;
+    sel.handle(Input::Hover(at(out)), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)), "live, at 150%");
+    let shown = sel.measurement(&at(out)).unwrap();
+    assert!(shown.contains("150%"), "{shown}");
+    sel.handle(Input::Click(at(out), Modifiers::default()), &mut ed);
+    assert!(!sel.is_busy());
+    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)));
+    assert!(close(placed(&ed, &c).0, v(5.0 - 7.5, 3.0 - 4.5)));
+}
+
+#[test]
+fn b_picks_the_base_point_that_stays_put() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    assert!(sel.key(ToolKey::B, None, &mut ed));
+    assert!(sel.hint().contains("base point"), "{}", sel.hint());
+    assert_eq!(
+        sel.fields(),
+        &[] as &[&str],
+        "no typing while a point is picked"
+    );
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    assert!(sel.is_busy(), "still scaling, from the new base");
+    typed(&mut sel, &mut ed, 0.5);
+    let (lo, size) = placed(&ed, &c);
+    assert!(close(lo, v(0.0, 0.0)), "the base stays put: {lo:?}");
+    assert!(close(size, v(5.0, 3.0)), "{size:?}");
+}
+
+#[test]
+fn r_scales_by_reference_to_a_new_length() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    assert!(sel.key(ToolKey::B, None, &mut ed));
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    // R: the bottom side's ends, a known 10.
+    assert!(sel.key(ToolKey::R, None, &mut ed));
+    assert!(sel.hint().contains("first end"), "{}", sel.hint());
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    sel.handle(Input::Hover(at(v(10.0, 0.0))), &mut ed);
+    assert!(
+        matches!(sel.overlay(), Some(Overlay::Scale { reference: Some((a, b)), factor: None, .. })
+            if close(a, v(0.0, 0.0)) && close(b, v(10.0, 0.0))),
+        "the reference follows the pointer while its second end is picked"
+    );
+    sel.handle(
+        Input::Click(at(v(10.0, 0.0)), Modifiers::default()),
+        &mut ed,
+    );
+    assert_eq!(sel.fields(), &["Length"]);
+    // The pointer: the new length is its distance from the base.
+    sel.handle(Input::Hover(at(v(0.0, 15.0))), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(15.0, 9.0)));
+    // Typed: the bottom becomes 25.
+    typed(&mut sel, &mut ed, 25.0);
+    let (lo, size) = placed(&ed, &c);
+    assert!(close(lo, v(0.0, 0.0)));
+    assert!(close(size, v(25.0, 15.0)), "{size:?}");
+}
+
+#[test]
+fn esc_puts_it_back() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(5.0, 3.0));
+    sel.handle(Input::Hover(at(v(20.0, 3.0))), &mut ed);
+    assert!(!close(placed(&ed, &c).1, v(10.0, 6.0)), "scaled live");
+    assert!(sel.cancel(&mut ed));
+    assert!(!sel.is_busy());
+    assert!(close(placed(&ed, &c).1, v(10.0, 6.0)));
+    assert!(close(placed(&ed, &c).0, v(0.0, 0.0)));
+    assert!(sel.overlay().is_none());
+}
+
+#[test]
+fn dimensions_hold_their_sizes_unless_alt_scales_them_too() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    ed.doc.begin();
+    let width = ed
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: c[0],
+            b: c[1],
+            value: 10.0,
+        })
+        .unwrap();
+    ed.commit("Width");
+    let ring = v(5.0, 3.0).length();
+    let out = v(5.0, 3.0) + v(1.0, 0.0) * ring * 2.0;
+    // Plain: the width holds at 10, the height doubles.
+    let mut sel = start(&mut ed, v(5.0, 3.0));
+    sel.handle(Input::Hover(at(out)), &mut ed);
+    sel.handle(Input::Click(at(out), Modifiers::default()), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(10.0, 12.0)));
+    assert_eq!(ed.doc.constraint(width).unwrap().value(), Some(10.0));
+    ed.undo();
+    // Alt held: the dimension doubles with it.
+    let mut sel = start(&mut ed, v(5.0, 3.0));
+    let mut alt = at(out);
+    alt.alt = true;
+    sel.handle(Input::Hover(alt), &mut ed);
+    assert!(sel.measurement(&alt).unwrap().contains("dimensions too"));
+    sel.handle(Input::Click(alt, Modifiers::default()), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(20.0, 12.0)));
+    assert_eq!(ed.doc.constraint(width).unwrap().value(), Some(20.0));
+}
+
+#[test]
+fn nothing_picked_says_so_and_nothing_starts() {
+    let mut ed = Editor::default();
+    rectangle(&mut ed);
+    ed.selection.clear();
+    let mut sel = SelectTool::default();
+    sel.key(ToolKey::Scale, Some(&at(v(0.0, 0.0))), &mut ed);
+    assert!(!sel.is_busy());
+    assert!(ed.out.notice.take().unwrap().contains("Pick"));
+}
+
+#[test]
+fn r_and_g_dont_start_a_turn_or_a_move_mid_scale() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(5.0, 3.0));
+    assert!(sel.key(ToolKey::G, Some(&at(v(5.0, 3.0))), &mut ed));
+    assert!(sel.spin.is_none() && sel.grab.is_none());
+    typed(&mut sel, &mut ed, 3.0);
+    assert!(close(placed(&ed, &c).1, v(30.0, 18.0)));
+}
+
+#[test]
+fn a_lone_line_and_standalone_points_scale_too() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 0.0));
+    let b = ed.doc.add_point(v(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    let lone = ed.doc.add_point(v(5.0, 4.0));
+    ed.commit("Line and point");
+    // The line alone: it doubles about its middle.
+    ed.selection = [line].into();
+    let mut sel = start(&mut ed, v(5.0, 0.0));
+    typed(&mut sel, &mut ed, 2.0);
+    assert!(close(ed.doc.point(a).unwrap(), v(-5.0, 0.0)));
+    assert!(close(ed.doc.point(b).unwrap(), v(15.0, 0.0)));
+    ed.undo();
+    // With a standalone point: it goes with it (about the middle of both, (5, 2)).
+    ed.selection = [line, lone].into();
+    let mut sel = start(&mut ed, v(5.0, 0.0));
+    typed(&mut sel, &mut ed, 2.0);
+    assert!(close(ed.doc.point(lone).unwrap(), v(5.0, 6.0)));
+    assert!(close(ed.doc.point(a).unwrap(), v(-5.0, -2.0)));
+    // A point alone has no size: refused, saying why.
+    ed.selection = [lone].into();
+    let mut sel = SelectTool::default();
+    sel.key(ToolKey::Scale, None, &mut ed);
+    assert!(!sel.is_busy());
+    assert!(ed.out.notice.take().unwrap().contains("point"));
+}
+
+#[test]
+fn locked_geometry_is_refused_saying_so() {
+    let mut ed = Editor::default();
+    let (_, l) = rectangle(&mut ed);
+    let layer = ed.add_layer("Locked");
+    ed.doc.begin();
+    for id in l {
+        ed.doc.set_entity_layer(id, layer).unwrap();
+    }
+    let mut locked = ed.doc.layer(layer).unwrap().clone();
+    locked.locked = true;
+    ed.doc.set_layer(layer, locked);
+    ed.commit("Lock");
+    ed.sync();
+    ed.selection = l.into_iter().collect();
+    let mut sel = SelectTool::default();
+    sel.key(ToolKey::Scale, None, &mut ed);
+    assert!(!sel.is_busy());
+    assert!(ed.out.notice.take().unwrap().contains("locked"));
+}
+
+#[test]
+fn b_after_a_reference_keeps_it() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    sel.key(ToolKey::R, None, &mut ed);
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    sel.handle(
+        Input::Click(at(v(10.0, 0.0)), Modifiers::default()),
+        &mut ed,
+    );
+    // B, then the lower left corner as the base: still by reference, a length of 25.
+    sel.key(ToolKey::B, None, &mut ed);
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    assert_eq!(sel.fields(), &["Length"]);
+    typed(&mut sel, &mut ed, 25.0);
+    let (lo, size) = placed(&ed, &c);
+    assert!(close(lo, v(0.0, 0.0)));
+    assert!(close(size, v(25.0, 15.0)), "{size:?}");
+}
+
+#[test]
+fn a_typed_zero_or_less_is_refused_and_the_scale_goes_on() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    for bad in [0.0, -2.0] {
+        typed(&mut sel, &mut ed, bad);
+        assert!(sel.is_busy(), "still scaling after {bad}");
+        assert!(ed.out.notice.take().unwrap().contains("above 0"));
+        assert!(close(placed(&ed, &c).1, v(10.0, 6.0)));
+    }
+    typed(&mut sel, &mut ed, 3.0);
+    assert!(!sel.is_busy());
+    assert!(close(placed(&ed, &c).1, v(30.0, 18.0)));
+}
+
+#[test]
+fn alt_with_a_typed_factor_scales_the_dimensions_too() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    ed.doc.begin();
+    let width = ed
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: c[0],
+            b: c[1],
+            value: 10.0,
+        })
+        .unwrap();
+    ed.commit("Width");
+    // No pointer move with Alt: Enter with Alt held.
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    sel.set_typed([Some(2.0), None]);
+    let mut alt = at(v(30.0, 30.0));
+    alt.alt = true;
+    sel.commit_typed(&alt, &mut ed);
+    assert!(close(placed(&ed, &c).1, v(20.0, 12.0)));
+    assert_eq!(ed.doc.constraint(width).unwrap().value(), Some(20.0));
+}
+
+#[test]
+fn what_is_placed_is_what_was_shown_when_constraints_stop_it() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    // The width and the height driven, so nothing can scale: it stays at 100%.
+    ed.doc.begin();
+    for (a, b, value) in [(c[0], c[1], 10.0), (c[1], c[2], 6.0)] {
+        ed.doc
+            .add_constraint(Constraint::Distance { a, b, value })
+            .unwrap();
+    }
+    ed.commit("Sizes");
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    typed(&mut sel, &mut ed, 2.0);
+    assert!(!sel.is_busy());
+    assert!(
+        close(placed(&ed, &c).1, v(10.0, 6.0)),
+        "{:?}",
+        placed(&ed, &c)
+    );
+    assert!(ed.out.notice.is_some(), "it says why");
+}

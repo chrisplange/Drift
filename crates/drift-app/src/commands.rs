@@ -1879,8 +1879,8 @@ fn table() -> Vec<Spec> {
             C::Modify,
             K::Scale,
             "Scale",
-            "Drag a handle of the selection's box: Shift keeps the shape, Ctrl scales about \
-             the middle",
+            "Scale the selection: point or type a factor, B picks the base point, R scales by \
+             reference to a length; Alt scales the dimensions too",
         )
         .when(When::Selection)
         .aliases(&["SCALE", "SC"])

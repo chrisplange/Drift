@@ -352,6 +352,87 @@ pub fn selection_box(
     }
 }
 
+/// A selection lasso, styled as the selection box: a faint fill and a thin outline, solid for
+/// a window lasso and dashed for a crossing one, closed from its last point to its first.
+pub fn selection_lasso(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    points: &[DVec2],
+    crossing: bool,
+    colors: &OverlayColors,
+) {
+    // On screen, points closer than a pixel and a half add nothing.
+    let mut path: Vec<Pos2> = Vec::with_capacity(points.len() + 1);
+    for p in points {
+        let s = map.to_screen(*p);
+        if path.last().is_none_or(|l| l.distance(s) >= 1.5) {
+            path.push(s);
+        }
+    }
+    let Some(&first) = path.first() else {
+        return;
+    };
+    let color = if crossing {
+        colors.crossing
+    } else {
+        colors.window
+    };
+    if let Some(mesh) = fill_mesh(&path, color.gamma_multiply(0.12)) {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    path.push(first);
+    let stroke = Stroke::new(1.0, color);
+    if crossing {
+        dashed(painter, &path, stroke, 6.0, 4.0);
+    } else {
+        painter.add(egui::Shape::line(path, stroke));
+    }
+}
+
+/// The most corners a lasso's fill is cut into triangles for (past that, its outline alone).
+const LASSO_FILL_MOST: usize = 600;
+
+/// A simple polygon (concave or not) filled, cut into triangles by clipping ears; `None` if
+/// it has too many corners or crosses itself so that no ear is left.
+fn fill_mesh(path: &[Pos2], color: Color32) -> Option<egui::Mesh> {
+    let n = path.len();
+    if !(3..=LASSO_FILL_MOST).contains(&n) {
+        return None;
+    }
+    let cross = |o: Pos2, a: Pos2, b: Pos2| (a - o).x * (b - o).y - (a - o).y * (b - o).x;
+    let area: f32 = (0..n)
+        .map(|i| cross(Pos2::ZERO, path[i], path[(i + 1) % n]))
+        .sum();
+    // Corners in the order that turns the way the polygon does (ears are convex that way).
+    let mut left: Vec<usize> = (0..n).collect();
+    if area < 0.0 {
+        left.reverse();
+    }
+    let mut mesh = egui::Mesh::default();
+    for p in path {
+        mesh.colored_vertex(*p, color);
+    }
+    let inside = |p: Pos2, a: Pos2, b: Pos2, c: Pos2| {
+        cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+    };
+    while left.len() > 3 {
+        let m = left.len();
+        let ear = (0..m).find(|&k| {
+            let (a, b, c) = (left[(k + m - 1) % m], left[k], left[(k + 1) % m]);
+            let (pa, pb, pc) = (path[a], path[b], path[c]);
+            cross(pa, pb, pc) > 0.0
+                && !left
+                    .iter()
+                    .any(|&j| j != a && j != b && j != c && inside(path[j], pa, pb, pc))
+        })?;
+        let (a, b, c) = (left[(ear + m - 1) % m], left[ear], left[(ear + 1) % m]);
+        mesh.add_triangle(a as u32, b as u32, c as u32);
+        left.remove(ear);
+    }
+    mesh.add_triangle(left[0] as u32, left[1] as u32, left[2] as u32);
+    Some(mesh)
+}
+
 /// A modal move: a ring at the base point and a dashed line to where it has moved.
 pub fn move_guide(
     painter: &egui::Painter,

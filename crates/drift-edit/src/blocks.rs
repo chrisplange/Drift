@@ -330,6 +330,15 @@ impl Editor {
     /// Copies inside a selection box (all of a copy inside it, or any part for a crossing box).
     /// Copies on hidden or locked layers are left out.
     pub fn instances_in(&self, rect: &Bounds, crossing: bool) -> Vec<InstanceId> {
+        self.instances_in_area(&drift_geom::SelectArea::Rect(*rect), crossing)
+    }
+
+    /// Copies in a selection box or lasso, by their boxes as [`Self::instances_in`].
+    pub fn instances_in_area(
+        &self,
+        area: &drift_geom::SelectArea,
+        crossing: bool,
+    ) -> Vec<InstanceId> {
         self.doc
             .instances()
             .filter(|(_, i)| {
@@ -338,14 +347,7 @@ impl Editor {
                     .is_none_or(|l| l.visible && !l.locked)
             })
             .map(|(id, _)| id)
-            .filter(|id| {
-                let b = self.instance_bounds(*id);
-                if crossing {
-                    b.intersects(rect)
-                } else {
-                    rect.contains(&b)
-                }
-            })
+            .filter(|id| area.takes_bounds(&self.instance_bounds(*id), crossing))
             .collect()
     }
 

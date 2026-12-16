@@ -137,6 +137,27 @@ fn perf_editor_pipeline() {
             let _ = ed.index.select_in_rect(&bounds, true);
         }),
     );
+    // A hand-drawn lasso round it all: 2,000 points (the most a lasso keeps), wavy.
+    let lasso_points: Vec<DVec2> = (0..2000)
+        .map(|k| {
+            let a = std::f64::consts::TAU * f64::from(k) / 2000.0;
+            let wobble = 1.0 + 0.05 * (a * 17.0).sin();
+            bounds.center() + v(a.cos(), a.sin()) * span * 0.75 * wobble
+        })
+        .collect();
+    let lasso = drift_geom::Lasso::new(&lasso_points).unwrap();
+    let area = drift_geom::SelectArea::Lasso(&lasso);
+    for (label, crossing) in [
+        ("lasso-select everything, window", false),
+        ("crossing", true),
+    ] {
+        report(
+            label,
+            time(5, |_| {
+                let _ = ed.index.select_in(&area, crossing);
+            }),
+        );
+    }
 
     // Editing: drag and rotate a thousand curves.
     let some: Vec<EntityId> = ed

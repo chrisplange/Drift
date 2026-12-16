@@ -54,6 +54,8 @@ pub enum Glyph {
     /// A detail view: a circle, and a bigger one it leads to.
     DetailView,
     // Commands on the tool rail.
+    /// Lasso: a loop of rope, its end hanging down.
+    Lasso,
     Move,
     Rotate,
     Array,
@@ -791,6 +793,23 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
                 vec2(end.sin(), -end.cos()),
             );
             p.dot(10.0, 10.0, 1.1);
+        }
+        Glyph::Lasso => {
+            // A loop leaning a little, nearly closed at its lower left, where the rope's end
+            // hangs down in an S.
+            let (cx, cy, rx, ry, lean) = (11.0_f32, 8.0_f32, 6.5_f32, 4.5_f32, -0.25_f32);
+            let (s, c) = lean.sin_cos();
+            let n = 28;
+            let mut pts: Vec<(f32, f32)> = (0..=n)
+                .map(|k| {
+                    let t = 2.35 + (std::f32::consts::TAU - 0.55) * k as f32 / n as f32;
+                    let (x, y) = (rx * t.cos(), ry * t.sin());
+                    (cx + x * c - y * s, cy + x * s + y * c)
+                })
+                .collect();
+            pts.extend([(5.6, 13.2), (6.6, 15.0), (6.0, 16.6), (4.8, 17.6)]);
+            p.poly(&pts, false);
+            p.dot(7.0, 11.9, 1.3);
         }
         Glyph::Array => {
             // The first copy, then fainter ones in a row.

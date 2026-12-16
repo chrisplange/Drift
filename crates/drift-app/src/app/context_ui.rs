@@ -1102,6 +1102,19 @@ impl DriftApp {
         if !on_dims.is_empty() {
             self.command_item(ui, Command::ClearDimensions);
         }
+        // The others lined up with the one picked last, with no relation.
+        if self.drawing.pick_memo.aligns(&self.drawing.editor) {
+            ui.separator();
+            for (label, parallel) in [("Flush once", false), ("Parallel once", true)] {
+                let response = ui
+                    .button(label)
+                    .on_hover_text("The others move to the one picked last. No relation is added.");
+                if response.clicked() {
+                    self.align_picked(parallel, now);
+                    ui.close();
+                }
+            }
+        }
         // Relations and dimensions that fit the selection.
         let relations = self.drawing.editor.relation_options();
         let dimensions = self.drawing.editor.dimension_options();

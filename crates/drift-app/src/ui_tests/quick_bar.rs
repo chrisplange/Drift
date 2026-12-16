@@ -666,3 +666,43 @@ fn the_bar_keeps_off_a_picked_curves_temporary_dimensions() {
         }
     }
 }
+
+/// "Once" on the bar: the other pick goes flush with the line picked last, or parallel to it,
+/// and no relation is left. Not offered where no line was picked last.
+#[test]
+fn flush_once_keeps_the_last_picked_and_adds_nothing() {
+    let Some(mut h) = harness() else { return };
+    let [first, last] = two_lines(&mut h);
+    let ends =
+        |h: &Harness<'_, DriftApp>, id: EntityId| match h.state().drawing.editor.doc.shape(id) {
+            Some(drift_core::Shape::Line { a, b }) => [a, b],
+            _ => panic!(),
+        };
+    let was = [first, last].map(|id| ends(&h, id));
+    for (name, flush) in [("Once: Flush", true), ("Once: Parallel", false)] {
+        h.state_mut().drawing.editor.set_active(None);
+        h.run();
+        assert!(h.query_by_label(name).is_none(), "none picked last");
+        h.state_mut().drawing.editor.set_active(Some(last));
+        h.run();
+        let on = h.get_by_label(name).rect();
+        assert!(bar(&h).expect("the bar").contains_rect(on));
+        if flush {
+            save_png("drift_quick_once.png", &mut h);
+        }
+        h.get_by_label(name).click();
+        h.run();
+        assert_eq!(ends(&h, last), was[1], "the last picked stays");
+        let ([a, b], [c, d]) = (ends(&h, first), ends(&h, last));
+        let u = (d - c).normalize();
+        assert!((b - a).normalize().perp_dot(u).abs() < 1e-9);
+        let off = u.perp_dot(a - c).abs().max(u.perp_dot(b - c).abs());
+        assert_eq!(off < 1e-9, flush, "{off}");
+        assert_eq!(constraints(&h), [], "no relation");
+        assert_eq!(h.state().drawing.editor.selection.len(), 2, "still picked");
+        // One step back.
+        h.state_mut().undo();
+        h.run();
+        assert_eq!(ends(&h, first), was[0]);
+    }
+}

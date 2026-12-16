@@ -195,6 +195,24 @@ Quarter turns are exact. A turn by another angle removes horizontal and vertical
 inside the selection, and Drift says so. Geometry held in place by its relations (like the
 plate's holes) can't be turned. Without a selection, R is the Rectangle tool.
 
+## Line things up with Align
+
+**Align** (Shift+A, or in Mirror's flyout on the rail) puts edges flush with another edge, or
+parallel to it, without adding a relation between them:
+
+1. Click the edge that stays. It is tagged **Stays**.
+2. Click each edge to line up with it. A ghost shows where it will land, and the label says what
+   moves.
+
+A block copy, a group or a closed shape moves whole, and keeps to its side of the line. **Side**
+in the tool's bar moves only the side you click, stretching the shape. **P** switches between
+**Flush** and **Parallel**, **Space** flips to the other side of the line, and **Tab** steps
+through edges lying on each other. Ctrl+Z takes the last one back and keeps the edge you're
+lining up with. Esc lets go of it, and Esc again leaves the tool.
+
+With things already picked, and a line picked last, **Flush** and **Parallel** after **Once** on
+the quick bar do the same in one click: the last one stays.
+
 ## Scale with the transform handles
 
 Pick two or more curves, one closed curve (a circle, an ellipse or a closed pen curve), or a picked area with

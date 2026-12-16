@@ -60,6 +60,11 @@ pub(crate) struct Wrap {
 }
 
 impl Wrap {
+    /// Whether the real pointer has been on the canvas yet in this operation.
+    pub(crate) fn is_armed(&self) -> bool {
+        self.armed
+    }
+
     /// The operation's pointer for the real one at `raw` on a canvas `rect`, and where to
     /// put the real cursor when it has reached an edge.
     pub(crate) fn step(&mut self, rect: Rect, raw: Pos2) -> (Pos2, Option<Pos2>) {

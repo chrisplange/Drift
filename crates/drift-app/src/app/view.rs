@@ -1735,6 +1735,8 @@ impl DriftApp {
     /// when it reaches an edge and carried on from there (Blender's continuous grab). None
     /// otherwise (drawing tools never wrap).
     fn modal_pointer(&mut self, ui: &egui::Ui, map: &ScreenMap) -> Option<egui::Pos2> {
+        // (On the canvas: clear of the edge where a pointer would be put back.)
+        const EDGE_IN: f32 = 4.0;
         let moving = self.tool.kind() == ToolKind::Select && self.tool.wants_snap();
         if !(self.tool.is_modal() || moving) {
             self.drawing.view.wrap = None;
@@ -1750,6 +1752,12 @@ impl DriftApp {
             (i.pointer.latest_pos(), moved, i.focused, i.content_rect())
         });
         let wrap = self.drawing.view.wrap.get_or_insert_default();
+        // Begun from the rail or a menu, the pointer is off the canvas: the operation has no
+        // pointer until it comes onto the canvas (a scale would otherwise take the rail as
+        // its 100%), as before wrapping.
+        if !wrap.is_armed() && !raw.is_some_and(|r| map.rect.shrink(EDGE_IN).contains(r)) {
+            return None;
+        }
         let (at, put_back) = match raw {
             Some(raw) => {
                 let (at, put_back) = wrap.step(map.rect, raw);

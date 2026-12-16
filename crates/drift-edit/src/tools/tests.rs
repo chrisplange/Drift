@@ -9993,6 +9993,76 @@ fn intersections_are_marked_however_they_come_about() {
     assert!(at(&tool, &ed, v(12.1, 12.1), &[]), "level onto a line");
     assert!(!at(&tool, &ed, v(-10.0, 12.1), &[]), "only level");
 }
+
+/// A line's own end or middle is never an intersection, however near the pointer passes it,
+/// though the guides from it and from the others cross the line right there.
+#[test]
+fn a_lines_own_points_are_never_intersections() {
+    let sets: [&[(DVec2, DVec2)]; 4] = [
+        &[(v(0.0, 0.0), v(60.0, 0.0))],
+        &[(v(0.0, 0.0), v(50.0, 41.0))],
+        // A corner, and a side level with the other's end.
+        &[(v(0.0, 0.0), v(60.0, 0.0)), (v(60.0, 0.0), v(60.0, 40.0))],
+        &[(v(0.0, 0.0), v(40.0, 30.0)), (v(90.0, 30.0), v(130.0, 0.0))],
+    ];
+    let mut wrong = std::collections::BTreeMap::<String, usize>::new();
+    for (k, set) in sets.iter().enumerate() {
+        let (mut ed, ids) = loose_lines(set);
+        let spots: Vec<DVec2> = set
+            .iter()
+            .flat_map(|&(a, b)| [a, b, (a + b) / 2.0])
+            .collect();
+        for from in [None, Some(v(-40.0, 0.0)), Some(v(-35.0, 77.0))] {
+            let mut tool = LineTool::default();
+            if let Some(from) = from {
+                click(&mut ed, &mut tool, from);
+            }
+            for marked in [&spots[..], &spots[..1], &spots[2..3], &[]] {
+                for (i, spot) in spots.iter().enumerate() {
+                    let mut last = None;
+                    // In and out again round it, as a hand does.
+                    for n in 0..600 {
+                        let t = f64::from(n) * 0.11;
+                        let at = *spot + DVec2::from_angle(t) * TOL * 3.0 * (0.23 * t).sin().abs();
+                        let mut p = Pointer::new(at, TOL);
+                        p.directions = true;
+                        let options = SnapOptions {
+                            tolerance: TOL,
+                            grid: None,
+                            from: tool.snap_from(),
+                        };
+                        p.snap = ed.snap_excluding(at, options, |_| false, |_| false);
+                        for (slot, q) in p.sources.iter_mut().zip(marked) {
+                            *slot = Some(*q);
+                        }
+                        if !marked.is_empty() {
+                            for (slot, (id, &(a, b))) in
+                                p.lines.iter_mut().zip(ids.iter().zip(*set))
+                            {
+                                let entity = Some(*id);
+                                *slot = Some(crate::guides::LineSource { a, b, entity });
+                            }
+                        }
+                        p.hold(last);
+                        crate::guides::decide(&mut p, &tool, &ed, None);
+                        last = Some(p);
+                        if p.at_intersection() && spots.iter().any(|s| s.distance(p.pos()) < 1e-6) {
+                            let what = format!(
+                                "set {k} spot {i} from {from:?} marked {} {:?} {:?}",
+                                marked.len(),
+                                p.snap.map(|s| s.kind),
+                                p.guide.map(|g| (g.kind, g.from))
+                            );
+                            *wrong.entry(what).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// With the pointer moving about inside the mark round an intersection (a ring 1.1 capture
 /// radii wide), it stays the intersection, in one place: two lines crossing under a line being
 /// drawn, a level or 45° line onto another, and two lines extended. Only a perpendicular point

@@ -436,3 +436,32 @@ fn a_conflicting_coradial_changes_no_radius() {
     assert_eq!(crate::radius_of(&doc, free), Some(4.0));
     assert_eq!(doc.point(d).unwrap(), v(0.0, 30.0));
 }
+
+/// A constant and a locked layer's point are both held: made one where they are apart, the
+/// relation conflicts, whichever it names first, and neither moves; where they already meet
+/// it is met.
+#[test]
+fn a_constant_against_a_locked_point_is_a_conflict() {
+    for swap in [false, true] {
+        for (at, met) in [(v(5.0, 5.0), false), (v(0.0, 0.0), true)] {
+            let mut doc = Document::new();
+            let [g, a, _] = line(&mut doc, v(0.0, 0.0), v(0.0, 100.0));
+            let [l, b, _] = line(&mut doc, at, v(60.0, 5.0));
+            let locked = doc.add_layer(Layer {
+                locked: true,
+                ..Layer::new("Locked")
+            });
+            doc.set_entity_layer(l, locked).unwrap();
+            doc.set_constants([g]);
+            let (p, q) = if swap { (b, a) } else { (a, b) };
+            let cid = doc
+                .add_constraint(Constraint::Coincident { a: p, b: q })
+                .unwrap();
+            let before = places(&doc);
+            let report = solved(&mut doc);
+            assert_eq!(report.conflicts, if met { vec![] } else { vec![cid] });
+            assert_eq!(places(&doc), before);
+            assert_eq!(doc.point(b).unwrap(), at);
+        }
+    }
+}

@@ -631,6 +631,23 @@ impl Editor {
         // (After the walls: an offset's source may be a wall's face.)
         self.follow_offsets();
         self.follow_paths();
+        // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
+        // corner rounded or points welded take a locked line's end with them, which the solve
+        // above has no way to know (it pins locked geometry where it finds it), and so does a
+        // wall made again under a line drawn from its corner.
+        if !self.importing
+            && let Some(held) = self.doc.held_moved_in_transaction()
+        {
+            let what = if self.doc.is_constant(held) {
+                "move a guide"
+            } else {
+                "change geometry on a locked layer"
+            };
+            self.doc.rollback();
+            self.out.notice = Some(format!("{label} undone: it would {what}"));
+            self.sync();
+            return false;
+        }
         // On a big drawing the edit is done before the areas its fills follow are found:
         // they are found on a thread, and the fills then follow in this edit's step.
         if self.defer_follow() {
@@ -727,6 +744,31 @@ impl Editor {
         }
     }
 
+    /// The points of `scope` on a locked layer (or used by a curve on one), and where they
+    /// are: for [`put_back`](Self::put_back). `scope` is closed under shared points.
+    pub(crate) fn held_points(
+        &self,
+        scope: &std::collections::HashSet<EntityId>,
+    ) -> Vec<(EntityId, DVec2)> {
+        self.doc
+            .held_entities_in(scope)
+            .into_iter()
+            .filter_map(|id| Some((id, self.doc.point(id).ok()?)))
+            .collect()
+    }
+
+    /// Put [locked points](Self::held_points) back where they were, after a move placed
+    /// what it moves and before it solves. The solver pins locked geometry where it finds it,
+    /// and a curve on an open layer can share a point with it: moved as drawn, the curve
+    /// takes the locked end along (or, an arc ending there, has it put back on its circle).
+    pub(crate) fn put_back(&mut self, locked: &[(EntityId, DVec2)]) {
+        for &(id, p) in locked {
+            if self.doc.point(id).ok() != Some(p) {
+                let _ = self.doc.set_point(id, p);
+            }
+        }
+    }
+
     /// Resize a circle inside an open transaction, keeping constraints satisfied (the radius
     /// follows the pointer; constraints move the rest). Returns false, leaving it as it was, if
     /// the size is impossible (e.g. fixed by a dimension).
@@ -734,8 +776,8 @@ impl Editor {
         let Some(old) = drift_solver::radius_of(&self.doc, circle) else {
             return false;
         };
-        // (The solver pins a constant at the size it finds.)
-        if self.doc.is_constant(circle) {
+        // (The solver pins what is held at the size it finds.)
+        if self.doc.is_constant(circle) || self.is_locked(circle) {
             return false;
         }
         // (Measured before the new radius is set: a drag stops short of crushing anything,
@@ -827,6 +869,7 @@ impl Editor {
         // relations are lifted, so it's the same every move).
         let seeds: Vec<EntityId> = inside.iter().copied().collect();
         let scope = self.drag_scope(&seeds);
+        let locked = self.held_points(&scope);
         let internal: Vec<(ConstraintId, Constraint)> = self
             .doc
             .constraints()
@@ -834,7 +877,17 @@ impl Editor {
             .map(|(id, c)| (id, *c))
             .collect();
         let mut removed = Vec::new();
+        let is_locked = |p: EntityId| locked.iter().any(|&(id, _)| id == p);
         for (id, c) in internal {
+            // (What is locked doesn't turn, so neither does what relates or fixes it alone.)
+            if self
+                .doc
+                .defining_points(c.entities())
+                .into_iter()
+                .all(is_locked)
+            {
+                continue;
+            }
             match c {
                 Constraint::Horizontal { .. }
                 | Constraint::Vertical { .. }
@@ -873,6 +926,7 @@ impl Editor {
                 let _ = self.doc.set_point(*p, turn(at));
             }
         }
+        self.put_back(&locked);
         let dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
         let report = self.solve_in(&dragged, scope.clone());
         let ok = !self.new_conflicts(&report);
@@ -883,10 +937,14 @@ impl Editor {
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
     /// a multiple of 90° (horizontal and vertical swap on a quarter turn). Dimensions take the
-    /// geometry's current values.
+    /// geometry's current values. One with an end on a locked layer, which didn't turn, is put
+    /// back only where what turned still meets it, a dimension at its own value: held to it,
+    /// the rest would leave where the turn put it. The outbox says how many weren't.
     pub fn restore_after_rotation(&mut self, removed: &[Constraint], degrees: f64) {
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
+        let locked = self.doc.held_entities();
+        let mut left_off = 0;
         for c in removed {
             let c = if swap {
                 match *c {
@@ -905,12 +963,55 @@ impl Editor {
             } else {
                 *c
             };
+            let turned = |p: &EntityId| !locked.contains(p);
+            if !self.doc.defining_points(c.entities()).iter().all(turned) && !self.drawn_as(&c) {
+                left_off += 1;
+                continue;
+            }
             let c = match drift_solver::measure(&self.doc, &c) {
                 Some(v) if c.is_dimension() => c.with_value(v),
                 _ => c,
             };
             let _ = self.doc.add_constraint(c);
         }
+        if left_off > 0 {
+            self.out.inform(format!(
+                "{left_off} horizontal / vertical relation(s) to geometry on a locked layer no \
+                 longer applied and were removed"
+            ));
+        }
+    }
+
+    /// Whether the drawing meets a horizontal or vertical relation or dimension as it stands.
+    fn drawn_as(&self, c: &Constraint) -> bool {
+        let ends = match *c {
+            Constraint::Horizontal { line } | Constraint::Vertical { line } => {
+                match self.doc.get(line).map(|e| e.kind) {
+                    Some(EntityKind::Line { a, b }) => Some((a, b)),
+                    _ => None,
+                }
+            }
+            Constraint::HorizontalPoints { a, b }
+            | Constraint::VerticalPoints { a, b }
+            | Constraint::HorizontalDistance { a, b, .. }
+            | Constraint::VerticalDistance { a, b, .. } => Some((a, b)),
+            _ => None,
+        };
+        let at = |p| self.doc.ref_point(p);
+        let Some((p, q)) = ends.and_then(|(a, b)| at(a).zip(at(b))) else {
+            return false;
+        };
+        let d = (q - p).abs();
+        let off = match *c {
+            Constraint::Horizontal { .. } | Constraint::HorizontalPoints { .. } => d.y,
+            Constraint::Vertical { .. } | Constraint::VerticalPoints { .. } => d.x,
+            Constraint::HorizontalDistance { value, .. } => d.x - value,
+            Constraint::VerticalDistance { value, .. } => d.y - value,
+            _ => return false,
+        };
+        // (As near as the points can be told where they are.)
+        let far = p.abs().max(q.abs()).max_element();
+        drift_core::tolerance::one_place(far + off, far)
     }
 
     /// Whether the drawing is big enough that its areas are found off the edit path: as

@@ -244,3 +244,107 @@ fn the_checker_joins_ends_at_a_guide() {
         assert_eq!(places(&ed, guide), before);
     }
 }
+
+/// A level line from a guide's end at (10, 40) to (50, 40), the guide running down from there.
+fn level_from_a_guide() -> (Editor, EntityId, [EntityId; 2], [EntityId; 3]) {
+    let mut doc = Document::new();
+    let guide = line(&mut doc, v(10.0, 0.0), v(10.0, 40.0));
+    let far = doc.add_point(v(50.0, 40.0));
+    let drawn = doc.add_line(guide[2], far).unwrap();
+    doc.set_constants([guide[0]]);
+    let mut ed = Editor::new(doc);
+    ed.prefs.auto_relations = false;
+    (ed, drawn, [guide[2], far], guide)
+}
+
+/// Turned, scaled or nudged, a line that shares a guide's end stretches, its other end where
+/// the move says; a quarter turn takes off a level relation it no longer meets.
+#[test]
+fn moves_of_a_line_at_a_guides_end_stretch_it() {
+    type Move = fn(&mut Editor, EntityId);
+    let moves: [(&str, Move, DVec2); 4] = [
+        (
+            "turn",
+            |ed, id| {
+                let points = ed.doc.defining_points([id]);
+                ed.doc.begin();
+                assert!(ed.rotate_geometry(&[id], &points, v(50.0, 0.0), 180.0).0);
+                assert!(ed.commit("Rotate"));
+            },
+            v(50.0, -40.0),
+        ),
+        (
+            "quarter turn",
+            |ed, id| {
+                ed.add_constraints("Level", &[Constraint::Horizontal { line: id }])
+                    .unwrap();
+                let points = ed.doc.defining_points([id]);
+                ed.doc.begin();
+                let (ok, removed) = ed.rotate_geometry(&[id], &points, v(30.0, 40.0), 90.0);
+                assert!(ok);
+                ed.restore_after_rotation(&removed, 90.0);
+                assert!(ed.commit("Rotate"));
+                assert_eq!(ed.doc.constraints().count(), 0);
+            },
+            v(30.0, 60.0),
+        ),
+        (
+            "scale",
+            |ed, id| {
+                let points = ed.doc.defining_points([id]);
+                ed.doc.begin();
+                assert!(ed.scale_geometry(&[id], &points, v(30.0, 0.0), v(2.0, 2.0), false));
+                assert!(ed.commit("Scale"));
+            },
+            v(70.0, 80.0),
+        ),
+        (
+            "nudge",
+            |ed, id| {
+                ed.selection = [id].into();
+                assert_eq!(ed.nudge(v(1.0, 2.0)), Some(true));
+            },
+            v(51.0, 42.0),
+        ),
+    ];
+    for (what, go, to) in moves {
+        let (mut ed, drawn, [_, far], guide) = level_from_a_guide();
+        let before = places(&ed, guide);
+        go(&mut ed, drawn);
+        assert_eq!(places(&ed, guide), before, "{what}");
+        assert!(ed.doc.point(far).unwrap().distance(to) < 1e-9, "{what}");
+    }
+}
+
+/// Edits that place ends themselves before they solve are undone where they would move a
+/// guide, and say so.
+#[test]
+fn an_edit_that_would_move_a_guide_is_undone() {
+    for what in ["fillet", "used up", "chamfer", "resized fillet", "by hand"] {
+        for constant in [true, false] {
+            let (mut ed, _, [corner, _], guide) = level_from_a_guide();
+            ed.doc.set_constants([]);
+            let arc = (what == "resized fillet").then(|| ed.fillet(corner, 5.0).unwrap());
+            ed.doc.set_constants(constant.then_some(guide[0]));
+            let (before, shape) = (ed.doc.clone(), ed.doc.shape(guide[0]));
+            match what {
+                "fillet" => drop(ed.fillet(corner, 5.0)),
+                "used up" => drop(ed.fillet(corner, 40.0)),
+                "chamfer" => drop(ed.chamfer(corner, 5.0, 5.0)),
+                "resized fillet" => {
+                    let curve = arc.unwrap();
+                    let _ = ed.set_size(Constraint::Radius { curve, value: 9.0 }, "9");
+                }
+                _ => {
+                    ed.doc.begin();
+                    ed.doc.set_point(corner, v(12.0, 41.0)).unwrap();
+                    assert_eq!(ed.commit("Move"), !constant);
+                    let notice = ed.out.notice.as_deref().unwrap_or_default();
+                    assert_eq!(notice.contains("guide"), constant);
+                }
+            }
+            assert_eq!(ed.doc.shape(guide[0]) == shape, constant, "{what}");
+            assert_eq!(ed.doc == before, constant, "{what}");
+        }
+    }
+}

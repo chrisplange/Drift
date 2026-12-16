@@ -724,7 +724,11 @@ impl Editor {
                 self.doc.set_underlay(*id, u);
             }
         }
-        self.commit("Calibrate import");
+        // (As the import itself: what it brought on locked layers is scaled with the rest.)
+        if !self.commit_import("Calibrate import") {
+            let why = self.out.notice.take();
+            return Err(why.unwrap_or_else(|| "The import couldn't be scaled".into()));
+        }
         Ok(k)
     }
 

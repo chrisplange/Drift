@@ -332,6 +332,9 @@ struct DragPart {
     /// Its lines that the drag doesn't move (neither end), and where each one's ends were as
     /// the drag found them (see [`Editor::breaks_held_shape`]).
     held_lines: Vec<(EntityId, DVec2, DVec2)>,
+    /// Its points on a locked layer (or used by a curve on one), and where they are: put back
+    /// before every solve (see [`Editor::put_back`]).
+    locked: Vec<(EntityId, DVec2)>,
 }
 
 /// The parts of a drag that go exactly where they are moved ([`DragPart::moves_whole`]), as
@@ -400,6 +403,8 @@ struct DragFrame<'a> {
     /// carried along whole when a step can't be made or doesn't land otherwise (see
     /// `Editor::carry_holding`). Empty for a point dragged, or a part something pins.
     holding: &'a [EntityId],
+    /// The scope's locked points and where they are ([`DragPart::locked`]).
+    locked: &'a [(EntityId, DVec2)],
     /// The circles' radii as the drag began, for the solve to keep and for judging whether a
     /// step crushed one (as `Geometry::radii` is for arcs; `Geometry::circles` follows each
     /// step, to restore it).
@@ -615,6 +620,7 @@ impl Editor {
                 lowered_lines: &part.lowered_lines,
                 touching: &part.touching,
                 holding: &part.holding,
+                locked: &part.locked,
                 unpinned: part.unpinned,
                 fold: false,
                 solves_left: frame_solves(),
@@ -934,6 +940,7 @@ impl Editor {
                 free_dragged: Vec::new(),
                 held_radii: Vec::new(),
                 held_lines: Vec::new(),
+                locked: Vec::new(),
             })
             .collect();
         for id in &reasons {
@@ -1038,6 +1045,11 @@ impl Editor {
         };
         for part in out.iter_mut().filter(|p| p.needs_solve) {
             self.find_held_shapes(part, &locked, &made);
+            if !locked.is_empty() {
+                part.locked = (part.start.points.iter().copied())
+                    .filter(|(id, _)| locked.contains(id))
+                    .collect();
+            }
         }
         // (Only parts that solve can fail to land; the rest pay nothing for it.)
         if curves && solving {
@@ -2397,17 +2409,7 @@ impl Editor {
         if !ablation::off(Switch::SmoothAnchors) {
             self.keep_smooth_anchors(frame.smooth, ids, delta);
         }
-        // Constants back where they are: the solve pins them where it finds them, and the
-        // move above takes a guide's end along with a curve that shares it (or an arc's end
-        // there, put back on its circle).
-        let constants = self.doc.constants_in(frame.scope);
-        if !constants.is_empty() {
-            for &(id, p) in &before.points {
-                if constants.contains(&id) && self.doc.point(id).ok() != Some(p) {
-                    let _ = self.doc.set_point(id, p);
-                }
-            }
-        }
+        self.put_back(frame.locked);
         frame.solves_left -= 1;
         self.drag_solved += frame.scope.len();
         let report = drift_solver::solve(

@@ -166,7 +166,7 @@ replaces the locked layer: let a guide line and its two points into the system, 
 `stay`. `refused_on_walls` then admits guides while still refusing offset pieces.
 
 **Slice 1 as built:** `Document::constants` is the guides and the points they use now; a
-constant outranks every other pin. A relation that would make two constants one is a conflict
+constant outranks every other pin. A relation that would make two constants, or a constant and a locked point, one is a conflict
 by its own id and moves nothing; where they agree already, to a rounding error, it is redundant.
 A constant's point can't be merged into another (a drop, a weld, the checker), which would put
 the guide there.
@@ -180,11 +180,11 @@ Left for later slices:
 - **Slice 2 derives the constants from the link records**, as walls and offsets derive what they
   own. `set_constants` is a stand-in: it is neither saved, undone nor rolled back, so a record
   that isn't named again after one of those would lose its protection without a word.
-- **Commands that place points or sizes before they solve** move a constant, since the solver
-  pins it where it finds it. The drag puts constants back first; rotate and scale don't yet,
-  nor resizing a fillet or chamfer that ends on a guide, nor a wall joining another by itself
-  at a guide's end (both read, not reproduced). **Slice 2 shouldn't put constants in real
-  drawings until these are closed, with tests.**
+- **An edit that would move a guide is undone,** whatever command made it, as one that would
+  change a locked layer's geometry is: both are *held* (`Document::held_entities`). Drag,
+  rotate and scale stretch what shares a guide's end instead. So the steps of §5.2 that move
+  guides to follow their sources must come after that check in `Editor::commit`, and an edit
+  that moves them on purpose (a view's frame) has to go round it.
 - **A guide's end dropped on something** stays, but the drop can still add a relation that pulls
   the other thing to it: a Coincident with a point on another layer (a line jumped 30 mm; guides
   on their own layer will make this the usual case), or a point on a line. Slice 4's guards

@@ -296,10 +296,9 @@ impl Document {
     /// moves it, whatever relates to it. The curves named by
     /// [`set_constants`](Self::set_constants) and the points they use now, in id order.
     ///
-    /// Unlike [`locked_entities`](Self::locked_entities), which a relation that makes two
-    /// coordinates one can still move (the first of the two places wins), a constant outranks
-    /// every other pin, and a relation that would move it is a conflict. And alone it is
-    /// nothing to solve.
+    /// [Held](Self::held_entities) as a locked layer's geometry is, whatever layer it is on.
+    /// Unlike that, alone it is nothing to solve, and a relation between two constants is
+    /// redundant at best.
     pub fn constants(&self) -> BTreeSet<EntityId> {
         self.constants_of(self.constants.iter())
     }
@@ -351,11 +350,23 @@ impl Document {
         self.make_up = self.structure;
     }
 
-    /// What no solve moves: the [locked](Self::locked_entities) geometry and the
-    /// [`constants`](Self::constants).
+    /// What stays where it is, whatever is done with what it is related or joined to: the
+    /// [locked](Self::locked_entities) geometry and the [`constants`](Self::constants). No
+    /// solve moves it, and an edit that would change it is undone.
     pub fn held_entities(&self) -> BTreeSet<EntityId> {
         let mut held = self.locked_entities();
         held.extend(self.constants());
+        held
+    }
+
+    /// [`held_entities`](Self::held_entities) among `ids`, which is closed under shared points
+    /// (see [`locked_entities_in`](Self::locked_entities_in)).
+    pub fn held_entities_in(
+        &self,
+        ids: &std::collections::HashSet<EntityId>,
+    ) -> BTreeSet<EntityId> {
+        let mut held = self.locked_entities_in(ids);
+        held.extend(self.constants_in(ids));
         held
     }
 

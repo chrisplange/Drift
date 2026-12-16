@@ -1,6 +1,6 @@
 # The `.drift` file format: versions and stability
 
-*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10.*
+*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50.*
 
 A `.drift` file is UTF-8 JSON with one entity, constraint or record per line, so drawings
 diff and merge cleanly. The reader and writer are in `crates/drift-io/src/lib.rs`; the
@@ -91,10 +91,10 @@ drawing rules, an option of values and a whole-sketch option) as each format ver
 
 | Fixture | Written by | Shipped in |
 |---|---|---|
-| `v50.1.drift` | `drift-io` with the drafting style's `mark` | — |
-| `v50.drift` | `drift-io` with dimensions on a block copy's box middle and insertion point (#485) | — |
-| `v49.4.drift` | `drift-io` with a block fill's `under` | — |
-| `v49.3.drift` | `drift-io` with `display.text_size` (#645) | — |
+| `v50.1.drift` | `drift-io` with the drafting style's `mark` | Beta 2.0 |
+| `v50.drift` | `drift-io` with dimensions on a block copy's box middle and insertion point (#485) | Beta 2.0 |
+| `v49.4.drift` | `drift-io` with a block fill's `under` | Beta 2.0 |
+| `v49.3.drift` | `drift-io` with `display.text_size` (#645) | Beta 2.0 |
 | `v49.2.drift` | `drift-io` with a block curve's `under` and a fill's `paper` | Beta 1.9 |
 | `v49.1.drift` | `drift-io` with a view's `detail` | Beta 1.9 |
 | `v49.drift` | `drift-io` with dimensions on block copies: `block_points`, a block's `curve_ids` (#485) | Beta 1.9 |

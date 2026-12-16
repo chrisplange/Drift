@@ -1,3 +1,123 @@
+# What's new in Beta 2.0
+
+Beta 2.0's notes (Beta 1.9's are below). Drawings saved by this version are file format 50.
+Older drawings open as before, but **Beta 1.9 and earlier can't open a drawing saved by this
+version**: they ask you to update Drift. Keep a copy saved from Beta 1.9 if you need to go back.
+
+## Smart guides you can trust
+
+- **A guide that shows is true.** A move lands on the guide it shows, by G or by mouse, with
+  grid snap on or off. A guide isn't drawn if the move stopped short of it, and rotating shows
+  none.
+- **You choose what guides start from.** Rest the pointer on a point and a small + marks it;
+  passing over does nothing. Ends, points, centres, midpoints, quadrants and the origin can be
+  marked, in the drawing, in block copies and in underlays.
+- **Guides work with geometry.** A level line near a slanted wall face ends exactly where the
+  two meet. A 45° line stops level or plumb with a marked point. A point off the grid still
+  guides with grid snap on.
+- **Extensions, crossings and parallel.** Rest on a line and a guide runs on past its ends.
+  Mark two lines and a point goes where they would meet. Where two curves cross is a snap of
+  its own. A line drawn near the angle of a marked line comes out parallel, and one drawn
+  beside it can snap perpendicular.
+- **Whole objects line up as you move and place them.** Edges, middles and the base point
+  line up with nearby shapes, groups, block copies and wall faces, with a dashed guide between.
+- **Automatic relations never move what was there.** A line ending on other geometry gets
+  Horizontal, Vertical, Perpendicular or Tangent only if it already has that direction exactly.
+- **A line pulled by its end keeps its direction**, so you can lengthen or shorten it without
+  turning it.
+- **A switch.** The **Smart guides** button on the status bar turns them on and off, with
+  separate checks for **Points and directions** and **Objects**. Perpendicular & tangent is
+  part of it now; **Object snaps** turns every snap but the grid's off and on.
+- **Moves can be based on the centroid**, and B marks it for rotate and scale too.
+
+<!-- PRs: smart guides (#703, #704, #705, #706, #707, #711, #712, #713, #729), keep direction (#717), grid snap along curves (#634) -->
+
+## Align, Scale, Measure and Lasso
+
+- **Align (Shift+A).** Click the edge that stays, then each edge to line up with it: flush or
+  parallel, the whole shape or one side, one undo step each, and no relation left behind.
+  Space flips it to the other side. What moves and what stays are lit.
+- **Flush once, Parallel once.** With things picked and a line picked last, the quick bar and
+  the canvas menu line the others up with it in one click.
+- **Scale (SC)** is a real command: scale live about the middle, type a factor (`2`, `3/4`),
+  B for a base point, R to scale by reference.
+- **Measure (Ctrl+D)** gives distance, angle and area without adding a dimension.
+- **Lasso.** A freehand select in Select's flyout; S switches between them. With Select,
+  Alt+drag still draws a lasso.
+- **Moves, turns and scales carry on past the canvas edge**, as in Blender: the pointer wraps
+  to the other side, and crossing a panel no longer stops the operation.
+
+<!-- PRs: quick alignment (#715, #722, #723, #724, #730), Scale (#719), Measure (#697), Lasso (#716), continuous grab (#721) -->
+
+## Dimensions and the solver
+
+- **Chain dimensions work like SolidWorks:** in Chain or Baseline, click entities one after
+  another, and each click adds the next dimension.
+- **Dimension to a block copy's box**: its corners, side middles, centre and insertion point.
+- **A typed radius or temporary distance no longer moves other geometry.** Typing into a
+  temporary distance keeps the side it is measured from in place.
+- **Fewer false alarms.** A sketch is no longer called conflicting because of free curves
+  hanging off it, and the L section's inner corner is no longer read as fully defined when it
+  isn't.
+- **A held arc keeps its radius** when its dragged end is fixed.
+
+<!-- PRs: chain dimensions (#701), block box dimensions (#656), solver batch (#687), false conflict (#675), temporary distance (#676), constant lines for linked views (#725) -->
+
+## Walls and locked layers
+
+- **Walls move as walls.** Move, Rotate, Copy, Duplicate, the clipboard and arrow-key nudges
+  take what a pick moves, and a lone door slides along its wall.
+- **Trim, Extend, Split, Fillet and Chamfer** work on a wall pick instead of refusing it.
+- **Relations go on the segment you clicked**, not the whole run of walls.
+- **Wall faces, jambs and corners** snap and dimension as references.
+- **Locked layers stay locked.** Geometry on one no longer moves through relations, fixes,
+  shared ends, fillets, welds or wall changes, and a box selection leaves it out. Drawing or
+  placing onto a locked or hidden layer warns and is refused.
+
+<!-- PRs: walls #589 (#650, #652, #653, #654, #655), locked layers (#691, #696, #726) -->
+
+## The look and the menus
+
+- **The menus are grouped by job.** View is regrouped; new **Object** (groups, blocks,
+  Arrange) and **Inspect** (Measure, Check sketch) menus; Modify only edits geometry.
+- **The rail** reads Select, Measure | Draw | Build | Transform | Modify | Annotate, with Scale
+  in Transform.
+- **Preferences in five grouped pages**, the way Blender's are.
+- **An Illustrator-style keymap**, beside Drift default and AutoCAD-style.
+- **Arrow nudge distance** is a preference, and rotate by reference shows lines from the pivot.
+- **Section and elevation marks** come in three teardrop styles, chosen per drawing.
+- **Text sizes in in, mm or pt**, a drawing setting. Several texts or notes can be edited at
+  once in the Inspector.
+- **Trim's drag trail** is a thin red line: everything it crosses goes.
+- Text that overflowed its space in several places now fits.
+
+<!-- PRs: menus (#727), rail (#718), Preferences (#684), Illustrator keys (#637), nudge and rotate (#696), marks (#667), text sizes (#646), several texts (#644), trim trail (#720), text fit (#682, #686) -->
+
+## Blocks and the library
+
+- **Blocks with no copies** can be found, placed, deleted and purged from the Blocks panel.
+- **Desk – Task Chair**, a parametric family, and a task chair on its own.
+- **Library blocks that stand on the floor hide what's under them**, and the dining chairs'
+  fills are fixed.
+
+<!-- PRs: blocks (#686), desk (#702), opaque blocks (#651, #660) -->
+
+## Files and steadiness
+
+- **Import, export and AI link fixes**, including two ways the AI link could overwrite a
+  drawing.
+- **Pasted formulas** the drawing's variables don't match are unlinked instead of broken.
+- **Offsets too large for the shape** are refused instead of leaving pieces that don't join.
+- **A sheet view hatches only what it shows.**
+- **Crashes fixed:** hostile expressions, a hatch too big for its pattern, and the rest of the
+  app no longer stops on an unexpected value.
+- **Typing 5'-6 means 5' 6"**, with or without the inch mark.
+- **Faster on big drawings:** drags and big moves search less.
+- **On the Mac,** Finder shows a .drift file as a Drift drawing, not JSON text.
+- **Drift is open source again**, under GPL-3.0-or-later.
+
+<!-- PRs: import/export (#661), paste (#663), offsets (#664), hatch window (#665), crashes (#682, #709, #710, #714), feet-inches (#682), perf (#674, #679, #681, #658), Mac (#685, #699), DWG (#680), licence (#647, #648) -->
+
 # What's new in Beta 1.9
 
 Beta 1.9's notes (Beta 1.8's are below). Drawings saved by this version are file format 49.

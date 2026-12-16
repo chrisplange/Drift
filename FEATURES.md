@@ -42,6 +42,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Modify
 - Move, rotate, scale, copy, mirror. `crates/drift-edit/src/modify.rs`
 - Rotate tool around a base point. `crates/drift-edit/src/tools/rotate.rs`
+- Continuous grab (as Blender's): during a modal move, rotate or scale, or a move by a mouse drag, the pointer is put back at the canvas's other side when it reaches an edge and the operation carries on past it; a panel or the rail under the pointer never interrupts it. Where the system won't move the cursor (the web build), it stops wrapping without a jump. `crates/drift-app/src/app/pointer_wrap.rs`
 - Rotate by reference (R again): a line from the pivot follows the pointer while the reference point is picked; turning, lines join the pivot to the reference point and to the pointer (#695). `crates/drift-app/src/overlay.rs`
 - Arrow keys nudge the selection by a set distance (default 1/16" imperial, 1 mm metric, or your own; Shift ×10) or by the grid step: Preferences → Editing → Move (#693). `crates/drift-app/src/app/nudge.rs`
 - Trim (click a piece, or drag across pieces as a power trim; every curve cuts, whatever is picked), extend (to the next curve, likewise whatever is picked), break at point. `crates/drift-edit/src/tools/curve_ops.rs`

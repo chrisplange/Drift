@@ -41,8 +41,10 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Modify
 - Move, rotate, scale, copy, mirror. `crates/drift-edit/src/modify.rs`
+- Align (Shift+A; ALIGN, AL): click an edge that stays, then each edge to put flush with it, or parallel (P): one click and one undo step each, and no relation between the two. A block copy, a group, a closed shape (or one side of it), a line or a wall moves; it keeps to its side of the line (Space flips it), and a turned rectangle stays square by relations between its own sides. A ghost and a label show what would move and where; Tab steps through edges lying on each other; what its relations hold is refused, with the reason, and the edge that stays never moves. `crates/drift-edit/src/align.rs`, `crates/drift-edit/src/tools/align.rs`
 - Rotate tool around a base point. `crates/drift-edit/src/tools/rotate.rs`
 - Rotate by reference (R again): a line from the pivot follows the pointer while the reference point is picked; turning, lines join the pivot to the reference point and to the pointer (#695). `crates/drift-app/src/overlay.rs`
+- Scale command (S with geometry picked, as G moves and R rotates; the rail, Modify menu, SC): scales the picked geometry live about the middle of its box; where the pointer is when it starts is 100% (it never jumps; from the rail, where it comes back onto the canvas), and its distance from the base sets the factor, a dashed ring marking 100% (quarter steps stick, exact snaps give exact factors), or type a factor and press Enter; B picks a base point that stays put; R scales by reference: click the two ends of a length you know, then point at or type the length it should be. Dimensions hold the sizes they drive (Alt scales them too), and Esc puts it back. Copies of blocks keep their block's size. `crates/drift-edit/src/tools/scale.rs`
 - Arrow keys nudge the selection by a set distance (default 1/16" imperial, 1 mm metric, or your own; Shift ×10) or by the grid step: Preferences → Editing → Move (#693). `crates/drift-app/src/app/nudge.rs`
 - Trim (click a piece, or drag across pieces as a power trim; every curve cuts, whatever is picked), extend (to the next curve, likewise whatever is picked), break at point. `crates/drift-edit/src/tools/curve_ops.rs`
 - Fillet and chamfer, editable by drag. `crates/drift-edit/src/tools/corners.rs`
@@ -165,6 +167,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## UI
 - Command palette with CAD aliases (LINE, TRIM, HATCH…). `crates/drift-app/src/app/palette.rs`
+- Tool rail: Select (Lasso in its flyout) and Measure at the top, then Draw, Build, Transform (Move, Rotate, Scale, Mirror, Array), Modify (Offset, Trim, Fillet) and Annotate, each in the menus' order; a family shows its last used, and right-click or a hold opens the rest. Icons only, or rows with names (Show tool names at its foot). `crates/drift-app/src/app/rail.rs`, `crates/drift-app/src/commands.rs`
 - Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, Illustrator-style, your own): Preferences → Input. `crates/drift-app/src/keymap.rs`
 - Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; reset layout. `crates/drift-app/src/app/dock_ui.rs`
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`

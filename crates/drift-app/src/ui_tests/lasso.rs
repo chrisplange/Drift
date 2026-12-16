@@ -112,7 +112,10 @@ fn a_lasso_drag_with_shift_adds_and_with_ctrl_toggles() {
     // Plain again: only what's in it.
     lasso(&mut h, &round(30.0, 30.0), EguiModifiers::NONE);
     assert_eq!(picked(&h), [c].into());
-    // S again switches Select's box and lasso, as C does the circles.
+    // With nothing picked (picked, S scales), S again switches Select's box and lasso,
+    // as C does the circles.
+    h.state_mut().drawing.editor.selection.clear();
+    h.run();
     for lasso in [false, true, false] {
         h.key_press(Key::S);
         h.run();

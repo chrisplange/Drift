@@ -309,16 +309,24 @@ pub fn intersection_marker(
 }
 
 /// The edge the Align tool lines things up with: lit, and tagged that it stays.
-pub fn stays(painter: &egui::Painter, map: &ScreenMap, edge: [DVec2; 2], colors: &OverlayColors) {
+pub fn stays(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    edge: [DVec2; 2],
+    pointer: Option<DVec2>,
+    colors: &OverlayColors,
+) {
     let color = colors.snap;
     let [a, b] = edge.map(|p| map.to_screen(p));
     painter.line_segment([a, b], Stroke::new(6.0, color.gamma_multiply(0.35)));
     painter.line_segment([a, b], Stroke::new(2.0, color));
-    // The tag, at the middle of the part in view, off the line.
+    // The tag, at the middle of the part in view, on the side away from the pointer: what is
+    // lined up lands on the other.
     let view = painter.clip_rect().shrink(24.0);
     let middle = view.clamp(a + (b - a) * 0.5);
     let square = (b - a).normalized().rot90();
-    let up = if square.y > 0.0 { -square } else { square };
+    let here = pointer.map_or(square.y < 0.0, |p| (map.to_screen(p) - a).dot(square) < 0.0);
+    let up = if here { square } else { -square };
     let font = egui::FontId::proportional(crate::theme::size::LABEL);
     let text = painter.layout_no_wrap("Stays".to_owned(), font, colors.label_fg);
     let pad = vec2(6.0, 2.0);
@@ -585,6 +593,65 @@ pub fn rotate_guide(
         .map(|k| c + dir(a0 + sweep * k as f32 / n as f32) * r)
         .collect();
     painter.add(egui::Shape::line(arc, stroke));
+}
+
+/// What a scale in progress (the Scale command) shows: see [`scale_guide`].
+#[derive(Clone, Copy, Debug)]
+pub struct ScaleGuide {
+    pub base: DVec2,
+    pub pointer: DVec2,
+    pub ring: Option<f64>,
+    pub reference: Option<(DVec2, DVec2)>,
+    pub factor: Option<f64>,
+}
+
+/// A scale in progress: the base point marked as Rotate's pivot is, the 100% ring dashed
+/// round it, a line out to the pointer, and a scale by reference's length between its two
+/// points.
+pub fn scale_guide(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    guide: &ScaleGuide,
+    colors: &OverlayColors,
+) {
+    let ScaleGuide {
+        base,
+        pointer,
+        ring,
+        reference,
+        factor,
+    } = *guide;
+    let c = map.to_screen(base);
+    let stroke = Stroke::new(1.2, colors.snap);
+    let faint = Stroke::new(1.0, colors.snap.gamma_multiply(0.7));
+    painter.circle_stroke(c, 5.0, stroke);
+    painter.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], stroke);
+    painter.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], stroke);
+    if let Some(r) = ring {
+        let radius = (map.to_screen(base + DVec2::new(r, 0.0)) - c).length();
+        if radius > 6.0 {
+            let n = (radius / 3.0).ceil().clamp(24.0, 512.0) as usize;
+            let circle: Vec<Pos2> = (0..=n)
+                .map(|k| {
+                    let a = std::f32::consts::TAU * k as f32 / n as f32;
+                    c + vec2(a.cos(), a.sin()) * radius
+                })
+                .collect();
+            dashed(painter, &circle, faint, 4.0, 3.0);
+        }
+    }
+    if let Some((a, b)) = reference {
+        let (a, b) = (map.to_screen(a), map.to_screen(b));
+        painter.line_segment([a, b], stroke);
+        painter.circle_filled(a, 2.5, colors.snap);
+        painter.circle_filled(b, 2.5, colors.snap);
+    }
+    let p = map.to_screen(pointer);
+    if factor.is_some() {
+        painter.line_segment([c, p], stroke);
+    } else if reference.is_none() {
+        dashed(painter, &[c, p], faint, 4.0, 3.0);
+    }
 }
 
 /// Fill a region (outline and holes) with a translucent colour.

@@ -553,6 +553,7 @@ impl Spec {
             Command::Delete => Some(Icon::Glyph(Glyph::Delete)),
             Command::Move => Some(Icon::Glyph(Glyph::Move)),
             Command::Rotate => Some(Icon::Glyph(Glyph::Rotate)),
+            Command::Scale => Some(Icon::Glyph(Glyph::Scale)),
             Command::Array(_) => Some(Icon::Glyph(Glyph::Array)),
             Command::LassoSelect => Some(Icon::Glyph(Glyph::Lasso)),
             Command::WallsFromCurves | Command::WallsFromLines => Some(Icon::Tool(ToolKind::Wall)),
@@ -766,25 +767,41 @@ impl Slot {
     }
 }
 
-/// The tool rail: sections (with their menu's category; Select stands alone at the top), in
-/// the menus' order. Commands left off it are in the menus and the palette only.
-pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
+/// A group of places on the tool rail: the menu its commands are in (none for Select), and
+/// the caption over it when the rail shows names (none: a hairline).
+pub(crate) struct RailGroup {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub category: Option<Category>,
+    pub caption: Option<&'static str>,
+    pub slots: &'static [Slot],
+}
+
+/// The tool rail, in the menus' order (one menu can be more than one group: Modify's
+/// transforms and its edits, as Rhino, Onshape and Illustrator keep them apart). At the top,
+/// apart from the menus: Select, and Measure, which adds nothing to the drawing either.
+/// Commands left off it are in the menus and the palette only.
+pub(crate) const RAIL: &[RailGroup] = {
     use Command as K;
     use ToolKind as T;
     const fn tool(kind: ToolKind) -> Command {
         Command::Tool(kind)
     }
     &[
-        (
-            None,
-            &[Slot {
-                head: tool(T::Select),
-                more: &[K::LassoSelect],
-            }],
-        ),
-        (
-            Some(Category::Draw),
-            &[
+        RailGroup {
+            category: None,
+            caption: None,
+            slots: &[
+                Slot {
+                    head: tool(T::Select),
+                    more: &[K::LassoSelect],
+                },
+                Slot::one(tool(T::Measure)),
+            ],
+        },
+        RailGroup {
+            category: Some(Category::Draw),
+            caption: Some("Draw"),
+            slots: &[
                 Slot::one(tool(T::Line)),
                 Slot::one(tool(T::Pen)),
                 Slot {
@@ -803,10 +820,11 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                 Slot::one(tool(T::Text)),
                 Slot::one(tool(T::Fill)),
             ],
-        ),
-        (
-            Some(Category::Build),
-            &[
+        },
+        RailGroup {
+            category: Some(Category::Build),
+            caption: Some("Build"),
+            slots: &[
                 Slot {
                     head: tool(T::Wall),
                     more: &[K::WallsFromCurves, K::WallsFromLines],
@@ -814,14 +832,28 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                 Slot::one(tool(T::Opening)),
                 Slot::one(tool(T::Block)),
             ],
-        ),
-        (
-            Some(Category::Modify),
-            &[
+        },
+        RailGroup {
+            category: Some(Category::Modify),
+            caption: Some("Transform"),
+            slots: &[
                 Slot::one(K::Move),
                 Slot::one(K::Rotate),
-                Slot::one(tool(T::Align)),
-                Slot::one(tool(T::Mirror)),
+                Slot::one(K::Scale),
+                Slot {
+                    head: tool(T::Mirror),
+                    more: &[tool(T::Align)],
+                },
+                Slot {
+                    head: K::Array(false),
+                    more: &[K::Array(true)],
+                },
+            ],
+        },
+        RailGroup {
+            category: Some(Category::Modify),
+            caption: Some("Modify"),
+            slots: &[
                 Slot::one(tool(T::Offset)),
                 Slot {
                     head: tool(T::Trim),
@@ -831,20 +863,16 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                     head: tool(T::Fillet),
                     more: &[tool(T::Chamfer)],
                 },
-                Slot {
-                    head: K::Array(false),
-                    more: &[K::Array(true)],
-                },
             ],
-        ),
-        (
-            Some(Category::Annotate),
-            &[
+        },
+        RailGroup {
+            category: Some(Category::Annotate),
+            caption: Some("Annotate"),
+            slots: &[
                 Slot {
                     head: tool(T::Dimension),
                     more: &[tool(T::Ordinate)],
                 },
-                Slot::one(tool(T::Measure)),
                 Slot {
                     head: tool(T::Note),
                     more: &[tool(T::Callout)],
@@ -855,14 +883,13 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
                 },
                 Slot::one(tool(T::View)),
             ],
-        ),
+        },
     ]
 };
 
-/// The rail's slot holding a command.
 pub(crate) fn rail_slot(command: Command) -> Option<&'static Slot> {
     RAIL.iter()
-        .flat_map(|(_, slots)| slots.iter())
+        .flat_map(|g| g.slots.iter())
         .find(|s| s.holds(command))
 }
 
@@ -1866,12 +1893,64 @@ fn table() -> Vec<Spec> {
             C::Modify,
             K::Scale,
             "Scale",
-            "Drag a handle of the selection's box: Shift keeps the shape, Ctrl scales about \
-             the middle",
+            "Scale the selection: point or type a factor, B picks the base point, R scales by \
+             reference to a length; Alt scales the dimensions too",
         )
+        .modal("S (with a selection)")
         .when(When::Selection)
         .aliases(&["SCALE", "SC"])
         .words("resize stretch"),
+        tool("modify.mirror", C::Modify, ToolKind::Mirror)
+            .keys(const { &[plain(Key::M)] })
+            .aliases(&["MIRROR", "MI"]),
+        tool("modify.align", C::Modify, ToolKind::Align)
+            .keys(const { &[shift(Key::A)] })
+            .aliases(&["ALIGN", "AL"])
+            .words("flush parallel line up collinear edge wall"),
+        Spec::new(
+            "modify.linear_array",
+            C::Modify,
+            K::Array(false),
+            "Linear array…",
+            "Copies of the selection in a row, a set distance apart, previewed until applied (in the Inspector)",
+        )
+        .when(When::Selection)
+        .aliases(&["ARRAY", "AR", "ARRAYRECT"])
+        .words("pattern copies repeat rectangular"),
+        Spec::new(
+            "modify.circular_array",
+            C::Modify,
+            K::Array(true),
+            "Circular array…",
+            "Copies of the selection round a center, previewed until applied (in the Inspector)",
+        )
+        .when(When::Selection)
+        .aliases(&["ARRAYPOLAR", "AR"])
+        .words("pattern polar radial copies repeat"),
+        tool("modify.offset", C::Modify, ToolKind::Offset)
+            .keys(const { &[plain(Key::O)] })
+            .aliases(&["OFFSET", "O"]),
+        Spec::new(
+            "modify.detach_offset",
+            C::Modify,
+            K::DetachOffset,
+            "Detach offset",
+            "Turn the picked offset into plain curves that no longer follow their source",
+        )
+        .when(When::Offsets)
+        .aliases(&["DETACHOFFSET"])
+        .words("explode plain curves"),
+        tool("modify.trim", C::Modify, ToolKind::Trim)
+            .keys(const { &[plain(Key::T)] })
+            .aliases(&["TRIM", "TR"]),
+        tool("modify.extend", C::Modify, ToolKind::Extend)
+            .keys(const { &[plain(Key::E)] })
+            .aliases(&["EXTEND", "EX"]),
+        tool("modify.split", C::Modify, ToolKind::Split).aliases(&["BREAKATPOINT", "BR"]),
+        tool("modify.fillet", C::Modify, ToolKind::Fillet)
+            .keys(const { &[plain(Key::F)] })
+            .aliases(&["FILLET", "F"]),
+        tool("modify.chamfer", C::Modify, ToolKind::Chamfer).aliases(&["CHAMFER", "CHA"]),
         Spec::new(
             "modify.join_corners",
             C::Modify,
@@ -1905,57 +1984,6 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::WeldPoints)
         .words("merge join points vertices collapse average centre center"),
-        tool("modify.mirror", C::Modify, ToolKind::Mirror)
-            .keys(const { &[plain(Key::M)] })
-            .aliases(&["MIRROR", "MI"]),
-        tool("modify.offset", C::Modify, ToolKind::Offset)
-            .keys(const { &[plain(Key::O)] })
-            .aliases(&["OFFSET", "O"]),
-        tool("modify.align", C::Modify, ToolKind::Align)
-            .keys(const { &[shift(Key::A)] })
-            .aliases(&["ALIGN", "AL"])
-            .words("flush parallel line up collinear edge wall"),
-        Spec::new(
-            "modify.detach_offset",
-            C::Modify,
-            K::DetachOffset,
-            "Detach offset",
-            "Turn the picked offset into plain curves that no longer follow their source",
-        )
-        .when(When::Offsets)
-        .aliases(&["DETACHOFFSET"])
-        .words("explode plain curves"),
-        tool("modify.trim", C::Modify, ToolKind::Trim)
-            .keys(const { &[plain(Key::T)] })
-            .aliases(&["TRIM", "TR"]),
-        tool("modify.extend", C::Modify, ToolKind::Extend)
-            .keys(const { &[plain(Key::E)] })
-            .aliases(&["EXTEND", "EX"]),
-        tool("modify.split", C::Modify, ToolKind::Split).aliases(&["BREAKATPOINT", "BR"]),
-        tool("modify.fillet", C::Modify, ToolKind::Fillet)
-            .keys(const { &[plain(Key::F)] })
-            .aliases(&["FILLET", "F"]),
-        tool("modify.chamfer", C::Modify, ToolKind::Chamfer).aliases(&["CHAMFER", "CHA"]),
-        Spec::new(
-            "modify.linear_array",
-            C::Modify,
-            K::Array(false),
-            "Linear array…",
-            "Copies of the selection in a row, a set distance apart, previewed until applied (in the Inspector)",
-        )
-        .when(When::Selection)
-        .aliases(&["ARRAY", "AR", "ARRAYRECT"])
-        .words("pattern copies repeat rectangular"),
-        Spec::new(
-            "modify.circular_array",
-            C::Modify,
-            K::Array(true),
-            "Circular array…",
-            "Copies of the selection round a center, previewed until applied (in the Inspector)",
-        )
-        .when(When::Selection)
-        .aliases(&["ARRAYPOLAR", "AR"])
-        .words("pattern polar radial copies repeat"),
         // Annotate.
         tool("annotate.dimension", C::Annotate, ToolKind::Dimension)
             .keys(const { &[plain(Key::D)] })
@@ -1965,11 +1993,6 @@ fn table() -> Vec<Spec> {
         tool("annotate.ordinate", C::Annotate, ToolKind::Ordinate)
             .aliases(&["DIMORDINATE", "DOR"])
             .when(When::Debug),
-        // Measure without adding a dimension (#694).
-        tool("annotate.measure", C::Annotate, ToolKind::Measure)
-            .keys(const { &[cmd(Key::D)] })
-            .aliases(&["MEASUREGEOM", "MEA", "DIST", "DI", "AREA", "AA"])
-            .words("tape distance area angle perimeter inquiry"),
         tool("annotate.note", C::Annotate, ToolKind::Note)
             .keys(const { &[plain(Key::N)] })
             .aliases(&["LEADER", "LE", "MLEADER", "MLD"]),
@@ -1982,6 +2005,11 @@ fn table() -> Vec<Spec> {
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        // Measure without adding a dimension (#694).
+        tool("annotate.measure", C::Annotate, ToolKind::Measure)
+            .keys(const { &[cmd(Key::D)] })
+            .aliases(&["MEASUREGEOM", "MEA", "DIST", "DI", "AREA", "AA"])
+            .words("tape distance area angle perimeter inquiry"),
         Spec::new(
             "annotate.align_dimensions",
             C::Annotate,
@@ -2498,20 +2526,21 @@ mod tests {
             assert!(!s.title.is_empty() && !s.description.is_empty(), "{}", s.id);
         }
         // Every command on the rail is registered.
-        for (_, slots) in RAIL {
-            for c in slots.iter().flat_map(|s| s.commands()) {
+        for group in RAIL {
+            for c in group.slots.iter().flat_map(|s| s.commands()) {
                 assert!(spec(c).is_some(), "{c:?}");
             }
         }
     }
 
-    /// Every tool is on the rail once; the rail's sections are their menus, in the same
-    /// order; and a menu lists the rail's commands in the rail's order.
+    /// Every tool is on the rail once; the rail's groups are their menus, in the same
+    /// order (a menu may be more than one group in a row); and a menu lists the rail's
+    /// commands in the rail's order.
     #[test]
     fn the_rail_holds_every_tool_once_in_menu_order() {
         let on_rail: Vec<Command> = RAIL
             .iter()
-            .flat_map(|(_, slots)| slots.iter().flat_map(|s| s.commands()))
+            .flat_map(|g| g.slots.iter().flat_map(|s| s.commands()))
             .collect();
         for kind in ToolKind::ALL {
             let n = on_rail
@@ -2520,9 +2549,18 @@ mod tests {
                 .count();
             assert_eq!(n, 1, "{kind:?} is on the rail {n} times");
         }
+        // The groups of each menu, together.
+        let mut menus: Vec<(Category, Vec<Command>)> = Vec::new();
+        for g in RAIL {
+            let Some(category) = g.category else { continue };
+            let commands = g.slots.iter().flat_map(|s| s.commands());
+            match menus.last_mut() {
+                Some((c, on)) if *c == category => on.extend(commands),
+                _ => menus.push((category, commands.collect())),
+            }
+        }
         let mut categories = Category::ALL.iter();
-        for (category, slots) in RAIL {
-            let Some(category) = category else { continue };
+        for (category, on) in &menus {
             assert!(
                 categories.any(|c| c == category),
                 "{category:?} is out of the menus' order"
@@ -2531,11 +2569,10 @@ mod tests {
                 .iter()
                 .filter(|s| s.category == *category)
                 .map(|s| s.command)
-                .filter(|c| on_rail.contains(c))
+                .filter(|c| on.contains(c))
                 .collect();
-            let on: Vec<Command> = slots.iter().flat_map(|s| s.commands()).collect();
             assert_eq!(
-                in_menu, on,
+                &in_menu, on,
                 "{category:?}: the menu's order isn't the rail's"
             );
         }

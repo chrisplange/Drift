@@ -58,6 +58,8 @@ pub enum Glyph {
     Lasso,
     Move,
     Rotate,
+    /// Scale: a small square grown to a big one along its diagonal.
+    Scale,
     Array,
     // The top bar's and the status bar's buttons.
     Undo,
@@ -819,6 +821,23 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             pts.extend([(5.6, 13.2), (6.6, 15.0), (6.0, 16.6), (4.8, 17.6)]);
             p.poly(&pts, false);
             p.dot(7.0, 11.9, 1.3);
+        }
+        Glyph::Scale => {
+            // The small square, the big one it grows to (open where they meet), and the
+            // arrow along the diagonal between their corners.
+            p.poly(&[(3.0, 11.0), (9.0, 11.0), (9.0, 17.0), (3.0, 17.0)], true);
+            p.poly(
+                &[
+                    (3.0, 8.0),
+                    (3.0, 3.0),
+                    (17.0, 3.0),
+                    (17.0, 17.0),
+                    (12.0, 17.0),
+                ],
+                false,
+            );
+            p.line((10.5, 9.5), (14.5, 5.5));
+            p.arrow_head((14.5, 5.5), vec2(0.707, -0.707));
         }
         Glyph::Array => {
             // The first copy, then fainter ones in a row.

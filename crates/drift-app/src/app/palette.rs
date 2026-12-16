@@ -432,12 +432,7 @@ impl DriftApp {
             }
             Command::Move => self.start_transform(ToolKey::G, now),
             Command::Rotate => self.start_transform(ToolKey::R, now),
-            Command::Scale => {
-                self.ensure_select_tool();
-                let text = "Scale: drag a handle of the selection's box · Shift keeps the \
-                            shape, Ctrl scales about the middle";
-                self.set_status(text.into(), false, now);
-            }
+            Command::Scale => self.start_transform(ToolKey::Scale, now),
             Command::Array(circular) => {
                 self.arrays.open(circular);
                 self.show_panel(Panel::Inspector);
@@ -521,17 +516,23 @@ impl DriftApp {
     fn start_transform(&mut self, key: ToolKey, now: f64) {
         self.ensure_select_tool();
         // From a menu or the palette the pointer is off the canvas: start where it last was.
-        let pointer = self.drawing.view.pointer.or(self.drawing.view.last_pointer);
+        // (A scale needs none: 100% is where the pointer comes back to on the canvas, so it
+        // doesn't jump from where it was.)
+        let pointer = match key {
+            ToolKey::Scale => self.drawing.view.pointer,
+            _ => self.drawing.view.pointer.or(self.drawing.view.last_pointer),
+        };
         if !self
             .tool
             .key(key, pointer.as_ref(), &mut self.drawing.editor)
         {
-            let (what, letter) = if key == ToolKey::G {
-                ("Move", "G")
-            } else {
-                ("Rotate", "R")
+            let text = match key {
+                ToolKey::G => "Move: point at the canvas and press G".to_owned(),
+                ToolKey::Scale => {
+                    "Scale: finish what is under way first (Enter, or Esc)".to_owned()
+                }
+                _ => "Rotate: point at the canvas and press R".to_owned(),
             };
-            let text = format!("{what}: point at the canvas and press {letter}");
             self.set_status(text, false, now);
         }
     }

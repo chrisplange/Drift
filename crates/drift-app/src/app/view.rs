@@ -2047,6 +2047,22 @@ impl DriftApp {
             Some(Overlay::Move { base, to }) => {
                 overlay::move_guide(painter, map, base, to, colors);
             }
+            Some(Overlay::Scale {
+                base,
+                pointer,
+                ring,
+                reference,
+                factor,
+            }) => {
+                let guide = overlay::ScaleGuide {
+                    base,
+                    pointer,
+                    ring,
+                    reference,
+                    factor,
+                };
+                overlay::scale_guide(painter, map, &guide, colors);
+            }
             Some(Overlay::Rotate {
                 pivot,
                 from,
@@ -2066,7 +2082,8 @@ impl DriftApp {
                 overlay::rotate_guide(painter, map, &guide, colors);
             }
             Some(Overlay::Stays { edge }) => {
-                overlay::stays(painter, map, edge, colors);
+                let pointer = self.drawing.view.pointer.map(|p| p.raw);
+                overlay::stays(painter, map, edge, pointer, colors);
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();

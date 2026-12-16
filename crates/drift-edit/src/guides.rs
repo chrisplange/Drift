@@ -337,6 +337,10 @@ const CROSSING: f64 = 2.0;
 /// 5. along a curve;
 /// 6. the grid.
 pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
+    if let Some(q) = held_meeting(p, tool, ed, grid) {
+        *p = q;
+        return;
+    }
     if let Some(on) = p.snap.filter(|s| s.kind == SnapKind::OnCurve)
         && let Some(curve) = ed.curve_snapped(on)
         && let Some(q) = guided_over(p, on, &curve, tool, ed, grid)
@@ -359,6 +363,61 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
     if p.guide.is_none() {
         p.objects = [None; 2];
     }
+}
+
+/// The intersection the pointer was on last frame, if it still holds: until the pointer is
+/// [`SNAP_HOLD`] times the capture radius away (past the mark drawn round it), or on something
+/// stronger, or clearly nearer a perpendicular or tangent point. So the mark stays still while
+/// the pointer moves about inside it.
+fn held_meeting(p: &Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) -> Option<Pointer> {
+    let was = p.held_meeting?;
+    let d = was.at.distance(p.raw);
+    if d > SNAP_HOLD * p.tolerance || was.entity.is_some_and(|id| tool.snap_excludes(ed, id)) {
+        return None;
+    }
+    let same = 1e-3 * p.tolerance;
+    let mut q = *p;
+    if was.kind == SnapKind::Intersection {
+        if !drift_geom::snap_holds(was, p.snap, p.raw, p.tolerance) {
+            return None;
+        }
+        // (Only while it is still there.)
+        let options = SnapOptions {
+            tolerance: same,
+            grid: None,
+            from: None,
+        };
+        let again = ed.snap_excluding(
+            was.at,
+            options,
+            |id| tool.snap_excludes(ed, id),
+            |copy| tool.snap_excludes_copy(copy),
+        )?;
+        if again.kind != SnapKind::Intersection {
+            return None;
+        }
+        q.snap = Some(again);
+        tool.refine_pointer(&mut q);
+        return Some(q);
+    }
+    // Where a guide crossed a curve: the two are crossed again.
+    match p.snap {
+        Some(s) if matches!(s.kind, SnapKind::Perpendicular | SnapKind::Tangent) => {
+            if s.at.distance(p.raw) < d / SNAP_HOLD {
+                return None;
+            }
+        }
+        Some(s) if s.kind.priority() < SnapKind::OnCurve.priority() => return None,
+        _ => {}
+    }
+    let curve = ed.curve_snapped(was)?;
+    let on = Snap {
+        at: drift_geom::nearest_point(&curve, p.raw),
+        ..was
+    };
+    q.snap = Some(on);
+    guided_over(&q, on, &curve, tool, ed, grid)
+        .filter(|q| q.crosses_curve && q.pos().distance(was.at) <= same)
 }
 
 /// Where no source says how far along an axis a move or a block being placed goes, the objects
@@ -420,7 +479,7 @@ fn guided_over(
         && let Some(there) = cross(&g, curve, p)
     {
         let mut q = *p;
-        q.crosses_curve = there.at != g.at;
+        q.crosses_curve = there.at != g.at || !runs_along(&there, curve, p);
         let g = there;
         q.snap = Some(Snap { at: g.at, ..on });
         q.guide = Some(g);
@@ -439,6 +498,21 @@ fn guided_over(
     q.guide
         .filter(|g| off(g, p.raw) <= p.tolerance * SNAP_HOLD)
         .map(|_| q)
+}
+
+/// Whether the guide runs along `curve` where it ends, rather than crossing it.
+fn runs_along(g: &Guide, curve: &Shape, p: &Pointer) -> bool {
+    let u = match (g.kind, g.from) {
+        (GuideKind::Aligned, [Some(_), None]) => DVec2::Y,
+        (GuideKind::Aligned, [None, Some(_)]) => DVec2::X,
+        (GuideKind::Aligned, _) | (_, [None, _]) => return false,
+        (_, [Some(from), _]) => (g.at - from).normalize_or_zero(),
+    };
+    let same = drift_core::tolerance::same(g.at.abs().max_element());
+    [0.1, -0.1].into_iter().any(|t| {
+        let beside = g.at + u * (t * p.tolerance);
+        drift_geom::nearest_point(curve, beside).distance(beside) <= same
+    })
 }
 
 /// How far `at` is from the direction `g` keeps to (none for an alignment).

@@ -12,15 +12,6 @@
     clippy::unimplemented
 )]
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented,
-    reason = "gated files: their sites are fixed in their own gated PR (#442)"
-)]
 pub mod agent;
 #[cfg(test)]
 mod anno_scale_tests;
@@ -66,15 +57,6 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented,
-    reason = "gated files: their sites are fixed in their own gated PR (#442)"
-)]
 mod update;
 #[cfg(test)]
 mod walls_from_lines_gallery;

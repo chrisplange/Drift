@@ -70,6 +70,8 @@ pub struct Pointer {
     pub lines: [Option<crate::guides::LineSource>; crate::guides::MOST_LINES],
     /// The guide goes to where it crosses the curve snapped to (not along it).
     pub crosses_curve: bool,
+    /// The last frame's snap, if it was on an intersection, which holds too.
+    pub held_meeting: Option<Snap>,
     /// The last frame's guide, which holds a little past its reach.
     pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
@@ -109,6 +111,7 @@ impl Pointer {
             sources: [None; crate::guides::MOST + 2],
             held: None,
             crosses_curve: false,
+            held_meeting: None,
             lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
             line_up: true,
@@ -219,6 +222,15 @@ impl Pointer {
                 }
                 _ => false,
             })
+    }
+
+    /// Go on from `last`, the last frame's pointer: what it was on holds a little further.
+    pub fn hold(&mut self, last: Option<Pointer>) {
+        self.held = last.and_then(|l| l.guide);
+        self.held_objects = last.map_or([None; 2], |l| l.objects);
+        self.held_meeting = last
+            .filter(|l| l.on_crossing() || l.crosses_curve)
+            .and_then(|l| l.snap);
     }
 
     /// The pointer snapped to where two curves cross.

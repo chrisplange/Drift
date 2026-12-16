@@ -9987,3 +9987,87 @@ fn intersections_are_marked_however_they_come_about() {
     assert!(at(&tool, &ed, v(12.1, 12.1), &[]), "level onto a line");
     assert!(!at(&tool, &ed, v(-10.0, 12.1), &[]), "only level");
 }
+/// With the pointer moving about inside the mark round an intersection (a ring 1.1 capture
+/// radii wide), it stays the intersection, in one place: two lines crossing under a line being
+/// drawn, a level or 45° line onto another, and two lines extended. Only a perpendicular point
+/// nearer by may take over.
+#[test]
+fn an_intersection_stays_put_while_the_pointer_moves_inside_its_mark() {
+    let mut seed = 7_u64;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % 1_000_003) as f64 / 1_000_003.0
+    };
+    for mode in ["across", "extended", "level", "45"] {
+        let mut tried = 0;
+        while tried < 40 {
+            let tol = 0.2 + 3.0 * random();
+            let c = v(200.0 * random() - 100.0, 200.0 * random() - 100.0);
+            let (u, w) = (
+                DVec2::from_angle(3.1 * random()),
+                DVec2::from_angle(3.1 * random()),
+            );
+            let onto = match mode {
+                "level" => DVec2::X,
+                "45" => DVec2::ONE.normalize(),
+                _ => w,
+            };
+            // (Not too shallow to say where they cross, nor on the origin, a point of its own.)
+            if u.perp_dot(onto).abs() < 0.35 || c.length() < 20.0 {
+                continue;
+            }
+            tried += 1;
+            let (set, from) = match mode {
+                "across" => (
+                    vec![(c - u * 61.0, c + u * 97.0), (c - w * 53.0, c + w * 88.0)],
+                    c + v(37.0, -120.0),
+                ),
+                "extended" => (
+                    vec![(c + u * 40.0, c + u * 97.0), (c + w * 35.0, c + w * 88.0)],
+                    c + v(37.0, -120.0),
+                ),
+                _ => (vec![(c - u * 61.0, c + u * 97.0)], c - onto * 70.0),
+            };
+            let (mut ed, _) = loose_lines(&set);
+            let mut tool = LineTool::default();
+            click(&mut ed, &mut tool, from);
+            let (mut last, mut foot) = (None, false);
+            for k in 0..200 {
+                let t = f64::from(k) * 0.21;
+                let at = c + DVec2::from_angle(t) * tol * 1.1 * (0.37 * t).sin().abs();
+                let mut p = Pointer::new(at, tol);
+                p.perp_tangent = true;
+                p.angle_step = (mode == "45").then_some(45.0);
+                let options = SnapOptions {
+                    tolerance: tol,
+                    grid: None,
+                    from: tool.snap_from(),
+                };
+                p.snap = ed.snap_excluding(at, options, |_| false, |_| false);
+                if mode == "extended" {
+                    for (slot, &(a, b)) in p.lines.iter_mut().zip(&set) {
+                        *slot = Some(crate::guides::LineSource { a, b, entity: None });
+                    }
+                }
+                p.hold(last);
+                crate::guides::decide(&mut p, &tool, &ed, None);
+                last = Some(p);
+                foot |= p
+                    .snap
+                    .is_some_and(|s| s.kind == drift_geom::SnapKind::Perpendicular);
+                if foot && matches!(mode, "level" | "45") {
+                    break;
+                }
+                assert!(
+                    p.at_intersection(),
+                    "{mode} {k}: {:?} {:?}",
+                    p.snap,
+                    p.guide
+                );
+                assert!(p.pos().distance(c) < 1e-6, "{mode} {k}: at {:?}", p.pos());
+            }
+        }
+    }
+}

@@ -17,15 +17,6 @@ mod fill_ui;
 mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::todo,
-    clippy::unimplemented,
-    reason = "gated files: their sites are fixed in their own gated PR (#442)"
-)]
 pub(crate) mod import_ui;
 mod keyboard;
 pub(crate) mod keymap_ui;

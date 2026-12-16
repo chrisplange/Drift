@@ -303,17 +303,26 @@ fn the_pointer_path_is_thinned() {
 }
 
 #[test]
-fn a_lasso_that_encloses_nothing_changes_nothing() {
+fn a_lasso_that_encloses_nothing_picks_as_the_box_round_it() {
     let Scene { mut ed, held, .. } = scene();
+    // Back and forth along a line, over nothing: a plain one lets go, as a thin box does.
     ed.selection = [held[0]].into();
-    // Back and forth along a line.
     lasso(
         &mut ed,
         &[v(200.0, 0.0), v(300.0, 0.0), v(250.0, 0.0)],
         PLAIN,
     );
+    assert!(ed.selection.is_empty());
+    let pick = ed.out.box_pick.take().expect("picked as a box");
+    assert!(pick.lasso.is_none());
+    // With Shift, nothing changes.
+    ed.selection = [held[0]].into();
+    lasso(
+        &mut ed,
+        &[v(200.0, 0.0), v(300.0, 0.0), v(250.0, 0.0)],
+        SHIFT,
+    );
     assert_eq!(ed.selection, [held[0]].into());
-    assert!(ed.out.box_pick.is_none());
     // Round nothing: a plain lasso lets go, as a plain box does.
     let empty = [v(200.0, 0.0), v(300.0, 0.0), v(300.0, 50.0), v(200.0, 50.0)];
     lasso(&mut ed, &empty, PLAIN);

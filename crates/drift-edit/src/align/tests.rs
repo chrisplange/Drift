@@ -507,3 +507,45 @@ fn edges_under_the_pointer_come_nearest_first() {
     );
     assert!(ed.edges_at(v(20.0, 30.0), 2.0).is_empty());
 }
+
+/// What is picked goes to the line picked last, all in one step; if one can't, none moves.
+#[test]
+fn what_is_picked_lines_up_with_the_last_in_one_step() {
+    let mut ed = Editor::default();
+    let wall = slanted(&mut ed);
+    let one = rect(&mut ed, v(20.0, 60.0), v(40.0, 75.0), true);
+    let two = rect(&mut ed, v(60.0, 70.0), v(80.0, 90.0), false);
+    // Of the second, two sides are picked: the one nearest to lying along the line counts.
+    ed.selection = [one[0], two[0], two[1], wall].into();
+    assert_eq!(ed.picked_to_align(), None, "none picked last");
+    ed.set_active(Some(wall));
+    let (reference, targets) = ed.picked_to_align().unwrap();
+    assert_eq!(reference, edge(&ed, wall));
+    assert_eq!(targets, [edge(&ed, one[0]), edge(&ed, two[0])]);
+    let before = state(&ed);
+    assert_eq!(
+        ed.align_all(&reference, &targets, FLUSH),
+        Ok(Aligned::Moved)
+    );
+    for side in [one[0], two[0]] {
+        assert!(off(&reference, &edge(&ed, side)) < 1e-9);
+    }
+    assert!(ed.undo());
+    assert_eq!(state(&ed), before, "one step");
+    let [a, _] = ends(&ed, two[0]);
+    ed.add_constraints(
+        "Fix",
+        &[Constraint::Fix {
+            point: a,
+            at: v(60.0, 70.0),
+        }],
+    )
+    .unwrap();
+    let before = state(&ed);
+    assert!(ed.align_all(&reference, &targets, FLUSH).is_err());
+    assert_eq!(state(&ed), before, "all or none");
+    // Sides of one shape have nothing to line up with each other.
+    ed.selection = [one[0], one[1]].into();
+    ed.set_active(Some(one[1]));
+    assert_eq!(ed.picked_to_align(), None);
+}

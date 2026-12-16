@@ -462,6 +462,56 @@ impl Editor {
     /// two. Refused, with nothing changed, where the target's relations won't let it get there
     /// or only by moving the reference.
     pub fn align(&mut self, reference: &Edge, target: &Edge, ask: Ask) -> Result<Aligned, Refusal> {
+        self.align_all(reference, &[*target], ask)
+    }
+
+    /// [`align`](Self::align) each of `targets`, all in one undo step: if one is refused, none
+    /// moves.
+    pub fn align_all(
+        &mut self,
+        reference: &Edge,
+        targets: &[Edge],
+        ask: Ask,
+    ) -> Result<Aligned, Refusal> {
+        let stays = self.anchors(reference);
+        let mut done = Aligned::Already;
+        self.doc.begin();
+        for target in targets {
+            // (One before may have pulled it along.)
+            let now = match target.of {
+                Source::Entity(id) => match self.doc.shape(id) {
+                    Some(Shape::Line { a, b }) => Edge { a, b, ..*target },
+                    _ => *target,
+                },
+                _ => *target,
+            };
+            match self.align_one(reference, &now, ask, &stays) {
+                Ok(Aligned::Moved) => done = Aligned::Moved,
+                Ok(Aligned::Already) => {}
+                Err(refused) => {
+                    self.doc.rollback();
+                    self.sync();
+                    return Err(refused);
+                }
+            }
+        }
+        if done == Aligned::Already {
+            self.doc.rollback();
+        } else if !self.commit("Align") {
+            self.out.notice = None;
+            return Err(self.held(Vec::new()));
+        }
+        Ok(done)
+    }
+
+    /// Line one up in the open transaction: `stays` must be where they are after it.
+    fn align_one(
+        &mut self,
+        reference: &Edge,
+        target: &Edge,
+        ask: Ask,
+        stays: &[(EntityId, DVec2)],
+    ) -> Result<Aligned, Refusal> {
         let plan = self.plan_align(reference, target, ask)?;
         if plan.is_still() {
             return Ok(Aligned::Already);
@@ -473,44 +523,76 @@ impl Editor {
                 return Err(self.held(held));
             }
         }
-        let stays = self.anchors(reference);
         let was: Vec<(EntityId, DVec2)> = plan
             .points
             .iter()
             .filter_map(|p| Some((*p, self.doc.point(*p).ok()?)))
             .collect();
         let held = self.relations_out_of(&plan);
-        self.doc.begin();
         let turned = self.make_move(&plan);
-        let refused = if !turned
-            || was.iter().any(|(p, at)| {
-                !self
-                    .doc
-                    .point(*p)
-                    .is_ok_and(|now| landed(now, plan.lands(*at)))
-            }) {
-            Some(self.held(held))
-        } else if stays
+        let there = |(p, at): &(EntityId, DVec2)| {
+            self.doc
+                .point(*p)
+                .is_ok_and(|now| landed(now, plan.lands(*at)))
+        };
+        if !turned || !was.iter().all(there) {
+            return Err(self.held(held));
+        }
+        if stays
             .iter()
             .any(|(p, at)| self.doc.point(*p).ok() != Some(*at))
         {
-            Some(Refusal {
+            return Err(Refusal {
                 why: "Can't align: the reference would move".into(),
                 held_by: held,
-            })
-        } else {
-            None
-        };
-        if let Some(refused) = refused {
-            self.doc.rollback();
-            self.sync();
-            return Err(refused);
-        }
-        if !self.commit("Align") {
-            self.out.notice = None;
-            return Err(self.held(Vec::new()));
+            });
         }
         Ok(Aligned::Moved)
+    }
+
+    /// What is picked, to line up: the line picked last, which stays, and an edge of each other
+    /// thing picked. Of a thing with several edges picked, the one nearest to lying along the
+    /// line already. None where the last pick is no plain line, or nothing else is picked.
+    pub fn picked_to_align(&self) -> Option<(Edge, Vec<Edge>)> {
+        // (More than anyone lines up at once: a pick of thousands isn't gone through.)
+        const MOST: usize = 500;
+        let last = self.active()?;
+        if self.selection.len() > MOST || self.build_at(last).is_some() {
+            return None;
+        }
+        let edge = |id: EntityId| match self.doc.shape(id)? {
+            Shape::Line { a, b } if a != b => Some(Edge {
+                a,
+                b,
+                of: Source::Entity(id),
+            }),
+            _ => None,
+        };
+        let reference = edge(last)?;
+        let u = reference.direction();
+        // How far from lying along the line: its turn first, then how far off it is.
+        let off = |e: &Edge| {
+            (
+                (e.direction().perp_dot(u).abs() * 1e6).round(),
+                u.perp_dot(e.middle() - reference.a).abs(),
+            )
+        };
+        let mut things: Vec<(Thing, Edge)> = Vec::new();
+        for id in self.selection.iter().copied().filter(|id| *id != last) {
+            let Some(e) = edge(id) else { continue };
+            if let Some((_, best)) = things.iter_mut().find(|(t, _)| t.holds(self, id)) {
+                let (a, b) = (off(&e), off(best));
+                if a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt() {
+                    *best = e;
+                }
+            } else if let Ok(thing) = self.thing_of(&e, false)
+                && !thing.holds(self, last)
+            {
+                things.push((thing, e));
+            }
+        }
+        let targets: Vec<Edge> = things.into_iter().map(|(_, e)| e).collect();
+        (!targets.is_empty()).then_some((reference, targets))
     }
 
     /// Make `plan`'s move in the open transaction: along as a drag, then round as Rotate

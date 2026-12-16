@@ -239,6 +239,23 @@ impl Pointer {
             .and_then(|l| l.snap);
     }
 
+    /// What to call a guide along a line's own direction, if the pointer is on one: past the
+    /// line's end it is its extension, and before it along the line.
+    pub fn line_guide_name(&self) -> Option<&'static str> {
+        let guide = self.guide.filter(|g| g.kind == GuideKind::Direction)?;
+        if let Some([from, was]) = self.along {
+            let past = guide.at.distance(from) >= was.distance(from);
+            return Some(if past { "Extension" } else { "Along line" });
+        }
+        let end = guide.from[0]?;
+        let marked = self
+            .lines
+            .iter()
+            .flatten()
+            .any(|l| l.a == end || l.b == end);
+        (marked && self.exact_snap().is_none()).then_some("Extension")
+    }
+
     /// The pointer snapped to where two curves cross.
     pub fn on_crossing(&self) -> bool {
         self.snap

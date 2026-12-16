@@ -491,6 +491,11 @@ impl SelectTool {
                 .grab
                 .as_ref()
                 .map_or_else(Vec::new, |grab| lines_dragged_by_an_end(ed, grab));
+            // (One its relations keep level or plumb can't turn: there is nothing to keep, and
+            // sticking to it would only hold the move where it began.)
+            if let Some(rest) = &self.rest {
+                self.own.retain(|(q, _)| !rest.tied.contains(q));
+            }
         }
         // (An end its relations pull along has no direction to keep.)
         if let Some(rest) = self.rest.as_ref().filter(|_| !self.own.is_empty()) {

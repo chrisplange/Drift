@@ -9886,6 +9886,7 @@ fn a_marked_line_is_extended_past_its_ends() {
         (g.kind, g.from[0]),
         (GuideKind::Direction, Some(v(10.0, 20.0)))
     );
+    assert_eq!(p.line_guide_name(), Some("Extension"));
     // Not marked: nothing.
     assert_eq!(beside_lines(&ed, &tool, v(20.2, 39.9), &[]).guide, None);
     // Two of them meet, though the lines don't: at (12, 24).
@@ -10109,6 +10110,12 @@ fn a_dragged_end_keeps_its_lines_direction_until_pulled_off_it() {
         tool.handle(Input::Drag(p), &mut ed);
         last = Some(p);
         assert_eq!(p.along.is_some(), sticks, "{along} {off}");
+        let name = if along > 32.0 {
+            "Extension"
+        } else {
+            "Along line"
+        };
+        assert_eq!(p.line_guide_name(), sticks.then_some(name));
         let now = ed.doc.point(end).unwrap();
         let want = if sticks { u * along } else { at };
         assert!(now.distance(want) < 1e-9, "{along} {off}: {now:?}");
@@ -10157,7 +10164,7 @@ fn a_kept_direction_stops_in_line_with_an_object() {
     assert!(ed.doc.point(end).unwrap().distance(v(54.0, 18.0)) < 1e-9);
 }
 
-/// A corner keeps to either of its two lines, and a line whose relation turns it has none.
+/// A corner keeps to either of its two lines.
 #[test]
 fn a_corner_keeps_to_either_line() {
     let mut ed = Editor::default();
@@ -10180,4 +10187,21 @@ fn a_corner_keeps_to_either_line() {
             "{to:?}"
         );
     }
+}
+
+/// A line its relations keep level has no direction to lose: its end moves freely, taking the
+/// line with it.
+#[test]
+fn a_level_line_does_not_hold_its_end_back() {
+    let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(30.0, 0.0))]);
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::Horizontal { line: ids[0] })
+        .unwrap();
+    ed.commit("Level");
+    let mut tool = SelectTool::default();
+    let grab = ptr(&ed, &tool, v(30.0, 0.0));
+    tool.handle(Input::DragStart(grab, Modifiers::default()), &mut ed);
+    let p = around(&ed, &mut tool, v(40.0, 0.2), None);
+    assert_eq!((p.along, p.guide), (None, None));
 }

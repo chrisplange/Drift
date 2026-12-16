@@ -2257,11 +2257,11 @@ impl DriftApp {
                 Some(relation) => format!("Intersection \u{b7} {relation}"),
                 None => "Intersection".to_owned(),
             });
-        } else if p.along.is_some()
+        } else if let Some(name) = p.line_guide_name()
             && p.guide
                 .is_some_and(|g| self.tool.reached_guide(&self.drawing.editor, &g))
         {
-            info.snap = Some("Same direction".to_owned());
+            info.snap = Some(name.to_owned());
         } else if let Some((at, None)) = self.snap_mark() {
             // A guide took the point off the grid: the marker is where the click lands.
             overlay::landing_marker(painter, map, at, colors.snap);

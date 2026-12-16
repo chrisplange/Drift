@@ -97,20 +97,23 @@ impl PendingImport {
     /// The artwork of the chosen page, read the first time it is asked for (SVG, PDF and
     /// Illustrator files).
     fn art(&mut self) -> &Result<Artwork, String> {
-        if self.art.as_ref().is_none_or(|(page, _)| *page != self.page) {
-            let stem = self.stem().to_owned();
-            let read = reading(|| match &self.source {
-                ImportSource::Svg(text) => drift_io::svg_import::read(text, &stem),
-                ImportSource::Pdf(bytes) => {
-                    drift_io::pdf_import::read_artwork(bytes, self.page, &stem)
-                }
-                ImportSource::Dxf(_) | ImportSource::Dwg(_) => {
-                    Err("a CAD drawing has no artwork".into())
-                }
-            });
-            self.art = Some((self.page, read));
-        }
-        &self.art.as_ref().expect("read").1
+        let read = match self.art.take() {
+            Some((page, read)) if page == self.page => read,
+            _ => self.read_art(),
+        };
+        &self.art.insert((self.page, read)).1
+    }
+
+    /// Read the artwork of the chosen page.
+    fn read_art(&self) -> Result<Artwork, String> {
+        let stem = self.stem().to_owned();
+        reading(|| match &self.source {
+            ImportSource::Svg(text) => drift_io::svg_import::read(text, &stem),
+            ImportSource::Pdf(bytes) => drift_io::pdf_import::read_artwork(bytes, self.page, &stem),
+            ImportSource::Dxf(_) | ImportSource::Dwg(_) => {
+                Err("a CAD drawing has no artwork".into())
+            }
+        })
     }
 
     /// A DXF or DWG drawing read at 1 : `drawn_at`.
@@ -126,10 +129,16 @@ impl PendingImport {
 
     /// The DXF or DWG drawing at full size, read the first time it is asked for.
     fn cad(&mut self) -> &Result<DxfImport, String> {
-        if self.cad.is_none() {
-            self.cad = Some(self.read_cad(1.0));
+        let read = self.take_cad();
+        self.cad.insert(read)
+    }
+
+    /// The DXF or DWG drawing at full size, taken out: as read before, or read now.
+    fn take_cad(&mut self) -> Result<DxfImport, String> {
+        match self.cad.take() {
+            Some(read) => read,
+            None => self.read_cad(1.0),
         }
-        self.cad.as_ref().expect("read")
     }
 
     /// The scale the page's dimensions show (bare figures in `unit_mm`), found once a page.
@@ -535,16 +544,13 @@ impl DriftApp {
                     }
                     Err(e) => Err(e.clone()),
                 },
-                ImportSource::Dxf(_) | ImportSource::Dwg(_) => {
-                    pending.cad();
-                    match pending.cad.take().expect("read") {
-                        Ok(import) => self
-                            .drawing
-                            .editor
-                            .import_cad_underlay(&name, &import, scale),
-                        Err(e) => Err(e),
-                    }
-                }
+                ImportSource::Dxf(_) | ImportSource::Dwg(_) => match pending.take_cad() {
+                    Ok(import) => self
+                        .drawing
+                        .editor
+                        .import_cad_underlay(&name, &import, scale),
+                    Err(e) => Err(e),
+                },
             };
             let ok = result.is_ok();
             self.underlay_imported(&name, result, now);
@@ -561,8 +567,7 @@ impl DriftApp {
         };
         let read = if pending.is_cad() {
             // As read for the dialog, at full size: brought to its scale.
-            pending.cad();
-            let read = pending.cad.take().expect("read");
+            let read = pending.take_cad();
             read.map(|import| {
                 if (scale - 1.0).abs() < SAME_SCALE {
                     import
@@ -712,7 +717,10 @@ impl DriftApp {
         let Some(choice) = choice else {
             return;
         };
-        let path = self.dropped.take().expect("dropped");
+        // Checked at the top: the dialog shows only while a file is dropped.
+        let Some(path) = self.dropped.take() else {
+            return;
+        };
         if let Some(as_) = choice {
             // The import dialog follows, once the file is read.
             self.import_as = Some(as_);

@@ -476,22 +476,23 @@ const SEARCH_FIELD_FROM: f32 = 960.0;
 const GRID_DIVISION_PRESETS: [u32; 7] = [2, 4, 5, 8, 10, 12, 16];
 
 /// The menus' names, in their order.
-const MENUS: [&str; 8] = [
-    "File", "Edit", "View", "Draw", "Build", "Modify", "Annotate", "Help",
+const MENUS: [&str; 10] = [
+    "File", "Edit", "View", "Draw", "Build", "Modify", "Object", "Annotate", "Inspect", "Help",
 ];
 
-/// Modify's submenus, so the menu fits a laptop's height: the arrays, and the commands that
-/// make points one.
-const SUBMENUS: [(&str, &[Command]); 2] = [
-    ("Arrays", &[Command::Array(false), Command::Array(true)]),
-    (
-        "Join",
-        &[
-            Command::JoinCorners,
-            Command::Weld(drift_edit::weld::WeldAt::Active),
-            Command::Weld(drift_edit::weld::WeldAt::Centre),
-        ],
-    ),
+/// Commands shown in another menu than their category's: Measure adds nothing to the
+/// drawing, so it is in Inspect (with Check sketch), not Annotate.
+const MENU_ELSEWHERE: [Command; 1] = [Command::Tool(drift_edit::tools::ToolKind::Measure)];
+
+/// Commands kept in the group of the one before them, where the rail would part them:
+/// Detach offset belongs with Offset.
+const KEEP_WITH_PREVIOUS: [Command; 1] = [Command::DetachOffset];
+
+/// Modify's Join submenu: the commands that make points one.
+const JOIN_MENU: [Command; 3] = [
+    Command::JoinCorners,
+    Command::Weld(drift_edit::weld::WeldAt::Active),
+    Command::Weld(drift_edit::weld::WeldAt::Centre),
 ];
 
 impl DriftApp {
@@ -652,23 +653,33 @@ impl DriftApp {
     }
 
     /// A category's commands as a menu, in the registry's order (the rail's), with
-    /// separators round the rail's families, and [`SUBMENUS`] folded up.
+    /// separators round the rail's families.
     pub(crate) fn category_menu(&mut self, ui: &mut egui::Ui, category: Category) {
         let breaks = commands::menu_breaks(category);
+        // A break on a command shown elsewhere moves to the next one shown.
+        let mut pending = false;
+        let mut first = true;
         for spec in commands::registry()
             .iter()
             .filter(|s| s.category == category)
         {
-            let submenu = SUBMENUS.iter().find(|(_, of)| of.contains(&spec.command));
-            // (A submenu is one row of its own: it goes on from what is above it.)
-            if breaks.contains(&spec.command) && submenu.is_none() {
+            let parts =
+                breaks.contains(&spec.command) && !KEEP_WITH_PREVIOUS.contains(&spec.command);
+            if MENU_ELSEWHERE.contains(&spec.command) {
+                pending |= parts;
+                continue;
+            }
+            if (parts || pending) && !first {
                 ui.separator();
             }
-            if let Some((name, of)) = submenu {
-                if of.first() == Some(&spec.command) {
-                    ui.menu_button(*name, |ui| {
-                        for c in *of {
-                            self.command_item(ui, *c);
+            pending = false;
+            first = false;
+            // Joining points is one submenu in Modify, so the menu fits a laptop's height.
+            if JOIN_MENU.contains(&spec.command) {
+                if spec.command == JOIN_MENU[0] {
+                    ui.menu_button("Join", |ui| {
+                        for c in JOIN_MENU {
+                            self.command_item(ui, c);
                         }
                     });
                 }
@@ -685,7 +696,7 @@ impl DriftApp {
     /// menu has too) give their room to the menus.
     pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
         let bar = ui.max_rect();
-        let roomy = bar.width() >= 640.0;
+        let roomy = bar.width() >= 760.0;
         let pad = if roomy { 7.0 } else { 4.0 };
         // The menus take the room of their names, so what follows them sits right after.
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -890,7 +901,7 @@ impl DriftApp {
         response.on_hover_ui(tip).clicked()
     }
 
-    /// The eight menus, in the top bar.
+    /// The ten menus, in the top bar.
     fn menus(&mut self, ui: &mut egui::Ui) {
         use Command as C;
         ui.menu_button("File", |ui| {
@@ -978,42 +989,42 @@ impl DriftApp {
         });
         ui.menu_button("View", |ui| {
             // Every row set in by a check mark's room, switch or not, so the menu has
-            // one left edge.
-            self.checked_menu_item(ui, C::Palette);
-            let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));
-            ui.menu_button((room, "Panels"), |ui| self.panels_menu(ui));
-            ui.separator();
+            // one left edge. Grouped by job: where you look, the grid and snapping, how
+            // the sketch shows, what annotations show, and the window.
             for command in [C::SheetPreview, C::ZoomToFit, C::ZoomToSelection] {
                 self.checked_menu_item(ui, command);
             }
+            ui.separator();
+            self.command_item(ui, C::Toggle(ViewFlag::Grid));
+            self.grid_menu(ui);
             self.command_items(
                 ui,
                 &[
-                    None,
-                    Some(C::Toggle(ViewFlag::Grid)),
-                    Some(C::Toggle(ViewFlag::Axes)),
                     Some(C::Toggle(ViewFlag::Snap)),
+                    Some(C::Toggle(ViewFlag::Axes)),
                     None,
                     Some(C::Toggle(ViewFlag::Thin)),
                     Some(C::Toggle(ViewFlag::Status)),
                     Some(C::Toggle(ViewFlag::Endpoints)),
-                    None,
-                    Some(C::Toggle(ViewFlag::Dimensions)),
-                    Some(C::Toggle(ViewFlag::PrintSize)),
-                    Some(C::Toggle(ViewFlag::Hidden)),
+                    Some(C::Toggle(ViewFlag::Free)),
+                    Some(C::Toggle(ViewFlag::Combs)),
                 ],
             );
-            self.grid_menu(ui);
             self.relations_menu(ui);
             self.command_items(
                 ui,
                 &[
-                    Some(C::Toggle(ViewFlag::Free)),
-                    Some(C::Toggle(ViewFlag::Combs)),
+                    None,
+                    Some(C::Toggle(ViewFlag::Dimensions)),
+                    Some(C::Toggle(ViewFlag::PrintSize)),
+                    Some(C::Toggle(ViewFlag::Hidden)),
                     Some(C::Toggle(ViewFlag::Crops)),
                 ],
             );
             ui.separator();
+            self.checked_menu_item(ui, C::Palette);
+            let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));
+            ui.menu_button((room, "Panels"), |ui| self.panels_menu(ui));
             let room = egui::Atom::custom(egui::Id::new("menu_check"), egui::vec2(14.0, 14.0));
             ui.menu_button((room, "Appearance"), |ui| {
                 let current = theme::Look::current(ui.ctx());
@@ -1029,30 +1040,40 @@ impl DriftApp {
             ui.menu_button(category.label(), |ui| self.category_menu(ui, category));
         }
         ui.menu_button("Modify", |ui| {
+            // What changes the geometry itself; construction is what curves are, with Join.
             self.category_menu(ui, Category::Modify);
-            // Drift's object menu: grouping, blocks and construction belong with the
-            // other commands that change what is picked (Illustrator's Object menu).
+            self.command_item(ui, C::Construction);
+        });
+        // Grouping, blocks and stacking order: what is done with whole objects
+        // (Illustrator's Object menu).
+        ui.menu_button("Object", |ui| {
             self.command_items(
                 ui,
                 &[
-                    None,
                     Some(C::Group),
                     Some(C::Ungroup),
+                    None,
                     Some(C::MakeBlock),
                     Some(C::BlockFromGroup),
                     Some(C::Explode),
                     Some(C::ExplodeToGroup),
                     Some(C::PurgeBlocks),
                     None,
-                    Some(C::Construction),
-                    None,
                 ],
             );
             ui.menu_button("Arrange", |ui| self.category_menu(ui, Category::Arrange));
-            ui.separator();
-            self.command_item(ui, C::CheckSketch);
         });
         ui.menu_button("Annotate", |ui| self.category_menu(ui, Category::Annotate));
+        // What looks at the drawing and adds nothing to it (Fusion's Inspect).
+        ui.menu_button("Inspect", |ui| {
+            self.command_items(
+                ui,
+                &[
+                    Some(C::Tool(drift_edit::tools::ToolKind::Measure)),
+                    Some(C::CheckSketch),
+                ],
+            );
+        });
         ui.menu_button("Help", |ui| {
             self.command_items(
                 ui,

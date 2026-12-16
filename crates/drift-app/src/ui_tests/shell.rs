@@ -193,7 +193,8 @@ fn a_narrow_window_keeps_the_top_bar_in_one_row() {
         let search = rect(&h, "Search commands");
         assert!(search.width() < 40.0, "{width}: search is a button");
         let row = [
-            "File", "Edit", "View", "Draw", "Build", "Modify", "Annotate", "Help",
+            "File", "Edit", "View", "Draw", "Build", "Modify", "Object", "Annotate", "Inspect",
+            "Help",
         ]
         .map(|name| {
             h.get_all_by_label(name)

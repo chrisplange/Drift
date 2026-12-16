@@ -351,7 +351,7 @@ the copies, named after it ("Panel" → "Panel 2"). Part of a group copies as lo
 
 ## Arrays
 
-Pick geometry, then choose **Modify → Arrays → Linear array…** or **Circular array…** (or click
+Pick geometry, then choose **Modify → Linear array…** or **Circular array…** (or click
 **Linear array** in the tool palette, or open **Array** in the **Inspector**). Pick
 **Linear** or **Circular** at the top of the section:
 

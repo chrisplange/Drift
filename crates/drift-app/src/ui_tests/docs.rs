@@ -995,7 +995,7 @@ fn checker() {
         ed.commit("Outline");
     }
     h.run();
-    h.get_by_label("Modify").click();
+    h.get_by_label("Inspect").click();
     h.run();
     h.get_by_label("Check sketch…").click();
     h.run();
@@ -1328,10 +1328,10 @@ fn array_preview() {
 }
 
 fn arrange_menu() {
-    // Modify → Arrange, open over the example.
+    // Object → Arrange, open over the example.
     let mut h = harness().unwrap();
     open_example(&mut h);
-    topmost(&h, "Modify").click();
+    topmost(&h, "Object").click();
     h.run();
     h.get_by_label_contains("Arrange").hover();
     h.run();

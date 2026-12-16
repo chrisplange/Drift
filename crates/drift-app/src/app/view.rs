@@ -2496,13 +2496,12 @@ impl DriftApp {
                 for from in guide.from.iter().flatten() {
                     crate::overlay::dashed(painter, &[map.to_screen(*from), at], stroke, 4.0, 3.0);
                 }
-                // The direction a line pulled by its end keeps: on past the end, and back to
-                // where that was.
-                if let Some([from, was]) = p.along {
-                    let on = (at - map.to_screen(from)).normalized() * 48.0;
-                    for to in [at + on, map.to_screen(was)] {
-                        crate::overlay::dashed(painter, &[at, to], stroke, 4.0, 3.0);
-                    }
+                // The direction a line pulled by its end keeps: on to the edge of the view.
+                // (Drawn from there, so its dashes stay put as the end moves.)
+                if let Some([from, _]) = p.along
+                    && let Some(edge) = overlay::edge_along(map.rect, map.to_screen(from), at)
+                {
+                    crate::overlay::dashed(painter, &[edge, at], stroke, 4.0, 3.0);
                 }
                 // From the objects what moves lines up with, to it.
                 for with in p.objects.iter().flatten() {

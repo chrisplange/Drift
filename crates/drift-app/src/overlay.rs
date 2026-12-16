@@ -244,6 +244,24 @@ pub fn landing_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color
     painter.circle_filled(c, 2.0, color);
 }
 
+/// Where a line from `from` through `at`, a place in `view`, leaves the view. None if `at`
+/// isn't in it, or the two are one place.
+pub fn edge_along(view: Rect, from: Pos2, at: Pos2) -> Option<Pos2> {
+    let d = (at - from).normalized();
+    if !view.contains(at) || d == egui::Vec2::ZERO {
+        return None;
+    }
+    let out = |d: f32, at: f32, lo: f32, hi: f32| {
+        if d.abs() < 1e-6 {
+            f32::INFINITY
+        } else {
+            (if d > 0.0 { hi - at } else { lo - at }) / d
+        }
+    };
+    let t = out(d.x, at.x, view.min.x, view.max.x).min(out(d.y, at.y, view.min.y, view.max.y));
+    t.is_finite().then(|| at + d * t)
+}
+
 /// Where curves or guides cross, and the click lands: a ring round a bold X, heavier than the
 /// other markers, so it shows among the lines that meet there. `settled` goes from 0, as the
 /// point gets there, to 1: the ring closes in on it once, and stays.
@@ -1024,5 +1042,36 @@ mod tests {
         );
         // (From 0, they'd be out of step.)
         assert!(!matches(&unshifted));
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_leaves_the_view_at_its_edge() {
+        let view = Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(110.0, 60.0));
+        let p = Pos2::new;
+        let near = |a: Option<Pos2>, b: Pos2| a.is_some_and(|a| a.distance(b) < 1e-3);
+        assert!(near(
+            edge_along(view, p(20.0, 30.0), p(40.0, 30.0)),
+            p(110.0, 30.0)
+        ));
+        assert!(near(
+            edge_along(view, p(40.0, 50.0), p(40.0, 30.0)),
+            p(40.0, 10.0)
+        ));
+        assert!(near(
+            edge_along(view, p(20.0, 20.0), p(30.0, 30.0)),
+            p(60.0, 60.0)
+        ));
+        // The other end can be out of view; the one dragged can't.
+        assert!(near(
+            edge_along(view, p(-500.0, 30.0), p(40.0, 30.0)),
+            p(110.0, 30.0)
+        ));
+        assert_eq!(edge_along(view, p(20.0, 30.0), p(400.0, 30.0)), None);
+        assert_eq!(edge_along(view, p(20.0, 30.0), p(20.0, 30.0)), None);
     }
 }

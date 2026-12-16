@@ -253,13 +253,15 @@ impl Tool for TrimTool {
         false
     }
 
-    /// The path dragged so far, as SolidWorks' power trim leaves a trail: red, as the pieces
-    /// it removes are, since everything it crosses goes.
+    /// The path dragged so far, as SolidWorks' power trim leaves a trail: a thin solid line
+    /// in the red the pieces it removes are drawn in, since everything it crosses goes. (A
+    /// plain line in the conflict state is drawn that way; `Remove` would dash it.)
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
         self.trail
             .windows(2)
             .map(|w| {
-                SketchItem::new(Shape::Line { a: w[0], b: w[1] }).with_emphasis(Emphasis::Remove)
+                SketchItem::new(Shape::Line { a: w[0], b: w[1] })
+                    .with_dof(drift_core::DofState::Over)
             })
             .collect()
     }
@@ -417,7 +419,7 @@ mod tests {
     use crate::editor::Pointer;
     use drift_core::Document;
 
-    /// A Trim drag's trail is drawn red, as the pieces it removes are.
+    /// A Trim drag's trail is a thin solid red line, as the pieces it removes are red.
     #[test]
     fn the_trim_trail_is_red() {
         let mut ed = Editor::new(Document::new());
@@ -428,6 +430,8 @@ mod tests {
         tool.handle(Input::Drag(at(200.0)), &mut ed);
         let trail = tool.preview(None);
         assert_eq!(trail.len(), 2);
-        assert!(trail.iter().all(|i| i.emphasis == Emphasis::Remove));
+        assert!(trail.iter().all(|i| i.emphasis == Emphasis::Normal
+            && i.dof == drift_core::DofState::Over
+            && i.kind == drift_core::LineKind::Solid));
     }
 }

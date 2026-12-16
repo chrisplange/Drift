@@ -224,9 +224,16 @@ impl DriftApp {
             for (slot, q) in pointer.sources.iter_mut().zip(from) {
                 *slot = Some(q);
             }
-            let last = self.drawing.view.pointer;
-            pointer.held = last.and_then(|p| p.guide);
-            pointer.held_objects = last.map_or([None; 2], |p| p.objects);
+            let lines = self.drawing.guide_sources.lines();
+            let still = lines.filter(|l| !l.entity.is_some_and(|id| tool.snap_excludes(ed, id)));
+            for (slot, l) in pointer.lines.iter_mut().zip(still) {
+                // (What a wall or an offset makes takes no relation.)
+                *slot = Some(drift_edit::guides::LineSource {
+                    entity: l.entity.filter(|id| !ed.is_made(*id)),
+                    ..*l
+                });
+            }
+            pointer.hold(self.drawing.view.pointer);
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
             self.tool.refine_pointer(&mut pointer);
@@ -434,15 +441,33 @@ impl DriftApp {
             return;
         }
         let r = egui::Rect::from_two_pos(map.to_screen(b.rect.min), map.to_screen(b.rect.max));
+        // A lasso, on screen as the labels are laid out.
+        let lasso = b.lasso.as_ref().and_then(|points| {
+            let on_screen: Vec<drift_core::DVec2> = points
+                .iter()
+                .map(|p| {
+                    let s = map.to_screen(*p);
+                    drift_core::DVec2::new(f64::from(s.x), f64::from(s.y))
+                })
+                .collect();
+            drift_geom::Lasso::new(&on_screen)
+        });
+        if b.lasso.is_some() && lasso.is_none() {
+            return;
+        }
+        let area = match &lasso {
+            Some(l) => crate::picks::Area::Lasso(l),
+            None => crate::picks::Area::Rect(r),
+        };
         let mut seen = std::collections::HashSet::new();
         let found: Vec<drift_core::AnnotationRef> = dims
             .iter()
-            .filter(|d| crate::picks::dimension_in_box(d, r, b.crossing))
+            .filter(|d| crate::picks::dimension_in(d, area, b.crossing))
             .filter_map(|d| d.id.map(drift_core::AnnotationRef::Dimension))
             .chain(
                 notes
                     .iter()
-                    .filter(|l| crate::picks::note_in_box(l, r, b.crossing))
+                    .filter(|l| crate::picks::note_in(l, area, b.crossing))
                     .map(|l| drift_core::AnnotationRef::Annotation(l.id)),
             )
             .filter(|f| seen.insert(*f))
@@ -1829,7 +1854,9 @@ impl DriftApp {
         if let Some(guide) = pointer.and_then(|p| p.guide) {
             sources.used(guide.from);
         }
-        if let Some(left) = sources.rest(pointer.as_ref(), ui.input(|i| i.time)) {
+        if let Some(left) =
+            sources.rest(pointer.as_ref(), &self.drawing.editor, ui.input(|i| i.time))
+        {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
@@ -2006,6 +2033,9 @@ impl DriftApp {
         match self.tool.overlay() {
             Some(Overlay::SelectionBox { rect: r, crossing }) => {
                 overlay::selection_box(painter, map, &r, crossing, colors);
+            }
+            Some(Overlay::SelectionLasso { points, crossing }) => {
+                overlay::selection_lasso(painter, map, &points, crossing, colors);
             }
             Some(Overlay::Move { base, to }) => {
                 overlay::move_guide(painter, map, base, to, colors);
@@ -2230,7 +2260,18 @@ impl DriftApp {
             return;
         };
         let mut info = overlay::CursorInfo::default();
-        if let Some((at, None)) = self.snap_mark() {
+        let meets = p.at_intersection();
+        overlay::intersection_marker(painter, map, meets.then(|| p.pos()), colors.snap);
+        if meets {
+            let relation = p
+                .guide
+                .and_then(|g| relation_name(g.kind))
+                .filter(|_| self.drawing.editor.prefs.auto_relations);
+            info.snap = Some(match relation {
+                Some(relation) => format!("Intersection \u{b7} {relation}"),
+                None => "Intersection".to_owned(),
+            });
+        } else if let Some((at, None)) = self.snap_mark() {
             // A guide took the point off the grid: the marker is where the click lands.
             overlay::landing_marker(painter, map, at, colors.snap);
             info.snap = p.guide.map(|g| {
@@ -2442,6 +2483,9 @@ impl DriftApp {
         }
         // The points guides start from.
         if self.tool.wants_snap() {
+            for l in self.drawing.guide_sources.lines() {
+                overlay::source_line(painter, map, [l.a, l.b], colors.preview);
+            }
             for s in self.drawing.guide_sources.iter() {
                 overlay::source_marker(painter, map, s.at, colors.preview);
             }
@@ -2472,6 +2516,7 @@ impl DriftApp {
                 GuideKind::Vertical => Some(GlyphKind::Vertical),
                 GuideKind::Perpendicular(_) => Some(GlyphKind::Perpendicular),
                 GuideKind::Tangent(_) => Some(GlyphKind::Tangent),
+                GuideKind::Parallel(_) => Some(GlyphKind::Parallel),
                 GuideKind::Aligned | GuideKind::Direction => None,
             };
             if let Some(kind) = kind.filter(|_| self.drawing.editor.prefs.auto_relations) {
@@ -2897,6 +2942,7 @@ fn relation_name(kind: GuideKind) -> Option<&'static str> {
         GuideKind::Vertical => Some("Vertical"),
         GuideKind::Perpendicular(_) => Some("Perpendicular"),
         GuideKind::Tangent(_) => Some("Tangent"),
+        GuideKind::Parallel(_) => Some("Parallel"),
         GuideKind::Aligned | GuideKind::Direction => None,
     }
 }

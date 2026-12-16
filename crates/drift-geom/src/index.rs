@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use drift_core::{Bounds, DVec2, Document, EntityId, EntityKind, Shape};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
-use crate::primitives::{distance, shape_intersects_rect, shape_within_rect};
+use crate::primitives::distance;
 
 /// How a point entity is used by the curves around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -691,18 +691,24 @@ impl SceneIndex {
     /// Box selection of curves and standalone points. A crossing selection takes anything that
     /// touches the box; a window selection only what lies fully inside.
     pub fn select_in_rect(&self, rect: &Bounds, crossing: bool) -> Vec<EntityId> {
+        self.select_in(&crate::SelectArea::Rect(*rect), crossing)
+    }
+
+    /// Selection of curves and standalone points by a box or a lasso, as
+    /// [`select_in_rect`](Self::select_in_rect): the index finds what is near the area's box,
+    /// and only that is tested exactly.
+    pub fn select_in(&self, area: &crate::SelectArea, crossing: bool) -> Vec<EntityId> {
+        let rect = area.bounds();
+        let lasso = matches!(area, crate::SelectArea::Lasso(_));
         let mut ids: Vec<_> = self
-            .query(*rect)
+            .query(rect)
             .filter(|id| {
                 let shape = &self.shapes[id];
                 let selectable = !matches!(shape, Shape::Point(_))
                     || self.role(*id) == Some(PointRole::Standalone);
                 selectable
-                    && if crossing {
-                        shape_intersects_rect(shape, rect)
-                    } else {
-                        shape_within_rect(shape, rect)
-                    }
+                    && (!lasso || crossing || rect.contains(&shape.bounds()))
+                    && area.takes_shape(shape, crossing)
             })
             .collect();
         ids.sort();

@@ -34,6 +34,8 @@ use drift_edit::tools::ToolKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Tool(ToolKind),
+    /// The select tool as Lasso (a drag from nothing draws a lasso).
+    LassoSelect,
     Arrange(Arrange),
     Toggle(ViewFlag),
     /// Step which relations show their symbols: off, picked only, all.
@@ -551,6 +553,7 @@ impl Spec {
             Command::Move => Some(Icon::Glyph(Glyph::Move)),
             Command::Rotate => Some(Icon::Glyph(Glyph::Rotate)),
             Command::Array(_) => Some(Icon::Glyph(Glyph::Array)),
+            Command::LassoSelect => Some(Icon::Glyph(Glyph::Lasso)),
             Command::WallsFromCurves | Command::WallsFromLines => Some(Icon::Tool(ToolKind::Wall)),
             _ => None,
         };
@@ -771,7 +774,13 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
         Command::Tool(kind)
     }
     &[
-        (None, &[Slot::one(tool(T::Select))]),
+        (
+            None,
+            &[Slot {
+                head: tool(T::Select),
+                more: &[K::LassoSelect],
+            }],
+        ),
         (
             Some(Category::Draw),
             &[
@@ -1443,6 +1452,17 @@ fn table() -> Vec<Spec> {
             .keys(const { &[plain(Key::S)] })
             .repeat(false)
             .aliases(&["SELECT"]),
+        Spec::new(
+            "edit.lasso_select",
+            C::Edit,
+            K::LassoSelect,
+            "Lasso",
+            "Select by drawing round things freehand: drag right first for a window, left for \
+             crossing; Space swaps, Alt draws a box. S again switches it with Select",
+        )
+        .repeat(false)
+        .aliases(&["LASSO"])
+        .words("freehand select selection loop"),
         Spec::new(
             "edit.preferences",
             C::Edit,

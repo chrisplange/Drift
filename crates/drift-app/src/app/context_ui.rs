@@ -483,8 +483,11 @@ impl DriftApp {
                 // (A detail being called out on a sheet is a tool to whoever is using it.)
                 let calling_out =
                     self.drawing.view.sheet_preview && self.drawing.view.detail_draft.is_some();
+                let lasso = kind == ToolKind::Select && self.drawing.editor.prefs.select_lasso;
                 if calling_out {
                     icons::glyph(ui.painter(), r, icons::Glyph::DetailView, accent);
+                } else if lasso {
+                    icons::glyph(ui.painter(), r, icons::Glyph::Lasso, accent);
                 } else {
                     icons::tool(ui.painter(), r, kind, accent);
                 }
@@ -493,6 +496,8 @@ impl DriftApp {
                 let name = ui.painter().layout_no_wrap(
                     if calling_out {
                         "Detail view".to_owned()
+                    } else if lasso {
+                        "Lasso".to_owned()
                     } else {
                         kind.label().to_owned()
                     },

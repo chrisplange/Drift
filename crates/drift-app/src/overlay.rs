@@ -207,6 +207,7 @@ pub fn snap_glyph(painter: &egui::Painter, c: egui::Pos2, kind: SnapKind, color:
             painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
             painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
         }
+        SnapKind::Intersection => intersection_mark(painter, c, color, 1.0),
         SnapKind::Origin => {
             // A ring round the crossing of the axes.
             painter.circle_stroke(c, s + 2.0, stroke);
@@ -243,12 +244,64 @@ pub fn landing_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color
     painter.circle_filled(c, 2.0, color);
 }
 
+/// Where curves or guides cross, and the click lands: a ring round a bold X, heavier than the
+/// other markers, so it shows among the lines that meet there. `settled` goes from 0, as the
+/// point gets there, to 1: the ring closes in on it once, and stays.
+fn intersection_mark(painter: &egui::Painter, c: Pos2, color: Color32, settled: f32) {
+    let (arm, left) = (5.0, (1.0 - settled).powi(2));
+    let ring = 9.0 + 11.0 * left;
+    painter.circle_filled(c, 9.0, color.gamma_multiply(0.22));
+    painter.circle_stroke(c, ring, Stroke::new(2.0 + left, color));
+    for d in [vec2(arm, arm), vec2(arm, -arm)] {
+        painter.line_segment([c - d, c + d], Stroke::new(2.0, color));
+    }
+}
+
+/// How long an intersection's ring takes to close in, in seconds.
+const SETTLE: f64 = 0.15;
+
+/// Where the pointer is on an intersection: [`intersection_mark`] there, closing in on it when
+/// it has just got there. `None`: it is on none.
+pub fn intersection_marker(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    at: Option<DVec2>,
+    color: Color32,
+) {
+    let ctx = painter.ctx();
+    let id = egui::Id::new("intersection_reached");
+    let Some(at) = at else {
+        ctx.data_mut(|d| d.remove::<(DVec2, f64)>(id));
+        return;
+    };
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| {
+        let reached = d.get_temp_mut_or(id, (at, now));
+        // (Worked out afresh each frame, the same place can differ by a hair.)
+        if map.to_screen(reached.0).distance(map.to_screen(at)) > 0.5 {
+            *reached = (at, now);
+        }
+        reached.1
+    });
+    let settled = ((now - since) / SETTLE).clamp(0.0, 1.0) as f32;
+    if settled < 1.0 {
+        ctx.request_repaint();
+    }
+    intersection_mark(painter, map.to_screen(at), color, settled);
+}
+
 /// A point smart guides start from: a small +.
 pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color: Color32) {
     let c = map.to_screen(at);
     for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
         painter.line_segment([c - arm, c + arm], Stroke::new(1.5, color));
     }
+}
+
+/// A line smart guides extend: lit along its length.
+pub fn source_line(painter: &egui::Painter, map: &ScreenMap, [a, b]: [DVec2; 2], color: Color32) {
+    let ends = [map.to_screen(a), map.to_screen(b)];
+    painter.line_segment(ends, Stroke::new(4.0, color.gamma_multiply(0.35)));
 }
 
 /// Window selection draws a solid blue box; crossing selection a dashed green one.
@@ -279,6 +332,87 @@ pub fn selection_box(
     } else {
         painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
     }
+}
+
+/// A selection lasso, styled as the selection box: a faint fill and a thin outline, solid for
+/// a window lasso and dashed for a crossing one, closed from its last point to its first.
+pub fn selection_lasso(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    points: &[DVec2],
+    crossing: bool,
+    colors: &OverlayColors,
+) {
+    // On screen, points closer than a pixel and a half add nothing.
+    let mut path: Vec<Pos2> = Vec::with_capacity(points.len() + 1);
+    for p in points {
+        let s = map.to_screen(*p);
+        if path.last().is_none_or(|l| l.distance(s) >= 1.5) {
+            path.push(s);
+        }
+    }
+    let Some(&first) = path.first() else {
+        return;
+    };
+    let color = if crossing {
+        colors.crossing
+    } else {
+        colors.window
+    };
+    if let Some(mesh) = fill_mesh(&path, color.gamma_multiply(0.12)) {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    path.push(first);
+    let stroke = Stroke::new(1.0, color);
+    if crossing {
+        dashed(painter, &path, stroke, 6.0, 4.0);
+    } else {
+        painter.add(egui::Shape::line(path, stroke));
+    }
+}
+
+/// The most corners a lasso's fill is cut into triangles for (past that, its outline alone).
+const LASSO_FILL_MOST: usize = 600;
+
+/// A simple polygon (concave or not) filled, cut into triangles by clipping ears; `None` if
+/// it has too many corners or crosses itself so that no ear is left.
+fn fill_mesh(path: &[Pos2], color: Color32) -> Option<egui::Mesh> {
+    let n = path.len();
+    if !(3..=LASSO_FILL_MOST).contains(&n) {
+        return None;
+    }
+    let cross = |o: Pos2, a: Pos2, b: Pos2| (a - o).x * (b - o).y - (a - o).y * (b - o).x;
+    let area: f32 = (0..n)
+        .map(|i| cross(Pos2::ZERO, path[i], path[(i + 1) % n]))
+        .sum();
+    // Corners in the order that turns the way the polygon does (ears are convex that way).
+    let mut left: Vec<usize> = (0..n).collect();
+    if area < 0.0 {
+        left.reverse();
+    }
+    let mut mesh = egui::Mesh::default();
+    for p in path {
+        mesh.colored_vertex(*p, color);
+    }
+    let inside = |p: Pos2, a: Pos2, b: Pos2, c: Pos2| {
+        cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+    };
+    while left.len() > 3 {
+        let m = left.len();
+        let ear = (0..m).find(|&k| {
+            let (a, b, c) = (left[(k + m - 1) % m], left[k], left[(k + 1) % m]);
+            let (pa, pb, pc) = (path[a], path[b], path[c]);
+            cross(pa, pb, pc) > 0.0
+                && !left
+                    .iter()
+                    .any(|&j| j != a && j != b && j != c && inside(path[j], pa, pb, pc))
+        })?;
+        let (a, b, c) = (left[(ear + m - 1) % m], left[ear], left[(ear + 1) % m]);
+        mesh.add_triangle(a as u32, b as u32, c as u32);
+        left.remove(ear);
+    }
+    mesh.add_triangle(left[0] as u32, left[1] as u32, left[2] as u32);
+    Some(mesh)
 }
 
 /// A modal move: a ring at the base point and a dashed line to where it has moved.

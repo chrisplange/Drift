@@ -27,38 +27,75 @@ fn segment_touches(a: Pos2, b: Pos2, r: Rect) -> bool {
     rect.clip_segment(f(a), f(b)).is_some()
 }
 
+/// A selection on screen: a box, or a lasso (in screen points).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Area<'a> {
+    Rect(Rect),
+    Lasso(&'a drift_geom::Lasso),
+}
+
+fn world(p: Pos2) -> drift_core::DVec2 {
+    drift_core::DVec2::new(f64::from(p.x), f64::from(p.y))
+}
+
+fn bounds(r: Rect) -> drift_core::Bounds {
+    drift_core::Bounds {
+        min: world(r.min),
+        max: world(r.max),
+    }
+}
+
 impl Piece {
-    fn inside(&self, r: Rect) -> bool {
-        match self {
-            Piece::Rect(p) => r.contains_rect(*p),
-            Piece::Line(points) => points.iter().all(|p| r.contains(*p)),
+    fn inside(&self, area: Area) -> bool {
+        match (self, area) {
+            (Piece::Rect(p), Area::Rect(r)) => r.contains_rect(*p),
+            (Piece::Line(points), Area::Rect(r)) => points.iter().all(|p| r.contains(*p)),
+            (Piece::Rect(p), Area::Lasso(l)) => l.holds_bounds(&bounds(*p)),
+            (Piece::Line(points), Area::Lasso(l)) => {
+                l.holds_polyline(&points.iter().map(|p| world(*p)).collect::<Vec<_>>())
+            }
         }
     }
 
-    fn touches(&self, r: Rect) -> bool {
-        match self {
-            Piece::Rect(p) => r.intersects(*p),
-            Piece::Line(points) => match points.as_slice() {
+    fn touches(&self, area: Area) -> bool {
+        match (self, area) {
+            (Piece::Rect(p), Area::Rect(r)) => r.intersects(*p),
+            (Piece::Line(points), Area::Rect(r)) => match points.as_slice() {
                 [p] => r.contains(*p),
                 _ => points.windows(2).any(|w| segment_touches(w[0], w[1], r)),
             },
+            (Piece::Rect(p), Area::Lasso(l)) => l.touches_bounds(&bounds(*p)),
+            (Piece::Line(points), Area::Lasso(l)) => {
+                l.touches_polyline(&points.iter().map(|p| world(*p)).collect::<Vec<_>>())
+            }
         }
     }
 }
 
-/// Whether pieces are in a box: all inside it (a window), or any touching it (crossing).
-fn in_box(pieces: &[Piece], r: Rect, crossing: bool) -> bool {
+/// Whether pieces are in a box or lasso: all inside it (a window), or any touching it
+/// (crossing).
+fn in_area(pieces: &[Piece], area: Area, crossing: bool) -> bool {
     !pieces.is_empty()
         && if crossing {
-            pieces.iter().any(|p| p.touches(r))
+            pieces.iter().any(|p| p.touches(area))
         } else {
-            pieces.iter().all(|p| p.inside(r))
+            pieces.iter().all(|p| p.inside(area))
         }
+}
+
+#[cfg(test)]
+fn in_box(pieces: &[Piece], r: Rect, crossing: bool) -> bool {
+    in_area(pieces, Area::Rect(r), crossing)
 }
 
 /// Whether a dimension as drawn is in a box (on screen): its label, dimension and extension
 /// lines all inside it, or (crossing) any of them touching it.
 pub(crate) fn dimension_in_box(d: &DimLayout, r: Rect, crossing: bool) -> bool {
+    dimension_in(d, Area::Rect(r), crossing)
+}
+
+/// [`dimension_in_box`], for a box or a lasso.
+pub(crate) fn dimension_in(d: &DimLayout, area: Area, crossing: bool) -> bool {
     let mut pieces = vec![Piece::Rect(d.text_rect)];
     match &d.shape {
         DimShape::Linear { d: ends, .. } => {
@@ -91,12 +128,17 @@ pub(crate) fn dimension_in_box(d: &DimLayout, r: Rect, crossing: bool) -> bool {
             pieces.push(Piece::Line(arc));
         }
     }
-    in_box(&pieces, r, crossing)
+    in_area(&pieces, area, crossing)
 }
 
 /// Whether an annotation as drawn is in a box (on screen): its text, leaders and lines all
 /// inside it, or (crossing) any of them touching it.
 pub(crate) fn note_in_box(l: &NoteLayout, r: Rect, crossing: bool) -> bool {
+    note_in(l, Area::Rect(r), crossing)
+}
+
+/// [`note_in_box`], for a box or a lasso.
+pub(crate) fn note_in(l: &NoteLayout, area: Area, crossing: bool) -> bool {
     let mut pieces = Vec::new();
     if let Some(t) = &l.text {
         pieces.push(Piece::Rect(t.rect));
@@ -118,7 +160,7 @@ pub(crate) fn note_in_box(l: &NoteLayout, r: Rect, crossing: bool) -> bool {
             Mark::Text(t, _) | Mark::PaperText(t, _) => pieces.push(Piece::Rect(t.rect)),
         }
     }
-    in_box(&pieces, r, crossing)
+    in_area(&pieces, area, crossing)
 }
 
 #[cfg(test)]

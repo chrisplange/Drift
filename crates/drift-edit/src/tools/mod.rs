@@ -35,6 +35,8 @@ mod ellipse;
 mod fill;
 #[cfg(test)]
 mod fillet_drag_tests;
+#[cfg(test)]
+mod lasso_tests;
 mod line;
 mod measure;
 #[cfg(test)]
@@ -162,10 +164,16 @@ pub enum Input {
 }
 
 /// What the overlay should draw for the tool, beyond its preview geometry.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
     SelectionBox {
         rect: Bounds,
+        crossing: bool,
+    },
+    /// A selection lasso being drawn: its points (it closes from the last back to the
+    /// first), and whether it is a crossing lasso.
+    SelectionLasso {
+        points: Vec<DVec2>,
         crossing: bool,
     },
     /// A modal move: the base point and where it has been moved to (`None` while the user is
@@ -863,6 +871,7 @@ fn add_auto_relation(
             _ => return None,
         },
         Some(GuideKind::Tangent(curve)) => Constraint::Tangent { a: line, b: curve },
+        Some(GuideKind::Parallel(other)) => Constraint::Parallel { a: line, b: other },
         _ => return None,
     };
     ed.add_snap_relation(constraint)

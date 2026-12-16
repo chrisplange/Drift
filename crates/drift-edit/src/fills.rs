@@ -2690,11 +2690,16 @@ impl Editor {
     /// too and the ones whose outline it touches (not one it merely lies inside). Only fills
     /// on shown, unlocked layers.
     pub fn fills_in(&mut self, rect: &Bounds, crossing: bool) -> Vec<FillId> {
+        self.fills_in_area(&drift_geom::SelectArea::Rect(*rect), crossing)
+    }
+
+    /// The fills a selection box or lasso takes, as [`Self::fills_in`].
+    pub fn fills_in_area(&mut self, area: &drift_geom::SelectArea, crossing: bool) -> Vec<FillId> {
         let shapes = self.fill_shapes();
         // (A wall's poché is picked with its walls.)
         let walls = self.wall_owners();
         let touched: HashSet<EntityId> = if crossing {
-            self.index.select_in_rect(rect, true).into_iter().collect()
+            self.index.select_in(area, true).into_iter().collect()
         } else {
             HashSet::new()
         };
@@ -2708,9 +2713,18 @@ impl Editor {
                         .is_some_and(|l| l.visible && !l.locked)
             })
             .filter(|(id, f)| {
-                let inside = shapes
-                    .get(id)
-                    .is_some_and(|s| rect.contains(&s.region.bounds));
+                let inside = shapes.get(id).is_some_and(|s| match area {
+                    // (A lasso round an L-shaped room holds it though not its box.)
+                    drift_geom::SelectArea::Lasso(l) => {
+                        l.bounds().contains(&s.region.bounds) && {
+                            let mut ring =
+                                s.region.outer.polygon(drift_core::tolerance::FLATTEN_MM);
+                            ring.extend(ring.first().copied());
+                            l.holds_polyline(&ring)
+                        }
+                    }
+                    drift_geom::SelectArea::Rect(_) => area.takes_bounds(&s.region.bounds, false),
+                });
                 inside || f.boundary.iter().any(|c| touched.contains(c))
             })
             .map(|(id, _)| id)

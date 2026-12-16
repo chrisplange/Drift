@@ -111,6 +111,7 @@ pub use self::{
     tangent_arc::{ArcMode, TangentArcTool},
     three_point_arc::ThreePointArcTool,
 };
+pub use local_axes::{KeptDirection, PAGE};
 
 pub(crate) use self::picking::Pick;
 
@@ -714,6 +715,10 @@ pub trait Tool {
     fn axis_dirs(&self) -> [DVec2; 2] {
         local_axes::PAGE
     }
+
+    /// The directions X and Y follow in the moves to come, when no line is rested on (Use as
+    /// X); none: the page's.
+    fn set_kept_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
 
     /// Where a line's axes are drawn, while X and Y follow one, locked or not: at the base
     /// point, where it has been moved to.

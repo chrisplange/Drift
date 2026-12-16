@@ -34,6 +34,67 @@ pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     Some([forward(u), forward(u.perp())].map(|d| d + DVec2::ZERO))
 }
 
+/// What X was set to follow, move after move (Use as X): a line, or a block copy's own turn.
+/// It is looked up each time, so it follows edits, and counts for nothing while it is deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptDirection {
+    Line(EntityId),
+    Copy(drift_core::InstanceId),
+}
+
+impl KeptDirection {
+    /// The one picked thing with a direction: a straight line (or its middle), a wall of one
+    /// straight piece, or a block copy.
+    pub fn picked(ed: &Editor) -> Option<Self> {
+        let (curves, middles) = (&ed.selection, &ed.selected_midpoints);
+        let copies = &ed.selected_instances;
+        let one = match (curves.len(), middles.len(), copies.len()) {
+            (1, 0, 0) => Self::Line(*curves.first()?),
+            (0, 1, 0) => Self::Line(*middles.iter().next()?),
+            (0, 0, 1) => Self::Copy(*copies.first()?),
+            _ => return None,
+        };
+        one.axes(ed).map(|_| one)
+    }
+
+    fn line(self, ed: &Editor) -> Option<LineSource> {
+        let (a, b) = match self {
+            Self::Line(id) => match ed.doc.shape(id)? {
+                Shape::Line { a, b } => (a, b),
+                _ => return None,
+            },
+            Self::Copy(id) => {
+                let copy = ed.doc.instance(id)?;
+                (copy.at, copy.at + exact_rotor(copy.angle))
+            }
+        };
+        let entity = None;
+        Some(LineSource { a, b, entity })
+    }
+
+    /// Where X and Y go.
+    pub fn axes(self, ed: &Editor) -> Option<[DVec2; 2]> {
+        along_line(&self.line(ed)?)
+    }
+
+    /// Where its axes are drawn between moves: the end of a line that X comes from (its middle
+    /// is where its length shows), a copy's base point.
+    pub fn at(self, ed: &Editor) -> Option<DVec2> {
+        let line = self.line(ed)?;
+        Some(match self {
+            Self::Line(_) => {
+                let [x, _] = along_line(&line)?;
+                if (line.b - line.a).dot(x) < 0.0 {
+                    line.b
+                } else {
+                    line.a
+                }
+            }
+            Self::Copy(_) => line.a,
+        })
+    }
+}
+
 /// A move kept to one direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Lock {

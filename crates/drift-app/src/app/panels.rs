@@ -503,6 +503,34 @@ impl DriftApp {
         self.command_item_in(ui, command, false)
     }
 
+    /// Where X and Y go in moves, if Use as X set them to follow something still there.
+    pub(crate) fn kept_axes(&self) -> Option<[DVec2; 2]> {
+        let ed = &self.drawing.editor;
+        self.drawing.kept_direction.and_then(|d| d.axes(ed))
+    }
+
+    /// What Use as X would set X to follow: the picked thing, unless X follows it already (it
+    /// then goes back to the page's).
+    pub(crate) fn direction_to_keep(&self) -> Option<drift_edit::tools::KeptDirection> {
+        let picked = drift_edit::tools::KeptDirection::picked(&self.drawing.editor);
+        picked.filter(|d| self.drawing.kept_direction != Some(*d))
+    }
+
+    /// Use as X: moves follow the picked line or block copy, or the page again.
+    pub(crate) fn use_as_x(&mut self, now: f64) {
+        let to = self.direction_to_keep();
+        let axes = to.and_then(|d| d.axes(&self.drawing.editor));
+        // (Level, it is the page's X.)
+        let level = axes == Some(drift_edit::tools::PAGE);
+        self.drawing.kept_direction = to.filter(|_| !level);
+        let text = match to {
+            Some(_) if level => "That is level already: X follows the page",
+            Some(_) => "Moves follow it: X goes along it, Y square to it",
+            None => "X and Y follow the page again",
+        };
+        self.set_status(text.to_owned(), false, now);
+    }
+
     /// [`Self::command_item`] in a menu of switches: a plain command is set in by a check
     /// mark's room too, so every row starts at one edge.
     fn checked_menu_item(&mut self, ui: &mut egui::Ui, command: Command) -> bool {
@@ -1058,6 +1086,8 @@ impl DriftApp {
                     Some(C::Explode),
                     Some(C::ExplodeToGroup),
                     Some(C::PurgeBlocks),
+                    None,
+                    Some(C::UseAsX),
                     None,
                 ],
             );
@@ -2281,6 +2311,18 @@ impl DriftApp {
                              them and leaves those underneath.",
                         ) {
                             self.select_overlapping(_now);
+                        }
+                    }
+                    // X follows a line in moves until this is clicked.
+                    if let Some([x, _]) = self.kept_axes() {
+                        let angle = x.to_angle().to_degrees();
+                        let units = self.drawing.editor.doc.units();
+                        let text = format!("X at {}", units.format_angle(angle));
+                        let color = ui.visuals().weak_text_color();
+                        let hover = "Moves follow the line or block X was set to: X goes along \
+                                     it, Y square to it. Click for the page's X and Y again";
+                        if pill_button(ui, "kept_direction", &text, color, hover) {
+                            self.drawing.kept_direction = None;
                         }
                     }
                     // Dimensions or relations switched off for now: say so, and show them

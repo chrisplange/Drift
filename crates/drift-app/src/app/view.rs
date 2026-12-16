@@ -2678,6 +2678,13 @@ impl DriftApp {
         if let Some(at) = self.tool.local_axes() {
             let locked = self.tool.axis_lock().map(|(_, axis)| axis);
             overlay::local_axes(painter, map, at, self.tool.axis_dirs(), locked);
+        } else if self.tool.kind() == ToolKind::Select
+            && let Some(kept) = self.drawing.kept_direction
+            && let (Some(at), Some(dirs)) = (kept.at(ed), kept.axes(ed))
+        {
+            // Kept for the moves to come: on what it was taken from. (Not with a drawing tool
+            // in hand, whose X and Y are the page's.)
+            overlay::local_axes(painter, map, at, dirs, None);
         }
     }
 

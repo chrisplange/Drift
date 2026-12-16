@@ -356,6 +356,8 @@ struct Drawing {
     typing: Option<Typing>,
     /// The points smart guides start from.
     guide_sources: drift_edit::guides::GuideSources,
+    /// What X follows in moves (Use as X), for this session; none: the page.
+    kept_direction: Option<drift_edit::tools::KeptDirection>,
     /// The Parameters tab's state.
     params: parameters::ParamUi,
     /// Layer names being edited in the Layers tab.

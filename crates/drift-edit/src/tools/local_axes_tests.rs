@@ -214,3 +214,50 @@ fn a_mouse_drag_follows_the_line_too() {
     tool.handle(Input::DragEnd(p, Modifiers::default()), &mut ed);
     near(&ed, pts, v(20.0, 15.0));
 }
+
+#[test]
+fn a_kept_direction_is_followed_until_a_line_is_rested_on() {
+    let (mut ed, pts) = drawn();
+    let mut tool = SelectTool::default();
+    tool.set_kept_axes(local_axes::along_line(&WALL));
+    let p = pointer(&tool, &ed, v(0.0, 0.0), None);
+    tool.key(ToolKey::G, Some(&p), &mut ed);
+    assert_eq!(tool.fields(), ["Along", "Across"]);
+    // As it was when the move began, whatever becomes of it meanwhile.
+    tool.set_kept_axes(None);
+    hover(&mut tool, &mut ed, v(7.0, 1.0), None);
+    tool.key(ToolKey::X, None, &mut ed);
+    near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
+    tool.key(ToolKey::X, None, &mut ed);
+    near(&ed, pts, v(7.0, 0.0));
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_lock(), None);
+    // Another line rested on wins.
+    let other = LineSource {
+        a: v(0.0, 50.0),
+        b: v(30.0, 90.0),
+        entity: None,
+    };
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(other));
+    assert!(tool.axis_dirs()[0].distance(v(0.6, 0.8)) < 1e-12);
+}
+
+#[test]
+fn a_direction_is_taken_from_one_line_and_follows_it() {
+    let (mut ed, [_, b]) = drawn();
+    let kept = KeptDirection::picked(&ed).unwrap();
+    assert_eq!(kept.axes(&ed), Some(local_axes::PAGE));
+    ed.doc.begin();
+    ed.doc.set_point(b, v(8.0, 6.0)).unwrap();
+    ed.commit("Turn");
+    let x = kept.axes(&ed).unwrap()[0];
+    assert!(x.distance(ALONG) < 1e-12);
+    assert_eq!(kept.at(&ed), Some(v(0.0, 0.0)));
+    // Deleted, it counts for nothing; undone, it is back.
+    ed.delete_selection();
+    assert_eq!(kept.axes(&ed), None);
+    assert!(ed.undo());
+    assert!(kept.axes(&ed).is_some());
+    ed.selection.clear();
+    assert_eq!(KeptDirection::picked(&ed), None);
+}

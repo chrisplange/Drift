@@ -1042,6 +1042,11 @@ impl DriftApp {
             ui.separator();
         }
         if n == 0 {
+            // (A line picked by its middle has a direction to take.)
+            if commands::When::Direction.holds(self) {
+                self.command_item(ui, Command::UseAsX);
+                ui.separator();
+            }
             if self.clipboard.is_some() {
                 self.command_item(ui, Command::Paste);
             }
@@ -1101,6 +1106,10 @@ impl DriftApp {
         }
         if !on_dims.is_empty() {
             self.command_item(ui, Command::ClearDimensions);
+        }
+        // Which way X goes in moves.
+        if commands::When::Direction.holds(self) {
+            self.command_item(ui, Command::UseAsX);
         }
         // The others lined up with the one picked last, with no relation.
         if self.drawing.pick_memo.aligns(&self.drawing.editor) {

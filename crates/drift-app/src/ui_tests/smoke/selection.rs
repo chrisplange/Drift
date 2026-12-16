@@ -725,3 +725,87 @@ fn smoke_selection_a_lines_middle_gives_a_move_its_direction() {
     assert_eq!(h.state().tool.began_at().len(), 1);
     save_png("drift_ui_show_began.png", &mut h);
 }
+
+/// Use as X: moves follow the picked line, one after another, with nothing rested on, until the
+/// status bar's button lets go. With smart guides off too.
+#[test]
+fn smoke_selection_moves_follow_a_direction_kept() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut add = |a: DVec2, b: DVec2| {
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        (ed.doc.add_line(a, b).unwrap(), a)
+    };
+    let (wall, _) = add(v(20.0, 20.0), v(60.0, 50.0));
+    let (moved, a) = add(v(0.0, 0.0), v(10.0, 0.0));
+    ed.commit("Lines");
+    ed.selection = [wall].into();
+    h.state_mut().smart_guides.on = false;
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.run();
+    assert!(h.state().kept_axes().is_some());
+    save_png("drift_ui_kept_direction.png", &mut h);
+    h.state_mut().drawing.editor.selection = [moved].into();
+    for n in 1..=2 {
+        let now = at(&h, a);
+        h.hover_at(screen(&h, now));
+        h.run();
+        h.key_press(Key::G);
+        h.run();
+        h.key_press(Key::X);
+        h.run();
+        type_text(&mut h, "10");
+        h.key_press(Key::Enter);
+        h.run();
+        let to = v(8.0, 6.0) * f64::from(n);
+        assert!(at(&h, a).distance(to) < 1e-9, "{:?}", at(&h, a));
+    }
+    h.get_by_label("X at 36.87°").click();
+    h.run();
+    assert!(h.state().kept_axes().is_none());
+    // Level, there is nothing to keep.
+    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.run();
+    assert!(h.state().kept_axes().is_none());
+}
+
+/// A block copy gives its own turn: turned, it slides along its own side.
+#[test]
+fn smoke_selection_a_turned_block_slides_along_its_own_side() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let l = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection = [l].into();
+    ed.make_block("Chair").unwrap();
+    let copy = ed.doc.instances().next().unwrap().0;
+    let was = *ed.doc.instance(copy).unwrap();
+    ed.doc.begin();
+    let turned = drift_core::Instance { angle: 90.0, ..was };
+    ed.doc.set_instance(copy, turned).unwrap();
+    ed.commit("Turn");
+    ed.selection.clear();
+    ed.selected_instances = [copy].into();
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UseAsX);
+    h.hover_at(screen(&h, was.at));
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    h.key_press(Key::X);
+    h.run();
+    type_text(&mut h, "10");
+    h.key_press(Key::Enter);
+    h.run();
+    let now = h.state().drawing.editor.doc.instance(copy).unwrap().at;
+    assert!(now.distance(was.at + v(0.0, 10.0)) < 1e-9, "{now}");
+}

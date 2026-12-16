@@ -109,6 +109,8 @@ pub(crate) enum Command {
     DetachOffset,
     /// Two picked walls' nearest ends joined (an L or a T).
     JoinWalls,
+    /// Moves' X along the picked line or block copy, or the page's again.
+    UseAsX,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
     /// The picked points made one, at the active point or at their centre.
@@ -364,6 +366,8 @@ pub(crate) enum When {
     ViewOnSheet,
     /// An area fill picked whose outline's corners touch but aren't joined.
     JoinableCorners,
+    /// One straight line or block copy picked, or X following one.
+    Direction,
     /// Two or more points picked, the one to weld to picked last.
     WeldToActive,
     /// Two or more points picked.
@@ -435,6 +439,7 @@ impl When {
                         .is_some_and(|s| !s.viewports.is_empty())
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
+            When::Direction => app.direction_to_keep().is_some() || app.kept_axes().is_some(),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
             When::FilledShape => app.drawing.editor.picked_shape_fill().is_some(),
@@ -471,6 +476,7 @@ impl When {
             When::PickedView => "Pick a view's crop, or a view on a sheet",
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
+            When::Direction => "Pick one straight line or block copy",
             When::WeldToActive => "Pick two or more points, the one to weld to last",
             When::WeldPoints => "Pick two or more points",
             When::FilledShape => "Pick a shape that has a fill",
@@ -1333,6 +1339,17 @@ fn table() -> Vec<Spec> {
         )
         .when(When::UnusedBlocks)
         .aliases(&["PURGE", "PU"]),
+        Spec::new(
+            "edit.use_as_x",
+            C::Edit,
+            K::UseAsX,
+            "Use as X",
+            "Moves follow the picked line or block copy, until this is used again: X goes along \
+             it, Y square to it",
+        )
+        .when(When::Direction)
+        .aliases(&["UCS"])
+        .words("local axes axis direction coordinate system angle slanted rotated page reset"),
         Spec::new(
             "edit.select_all",
             C::Edit,

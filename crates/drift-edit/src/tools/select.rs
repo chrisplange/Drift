@@ -90,6 +90,9 @@ pub(super) struct Grab {
     pub(super) lock: Option<Lock>,
     /// Along the line rested on last during the move, and square to it: X and Y follow them.
     pub(super) line_axes: Option<[DVec2; 2]>,
+    /// Those X and Y follow with no line rested on, as when the move began (what moves may be
+    /// what they come from).
+    kept_axes: Option<[DVec2; 2]>,
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
     pub(super) applied: DVec2,
@@ -142,6 +145,7 @@ impl Grab {
             picking_base: false,
             lock: None,
             line_axes: None,
+            kept_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
             slides: Vec::new(),
@@ -222,7 +226,7 @@ impl Grab {
     fn follow_line(&mut self, p: &Pointer) {
         if !p.alt && !any_typed(self.typed) {
             let last = p.lines.iter().flatten().last();
-            self.line_axes = last.and_then(local_axes::along_line);
+            self.line_axes = last.and_then(local_axes::along_line).or(self.kept_axes);
         }
     }
 
@@ -540,6 +544,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// The directions X and Y follow in the moves to come, unless a line is rested on.
+    kept_axes: Option<[DVec2; 2]>,
     /// What moves, turns or scales, as drawn when that began.
     outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
@@ -595,6 +601,10 @@ impl SelectTool {
             && let Some((ids, instances)) = self.transformed()
         {
             self.outline = Some(outline_of(ed, ids, instances));
+            if let Some(grab) = &mut self.grab {
+                grab.kept_axes = self.kept_axes;
+                grab.line_axes = grab.line_axes.or(self.kept_axes);
+            }
         }
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
             let moving = match (&self.grab, &self.spin) {
@@ -1012,6 +1022,10 @@ impl Tool for SelectTool {
             None => g.line_axes,
         });
         axes.unwrap_or(local_axes::PAGE)
+    }
+
+    fn set_kept_axes(&mut self, axes: Option<[DVec2; 2]>) {
+        self.kept_axes = axes;
     }
 
     fn local_axes(&self) -> Option<DVec2> {

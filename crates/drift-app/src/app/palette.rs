@@ -48,6 +48,7 @@ impl DriftApp {
             ViewFlag::Axes => &mut self.show_axes,
             ViewFlag::Snap => &mut self.grid_snap,
             ViewFlag::PerpTangent => &mut self.perp_tangent_snap,
+            ViewFlag::SmartGuides => &mut self.smart_guides.on,
             ViewFlag::Thin => &mut self.thin_lines,
             ViewFlag::Status => &mut self.status_colors,
             ViewFlag::Endpoints => &mut self.drawing.editor.prefs.always_endpoints,
@@ -241,6 +242,10 @@ impl DriftApp {
                         "Auto relations off: plain geometry, nothing added for you"
                     };
                     self.set_status(text.into(), false, now);
+                }
+                if f == ViewFlag::SmartGuides {
+                    let state = if self.smart_guides.on { "on" } else { "off" };
+                    self.set_status(format!("Smart guides {state}"), false, now);
                 }
                 if f == ViewFlag::AutoMerge {
                     let text = if self.drawing.editor.prefs.auto_merge {

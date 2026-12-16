@@ -44,6 +44,8 @@ snap_kinds! {
     Perpendicular,
     /// Where a line from the segment's start touches a circle or arc. `entity` is the curve.
     Tangent,
+    /// Where two curves cross. `entity` is one of them.
+    Intersection,
 }
 
 impl SnapKind {
@@ -59,6 +61,7 @@ impl SnapKind {
             SnapKind::Grid => "Grid",
             SnapKind::Perpendicular => "Perpendicular",
             SnapKind::Tangent => "Tangent",
+            SnapKind::Intersection => "Intersection",
         }
     }
 
@@ -70,15 +73,16 @@ impl SnapKind {
         )
     }
 
-    /// Lower is stronger: points beat perpendicular / tangent points, which beat other derived
+    /// Lower is stronger: points beat crossings, which beat perpendicular / tangent points, which beat other derived
     /// points, which beat on-curve, which beats grid.
     pub fn priority(self) -> u8 {
         match self {
             SnapKind::Endpoint | SnapKind::Point | SnapKind::Center => 0,
-            SnapKind::Perpendicular | SnapKind::Tangent => 1,
-            SnapKind::Midpoint | SnapKind::Quadrant | SnapKind::Origin => 2,
-            SnapKind::OnCurve => 3,
-            SnapKind::Grid => 4,
+            SnapKind::Intersection => 1,
+            SnapKind::Perpendicular | SnapKind::Tangent => 2,
+            SnapKind::Midpoint | SnapKind::Quadrant | SnapKind::Origin => 3,
+            SnapKind::OnCurve => 4,
+            SnapKind::Grid => 5,
         }
     }
 }
@@ -121,6 +125,7 @@ impl SnapKinds {
             SnapKind::Grid => 7,
             SnapKind::Perpendicular => 8,
             SnapKind::Tangent => 9,
+            SnapKind::Intersection => 10,
         }
     }
 
@@ -144,8 +149,15 @@ impl SnapKinds {
     }
 
     /// From [`off_bits`](Self::off_bits) (unknown bits dropped).
+    /// Crossings came later than curves, and go with them: off in what was saved with
+    /// curves off.
     pub fn from_off_bits(bits: u16) -> Self {
-        Self(Self::ALL.0 & !bits)
+        let kinds = Self(Self::ALL.0 & !bits);
+        let curves = kinds.has(SnapKind::OnCurve);
+        kinds.with(
+            SnapKind::Intersection,
+            curves && kinds.has(SnapKind::Intersection),
+        )
     }
 }
 
@@ -184,6 +196,9 @@ pub fn snap_holds(prev: Snap, fresh: Option<Snap>, p: DVec2, tol: f64) -> bool {
         }
     }
 }
+
+/// How many of the curves at the pointer are looked at for where they cross.
+const CROSSED: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnapOptions {
@@ -390,6 +405,8 @@ impl SceneIndex {
         // Derived points (centres, quadrants) can be up to a radius away from the curve, so
         // query the index by bounding box rather than by distance to the curve.
         let query = drift_core::Bounds::from_center_half_size(p, DVec2::splat(tol));
+        let crossings = kinds.has(SnapKind::Intersection);
+        let mut close: Vec<(EntityId, &Shape)> = Vec::new();
         for id in self.query(query) {
             if exclude(id) {
                 continue;
@@ -421,11 +438,15 @@ impl SceneIndex {
                 }),
             }
             if !matches!(shape, Shape::Point(_)) {
+                let at = nearest_point(shape, p);
                 offer(Snap {
-                    at: nearest_point(shape, p),
+                    at,
                     kind: SnapKind::OnCurve,
                     entity: Some(id),
                 });
+                if crossings && close.len() < CROSSED && at.distance(p) <= tol {
+                    close.push((id, shape));
+                }
             }
             // Perpendicular and tangent points, seen from the segment's start (none so close
             // to it that the segment would vanish).
@@ -448,6 +469,27 @@ impl SceneIndex {
             }
         }
 
+        // Where curves near the pointer cross (a point there is stronger).
+        if close.len() > 1 && best.is_none_or(|(b, _)| b.kind.priority() > 0) {
+            for (i, (id, a)) in close.iter().enumerate() {
+                for (_, b) in &close[i + 1..] {
+                    for hit in crate::intersect::intersect(a, b) {
+                        let d = hit.at.distance(p);
+                        let key = (SnapKind::Intersection.priority(), d);
+                        if d <= tol && best.is_none_or(|(b, bd)| key < (b.kind.priority(), bd)) {
+                            best = Some((
+                                Snap {
+                                    at: hit.at,
+                                    kind: SnapKind::Intersection,
+                                    entity: Some(*id),
+                                },
+                                d,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some((snap, _)) = best {
             return Some(snap);
         }
@@ -583,6 +625,9 @@ mod tests {
             .with(SnapKind::Tangent, false);
         assert_eq!(kinds.off_bits(), (1 << 3) | (1 << 9));
         assert_eq!(SnapKinds::from_off_bits(kinds.off_bits()), kinds);
+        // Saved before crossings were a kind, with curves off: both are.
+        let curves = SnapKinds::ALL.with(SnapKind::OnCurve, false);
+        assert!(!SnapKinds::from_off_bits(curves.off_bits()).has(SnapKind::Intersection));
         // Nothing off is every kind; bits no kind has are dropped.
         assert_eq!(SnapKinds::ALL.off_bits(), 0);
         assert_eq!(SnapKinds::from_off_bits(0), SnapKinds::ALL);

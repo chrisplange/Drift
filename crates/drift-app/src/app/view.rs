@@ -215,7 +215,8 @@ impl DriftApp {
             // was (#498).
             let tol = pointer.tolerance * 1e-3;
             let sources = self.drawing.guide_sources.iter();
-            let drawn = tool.guide_points(ed).into_iter().flatten();
+            let on = self.smart_guides.points_on();
+            let drawn = tool.guide_points(ed).into_iter().flatten().filter(|_| on);
             let from = sources
                 .filter(|s| !s.entity.is_some_and(|id| tool.snap_excludes(ed, id)))
                 .map(|s| s.at)
@@ -224,9 +225,18 @@ impl DriftApp {
             for (slot, q) in pointer.sources.iter_mut().zip(from) {
                 *slot = Some(q);
             }
-            let last = self.drawing.view.pointer;
-            pointer.held = last.and_then(|p| p.guide);
-            pointer.held_objects = last.map_or([None; 2], |p| p.objects);
+            let lines = self.drawing.guide_sources.lines();
+            let still = lines.filter(|l| !l.entity.is_some_and(|id| tool.snap_excludes(ed, id)));
+            for (slot, l) in pointer.lines.iter_mut().zip(still) {
+                // (What a wall or an offset makes takes no relation.)
+                *slot = Some(drift_edit::guides::LineSource {
+                    entity: l.entity.filter(|id| !ed.is_made(*id)),
+                    ..*l
+                });
+            }
+            pointer.hold(self.drawing.view.pointer);
+            pointer.line_up = self.smart_guides.objects_on();
+            pointer.keep_direction = self.smart_guides.points_on();
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
             self.tool.refine_pointer(&mut pointer);
@@ -1673,7 +1683,7 @@ impl DriftApp {
             self.drawing.editor.pick_cycle.pointer_at(map.to_world(pos));
         }
         // What a move, or a block being placed, could line up with.
-        if self.tool.wants_snap() {
+        if self.tool.wants_snap() && self.smart_guides.objects_on() {
             let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
             let view = drift_core::Bounds {
                 min: a.min(b),
@@ -1841,13 +1851,19 @@ impl DriftApp {
     /// and go when the tool is done.
     fn keep_guide_sources(&mut self, ui: &egui::Ui) {
         let sources = &mut self.drawing.guide_sources;
+        if !self.smart_guides.points_on() {
+            sources.clear();
+            return;
+        }
         sources.tool_busy(self.tool.is_busy());
         sources.follow(&self.drawing.editor);
         let pointer = self.drawing.view.pointer.filter(|_| self.tool.wants_snap());
         if let Some(guide) = pointer.and_then(|p| p.guide) {
             sources.used(guide.from);
         }
-        if let Some(left) = sources.rest(pointer.as_ref(), ui.input(|i| i.time)) {
+        if let Some(left) =
+            sources.rest(pointer.as_ref(), &self.drawing.editor, ui.input(|i| i.time))
+        {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
@@ -2267,7 +2283,23 @@ impl DriftApp {
             return;
         };
         let mut info = overlay::CursorInfo::default();
-        if let Some((at, None)) = self.snap_mark() {
+        let meets = p.at_intersection();
+        overlay::intersection_marker(painter, map, meets.then(|| p.pos()), colors.snap);
+        if meets {
+            let relation = p
+                .guide
+                .and_then(|g| relation_name(g.kind))
+                .filter(|_| self.drawing.editor.prefs.auto_relations);
+            info.snap = Some(match relation {
+                Some(relation) => format!("Intersection \u{b7} {relation}"),
+                None => "Intersection".to_owned(),
+            });
+        } else if let Some(name) = p.line_guide_name()
+            && p.guide
+                .is_some_and(|g| self.tool.reached_guide(&self.drawing.editor, &g))
+        {
+            info.snap = Some(name.to_owned());
+        } else if let Some((at, None)) = self.snap_mark() {
             // A guide took the point off the grid: the marker is where the click lands.
             overlay::landing_marker(painter, map, at, colors.snap);
             info.snap = p.guide.map(|g| {
@@ -2479,6 +2511,9 @@ impl DriftApp {
         }
         // The points guides start from.
         if self.tool.wants_snap() {
+            for l in self.drawing.guide_sources.lines() {
+                overlay::source_line(painter, map, [l.a, l.b], colors.preview);
+            }
             for s in self.drawing.guide_sources.iter() {
                 overlay::source_marker(painter, map, s.at, colors.preview);
             }
@@ -2498,6 +2533,13 @@ impl DriftApp {
                 for from in guide.from.iter().flatten() {
                     crate::overlay::dashed(painter, &[map.to_screen(*from), at], stroke, 4.0, 3.0);
                 }
+                // The direction a line pulled by its end keeps: on to the edge of the view.
+                // (Drawn from there, so its dashes stay put as the end moves.)
+                if let Some([from, _]) = p.along
+                    && let Some(edge) = overlay::edge_along(map.rect, map.to_screen(from), at)
+                {
+                    crate::overlay::dashed(painter, &[edge, at], stroke, 4.0, 3.0);
+                }
                 // From the objects what moves lines up with, to it.
                 for with in p.objects.iter().flatten() {
                     let ends = with.line.map(|q| map.to_screen(q));
@@ -2509,6 +2551,7 @@ impl DriftApp {
                 GuideKind::Vertical => Some(GlyphKind::Vertical),
                 GuideKind::Perpendicular(_) => Some(GlyphKind::Perpendicular),
                 GuideKind::Tangent(_) => Some(GlyphKind::Tangent),
+                GuideKind::Parallel(_) => Some(GlyphKind::Parallel),
                 GuideKind::Aligned | GuideKind::Direction => None,
             };
             if let Some(kind) = kind.filter(|_| self.drawing.editor.prefs.auto_relations) {
@@ -2934,6 +2977,7 @@ fn relation_name(kind: GuideKind) -> Option<&'static str> {
         GuideKind::Vertical => Some("Vertical"),
         GuideKind::Perpendicular(_) => Some("Perpendicular"),
         GuideKind::Tangent(_) => Some("Tangent"),
+        GuideKind::Parallel(_) => Some("Parallel"),
         GuideKind::Aligned | GuideKind::Direction => None,
     }
 }

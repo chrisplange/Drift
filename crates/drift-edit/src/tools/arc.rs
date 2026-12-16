@@ -103,6 +103,7 @@ impl ArcTool {
                 }),
             midpoint_of: None,
             on_curve: None,
+            crosses: false,
             hold: p.relations,
         };
         ed.doc.begin();

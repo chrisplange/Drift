@@ -394,6 +394,30 @@ fn tied_to(
     tied
 }
 
+/// The lines ending at the one point `grab` moves, if it moves just that.
+fn lines_dragged_by_an_end(ed: &Editor, grab: &Grab) -> Vec<(EntityId, [DVec2; 2])> {
+    let mut points = grab.points.iter();
+    let (Some(&point), None) = (points.next(), points.next()) else {
+        return Vec::new();
+    };
+    if grab.ids != [point] || !grab.instances.is_empty() {
+        return Vec::new();
+    }
+    let Ok(was) = ed.doc.point(point) else {
+        return Vec::new();
+    };
+    ed.doc
+        .users_of(point)
+        .filter_map(|id| match ed.doc.get(id)?.kind {
+            EntityKind::Line { a, b } => {
+                let other = if a == point { b } else { a };
+                Some((other, [ed.doc.point(other).ok()?, was]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The walls a move takes along.
 fn moving_walls(
     owners: &drift_core::walls::Owners,
@@ -442,6 +466,11 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// The lines ending at a point moved alone: each one's other end, with where that and the
+    /// point were.
+    own: Vec<(EntityId, [DVec2; 2])>,
+    /// Those of them whose other end is still there.
+    own_now: Vec<[DVec2; 2]>,
     /// What is around it.
     around: crate::objects::Neighbours,
     /// Lasso ([`EditPrefs::select_lasso`](crate::editor::EditPrefs)), as of the last
@@ -456,6 +485,8 @@ impl SelectTool {
             self.rest = None;
             self.frame = None;
             self.around = Default::default();
+            self.own.clear();
+            self.own_now.clear();
         }
     }
 
@@ -469,6 +500,24 @@ impl SelectTool {
             };
             self.rest = moving.map(|points| Rest::of(&ed.doc, points));
             self.frame = self.grab.as_ref().and_then(|grab| frame_of(ed, grab));
+            self.own = self
+                .grab
+                .as_ref()
+                .map_or_else(Vec::new, |grab| lines_dragged_by_an_end(ed, grab));
+            // (One its relations keep level or plumb can't turn: there is nothing to keep, and
+            // sticking to it would only hold the move where it began.)
+            if let Some(rest) = &self.rest {
+                self.own.retain(|(q, _)| !rest.tied.contains(q));
+            }
+        }
+        // (An end its relations pull along has no direction to keep.)
+        if let Some(rest) = self.rest.as_ref().filter(|_| !self.own.is_empty()) {
+            self.own_now.clear();
+            let still = self
+                .own
+                .iter()
+                .filter(|(q, _)| !rest.point_moved(&ed.doc, *q));
+            self.own_now.extend(still.map(|(_, line)| *line));
         }
     }
 
@@ -765,6 +814,9 @@ impl SelectTool {
             })
         {
             ed.add_snap_relation(Constraint::PointOnCurve { point: from, curve });
+            if p.on_crossing() {
+                ed.hold_on_crossing(from, curve, p.pos());
+            }
         }
         ed.commit("Move");
     }
@@ -1221,6 +1273,22 @@ impl Tool for SelectTool {
                 // Along a locked axis only the guide across it counts, and the base point
                 // lands where they cross.
                 let u = axis.dir();
+                // Where a line extended crosses the way it goes.
+                if guide.kind == GuideKind::Direction {
+                    let along = (p.raw - grab.start).dot(u);
+                    let stop = crate::guides::along_to_source(
+                        p,
+                        grab.base,
+                        u * along.signum(),
+                        along.abs(),
+                    );
+                    p.guide = stop.map(|(at, from)| Guide {
+                        at,
+                        kind: GuideKind::Direction,
+                        from: [Some(from), None],
+                    });
+                    return;
+                }
                 let slot = usize::from(axis == Axis::Y);
                 p.objects[1 - slot] = None;
                 let from = guide.across(axis);
@@ -1229,6 +1297,14 @@ impl Tool for SelectTool {
                     from: [from, None],
                     ..guide
                 });
+            } else if grab.lock.is_none() && p.keep_direction && p.exact_snap().is_none() {
+                // A line pulled by its end keeps its direction, until pulled clearly off it.
+                let at = if p.snap.is_some() {
+                    p.raw
+                } else {
+                    grab.base + (p.raw - grab.start)
+                };
+                crate::guides::keep_direction(p, at, &self.own_now);
             }
         } else if self.spin.as_ref().is_some_and(|s| !s.picking())
             || self.sizing.as_ref().is_some_and(|s| !s.picking())

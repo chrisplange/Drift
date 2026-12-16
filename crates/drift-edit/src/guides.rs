@@ -17,6 +17,41 @@ pub const REST: f64 = 0.25;
 /// How many sources there are at most: the one unused longest goes first.
 pub const MOST: usize = 5;
 
+/// How long it rests on a line to make that one: longer, as the pointer is on lines more often
+/// than on points.
+pub const REST_LINE: f64 = 0.4;
+
+/// How many lines are sources at most.
+pub const MOST_LINES: usize = 3;
+
+/// A line guides extend past its ends, and go parallel to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineSource {
+    pub a: DVec2,
+    pub b: DVec2,
+    /// The line, unless it is a block copy's or an underlay's.
+    pub entity: Option<EntityId>,
+}
+
+impl LineSource {
+    /// The line extended through `at`: how far off it is, the place on it, and the end it
+    /// comes from. None beside the line itself.
+    fn extended(&self, at: DVec2) -> Option<(f64, DVec2, DVec2)> {
+        let d = self.b - self.a;
+        let u = d.try_normalize()?;
+        let t = (at - self.a).dot(u);
+        let end = if t < 0.0 {
+            self.a
+        } else if t > d.length() {
+            self.b
+        } else {
+            return None;
+        };
+        let on = self.a + u * t;
+        Some((on.distance(at), on, end))
+    }
+}
+
 /// How far the pointer may drift and still be at rest, as a share of the capture radius.
 const STILL: f64 = 0.4;
 
@@ -29,6 +64,7 @@ fn is_source(kind: SnapKind) -> bool {
         | SnapKind::Center
         | SnapKind::Midpoint
         | SnapKind::Quadrant
+        | SnapKind::Intersection
         | SnapKind::Origin => true,
         SnapKind::OnCurve | SnapKind::Grid | SnapKind::Perpendicular | SnapKind::Tangent => false,
     }
@@ -40,9 +76,42 @@ pub fn source_under(p: &Pointer) -> Option<Snap> {
     p.snap.or(p.overridden).filter(|s| is_source(s.kind))
 }
 
+/// The line a pointer is on that could be extended.
+fn line_under(p: &Pointer, ed: &Editor) -> Option<LineSource> {
+    let on = p.snap.or(p.overridden)?;
+    if on.kind != SnapKind::OnCurve {
+        return None;
+    }
+    match ed.curve_snapped(on)? {
+        Shape::Line { a, b } if a != b => Some(LineSource {
+            a,
+            b,
+            entity: on.entity,
+        }),
+        _ => None,
+    }
+}
+
+/// What the pointer rests on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Point(Snap),
+    Line(LineSource),
+}
+
+impl On {
+    fn same(&self, other: &On) -> bool {
+        match (self, other) {
+            (On::Point(a), On::Point(b)) => a.at == b.at,
+            (On::Line(a), On::Line(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Resting {
-    on: Snap,
+    on: On,
     raw: DVec2,
     since: f64,
     /// It has been added or dropped: nothing more happens until the pointer leaves.
@@ -53,6 +122,7 @@ struct Resting {
 #[derive(Debug, Default)]
 pub struct GuideSources {
     list: Vec<Snap>,
+    lines: Vec<LineSource>,
     resting: Option<Resting>,
     /// The drawing's lineage and revision the sources were last looked up in.
     seen: Option<(u64, u64)>,
@@ -65,12 +135,18 @@ impl GuideSources {
         self.list.iter()
     }
 
+    /// The lines guides extend.
+    pub fn lines(&self) -> impl Iterator<Item = &LineSource> {
+        self.lines.iter()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.list.is_empty() && self.lines.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.list.clear();
+        self.lines.clear();
         self.resting = None;
     }
 
@@ -85,7 +161,11 @@ impl GuideSources {
         }
         self.list.push(snap);
         // Added by a click: resting there any longer doesn't drop it again.
-        if let Some(r) = self.resting.as_mut().filter(|r| r.on.at == snap.at) {
+        if let Some(r) = self
+            .resting
+            .as_mut()
+            .filter(|r| r.on.same(&On::Point(snap)))
+        {
             r.done = true;
         }
     }
@@ -110,8 +190,12 @@ impl GuideSources {
 
     /// The pointer is at `p` at time `now` (seconds): having rested on a point long enough,
     /// that becomes a source, or stops being one. Gives how long it still has to rest.
-    pub fn rest(&mut self, p: Option<&Pointer>, now: f64) -> Option<f64> {
-        let Some((p, on)) = p.and_then(|p| Some((p, source_under(p)?))) else {
+    pub fn rest(&mut self, p: Option<&Pointer>, ed: &Editor, now: f64) -> Option<f64> {
+        let on = |p: &Pointer| {
+            let point = source_under(p).map(On::Point);
+            point.or_else(|| line_under(p, ed).map(On::Line))
+        };
+        let Some((p, on)) = p.and_then(|p| Some((p, on(p)?))) else {
             self.resting = None;
             return None;
         };
@@ -122,7 +206,7 @@ impl GuideSources {
             done: false,
         };
         let r = match &mut self.resting {
-            Some(r) if r.on.at == on.at => r,
+            Some(r) if r.on.same(&on) => r,
             other => other.insert(fresh),
         };
         if r.done {
@@ -131,16 +215,33 @@ impl GuideSources {
         if r.raw.distance(p.raw) > STILL * p.tolerance {
             *r = fresh;
         }
-        let left = r.since + REST - now;
+        let wait = match on {
+            On::Point(_) => REST,
+            On::Line(_) => REST_LINE,
+        };
+        let left = r.since + wait - now;
         if left > 0.0 {
             return Some(left);
         }
         r.done = true;
-        match self.list.iter().position(|s| s.at == on.at) {
-            Some(i) => {
-                self.list.remove(i);
-            }
-            None => self.add(on),
+        match on {
+            On::Point(on) => match self.list.iter().position(|s| s.at == on.at) {
+                Some(i) => {
+                    self.list.remove(i);
+                }
+                None => self.add(on),
+            },
+            On::Line(line) => match self.lines.iter().position(|l| *l == line) {
+                Some(i) => {
+                    self.lines.remove(i);
+                }
+                None => {
+                    if self.lines.len() >= MOST_LINES {
+                        self.lines.remove(0);
+                    }
+                    self.lines.push(line);
+                }
+            },
         }
         None
     }
@@ -154,6 +255,24 @@ impl GuideSources {
         }
         self.seen = Some(now);
         let drawing = ed.doc.in_transaction();
+        self.lines.retain_mut(|l| match l.entity {
+            Some(id) => match ed.index.shape(id) {
+                Some(Shape::Line { a, b }) if a != b => {
+                    (l.a, l.b) = (*a, *b);
+                    true
+                }
+                _ => false,
+            },
+            // A block copy's or an underlay's: while it is still there.
+            None => {
+                drawing
+                    || ed.curve_snapped(Snap {
+                        at: (l.a + l.b) * 0.5,
+                        kind: SnapKind::OnCurve,
+                        entity: None,
+                    }) == Some(Shape::Line { a: l.a, b: l.b })
+            }
+        });
         self.list.retain_mut(|s| {
             if let Some(at) = s.entity.and_then(|id| same_place(ed, id, s)) {
                 s.at = at;
@@ -202,7 +321,7 @@ fn same_place(ed: &Editor, id: EntityId, s: &Snap) -> Option<DVec2> {
 
 /// How much lighter a guide alone is than a point: the share of the capture radius within
 /// which it takes the pointer.
-const ALONE: f64 = 5.0 / 8.0;
+pub(crate) const ALONE: f64 = 5.0 / 8.0;
 
 /// How far from the pointer, in capture radii, a guide and a curve both within its reach may
 /// cross and still be where it goes.
@@ -218,6 +337,10 @@ const CROSSING: f64 = 2.0;
 /// 5. along a curve;
 /// 6. the grid.
 pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
+    if let Some(q) = held_meeting(p, tool, ed, grid) {
+        *p = q;
+        return;
+    }
     if let Some(on) = p.snap.filter(|s| s.kind == SnapKind::OnCurve)
         && let Some(curve) = ed.curve_snapped(on)
         && let Some(q) = guided_over(p, on, &curve, tool, ed, grid)
@@ -242,9 +365,135 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
     }
 }
 
+/// Put the pointer on the direction of one of `lines` (each its other end, and where the end
+/// being dragged was), with that end at `at`: the nearest within a guide's reach. It stops
+/// where that comes in line with a source or an object, or meets a line extended.
+pub(crate) fn keep_direction(p: &mut Pointer, at: DVec2, lines: &[[DVec2; 2]]) {
+    let mut best: Option<(f64, [DVec2; 2], DVec2)> = None;
+    for &[from, was] in lines {
+        let Some(u) = (was - from).try_normalize() else {
+            continue;
+        };
+        let held = p
+            .held
+            .is_some_and(|h| h.kind == GuideKind::Direction && h.from[0] == Some(from));
+        let off = u.perp_dot(at - from).abs() / if held { SNAP_HOLD } else { 1.0 };
+        // (Past the other end the line would turn right round.)
+        if (at - from).dot(u) > p.tolerance
+            && off <= ALONE * p.tolerance
+            && best.is_none_or(|(b, ..)| off < b)
+        {
+            best = Some((off, [from, was], u));
+        }
+    }
+    let Some((_, [from, was], u)) = best else {
+        return;
+    };
+    let near = (at - from).dot(u);
+    let source = along_to_source(p, from, u, near);
+    // An object it would line up with, where this direction comes in line with that.
+    let mut object: Option<(f64, usize, DVec2, crate::objects::Alignment)> = None;
+    for slot in [0, 1] {
+        let with = p.objects[slot].take();
+        if source.is_none()
+            && let Some(mut with) = with
+            && u[slot].abs() > 1e-6
+        {
+            let t = (with.at - from[slot]) / u[slot];
+            let off = (t - near).abs();
+            if t > p.tolerance
+                && off <= p.tolerance
+                && object.as_ref().is_none_or(|(b, ..)| off < *b)
+            {
+                let mut end = from + u * t;
+                end[slot] = with.at;
+                let side = 1 - slot;
+                let [a, b] = with.line.map(|q| q[side]);
+                with.line[0][side] = a.min(b).min(end[side]);
+                with.line[1][side] = a.max(b).max(end[side]);
+                object = Some((off, slot, end, with));
+            }
+        }
+    }
+    let free = p.snap.map_or(near, |grid| (grid.at - from).dot(u));
+    let end = match (source, object) {
+        (Some((end, _)), _) => end,
+        (None, Some((_, slot, end, with))) => {
+            p.objects[slot] = Some(with);
+            end
+        }
+        (None, None) => from + u * free,
+    };
+    p.along = Some([from, was]);
+    p.guide = Some(Guide {
+        at: end,
+        kind: GuideKind::Direction,
+        from: [Some(from), source.map(|(_, q)| q)],
+    });
+}
+
+/// The intersection the pointer was on last frame, if it still holds: until the pointer is
+/// [`SNAP_HOLD`] times the capture radius away (past the mark drawn round it), or on something
+/// stronger, or clearly nearer a perpendicular or tangent point. So the mark stays still while
+/// the pointer moves about inside it.
+fn held_meeting(p: &Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) -> Option<Pointer> {
+    let was = p.held_meeting?;
+    let d = was.at.distance(p.raw);
+    if d > SNAP_HOLD * p.tolerance || was.entity.is_some_and(|id| tool.snap_excludes(ed, id)) {
+        return None;
+    }
+    let same = 1e-3 * p.tolerance;
+    let mut q = *p;
+    if was.kind == SnapKind::Intersection {
+        if !drift_geom::snap_holds(was, p.snap, p.raw, p.tolerance) {
+            return None;
+        }
+        // (Only while it is still there.)
+        let options = SnapOptions {
+            tolerance: same,
+            grid: None,
+            from: None,
+        };
+        let again = ed.snap_excluding(
+            was.at,
+            options,
+            |id| tool.snap_excludes(ed, id),
+            |copy| tool.snap_excludes_copy(copy),
+        )?;
+        if again.kind != SnapKind::Intersection {
+            return None;
+        }
+        q.snap = Some(again);
+        tool.refine_pointer(&mut q);
+        return Some(q);
+    }
+    // Where a guide crossed a curve: the two are crossed again.
+    match p.snap {
+        Some(s) if matches!(s.kind, SnapKind::Perpendicular | SnapKind::Tangent) => {
+            if s.at.distance(p.raw) < d / SNAP_HOLD {
+                return None;
+            }
+        }
+        Some(s) if s.kind.priority() < SnapKind::OnCurve.priority() => return None,
+        _ => {}
+    }
+    let curve = ed.curve_snapped(was)?;
+    let on = Snap {
+        at: drift_geom::nearest_point(&curve, p.raw),
+        ..was
+    };
+    q.snap = Some(on);
+    guided_over(&q, on, &curve, tool, ed, grid)
+        .filter(|q| q.crosses_curve && q.pos().distance(was.at) <= same)
+}
+
 /// Where no source says how far along an axis a move or a block being placed goes, the objects
 /// near it do: what moves has its base point at `at`.
 fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
+    // (On a line extended, there is nowhere to go for them.)
+    if !p.line_up || p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
+        return;
+    }
     let Some((around, own)) = tool.neighbours(p) else {
         return;
     };
@@ -294,9 +543,11 @@ fn guided_over(
     let locked = tool.axis_lock().is_some();
     if let Some(g) = guided(p.raw, 1.0).guide
         && !(locked && g.kind == GuideKind::Aligned)
-        && let Some(g) = cross(&g, curve, p)
+        && let Some(there) = cross(&g, curve, p)
     {
         let mut q = *p;
+        q.crosses_curve = there.at != g.at || !runs_along(&there, curve, p);
+        let g = there;
         q.snap = Some(Snap { at: g.at, ..on });
         q.guide = Some(g);
         return Some(q);
@@ -314,6 +565,21 @@ fn guided_over(
     q.guide
         .filter(|g| off(g, p.raw) <= p.tolerance * SNAP_HOLD)
         .map(|_| q)
+}
+
+/// Whether the guide runs along `curve` where it ends, rather than crossing it.
+fn runs_along(g: &Guide, curve: &Shape, p: &Pointer) -> bool {
+    let u = match (g.kind, g.from) {
+        (GuideKind::Aligned, [Some(_), None]) => DVec2::Y,
+        (GuideKind::Aligned, [None, Some(_)]) => DVec2::X,
+        (GuideKind::Aligned, _) | (_, [None, _]) => return false,
+        (_, [Some(from), _]) => (g.at - from).normalize_or_zero(),
+    };
+    let same = drift_core::tolerance::same(g.at.abs().max_element());
+    [0.1, -0.1].into_iter().any(|t| {
+        let beside = g.at + u * (t * p.tolerance);
+        drift_geom::nearest_point(curve, beside).distance(beside) <= same
+    })
 }
 
 /// How far `at` is from the direction `g` keeps to (none for an alignment).
@@ -410,8 +676,8 @@ pub(crate) fn nearest(
     best
 }
 
-/// `at` plumb and level with sources: with one of each where the two guides cross, with one
-/// alone within `reach` of the capture radius.
+/// `at` plumb and level with sources, or on a line extended: where two such guides cross, else
+/// on one alone within `reach` of the capture radius.
 fn align(p: &Pointer, at: DVec2, reach: f64) -> Option<Guide> {
     let away = |q: DVec2| at.distance(q) > p.tolerance;
     let x = nearest(p, at.x, 0, |q| away(q).then_some(q.x));
@@ -423,6 +689,9 @@ fn align(p: &Pointer, at: DVec2, reach: f64) -> Option<Guide> {
             (x.filter(close), y.filter(close))
         }
     };
+    if let Some(g) = extend(p, at, reach, x.map(|r| r.0), y.map(|r| r.0)) {
+        return Some(g);
+    }
     if x.is_none() && y.is_none() {
         return None;
     }
@@ -433,6 +702,59 @@ fn align(p: &Pointer, at: DVec2, reach: f64) -> Option<Guide> {
         kind: GuideKind::Aligned,
         from: [x.map(|r| r.1), y.map(|r| r.1)],
     })
+}
+
+/// `at` on a line extended: where that crosses another, or a guide plumb or level with a
+/// source, else on it alone, if it is nearer than the guides `x` and `y` off are (both: where
+/// those cross comes first).
+fn extend(p: &Pointer, at: DVec2, reach: f64, x: Option<f64>, y: Option<f64>) -> Option<Guide> {
+    if x.is_some() && y.is_some() {
+        return None;
+    }
+    let held = |end: DVec2| {
+        p.held
+            .is_some_and(|h| h.kind == GuideKind::Direction && h.from.contains(&Some(end)))
+    };
+    // The extensions near it: how far off, the place on it, its end, its direction.
+    let mut near: Vec<(f64, DVec2, DVec2, DVec2)> = p
+        .lines
+        .iter()
+        .flatten()
+        .filter_map(|l| {
+            let (d, on, end) = l.extended(at)?;
+            let d = d / if held(end) { SNAP_HOLD } else { 1.0 };
+            (d <= p.tolerance).then_some((d, on, end, (l.b - l.a).normalize()))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(off, on, end, u) = near.first()?;
+    let guide = |at, other| Guide {
+        at,
+        kind: GuideKind::Direction,
+        from: [Some(end), other],
+    };
+    let there = |c: DVec2| c.distance(at) <= CROSSING * p.tolerance;
+    // With another line extended.
+    let crossing = near[1..].iter().find_map(|&(_, _, other, w)| {
+        let sine = u.perp_dot(w);
+        if sine.abs() <= 1e-6 {
+            return None;
+        }
+        let c = end + u * ((other - end).perp_dot(w) / sine);
+        there(c).then(|| guide(c, Some(other)))
+    });
+    if crossing.is_some() {
+        return crossing;
+    }
+    // With a source's guide.
+    let along = (at - end).dot(u);
+    if let Some((c, q)) = along_to_source(p, end, u * along.signum(), along.abs())
+        && there(c)
+    {
+        return Some(guide(c, Some(q)));
+    }
+    let other = x.or(y).unwrap_or(f64::INFINITY);
+    (off <= reach * p.tolerance && off <= other).then(|| guide(on, None))
 }
 
 /// How far along the direction `u` from `from` the pointer goes, where a guide from a source
@@ -457,9 +779,33 @@ pub(crate) fn along_to_source(
     });
     let plumb = |q: DVec2| DVec2::new(q.x, from.y + u.y * (q.x - from.x) / u.x);
     let level = |q: DVec2| DVec2::new(from.x + u.x * (q.y - from.y) / u.y, q.y);
-    match (x, y) {
-        (Some((dx, q)), y) if y.is_none_or(|(dy, _)| dx <= dy) => Some((plumb(q), q)),
-        (_, Some((_, q))) => Some((level(q), q)),
+    // And where a line extended crosses it.
+    let line = p
+        .lines
+        .iter()
+        .flatten()
+        .filter_map(|l| {
+            let w = (l.b - l.a).try_normalize()?;
+            let sine = u.perp_dot(w);
+            if sine.abs() <= 1e-6 {
+                return None;
+            }
+            let t = (l.a - from).perp_dot(w) / sine;
+            let at = from + u * t;
+            let (_, _, end) = l.extended(at)?;
+            let held = p.held.is_some_and(|h| h.from[1] == Some(end));
+            let d = (t - along).abs() / if held { SNAP_HOLD } else { 1.0 };
+            (ahead(&t) && d <= p.tolerance).then_some((d, at, end))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let source = match (x, y) {
+        (Some((dx, q)), y) if y.is_none_or(|(dy, _)| dx <= dy) => Some((dx, plumb(q), q)),
+        (_, Some((dy, q))) => Some((dy, level(q), q)),
+        _ => None,
+    };
+    match (source, line) {
+        (Some(s), Some(l)) if l.0 < s.0 => Some((l.1, l.2)),
+        (Some((_, at, q)), _) | (None, Some((_, at, q))) => Some((at, q)),
         _ => None,
     }
 }
@@ -505,13 +851,13 @@ mod tests {
         let mut s = GuideSources::default();
         for k in 0..20 {
             let t = f64::from(k);
-            s.rest(Some(&on(&ed, v(9.0 + 0.1 * t, 0.2))), 0.05 * t);
+            s.rest(Some(&on(&ed, v(9.0 + 0.1 * t, 0.2))), &ed, 0.05 * t);
         }
         assert!(s.is_empty(), "moving all the while: {s:?}");
-        s.rest(Some(&on(&ed, v(10.0, 0.2))), 2.0);
-        s.rest(Some(&on(&ed, v(10.0, 9.0))), 2.1);
-        s.rest(Some(&on(&ed, v(10.0, 0.2))), 2.2);
-        s.rest(Some(&on(&ed, v(10.0, 0.2))), 2.4);
+        s.rest(Some(&on(&ed, v(10.0, 0.2))), &ed, 2.0);
+        s.rest(Some(&on(&ed, v(10.0, 9.0))), &ed, 2.1);
+        s.rest(Some(&on(&ed, v(10.0, 0.2))), &ed, 2.2);
+        s.rest(Some(&on(&ed, v(10.0, 0.2))), &ed, 2.4);
         assert!(s.is_empty(), "leaving starts the wait again");
     }
 
@@ -520,23 +866,24 @@ mod tests {
         let (ed, ..) = one_line();
         let mut s = GuideSources::default();
         let p = on(&ed, v(10.1, 0.1));
-        assert_eq!(s.rest(Some(&p), 1.0), Some(REST));
-        assert_eq!(s.rest(Some(&p), 1.3), None);
+        assert_eq!(s.rest(Some(&p), &ed, 1.0), Some(REST));
+        assert_eq!(s.rest(Some(&p), &ed, 1.3), None);
         assert_eq!(places(&s), [v(10.0, 0.0)]);
-        s.rest(Some(&p), 9.0);
+        s.rest(Some(&p), &ed, 9.0);
         assert_eq!(places(&s), [v(10.0, 0.0)], "staying on it changes nothing");
-        s.rest(None, 9.1);
-        s.rest(Some(&p), 9.2);
-        s.rest(Some(&p), 9.5);
+        s.rest(None, &ed, 9.1);
+        s.rest(Some(&p), &ed, 9.2);
+        s.rest(Some(&p), &ed, 9.5);
         assert!(s.is_empty());
-        // A middle and a place on the curve.
+        // A middle, and a place along the line.
         let middle = on(&ed, v(20.0, 0.1));
-        s.rest(Some(&middle), 10.0);
-        s.rest(Some(&middle), 10.5);
+        s.rest(Some(&middle), &ed, 10.0);
+        s.rest(Some(&middle), &ed, 10.5);
         assert_eq!(places(&s), [v(20.0, 0.0)]);
         let along = on(&ed, v(25.0, 0.1));
         assert!(along.snap.is_some());
-        assert_eq!(s.rest(Some(&along), 11.0), None);
+        let left = s.rest(Some(&along), &ed, 11.0).expect("a line");
+        assert!((left - REST_LINE).abs() < 1e-9, "longer than on a point");
     }
 
     #[test]
@@ -620,6 +967,32 @@ mod tests {
         assert!(!s.is_empty(), "picked before starting: kept");
         s.tool_busy(true);
         s.tool_busy(false);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn resting_on_a_line_marks_it_and_it_follows() {
+        let (mut ed, line, [a, _]) = one_line();
+        let mut s = GuideSources::default();
+        let p = on(&ed, v(25.0, 0.1));
+        s.rest(Some(&p), &ed, 1.0);
+        s.rest(Some(&p), &ed, 1.3);
+        assert!(s.is_empty(), "longer than on a point");
+        s.rest(Some(&p), &ed, 1.5);
+        let marked = |s: &GuideSources| s.lines().copied().collect::<Vec<_>>();
+        assert_eq!(marked(&s).len(), 1);
+        assert_eq!(marked(&s)[0].entity, Some(line));
+        ed.doc.begin();
+        ed.doc.set_point(a, v(10.0, 5.0)).unwrap();
+        ed.commit("Move");
+        ed.sync();
+        s.follow(&ed);
+        assert_eq!(marked(&s)[0].a, v(10.0, 5.0));
+        ed.doc.begin();
+        ed.doc.delete([line]);
+        ed.commit("Delete");
+        ed.sync();
+        s.follow(&ed);
         assert!(s.is_empty());
     }
 }

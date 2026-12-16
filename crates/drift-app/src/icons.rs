@@ -29,6 +29,8 @@ pub enum Glyph {
     AutoMerge,
     /// Perpendicular and tangent snaps: a circle touched by a line, with a line square to it.
     PerpTangent,
+    /// Smart guides: a marked point, and the dashed guides level and plumb with it.
+    SmartGuides,
     // Panels.
     Inspector,
     Parameters,
@@ -641,6 +643,16 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.dot(10.0, 8.0, 2.4);
             p.line((6.5, 4.0), (8.5, 6.0));
             p.line((13.5, 4.0), (11.5, 6.0));
+        }
+        Glyph::SmartGuides => {
+            p.line((1.5, 15.0), (7.5, 15.0));
+            p.line((4.5, 12.0), (4.5, 18.0));
+            for x in [10.0, 14.5] {
+                p.line((x, 15.0), (x + 2.8, 15.0));
+            }
+            for y in [9.5, 5.0] {
+                p.line((4.5, y), (4.5, y - 2.8));
+            }
         }
         Glyph::PerpTangent => {
             p.circle(8.0, 12.5, 5.0);

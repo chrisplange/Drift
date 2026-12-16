@@ -104,7 +104,7 @@ Some actions work on the selection instead of being tools: scale (the transform 
 handles), duplicate (Shift+D), group (Ctrl+G), make block, explode, linear
 and circular arrays (the **Inspector**'s **Array** section, previewed on the canvas until
 applied; they repeat picked block copies, texts and notes too), arrange (Ctrl+] and Ctrl+[), clear relations and dimensions, check
-sketch (**Modify → Check sketch…**), **Select overlapping curves**, **Join corners** (an area
+sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Join corners** (an area
 fill's corners that touch but aren't one point), **Edit fill** (a shape's fill on its own),
 **Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
@@ -113,4 +113,4 @@ Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate*
 and in the command palette (Ctrl+K). With the **Select** tool and nothing in progress, Enter
 or Space repeats the last one.
 
-![The Modify menu: the editing tools, Move, Rotate, Scale, the arrays, and Arrange](../images/menu-modify.png)
+![The Modify menu: Move, Rotate, Scale, the arrays, offset and the curve edits](../images/menu-modify.png)

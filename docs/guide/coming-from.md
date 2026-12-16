@@ -39,7 +39,7 @@ What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, door
 | Paper space layouts and viewports | Sheets and views. A DXF's layouts come in as sheets. |
 | MOVE, ROTATE with base point | G and R with the selection, B to pick the base point or pivot; type values. Or drag the selection and type a distance: it moves that far towards the pointer. |
 | COPY | Shift+D, or Ctrl+C / Ctrl+V. |
-| PEDIT join / OVERKILL | **Modify → Check sketch…** joins gaps; the status bar finds overlapping curves. |
+| PEDIT join / OVERKILL | **Inspect → Check sketch…** joins gaps; the status bar finds overlapping curves. |
 | DWG | **File → Import…** reads DWG (the AutoCAD 2000 to 2018 formats) as DXF is read; **File → Open…** opens one as a new drawing. **File → Export → DWG / DXF…** writes DWG or DXF for AutoCAD 2018 and later (or DXF R12). |
 
 What's different: geometry in Drift can carry constraints. With **Auto relations** on, a
@@ -63,7 +63,7 @@ Drift's sketcher is modelled on the SolidWorks sketch.
 | Construction geometry (For construction) | Alt+C. |
 | Sketch fillet / chamfer | F (F again for chamfer). Click a corner, or Shift+click several (or pick a shape first), then size on the canvas by moving the pointer, or type it: one size for all, one undo step. |
 | Convert entities, offset, mirror, patterns | Offset (O), Mirror (M), linear and circular arrays in the **Inspector**. |
-| Repair sketch | **Modify → Check sketch…** |
+| Repair sketch | **Inspect → Check sketch…** |
 | Drawings | Sheets with views, title blocks (modern, ISO 7200, ASME Y14.1, border only, or blank paper) and ISO or ASME dimension styles. |
 | Splines | The pen tool (P) draws Bézier curves the Illustrator way. |
 
@@ -77,7 +77,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Pen tool | The pen (P) works the same: click for corners, drag for smooth points, Alt breaks a handle, click the first point to close, Enter or Esc ends an open path. Alt-click a point to make it smooth or a corner. |
 | Direct selection of anchors and handles | Handles show on picked or hovered curves; drag anchors and handles directly. |
 | Stroke weight and colour | The top bar's **Stroke** colour, weight and line type; **Fill** colour. A filled shape is one object in the **Inspector**, with a **Stroke** (or none) and a **Fill**. |
-| Arrange (bring to front, send backward) | **Modify → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
+| Arrange (bring to front, send backward) | **Object → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
 | Artboards | Sheets, at real paper sizes and true scale. |
 | Align and distribute | Not yet. Use relations (horizontal, vertical, symmetric, equal) instead; they keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |

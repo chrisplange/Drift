@@ -78,7 +78,6 @@ fn every_menu_item_comes_from_the_registry() {
         "Export",
         "Panels",
         "Arrange",
-        "Arrays",
         "Join",
         "Appearance",
         "Dimensions and notes",
@@ -95,7 +94,7 @@ fn every_menu_item_comes_from_the_registry() {
         h.run();
         h.run();
         // Open the submenus too.
-        for sub in ["Export", "Panels", "Arrange", "Array", "Join", "Appearance"] {
+        for sub in ["Export", "Panels", "Arrange", "Join", "Appearance"] {
             // (A submenu's name ends in its arrow: "Export ⏵".)
             let named = |l: String| l.trim_end_matches('⏵').trim() == sub;
             if let Some(node) = h.query_by(|n| n.label().is_some_and(named)) {
@@ -116,15 +115,6 @@ fn every_menu_item_comes_from_the_registry() {
     }
 }
 
-/// Point at a submenu of the menu that is open, so it opens.
-fn open_submenu(h: &mut Harness<'_, DriftApp>, name: &str) {
-    // (Its name ends in its arrow: "Arrays ⏵".)
-    let named = |l: String| l.trim_end_matches('⏵').trim() == name;
-    h.get_by(|n| n.label().is_some_and(named)).hover();
-    h.run();
-    h.run();
-}
-
 #[test]
 fn modify_and_view_menus_have_the_new_commands() {
     let Some(mut h) = harness() else { return };
@@ -133,14 +123,20 @@ fn modify_and_view_menus_have_the_new_commands() {
     h.run();
     h.run();
     for label in [
-        "Move", "Rotate", "Scale", "Mirror", "Align", "Offset", "Trim", "Extend", "Fillet",
+        "Move",
+        "Rotate",
+        "Scale",
+        "Mirror",
+        "Align",
+        "Offset",
+        "Trim",
+        "Extend",
+        "Fillet",
         "Chamfer",
+        "Linear array…",
+        "Circular array…",
     ] {
         assert!(has_item(&h, label), "Modify → {label}");
-    }
-    open_submenu(&mut h, "Arrays");
-    for label in ["Linear array…", "Circular array…"] {
-        assert!(has_item(&h, label), "Modify → Arrays → {label}");
     }
     save_png("drift_ui_modify_menu.png", &mut h);
     press(&mut h, Key::Escape);
@@ -229,7 +225,6 @@ fn enter_or_space_repeats_the_last_command() {
     picked_line(&mut h);
     h.get_by_label("Modify").click();
     h.run();
-    open_submenu(&mut h, "Arrays");
     h.get_by_label("Linear array…").click();
     h.run();
     assert_eq!(h.state().last_command, Some(Command::Array(false)));

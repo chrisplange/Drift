@@ -206,7 +206,7 @@ Arrange**, or the **Inspector** (**To front**, **Forward**, **Backward**, **To b
 | **Send backward** | Ctrl+[ | under the next thing beneath it that it overlaps |
 | **Send to back** | Ctrl+Shift+[ | under everything on its layer |
 
-![Modify → Arrange, with the four commands and their keys](../images/menu-arrange.png)
+![Object → Arrange, with the four commands and their keys](../images/menu-arrange.png)
 
 Lines that outline no fill can be arranged the same way, so a line can go under a fill
 that covers it. Each command is one undo step, and the order is saved with the drawing.

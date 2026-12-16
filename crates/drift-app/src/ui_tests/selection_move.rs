@@ -301,3 +301,187 @@ fn g_picks_a_base_point_first_with_the_preference_on() {
     assert!(!h.state().tool.is_modal(), "Esc cancels");
     assert_eq!((at(&h, a), at(&h, b)), (pa, pb));
 }
+
+/// A modal move (G) carries on past the canvas's edge: the pointer is put back at the other
+/// side and the move goes on as if it had kept going (Blender's continuous grab); out over a
+/// panel the move doesn't stop either.
+#[test]
+fn g_carries_on_past_the_canvas_edge() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let (l, a, _) = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    view(&mut h, v(-30.0, -30.0), v(90.0, 60.0));
+    h.state_mut().drawing.editor.selection = [l].into();
+    let canvas = h.state().drawing.view.canvas_rect;
+    let y = screen(&h, v(5.0, 0.0)).y;
+    let from = egui::pos2(canvas.center().x, y);
+    h.hover_at(from);
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    assert!(h.state().tool.is_modal());
+    let world_x = |h: &Harness<'_, DriftApp>, x: f32| {
+        let map = crate::overlay::ScreenMap {
+            rect: h.state().drawing.view.canvas_rect,
+            camera: h.state().drawing.view.camera,
+        };
+        map.to_world(egui::pos2(x, y)).x
+    };
+    let was = at(&h, a).x;
+    // To the right edge: the cursor is put back at the left (here, the test moves it there,
+    // as the system would).
+    let edge = canvas.right() - 1.0;
+    h.hover_at(egui::pos2(edge, y));
+    h.run();
+    let moved = at(&h, a).x - was;
+    let expected = world_x(&h, edge) - world_x(&h, from.x);
+    assert!((moved - expected).abs() < 0.5, "{moved} vs {expected}");
+    let back = egui::pos2(canvas.left() + 15.0, y);
+    h.hover_at(back);
+    h.run();
+    assert!(
+        (at(&h, a).x - was - expected).abs() < 0.5,
+        "no jump when the cursor is put back"
+    );
+    // On 40 more points: the line carries on past where the edge was.
+    h.hover_at(back + egui::vec2(40.0, 0.0));
+    h.run();
+    let on = world_x(&h, edge + 40.0) - world_x(&h, from.x);
+    assert!(
+        (at(&h, a).x - was - on).abs() < 0.5,
+        "carried on past the edge"
+    );
+    assert!(h.state().tool.is_modal(), "still moving");
+    // Flicked out over the side panel in one move: the move goes on, still modal.
+    h.hover_at(egui::pos2(canvas.right() + 120.0, y));
+    h.run();
+    assert!(h.state().tool.is_modal(), "a panel doesn't stop it");
+    assert!(at(&h, a).x - was > on, "it went on to the right");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!((at(&h, a).x - was).abs() < 1e-9, "Esc puts it back");
+}
+
+/// A mouse drag of the selection carries on past the canvas's edge too, and ends where the
+/// carried-on pointer is.
+#[test]
+fn a_drag_move_carries_on_past_the_canvas_edge() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let (l, a, _) = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    view(&mut h, v(-30.0, -30.0), v(90.0, 60.0));
+    h.state_mut().drawing.editor.selection = [l].into();
+    let canvas = h.state().drawing.view.canvas_rect;
+    let grip = screen(&h, v(3.0, 0.0));
+    let world_x = |h: &Harness<'_, DriftApp>, x: f32| {
+        let map = crate::overlay::ScreenMap {
+            rect: h.state().drawing.view.canvas_rect,
+            camera: h.state().drawing.view.camera,
+        };
+        map.to_world(egui::pos2(x, grip.y)).x
+    };
+    let was = at(&h, a).x;
+    h.hover_at(grip);
+    h.run();
+    button(&h, grip, true);
+    h.run();
+    for x in [grip.x + 20.0, canvas.right() - 1.0] {
+        h.hover_at(egui::pos2(x, grip.y));
+        h.run();
+    }
+    let back = egui::pos2(canvas.left() + 15.0, grip.y);
+    h.hover_at(back);
+    h.run();
+    let end = back + egui::vec2(30.0, 0.0);
+    h.hover_at(end);
+    h.run();
+    button(&h, end, false);
+    h.run();
+    let expected = world_x(&h, canvas.right() - 1.0 + 30.0) - world_x(&h, grip.x);
+    let moved = at(&h, a).x - was;
+    assert!((moved - expected).abs() < 1.0, "{moved} vs {expected}");
+    assert!(!h.state().tool.is_busy(), "the drag ended");
+}
+
+/// Round again and again: three times to the left, then four to the right, with a mouse that
+/// has always moved on from where the cursor was put by the time it is read (as a real one
+/// has); then out of the window at the left, past the rail, and back in at the right.
+#[test]
+fn g_goes_round_again_and_again_left_then_right() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let (l, a, _) = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    view(&mut h, v(-30.0, -30.0), v(90.0, 60.0));
+    h.state_mut().drawing.editor.selection = [l].into();
+    let canvas = h.state().drawing.view.canvas_rect;
+    let y = screen(&h, v(5.0, 0.0)).y;
+    let from = egui::pos2(canvas.center().x, y);
+    h.hover_at(from);
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    assert!(h.state().tool.is_modal());
+    let per_point = {
+        let map = screen_map(&h);
+        map.to_world(egui::pos2(1.0, y)).x - map.to_world(egui::pos2(0.0, y)).x
+    };
+    let was = at(&h, a).x;
+    // Where the real cursor is, and how far the mouse has gone in all.
+    let mut real = from.x;
+    let mut gone = 0.0_f32;
+    let check = |h: &Harness<'_, DriftApp>, gone: f32, what: &str| {
+        let moved = at(h, a).x - was;
+        let expected = f64::from(gone) * per_point;
+        assert!(
+            (moved - expected).abs() < 0.5,
+            "{what}: {moved} vs {expected}"
+        );
+        assert!(h.state().tool.is_modal(), "{what}: still moving");
+    };
+    for (dir, rounds) in [(-1.0_f32, 3), (1.0, 4)] {
+        for round in 0..rounds {
+            let what = format!("{} round {round}", if dir < 0.0 { "left" } else { "right" });
+            let edge = if dir < 0.0 {
+                canvas.left() + 1.0
+            } else {
+                canvas.right() - 1.0
+            };
+            gone += edge - real;
+            h.hover_at(egui::pos2(edge, y));
+            h.run();
+            check(&h, gone, &format!("{what}, at the edge"));
+            // Put back at the other side (15 points in), and already 25 on from there.
+            let put = if dir < 0.0 {
+                canvas.right() - 15.0
+            } else {
+                canvas.left() + 15.0
+            };
+            real = put + dir * 25.0;
+            gone += dir * 25.0;
+            h.hover_at(egui::pos2(real, y));
+            h.run();
+            check(&h, gone, &format!("{what}, put back"));
+        }
+    }
+    // A quick move left from near the rail: seen once more, then out of the window.
+    let near = canvas.left() + 60.0;
+    gone += near - real;
+    h.hover_at(egui::pos2(near, y));
+    h.run();
+    let last = canvas.left() + 20.0;
+    gone += last - near;
+    h.event(Event::PointerMoved(egui::pos2(last, y)));
+    h.event(Event::PointerGone);
+    h.run();
+    check(&h, gone, "out of the window");
+    h.run();
+    check(&h, gone, "held while it is out");
+    // Brought back in at the right, and 30 on to the left.
+    gone -= 30.0;
+    h.hover_at(egui::pos2(canvas.right() - 15.0 - 30.0, y));
+    h.run();
+    check(&h, gone, "back in at the right");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!((at(&h, a).x - was).abs() < 1e-9, "Esc puts it back");
+}

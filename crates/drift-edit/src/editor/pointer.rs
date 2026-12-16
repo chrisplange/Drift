@@ -66,6 +66,8 @@ pub struct Pointer {
     pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The lines guides extend, and the one each is (if it can take a relation).
     pub lines: [Option<crate::guides::LineSource>; crate::guides::MOST_LINES],
+    /// The guide goes to where it crosses the curve snapped to (not along it).
+    pub crosses_curve: bool,
     /// The last frame's guide, which holds a little past its reach.
     pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
@@ -104,6 +106,7 @@ impl Pointer {
             guide: None,
             sources: [None; crate::guides::MOST + 2],
             held: None,
+            crosses_curve: false,
             lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
             held_objects: [None; 2],
@@ -193,6 +196,26 @@ impl Pointer {
     /// a point is only placed on it.
     pub fn merge_point(&self) -> Option<EntityId> {
         self.snapped_point().filter(|_| self.merge)
+    }
+
+    /// Two things meet where the pointer goes, curves or guides: the canvas marks it.
+    pub fn at_intersection(&self) -> bool {
+        if self.on_crossing() || self.crosses_curve {
+            return true;
+        }
+        // (A guide's second start can also be what an axis lock or the grid said: only a point
+        // or line marked is a guide of its own.)
+        let marked = |q: DVec2| {
+            self.sources.contains(&Some(q))
+                || self.lines.iter().flatten().any(|l| l.a == q || l.b == q)
+        };
+        self.exact_snap().is_none()
+            && self.guide.is_some_and(|g| match g.from {
+                [Some(a), Some(b)] => {
+                    marked(b) && (g.kind != GuideKind::Aligned || marked(a)) && a != b
+                }
+                _ => false,
+            })
     }
 
     /// The pointer snapped to where two curves cross.

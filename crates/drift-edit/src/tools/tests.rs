@@ -9951,3 +9951,39 @@ fn a_move_lands_on_a_line_extended() {
         "{at:?}"
     );
 }
+
+/// Every way two things meet is marked as an intersection, and nothing else is.
+#[test]
+fn intersections_are_marked_however_they_come_about() {
+    // Two lines crossing at (15, 15), one pointing on past (20, 20), and a level one.
+    let (mut ed, ids) = loose_lines(&[
+        (v(0.0, 0.0), v(20.0, 20.0)),
+        (v(5.0, 25.0), v(20.0, 10.0)),
+        (v(90.0, 10.0), v(70.0, 20.0)),
+        (v(0.0, 60.0), v(90.0, 60.0)),
+    ]);
+    let mut tool = LineTool::default();
+    let at = |tool: &LineTool, ed: &Editor, at, lines: &[EntityId]| {
+        beside_lines(ed, tool, at, lines).at_intersection()
+    };
+    assert!(at(&tool, &ed, v(15.1, 15.1), &[]), "two lines");
+    let meet = v(110.0 / 3.0, 110.0 / 3.0);
+    let pair = [ids[0], ids[2]];
+    assert!(at(&tool, &ed, meet + v(0.2, 0.0), &pair), "two extended");
+    assert!(at(&tool, &ed, v(60.1, 60.1), &pair), "one, and a line");
+    assert!(!at(&tool, &ed, v(50.1, 50.0), &pair), "along one");
+    assert!(!at(&tool, &ed, v(7.0, 7.1), &pair), "along a line");
+    assert!(!at(&tool, &ed, v(20.0, 20.1), &pair), "an end");
+    let both = [v(120.0, 80.0), v(130.0, 90.0)];
+    let p = guided(&ed, &tool, v(120.1, 90.1), &both, None, None);
+    assert!(p.at_intersection(), "two points' guides");
+    let p = guided(&ed, &tool, v(120.1, 100.0), &both, None, None);
+    assert!(!p.at_intersection(), "one's alone");
+    // A level line: where it meets one, not along one it lies on.
+    click(&mut ed, &mut tool, v(-30.0, 60.0));
+    assert!(!at(&tool, &ed, v(40.0, 60.1), &[]), "along the level line");
+    tool.finish();
+    click(&mut ed, &mut tool, v(-30.0, 12.0));
+    assert!(at(&tool, &ed, v(12.1, 12.1), &[]), "level onto a line");
+    assert!(!at(&tool, &ed, v(-10.0, 12.1), &[]), "only level");
+}

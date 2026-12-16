@@ -31,12 +31,12 @@ const OBJECTS_TIP: &str = "What you move or place lines up its edges and middle 
 
 impl SmartGuides {
     /// Guides from points and lines rested on.
-    pub fn from_points(self) -> bool {
+    pub fn points_on(self) -> bool {
         self.on && self.points
     }
 
     /// Guides from the objects near a move.
-    pub fn from_objects(self) -> bool {
+    pub fn objects_on(self) -> bool {
         self.on && self.objects
     }
 }

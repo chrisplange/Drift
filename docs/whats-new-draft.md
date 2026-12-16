@@ -15,10 +15,11 @@ and Beta 2.0.1 open each other's drawings.
 - **Rest on a line, and X and Y follow it.** During a move (G or a drag), rest the pointer on a
   straight line: small axes turned to match it ride on what is moving. X goes along the line,
   Y square to it, and a typed distance goes exactly that far. Without a lock, the typed boxes
-  are **Along** and **Across**. Press the key again for the page's axis, then again to let go.
+  are **Along** and **Across**. Press the key again for the global axis, then again to let go.
 - **Set as coordinate base.** For several moves the same way, pick a line, a wall or a block
-  copy and press Shift+B (or Shift+right-click it, or use the canvas or Object menu). Moves
-  follow it until you click **Base at …°** in the status bar or clear it. A turned block copy
+  copy and press Shift+B (or use the canvas or Object menu); Shift+right-click sets it to what is
+  under the pointer. A ring and dot mark where its axes meet. Moves follow it until you click
+  **Base at …°** in the status bar or clear it, which goes back to global coordinates. A turned block copy
   gives its own turn, so a turned chair can slide along its own side. It lasts for the session
   and isn't saved in the drawing.
 - **New preference, off by default:** Preferences → Editing → Show where a move, rotate or scale
@@ -26,7 +27,7 @@ and Beta 2.0.1 open each other's drawings.
 - **Changed:** Shift+right-click with the Select tool sets or clears the coordinate base instead
   of opening the menu. Preferences → Input turns that off.
 
-<!-- PRs: #732 #733 #735 -->
+<!-- PRs: #732 #733 #735 #736 -->
 
 # What's new in Beta 2.0
 

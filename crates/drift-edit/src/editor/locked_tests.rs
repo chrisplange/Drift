@@ -394,3 +394,118 @@ fn a_fix_of_the_checkers_does_not_move_a_locked_end() {
         assert_eq!(ed.doc.shape(l[0]).map(|s| s.bounds().max.x), Some(end));
     }
 }
+
+/// Calibrating an import scales what it brought on locked layers with the rest, as importing
+/// put it there, and an option's saved sketch comes back whole: neither is an edit of locked
+/// geometry (PR #726's second review).
+#[test]
+fn an_import_calibrated_and_an_option_applied_change_locked_geometry() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let locked = line(&mut ed.doc, v(0.0, 0.0), v(10.0, 0.0));
+    let open = line(&mut ed.doc, v(0.0, 5.0), v(10.0, 5.0));
+    lock(&mut ed.doc, &[locked[0]]);
+    assert!(ed.commit_import("Import"));
+    let option = ed.save_option("Small", true);
+    ed.last_import = Some(crate::underlays::Imported {
+        entities: vec![locked[0], open[0]],
+        ..Default::default()
+    });
+    let k = ed
+        .calibrate_import(v(0.0, 0.0), v(10.0, 0.0), 1000.0)
+        .unwrap();
+    assert_eq!(k, 100.0);
+    assert_eq!(places(&ed, locked)[1], v(1000.0, 0.0));
+    assert_eq!(places(&ed, open)[1], v(1000.0, 500.0));
+    ed.apply_variant(option).unwrap();
+    assert_eq!(places(&ed, locked)[1], v(10.0, 0.0));
+}
+
+/// A fillet that would use up a whole locked side is refused, as one that shortens it is.
+#[test]
+fn a_fillet_does_not_use_up_a_locked_side() {
+    for is_locked in [true, false] {
+        let mut doc = Document::new();
+        let l = line(&mut doc, v(0.0, 0.0), v(10.0, 0.0));
+        let far = doc.add_point(v(10.0, 60.0));
+        doc.add_line(l[2], far).unwrap();
+        if is_locked {
+            lock(&mut doc, &[l[0]]);
+        }
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        assert_eq!(ed.fillet(l[2], 10.0).is_err(), is_locked);
+        assert_eq!(ed.doc.contains(l[0]), is_locked);
+    }
+}
+
+/// A wall made again thicker would take along a locked line drawn from its corner: undone.
+#[test]
+fn a_wall_does_not_take_a_locked_line_with_its_corner() {
+    for is_locked in [true, false] {
+        let mut doc = Document::new();
+        let [centre, ..] = line(&mut doc, v(0.0, 0.0), v(100.0, 0.0));
+        let path = doc
+            .add_path(drift_core::Path {
+                curves: vec![centre],
+                closed: false,
+            })
+            .unwrap();
+        let wall = doc
+            .add_wall(drift_core::Wall::new(path, 10.0, LayerId::DEFAULT))
+            .unwrap();
+        drift_geom::walls::regenerate(&mut doc);
+        let corner = doc
+            .iter()
+            .find(|(id, e)| {
+                matches!(e.kind, drift_core::EntityKind::Point(p) if p == v(100.0, 5.0))
+                    && doc.generated_entities().contains(id)
+            })
+            .map(|(id, _)| id)
+            .unwrap();
+        let far = doc.add_point(v(150.0, 60.0));
+        let drawn = doc.add_line(corner, far).unwrap();
+        if is_locked {
+            lock(&mut doc, &[drawn]);
+        }
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let before = ed.doc.shape(drawn);
+        let _ = ed.set_wall_thickness(&[wall], "20 mm");
+        assert_eq!(ed.doc.shape(drawn) == before, is_locked);
+        let t = ed.doc.wall(wall).unwrap().thickness;
+        assert_eq!(t, if is_locked { 10.0 } else { 20.0 });
+        // (The edit after finds the walls as they are.)
+        ed.doc.begin();
+        ed.doc.add_point(v(-50.0, -50.0));
+        assert!(ed.commit("Point"));
+        assert_eq!(ed.doc.shape(drawn) == before, is_locked);
+    }
+}
+
+/// Moving geometry and locking its layer in one step is the user's to do; and far from the
+/// origin a small change is still one.
+#[test]
+fn what_counts_as_locked_and_as_changed() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let l = line(&mut ed.doc, v(0.0, 0.0), v(10.0, 0.0));
+    let layer = ed.doc.add_layer(Layer::new("L"));
+    ed.doc.set_entity_layer(l[0], layer).unwrap();
+    assert!(ed.commit("Line"));
+    ed.doc.begin();
+    ed.doc.set_point(l[2], v(20.0, 0.0)).unwrap();
+    let mut locked = ed.doc.layer(layer).unwrap().clone();
+    locked.locked = true;
+    ed.doc.set_layer(layer, locked);
+    assert!(ed.commit("Move and lock"));
+    let mut doc = Document::new();
+    let far = line(&mut doc, v(1e8, 0.0), v(1e8, 10.0));
+    lock(&mut doc, &[far[0]]);
+    let mut ed = Editor::new(doc);
+    ed.doc.begin();
+    ed.doc.set_point(far[2], v(1e8 + 0.05, 10.0)).unwrap();
+    assert!(!ed.commit("Move"));
+}

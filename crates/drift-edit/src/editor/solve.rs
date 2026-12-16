@@ -618,17 +618,6 @@ impl Editor {
             self.sync();
             return false;
         }
-        // Whatever the edit, it doesn't move what is on a locked layer: a fillet resized, a
-        // corner rounded or points welded take a locked line's end with them, which the solve
-        // above has no way to know (it pins locked geometry where it finds it).
-        if !self.importing && self.doc.locked_moved_in_transaction().is_some() {
-            self.doc.rollback();
-            self.out.notice = Some(format!(
-                "{label} undone: it would change geometry on a locked layer"
-            ));
-            self.sync();
-            return false;
-        }
         self.refresh_driven();
         // (Before adopting: a copy made in a block edit joins it as curves.)
         self.explode_copies_in_block_edit();
@@ -642,6 +631,18 @@ impl Editor {
         // (After the walls: an offset's source may be a wall's face.)
         self.follow_offsets();
         self.follow_paths();
+        // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
+        // corner rounded or points welded take a locked line's end with them, which the solve
+        // above has no way to know (it pins locked geometry where it finds it), and so does a
+        // wall made again under a line drawn from its corner.
+        if !self.importing && self.doc.locked_moved_in_transaction().is_some() {
+            self.doc.rollback();
+            self.out.notice = Some(format!(
+                "{label} undone: it would change geometry on a locked layer"
+            ));
+            self.sync();
+            return false;
+        }
         // On a big drawing the edit is done before the areas its fills follow are found:
         // they are found on a thread, and the fills then follow in this edit's step.
         if self.defer_follow() {
@@ -999,7 +1000,9 @@ impl Editor {
             Constraint::VerticalDistance { value, .. } => d.y - value,
             _ => return false,
         };
-        off.abs() <= drift_core::tolerance::same(p.abs().max(q.abs()).max_element())
+        // (As near as the points can be told where they are.)
+        let far = p.abs().max(q.abs()).max_element();
+        drift_core::tolerance::one_place(far + off, far)
     }
 
     /// Whether the drawing is big enough that its areas are found off the edit path: as

@@ -385,12 +385,21 @@ impl Document {
     /// Something on a locked layer the open transaction moved, resized or reshaped, if any.
     /// What walls, openings and offsets make doesn't count (it follows what it is made from),
     /// nor does what was added, deleted or put on the layer in the transaction, nor a curve
-    /// turned end for end.
+    /// turned end for end. Nor does anything on a layer the transaction locked or unlocked,
+    /// or in one that restored a saved state of the drawing.
     pub fn locked_moved_in_transaction(&self) -> Option<EntityId> {
         let journal = self.journal.as_ref()?;
-        if !self.layers.values().any(|l| l.locked) {
+        if self.restored || !self.layers.values().any(|l| l.locked) {
             return None;
         }
+        let locked = |id: LayerId| {
+            self.layers.get(&id).is_some_and(|l| l.locked)
+                && match journal.get(&Key::Layer(id)) {
+                    Some(Some(Record::Layer(was))) => was.locked,
+                    Some(_) => false,
+                    None => true,
+                }
+        };
         let touched = |id: EntityId| journal.contains_key(&Key::Entity(id));
         let now = |id: EntityId| self.entities.get(&id).copied();
         let before = |id: EntityId| {
@@ -419,13 +428,13 @@ impl Document {
         };
         let same = |a: &[DVec2], b: &[DVec2]| {
             let near = |(p, q): (&DVec2, &DVec2)| {
-                p.distance(*q) <= crate::tolerance::same(p.abs().max_element())
+                crate::tolerance::one_place(p.x, q.x) && crate::tolerance::one_place(p.y, q.y)
             };
             a.len() == b.len()
                 && (a.iter().zip(b).all(near) || a.iter().zip(b.iter().rev()).all(near))
         };
         let mut moved = self.entities.iter().filter(|(id, e)| {
-            self.layers.get(&e.layer).is_some_and(|l| l.locked)
+            locked(e.layer)
                 && (touched(**id) || e.kind.points().any(touched))
                 && before(**id).is_some_and(|was| {
                     was.layer == e.layer && !same(&shape(&was, &before), &shape(e, &now))

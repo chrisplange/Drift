@@ -57,6 +57,7 @@ does the last command or tool again, as in AutoCAD.
 | F2 | **Rename block or group…** | Rename the picked group, or the block of the picked copies |
 | Alt+T | **Change type…** | Pick another of the block's types for the picked copies |
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
+| Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. By its key: whatever is under the pointer |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
@@ -187,6 +188,7 @@ With no key (use the Annotate menu or the command palette): **Section mark**, **
 | Enter or Space | With nothing in hand: the last command or tool again |
 | Esc | Cancel the operation (a copy just made with Shift+D or Paste is removed), finish editing a block or group, or clear the selection; with a dialog or window open, close it (and nothing else) |
 | Right-click | In a drawing tool, finish (as Enter does); while placing a block, end the placement; in Select, the canvas menu; in a move or rotate, cancel |
+| Shift+right-click | In Select, set the coordinate base to the straight line, wall or block copy there (on it again, or on nothing: clear it); Preferences → Input turns this off |
 
 ## Dimensions
 

@@ -90,6 +90,9 @@ pub(super) struct Grab {
     pub(super) lock: Option<Lock>,
     /// Along the line rested on last during the move, and square to it: X and Y follow them.
     pub(super) line_axes: Option<[DVec2; 2]>,
+    /// Those X and Y follow with no line rested on, as when the move began (what moves may be
+    /// what they come from).
+    base_axes: Option<[DVec2; 2]>,
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
     pub(super) applied: DVec2,
@@ -142,6 +145,7 @@ impl Grab {
             picking_base: false,
             lock: None,
             line_axes: None,
+            base_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
             slides: Vec::new(),
@@ -222,13 +226,18 @@ impl Grab {
     fn follow_line(&mut self, p: &Pointer) {
         if !p.alt && !any_typed(self.typed) {
             let last = p.lines.iter().flatten().last();
-            self.line_axes = last.and_then(local_axes::along_line);
+            self.line_axes = last.and_then(local_axes::along_line).or(self.base_axes);
         }
     }
 
     /// What X and Y do, for the hint.
     fn lock_hint(&self) -> &'static str {
+        let base = self.base_axes.is_some();
         match self.lock {
+            Some(l) if base && Some(l.axes) == self.base_axes => match l.axis {
+                Axis::X => "X locked along the base",
+                Axis::Y => "Y locked square to the base",
+            },
             Some(l) if l.is_local() => match l.axis {
                 Axis::X => "X locked along the line",
                 Axis::Y => "Y locked square to the line",
@@ -237,6 +246,9 @@ impl Grab {
                 Axis::X => "X locked",
                 Axis::Y => "Y locked",
             },
+            None if base && self.line_axes == self.base_axes => {
+                "X: along the base · Y: square to it"
+            }
             None if self.line_axes.is_some() => "X: along the line · Y: square to it",
             None => "X / Y: lock",
         }
@@ -540,6 +552,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// The directions X and Y follow in the moves to come, unless a line is rested on.
+    base_axes: Option<[DVec2; 2]>,
     /// What moves, turns or scales, as drawn when that began.
     outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
@@ -595,6 +609,10 @@ impl SelectTool {
             && let Some((ids, instances)) = self.transformed()
         {
             self.outline = Some(outline_of(ed, ids, instances));
+            if let Some(grab) = &mut self.grab {
+                grab.base_axes = self.base_axes;
+                grab.line_axes = grab.line_axes.or(self.base_axes);
+            }
         }
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
             let moving = match (&self.grab, &self.spin) {
@@ -1014,10 +1032,16 @@ impl Tool for SelectTool {
         axes.unwrap_or(local_axes::PAGE)
     }
 
+    fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {
+        self.base_axes = axes;
+    }
+
     fn local_axes(&self) -> Option<DVec2> {
         let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
-        let local = grab.line_axes.is_some() || grab.lock.is_some_and(|l| l.is_local());
-        local.then_some(grab.base + grab.applied)
+        // (The coordinate base's are drawn on it.)
+        let locked = grab.lock.filter(Lock::is_local).map(|l| l.axes);
+        let axes = locked.or(grab.line_axes);
+        (axes.is_some() && axes != grab.base_axes).then_some(grab.base + grab.applied)
     }
 
     fn began_at(&self) -> &[Shape] {

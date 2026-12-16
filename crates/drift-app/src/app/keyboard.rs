@@ -381,6 +381,8 @@ impl DriftApp {
             }
             match spec.command {
                 Command::Tool(kind) => self.tool_key(ctx, kind),
+                // (By its key, what is under the pointer; from a menu, what is picked.)
+                Command::CoordinateBase => self.set_base_at_pointer(ctx.input(|i| i.time)),
                 command => self.run_command(ctx, command),
             }
             let stop = match phase {

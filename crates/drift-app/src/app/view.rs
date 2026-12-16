@@ -1838,6 +1838,12 @@ impl DriftApp {
         // With the select tool, right-click opens a menu for what's under the pointer (picking
         // it first, as in Illustrator) or for the view.
         let menu_tool = self.tool.kind() == ToolKind::Select && !self.tool.is_busy();
+        // Shift+right-click sets the coordinate base there (Blender's places its 3D cursor).
+        let (shift, now) = response.ctx.input(|i| (i.modifiers.shift_only(), i.time));
+        if menu_tool && self.shift_click_base && shift && response.secondary_clicked() {
+            self.set_base_at_pointer(now);
+            return;
+        }
         if menu_tool
             && response.secondary_clicked()
             && let Some(h) = self.drawing.editor.hovered
@@ -2677,7 +2683,19 @@ impl DriftApp {
         // the lit line and the guides, which run the same way from the same place.
         if let Some(at) = self.tool.local_axes() {
             let locked = self.tool.axis_lock().map(|(_, axis)| axis);
-            overlay::local_axes(painter, map, at, self.tool.axis_dirs(), locked);
+            overlay::local_axes(painter, map, at, self.tool.axis_dirs(), Ok(locked));
+        }
+        // The coordinate base's stay on what was picked for it, dim while X and Y don't follow
+        // it: with a drawing tool in hand, or a move following a line rested on or the page.
+        if let Some(base) = self.drawing.coordinate_base
+            && let (Some(at), Some(dirs)) = (base.at(ed), base.axes(ed))
+        {
+            let lock = self.tool.axis_lock().map(|(_, axis)| axis);
+            let page = lock.is_some() && self.tool.axis_dirs() == drift_edit::tools::PAGE;
+            let followed =
+                self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none() && !page;
+            let look = if followed { Ok(lock) } else { Err(()) };
+            overlay::local_axes(painter, map, at, dirs, look);
         }
     }
 

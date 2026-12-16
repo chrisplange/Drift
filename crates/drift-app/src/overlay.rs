@@ -369,18 +369,20 @@ pub fn axis_line(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dir: DVec2
 const LOCAL_AXIS: f32 = 40.0;
 
 /// A line's axes at `at`, where X and Y go: a short arm each way a positive distance goes, with
-/// its letter. With one `locked`, the other is dim.
+/// its letter. `look` is the one locked, if any, the other then dim; or, both dim, that nothing
+/// follows them now.
 pub fn local_axes(
     painter: &egui::Painter,
     map: &ScreenMap,
     at: DVec2,
     dirs: [DVec2; 2],
-    locked: Option<Axis>,
+    look: Result<Option<Axis>, ()>,
 ) {
+    let locked = look.ok().flatten();
     let c = map.to_screen(at);
     for (slot, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
         let (dir, name) = (dirs[slot], ["X", "Y"][slot]);
-        let lit = locked.is_none_or(|l| l == axis);
+        let lit = look.is_ok_and(|locked| locked.is_none_or(|l| l == axis));
         let color = AXES[slot].gamma_multiply(if lit { 1.0 } else { 0.35 });
         let width = if locked == Some(axis) { 3.0 } else { 2.0 };
         let way = vec2(dir.x as f32, -dir.y as f32);

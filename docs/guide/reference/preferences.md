@@ -43,6 +43,10 @@ of the system cursor (whose size and weight can't be set).
 zooms), **Zoom** (scrolling always zooms) or **Pan** (scrolling always pans; Ctrl+scroll
 zooms). The middle mouse button drags the view either way.
 
+**Shift+right-click sets the coordinate base** (on): with the Select tool, it makes moves follow
+the straight line, wall or block copy there, and on empty canvas goes back to the page. Off, it
+opens the menu, as a right-click does. Shift+B does the same either way.
+
 ## While drawing
 
 | Setting | What it does |

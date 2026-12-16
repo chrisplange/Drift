@@ -503,6 +503,51 @@ impl DriftApp {
         self.command_item_in(ui, command, false)
     }
 
+    /// Where X and Y go in moves, if the coordinate base is still there.
+    pub(crate) fn base_axes(&self) -> Option<[DVec2; 2]> {
+        let ed = &self.drawing.editor;
+        self.drawing.coordinate_base.and_then(|d| d.axes(ed))
+    }
+
+    /// What would be set as the coordinate base: the picked thing, unless it is already (it is
+    /// then cleared).
+    pub(crate) fn base_to_set(&self) -> Option<drift_edit::tools::CoordinateBase> {
+        let picked = drift_edit::tools::CoordinateBase::picked(&self.drawing.editor);
+        picked.filter(|d| self.drawing.coordinate_base != Some(*d))
+    }
+
+    /// Set as coordinate base: moves follow the picked line or block copy, or the page again.
+    pub(crate) fn set_coordinate_base(&mut self, now: f64) {
+        self.set_base(self.base_to_set(), now);
+    }
+
+    /// The same for what is under the pointer, whatever is picked (its key, and Shift+right-click
+    /// on the canvas). On nothing with a direction, or on the base itself: cleared.
+    pub(crate) fn set_base_at_pointer(&mut self, now: f64) {
+        let there = drift_edit::tools::CoordinateBase::under_pointer(&self.drawing.editor);
+        if there.is_none() && self.drawing.coordinate_base.is_none() {
+            let text =
+                "Point at a straight line, a wall or a block copy to set the coordinate base";
+            self.set_status(text.to_owned(), false, now);
+            return;
+        }
+        let to = there.filter(|d| self.drawing.coordinate_base != Some(*d));
+        self.set_base(to, now);
+    }
+
+    fn set_base(&mut self, to: Option<drift_edit::tools::CoordinateBase>, now: f64) {
+        let axes = to.and_then(|d| d.axes(&self.drawing.editor));
+        // (Level, it is the page's X.)
+        let level = axes == Some(drift_edit::tools::PAGE);
+        self.drawing.coordinate_base = to.filter(|_| !level);
+        let text = match to {
+            Some(_) if level => "That is level already: X and Y follow the page",
+            Some(_) => "Coordinate base set: X goes along it, Y square to it",
+            None => "Coordinate base cleared: X and Y follow the page",
+        };
+        self.set_status(text.to_owned(), false, now);
+    }
+
     /// [`Self::command_item`] in a menu of switches: a plain command is set in by a check
     /// mark's room too, so every row starts at one edge.
     fn checked_menu_item(&mut self, ui: &mut egui::Ui, command: Command) -> bool {
@@ -1058,6 +1103,8 @@ impl DriftApp {
                     Some(C::Explode),
                     Some(C::ExplodeToGroup),
                     Some(C::PurgeBlocks),
+                    None,
+                    Some(C::CoordinateBase),
                     None,
                 ],
             );
@@ -2281,6 +2328,18 @@ impl DriftApp {
                              them and leaves those underneath.",
                         ) {
                             self.select_overlapping(_now);
+                        }
+                    }
+                    // Moves follow the coordinate base until this is clicked.
+                    if let Some([x, _]) = self.base_axes() {
+                        let angle = x.to_angle().to_degrees();
+                        let units = self.drawing.editor.doc.units();
+                        let text = format!("Base at {}", units.format_angle(angle));
+                        let color = ui.visuals().weak_text_color();
+                        let hover = "Coordinate base: moves go along it with X and square to \
+                                     it with Y. Click to clear it and follow the page";
+                        if pill_button(ui, "coordinate_base", &text, color, hover) {
+                            self.drawing.coordinate_base = None;
                         }
                     }
                     // Dimensions or relations switched off for now: say so, and show them

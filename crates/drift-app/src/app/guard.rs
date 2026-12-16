@@ -20,7 +20,12 @@ impl DriftApp {
         f: impl FnOnce(&mut dyn Tool, &mut Editor) -> T,
     ) -> Option<T> {
         let what = Self::tool_name(self.tool.kind());
-        self.guarded(&what, |app| f(app.tool.as_mut(), &mut app.drawing.editor))
+        self.guarded(&what, |app| {
+            let ed = &mut app.drawing.editor;
+            let kept = app.drawing.coordinate_base.and_then(|d| d.axes(ed));
+            app.tool.set_base_axes(kept);
+            f(app.tool.as_mut(), ed)
+        })
     }
 
     /// Hand `input` to the tool in hand, guarded.

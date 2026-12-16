@@ -160,6 +160,8 @@ const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
 /// Preferences → Editing → Show where a move, rotate or scale began ("1" or "0").
 const KEY_SHOW_BEGAN: &str = "drift.show_began";
+/// Preferences → Input → Shift+right-click sets the coordinate base ("1" or "0").
+const KEY_SHIFT_CLICK_BASE: &str = "drift.shift_click_base";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
 /// (empty: 1/16" or 1 mm) (#693).
 const KEY_NUDGE: &str = "drift.nudge";
@@ -356,6 +358,8 @@ struct Drawing {
     typing: Option<Typing>,
     /// The points smart guides start from.
     guide_sources: drift_edit::guides::GuideSources,
+    /// What moves follow (Set as coordinate base), for this session; none: the page.
+    coordinate_base: Option<drift_edit::tools::CoordinateBase>,
     /// The Parameters tab's state.
     params: parameters::ParamUi,
     /// Layer names being edited in the Layers tab.
@@ -701,6 +705,8 @@ pub struct DriftApp {
     g_base_point: bool,
     /// Preferences → Editing → Show where a move, rotate or scale began: a faint outline.
     show_began: bool,
+    /// Preferences → Input → Shift+right-click sets the coordinate base.
+    shift_click_base: bool,
     /// Preferences → Editing → Arrow keys nudge by: a set distance or the grid step (#693).
     nudge: app::nudge::Nudge,
     /// The set nudge distance as typed, with its units (empty: the drawing's default).
@@ -962,6 +968,7 @@ impl DriftApp {
             animate_solves: true,
             g_base_point: false,
             show_began: false,
+            shift_click_base: true,
             nudge: Default::default(),
             nudge_text: String::new(),
             solve_motion: Default::default(),
@@ -1563,6 +1570,9 @@ impl DriftApp {
         if let Some(on) = storage.get_string(KEY_SHOW_BEGAN) {
             self.show_began = on == "1";
         }
+        if let Some(on) = storage.get_string(KEY_SHIFT_CLICK_BASE) {
+            self.shift_click_base = on != "0";
+        }
         if let Some(nudge) = storage.get_string(KEY_NUDGE) {
             self.set_nudge_pref(&nudge);
         }
@@ -1580,6 +1590,10 @@ impl DriftApp {
         storage.set_string(
             KEY_SHOW_BEGAN,
             if self.show_began { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            KEY_SHIFT_CLICK_BASE,
+            if self.shift_click_base { "1" } else { "0" }.into(),
         );
         storage.set_string(KEY_NUDGE, self.nudge_pref());
     }

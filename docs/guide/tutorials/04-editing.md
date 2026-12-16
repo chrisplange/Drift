@@ -144,7 +144,20 @@ as well, with X or Y locked.
 To keep a faint outline where things started while you move, rotate or scale them, turn on
 **Preferences → Editing → Show where a move, rotate or scale began**.
 
-Rest on another line to follow that one instead. The axes last for that move only, and nothing ties what moved to the line. With smart guides
+Rest on another line to follow that one instead.
+
+For several moves the same way, set a coordinate base. Pick a straight line, a wall or a block
+copy, then right-click it and choose **Set as coordinate base** (also in the **Object** menu).
+Quicker, point at it and press Shift+B, or Shift+right-click it: what you have picked stays
+picked. The same on empty canvas clears the base. (**Preferences → Input** turns the click off.)
+Moves then follow it with nothing to rest on, until you click **Base at 36.87°** in the status
+bar, or choose **Clear coordinate base**. Its axes stay on what you picked, and dim while X and
+Y follow something else. A block copy gives its own turn, so a turned chair can slide along its
+own side: pick it, **Set as coordinate base**, G, X. Resting on another line still wins for that
+one move. It isn't saved with the drawing, and the arrow keys and drawing tools keep to the
+page.
+
+Rested on, the axes last for that move only, and nothing ties what moved to the line. With smart guides
 off, X and Y always follow the page.
 
 The move starts from the point of the selection nearest the pointer: an end, a middle or, with

@@ -133,7 +133,7 @@ impl DriftApp {
         }
         let room = height - 2.0 * f32::from(MARGIN_Y) - FOOT;
         let groups = RAIL.len().saturating_sub(1) as f32;
-        let slots = RAIL.iter().map(|(_, slots)| slots.len()).sum::<usize>() as f32;
+        let slots = RAIL.iter().map(|g| g.slots.len()).sum::<usize>() as f32;
         for gap in [GROUP_GAP, TIGHT_GAP] {
             let tile = ((room - groups * gap) / slots).floor();
             if tile >= SHORT_TILE {
@@ -142,7 +142,7 @@ impl DriftApp {
         }
         let rows = RAIL
             .iter()
-            .map(|(_, slots)| slots.len().div_ceil(2))
+            .map(|g| g.slots.len().div_ceil(2))
             .sum::<usize>() as f32;
         RailLayout {
             names: false,
@@ -206,13 +206,14 @@ impl DriftApp {
     /// in its group, too): no row is left with a hole in it.
     fn rail_tiles(&mut self, ui: &mut egui::Ui, layout: RailLayout, edge: f32) -> Option<Command> {
         let mut picked = None;
-        for (i, (_, slots)) in RAIL.iter().enumerate() {
+        for (i, group) in RAIL.iter().enumerate() {
+            let slots = group.slots;
             if i > 0 {
                 group_line_in(ui, layout.gap);
             }
             if layout.columns == 1 {
                 let place = Place::Tile(egui::vec2(TILE_WIDTH, layout.tile));
-                for slot in *slots {
+                for slot in slots {
                     picked = picked.or(self.rail_place(ui, slot, place, edge));
                 }
             } else {
@@ -239,17 +240,18 @@ impl DriftApp {
     /// rows: first shorter rows and tighter captions, and only when that still doesn't fit,
     /// hairlines for the captions.
     fn rail_rows(&mut self, ui: &mut egui::Ui, room: f32, edge: f32) -> Option<Command> {
-        let rows = RAIL.iter().map(|(_, slots)| slots.len()).sum::<usize>() as f32;
-        let headers = RAIL.iter().filter(|(c, _)| c.is_some()).count() as f32;
+        let rows = RAIL.iter().map(|g| g.slots.len()).sum::<usize>() as f32;
+        let headers = RAIL.iter().filter(|g| g.caption.is_some()).count() as f32;
         let tight = room < rows * ROW + headers * 24.0 + 8.0;
         let short = tight && room < rows * SHORT_ROW + headers * 18.0 + 8.0;
         let mut picked = None;
-        for (i, (category, slots)) in RAIL.iter().enumerate() {
-            if short {
+        for (i, group) in RAIL.iter().enumerate() {
+            if short || group.caption.is_none() {
+                // (Too short for captions: the hairlines closer too, as the slim rail's.)
                 if i > 0 {
-                    group_line(ui);
+                    group_line_in(ui, if short { TIGHT_GAP } else { GROUP_GAP });
                 }
-            } else if let Some(c) = category {
+            } else if let Some(caption) = group.caption {
                 let gap = match (i > 0, tight) {
                     (false, _) => 2.0,
                     (true, false) => 7.0,
@@ -257,13 +259,13 @@ impl DriftApp {
                 };
                 ui.add_space(gap);
                 let color = theme::neutrals(ui.visuals().dark_mode).secondary;
-                theme::caps_header_in(ui, c.label(), color);
+                theme::caps_header_in(ui, caption, color);
                 if !tight {
                     ui.add_space(2.0);
                 }
             }
             let height = if tight { SHORT_ROW } else { ROW };
-            for slot in *slots {
+            for slot in group.slots {
                 picked = picked.or(self.rail_place(ui, slot, Place::Row(height), edge));
             }
         }

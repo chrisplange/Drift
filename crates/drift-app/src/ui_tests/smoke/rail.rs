@@ -1,5 +1,6 @@
-//! The tool rail: every place on it in view without scrolling at 1280 × 800, in a narrow
-//! window and in a short one, as the slim rail of icons and as the list with names; the
+//! The tool rail: every place on it in view without scrolling at 1920 × 1080 (the smallest
+//! screen Drift is laid out for), and in smaller windows in two columns, as the slim rail of
+//! icons and as the list with names; the
 //! order within its groups; the "Show tool names" toggle and that it is kept; a family's
 //! flyout by right-click and by holding the button down, to the right of the rail; the family
 //! then shows the tool picked, by key too; the arcs' order; a place's tooltip beside the
@@ -11,7 +12,7 @@ use crate::commands::{self, Command, RAIL};
 use super::*;
 
 fn harness_at(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
-    harness()?;
+    super::harness()?;
     let mut harness = Harness::builder()
         .with_size([w, h])
         .wgpu_setup(crate::test_gpu::setup())
@@ -19,6 +20,15 @@ fn harness_at(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     harness.run();
     Some(harness)
 }
+
+/// The app at 1920 × 1080, the smallest screen Drift is laid out for.
+fn harness() -> Option<Harness<'static, DriftApp>> {
+    harness_at(1920.0, 1080.0)
+}
+
+/// A window a little short of room for the roomy one-column rail (see
+/// [`smoke_rail_one_column_with_tighter_groups_before_two`]).
+const TIGHT_HEIGHT: f32 = 845.0;
 
 /// The slim rail's width with one column of tiles and with two, and the list's with names.
 const SLIM: f32 = 48.0;
@@ -51,8 +61,8 @@ fn rail_in_view(h: &Harness<'_, DriftApp>, size: &str) -> Vec<egui::Rect> {
     let canvas = h.state().drawing.view.canvas_rect;
     let top = crate::theme::bar::TOP + crate::theme::bar::OPTIONS;
     let mut rects: Vec<egui::Rect> = Vec::new();
-    for (_, slots) in RAIL {
-        for slot in *slots {
+    for group in RAIL {
+        for slot in group.slots {
             let shows = h.state().rail_shows(slot);
             let label = commands::spec(shows).unwrap().title.trim_end_matches('…');
             let rect =
@@ -80,7 +90,8 @@ fn rail_in_view(h: &Harness<'_, DriftApp>, size: &str) -> Vec<egui::Rect> {
     let foot = on_rail(h, "Show tool names").unwrap_or_else(|| panic!("{size}: no toggle"));
     assert!(
         foot.bottom() <= canvas.bottom() + 0.5 && foot.top() >= rects.last().unwrap().bottom(),
-        "{size}: the toggle is out of view or over a place ({foot:?})"
+        "{size}: the toggle is out of view or over a place ({foot:?}, last {:?})",
+        rects.last()
     );
     rects
 }
@@ -88,54 +99,57 @@ fn rail_in_view(h: &Harness<'_, DriftApp>, size: &str) -> Vec<egui::Rect> {
 #[test]
 fn smoke_rail_every_place_in_view() {
     // The slim rail: one column of icon tiles, 48 wide.
-    let Some(mut h) = harness() else { return };
-    h.run();
+    let Some(mut h) = harness_at(1920.0, 1080.0) else {
+        return;
+    };
     assert!(!h.state().rail_names, "the rail starts slim");
     assert_eq!(rail_edge(&h), SLIM);
-    let tiles = rail_in_view(&h, "1280 × 800");
+    let tiles = rail_in_view(&h, "1920 × 1080");
     assert!(
         tiles.iter().all(|r| r.left() == tiles[0].left()
             && r.width() == 36.0
             && (26.0..=30.0).contains(&r.height())),
         "one column of 36-wide tiles, 26 to 30 high: {tiles:?}"
     );
-    save_png("drift_smoke_rail_1280x800.png", &mut h);
+    save_png("drift_smoke_rail_1920x1080.png", &mut h);
     // With names: rows as wide as the list.
     toggle_names(&mut h);
     assert_eq!(rail_edge(&h), NAMES);
-    let rows = rail_in_view(&h, "1280 × 800, names");
+    let rows = rail_in_view(&h, "1920 × 1080, names");
     assert!(rows.iter().all(|r| r.width() > 140.0), "rows: {rows:?}");
-    save_png("drift_smoke_rail_1280x800_names.png", &mut h);
+    save_png("drift_smoke_rail_1920x1080_names.png", &mut h);
 
-    // A narrow window: the same slim column, and the list when asked for.
-    let Some(mut h) = harness_at(720.0, 800.0) else {
+    // Smaller than Drift is laid out for: too short for one column of tiles, so two, all in
+    // view; and the list with names, shorter rows, all in view.
+    let Some(mut h) = harness_at(1280.0, 800.0) else {
         return;
     };
-    h.run();
-    assert_eq!(rail_edge(&h), SLIM);
-    rail_in_view(&h, "720 × 800");
-    save_png("drift_smoke_rail_720x800.png", &mut h);
-    toggle_names(&mut h);
-    assert_eq!(rail_edge(&h), NAMES);
-    rail_in_view(&h, "720 × 800, names");
-
-    // A short one: too short for one column of tiles, so two, all in view.
-    let Some(mut h) = harness_at(1280.0, 700.0) else {
-        return;
-    };
-    h.run();
     assert_eq!(rail_edge(&h), TWO_COLUMNS);
-    let tiles = rail_in_view(&h, "1280 × 700");
+    let tiles = rail_in_view(&h, "1280 × 800");
     assert!(
         tiles.iter().any(|r| r.left() > tiles[0].left()),
         "two columns: {tiles:?}"
     );
-    save_png("drift_smoke_rail_1280x700.png", &mut h);
-    // With names: shorter rows, still all in view.
+    save_png("drift_smoke_rail_1280x800.png", &mut h);
     toggle_names(&mut h);
     assert_eq!(rail_edge(&h), NAMES);
-    rail_in_view(&h, "1280 × 700, names");
-    save_png("drift_smoke_rail_1280x700_names.png", &mut h);
+    rail_in_view(&h, "1280 × 800, names");
+    save_png("drift_smoke_rail_1280x800_names.png", &mut h);
+
+    // A narrow window: the same, by its height.
+    let Some(h) = harness_at(720.0, 800.0) else {
+        return;
+    };
+    assert_eq!(rail_edge(&h), TWO_COLUMNS);
+    rail_in_view(&h, "720 × 800");
+
+    // A short one: two columns, all in view.
+    let Some(mut h) = harness_at(1280.0, 700.0) else {
+        return;
+    };
+    assert_eq!(rail_edge(&h), TWO_COLUMNS);
+    rail_in_view(&h, "1280 × 700");
+    save_png("drift_smoke_rail_1280x700.png", &mut h);
 }
 
 /// The toggle at the rail's foot shows the tools' names and hides them again; either way the
@@ -578,12 +592,12 @@ fn smoke_rail_walls_in_build() {
 /// tighter gaps between the groups come before a second column.
 #[test]
 fn smoke_rail_one_column_with_tighter_groups_before_two() {
-    let Some(mut h) = harness_at(1280.0, 800.0) else {
+    let Some(mut h) = harness_at(1280.0, TIGHT_HEIGHT) else {
         return;
     };
     h.run();
     assert_eq!(rail_edge(&h), SLIM, "still one column");
-    let tiles = rail_in_view(&h, "1280 × 800");
+    let tiles = rail_in_view(&h, "a little short");
     assert!(
         tiles
             .iter()

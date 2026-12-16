@@ -119,6 +119,9 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
+    /// Geometry relations read as a constant (not part of the content: see
+    /// [`constants`](Self::constants)).
+    constants: Shared<BTreeSet<EntityId>>,
     next_id: u32,
     next_constraint_id: u32,
     /// The open transaction restored a saved state (a whole-sketch option): its curves come
@@ -387,6 +390,7 @@ impl Default for Document {
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
+            constants: BTreeSet::new().into(),
             // Ids start at 1; `e0` and `c0` are not valid ids in `.drift` files.
             next_id: 1,
             next_constraint_id: 1,

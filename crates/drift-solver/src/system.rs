@@ -646,6 +646,25 @@ impl System {
                 }
             }
         };
+        // Where each constant is, by parameter, and (as the relations merge parameters) by the
+        // root of the set it is in. (Looked for among the scope's entities, not the scope among
+        // them: a drag can solve many small parts of a drawing with many guides, #373.)
+        let mut constant: HashMap<usize, f64> = HashMap::new();
+        if !doc.constants().is_empty() {
+            for &(id, entity) in in_scope
+                .iter()
+                .filter(|(id, _)| doc.constants().contains(id))
+            {
+                match entity.kind {
+                    EntityKind::Point(p) => constant.extend([(x(id), p.x), (y(id), p.y)]),
+                    EntityKind::Circle { radius: r, .. } => {
+                        constant.insert(param_index[&Param::Radius(id)], r);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut constant_sets = constant.clone();
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();
         // Points joined by coincident relations, by the root of their x parameter: curves
@@ -671,6 +690,7 @@ impl System {
             let constraint = &constraint;
             let rows_before = rows.len();
             let mut joined = 0;
+            let mut apart = false;
             let mut equalities = Vec::new();
             match *constraint {
                 Constraint::Coincident { a, b } => {
@@ -1159,12 +1179,30 @@ impl System {
                 }
             }
             for (p, q) in &equalities {
+                // Two constants are never made one (one would move to the other): they agree
+                // already, or the relation can't be met.
+                if !constant_sets.is_empty() {
+                    let (p, q) = (uf.find(*p), uf.find(*q));
+                    let at = (constant_sets.get(&p), constant_sets.get(&q));
+                    if let (Some(&a), Some(&b)) = at
+                        && p != q
+                    {
+                        apart |= (a - b).abs() > PINS_AGREE * a.abs().max(1.0);
+                        continue;
+                    }
+                    if let Some(&v) = at.0.or(at.1) {
+                        constant_sets.insert(p.min(q), v);
+                    }
+                }
                 if uf.join(*p, *q) {
                     joined += 1;
                 }
             }
-            // Entirely implied: every equality was already merged and nothing else was added.
-            if !equalities.is_empty() && joined == 0 && rows.len() == rows_before {
+            if apart {
+                conflicts.push(cid);
+            } else if !equalities.is_empty() && joined == 0 && rows.len() == rows_before {
+                // Entirely implied: every equality was already merged and nothing else was
+                // added.
                 redundant.push(cid);
             }
         }
@@ -1416,11 +1454,15 @@ impl System {
             } else if has_held {
                 group.mobility = CARRIED_MOBILITY;
             }
-            let pins: Vec<(f64, ConstraintId)> = group
+            let mut pins: Vec<(f64, ConstraintId)> = group
                 .members
                 .iter()
                 .filter_map(|i| fixed.get(i).copied())
                 .collect();
+            // (A constant's place comes before any pin's: they agree with it or conflict.)
+            if let Some(&v) = group.members.iter().find_map(|i| constant.get(i)) {
+                pins.insert(0, (v, ConstraintId(0)));
+            }
             if let Some(&(v, _)) = pins.first() {
                 group.value = v;
                 group.fixed = true;

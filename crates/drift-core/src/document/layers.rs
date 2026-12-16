@@ -292,6 +292,49 @@ impl Document {
         out
     }
 
+    /// Geometry that relations read as a constant: a solve takes it where it is and never
+    /// moves it, whatever relates to it. The curves named by
+    /// [`set_constants`](Self::set_constants) and the points they use, in id order.
+    ///
+    /// Unlike [`locked_entities`](Self::locked_entities), which a relation that makes two
+    /// coordinates one can still move (the first of the two places wins), a constant outranks
+    /// every other pin, and a relation that would move it is a conflict. And alone it is
+    /// nothing to solve.
+    pub fn constants(&self) -> &BTreeSet<EntityId> {
+        &self.constants
+    }
+
+    /// Make `curves`, and the points they use, the drawing's [`constants`](Self::constants),
+    /// in place of those it had. For what makes geometry from a source (a linked view's
+    /// guides): such geometry follows its source, so a relation to it moves only the other
+    /// side. Not content: it is neither saved nor undone, so whoever makes the geometry names
+    /// it again after an undo.
+    pub fn set_constants(&mut self, curves: impl IntoIterator<Item = EntityId>) {
+        let mut constants = BTreeSet::new();
+        for id in curves {
+            if let Some(e) = self.entities.get(&id) {
+                constants.insert(id);
+                constants.extend(e.kind.points());
+            }
+        }
+        if *self.constants == constants {
+            return;
+        }
+        *self.constants = constants;
+        // (What the solver makes of the drawing changed, so caches of it must be made again.)
+        self.revision += 1;
+        self.structure = super::next_structure();
+        self.make_up = self.structure;
+    }
+
+    /// What no solve moves: the [locked](Self::locked_entities) geometry and the
+    /// [`constants`](Self::constants).
+    pub fn held_entities(&self) -> BTreeSet<EntityId> {
+        let mut held = self.locked_entities();
+        held.extend(self.constants.iter().copied());
+        held
+    }
+
     /// True if the entity's layer is visible.
     pub fn is_visible(&self, id: EntityId) -> bool {
         self.layer_of(id).visible

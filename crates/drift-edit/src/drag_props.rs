@@ -2401,15 +2401,15 @@ fn a_move_held_on_a_line_at_its_tangent_end_lands() {
 }
 
 /// #282, #283: where something pins the part, a move is never carried: a fixed point (or a
-/// fixed x), a locked layer, or geometry generated from the part (an offset) keeps the part
-/// from moving whole, and the drag is what it was without the carry (g7's move, landing off).
+/// fixed x), a locked layer, a constant (a guide), or geometry generated from the part (an
+/// offset) keeps the part from moving whole, and the drag is what it was without the carry (g7's move, landing off).
 /// What pins a part, by name, done to a built sketch.
 type Pin = (&'static str, fn(&mut Built));
 
 #[test]
 fn a_pinned_part_is_never_carried() {
     let sketch = midpoint_at_a_touching_end();
-    let pins: [Pin; 4] = [
+    let pins: [Pin; 5] = [
         ("a fixed x", |b| {
             let point = b.points[3];
             let x = b.ed.doc.point(point).unwrap().x;
@@ -2430,6 +2430,10 @@ fn a_pinned_part_is_never_carried() {
             b.ed.doc.set_layer(layer, l);
             b.ed.doc.set_entity_layer(b.points[3], layer).unwrap();
             b.ed.commit("Lock");
+        }),
+        ("a constant", |b| {
+            let point = b.points[3];
+            b.ed.doc.set_constants([point]);
         }),
         ("an offset", |b| {
             let line = b.curves[1];

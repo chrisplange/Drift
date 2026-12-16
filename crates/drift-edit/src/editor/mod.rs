@@ -16,6 +16,8 @@ mod drag;
 use drag::DragSession;
 #[cfg(test)]
 mod active_tests;
+#[cfg(test)]
+mod constant_tests;
 mod constraints;
 #[cfg(test)]
 mod drag_speed_tests;

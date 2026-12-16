@@ -165,6 +165,13 @@ editor refuses those as redundant, so they come only from files or scripts. Slic
 replaces the locked layer: let a guide line and its two points into the system, pinned in
 `stay`. `refused_on_walls` then admits guides while still refusing offset pieces.
 
+**Slice 1 as built:** `Document::constants` names the guides and their points (`set_constants`;
+slice 2's link records will fill it, so it is neither saved nor undone by itself). A constant
+outranks every other pin. A relation that would make two constants one is a conflict by its own
+id and moves neither; where they agree already it is redundant. Guides alone give a commit
+nothing to solve. What is drawn against them does, as any relation in a drawing does today:
+the solve of only the parts a commit touched is §5.2's `solve_commit_in`, slice 3.
+
 ### 5.2 Commit order
 
 1. Solve as today. Guides are pinned where they were.

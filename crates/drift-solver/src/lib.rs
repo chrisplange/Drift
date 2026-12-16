@@ -1269,9 +1269,10 @@ pub fn needs_solve_with(
 }
 
 /// The entities of `scope` that give it something to solve (see [`needs_solve_with`]): those
-/// in a relation or dimension, pinned on a locked layer, or keeping a shape of their own
-/// unless `moved_whole` says every point of it is moved as one (a move keeps its shape). A
-/// part of the scope ([`connected_parts_with`]) needs solving when it holds one of them.
+/// in a relation or dimension, held (on a locked layer, or a constant), or keeping a shape of
+/// their own unless `moved_whole` says every point of it is moved as one (a move keeps its
+/// shape). A part of the scope ([`connected_parts_with`]) needs solving when it holds one of
+/// them.
 pub fn solve_reasons_with(
     doc: &Document,
     scope: &HashSet<EntityId>,
@@ -1310,7 +1311,7 @@ pub fn solve_reasons_with(
             }),
     );
     out.extend(
-        doc.locked_entities()
+        doc.held_entities()
             .into_iter()
             .filter(|id| scope.contains(id)),
     );
@@ -1319,7 +1320,8 @@ pub fn solve_reasons_with(
 
 /// Whether solving the whole drawing can do anything (see [`needs_solve`]): it holds a
 /// relation or dimension, geometry on a locked layer, or a curve that keeps a shape of its
-/// own. A drawing of free lines (a plan of walls with no relations) has nothing to solve.
+/// own. A drawing of free lines (a plan of walls with no relations) has nothing to solve, nor
+/// do [constants](Document::constants) nothing relates to.
 pub fn anything_to_solve(doc: &Document) -> bool {
     if doc
         .constraints()
@@ -3715,6 +3717,8 @@ fn write_back(doc: &mut Document, sys: &System) -> bool {
     true
 }
 
+#[cfg(test)]
+mod constant_tests;
 #[cfg(test)]
 mod tests;
 

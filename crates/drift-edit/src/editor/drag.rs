@@ -1026,7 +1026,7 @@ impl Editor {
         // whole drawing, so found once for the drag, not once per part that solves.)
         let solving = out.iter().any(|p| p.needs_solve);
         let locked = if solving {
-            self.doc.locked_entities()
+            self.doc.held_entities()
         } else {
             Default::default()
         };
@@ -1098,11 +1098,11 @@ impl Editor {
     /// sources after the drag moves), and a line no longer than [`NO_WAY_ROUND`], which has no
     /// way round to keep.
     ///
-    /// `locked` is the drawing's locked geometry ([`Document::locked_entities`]) and `made`
+    /// `locked` is what no solve moves ([`Document::held_entities`]) and `made`
     /// what walls, openings and offsets made (the keys of [`Document::wall_owners`], empty
     /// without walls or offsets): found once for the whole drag by [`Self::drag_parts`].
     ///
-    /// [`Document::locked_entities`]: drift_core::Document::locked_entities
+    /// [`Document::held_entities`]: drift_core::Document::held_entities
     /// [`Document::wall_owners`]: drift_core::Document::wall_owners
     fn find_held_shapes(
         &self,
@@ -1220,7 +1220,7 @@ impl Editor {
     /// found once per drag): for the tests, to show both give the same.
     #[cfg(test)]
     fn find_held_shapes_alone(&self, part: &mut DragPart) {
-        let locked = self.doc.locked_entities();
+        let locked = self.doc.held_entities();
         let made: HashSet<EntityId> = if self.doc.has_walls() || self.doc.has_offsets() {
             self.doc.wall_owners().of.into_keys().collect()
         } else {
@@ -2397,6 +2397,16 @@ impl Editor {
         if !ablation::off(Switch::SmoothAnchors) {
             self.keep_smooth_anchors(frame.smooth, ids, delta);
         }
+        // Constants back where they are: the solve pins them where it finds them, and the
+        // move above takes a guide's end along with a curve that shares it (or an arc's end
+        // there, put back on its circle).
+        if !self.doc.constants().is_empty() {
+            for &(id, p) in &before.points {
+                if self.doc.constants().contains(&id) && self.doc.point(id).ok() != Some(p) {
+                    let _ = self.doc.set_point(id, p);
+                }
+            }
+        }
         frame.solves_left -= 1;
         self.drag_solved += frame.scope.len();
         let report = drift_solver::solve(
@@ -2710,6 +2720,43 @@ mod held_radii_tests {
             session.parts.iter().any(|p| !p.held_lines.is_empty()),
             "something held"
         );
+    }
+
+    /// A guide ([`drift_core::Document::constants`]) holds a drag as a locked line does: its
+    /// end isn't the drag's to move (so a line dragged by both its ends, one the guide's,
+    /// lands when the other does), and its part is never moved whole.
+    #[test]
+    fn a_drag_is_held_by_a_constant() {
+        for constant in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let a = ed.doc.add_point(DVec2::new(0.0, 0.0));
+            let shared = ed.doc.add_point(DVec2::new(3.0, 50.0));
+            let guide = ed.doc.add_line(a, shared).unwrap();
+            let far = ed.doc.add_point(DVec2::new(40.0, 60.0));
+            let drawn = ed.doc.add_line(shared, far).unwrap();
+            let q = ed.doc.add_point(DVec2::new(80.0, 60.0));
+            let level = ed.doc.add_line(far, q).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Horizontal { line: level })
+                .unwrap();
+            assert!(ed.commit("Sketch"));
+            ed.doc.set_constants(constant.then_some(guide));
+            let dragged: Vec<Param> = [shared, far].into_iter().flat_map(Param::point).collect();
+            ed.doc.begin();
+            ed.drag(&[drawn], DVec2::new(1.0, 2.0), &dragged);
+            let session = ed.drag_session.as_ref().unwrap();
+            let [part] = &session.parts[..] else {
+                panic!("one part");
+            };
+            let moved: Vec<_> = part.free_dragged.iter().map(|&(id, ..)| id).collect();
+            assert_eq!(moved.contains(&shared), !constant);
+            assert!(moved.contains(&far));
+            assert_eq!(part.unpinned, !constant);
+            let at = ed.doc.point(shared).unwrap();
+            assert_eq!(at == DVec2::new(3.0, 50.0), constant);
+            ed.doc.rollback();
+        }
     }
 
     /// What [`Editor::breaks_held_shape`] judges: an arc whose end is a separate point joined

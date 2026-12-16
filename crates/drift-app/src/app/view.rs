@@ -2592,6 +2592,11 @@ impl DriftApp {
         if let Some(at) = ed.hovered_midpoint.and_then(midpoint_at) {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
         }
+        // Moving in a line's directions: where what moves was, which distances are from.
+        let faint = egui::Stroke::new(1.2, colors.selected.gamma_multiply(0.45));
+        for shape in self.tool.moved_from() {
+            crate::parameters::paint_shape(painter, map, shape, faint);
+        }
         // An axis lock: a full-width line through the segment's start, red for X, green for Y.
         // With a line rested on while moving, and no lock yet: which way X and Y would go.
         if let Some((through, axis)) = self.tool.axis_lock() {

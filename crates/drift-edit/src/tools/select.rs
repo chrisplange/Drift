@@ -485,6 +485,37 @@ fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
     (!b.is_empty() && b.size() != DVec2::ZERO).then_some(b)
 }
 
+/// What a move takes along, as drawn (a wall by its faces, text and notes not): its box
+/// instead, `frame`, when that is a great many curves.
+fn outline_of(ed: &Editor, grab: &Grab, frame: Option<Bounds>) -> Vec<Shape> {
+    const MOST: usize = 2000;
+    let owners = ed.wall_owners();
+    let walls = moving_walls(&owners, Some(grab));
+    let of_wall = |id: &EntityId| owners.wall(*id).is_some_and(|w| walls.contains(&w));
+    let made = (!walls.is_empty()).then(|| owners.generated_set());
+    let curves = grab.ids.iter().copied().filter(|id| !of_wall(id));
+    let faces = made.into_iter().flatten().filter(of_wall);
+    let copies = grab.instances.iter();
+    let copies = copies.flat_map(|(id, _)| ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
+    let mut shapes: Vec<Shape> = curves
+        .chain(faces)
+        .filter_map(|id| ed.doc.shape(id))
+        .chain(copies)
+        .filter(|s| !matches!(s, Shape::Point(_)))
+        .take(MOST + 1)
+        .collect();
+    if shapes.len() > MOST {
+        shapes = frame.map_or_else(Vec::new, |f| {
+            let (a, c) = (f.min, f.max);
+            let (b, d) = (DVec2::new(c.x, a.y), DVec2::new(a.x, c.y));
+            [(a, b), (b, c), (c, d), (d, a)]
+                .map(|(a, b)| Shape::Line { a, b })
+                .into()
+        });
+    }
+    shapes
+}
+
 #[derive(Default)]
 pub struct SelectTool {
     pub(super) drag: Option<SelectDrag>,
@@ -496,6 +527,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// What moves, as drawn when the move began.
+    outline: Vec<Shape>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
     pub(super) centre: Option<DVec2>,
     /// The lines ending at a point moved alone: each one's other end, with where that and the
@@ -516,6 +549,7 @@ impl SelectTool {
         if self.grab.is_none() && self.spin.is_none() {
             self.rest = None;
             self.frame = None;
+            self.outline.clear();
             self.around = Default::default();
             self.own.clear();
             self.own_now.clear();
@@ -532,6 +566,10 @@ impl SelectTool {
             };
             self.rest = moving.map(|points| Rest::of(&ed.doc, points));
             self.frame = self.grab.as_ref().and_then(|grab| frame_of(ed, grab));
+            self.outline = self
+                .grab
+                .as_ref()
+                .map_or_else(Vec::new, |grab| outline_of(ed, grab, self.frame));
             self.own = self
                 .grab
                 .as_ref()
@@ -944,7 +982,15 @@ impl Tool for SelectTool {
 
     fn local_axes(&self) -> Option<DVec2> {
         let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
-        (grab.lock.is_none() && grab.line_axes.is_some()).then_some(grab.base)
+        (grab.lock.is_none() && grab.line_axes.is_some()).then_some(grab.base + grab.applied)
+    }
+
+    fn moved_from(&self) -> &[Shape] {
+        let shown = self.grab.as_ref().is_some_and(|g| {
+            let local = g.line_axes.is_some() || g.lock.is_some_and(|l| l.is_local());
+            local && !g.picking_base && g.applied != DVec2::ZERO
+        });
+        if shown { &self.outline } else { &[] }
     }
 
     fn fields(&self) -> &'static [&'static str] {

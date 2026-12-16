@@ -715,9 +715,16 @@ pub trait Tool {
         local_axes::PAGE
     }
 
-    /// Where a line's axes are drawn, while X and Y would follow one and neither is locked.
+    /// Where a line's axes are drawn, while X and Y would follow one and neither is locked: at
+    /// the base point, where it has been moved to.
     fn local_axes(&self) -> Option<DVec2> {
         None
+    }
+
+    /// What a move in a line's directions takes along, as it was when the move began: its
+    /// distances are from there.
+    fn moved_from(&self) -> &[Shape] {
+        &[]
     }
 
     /// Labels of the values the user can type right now (at most two), e.g. length and angle.

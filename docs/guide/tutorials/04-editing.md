@@ -129,8 +129,9 @@ or a right-click cancels. Snapped and typed moves land exactly.
 X and Y can follow a line of the drawing instead of the page. To move something 10 mm along a
 slanted wall:
 
-1. Press G, then rest the pointer on the wall until it lights up. Small X and Y axes appear at
-   the base point, turned to match it.
+1. Press G, then rest the pointer on the wall until it lights up. Small X and Y axes appear on
+   what you are moving, at its base point, turned to match the wall. A faint outline stays
+   where it started: distances are from there.
 2. Press X to go along the wall (Y goes square to it).
 3. Type `10` and press Enter.
 

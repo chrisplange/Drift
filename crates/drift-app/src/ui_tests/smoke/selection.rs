@@ -673,6 +673,7 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     hover_world(&mut h, v(30.0, 10.0));
     assert!(h.state().tool.local_axes().is_some(), "its axes are drawn");
     assert_eq!(h.state().tool.fields(), ["Along", "Across"]);
+    assert_eq!(h.state().tool.moved_from().len(), 1, "and where it was");
     save_png("drift_ui_local_axes.png", &mut h);
     h.key_press(Key::X);
     h.run();

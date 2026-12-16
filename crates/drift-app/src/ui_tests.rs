@@ -7490,8 +7490,8 @@ fn check_sketch_finds_and_fixes_gaps() {
         "not closed"
     );
 
-    // Modify → Check sketch…: two issues, marked on the canvas.
-    h.get_by_label("Modify").click();
+    // Inspect → Check sketch…: two issues, marked on the canvas.
+    h.get_by_label("Inspect").click();
     h.run();
     h.get_by_label("Check sketch…").click();
     h.run();

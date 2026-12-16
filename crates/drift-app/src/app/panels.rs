@@ -465,11 +465,18 @@ const MENUS: [&str; 8] = [
     "File", "Edit", "View", "Draw", "Build", "Modify", "Annotate", "Help",
 ];
 
-/// Modify's Join submenu: the commands that make points one.
-const JOIN_MENU: [Command; 3] = [
-    Command::JoinCorners,
-    Command::Weld(drift_edit::weld::WeldAt::Active),
-    Command::Weld(drift_edit::weld::WeldAt::Centre),
+/// Modify's submenus, so the menu fits a laptop's height: the arrays, and the commands that
+/// make points one.
+const SUBMENUS: [(&str, &[Command]); 2] = [
+    ("Arrays", &[Command::Array(false), Command::Array(true)]),
+    (
+        "Join",
+        &[
+            Command::JoinCorners,
+            Command::Weld(drift_edit::weld::WeldAt::Active),
+            Command::Weld(drift_edit::weld::WeldAt::Centre),
+        ],
+    ),
 ];
 
 impl DriftApp {
@@ -630,22 +637,23 @@ impl DriftApp {
     }
 
     /// A category's commands as a menu, in the registry's order (the rail's), with
-    /// separators round the rail's families.
+    /// separators round the rail's families, and [`SUBMENUS`] folded up.
     pub(crate) fn category_menu(&mut self, ui: &mut egui::Ui, category: Category) {
         let breaks = commands::menu_breaks(category);
         for spec in commands::registry()
             .iter()
             .filter(|s| s.category == category)
         {
-            if breaks.contains(&spec.command) {
+            let submenu = SUBMENUS.iter().find(|(_, of)| of.contains(&spec.command));
+            // (A submenu is one row of its own: it goes on from what is above it.)
+            if breaks.contains(&spec.command) && submenu.is_none() {
                 ui.separator();
             }
-            // Joining points is one submenu in Modify, so the menu fits a laptop's height.
-            if JOIN_MENU.contains(&spec.command) {
-                if spec.command == JOIN_MENU[0] {
-                    ui.menu_button("Join", |ui| {
-                        for c in JOIN_MENU {
-                            self.command_item(ui, c);
+            if let Some((name, of)) = submenu {
+                if of.first() == Some(&spec.command) {
+                    ui.menu_button(*name, |ui| {
+                        for c in *of {
+                            self.command_item(ui, *c);
                         }
                     });
                 }

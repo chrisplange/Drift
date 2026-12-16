@@ -7495,6 +7495,8 @@ fn check_sketch_finds_and_fixes_gaps() {
     // Modify → Check sketch…: two issues, marked on the canvas.
     h.get_by_label("Modify").click();
     h.run();
+    // (The menu's last item, in view at this height: 1280 × 800.)
+    assert!(h.get_by_label("Check sketch…").rect().bottom() <= 800.0);
     h.get_by_label("Check sketch…").click();
     h.run();
     h.run();

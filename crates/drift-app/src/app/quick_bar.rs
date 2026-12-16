@@ -5,7 +5,8 @@
 //! under what is picked (above it when there is no room under), while the Select tool is
 //! idle; at the foot of the canvas when what is picked is out of view. Each relation is a
 //! button showing the symbol the canvas shows once it is applied; each dimension is a chip.
-//! They do what the Inspector's chips do. The bar gives way to the drawing: it is gone while
+//! They do what the Inspector's chips do. With a line picked last, "Once" puts the other picks
+//! flush with it or parallel, leaving no relation. The bar gives way to the drawing: it is gone while
 //! the pointer is down on the canvas, and it is never over what is picked.
 
 use crate::annotations;
@@ -63,6 +64,8 @@ impl Item {
 pub(crate) struct QuickBar {
     pub(crate) rect: egui::Rect,
     items: Vec<Item>,
+    /// Lining up once is offered.
+    once: bool,
 }
 
 /// What shows on the bar and what goes under "More".
@@ -82,12 +85,22 @@ enum Step<'a> {
     Divider,
     Chip(&'a Item),
     More,
+    /// "Once", before what leaves no relation.
+    OnceCaption,
+    /// Flush with the line picked last, or only parallel to it, once.
+    Once {
+        parallel: bool,
+    },
+}
+
+fn once_label(parallel: bool) -> &'static str {
+    if parallel { "Parallel" } else { "Flush" }
 }
 
 /// The bar's row: the caption, the relations' tiles, a hairline, the dimensions' chips, and
-/// "More" for what found no room. The one description of the row: it is measured from this
+/// "More" for what found no room, then lining up `once`. The one description of the row: it is measured from this
 /// before the bar is placed, and drawn from this.
-fn steps(shown: &[Item], more: bool) -> Vec<Step<'_>> {
+fn steps(shown: &[Item], more: bool, once: bool) -> Vec<Step<'_>> {
     let mut row = vec![Step::Caption, Step::Gap(CAPTION_GAP)];
     // (Whether the one before was a dimension.)
     let mut before: Option<bool> = None;
@@ -108,6 +121,16 @@ fn steps(shown: &[Item], more: bool) -> Vec<Step<'_>> {
     if more {
         row.push(Step::Gap(CHIP_GAP));
         row.push(Step::More);
+    }
+    if once {
+        row.extend([
+            Step::Divider,
+            Step::OnceCaption,
+            Step::Gap(CAPTION_GAP),
+            Step::Once { parallel: false },
+            Step::Gap(CHIP_GAP),
+            Step::Once { parallel: true },
+        ]);
     }
     row
 }
@@ -138,12 +161,14 @@ fn step_width(painter: &egui::Painter, step: &Step<'_>) -> f32 {
         Step::Divider => DIVIDER,
         Step::Chip(item) => text_width(painter, item.option.label, chip_font()) + 18.0,
         Step::More => text_width(painter, "More", chip_font()) + 30.0,
+        Step::OnceCaption => text_width(painter, "Once", caption_font()),
+        Step::Once { parallel } => text_width(painter, once_label(*parallel), chip_font()) + 18.0,
     }
 }
 
 /// How wide the bar is with these on it.
-fn bar_width(painter: &egui::Painter, shown: &[Item], more: bool) -> f32 {
-    let row: f32 = steps(shown, more)
+fn bar_width(painter: &egui::Painter, shown: &[Item], more: bool, once: bool) -> f32 {
+    let row: f32 = steps(shown, more, once)
         .iter()
         .map(|step| step_width(painter, step))
         .sum();
@@ -312,7 +337,11 @@ impl DriftApp {
             return None;
         }
         let (shown, more) = split(&items);
-        let size = egui::vec2(bar_width(painter, shown, !more.is_empty()), HEIGHT);
+        let width = |once| bar_width(painter, shown, !more.is_empty(), once);
+        // (Left off where the canvas is too narrow for it: the canvas menu has it too.)
+        let once = self.drawing.pick_memo.aligns(&self.drawing.editor)
+            && width(true) <= map.rect.width() - 2.0 * MARGIN;
+        let size = egui::vec2(width(once), HEIGHT);
         let ed = &self.drawing.editor;
         let picks: Vec<egui::Rect> = ed
             .selection
@@ -326,16 +355,17 @@ impl DriftApp {
             .map(|b| egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max)))
             .collect();
         let rect = place(map.rect, size, &picks, keep_clear, &self.floating_windows());
-        Some(QuickBar { rect, items })
+        Some(QuickBar { rect, items, once })
     }
 
     /// Draw the quick-constrain bar on the canvas, and do what is clicked on it.
     pub(crate) fn quick_bar(&mut self, ctx: &egui::Context, canvas: egui::Rect, bar: QuickBar) {
-        let QuickBar { rect, items } = bar;
+        let QuickBar { rect, items, once } = bar;
         let dark = ctx.theme() == egui::Theme::Dark;
         let n = theme::neutrals(dark);
         let (shown, more) = split(&items);
         let mut chosen: Option<Item> = None;
+        let mut line_up: Option<bool> = None;
         let style = ctx.style_of(ctx.theme());
         let area = egui::Area::new(egui::Id::new("quick_bar"))
             .order(egui::Order::Middle)
@@ -361,7 +391,7 @@ impl DriftApp {
                         ui.horizontal(|ui| {
                             ui.set_height(ROW);
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for step in steps(shown, !more.is_empty()) {
+                            for step in steps(shown, !more.is_empty(), once) {
                                 let width = step_width(ui.painter(), &step);
                                 let (item, response) = match step {
                                     Step::Gap(_) => {
@@ -369,7 +399,17 @@ impl DriftApp {
                                         continue;
                                     }
                                     Step::Caption => {
-                                        caption(ui, width);
+                                        caption(ui, "Constrain", width);
+                                        continue;
+                                    }
+                                    Step::OnceCaption => {
+                                        caption(ui, "Once", width);
+                                        continue;
+                                    }
+                                    Step::Once { parallel } => {
+                                        if once_button(ui, parallel, width).clicked() {
+                                            line_up = Some(parallel);
+                                        }
                                         continue;
                                     }
                                     Step::Divider => {
@@ -393,10 +433,14 @@ impl DriftApp {
                     });
             });
         ctx.data_mut(|d| d.insert_temp(rect_id(), area.response.rect));
+        let now = ctx.input(|i| i.time);
+        if let Some(parallel) = line_up {
+            self.align_picked(parallel, now);
+            return;
+        }
         let Some(item) = chosen else {
             return;
         };
-        let now = ctx.input(|i| i.time);
         // (A relation offered by name: what it adds is found now, and nothing if it is no
         // longer offered.)
         let option = if item.is_dimension {
@@ -445,13 +489,13 @@ impl DriftApp {
     }
 }
 
-/// The bar's caption: painted, so it is nothing to click and has no name of its own. Its
+/// A caption on the bar: painted, so it is nothing to click and has no name of its own. Its
 /// letters' middle is on the middle of the row, where the symbols' is.
-fn caption(ui: &mut egui::Ui, width: f32) {
+fn caption(ui: &mut egui::Ui, text: &str, width: f32) {
     let n = theme::neutrals(ui.visuals().dark_mode);
     let galley = ui
         .painter()
-        .layout_no_wrap("Constrain".to_owned(), caption_font(), n.tertiary);
+        .layout_no_wrap(text.to_owned(), caption_font(), n.tertiary);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW), egui::Sense::hover());
     ui.painter().galley(
         egui::pos2(rect.left(), rect.center().y - galley.mesh_bounds.center().y),
@@ -502,15 +546,31 @@ fn relation_button(ui: &mut egui::Ui, item: &Item) -> egui::Response {
     response
 }
 
+/// Lining up once: a chip, and what it does when pointed at.
+fn once_button(ui: &mut egui::Ui, parallel: bool, width: f32) -> egui::Response {
+    let name = once_label(parallel);
+    let about = if parallel {
+        "Turns the other picks parallel to the last one, once. No relation is added."
+    } else {
+        "Puts the other picks on the last one's line, once. No relation is added."
+    };
+    chip(ui, name, &format!("Once: {name}"), width)
+        .on_hover_ui(|ui| theme::command_tip(ui, &format!("{name} once"), "", about))
+}
+
 /// A dimension: a compact chip with its name.
 fn dimension_chip(ui: &mut egui::Ui, item: &Item, width: f32) -> egui::Response {
+    chip(ui, item.option.label, &item.label(), width)
+}
+
+/// A chip that says `text`, called `name`.
+fn chip(ui: &mut egui::Ui, text: &str, name: &str, width: f32) -> egui::Response {
     let n = theme::neutrals(ui.visuals().dark_mode);
     let galley = ui
         .painter()
-        .layout_no_wrap(item.option.label.to_owned(), chip_font(), n.text);
+        .layout_no_wrap(text.to_owned(), chip_font(), n.text);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CHIP), egui::Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, item.label()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     let fill = button_fill(ui, &response).unwrap_or(n.control);
     ui.painter().rect(
         rect,

@@ -5,13 +5,7 @@ use super::*;
 use crate::theme::bar;
 
 fn harness_at(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
-    harness()?;
-    let mut harness = Harness::builder()
-        .with_size([w, h])
-        .wgpu_setup(crate::test_gpu::setup())
-        .build_eframe(|cc| DriftApp::new(cc));
-    harness.run();
-    Some(harness)
+    harness_sized(w, h)
 }
 
 fn rect(h: &Harness<'_, DriftApp>, label: &str) -> egui::Rect {
@@ -38,10 +32,13 @@ fn lines(h: &Harness<'_, DriftApp>) -> usize {
 
 /// One row holds the menus, undo and redo, the tabs, the search field and the panels'
 /// switch, in that order; the tabs sit in the middle of the window; the canvas starts right
-/// under the options bar.
+/// under the options bar. (At 1920 × 1080, the smallest window the bar is laid out for: in a
+/// narrower one the menus can push the tabs off the middle.)
 #[test]
 fn the_top_bar_is_one_row_with_the_tabs_in_the_middle() {
-    let Some(mut h) = harness() else { return };
+    let Some(mut h) = harness_at(1920.0, 1080.0) else {
+        return;
+    };
     let row = [
         "File",
         "Help",
@@ -71,7 +68,7 @@ fn the_top_bar_is_one_row_with_the_tabs_in_the_middle() {
     }
     let (model, plus) = (rect(&h, "Model"), rect(&h, "Add a sheet"));
     let middle = (model.left() + plus.right()) / 2.0;
-    assert!((middle - 640.0).abs() < 1.5, "the tabs' middle: {middle}");
+    assert!((middle - 960.0).abs() < 1.5, "the tabs' middle: {middle}");
     let canvas = h.state().drawing.view.canvas_rect;
     assert!(
         (canvas.top() - (bar::TOP + bar::OPTIONS)).abs() < 0.5,

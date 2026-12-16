@@ -112,13 +112,24 @@ mod weld;
 /// The app at 1280 × 800, or `None` (the test skips) without a graphics adapter; with
 /// `DRIFT_REQUIRE_GPU=1` that fails instead ([`crate::test_gpu`]).
 fn harness() -> Option<Harness<'static, DriftApp>> {
+    harness_sized(1280.0, 800.0)
+}
+
+/// [`harness`] in a window `w` by `h`.
+fn harness_sized(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     if !crate::test_gpu::available() {
         return None;
     }
     let mut harness = Harness::builder()
-        .with_size([1280.0, 800.0])
+        .with_size([w, h])
         .wgpu_setup(crate::test_gpu::setup())
         .build_eframe(|cc| DriftApp::new(cc));
+    // A press held while the window settles is still a click. Each frame is a quarter of a
+    // second here, and how many `run` takes depends on what is fading at the time: past
+    // 0.8 s, egui would call the press a hold.
+    harness
+        .ctx
+        .options_mut(|o| o.input_options.max_click_duration = 60.0);
     harness.run();
     Some(harness)
 }
@@ -9533,7 +9544,11 @@ fn a_view_can_show_construction_geometry() {
 
 #[test]
 fn sheets_reorder_duplicate_and_choose_for_pdf() {
-    let Some(mut h) = harness() else { return };
+    // (Wide enough for every sheet's tab in any system's fonts: 1920 × 1080 is the smallest
+    // window the bar is laid out for.)
+    let Some(mut h) = harness_sized(1920.0, 1080.0) else {
+        return;
+    };
     h.get_by_label("File").click();
     h.run();
     h.get_by_label("Open example").click();

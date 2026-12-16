@@ -1140,8 +1140,12 @@ impl Tool for SelectTool {
         self.around = around;
     }
 
-    fn neighbours(&self) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+    fn neighbours(&self, p: &Pointer) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
         let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
+        // (A copy just pasted, or G just pressed, stays put until the pointer moves.)
+        if p.raw.distance(grab.start) <= 0.25 * p.tolerance {
+            return None;
+        }
         let own = self.frame.map(|f| Bounds {
             min: f.min - grab.base,
             max: f.max - grab.base,

@@ -1,6 +1,7 @@
 //! The canvas: pointer input, camera, and painting geometry and overlays.
 
 use crate::*;
+use drift_edit::editor::Steer;
 use drift_edit::picks::BoxMode;
 
 /// How near a press counts as on an extension line's grip (points).
@@ -170,16 +171,12 @@ impl DriftApp {
         pointer.merge = self.drawing.editor.prefs.auto_merge != pointer.command;
         pointer.round_scale = self.round_scale;
         pointer.angle_step = self.angle_snap.filter(|_| snap);
-        pointer.perp_tangent = self.perp_tangent_snap;
-        pointer.guide_kinds = self.drawing.editor.prefs.snap_kinds;
+        pointer.directions = self.smart_guides.points_on();
         if snap && self.tool.wants_snap() {
             let options = SnapOptions {
                 tolerance: pointer.tolerance,
                 grid: self.grid_snap.then(|| self.grid().minor),
-                from: self
-                    .perp_tangent_snap
-                    .then(|| self.tool.snap_from())
-                    .flatten(),
+                from: self.tool.snap_from(),
             };
             let ed = &self.drawing.editor;
             let tool = &self.tool;
@@ -2149,6 +2146,20 @@ impl DriftApp {
             }
             None => {}
         }
+        // The centroid of what moves, while a new base point is picked: nothing else shows
+        // where it is.
+        let centres = self.drawing.editor.prefs.snap_kinds;
+        if let Some(at) = self.tool.own_centre()
+            && centres.has(drift_geom::SnapKind::Center)
+        {
+            let faint = colors.snap.gamma_multiply(0.55);
+            overlay::snap_glyph(
+                painter,
+                map.to_screen(at),
+                drift_geom::SnapKind::Center,
+                faint,
+            );
+        }
         // A block's base point, while it is edited or picked.
         if let Some(at) = self
             .drawing
@@ -2330,6 +2341,27 @@ impl DriftApp {
         })
     }
 
+    /// Whether a segment ending on `guide` gets its relation.
+    fn guide_relates(&self, guide: &drift_edit::editor::Guide) -> bool {
+        self.drawing.editor.prefs.auto_relations && relation_name(guide.kind).is_some()
+    }
+
+    /// The direction a guide gives the segment being drawn that no relation will hold, by
+    /// name: there is no relation's badge to say it is in use. (Level and plumb show for
+    /// themselves.)
+    pub(crate) fn steered_only(&self, p: &Pointer) -> Option<&'static str> {
+        let guide = p.guide.filter(|g| !self.guide_relates(g))?;
+        if !self.tool.reached_guide(&self.drawing.editor, &guide) {
+            return None;
+        }
+        match p.steered()? {
+            Steer::Perpendicular => Some("Perpendicular"),
+            Steer::Tangent => Some("Tangent"),
+            Steer::Parallel => Some("Parallel"),
+            Steer::Horizontal | Steer::Vertical => None,
+        }
+    }
+
     /// The HUD at the pointer: what was snapped to, the measurement, and the values being
     /// typed. (What can be typed is in the status bar's prompt.)
     fn paint_cursor_hud(
@@ -2349,11 +2381,16 @@ impl DriftApp {
             let relation = p
                 .guide
                 .and_then(|g| relation_name(g.kind))
-                .filter(|_| self.drawing.editor.prefs.auto_relations);
+                .filter(|_| self.drawing.editor.prefs.auto_relations)
+                .or(self.steered_only(&p));
             info.snap = Some(match relation {
                 Some(relation) => format!("Intersection \u{b7} {relation}"),
                 None => "Intersection".to_owned(),
             });
+        } else if p.snap.is_none()
+            && let Some(name) = self.steered_only(&p)
+        {
+            info.snap = Some(name.to_owned());
         } else if let Some(name) = p.line_guide_name()
             && p.guide
                 .is_some_and(|g| self.tool.reached_guide(&self.drawing.editor, &g))
@@ -2365,12 +2402,16 @@ impl DriftApp {
             info.snap = p.guide.map(|g| {
                 relation_name(g.kind)
                     .filter(|_| self.drawing.editor.prefs.auto_relations)
+                    .or(self.steered_only(&p))
                     .unwrap_or("Aligned")
                     .to_owned()
             });
         } else if let Some(snap) = p.snap {
             overlay::snap_marker(painter, map, &snap, colors.snap);
             let mut label = snap.kind.label().to_owned();
+            if self.tool.own_centre() == Some(snap.at) {
+                label = "Centroid".to_owned();
+            }
             // A click or drop here joins the point: say so, and fill the marker. (Not a
             // point on another layer: that is only snapped to, #428.)
             if let Some(onto) = p.merge_point()
@@ -2606,21 +2647,21 @@ impl DriftApp {
                     crate::overlay::dashed(painter, &ends, stroke, 4.0, 3.0);
                 }
             }
-            let kind = match guide.kind {
-                GuideKind::Horizontal => Some(GlyphKind::Horizontal),
-                GuideKind::Vertical => Some(GlyphKind::Vertical),
-                GuideKind::Perpendicular(_) => Some(GlyphKind::Perpendicular),
-                GuideKind::Tangent(_) => Some(GlyphKind::Tangent),
-                GuideKind::Parallel(_) => Some(GlyphKind::Parallel),
-                GuideKind::Aligned | GuideKind::Direction => None,
-            };
-            if let Some(kind) = kind.filter(|_| self.drawing.editor.prefs.auto_relations) {
-                annotations::paint_auto_relation(
-                    painter,
-                    at + egui::vec2(-14.0, -16.0),
-                    kind,
-                    &colors,
-                );
+            if let Some(steer) = p.steered() {
+                let kind = match steer {
+                    Steer::Horizontal => GlyphKind::Horizontal,
+                    Steer::Vertical => GlyphKind::Vertical,
+                    Steer::Perpendicular => GlyphKind::Perpendicular,
+                    Steer::Tangent => GlyphKind::Tangent,
+                    Steer::Parallel => GlyphKind::Parallel,
+                };
+                // (A relation to come is on a tile; a direction only, the symbol alone.)
+                let paint = if self.guide_relates(&guide) {
+                    annotations::paint_auto_relation
+                } else {
+                    annotations::paint_steer
+                };
+                paint(painter, at + egui::vec2(-14.0, -16.0), kind, &colors);
             }
         }
     }

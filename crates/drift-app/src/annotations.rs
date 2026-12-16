@@ -3671,6 +3671,13 @@ pub fn paint_midpoint_marker(painter: &egui::Painter, at: Pos2, color: Color32, 
     }
 }
 
+/// The way a guide steers the segment being drawn, where it leaves no relation: the symbol
+/// alone in the guide's colour, without the tile that says one will be added.
+pub fn paint_steer(painter: &egui::Painter, at: Pos2, kind: GlyphKind, colors: &AnnotationColors) {
+    let rect = Rect::from_center_size(at, Vec2::splat(GLYPH_SIZE));
+    paint_glyph_icon(painter, rect, kind, colors.preview);
+}
+
 /// A small badge naming an automatic relation next to the cursor while drawing.
 pub fn paint_auto_relation(
     painter: &egui::Painter,

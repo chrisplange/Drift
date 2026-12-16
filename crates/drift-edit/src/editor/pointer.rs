@@ -13,7 +13,8 @@ pub enum GuideKind {
     Horizontal,
     /// Made exactly vertical from the previous point; the new line gets a Vertical relation.
     Vertical,
-    /// Square to this line (a guide from its end), or onto it (a perpendicular snap); onto a
+    /// Square to this line (a guide from its end, or for one the pointer rested on, from
+    /// anywhere), or onto it (a perpendicular snap); onto a
     /// circle or arc, along its radius. The new line gets a Perpendicular relation (through
     /// the centre for a circle or arc).
     Perpendicular(EntityId),
@@ -23,6 +24,16 @@ pub enum GuideKind {
     /// Parallel to this line, which the pointer rested on; the new line gets a Parallel
     /// relation.
     Parallel(EntityId),
+}
+
+/// The way a guide steers a segment, whether or not it leaves a relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steer {
+    Horizontal,
+    Vertical,
+    Perpendicular,
+    Tangent,
+    Parallel,
 }
 
 /// An inference: the adjusted position and the points the dotted guide lines run from.
@@ -96,10 +107,9 @@ pub struct Pointer {
     pub round_scale: bool,
     /// Lines being drawn turn in steps of this many degrees, if angle snapping is on.
     pub angle_step: Option<f64>,
-    /// Perpendicular and tangent guides from the end a line is drawn on from.
-    pub perp_tangent: bool,
-    /// Of those, the kinds that are on (the snap pie's Perpendicular and Tangent).
-    pub guide_kinds: drift_geom::SnapKinds,
+    /// Guides square to a line, or on along a curve, from the end a line is drawn on from
+    /// (smart guides' directions).
+    pub directions: bool,
     /// A snap target an axis lock moved the point off: the point goes in line with it on the
     /// axis instead. Kept so the canvas can mark both it and where the click lands.
     pub overridden: Option<Snap>,
@@ -130,8 +140,7 @@ impl Pointer {
             command: false,
             round_scale: true,
             angle_step: None,
-            perp_tangent: false,
-            guide_kinds: drift_geom::SnapKinds::ALL,
+            directions: false,
             overridden: None,
         }
     }
@@ -237,6 +246,35 @@ impl Pointer {
         self.held_meeting = last
             .filter(|l| l.on_crossing() || l.crosses_curve)
             .and_then(|l| l.snap);
+    }
+
+    /// The way the guide the pointer is on steers the segment being drawn.
+    pub fn steered(&self) -> Option<Steer> {
+        let guide = self.guide?;
+        match guide.kind {
+            GuideKind::Horizontal => return Some(Steer::Horizontal),
+            GuideKind::Vertical => return Some(Steer::Vertical),
+            GuideKind::Perpendicular(_) => return Some(Steer::Perpendicular),
+            GuideKind::Tangent(_) => return Some(Steer::Tangent),
+            GuideKind::Parallel(_) => return Some(Steer::Parallel),
+            GuideKind::Aligned => return None,
+            GuideKind::Direction => {}
+        }
+        // By a line that takes no relation (a block's, an underlay's, a wall's face).
+        let from = guide.from[0]?;
+        let u = (guide.at - from).try_normalize()?;
+        let marked = self.lines.iter().flatten().filter(|l| l.entity.is_none());
+        marked.into_iter().find_map(|l| {
+            let w = (l.b - l.a).try_normalize()?;
+            let beside = w.perp_dot(from - l.a).abs() > self.tolerance * 1e-3;
+            if u.dot(w).abs() <= 1e-9 {
+                Some(Steer::Perpendicular)
+            } else if beside && u.perp_dot(w).abs() <= 1e-9 {
+                Some(Steer::Parallel)
+            } else {
+                None
+            }
+        })
     }
 
     /// What to call a guide along a line's own direction, if the pointer is on one: past the

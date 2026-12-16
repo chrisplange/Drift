@@ -24,8 +24,9 @@ impl Default for SmartGuides {
 
 const POINTS: &str = "Points and directions";
 const OBJECTS: &str = "Objects";
-const POINTS_TIP: &str = "Level and plumb with points you rest on or click, along and parallel \
-                          to lines you rest on";
+const POINTS_TIP: &str = "Level and plumb with points you rest on or click; along, parallel and \
+                          square to lines you rest on; square to a line, or on along a curve, \
+                          as you draw on from its end";
 const OBJECTS_TIP: &str = "What you move or place lines up its edges and middle with the shapes, \
                            groups, blocks and straight edges near it";
 

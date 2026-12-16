@@ -485,3 +485,48 @@ fn g_goes_round_again_and_again_left_then_right() {
     h.run();
     assert!((at(&h, a).x - was).abs() < 1e-9, "Esc puts it back");
 }
+
+/// G, then B: the centroid of what is picked is marked, and a click there makes it the base.
+#[test]
+fn the_centroid_is_marked_and_picked_as_the_base_point() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let corners = [v(0.0, 0.0), v(60.0, 0.0), v(0.0, 30.0)].map(|p| ed.doc.add_point(p));
+    let sides: Vec<_> = (0..3)
+        .map(|i| ed.doc.add_line(corners[i], corners[(i + 1) % 3]).unwrap())
+        .collect();
+    ed.commit("Triangle");
+    ed.selection = sides.into_iter().collect();
+    h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds {
+        min: v(-10.0, -10.0),
+        max: v(70.0, 40.0),
+    });
+    h.run();
+    h.run();
+    let at = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
+        let to = screen(h, p);
+        h.hover_at(to);
+        h.run();
+        to
+    };
+    at(&mut h, v(58.0, 2.0));
+    h.key_press(Key::G);
+    h.run();
+    h.key_press(Key::B);
+    h.run();
+    at(&mut h, v(40.0, 25.0));
+    save_png("drift_ui_centroid_mark.png", &mut h);
+    let to = at(&mut h, v(20.2, 10.1));
+    save_png("drift_ui_centroid_snap.png", &mut h);
+    let snap = h.state().drawing.view.pointer.unwrap().snap.unwrap();
+    assert!(snap.at.distance(v(20.0, 10.0)) < 1e-9);
+    button(&h, to, true);
+    button(&h, to, false);
+    h.run();
+    assert!(matches!(
+        h.state().tool.overlay(),
+        Some(drift_edit::tools::Overlay::Move { base, to: Some(_) }) if base.distance(v(20.0, 10.0)) < 1e-9
+    ));
+}

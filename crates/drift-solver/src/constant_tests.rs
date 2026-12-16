@@ -114,18 +114,20 @@ fn a_chain_between_constants_is_a_conflict() {
 /// rounding error isn't evened out: neither moves by a bit.
 #[test]
 fn a_merging_relation_constants_already_meet_is_redundant() {
-    let mut doc = Document::new();
     let x: f64 = 1234.567;
-    let [g, ..] = line(&mut doc, v(x, 0.0), v(x.next_up(), 100.0));
-    doc.set_constants([g]);
-    let before = places(&doc);
-    let cid = doc
-        .add_constraint(Constraint::Vertical { line: g })
-        .unwrap();
-    let report = solved(&mut doc);
-    assert_eq!(places(&doc), before);
-    assert!(report.conflicts.is_empty() && report.converged);
-    assert_eq!(report.redundant, vec![cid]);
+    for other in [x, x.next_up()] {
+        let mut doc = Document::new();
+        let [g, ..] = line(&mut doc, v(x, 0.0), v(other, 100.0));
+        doc.set_constants([g]);
+        let before = places(&doc);
+        let cid = doc
+            .add_constraint(Constraint::Vertical { line: g })
+            .unwrap();
+        let report = solved(&mut doc);
+        assert_eq!(places(&doc), before);
+        assert!(report.conflicts.is_empty() && report.converged);
+        assert_eq!(report.redundant, vec![cid]);
+    }
 }
 
 /// A guide is where it is, so a Fix that says elsewhere conflicts, on the guide's own point

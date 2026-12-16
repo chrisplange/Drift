@@ -166,10 +166,10 @@ replaces the locked layer: let a guide line and its two points into the system, 
 `stay`. `refused_on_walls` then admits guides while still refusing offset pieces.
 
 **Slice 1 as built:** `Document::constants` is the guides and the points they use now; a
-constant outranks every other pin. A relation that would make two constants, or a constant and a locked point, one is a conflict
-by its own id and moves nothing; where they agree already, to a rounding error, it is redundant.
-A constant's point can't be merged into another (a drop, a weld, the checker), which would put
-the guide there.
+constant outranks every other pin. A relation that would make one of two constants, or of a
+constant and a locked point, is a conflict by its own id and moves nothing; where two constants
+agree already, to a rounding error, it is redundant. A constant's point can't be merged into
+another (a drop, a weld, the checker), which would put the guide there.
 
 Guides alone give a commit nothing to solve. **What is drawn against them does,** as any relation
 in a drawing does today, and that is what guides are for: so most of the 9 ms stays until the

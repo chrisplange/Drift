@@ -522,9 +522,16 @@ impl DriftApp {
 
     fn eyedropper_button(&mut self, ui: &mut egui::Ui) {
         let on = self.drawing.editor.fill_eyedropper;
-        if ui
-            .add(egui::Button::new("Pick up a style").selected(on))
-            .on_hover_text("Click a fill or hatch to use its style for new fills (or Alt+click it)")
+        // The eyedropper, as the colour picker's (named for assistive tech and its tooltip).
+        if crate::colour::icon_button(ui, "Pick up a style", on, crate::colour::paint_dropper)
+            .on_hover_ui(|ui| {
+                theme::command_tip(
+                    ui,
+                    "Pick up a style",
+                    "Alt+click",
+                    "Click a fill or hatch to use its style for new fills",
+                );
+            })
             .clicked()
         {
             self.drawing.editor.fill_eyedropper = !on;

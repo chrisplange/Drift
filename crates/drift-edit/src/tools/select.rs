@@ -460,6 +460,8 @@ pub struct SelectTool {
     pub(super) drag: Option<SelectDrag>,
     pub(super) grab: Option<Grab>,
     pub(super) spin: Option<super::rotate::Spin>,
+    /// The Scale command, under way.
+    pub(super) sizing: Option<super::scale::Sizing>,
     /// Where everything was when the current move or turn began.
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
@@ -848,13 +850,16 @@ impl SelectTool {
         if let Some(spin) = &self.spin {
             return (!spin.picking()).then_some(&spin.points);
         }
+        if let Some(sizing) = &self.sizing {
+            return (!sizing.picking()).then_some(&sizing.points);
+        }
         None
     }
 }
 
 impl Tool for SelectTool {
     fn is_busy(&self) -> bool {
-        self.drag.is_some() || self.grab.is_some() || self.spin.is_some()
+        self.drag.is_some() || self.grab.is_some() || self.spin.is_some() || self.sizing.is_some()
     }
 
     fn joins_points(&self) -> bool {
@@ -873,7 +878,9 @@ impl Tool for SelectTool {
 
     fn is_modal(&self) -> bool {
         // (A mouse drag ends with the button: it isn't modal, though X / Y lock it.)
-        self.grab.as_ref().is_some_and(|g| g.by_mouse.is_none()) || self.spin.is_some()
+        self.grab.as_ref().is_some_and(|g| g.by_mouse.is_none())
+            || self.spin.is_some()
+            || self.sizing.is_some()
     }
 
     fn key(&mut self, key: ToolKey, pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
@@ -889,6 +896,9 @@ impl Tool for SelectTool {
     }
 
     fn fields(&self) -> &'static [&'static str] {
+        if let Some(fields) = self.sizing_fields() {
+            return fields;
+        }
         if let Some(spin) = &self.spin {
             return if spin.picking() { &[] } else { &["Angle"] };
         }
@@ -914,9 +924,16 @@ impl Tool for SelectTool {
         if let Some(spin) = &mut self.spin {
             spin.typed = values[0];
         }
+        if let Some(sizing) = &mut self.sizing {
+            sizing.typed = values[0];
+        }
     }
 
-    fn commit_typed(&mut self, _p: &Pointer, ed: &mut Editor) {
+    fn commit_typed(&mut self, p: &Pointer, ed: &mut Editor) {
+        // (Alt held as Enter is pressed: a scale's dimensions go with it.)
+        if let Some(sizing) = &mut self.sizing {
+            sizing.dims = p.alt;
+        }
         // The pointer may be off the canvas while typing: the last offset stands.
         if self.grab.is_some() {
             self.confirm_grab(ed);
@@ -924,9 +941,15 @@ impl Tool for SelectTool {
         if self.spin.is_some() {
             self.confirm_spin(ed);
         }
+        if self.sizing.is_some() {
+            self.confirm_sizing(ed);
+        }
     }
 
     fn measurement(&self, p: &Pointer) -> Option<String> {
+        if let Some(text) = self.sizing_measurement(p) {
+            return Some(text);
+        }
         if let Some(SelectDrag::Scale {
             applied,
             frame,
@@ -985,6 +1008,9 @@ impl Tool for SelectTool {
     }
 
     fn hint(&self) -> String {
+        if let Some(hint) = self.sizing_hint() {
+            return hint;
+        }
         if let Some(spin) = &self.spin {
             return if spin.picking_pivot {
                 "Click the pivot (snaps to points) · Esc: cancel".into()
@@ -1075,7 +1101,7 @@ impl Tool for SelectTool {
                  window, left: crossing) · Shift adds · Ctrl toggles · Alt: box · Tab: chain"
                 .into(),
             None => "Click to select · Shift adds (the last picked is active) · Ctrl toggles · \
-                 drag to move or box-select (Alt: lasso) · Tab: chain"
+                 drag to move or box-select (Alt: lasso) · G move · R rotate · S scale · Tab: chain"
                 .into(),
         }
     }
@@ -1095,7 +1121,7 @@ impl Tool for SelectTool {
 
     fn cancel(&mut self, ed: &mut Editor) -> bool {
         ed.pick_cycle.reset();
-        if self.cancel_grab(ed) || self.cancel_spin(ed) {
+        if self.cancel_grab(ed) || self.cancel_spin(ed) || self.cancel_sizing(ed) {
             return true;
         }
         match self.drag.take() {
@@ -1138,6 +1164,9 @@ impl Tool for SelectTool {
         if let Some(o) = self.spin_overlay() {
             return Some(o);
         }
+        if let Some(o) = self.sizing_overlay() {
+            return Some(o);
+        }
         if let Some(grab) = self.grab.as_ref().filter(|g| g.by_mouse.is_none()) {
             return Some(Overlay::Move {
                 base: grab.base,
@@ -1165,7 +1194,7 @@ impl Tool for SelectTool {
     fn wants_snap(&self) -> bool {
         // Moving, and rotating: a new pivot snaps to geometry and the grid; while turning,
         // a snap onto geometry gives an exact angle.
-        self.grab.is_some() || self.spin.is_some()
+        self.grab.is_some() || self.spin.is_some() || self.sizing.is_some()
     }
 
     fn snap_excludes(&self, ed: &Editor, id: EntityId) -> bool {
@@ -1277,8 +1306,10 @@ impl Tool for SelectTool {
                 };
                 crate::guides::keep_direction(p, at, &self.own_now);
             }
-        } else if self.spin.as_ref().is_some_and(|s| !s.picking()) {
-            // A turn follows exact snaps and its own steps only.
+        } else if self.spin.as_ref().is_some_and(|s| !s.picking())
+            || self.sizing.as_ref().is_some_and(|s| !s.picking())
+        {
+            // A turn or a scale follows exact snaps and its own steps only.
             p.guide = None;
         }
     }
@@ -1315,6 +1346,9 @@ impl Tool for SelectTool {
 
 impl SelectTool {
     fn handle_select(&mut self, input: Input, ed: &mut Editor) {
+        if self.sizing_input(input, ed) {
+            return;
+        }
         if self.spin_input(input, ed) {
             return;
         }
@@ -1738,6 +1772,12 @@ impl SelectTool {
         if self.spin.is_some() {
             return self.spin_key(key, ed);
         }
+        if self.sizing.is_some() {
+            return self.sizing_key(key, ed);
+        }
+        if key == ToolKey::Scale {
+            return self.grab.is_none() && self.start_sizing(pointer, ed);
+        }
         if key == ToolKey::R && self.grab.is_none() {
             return match pointer {
                 Some(p) => self.start_spin(p, ed),
@@ -2133,10 +2173,17 @@ fn lasso_to(points: &mut Vec<DVec2>, crossing: &mut Option<bool>, p: &Pointer) {
 }
 
 /// A selection lasso let go: what's in it is picked, added (Shift) or toggled (Ctrl), as
-/// with a box. One too small to enclose anything picks nothing (and a plain one lets go of
-/// nothing either).
+/// with a box. One that encloses nothing (a stroke back and forth) picks as the box round it
+/// would, as a box that thin does.
 fn lasso_pick(ed: &mut Editor, points: Vec<DVec2>, crossing: bool, mods: Modifiers) {
     let Some(lasso) = drift_geom::Lasso::new(&points) else {
+        let mut rect = Bounds::EMPTY;
+        for p in &points {
+            rect.include(*p);
+        }
+        if !rect.is_empty() {
+            area_pick(ed, &SelectArea::Rect(rect), None, crossing, mods);
+        }
         return;
     };
     area_pick(ed, &SelectArea::Lasso(&lasso), Some(points), crossing, mods);
@@ -2209,7 +2256,7 @@ fn area_pick(
 
 /// A transform handle let go: the scale `applied` last is applied again in one step from
 /// the original geometry.
-fn end_scale(
+pub(super) fn end_scale(
     ed: &mut Editor,
     frame: &crate::transform::TransformBox,
     points: &BTreeSet<EntityId>,

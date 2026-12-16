@@ -279,6 +279,7 @@ type FieldResult = Result<Option<(f64, Option<String>)>, String>;
 fn field_kind(label: &str) -> Kind {
     match label {
         "Angle" | "Sweep" => Kind::Angle,
+        "Factor" => Kind::Number,
         _ => Kind::Length,
     }
 }

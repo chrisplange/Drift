@@ -319,8 +319,25 @@ impl Editor {
         dimensions: bool,
     ) -> bool {
         let to = |p: DVec2| anchor + (p - anchor) * scale;
+        // The box of what scales: the curves, and standalone points scaled with them (not
+        // a curve's own points, such as an arc's centre).
+        let own = self.doc.defining_points(ids.iter().copied());
+        let alone: Vec<EntityId> = points
+            .iter()
+            .copied()
+            .filter(|p| !own.contains(p))
+            .collect();
+        let extent = |ed: &Self| {
+            let mut b = ed.bounds_of(ids).unwrap_or(Bounds::EMPTY);
+            for p in &alone {
+                if let Ok(at) = ed.doc.point(*p) {
+                    b.include(at);
+                }
+            }
+            (!b.is_empty()).then_some(b)
+        };
         // Where the anchor is in the box, along each axis (0 at its low side, 1 at its high).
-        let fraction = self.bounds_of(ids).map(|b| {
+        let fraction = extent(self).map(|b| {
             let size = b.max - b.min;
             let along = |a: f64, lo: f64, span: f64| {
                 if span > tolerance::NONE {
@@ -384,7 +401,7 @@ impl Editor {
         // Where dimensions held a size, the solver met them by moving both sides: put the
         // anchor back where it was in the box (a corner stays put, the middle stays the
         // middle).
-        if let (Some(fraction), Some(after)) = (fraction, self.bounds_of(ids)) {
+        if let (Some(fraction), Some(after)) = (fraction, extent(self)) {
             let shift = anchor - (after.min + (after.max - after.min) * fraction);
             if shift.length() > tolerance::same(anchor.abs().max_element()) {
                 self.doc.translate(points.iter().copied(), shift);

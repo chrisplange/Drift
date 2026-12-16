@@ -73,7 +73,7 @@ and plumb relations off. Way A took 130 to 175 ms on the 10,000-curve sketch.
 
 ### 2.1 How it goes
 
-1. Press **Shift+A**, or click **Align** in the rail's Modify group or the menu, or type AL. The
+1. Press **Shift+A**, or click **Align** in the rail (Transform, in Mirror's flyout) or the Modify menu, or type AL. The
    hint says *Click what stays*.
 2. Click an edge. It stays lit, with a small tag: **Stays**.
 3. Hover the target. A ghost shows where it would land, and the label names what moves:

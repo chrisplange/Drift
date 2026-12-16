@@ -840,7 +840,10 @@ pub(crate) const RAIL: &[RailGroup] = {
                 Slot::one(K::Move),
                 Slot::one(K::Rotate),
                 Slot::one(K::Scale),
-                Slot::one(tool(T::Mirror)),
+                Slot {
+                    head: tool(T::Mirror),
+                    more: &[tool(T::Align)],
+                },
                 Slot {
                     head: K::Array(false),
                     more: &[K::Array(true)],
@@ -1900,6 +1903,10 @@ fn table() -> Vec<Spec> {
         tool("modify.mirror", C::Modify, ToolKind::Mirror)
             .keys(const { &[plain(Key::M)] })
             .aliases(&["MIRROR", "MI"]),
+        tool("modify.align", C::Modify, ToolKind::Align)
+            .keys(const { &[shift(Key::A)] })
+            .aliases(&["ALIGN", "AL"])
+            .words("flush parallel line up collinear edge wall"),
         Spec::new(
             "modify.linear_array",
             C::Modify,

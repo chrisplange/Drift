@@ -12,6 +12,8 @@ use crate::dock::{Panel, Place, Side};
 use crate::overlay::ScreenMap;
 use drift_edit::tools::{Overlay, ToolKind};
 
+/// The Align tool: edges clicked to line up with one that stays.
+mod align;
 /// A visual audit of every surface, in both themes.
 mod audit;
 /// The sheets and views workflow, step by step.

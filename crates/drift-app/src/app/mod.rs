@@ -1,5 +1,6 @@
 //! `DriftApp` behaviour, split by area.
 
+mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;
 pub(crate) mod blocks_ui;

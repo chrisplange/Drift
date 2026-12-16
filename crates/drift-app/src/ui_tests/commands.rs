@@ -127,6 +127,7 @@ fn modify_and_view_menus_have_the_new_commands() {
         "Rotate",
         "Scale",
         "Mirror",
+        "Align",
         "Offset",
         "Trim",
         "Extend",

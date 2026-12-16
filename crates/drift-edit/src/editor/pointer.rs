@@ -62,6 +62,8 @@ pub struct Pointer {
     /// How what is moved or placed lines up with the objects near it, where the guide says so:
     /// across x, then y.
     pub objects: [Option<crate::objects::Alignment>; 2],
+    /// Whether they count.
+    pub line_up: bool,
     /// The last frame's, which hold like its guide.
     pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The lines guides extend, and the one each is (if it can take a relation).
@@ -106,6 +108,7 @@ impl Pointer {
             held: None,
             lines: [None; crate::guides::MOST_LINES],
             objects: [None; 2],
+            line_up: true,
             held_objects: [None; 2],
             relations: true,
             merge: true,

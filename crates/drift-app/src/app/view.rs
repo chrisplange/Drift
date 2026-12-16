@@ -215,7 +215,8 @@ impl DriftApp {
             // was (#498).
             let tol = pointer.tolerance * 1e-3;
             let sources = self.drawing.guide_sources.iter();
-            let drawn = tool.guide_points(ed).into_iter().flatten();
+            let on = self.smart_guides.from_points();
+            let drawn = tool.guide_points(ed).into_iter().flatten().filter(|_| on);
             let from = sources
                 .filter(|s| !s.entity.is_some_and(|id| tool.snap_excludes(ed, id)))
                 .map(|s| s.at)
@@ -235,6 +236,7 @@ impl DriftApp {
             }
             let last = self.drawing.view.pointer;
             pointer.held = last.and_then(|p| p.guide);
+            pointer.line_up = self.smart_guides.from_objects();
             pointer.held_objects = last.map_or([None; 2], |p| p.objects);
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
@@ -1664,7 +1666,7 @@ impl DriftApp {
             self.drawing.editor.pick_cycle.pointer_at(map.to_world(pos));
         }
         // What a move, or a block being placed, could line up with.
-        if self.tool.wants_snap() {
+        if self.tool.wants_snap() && self.smart_guides.from_objects() {
             let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
             let view = drift_core::Bounds {
                 min: a.min(b),
@@ -1832,6 +1834,10 @@ impl DriftApp {
     /// and go when the tool is done.
     fn keep_guide_sources(&mut self, ui: &egui::Ui) {
         let sources = &mut self.drawing.guide_sources;
+        if !self.smart_guides.from_points() {
+            sources.clear();
+            return;
+        }
         sources.tool_busy(self.tool.is_busy());
         sources.follow(&self.drawing.editor);
         let pointer = self.drawing.view.pointer.filter(|_| self.tool.wants_snap());

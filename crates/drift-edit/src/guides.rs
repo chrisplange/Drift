@@ -365,7 +365,7 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
 /// near it do: what moves has its base point at `at`.
 fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
     // (On a line extended, there is nowhere to go for them.)
-    if p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
+    if !p.line_up || p.guide.is_some_and(|g| g.kind != GuideKind::Aligned) {
         return;
     }
     let Some((around, own)) = tool.neighbours() else {

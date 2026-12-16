@@ -379,3 +379,61 @@ fn smoke_drawing_two_lines_rested_on_give_where_they_would_meet() {
     let p = h.state().drawing.view.pointer.expect("a pointer");
     assert!(p.pos().distance(meet) < 1e-9, "{:?}", p.pos());
 }
+
+/// Off, no smart guide shows while drawing or moving, the switch is kept across a restart, and
+/// its keys are F11 and Ctrl+U in the AutoCAD and Illustrator sets.
+#[test]
+fn smoke_drawing_smart_guides_turn_off_and_stay_off() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let before = ids(&h);
+    rectangle(&mut h, v(40.0, 10.0), v(60.0, 20.0), Fill::No);
+    let sides = curves(&h, &added(&h, &before));
+    rectangle(&mut h, v(0.0, 40.0), v(10.0, 50.0), Fill::No);
+    let toggle = |h: &mut Harness<'_, DriftApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(
+            &ctx,
+            crate::commands::Command::Toggle(crate::commands::ViewFlag::SmartGuides),
+        );
+        h.run();
+    };
+    for on in [true, false] {
+        if !on {
+            toggle(&mut h);
+        }
+        assert_eq!(h.state().smart_guides.on, on);
+        // Drawing, after resting on a corner and a side.
+        h.key_press(Key::L);
+        h.run();
+        for rest in [v(60.0, 20.0), v(45.0, 10.0)] {
+            hover_world(&mut h, rest);
+            h.run_steps(5);
+        }
+        assert_eq!(h.state().drawing.guide_sources.is_empty(), !on);
+        hover_world(&mut h, v(60.3, 60.0));
+        let p = h.state().drawing.view.pointer.expect("a pointer");
+        assert_eq!(p.guide.is_some(), on);
+        h.key_press(Key::Escape);
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        // Moving beside the other box.
+        h.state_mut().drawing.editor.selection = sides.iter().copied().collect();
+        hover_world(&mut h, v(52.0, 13.0));
+        h.key_press(Key::G);
+        h.run();
+        hover_world(&mut h, v(52.0, 43.3));
+        let p = h.state().drawing.view.pointer.expect("a pointer");
+        assert_eq!(p.objects[1].is_some(), on);
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    let saved = h.state().view_prefs();
+    toggle(&mut h);
+    assert!(h.state().smart_guides.on);
+    h.state_mut().apply_view_prefs(&saved);
+    assert!(!h.state().smart_guides.on, "kept");
+    assert!(h.state().smart_guides.points && h.state().smart_guides.objects);
+}

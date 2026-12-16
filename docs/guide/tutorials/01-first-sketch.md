@@ -113,6 +113,10 @@ and middle of what you move line up with the shapes, groups, block copies and st
 near it, with a dashed guide from one to the other. Hold Alt to place freely. A move never adds
 a relation.
 
+The **Smart guides** button on the status bar turns all of these off, or only the ones from
+points and lines, or only lining up with objects. Lines still snap level and plumb with their
+own start.
+
 Lines drawn nearly horizontal or vertical snap straight and get the relation. That holds when
 a line ends on a snapped point too: close a loop on its start point with a level side and the
 side gets its **Horizontal** as well as joining the point. The label by the pointer names both

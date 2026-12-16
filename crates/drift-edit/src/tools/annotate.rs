@@ -598,7 +598,7 @@ impl Tool for SectionTool {
 
     fn refine_pointer(&self, p: &mut Pointer) {
         if let Some(from) = self.first {
-            super::line::steer(from, self.lock, p);
+            super::line::steer(from, self.lock, false, p);
         }
     }
 
@@ -695,7 +695,7 @@ impl Tool for ElevationTool {
         if let Some(from) = self.at {
             // Aiming: no snap target decides it, only the axis or the angle step.
             p.snap = None;
-            super::line::steer(from, self.lock, p);
+            super::line::steer(from, self.lock, false, p);
         }
     }
 

@@ -304,6 +304,16 @@ impl Rest {
         e.kind.points().any(|q| self.point_moved(doc, q))
     }
 
+    /// Whether relations keep the entity `id`, or a point of it, level or plumb with what
+    /// moves.
+    fn ties(&self, doc: &drift_core::Document, id: EntityId) -> bool {
+        self.tied.contains(&id)
+            || (!self.tied.is_empty()
+                && doc
+                    .get(id)
+                    .is_some_and(|e| e.kind.points().any(|q| self.tied.contains(&q))))
+    }
+
     /// Whether `at` is where a point that is moving (one of `moving`, or one pulled along)
     /// started or is now, and no point that stays put is there too. (A copy made by Shift+D
     /// or Paste starts on top of its original: the original's points still start guides.)
@@ -376,6 +386,43 @@ fn tied_to(
     tied
 }
 
+/// The walls a move takes along.
+fn moving_walls(
+    owners: &drift_core::walls::Owners,
+    grab: Option<&Grab>,
+) -> BTreeSet<drift_core::WallId> {
+    let ids = grab.into_iter().flat_map(|g| &g.ids);
+    ids.filter_map(|id| owners.wall(*id)).collect()
+}
+
+/// The box of what a move takes along, as drawn (a wall's by its faces): none for a lone
+/// point, or for text and notes alone.
+fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
+    let owners = ed.wall_owners();
+    let walls = moving_walls(&owners, Some(grab));
+    let mut b = Bounds::EMPTY;
+    for id in &grab.ids {
+        if !owners.wall(*id).is_some_and(|w| walls.contains(&w))
+            && let Some(shape) = ed.doc.shape(*id)
+        {
+            b = b.union(shape.bounds());
+        }
+    }
+    if !walls.is_empty() {
+        for id in owners.generated_set() {
+            if owners.wall(id).is_some_and(|w| walls.contains(&w))
+                && let Some(shape) = ed.doc.shape(id)
+            {
+                b = b.union(shape.bounds());
+            }
+        }
+    }
+    for (id, _) in &grab.instances {
+        b = b.union(ed.instance_bounds(*id));
+    }
+    (!b.is_empty() && b.size() != DVec2::ZERO).then_some(b)
+}
+
 #[derive(Default)]
 pub struct SelectTool {
     pub(super) drag: Option<SelectDrag>,
@@ -383,6 +430,10 @@ pub struct SelectTool {
     pub(super) spin: Option<super::rotate::Spin>,
     /// Where everything was when the current move or turn began.
     pub(super) rest: Option<Rest>,
+    /// The box of what moves, when the move began.
+    frame: Option<Bounds>,
+    /// What is around it.
+    around: crate::objects::Neighbours,
 }
 
 impl SelectTool {
@@ -390,6 +441,8 @@ impl SelectTool {
     fn forget_rest(&mut self) {
         if self.grab.is_none() && self.spin.is_none() {
             self.rest = None;
+            self.frame = None;
+            self.around = Default::default();
         }
     }
 
@@ -402,6 +455,7 @@ impl SelectTool {
                 (None, spin) => spin.as_ref().map(|s| &s.points),
             };
             self.rest = moving.map(|points| Rest::of(&ed.doc, points));
+            self.frame = self.grab.as_ref().and_then(|grab| frame_of(ed, grab));
         }
     }
 
@@ -1061,6 +1115,41 @@ impl Tool for SelectTool {
         }
     }
 
+    fn look_around(&mut self, ed: &Editor, view: Bounds) {
+        if self.grab.as_ref().is_none_or(|g| g.picking_base) {
+            return;
+        }
+        let mut around = std::mem::take(&mut self.around);
+        // The faces a moving wall makes move with it.
+        let owners = ed.wall_owners();
+        let walls = moving_walls(&owners, self.grab.as_ref());
+        around.look(
+            ed,
+            view,
+            0,
+            |id| {
+                self.snap_excludes(ed, id)
+                    || owners.wall(id).is_some_and(|w| walls.contains(&w))
+                    || self.rest.as_ref().is_some_and(|r| r.ties(&ed.doc, id))
+            },
+            |copy| self.snap_excludes_copy(copy),
+        );
+        self.around = around;
+    }
+
+    fn neighbours(&self, p: &Pointer) -> Option<(&crate::objects::Neighbours, Option<Bounds>)> {
+        let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
+        // (A copy just pasted, or G just pressed, stays put until the pointer moves.)
+        if p.raw.distance(grab.start) <= 0.25 * p.tolerance {
+            return None;
+        }
+        let own = self.frame.map(|f| Bounds {
+            min: f.min - grab.base,
+            max: f.max - grab.base,
+        });
+        Some((&self.around, own))
+    }
+
     fn guided_point(&self, raw: DVec2) -> DVec2 {
         match &self.grab {
             Some(grab) if !grab.picking_base => grab.base + (raw - grab.start),
@@ -1076,9 +1165,12 @@ impl Tool for SelectTool {
                 // Along a locked axis only the guide across it counts, and the base point
                 // lands where they cross.
                 let u = axis.dir();
-                p.guide = guide.across(axis).map(|from| Guide {
+                let slot = usize::from(axis == Axis::Y);
+                p.objects[1 - slot] = None;
+                let from = guide.across(axis);
+                p.guide = (from.is_some() || p.objects[slot].is_some()).then(|| Guide {
                     at: grab.base + u * (guide.at - grab.base).dot(u),
-                    from: [Some(from), None],
+                    from: [from, None],
                     ..guide
                 });
             }

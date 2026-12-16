@@ -56,6 +56,11 @@ pub struct Pointer {
     pub guide: Option<Guide>,
     /// The points guides start from, the one used last and what is being drawn at the end.
     pub sources: [Option<DVec2>; crate::guides::MOST + 2],
+    /// How what is moved or placed lines up with the objects near it, where the guide says so:
+    /// across x, then y.
+    pub objects: [Option<crate::objects::Alignment>; 2],
+    /// The last frame's, which hold like its guide.
+    pub held_objects: [Option<crate::objects::Alignment>; 2],
     /// The last frame's guide, which holds a little past its reach.
     pub held: Option<Guide>,
     /// Whether snapping onto a midpoint or a curve should add a Midpoint / On curve relation
@@ -94,6 +99,8 @@ impl Pointer {
             guide: None,
             sources: [None; crate::guides::MOST + 2],
             held: None,
+            objects: [None; 2],
+            held_objects: [None; 2],
             relations: true,
             merge: true,
             units: Units::default(),
@@ -146,7 +153,8 @@ impl Pointer {
 
     /// The automatic relation implied by a perpendicular or tangent snap, else by the guide.
     /// With another exact snap deciding the position, a tool sets a guide only when the
-    /// segment comes out level, plumb, square or tangent on the snapped point (#204).
+    /// segment comes out level, plumb, square or tangent on the snapped point (#204): exactly,
+    /// unless it closes a loop of its own.
     pub fn auto_relation(&self) -> Option<GuideKind> {
         if let Some(snap) = self.exact_snap() {
             match (snap.kind, snap.entity) {
@@ -219,6 +227,11 @@ impl Anchor {
     /// relation when `hold` (pass the automatic relations preference).
     pub fn held(self, hold: bool) -> Self {
         Self { hold, ..self }
+    }
+
+    /// Whether geometry that was there holds what is drawn from here.
+    pub(crate) fn on_geometry(&self) -> bool {
+        self.existing.is_some() || self.midpoint_of.is_some() || self.on_curve.is_some()
     }
 
     /// An existing point, at `pos`.

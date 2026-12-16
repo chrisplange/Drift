@@ -233,8 +233,37 @@ pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) 
             tool.guided_point(p.raw)
         };
         p.guide = align(p, at, ALONE);
+        line_up(p, tool, ed, at);
     }
     tool.refine_pointer(p);
+    // (A guide the tool has no use for says nothing.)
+    if p.guide.is_none() {
+        p.objects = [None; 2];
+    }
+}
+
+/// Where no source says how far along an axis a move or a block being placed goes, the objects
+/// near it do: what moves has its base point at `at`.
+fn line_up(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, at: DVec2) {
+    let Some((around, own)) = tool.neighbours(p) else {
+        return;
+    };
+    let found = around.line_up(ed, p, at, own, ALONE * p.tolerance);
+    let free = p.snap.map_or(at, |grid| grid.at);
+    let mut guide = p.guide.unwrap_or(Guide {
+        at: free,
+        kind: GuideKind::Aligned,
+        from: [None, None],
+    });
+    for (slot, found) in found.into_iter().enumerate() {
+        if guide.from[slot].is_none()
+            && let Some((to, with)) = found
+        {
+            guide.at[slot] = to;
+            p.objects[slot] = Some(with);
+            p.guide = Some(guide);
+        }
+    }
 }
 
 /// The pointer `p`, on the curve `curve` by the snap `on`, where a guide says it goes instead:

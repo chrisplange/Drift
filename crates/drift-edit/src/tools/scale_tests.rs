@@ -76,13 +76,13 @@ fn a_typed_factor_scales_about_the_middle_in_one_step() {
 }
 
 #[test]
-fn the_pointer_scales_against_the_ring_and_a_click_places_it() {
+fn where_the_pointer_starts_is_100_percent_and_a_click_places_it() {
     let mut ed = Editor::default();
     let (c, _) = rectangle(&mut ed);
     let base = v(5.0, 3.0);
-    let mut sel = start(&mut ed, base);
-    // The ring (100%) runs through the corners: half the box's diagonal.
-    let ring = v(5.0, 3.0).length();
+    // The pointer 10 from the middle when S is pressed: that is 100%, the ring through it.
+    let from = base + v(10.0, 0.0);
+    let mut sel = start(&mut ed, from);
     let Some(Overlay::Scale {
         ring: Some(r),
         factor,
@@ -91,18 +91,78 @@ fn the_pointer_scales_against_the_ring_and_a_click_places_it() {
     else {
         panic!("a scale overlay: {:?}", sel.overlay());
     };
-    assert!((r - ring).abs() < 1e-9);
-    assert_eq!(factor, Some(1.0), "100% until the pointer moves");
-    // One and a half rings out (a little off: quarter steps stick).
-    let out = base + v(1.0, 0.0) * ring * 1.51;
+    assert!((r - 10.0).abs() < 1e-9);
+    assert_eq!(factor, Some(1.0));
+    // Moving round the ring (or not at all) scales nothing: no jump either way.
+    for p in [from, base + v(0.0, 10.0), base + v(-7.0, 7.0)] {
+        sel.handle(Input::Hover(at(p)), &mut ed);
+        assert!(
+            close(placed(&ed, &c).1, v(10.0, 6.0)),
+            "still 100% at {p:?}"
+        );
+    }
+    // Out to 15.1 (a little off: quarter steps stick): 150%.
+    let out = base + v(15.1, 0.0);
     sel.handle(Input::Hover(at(out)), &mut ed);
     assert!(close(placed(&ed, &c).1, v(15.0, 9.0)), "live, at 150%");
     let shown = sel.measurement(&at(out)).unwrap();
     assert!(shown.contains("150%"), "{shown}");
+    // In to 5: 50%.
+    sel.handle(Input::Hover(at(base + v(0.0, 5.0))), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(5.0, 3.0)), "in shrinks");
+    sel.handle(Input::Hover(at(out)), &mut ed);
     sel.handle(Input::Click(at(out), Modifiers::default()), &mut ed);
     assert!(!sel.is_busy());
     assert!(close(placed(&ed, &c).1, v(15.0, 9.0)));
     assert!(close(placed(&ed, &c).0, v(5.0 - 7.5, 3.0 - 4.5)));
+}
+
+#[test]
+fn from_on_the_base_or_off_the_canvas_100_percent_is_where_the_pointer_first_goes() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let base = v(5.0, 3.0);
+    for from in [Some(base), None] {
+        let mut sel = SelectTool::default();
+        assert!(sel.key(ToolKey::Scale, from.map(at).as_ref(), &mut ed));
+        assert!(
+            matches!(sel.overlay(), Some(Overlay::Scale { ring: None, .. })),
+            "no 100% yet"
+        );
+        // A little way off the base, and then 8 out: still 100%, now the ring.
+        for p in [base + v(1.0, 0.0), base + v(8.0, 0.0)] {
+            sel.handle(Input::Hover(at(p)), &mut ed);
+            assert!(close(placed(&ed, &c).1, v(10.0, 6.0)), "no jump at {p:?}");
+        }
+        assert!(
+            matches!(sel.overlay(), Some(Overlay::Scale { ring: Some(r), .. })
+            if (r - 8.0).abs() < 1e-9)
+        );
+        // Twice as far: 200%.
+        sel.handle(Input::Hover(at(base + v(16.0, 0.0))), &mut ed);
+        assert!(close(placed(&ed, &c).1, v(20.0, 12.0)));
+        assert!(sel.cancel(&mut ed));
+    }
+}
+
+#[test]
+fn a_new_base_starts_again_from_100_percent() {
+    let mut ed = Editor::default();
+    let (c, _) = rectangle(&mut ed);
+    let mut sel = start(&mut ed, v(15.0, 3.0));
+    sel.handle(Input::Hover(at(v(25.0, 3.0))), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(20.0, 12.0)), "200%");
+    sel.key(ToolKey::B, None, &mut ed);
+    sel.handle(Input::Click(at(v(0.0, 0.0)), Modifiers::default()), &mut ed);
+    // From the new base: 100% where the pointer first goes, so nothing jumps.
+    sel.handle(Input::Hover(at(v(30.0, 0.0))), &mut ed);
+    assert!(
+        close(placed(&ed, &c).1, v(10.0, 6.0)),
+        "{:?}",
+        placed(&ed, &c)
+    );
+    sel.handle(Input::Hover(at(v(15.0, 0.0))), &mut ed);
+    assert!(close(placed(&ed, &c).1, v(5.0, 3.0)), "half way in: 50%");
 }
 
 #[test]
@@ -161,9 +221,9 @@ fn r_scales_by_reference_to_a_new_length() {
 fn esc_puts_it_back() {
     let mut ed = Editor::default();
     let (c, _) = rectangle(&mut ed);
-    let mut sel = start(&mut ed, v(5.0, 3.0));
+    let mut sel = start(&mut ed, v(10.0, 3.0));
     sel.handle(Input::Hover(at(v(20.0, 3.0))), &mut ed);
-    assert!(!close(placed(&ed, &c).1, v(10.0, 6.0)), "scaled live");
+    assert!(close(placed(&ed, &c).1, v(30.0, 18.0)), "scaled live");
     assert!(sel.cancel(&mut ed));
     assert!(!sel.is_busy());
     assert!(close(placed(&ed, &c).1, v(10.0, 6.0)));
@@ -185,17 +245,17 @@ fn dimensions_hold_their_sizes_unless_alt_scales_them_too() {
         })
         .unwrap();
     ed.commit("Width");
-    let ring = v(5.0, 3.0).length();
-    let out = v(5.0, 3.0) + v(1.0, 0.0) * ring * 2.0;
+    let from = v(10.0, 3.0);
+    let out = v(15.0, 3.0);
     // Plain: the width holds at 10, the height doubles.
-    let mut sel = start(&mut ed, v(5.0, 3.0));
+    let mut sel = start(&mut ed, from);
     sel.handle(Input::Hover(at(out)), &mut ed);
     sel.handle(Input::Click(at(out), Modifiers::default()), &mut ed);
     assert!(close(placed(&ed, &c).1, v(10.0, 12.0)));
     assert_eq!(ed.doc.constraint(width).unwrap().value(), Some(10.0));
     ed.undo();
     // Alt held: the dimension doubles with it.
-    let mut sel = start(&mut ed, v(5.0, 3.0));
+    let mut sel = start(&mut ed, from);
     let mut alt = at(out);
     alt.alt = true;
     sel.handle(Input::Hover(alt), &mut ed);

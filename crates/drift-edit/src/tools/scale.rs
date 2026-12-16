@@ -1,6 +1,8 @@
 //! The Scale command: a modal scale of the selection about a base point, run by the select
-//! tool (as Rotate is). The pointer's distance from the base sets the factor, measured
-//! against a ring at 100% (the farthest corner of what scales); a factor can be typed; B
+//! tool (as Rotate is). Where the pointer is when it starts is 100% (it never jumps): its
+//! distance from the base over that distance sets the factor, a ring marking 100%; with the
+//! pointer on the base or off the canvas, 100% is where it first moves a little way out
+//! (as Blender's S). A factor can be typed; B
 //! picks the base; R scales by reference: pick two points for a known length, then point at
 //! or type the length it should be. As with the box's handles, dimensions hold the sizes
 //! they drive, and Alt scales them too.
@@ -10,6 +12,9 @@ use crate::transform::TransformBox;
 
 /// A pointer factor within this of a quarter step (25%, 50%, 75%, 100%, …) sticks to it.
 const MAGNET: f64 = 0.02;
+
+/// How far from the base, in picking tolerances, the pointer must be to set 100%.
+const REACH: f64 = 4.0;
 
 /// Where a scale by reference is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +37,9 @@ pub(super) struct Sizing {
     pub(super) pointer: DVec2,
     /// The factor the pointer gives.
     pub(super) factor: f64,
+    /// The pointer's distance from the base that is 100% (the 100% ring's radius): where it
+    /// was when the scale began, or (none yet) where it first moves to clear of the base.
+    pub(super) reach: Option<f64>,
     /// A typed factor, or (by reference) a typed new length.
     pub(super) typed: Option<f64>,
     pub(super) picking_base: bool,
@@ -56,18 +64,16 @@ impl Sizing {
         }
     }
 
-    /// The radius of the 100% ring: from the base to the farthest corner of what scales.
-    pub(super) fn ring(&self) -> f64 {
-        let b = self.frame.bounds;
-        [
-            b.min,
-            b.max,
-            DVec2::new(b.min.x, b.max.y),
-            DVec2::new(b.max.x, b.min.y),
-        ]
-        .iter()
-        .map(|c| c.distance(self.base))
-        .fold(0.0, f64::max)
+    /// The 100% ring's radius, once there is one.
+    pub(super) fn ring(&self) -> Option<f64> {
+        self.reach
+    }
+
+    /// 100% from `at` if it is far enough from the base to measure from (a few picking
+    /// tolerances, so the factor doesn't race near the base).
+    fn reach_from(&self, at: DVec2, tolerance: f64) -> Option<f64> {
+        let d = at.distance(self.base);
+        (d > REACH * tolerance).then_some(d)
     }
 
     /// The factor now: typed (a factor, or by reference a new length), else the pointer's.
@@ -79,13 +85,21 @@ impl Sizing {
         }
     }
 
-    /// Follow the pointer: its distance from the base over the ring's radius (by reference,
-    /// over the known length). An exact snap gives an exact factor; otherwise quarter steps
-    /// stick.
+    /// Follow the pointer: its distance from the base over the 100% distance (by reference,
+    /// over the known length). Until there is a 100% distance, the first place clear of the
+    /// base is it, so the scale starts from 100% wherever the pointer is. An exact snap gives
+    /// an exact factor; otherwise quarter steps stick.
     pub(super) fn track(&mut self, p: &Pointer) {
         self.dims = p.alt;
         self.pointer = p.exact_snap().map_or(p.raw, |s| s.at);
-        let over = self.reference_length().unwrap_or_else(|| self.ring());
+        let over = match (self.reference_length(), self.reach) {
+            (Some(known), _) => known,
+            (None, Some(reach)) => reach,
+            (None, None) => {
+                self.reach = self.reach_from(self.pointer, p.tolerance);
+                return;
+            }
+        };
         if over <= 0.0 {
             return;
         }
@@ -154,15 +168,19 @@ impl SelectTool {
             base,
             pointer: base,
             factor: 1.0,
+            reach: None,
             typed: None,
             picking_base: false,
             reference: Reference::None,
             dims: false,
             applied: Some((1.0, false)),
         };
-        // (From the rail or a menu the pointer is elsewhere: the scale starts at 100% and
-        // follows it once it moves.)
-        sizing.pointer = p.map_or(base, |p| p.raw);
+        // Where the pointer is now is 100%. (From the rail or a menu there is no pointer on
+        // the canvas: 100% is where it comes back to.)
+        if let Some(p) = p {
+            sizing.pointer = p.raw;
+            sizing.reach = sizing.reach_from(p.raw, p.tolerance);
+        }
         self.sizing = Some(sizing);
         true
     }
@@ -252,6 +270,8 @@ impl SelectTool {
                     sizing.pointer = at;
                     sizing.picking_base = false;
                     sizing.factor = 1.0;
+                    // (From the new base, 100% is where the pointer first moves out to.)
+                    sizing.reach = None;
                     sizing.typed = None;
                     sizing.apply(ed);
                 } else {
@@ -314,7 +334,8 @@ impl SelectTool {
             },
             pointer: sizing.pointer,
             ring: (sizing.reference == Reference::None && !sizing.picking_base)
-                .then(|| sizing.ring()),
+                .then(|| sizing.ring())
+                .flatten(),
             reference: match sizing.reference {
                 Reference::Second(a) => Some((a, sizing.pointer)),
                 Reference::Picked(a, b) => Some((a, b)),
@@ -383,7 +404,7 @@ impl SelectTool {
                         .into()
                 }
                 Reference::None => {
-                    "Scale: the ring is 100% · click / Enter to place · type a factor · \
+                    "Scale: out grows, in shrinks (the ring is 100%) · click / Enter to place · type a factor · \
                      B: base · R: by reference · Alt: dimensions too · Esc: cancel"
                         .into()
                 }

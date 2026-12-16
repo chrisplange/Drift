@@ -516,7 +516,12 @@ impl DriftApp {
     fn start_transform(&mut self, key: ToolKey, now: f64) {
         self.ensure_select_tool();
         // From a menu or the palette the pointer is off the canvas: start where it last was.
-        let pointer = self.drawing.view.pointer.or(self.drawing.view.last_pointer);
+        // (A scale needs none: 100% is where the pointer comes back to on the canvas, so it
+        // doesn't jump from where it was.)
+        let pointer = match key {
+            ToolKey::Scale => self.drawing.view.pointer,
+            _ => self.drawing.view.pointer.or(self.drawing.view.last_pointer),
+        };
         if !self
             .tool
             .key(key, pointer.as_ref(), &mut self.drawing.editor)

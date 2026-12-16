@@ -58,10 +58,18 @@ fn scale_from_the_rail_by_a_typed_factor_or_the_pointer() {
     h.state_mut().undo();
     h.run();
     assert!(size(&h, &c).distance(v(20.0, 10.0)) < 1e-6);
-    // The pointer: half the ring out is 50%; a click places it.
+    // The pointer: back on the canvas from the rail, where it comes is 100% (nothing
+    // jumps); half as far from the middle is 50%; a click places it.
     click_scale(&mut h);
-    let ring = v(10.0, 5.0).length();
-    let half = v(10.0, 5.0) + v(ring * 0.5, 0.0);
+    let first = v(10.0, 5.0) + v(20.0, 0.0);
+    h.hover_at(screen(&h, first));
+    h.run();
+    assert!(
+        size(&h, &c).distance(v(20.0, 10.0)) < 1e-6,
+        "no jump: {:?}",
+        size(&h, &c)
+    );
+    let half = v(10.0, 5.0) + v(10.0, 0.0);
     h.hover_at(screen(&h, half));
     h.run();
     save_png("drift_ui_scale.png", &mut h);

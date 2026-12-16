@@ -182,7 +182,13 @@ Left for later slices:
   that isn't named again after one of those would lose its protection without a word.
 - **Commands that place points or sizes before they solve** move a constant, since the solver
   pins it where it finds it. The drag puts constants back first; rotate and scale don't yet,
-  nor resizing a fillet or chamfer that ends on a guide (read, not reproduced).
+  nor resizing a fillet or chamfer that ends on a guide, nor a wall joining another by itself
+  at a guide's end (both read, not reproduced). **Slice 2 shouldn't put constants in real
+  drawings until these are closed, with tests.**
+- **A guide's end dropped on something** stays, but the drop can still add a relation that pulls
+  the other thing to it: a Coincident with a point on another layer (a line jumped 30 mm; guides
+  on their own layer will make this the usual case), or a point on a line. Slice 4's guards
+  should keep a guide's points from being picked up at all.
 
 ### 5.2 Commit order
 

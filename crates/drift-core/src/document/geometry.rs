@@ -872,6 +872,21 @@ impl Document {
         }
     }
 
+    /// [`merge_points`](Self::merge_points), or the other way round where `from` is a
+    /// [constant](Self::constants)'s and can't go: for two points that are to be one, whichever
+    /// is left. Returns the one left.
+    pub fn join_points(
+        &mut self,
+        from: EntityId,
+        into: EntityId,
+    ) -> Result<EntityId, DocumentError> {
+        match self.merge_points(from, into) {
+            Ok(()) => Ok(into),
+            Err(DocumentError::Constant) => self.merge_points(into, from).map(|()| from),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Merge point `from` into point `into`: every reference to `from` is redirected and `from`
     /// is removed. Fails (changing nothing) if that would collapse a curve, or if `from` is a
     /// [constant](Self::constants)'s.

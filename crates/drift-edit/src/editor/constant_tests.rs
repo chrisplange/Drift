@@ -204,3 +204,43 @@ fn a_constant_circle_is_not_resized() {
     assert!(!ed.drag_radius(circle, 17.0));
     assert_eq!(drift_solver::radius_of(&ed.doc, circle), Some(10.0));
 }
+
+/// The checker joins a user's end to a guide's whichever is older, and whichever way a line of
+/// no length between them was drawn.
+#[test]
+fn the_checker_joins_ends_at_a_guide() {
+    use crate::checker::Issue;
+    for swap in [false, true] {
+        let (mut ed, guide, own) = guide_and_line();
+        let before = places(&ed, guide);
+        ed.doc.begin();
+        ed.doc.set_point(own[1], before[0] + v(1e-4, 0.0)).unwrap();
+        assert!(ed.commit("Near"));
+        let (keep, join) = if swap {
+            (own[1], guide[1])
+        } else {
+            (guide[1], own[1])
+        };
+        assert!(ed.fix_issue(&Issue::Gap {
+            keep,
+            join,
+            distance: 1e-4,
+        }));
+        assert!(ed.doc.contains(guide[1]) && !ed.doc.contains(own[1]));
+        assert_eq!(places(&ed, guide), before);
+
+        let (mut ed, guide, own) = guide_and_line();
+        ed.doc.begin();
+        ed.doc.set_point(own[1], before[0] + v(1e-9, 0.0)).unwrap();
+        let (a, b) = if swap {
+            (own[1], guide[1])
+        } else {
+            (guide[1], own[1])
+        };
+        let tiny = ed.doc.add_line(a, b).unwrap();
+        assert!(ed.commit("Tiny"));
+        assert!(ed.fix_issue(&Issue::ZeroLength { curve: tiny }));
+        assert!(!ed.doc.contains(tiny) && !ed.doc.contains(own[1]));
+        assert_eq!(places(&ed, guide), before);
+    }
+}

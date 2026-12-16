@@ -415,3 +415,24 @@ fn a_constants_points_are_those_it_has_now() {
     assert_eq!(doc.constants(), [g, a, b].into());
     assert!(doc.is_constant(b) && !doc.is_constant(c));
 }
+
+/// Nor does it set a size: a free circle related to a constant one it can't share a centre with
+/// keeps its radius.
+#[test]
+fn a_conflicting_coradial_changes_no_radius() {
+    let mut doc = Document::new();
+    let [g, a, _] = line(&mut doc, v(0.0, 0.0), v(0.0, 100.0));
+    let c = doc.add_point(v(50.0, 40.0));
+    let fixed = doc.add_circle(c, 10.0).unwrap();
+    doc.set_constants([g, fixed]);
+    let d = doc.add_point(v(0.0, 30.0));
+    let free = doc.add_circle(d, 4.0).unwrap();
+    doc.add_constraint(Constraint::VerticalPoints { a, b: d })
+        .unwrap();
+    let cid = doc
+        .add_constraint(Constraint::Coradial { a: free, b: fixed })
+        .unwrap();
+    assert_eq!(solved(&mut doc).conflicts, vec![cid]);
+    assert_eq!(crate::radius_of(&doc, free), Some(4.0));
+    assert_eq!(doc.point(d).unwrap(), v(0.0, 30.0));
+}

@@ -209,6 +209,9 @@ parallel to it, without adding a relation between them:
 2. Click each edge to line up with it. A ghost shows where it will land, and the label says what
    moves.
 
+What you had picked stays lit, and so does the whole of what a click would move. The edge
+that stays is lit in yellow, and the rest of its shape faintly.
+
 A block copy, a group or a closed shape moves whole, and keeps to its side of the line. **Side**
 in the tool's bar moves only the side you click, stretching the shape. **P** switches between
 **Flush** and **Parallel**, **Space** flips to the other side of the line, and **Tab** steps

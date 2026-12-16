@@ -308,7 +308,8 @@ pub fn intersection_marker(
     intersection_mark(painter, map.to_screen(at), color, settled);
 }
 
-/// The edge the Align tool lines things up with: lit, and tagged that it stays.
+/// The edge the Align tool lines things up with: lit in the active element's colour (what a
+/// relation between picked things keeps), and tagged that it stays.
 pub fn stays(
     painter: &egui::Painter,
     map: &ScreenMap,
@@ -316,7 +317,8 @@ pub fn stays(
     pointer: Option<DVec2>,
     colors: &OverlayColors,
 ) {
-    let color = colors.snap;
+    let [r, g, b, _] = drift_render::Palette::themed(colors.dark).active;
+    let color = Color32::from_rgb(r, g, b);
     let [a, b] = edge.map(|p| map.to_screen(p));
     painter.line_segment([a, b], Stroke::new(6.0, color.gamma_multiply(0.35)));
     painter.line_segment([a, b], Stroke::new(2.0, color));

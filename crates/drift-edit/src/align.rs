@@ -106,29 +106,37 @@ impl Plan {
 
     /// What moves, drawn where it would go (what it pulls along isn't).
     pub fn ghost(&self, ed: &Editor) -> Vec<Shape> {
-        let mut shapes: Vec<Shape> = match self.wall {
-            Some(w) => {
-                let owners = ed.wall_owners();
-                let made = owners.generated_set().into_iter();
-                made.filter(|id| owners.wall(*id) == Some(w))
-                    .filter_map(|id| ed.doc.shape(id))
-                    .collect()
-            }
-            None => self.ids.iter().filter_map(|id| ed.doc.shape(*id)).collect(),
-        };
-        for (id, _) in &self.instances {
-            shapes.extend(ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
-        }
+        let shapes = drawn(ed, &self.ids, &self.instances, self.wall);
         let placed = Instance {
             angle: self.degrees,
             ..Instance::new(drift_core::BlockId(0), self.lands(DVec2::ZERO))
         };
-        shapes
-            .into_iter()
-            .filter(|s| !matches!(s, Shape::Point(_)))
-            .map(|s| placed.apply_shape(&s))
-            .collect()
+        shapes.into_iter().map(|s| placed.apply_shape(&s)).collect()
     }
+}
+
+/// The curves drawn for `ids` and `instances`, and by `wall` in place of its centreline.
+fn drawn(
+    ed: &Editor,
+    ids: &[EntityId],
+    instances: &[(InstanceId, Instance)],
+    wall: Option<WallId>,
+) -> Vec<Shape> {
+    let mut shapes: Vec<Shape> = match wall {
+        Some(w) => {
+            let owners = ed.wall_owners();
+            let made = owners.generated_set().into_iter();
+            made.filter(|id| owners.wall(*id) == Some(w))
+                .filter_map(|id| ed.doc.shape(id))
+                .collect()
+        }
+        None => ids.iter().filter_map(|id| ed.doc.shape(*id)).collect(),
+    };
+    for (id, _) in instances {
+        shapes.extend(ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
+    }
+    shapes.retain(|s| !matches!(s, Shape::Point(_)));
+    shapes
 }
 
 /// The thing an edge is part of.
@@ -240,6 +248,20 @@ impl Editor {
             }
             _ => false,
         }
+    }
+
+    /// The whole thing an edge is part of (`side`: only that side of a shape), as drawn; the
+    /// edge alone where it is part of nothing that could move.
+    pub fn whole_of(&self, edge: &Edge, side: bool) -> Vec<Shape> {
+        self.thing_of(edge, side).map_or_else(
+            |_| {
+                vec![Shape::Line {
+                    a: edge.a,
+                    b: edge.b,
+                }]
+            },
+            |t| drawn(self, &t.ids, &t.instances, t.wall),
+        )
     }
 
     /// What moves when the edge is clicked (`side`: only that side of a shape).

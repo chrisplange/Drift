@@ -911,6 +911,14 @@ impl DriftApp {
                  (snaps apply to both). Nothing moves until the base point is picked; Esc \
                  cancels. Off: G grabs from where the pointer is",
             );
+        crate::theme::checkbox(
+            ui,
+            &mut self.show_began,
+            "Show where a move, rotate or scale began",
+        )
+        .on_hover_text(
+            "A faint outline of the picked geometry stays where it started until you place it",
+        );
         theme::section(ui, "Selection");
         crate::theme::checkbox(
             ui,

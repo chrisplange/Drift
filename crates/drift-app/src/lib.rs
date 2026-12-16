@@ -158,6 +158,8 @@ const KEY_DARK_LOOK: &str = "drift.dark_look";
 const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
 /// Preferences → Editing → G picks a base point first ("1" or "0").
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
+/// Preferences → Editing → Show where a move, rotate or scale began ("1" or "0").
+const KEY_SHOW_BEGAN: &str = "drift.show_began";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
 /// (empty: 1/16" or 1 mm) (#693).
 const KEY_NUDGE: &str = "drift.nudge";
@@ -697,6 +699,8 @@ pub struct DriftApp {
     /// Preferences → Editing → G picks a base point first: G starts the B base-point move
     /// (pick a base point, then the destination) instead of the free grab (#532).
     g_base_point: bool,
+    /// Preferences → Editing → Show where a move, rotate or scale began: a faint outline.
+    show_began: bool,
     /// Preferences → Editing → Arrow keys nudge by: a set distance or the grid step (#693).
     nudge: app::nudge::Nudge,
     /// The set nudge distance as typed, with its units (empty: the drawing's default).
@@ -957,6 +961,7 @@ impl DriftApp {
             show_settings: false,
             animate_solves: true,
             g_base_point: false,
+            show_began: false,
             nudge: Default::default(),
             nudge_text: String::new(),
             solve_motion: Default::default(),
@@ -1555,6 +1560,9 @@ impl DriftApp {
         if let Some(on) = storage.get_string(KEY_G_BASE_POINT) {
             self.g_base_point = on == "1";
         }
+        if let Some(on) = storage.get_string(KEY_SHOW_BEGAN) {
+            self.show_began = on == "1";
+        }
         if let Some(nudge) = storage.get_string(KEY_NUDGE) {
             self.set_nudge_pref(&nudge);
         }
@@ -1568,6 +1576,10 @@ impl DriftApp {
         storage.set_string(
             KEY_G_BASE_POINT,
             if self.g_base_point { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            KEY_SHOW_BEGAN,
+            if self.show_began { "1" } else { "0" }.into(),
         );
         storage.set_string(KEY_NUDGE, self.nudge_pref());
     }

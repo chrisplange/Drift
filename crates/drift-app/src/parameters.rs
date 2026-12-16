@@ -699,7 +699,7 @@ impl DriftApp {
     }
 }
 
-fn paint_shape(painter: &egui::Painter, map: &ScreenMap, shape: &Shape, stroke: Stroke) {
+pub(crate) fn paint_shape(painter: &egui::Painter, map: &ScreenMap, shape: &Shape, stroke: Stroke) {
     match *shape {
         Shape::Line { a, b } => {
             painter.line_segment([map.to_screen(a), map.to_screen(b)], stroke);

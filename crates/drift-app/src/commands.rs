@@ -1873,7 +1873,7 @@ fn table() -> Vec<Spec> {
             C::Modify,
             K::Move,
             "Move",
-            "Move the selection: X / Y lock an axis, type dX Tab dY, B picks the base point",
+            "Move the selection: X / Y lock an axis (or follow a line rested on), type dX Tab dY, B picks the base point",
         )
         .modal("G")
         .when(When::Picked)

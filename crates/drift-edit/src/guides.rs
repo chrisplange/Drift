@@ -123,6 +123,8 @@ struct Resting {
 pub struct GuideSources {
     list: Vec<Snap>,
     lines: Vec<LineSource>,
+    /// Resting again on a line that is a source keeps it, as the latest.
+    keep_lines: bool,
     resting: Option<Resting>,
     /// The drawing's lineage and revision the sources were last looked up in.
     seen: Option<(u64, u64)>,
@@ -168,6 +170,39 @@ impl GuideSources {
         {
             r.done = true;
         }
+    }
+
+    /// The line whose middle the point marked last is becomes a source too: someone after a
+    /// line's direction aims at its middle as often as anywhere.
+    pub fn add_line_of_middle(&mut self, ed: &Editor) {
+        let Some(s) = self.list.last().filter(|s| s.kind == SnapKind::Midpoint) else {
+            return;
+        };
+        let on = Snap {
+            kind: SnapKind::OnCurve,
+            ..*s
+        };
+        if let Some(Shape::Line { a, b }) = ed.curve_snapped(on)
+            && a != b
+        {
+            let entity = s.entity;
+            self.add_line(LineSource { a, b, entity });
+        }
+    }
+
+    /// Whether resting again on a line that is a source keeps it, rather than drops it: while
+    /// something moves, which is often along that very line.
+    pub fn keep_lines(&mut self, keep: bool) {
+        self.keep_lines = keep;
+    }
+
+    /// Make `line` a source, the latest.
+    fn add_line(&mut self, line: LineSource) {
+        self.lines.retain(|l| *l != line);
+        if self.lines.len() >= MOST_LINES {
+            self.lines.remove(0);
+        }
+        self.lines.push(line);
     }
 
     /// The sources at `from` are in use: they are the last to go.
@@ -232,15 +267,10 @@ impl GuideSources {
                 None => self.add(on),
             },
             On::Line(line) => match self.lines.iter().position(|l| *l == line) {
-                Some(i) => {
+                Some(i) if !self.keep_lines => {
                     self.lines.remove(i);
                 }
-                None => {
-                    if self.lines.len() >= MOST_LINES {
-                        self.lines.remove(0);
-                    }
-                    self.lines.push(line);
-                }
+                _ => self.add_line(line),
             },
         }
         None

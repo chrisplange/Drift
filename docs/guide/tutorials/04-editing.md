@@ -124,6 +124,29 @@ Without an axis lock, type the X offset, Tab, then the Y offset. Press B to choo
 different base point first: click a point (it snaps), then move. Click or Enter places; Esc
 or a right-click cancels. Snapped and typed moves land exactly.
 
+### Moving along a slanted line
+
+X and Y can follow a line of the drawing instead of the page. To move something 10 mm along a
+slanted wall:
+
+1. Press G, then rest the pointer on the wall until it lights up. Small X and Y axes appear on
+   what you are moving, at its base point, turned to match the wall. Distances are from
+   where it started.
+2. Press X to go along the wall (Y goes square to it).
+3. Type `10` and press Enter.
+
+Press the same key again for the page's axis, and once more to let go. Without a lock, type the
+distance **Along** the line, Tab, then the distance **Across** it. A positive distance goes the
+way the small axes point; a negative one goes back. Any straight line will do, in a block or an
+underlay too, as long as it isn't part of what is moving. It works when dragging with the mouse
+as well, with X or Y locked.
+
+To keep a faint outline where things started while you move, rotate or scale them, turn on
+**Preferences → Editing → Show where a move, rotate or scale began**.
+
+Rest on another line to follow that one instead. The axes last for that move only, and nothing ties what moved to the line. With smart guides
+off, X and Y always follow the page.
+
 The move starts from the point of the selection nearest the pointer: an end, a middle or, with
 several things picked or a group, their **Centroid**. While you choose a base point with B, the
 centroid is marked and snaps too, for R and S as well. It is the area's own centroid for one closed

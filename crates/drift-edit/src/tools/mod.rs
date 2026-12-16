@@ -39,6 +39,9 @@ mod fillet_drag_tests;
 #[cfg(test)]
 mod lasso_tests;
 mod line;
+mod local_axes;
+#[cfg(test)]
+mod local_axes_tests;
 mod measure;
 #[cfg(test)]
 mod mirror_tests;
@@ -704,6 +707,24 @@ pub trait Tool {
     /// The active axis lock and the point the locked segment runs from, for the overlay.
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
         None
+    }
+
+    /// The directions X and Y go in: the page's, or along a line rested on during a move and
+    /// square to it.
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        local_axes::PAGE
+    }
+
+    /// Where a line's axes are drawn, while X and Y follow one, locked or not: at the base
+    /// point, where it has been moved to.
+    fn local_axes(&self) -> Option<DVec2> {
+        None
+    }
+
+    /// What is being moved, turned or scaled, as it was when that began (nothing while it is
+    /// there still).
+    fn began_at(&self) -> &[Shape] {
+        &[]
     }
 
     /// Labels of the values the user can type right now (at most two), e.g. length and angle.

@@ -1,5 +1,6 @@
 //! Select: pick, box-select, drag, and the Blender-style modal move (G).
 
+use super::local_axes::{self, Lock};
 use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
@@ -86,7 +87,9 @@ pub(super) struct Grab {
     /// The pointer's offset before locks and typed values (see `move_offset`).
     pub(super) delta: DVec2,
     pub(super) picking_base: bool,
-    pub(super) lock: Option<Axis>,
+    pub(super) lock: Option<Lock>,
+    /// Along the line rested on last during the move, and square to it: X and Y follow them.
+    pub(super) line_axes: Option<[DVec2; 2]>,
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
     pub(super) applied: DVec2,
@@ -138,6 +141,7 @@ impl Grab {
             delta: DVec2::ZERO,
             picking_base: false,
             lock: None,
+            line_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
             slides: Vec::new(),
@@ -178,8 +182,8 @@ impl Grab {
     pub(super) fn offset(&self) -> DVec2 {
         let d = self.delta;
         match self.lock {
-            Some(axis) => {
-                let u = axis.dir();
+            Some(lock) => {
+                let u = lock.dir();
                 u * self.typed[0].unwrap_or(d.dot(u))
             }
             // A mouse drag: the typed distance along base → pointer (back through the base
@@ -189,7 +193,8 @@ impl Grab {
                 _ => d,
             },
             None if any_typed(self.typed) => {
-                DVec2::new(self.typed[0].unwrap_or(0.0), self.typed[1].unwrap_or(0.0))
+                let [x, y] = self.line_axes.unwrap_or(local_axes::PAGE);
+                x * self.typed[0].unwrap_or(0.0) + y * self.typed[1].unwrap_or(0.0)
             }
             None => d,
         }
@@ -209,6 +214,31 @@ impl Grab {
             Some(_) => self.typed[0].is_some(),
             None if self.by_mouse.is_some() => self.typed_distance().is_some(),
             None => any_typed(self.typed),
+        }
+    }
+
+    /// The line the pointer rested on last is the one X and Y follow. (Not while an offset is
+    /// typed, which would change under the typing; and Alt only hides it.)
+    fn follow_line(&mut self, p: &Pointer) {
+        if !p.alt && !any_typed(self.typed) {
+            let last = p.lines.iter().flatten().last();
+            self.line_axes = last.and_then(local_axes::along_line);
+        }
+    }
+
+    /// What X and Y do, for the hint.
+    fn lock_hint(&self) -> &'static str {
+        match self.lock {
+            Some(l) if l.is_local() => match l.axis {
+                Axis::X => "X locked along the line",
+                Axis::Y => "Y locked square to the line",
+            },
+            Some(l) => match l.axis {
+                Axis::X => "X locked",
+                Axis::Y => "Y locked",
+            },
+            None if self.line_axes.is_some() => "X: along the line · Y: square to it",
+            None => "X / Y: lock",
         }
     }
 
@@ -421,19 +451,22 @@ fn lines_dragged_by_an_end(ed: &Editor, grab: &Grab) -> Vec<(EntityId, [DVec2; 2
 /// The walls a move takes along.
 fn moving_walls(
     owners: &drift_core::walls::Owners,
-    grab: Option<&Grab>,
+    ids: &[EntityId],
 ) -> BTreeSet<drift_core::WallId> {
-    let ids = grab.into_iter().flat_map(|g| &g.ids);
-    ids.filter_map(|id| owners.wall(*id)).collect()
+    ids.iter().filter_map(|id| owners.wall(*id)).collect()
 }
 
 /// The box of what a move takes along, as drawn (a wall's by its faces): none for a lone
 /// point, or for text and notes alone.
-fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
+fn frame_of(
+    ed: &Editor,
+    ids: &[EntityId],
+    instances: &[(drift_core::InstanceId, drift_core::Instance)],
+) -> Option<Bounds> {
     let owners = ed.wall_owners();
-    let walls = moving_walls(&owners, Some(grab));
+    let walls = moving_walls(&owners, ids);
     let mut b = Bounds::EMPTY;
-    for id in &grab.ids {
+    for id in ids {
         if !owners.wall(*id).is_some_and(|w| walls.contains(&w))
             && let Some(shape) = ed.doc.shape(*id)
         {
@@ -449,11 +482,52 @@ fn frame_of(ed: &Editor, grab: &Grab) -> Option<Bounds> {
             }
         }
     }
-    for (id, _) in &grab.instances {
+    for (id, _) in instances {
         b = b.union(ed.instance_bounds(*id));
     }
     (!b.is_empty() && b.size() != DVec2::ZERO).then_some(b)
 }
+
+/// What a transformation takes along, as drawn (a wall by its faces, text and notes not): its
+/// box instead when that is a great many curves.
+fn outline_of(
+    ed: &Editor,
+    ids: &[EntityId],
+    instances: &[(drift_core::InstanceId, drift_core::Instance)],
+) -> Vec<Shape> {
+    const MOST: usize = 2000;
+    let owners = ed.wall_owners();
+    let walls = moving_walls(&owners, ids);
+    let of_wall = |id: &EntityId| owners.wall(*id).is_some_and(|w| walls.contains(&w));
+    let made = (!walls.is_empty()).then(|| owners.generated_set());
+    let curves = ids.iter().copied().filter(|id| !of_wall(id));
+    let faces = made.into_iter().flatten().filter(of_wall);
+    let copies = instances.iter();
+    let copies = copies.flat_map(|(id, _)| ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
+    let shapes: Vec<Shape> = curves
+        .chain(faces)
+        .filter_map(|id| ed.doc.shape(id))
+        .chain(copies)
+        .filter(|s| !matches!(s, Shape::Point(_)))
+        .take(MOST + 1)
+        .collect();
+    if shapes.len() <= MOST {
+        return shapes;
+    }
+    frame_of(ed, ids, instances).map_or_else(Vec::new, |f| {
+        let (a, c) = (f.min, f.max);
+        let (b, d) = (DVec2::new(c.x, a.y), DVec2::new(a.x, c.y));
+        [(a, b), (b, c), (c, d), (d, a)]
+            .map(|(a, b)| Shape::Line { a, b })
+            .into()
+    })
+}
+
+/// Geometry and block copies.
+type Transformed<'a> = (
+    &'a [EntityId],
+    &'a [(drift_core::InstanceId, drift_core::Instance)],
+);
 
 #[derive(Default)]
 pub struct SelectTool {
@@ -466,6 +540,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
+    /// What moves, turns or scales, as drawn when that began.
+    outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
     pub(super) centre: Option<DVec2>,
     /// The lines ending at a point moved alone: each one's other end, with where that and the
@@ -481,8 +557,28 @@ pub struct SelectTool {
 }
 
 impl SelectTool {
+    /// What a move, a turn or a scale under way takes along.
+    fn transformed(&self) -> Option<Transformed<'_>> {
+        if let Some(g) = &self.grab {
+            return Some((&g.ids, &g.instances));
+        }
+        if let Some(s) = &self.spin {
+            return Some((&s.ids, &s.instances));
+        }
+        if let Some(s) = &self.sizing {
+            return Some((&s.frame.ids, &[]));
+        }
+        match &self.drag {
+            Some(SelectDrag::Scale { frame, .. }) => Some((&frame.ids, &[])),
+            _ => None,
+        }
+    }
+
     /// Before input: a move or turn that has ended forgets where things were.
     fn forget_rest(&mut self) {
+        if self.transformed().is_none() {
+            self.outline = None;
+        }
         if self.grab.is_none() && self.spin.is_none() {
             self.rest = None;
             self.frame = None;
@@ -495,13 +591,19 @@ impl SelectTool {
     /// After input: a move or turn just begun remembers where everything is (nothing has
     /// moved yet when one starts).
     fn note_rest(&mut self, ed: &Editor) {
+        if self.outline.is_none()
+            && let Some((ids, instances)) = self.transformed()
+        {
+            self.outline = Some(outline_of(ed, ids, instances));
+        }
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
             let moving = match (&self.grab, &self.spin) {
                 (Some(grab), _) => Some(&grab.points),
                 (None, spin) => spin.as_ref().map(|s| &s.points),
             };
             self.rest = moving.map(|points| Rest::of(&ed.doc, points));
-            self.frame = self.grab.as_ref().and_then(|grab| frame_of(ed, grab));
+            let frame = |g: &Grab| frame_of(ed, &g.ids, &g.instances);
+            self.frame = self.grab.as_ref().and_then(frame);
             self.own = self
                 .grab
                 .as_ref()
@@ -901,7 +1003,38 @@ impl Tool for SelectTool {
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
         let grab = self.grab.as_ref()?;
-        Some((grab.base, grab.lock?))
+        Some((grab.base, grab.lock?.axis))
+    }
+
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        let axes = self.grab.as_ref().and_then(|g| match g.lock {
+            Some(lock) => Some(lock.axes),
+            None => g.line_axes,
+        });
+        axes.unwrap_or(local_axes::PAGE)
+    }
+
+    fn local_axes(&self) -> Option<DVec2> {
+        let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
+        let local = grab.line_axes.is_some() || grab.lock.is_some_and(|l| l.is_local());
+        local.then_some(grab.base + grab.applied)
+    }
+
+    fn began_at(&self) -> &[Shape] {
+        // (Not while a point is picked, when everything is back where it began.)
+        let away = if let Some(g) = &self.grab {
+            !g.picking_base && g.applied != DVec2::ZERO
+        } else if let Some(s) = &self.spin {
+            !s.picking() && s.applied.is_some_and(|a| a != 0.0)
+        } else if let Some(s) = &self.sizing {
+            !s.picking() && s.applied.is_some_and(|(f, _)| f != 1.0)
+        } else if let Some(SelectDrag::Scale { applied, .. }) = &self.drag {
+            applied.is_some()
+        } else {
+            false
+        };
+        let outline = self.outline.as_deref().filter(|_| away);
+        outline.unwrap_or_default()
     }
 
     fn fields(&self) -> &'static [&'static str] {
@@ -918,6 +1051,8 @@ impl Tool for SelectTool {
                 } else if grab.by_mouse.is_some() {
                     // A mouse drag takes a typed distance once it has left its base point.
                     if grab.left_base { &["Distance"] } else { &[] }
+                } else if grab.line_axes.is_some() {
+                    &["Along", "Across"]
                 } else {
                     &["dX", "dY"]
                 }
@@ -1005,15 +1140,28 @@ impl Tool for SelectTool {
             return None;
         }
         let d = grab.offset();
+        let length = |l: f64| p.units.format_readout(l);
         let lock = grab
             .lock
-            .map_or(String::new(), |axis| format!("  [{axis:?} locked]"));
-        Some(format!(
-            "dX {}  dY {}  D {}{lock}",
-            p.units.format_readout(d.x),
-            p.units.format_readout(d.y),
-            p.units.format_readout(d.length())
-        ))
+            .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
+        Some(match (grab.lock, grab.line_axes) {
+            (Some(l), _) if l.is_local() => {
+                let name = ["Along", "Across"][l.slot()];
+                format!("{name} {}{lock}", length(d.dot(l.dir())))
+            }
+            (None, Some([x, y])) => format!(
+                "Along {}  Across {}  D {}",
+                length(d.dot(x)),
+                length(d.dot(y)),
+                length(d.length())
+            ),
+            _ => format!(
+                "dX {}  dY {}  D {}{lock}",
+                length(d.x),
+                length(d.y),
+                length(d.length())
+            ),
+        })
     }
 
     fn hint(&self) -> String {
@@ -1035,8 +1183,8 @@ impl Tool for SelectTool {
         }
         if let Some(grab) = &self.grab {
             let lock = match grab.lock {
-                Some(axis) => format!("{axis:?} locked: type a distance"),
-                None => "X / Y: lock".into(),
+                Some(_) => format!("{}: type a distance", grab.lock_hint()),
+                None => grab.lock_hint().into(),
             };
             return if let Some(m) = grab.by_mouse {
                 // How far it has moved, or the distance typed (drift-releases#25).
@@ -1065,10 +1213,7 @@ impl Tool for SelectTool {
             } else if grab.picking_base {
                 "Click the base point (snaps to points and the centroid) · Esc: cancel".into()
             } else {
-                let lock = match grab.lock {
-                    Some(axis) => format!("{axis:?} locked"),
-                    None => "X / Y: lock".into(),
-                };
+                let lock = grab.lock_hint();
                 format!(
                     "Move: click / Enter to place · type offset · {lock} · B: base · Esc: cancel"
                 )
@@ -1246,7 +1391,8 @@ impl Tool for SelectTool {
         let mut around = std::mem::take(&mut self.around);
         // The faces a moving wall makes move with it.
         let owners = ed.wall_owners();
-        let walls = moving_walls(&owners, self.grab.as_ref());
+        let ids = self.grab.as_ref().map_or(&[][..], |g| &g.ids);
+        let walls = moving_walls(&owners, ids);
         around.look(
             ed,
             view,
@@ -1285,7 +1431,22 @@ impl Tool for SelectTool {
         if let Some(grab) = self.grab.as_ref().filter(|g| !g.picking_base) {
             if grab.typed_offset() {
                 p.guide = None;
-            } else if let (Some(axis), Some(guide)) = (grab.lock, p.guide) {
+            } else if let Some(lock) = grab.lock.filter(Lock::is_local) {
+                // Along a line's direction, the base point stops where that comes level or plumb
+                // with a source, or meets a line extended.
+                p.objects = [None; 2];
+                let u = lock.dir();
+                let along = (p.raw - grab.start).dot(u);
+                let stop = p.exact_snap().is_none().then(|| {
+                    let u = u * along.signum();
+                    crate::guides::along_to_source(p, grab.base, u, along.abs())
+                });
+                p.guide = stop.flatten().map(|(at, from)| Guide {
+                    at,
+                    kind: GuideKind::Aligned,
+                    from: [None, Some(from)],
+                });
+            } else if let (Some(Lock { axis, .. }), Some(guide)) = (grab.lock, p.guide) {
                 // Along a locked axis only the guide across it counts, and the base point
                 // lands where they cross.
                 let u = axis.dir();
@@ -1395,6 +1556,7 @@ impl SelectTool {
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
+                grab.follow_line(&p);
                 grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                 grab.heading(&p);
                 let offset = grab.offset();
@@ -1418,6 +1580,7 @@ impl SelectTool {
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
+                grab.follow_line(&p);
                 if !grab.picking_base {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     let offset = grab.offset();
@@ -1812,7 +1975,10 @@ impl SelectTool {
             },
             (ToolKey::X | ToolKey::Y, Some(grab)) if !grab.picking_base => {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
-                grab.lock = (grab.lock != Some(axis)).then_some(axis);
+                if let Some(p) = pointer {
+                    grab.follow_line(p);
+                }
+                grab.lock = Lock::next(grab.lock, axis, grab.line_axes);
                 let to = grab.offset();
                 grab.apply(to, ed);
                 if grab.applied != to && grab.by_mouse.is_none() {

@@ -337,6 +337,23 @@ const CROSSING: f64 = 2.0;
 /// 5. along a curve;
 /// 6. the grid.
 pub fn decide(p: &mut Pointer, tool: &dyn Tool, ed: &Editor, grid: Option<f64>) {
+    if let Some(at) = tool.own_centre()
+        && !p.alt
+        && ed.prefs.snap_kinds.has(SnapKind::Center)
+        && at.distance(p.raw) <= p.tolerance
+        && p.exact_snap().is_none_or(|s| {
+            s.kind.priority() > SnapKind::Center.priority()
+                || at.distance(p.raw) < s.at.distance(p.raw)
+        })
+    {
+        p.snap = Some(Snap {
+            at,
+            kind: SnapKind::Center,
+            entity: None,
+        });
+        p.guide = None;
+        return;
+    }
     place(p, tool, ed, grid);
     name_meeting(p, tool, ed);
 }

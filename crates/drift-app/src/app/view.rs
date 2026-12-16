@@ -2145,6 +2145,20 @@ impl DriftApp {
             }
             None => {}
         }
+        // The centroid of what moves, while a new base point is picked: nothing else shows
+        // where it is.
+        let centres = self.drawing.editor.prefs.snap_kinds;
+        if let Some(at) = self.tool.own_centre()
+            && centres.has(drift_geom::SnapKind::Center)
+        {
+            let faint = colors.snap.gamma_multiply(0.55);
+            overlay::snap_glyph(
+                painter,
+                map.to_screen(at),
+                drift_geom::SnapKind::Center,
+                faint,
+            );
+        }
         // A block's base point, while it is edited or picked.
         if let Some(at) = self
             .drawing
@@ -2367,6 +2381,9 @@ impl DriftApp {
         } else if let Some(snap) = p.snap {
             overlay::snap_marker(painter, map, &snap, colors.snap);
             let mut label = snap.kind.label().to_owned();
+            if self.tool.own_centre() == Some(snap.at) {
+                label = "Centroid".to_owned();
+            }
             // A click or drop here joins the point: say so, and fill the marker. (Not a
             // point on another layer: that is only snapped to, #428.)
             if let Some(onto) = p.merge_point()

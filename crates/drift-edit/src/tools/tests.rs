@@ -10280,3 +10280,117 @@ fn a_level_line_does_not_hold_its_end_back() {
     let p = around(&ed, &mut tool, v(40.0, 0.2), None);
     assert_eq!((p.along, p.guide), (None, None));
 }
+
+// ---- The centroid of what moves ----
+
+/// A right triangle, its sides joined: its centroid is (20, 10), and the middle of its box
+/// (30, 15).
+fn triangle(ed: &mut Editor) -> Vec<EntityId> {
+    ed.doc.begin();
+    let corners = [v(0.0, 0.0), v(60.0, 0.0), v(0.0, 30.0)].map(|p| ed.doc.add_point(p));
+    let ids = (0..3)
+        .map(|i| ed.doc.add_line(corners[i], corners[(i + 1) % 3]).unwrap())
+        .collect();
+    ed.commit("Triangle");
+    ed.sync();
+    ids
+}
+
+#[test]
+fn several_things_have_a_centroid() {
+    let mut ed = Editor::default();
+    let ids = triangle(&mut ed);
+    let near = |at: Option<DVec2>, to: DVec2| at.unwrap().distance(to) < 1e-9;
+    assert!(
+        near(ed.picked_centre(&ids, None), v(20.0, 10.0)),
+        "its area's"
+    );
+    // An open chain: the middle of its box. One line alone: none but its own middle.
+    assert!(near(ed.picked_centre(&ids[..2], None), v(30.0, 15.0)));
+    assert_eq!(ed.picked_centre(&ids[..1], None), None);
+    assert_eq!(ed.picked_centre(&[], None), None);
+}
+
+#[test]
+fn a_selection_moves_by_its_centroid_when_that_is_nearest() {
+    for (at, base) in [
+        (v(21.0, 11.0), v(20.0, 10.0)),
+        (v(57.0, 1.0), v(60.0, 0.0)),
+        (v(31.0, 2.0), v(30.0, 0.0)),
+    ] {
+        let mut ed = Editor::default();
+        ed.selection = triangle(&mut ed).into_iter().collect();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, at);
+        assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        assert!(
+            tool.grab.as_ref().unwrap().base.distance(base) < 1e-9,
+            "{at:?}"
+        );
+    }
+}
+
+/// B, then a click on the centroid: the move, the turn and the scale are based there.
+#[test]
+fn the_centroid_is_a_base_point_to_pick() {
+    let centre = v(20.0, 10.0);
+    for key in [ToolKey::G, ToolKey::R, ToolKey::Scale] {
+        let mut ed = Editor::default();
+        ed.selection = triangle(&mut ed).into_iter().collect();
+        let mut tool = SelectTool::default();
+        let p = ptr(&ed, &tool, v(59.0, 1.0));
+        assert!(tool.key(key, Some(&p), &mut ed), "{key:?}");
+        assert_eq!(tool.own_centre(), None, "only while one is picked");
+        assert!(tool.key(ToolKey::B, None, &mut ed));
+        assert!(tool.own_centre().unwrap().distance(centre) < 1e-9);
+        // Out of reach, or with Alt or Center snaps off: not snapped to.
+        assert_eq!(ptr(&ed, &tool, centre + v(0.0, 1.5 * TOL)).snap, None);
+        let mut free = Pointer::new(centre + v(0.1, 0.0), TOL);
+        free.alt = true;
+        crate::guides::decide(&mut free, &tool, &ed, None);
+        assert_eq!(free.snap, None);
+        ed.prefs.snap_kinds = drift_geom::SnapKinds::ALL.with(drift_geom::SnapKind::Center, false);
+        assert_eq!(ptr(&ed, &tool, centre + v(0.1, 0.0)).snap, None);
+        ed.prefs.snap_kinds = drift_geom::SnapKinds::ALL;
+
+        let p = ptr(&ed, &tool, centre + v(0.2, -0.1));
+        assert_eq!(p.snap.unwrap().kind, drift_geom::SnapKind::Center);
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let base = match key {
+            ToolKey::G => tool.grab.as_ref().unwrap().base,
+            ToolKey::R => tool.spin.as_ref().unwrap().pivot,
+            _ => tool.sizing.as_ref().unwrap().base,
+        };
+        assert!(base.distance(centre) < 1e-9, "{key:?} {base:?}");
+        assert_eq!(tool.own_centre(), None);
+    }
+}
+
+/// Moved by its centroid, the centroid is what lands on the snap.
+#[test]
+fn a_centroid_lands_on_what_it_is_dropped_on() {
+    let mut ed = Editor::default();
+    let ids = triangle(&mut ed);
+    base_line(&mut ed, v(200.0, 100.0), v(260.0, 100.0));
+    ed.sync();
+    ed.selection = ids.iter().copied().collect();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, v(21.0, 11.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    click(&mut ed, &mut tool, v(200.2, 100.1));
+    let at = ed.picked_centre(&ids, None).unwrap();
+    assert!(at.distance(v(200.0, 100.0)) < 1e-9, "{at:?}");
+}
+
+/// Copies of blocks picked together have one too.
+#[test]
+fn several_block_copies_move_by_their_centroid() {
+    let (mut ed, first, second, _, _) = block_edit_fixture();
+    ed.selection.clear();
+    ed.selected_instances = [first, second].into();
+    let centre = ed.picked_centre(&[], [first, second]).unwrap();
+    let mut tool = SelectTool::default();
+    let p = ptr(&ed, &tool, centre + v(0.1, 0.0));
+    assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+    assert_eq!(tool.grab.as_ref().unwrap().base, centre);
+}

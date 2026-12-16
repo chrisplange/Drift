@@ -16,7 +16,8 @@ enum Phase {
     Global,
     /// Keys that act during a grab or a turn too.
     Early,
-    /// The rest (with `skip_tools`: R was taken by a turn, so no tool key acts).
+    /// The rest (with `skip_tools`: R or S was taken by a turn or a scale, so no tool key
+    /// acts).
     Late { skip_tools: bool },
 }
 
@@ -140,6 +141,10 @@ impl DriftApp {
 
         // Modal keys go to the tool first: X / Y lock an axis, G grabs (moves) the selection,
         // B picks a move's base point.
+        // S scales picked geometry (with the select tool), as Blender's G / R / S; with
+        // nothing picked it's the Select tool (and S again, Lasso).
+        let s_scales = (!self.drawing.editor.selection.is_empty() || self.tool.is_modal())
+            && self.tool.kind() == ToolKind::Select;
         let mut claimed = |key, tool_key| pressed(key) && self.tool_modal_key(tool_key);
         claimed(Key::X, ToolKey::X);
         claimed(Key::Y, ToolKey::Y);
@@ -147,6 +152,7 @@ impl DriftApp {
         claimed(Key::B, ToolKey::B);
         // R rotates a selection (with the select tool); otherwise it's the rectangle tool.
         let r_claimed = claimed(Key::R, ToolKey::R);
+        let s_claimed = s_scales && claimed(Key::S, ToolKey::Scale);
         // Drawing walls: Space steps the orientation, Backspace takes a segment back. A
         // chained arc: Space steps tangent, reverse tangent, free (#500).
         // Placing a block: Space steps through its types.
@@ -226,7 +232,7 @@ impl DriftApp {
         self.key_commands(
             ctx,
             Phase::Late {
-                skip_tools: r_claimed,
+                skip_tools: r_claimed || s_claimed,
             },
         );
     }

@@ -2047,6 +2047,22 @@ impl DriftApp {
             Some(Overlay::Move { base, to }) => {
                 overlay::move_guide(painter, map, base, to, colors);
             }
+            Some(Overlay::Scale {
+                base,
+                pointer,
+                ring,
+                reference,
+                factor,
+            }) => {
+                let guide = overlay::ScaleGuide {
+                    base,
+                    pointer,
+                    ring,
+                    reference,
+                    factor,
+                };
+                overlay::scale_guide(painter, map, &guide, colors);
+            }
             Some(Overlay::Rotate {
                 pivot,
                 from,

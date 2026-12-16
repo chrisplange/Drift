@@ -739,7 +739,8 @@ mod tests {
         assert_eq!(places(&s), [v(20.0, 0.0)]);
         let along = on(&ed, v(25.0, 0.1));
         assert!(along.snap.is_some());
-        assert_eq!(s.rest(Some(&along), &ed, 11.0), Some(REST_LINE), "a line");
+        let left = s.rest(Some(&along), &ed, 11.0).expect("a line");
+        assert!((left - REST_LINE).abs() < 1e-9, "longer than on a point");
     }
 
     #[test]

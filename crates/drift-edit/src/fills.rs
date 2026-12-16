@@ -2367,7 +2367,7 @@ impl Editor {
         };
         self.doc.begin();
         for (a, b) in &pairs {
-            if let Err(e) = self.doc.merge_points(*a, *b) {
+            if let Err(e) = self.doc.join_points(*a, *b) {
                 self.doc.rollback();
                 return Err(e.to_string());
             }

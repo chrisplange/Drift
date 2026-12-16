@@ -754,6 +754,42 @@ fn dragging_an_end_point_onto_another_joins_them() {
     assert_eq!(points(&ed.doc), 4);
 }
 
+/// A guide's end dropped on another line's end stays where it is, joined to nothing, and the
+/// other line's end dropped on it joins it (PR #725's review: the drop's merge, outside any
+/// solve, put the guide's end at the other line's).
+#[test]
+fn a_drop_never_moves_a_guide() {
+    let mut ed = Editor::default();
+    let mut line = LineTool::default();
+    for (a, b) in [(v(0.0, 0.0), v(0.0, 20.0)), (v(30.0, 20.0), v(60.0, 25.0))] {
+        click(&mut ed, &mut line, a);
+        click(&mut ed, &mut line, b);
+        line.handle(Input::Finish, &mut ed);
+    }
+    let guide = ed
+        .doc
+        .iter()
+        .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
+        .map(|(id, _)| id)
+        .unwrap();
+    ed.doc.set_constants([guide]);
+    let shape = ed.doc.shape(guide);
+    let mut sel = SelectTool::default();
+    let m = Modifiers::default();
+    for (from, to, left) in [
+        (v(0.0, 20.0), v(30.0, 20.0), 4),
+        (v(30.0, 20.0), v(0.0, 20.0), 3),
+    ] {
+        let grab = ptr(&ed, &sel, from);
+        sel.handle(Input::DragStart(grab, m), &mut ed);
+        let to = ptr(&ed, &sel, to);
+        sel.handle(Input::Drag(to), &mut ed);
+        sel.handle(Input::DragEnd(to, m), &mut ed);
+        assert_eq!(ed.doc.shape(guide), shape, "dropped from {from}");
+        assert_eq!(points(&ed.doc), left, "dropped from {from}");
+    }
+}
+
 /// A pointer as the app makes it with Auto merge off (and Ctrl not held).
 fn ptr_no_merge(ed: &Editor, tool: &dyn Tool, at: DVec2) -> Pointer {
     let mut p = ptr(ed, tool, at);

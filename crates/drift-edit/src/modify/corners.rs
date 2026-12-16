@@ -597,6 +597,9 @@ impl Editor {
         if taken.iter().any(|&(curve, _)| self.is_locked(curve)) {
             return Err(invalid("a side it would use up is on a locked layer"));
         }
+        if taken.iter().any(|&(curve, _)| self.doc.is_constant(curve)) {
+            return Err(invalid("a side it would use up is a guide"));
+        }
         if needed {
             for &(curve, _) in taken {
                 self.doc

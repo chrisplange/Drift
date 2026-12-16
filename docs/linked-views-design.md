@@ -165,6 +165,39 @@ editor refuses those as redundant, so they come only from files or scripts. Slic
 replaces the locked layer: let a guide line and its two points into the system, pinned in
 `stay`. `refused_on_walls` then admits guides while still refusing offset pieces.
 
+**Slice 1 as built:** `Document::constants` is the guides and the points they use now; a
+constant outranks every other pin. A relation that would make one of two constants, or of a
+constant and a locked point, is a conflict by its own id and moves nothing; where two constants
+agree already, to a rounding error, it is redundant. A constant's point can't be merged into
+another (a drop, a weld, the checker), which would put the guide there.
+
+Guides alone give a commit nothing to solve. **What is drawn against them does,** as any relation
+in a drawing does today, and that is what guides are for: so most of the 9 ms stays until the
+solve of only the parts a commit touched (§5.2's `solve_commit_in`, slice 3).
+
+Left for later slices:
+
+- **Slice 2 derives the constants from the link records**, as walls and offsets derive what they
+  own. `set_constants` is a stand-in: it is neither saved, undone nor rolled back, so a record
+  that isn't named again after one of those would lose its protection without a word.
+- **An edit that would move a guide is undone,** whatever command made it, as one that would
+  change a locked layer's geometry is: both are *held* (`Document::held_entities`). Drag,
+  rotate and scale stretch what shares a guide's end instead. What slice 3 needs of it, for the
+  steps of §5.2 that move guides after their sources:
+  - **The guides follow after the check,** or it undoes them. Locked geometry then needs **a
+    second check after they have**: a line on a locked layer can share a guide's end, and the
+    guide would take it along unseen.
+  - **A drag's preview** can't leave guides moved: the check compares with the start of the
+    edit, so it would undo the whole drag on release. Put them back before the commit, or tell
+    the check which guides were meant to move.
+  - **Paths follow again** after the links; today they follow before the check.
+  - **An edit that moves guides on purpose** (a view's frame) needs its own way past the check,
+    as calibrating an import has.
+- **A guide's end dropped on something** stays, but the drop can still add a relation that pulls
+  the other thing to it: a Coincident with a point on another layer (a line jumped 30 mm; guides
+  on their own layer will make this the usual case), or a point on a line. Slice 4's guards
+  should keep a guide's points from being picked up at all.
+
 ### 5.2 Commit order
 
 1. Solve as today. Guides are pinned where they were.
@@ -341,7 +374,7 @@ under `crates/drift-edit/src/editor/` or `crates/drift-core/` also runs the heav
 | # | What | Done when | Tier |
 |---|---|---|---|
 | 0 | **Proof and prototype, not merged.** Done 2026-12-09 and 2026-12-10 | the demo headless; no-link perf unchanged; decision 1 recoverable | — |
-| 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, removes the ~9 ms stage-1 solve | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
+| 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, and removes the ~9 ms stage-1 solve for guides nothing is drawn against (the rest with slice 3) | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
 | 2 | Records and file: `Link`, `LinkedView`, every source kind's lasting name (§4), generator, repair on load, undo; breaking bump; the §10 hedges if decision 16 says so | round trip, hostile files, fixture; a view range change is its own undo step; nothing view-related in DXF output | gated |
 | 3 | Staged commit, the roots cycle walk, the tie rule, failures. Leaves the stage for automatic guides in `commit` | every row of §6.1 has a test; the property test in CI, heavy in release | solver |
 | 4 | Project tool from two points and from a mark, guides on the canvas, entry points, broken state, with sketch, curve, edge and offset sources; no view range, no automatic guides | §2 steps 1, 2, 4 (sketch sources only) and 5, from smoke tests; a mark's view gets no automatic guides yet | auto |

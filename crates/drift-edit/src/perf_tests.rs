@@ -971,6 +971,121 @@ pub(crate) fn wall_floor() -> (Document, Vec<Vec<EntityId>>) {
     (doc, grid)
 }
 
+/// Constants (linked views' guides, docs/linked-views-design.md §5.1) on the floor with 1,000
+/// doors: an ordinary commit (a furniture line moved) with none, with 100 guides, with 100
+/// lines on a locked layer (how the prototype held guides, which made every commit solve the
+/// whole drawing), with a line held to each guide, and with such lines held by a relation
+/// each and no guide (any relation makes a commit solve the whole drawing); then a drag of
+/// one held line.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_constants() {
+    use drift_core::{Layer, Opening, Symbol};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Held {
+        No,
+        Constant,
+        Locked,
+        Related,
+        /// No guides, but as many relations as [`Related`](Self::Related) has: what those
+        /// cost by themselves.
+        RelatedAlone,
+    }
+    println!();
+    let (mut floor, _) = wall_floor();
+    let rows: Vec<drift_core::WallId> = floor.walls().map(|(id, _)| id).take(25).collect();
+    for w in rows {
+        for k in 0..40u16 {
+            let mut o = Opening::new(w, k, 970.0);
+            o.leaf = 900.0;
+            o.symbol = Symbol::Library {
+                family: "door.single".into(),
+                type_name: "900 × 2040".into(),
+            };
+            floor.add_opening(o).unwrap();
+        }
+    }
+    drift_geom::walls::regenerate(&mut floor);
+    let owners = floor.wall_owners();
+    let loose = floor
+        .iter()
+        .find(|(id, e)| e.kind.is_point() && owners.get(*id).is_none() && id.0 > 2000)
+        .map(|(id, _)| id)
+        .unwrap();
+    for (label, held) in [
+        ("commit, no guides", Held::No),
+        ("commit, 100 constant guides", Held::Constant),
+        ("commit, the same on a locked layer", Held::Locked),
+        ("commit, 100 guides with a line on each", Held::Related),
+        (
+            "commit, 100 such lines made upright, no guides",
+            Held::RelatedAlone,
+        ),
+    ] {
+        let mut doc = floor.clone();
+        let mut guides = Vec::new();
+        let mut on = Vec::new();
+        if held != Held::No {
+            for i in 0..100 {
+                let x = f64::from(i) * 1000.0 + 0.1;
+                let mut line = |y: f64, z: f64| {
+                    let (a, b) = (doc.add_point(v(x, y)), doc.add_point(v(x, z)));
+                    doc.add_line(a, b).unwrap()
+                };
+                if held != Held::RelatedAlone {
+                    guides.push(line(-30_000.0, -20_000.0));
+                }
+                if matches!(held, Held::Related | Held::RelatedAlone) {
+                    on.push(line(-28_000.0, -25_000.0));
+                }
+            }
+        }
+        if held == Held::Locked {
+            let locked = doc.add_layer(Layer {
+                locked: true,
+                ..Layer::new("Guides")
+            });
+            for &g in &guides {
+                doc.set_entity_layer(g, locked).unwrap();
+            }
+        } else {
+            doc.set_constants(guides.iter().copied());
+        }
+        for (&a, &b) in guides.iter().zip(&on) {
+            doc.add_constraint(Constraint::Collinear { a, b }).unwrap();
+        }
+        if held == Held::RelatedAlone {
+            for &line in &on {
+                doc.add_constraint(Constraint::Vertical { line }).unwrap();
+            }
+        }
+        let before: Vec<_> = guides.iter().map(|g| doc.shape(*g)).collect();
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let at = ed.doc.point(loose).unwrap();
+        // (One first, so the caches are as any later commit finds them.)
+        let mut commit = |k: usize| {
+            ed.doc.begin();
+            let _ = ed.doc.set_point(loose, at + v(1.0 + (k % 3) as f64, 0.0));
+            assert!(ed.commit("Move"));
+        };
+        commit(1);
+        report(label, time(20, commit));
+        if let Some(&line) = on.first() {
+            let ends: Vec<EntityId> = ed.doc.defining_points([line]).into_iter().collect();
+            ed.doc.begin();
+            let frame = time(20, |k| {
+                let _ = ed.drag(&ends, v(50.0, 1.0 + (k % 4) as f64), &[]);
+                ed.sync();
+            });
+            ed.doc.rollback();
+            report("  a drag frame of one of those lines", frame);
+        }
+        let after: Vec<_> = guides.iter().map(|g| ed.doc.shape(*g)).collect();
+        assert_eq!(after, before, "{label}: a guide moved");
+    }
+}
+
 /// Walls (docs/walls-design.md §9.4): regenerating a whole floor, a commit of one wall
 /// edit, a drag frame of a 4-way node, the cluster's poché, and opening the file.
 #[test]

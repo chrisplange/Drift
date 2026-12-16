@@ -292,6 +292,84 @@ impl Document {
         out
     }
 
+    /// Geometry that relations read as a constant: a solve takes it where it is and never
+    /// moves it, whatever relates to it. The curves named by
+    /// [`set_constants`](Self::set_constants) and the points they use now, in id order.
+    ///
+    /// [Held](Self::held_entities) as a locked layer's geometry is, whatever layer it is on.
+    /// Unlike that, alone it is nothing to solve, and a relation between two constants is
+    /// redundant at best.
+    pub fn constants(&self) -> BTreeSet<EntityId> {
+        self.constants_of(self.constants.iter())
+    }
+
+    /// [`constants`](Self::constants) among `ids`, which is closed under shared points (as a
+    /// solve's scope is), without going through the drawing's others.
+    pub fn constants_in(&self, ids: &std::collections::HashSet<EntityId>) -> BTreeSet<EntityId> {
+        if self.constants.is_empty() {
+            return BTreeSet::new();
+        }
+        self.constants_of(ids.iter().filter(|id| self.constants.contains(id)))
+    }
+
+    fn constants_of<'a>(&self, curves: impl Iterator<Item = &'a EntityId>) -> BTreeSet<EntityId> {
+        let mut out = BTreeSet::new();
+        for id in curves {
+            if let Some(e) = self.entities.get(id) {
+                out.insert(*id);
+                out.extend(e.kind.points());
+            }
+        }
+        out
+    }
+
+    /// Whether `id` is one of the [`constants`](Self::constants).
+    pub fn is_constant(&self, id: EntityId) -> bool {
+        !self.constants.is_empty()
+            && (self.constants.contains(&id)
+                || self
+                    .constants
+                    .iter()
+                    .filter_map(|c| self.entities.get(c))
+                    .any(|e| e.kind.points().any(|p| p == id)))
+    }
+
+    /// Make `curves`, and the points they use, the drawing's [`constants`](Self::constants),
+    /// in place of those it had. For what makes geometry from a source (a linked view's
+    /// guides): such geometry follows its source, so a relation to it moves only the other
+    /// side. Not content: it is neither saved nor undone.
+    pub fn set_constants(&mut self, curves: impl IntoIterator<Item = EntityId>) {
+        let constants: BTreeSet<EntityId> = curves.into_iter().collect();
+        if *self.constants == constants {
+            return;
+        }
+        *self.constants = constants;
+        // (What the solver makes of the drawing changed, so caches of it must be made again.)
+        self.revision += 1;
+        self.structure = super::next_structure();
+        self.make_up = self.structure;
+    }
+
+    /// What stays where it is, whatever is done with what it is related or joined to: the
+    /// [locked](Self::locked_entities) geometry and the [`constants`](Self::constants). No
+    /// solve moves it, and an edit that would change it is undone.
+    pub fn held_entities(&self) -> BTreeSet<EntityId> {
+        let mut held = self.locked_entities();
+        held.extend(self.constants());
+        held
+    }
+
+    /// [`held_entities`](Self::held_entities) among `ids`, which is closed under shared points
+    /// (see [`locked_entities_in`](Self::locked_entities_in)).
+    pub fn held_entities_in(
+        &self,
+        ids: &std::collections::HashSet<EntityId>,
+    ) -> BTreeSet<EntityId> {
+        let mut held = self.locked_entities_in(ids);
+        held.extend(self.constants_in(ids));
+        held
+    }
+
     /// True if the entity's layer is visible.
     pub fn is_visible(&self, id: EntityId) -> bool {
         self.layer_of(id).visible

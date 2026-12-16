@@ -635,11 +635,16 @@ impl Editor {
         // corner rounded or points welded take a locked line's end with them, which the solve
         // above has no way to know (it pins locked geometry where it finds it), and so does a
         // wall made again under a line drawn from its corner.
-        if !self.importing && self.doc.locked_moved_in_transaction().is_some() {
+        if !self.importing
+            && let Some(held) = self.doc.held_moved_in_transaction()
+        {
+            let what = if self.doc.is_constant(held) {
+                "move a guide"
+            } else {
+                "change geometry on a locked layer"
+            };
             self.doc.rollback();
-            self.out.notice = Some(format!(
-                "{label} undone: it would change geometry on a locked layer"
-            ));
+            self.out.notice = Some(format!("{label} undone: it would {what}"));
             self.sync();
             return false;
         }
@@ -741,18 +746,18 @@ impl Editor {
 
     /// The points of `scope` on a locked layer (or used by a curve on one), and where they
     /// are: for [`put_back`](Self::put_back). `scope` is closed under shared points.
-    pub(crate) fn locked_points(
+    pub(crate) fn held_points(
         &self,
         scope: &std::collections::HashSet<EntityId>,
     ) -> Vec<(EntityId, DVec2)> {
         self.doc
-            .locked_entities_in(scope)
+            .held_entities_in(scope)
             .into_iter()
             .filter_map(|id| Some((id, self.doc.point(id).ok()?)))
             .collect()
     }
 
-    /// Put [locked points](Self::locked_points) back where they were, after a move placed
+    /// Put [locked points](Self::held_points) back where they were, after a move placed
     /// what it moves and before it solves. The solver pins locked geometry where it finds it,
     /// and a curve on an open layer can share a point with it: moved as drawn, the curve
     /// takes the locked end along (or, an arc ending there, has it put back on its circle).
@@ -771,6 +776,10 @@ impl Editor {
         let Some(old) = drift_solver::radius_of(&self.doc, circle) else {
             return false;
         };
+        // (The solver pins what is held at the size it finds.)
+        if self.doc.is_constant(circle) || self.is_locked(circle) {
+            return false;
+        }
         // (Measured before the new radius is set: a drag stops short of crushing anything,
         // such as the inner circle a gap holds the dragged one to.)
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
@@ -860,7 +869,7 @@ impl Editor {
         // relations are lifted, so it's the same every move).
         let seeds: Vec<EntityId> = inside.iter().copied().collect();
         let scope = self.drag_scope(&seeds);
-        let locked = self.locked_points(&scope);
+        let locked = self.held_points(&scope);
         let internal: Vec<(ConstraintId, Constraint)> = self
             .doc
             .constraints()
@@ -934,7 +943,7 @@ impl Editor {
     pub fn restore_after_rotation(&mut self, removed: &[Constraint], degrees: f64) {
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
-        let locked = self.doc.locked_entities();
+        let locked = self.doc.held_entities();
         let mut left_off = 0;
         for c in removed {
             let c = if swap {
@@ -967,7 +976,7 @@ impl Editor {
         }
         if left_off > 0 {
             self.out.inform(format!(
-                "{left_off} horizontal / vertical relation(s) to geometry on a locked layer no \
+                "{left_off} horizontal / vertical relation(s) to locked geometry or a guide no \
                  longer applied and were removed"
             ));
         }

@@ -32,15 +32,16 @@ impl Editor {
         self.picked_points().len() >= 2 && (at == WeldAt::Centre || self.active_point().is_some())
     }
 
-    /// Whether point `p` is fixed in place (wholly or along one axis).
+    /// Whether point `p` is fixed in place (wholly or along one axis), or a constant's.
     fn pinned(&self, p: EntityId) -> bool {
         use drift_core::Constraint::{Fix, FixX, FixY};
-        self.doc.constraints_on(p).any(|c| {
-            matches!(
-                self.doc.constraint(c),
-                Some(Fix { .. } | FixX { .. } | FixY { .. })
-            )
-        })
+        self.doc.is_constant(p)
+            || self.doc.constraints_on(p).any(|c| {
+                matches!(
+                    self.doc.constraint(c),
+                    Some(Fix { .. } | FixX { .. } | FixY { .. })
+                )
+            })
     }
 
     /// The active element, if it is a picked point.

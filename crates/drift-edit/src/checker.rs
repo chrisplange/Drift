@@ -267,10 +267,14 @@ impl Editor {
     /// folds it into the last undo step.
     fn try_fix(&mut self, issue: &Issue, merge: bool) -> bool {
         self.doc.begin();
+        // The end a gap closes on.
+        let mut kept = None;
         let applied = match *issue {
             Issue::Gap { keep, join, .. } => {
-                crate::editor::points_share_layer(&self.doc, keep, join)
-                    && self.doc.merge_points(join, keep).is_ok()
+                kept = crate::editor::points_share_layer(&self.doc, keep, join)
+                    .then(|| self.doc.join_points(join, keep).ok())
+                    .flatten();
+                kept.is_some()
             }
             Issue::Short { point, curve, .. } => {
                 self.doc.contains(point)
@@ -285,11 +289,10 @@ impl Editor {
                     let [a, b] = ends(&kind).unwrap_or([curve, curve]);
                     self.release_from_fills(curve);
                     self.doc.delete([curve]);
-                    // Whatever else met at its two ends now meets at one.
-                    if self.doc.contains(a) && self.doc.contains(b) && a != b {
-                        let _ = self.doc.merge_points(b, a);
-                    }
-                    true
+                    // Whatever else met at its two ends now meets at one (or, between two
+                    // constants, it can't, and the curve stays).
+                    !(self.doc.contains(a) && self.doc.contains(b) && a != b)
+                        || self.doc.join_points(b, a) != Err(drift_core::DocumentError::Constant)
                 }
                 None => false,
             },
@@ -301,7 +304,7 @@ impl Editor {
         }
         // What the fix moves onto stays where it is: the kept end, or the curve reached.
         let held: Vec<EntityId> = match *issue {
-            Issue::Gap { keep, .. } => vec![keep],
+            Issue::Gap { .. } => kept.into_iter().collect(),
             Issue::Short { curve, .. } => self.doc.defining_points([curve]).into_iter().collect(),
             Issue::ZeroLength { .. } => Vec::new(),
         };
@@ -316,7 +319,7 @@ impl Editor {
         }
         let report = self.solve(&hold);
         // (Nor does a fix move what is on a locked layer: see `Editor::commit`.)
-        if self.new_conflicts(&report) || self.doc.locked_moved_in_transaction().is_some() {
+        if self.new_conflicts(&report) || self.doc.held_moved_in_transaction().is_some() {
             self.doc.rollback();
             self.sync();
             return false;

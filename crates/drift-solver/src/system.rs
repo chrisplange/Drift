@@ -646,41 +646,53 @@ impl System {
                 }
             }
         };
-        // Geometry on locked layers is pinned where it is (marked with constraint id 0, which
-        // is never reported as a conflict).
-        // (A closed scope's own, looked for among it alone: a point locked by its curve has
+        // What is held, geometry on locked layers and constants, is pinned where it is (marked
+        // with constraint id 0, which is never reported as a conflict).
+        // (A closed scope's own, looked for among it alone: a point held by its curve has
         // that curve in it too. #373. An open scope's, the drawing's: see `build_in_open`.)
-        let locked = match scope {
-            Some(scope) if closed => doc.locked_entities_in(scope),
-            _ => doc.locked_entities(),
+        let held_entities = match scope {
+            Some(scope) if closed => doc.held_entities_in(scope),
+            _ => doc.held_entities(),
         };
         #[cfg(debug_assertions)]
         if scope.is_some() && closed {
             let whole: Vec<EntityId> = doc
-                .locked_entities()
+                .held_entities()
                 .into_iter()
                 .filter(|id| keep(*id))
                 .collect();
-            let own: Vec<EntityId> = locked.iter().copied().filter(|id| keep(*id)).collect();
+            let own: Vec<EntityId> = held_entities
+                .iter()
+                .copied()
+                .filter(|id| keep(*id))
+                .collect();
             assert_eq!(
                 own, whole,
-                "a scope's locked geometry, found among it, isn't the drawing's"
+                "a scope's held geometry, found among it, isn't the drawing's"
             );
         }
-        // Where each locked coordinate is, by parameter, and (as the relations merge parameters)
-        // by the root of the set it is in.
-        let mut lock: HashMap<usize, f64> = HashMap::new();
-        for &id in locked.iter().filter(|id| keep(**id)) {
+        // Where each held coordinate is, and whether it is a constant's: by parameter, and (as
+        // the relations merge parameters) by the root of the set it is in.
+        let constants = match scope {
+            Some(scope) if closed => doc.constants_in(scope),
+            _ => doc.constants(),
+        };
+        let mut hold: HashMap<usize, (f64, bool)> = HashMap::new();
+        for &id in held_entities.iter().filter(|id| keep(**id)) {
+            let constant = constants.contains(&id);
             match doc.get(id).map(|e| e.kind) {
-                Some(EntityKind::Point(p)) => lock.extend([(x(id), p.x), (y(id), p.y)]),
+                Some(EntityKind::Point(p)) => {
+                    hold.extend([(x(id), (p.x, constant)), (y(id), (p.y, constant))]);
+                }
                 Some(EntityKind::Circle { radius: r, .. }) => {
-                    lock.insert(param_index[&Param::Radius(id)], r);
+                    hold.insert(param_index[&Param::Radius(id)], (r, constant));
                 }
                 _ => {}
             }
         }
-        let mut lock_of_set = lock.clone();
-        // (A rounding error between two locked places is no conflict.)
+        let mut hold_of_set = hold.clone();
+        // (A rounding error between two held places is no conflict: a constant worked out from
+        // far away carries that far's rounding.)
         let one_place = drift_core::tolerance::one_place;
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();
@@ -707,7 +719,6 @@ impl System {
             let constraint = &constraint;
             let rows_before = rows.len();
             let mut joined = 0;
-            let mut apart = false;
             let mut equalities = Vec::new();
             match *constraint {
                 Constraint::Coincident { a, b } => {
@@ -1195,29 +1206,45 @@ impl System {
                     });
                 }
             }
-            for (p, q) in &equalities {
-                if !lock_of_set.is_empty() {
-                    let (p, q) = (uf.find(*p), uf.find(*q));
-                    match (lock_of_set.get(&p), lock_of_set.get(&q)) {
-                        // Locked in two places: made one, the second would move to the first.
-                        // Left as they are, and the relation is met already or can't be.
-                        (Some(&a), Some(&b)) if p != q && a != b => {
+            // Two held places are never made one (one would move to the other): they agree
+            // already, or the relation can't be met, and then it moves nothing.
+            let both_held = |uf: &mut UnionFind, sets: &HashMap<usize, (f64, bool)>, p, q| {
+                let (p, q) = (uf.find(p), uf.find(q));
+                (p != q).then(|| sets.get(&p).copied().zip(sets.get(&q).copied()))?
+            };
+            let apart = !hold_of_set.is_empty()
+                && equalities.iter().any(|&(p, q)| {
+                    both_held(&mut uf, &hold_of_set, p, q)
+                        .is_some_and(|((a, _), (b, _))| !one_place(a, b))
+                });
+            if apart {
+                // (Nor do its rows hold: a Coradial that can't share a centre sets no radius.)
+                rows.truncate(rows_before);
+                conflicts.push(cid);
+                continue;
+            }
+            for &(p, q) in &equalities {
+                if !hold_of_set.is_empty() {
+                    if let Some(((a, a_constant), (b, b_constant))) =
+                        both_held(&mut uf, &hold_of_set, p, q)
+                        && (a != b || (a_constant && b_constant))
+                    {
+                        // (Between constants it says nothing new: redundant. Between a locked
+                        // layer's it counts as it did before the layer was locked.)
+                        if !(a_constant && b_constant) {
                             joined += 1;
-                            apart |= !one_place(a, b);
-                            continue;
                         }
-                        (Some(&v), _) | (None, Some(&v)) => {
-                            lock_of_set.insert(p.min(q), v);
-                        }
-                        (None, None) => {}
+                        continue;
+                    }
+                    let (p, q) = (uf.find(p), uf.find(q));
+                    let of = [hold_of_set.get(&p).copied(), hold_of_set.get(&q).copied()];
+                    if let Some(v) = of.into_iter().flatten().reduce(|a, b| (a.0, a.1 || b.1)) {
+                        hold_of_set.insert(p.min(q), v);
                     }
                 }
-                if uf.join(*p, *q) {
+                if uf.join(p, q) {
                     joined += 1;
                 }
-            }
-            if apart {
-                conflicts.push(cid);
             }
             // Entirely implied: every equality was already merged and nothing else was added.
             if !equalities.is_empty() && joined == 0 && rows.len() == rows_before {
@@ -1225,8 +1252,8 @@ impl System {
             }
         }
 
-        // What stays put: locked geometry, and walls' corners a curve was drawn from.
-        let mut stay: Vec<EntityId> = locked.into_iter().collect();
+        // What stays put: what is held, and walls' corners a curve was drawn from.
+        let mut stay: Vec<EntityId> = held_entities.into_iter().collect();
         stay.extend(pinned.iter().copied());
         stay.sort_unstable();
         stay.dedup();
@@ -1458,17 +1485,17 @@ impl System {
                 .filter_map(|i| fixed.get(i).copied())
                 .collect();
             if let Some(&(first, first_cid)) = pins.first() {
-                // (Locked geometry stays where it is, whatever else pins what is merged with
-                // it: a Fix that says elsewhere conflicts.)
-                let locked_at = group.members.iter().find_map(|i| lock.get(i).copied());
-                if let Some(at) = locked_at
+                // (Held geometry stays where it is, whatever else pins what is merged with it:
+                // a Fix that says elsewhere conflicts.)
+                let held_at = group.members.iter().find_map(|i| Some(hold.get(i)?.0));
+                if let Some(at) = held_at
                     && first_cid.0 != 0
                     && !one_place(first, at)
                     && !conflicts.contains(&first_cid)
                 {
                     conflicts.push(first_cid);
                 }
-                let v = locked_at.unwrap_or(first);
+                let v = held_at.unwrap_or(first);
                 group.value = v;
                 group.fixed = true;
                 let scale = v.abs().max(1.0);
@@ -1478,7 +1505,7 @@ impl System {
                     if cid.0 == 0 {
                         continue;
                     }
-                    let agree = match locked_at {
+                    let agree = match held_at {
                         Some(at) => one_place(other, at),
                         None => (other - v).abs() <= PINS_AGREE * scale,
                     };

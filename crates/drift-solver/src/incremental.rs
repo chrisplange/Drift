@@ -28,6 +28,8 @@ pub struct AnalysisCache {
     /// The driving relations then, in id order.
     driving: Vec<(ConstraintId, Constraint)>,
     locked: BTreeSet<LayerId>,
+    /// The drawing's [constants](Document::constants) then.
+    constants: BTreeSet<EntityId>,
     parts: HashMap<EntityId, Part>,
     report: SolveReport,
     /// Parts that didn't converge, and parts with conflicts, redundant relations or exposed
@@ -153,7 +155,7 @@ pub fn analyze_cached<'a>(
     // What changed since: entities, and the entities of relations added, removed or changed.
     let since = cache
         .at
-        .filter(|_| cache.locked == locked)
+        .filter(|_| cache.locked == locked && cache.constants == doc.constants())
         .and_then(|(lineage, revision)| doc.changes_since(lineage, revision));
     let Some(since) = since else {
         // Nothing to go by: every cluster is analysed.
@@ -402,6 +404,7 @@ fn finish<'a>(
     cache.unplaced = doc.iter().map(|(_, e)| unplaced(e)).collect();
     cache.driving = driving.to_vec();
     cache.locked = locked;
+    cache.constants = doc.constants();
     &cache.report
 }
 
@@ -615,7 +618,7 @@ mod tests {
         let pick = |list: &[EntityId], k: u32| list[k as usize % list.len().max(1)];
         let at = |k: u32| DVec2::new(f64::from(k % 97), f64::from(k / 97 % 89));
         let cons: Vec<ConstraintId> = doc.constraints().map(|(id, _)| id).collect();
-        match n[0] % 19 {
+        match n[0] % 20 {
             0 | 1 => {
                 doc.add_point(at(n[1]));
             }
@@ -710,6 +713,8 @@ mod tests {
             18 => {
                 let _ = doc.set_entity_layer(pick(&ids, n[1]), drift_core::LayerId::DEFAULT);
             }
+            // Geometry made a constant, or the constants let go.
+            19 => doc.set_constants((!n[2].is_multiple_of(3)).then(|| pick(&ids, n[1]))),
             _ => {
                 doc.add_point(at(n[4]));
             }
@@ -919,8 +924,8 @@ mod tests {
 
         /// #371: moves kept cluster by cluster are still the whole drawing's analysis: points
         /// moved one by one, whole clusters and the whole drawing moved, between random edits
-        /// (relations, fixes, arcs, circles, locked layers, kinds changed by deletes and new
-        /// curves). A cluster whose analysis reads its points' places (a relation, an arc, a
+        /// (relations, fixes, arcs, circles, locked layers, constants, kinds changed by
+        /// deletes and new curves). A cluster whose analysis reads its points' places (a relation, an arc, a
         /// locked layer) is analysed again; only a free one is kept. Several changes can come
         /// between two analyses, as the editor analyses once per transaction.
         #[test]

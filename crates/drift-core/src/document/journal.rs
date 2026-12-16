@@ -382,14 +382,16 @@ impl Document {
             .is_some_and(|j| j.contains_key(&Key::Entity(id)))
     }
 
-    /// Something on a locked layer the open transaction moved, resized or reshaped, if any.
-    /// What walls, openings and offsets make doesn't count (it follows what it is made from),
+    /// Something [held](Self::held_entities), on a locked layer or a constant, that the open
+    /// transaction moved, resized or reshaped, if any.
+    /// What walls, openings and offsets make doesn't count (it follows what it is made from)
+    /// unless it is a constant,
     /// nor does what was added, deleted or put on the layer in the transaction, nor a curve
     /// turned end for end. Nor does anything on a layer the transaction locked or unlocked,
     /// or in one that restored a saved state of the drawing.
-    pub fn locked_moved_in_transaction(&self) -> Option<EntityId> {
+    pub fn held_moved_in_transaction(&self) -> Option<EntityId> {
         let journal = self.journal.as_ref()?;
-        if self.restored || !self.layers.values().any(|l| l.locked) {
+        if self.restored || (self.constants.is_empty() && !self.layers.values().any(|l| l.locked)) {
             return None;
         }
         let locked = |id: LayerId| {
@@ -400,6 +402,7 @@ impl Document {
                     None => true,
                 }
         };
+        let constants = self.constants();
         let touched = |id: EntityId| journal.contains_key(&Key::Entity(id));
         let now = |id: EntityId| self.entities.get(&id).copied();
         let before = |id: EntityId| {
@@ -434,17 +437,18 @@ impl Document {
                 && (a.iter().zip(b).all(near) || a.iter().zip(b.iter().rev()).all(near))
         };
         let mut moved = self.entities.iter().filter(|(id, e)| {
-            locked(e.layer)
+            (locked(e.layer) || constants.contains(*id))
                 && (touched(**id) || e.kind.points().any(touched))
                 && before(**id).is_some_and(|was| {
-                    was.layer == e.layer && !same(&shape(&was, &before), &shape(e, &now))
+                    (was.layer == e.layer || constants.contains(*id))
+                        && !same(&shape(&was, &before), &shape(e, &now))
                 })
         });
         let (&first, _) = moved.next()?;
         let generated = self.generated_entities();
         std::iter::once(first)
             .chain(moved.map(|(id, _)| *id))
-            .find(|id| !generated.contains(id))
+            .find(|id| constants.contains(id) || !generated.contains(id))
     }
 
     /// The entities the open transaction touched (sorted).

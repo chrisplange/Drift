@@ -1740,14 +1740,30 @@ impl DriftApp {
             self.drawing.view.wrap = None;
             return None;
         }
-        let raw = ui.input(|i| i.pointer.latest_pos())?;
+        // (Out of the window the system stops reporting the pointer: where it was last seen
+        // this frame, if it was.)
+        let (raw, moved, focused, window) = ui.input(|i| {
+            let moved = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerMoved(at) => Some(*at),
+                _ => None,
+            });
+            (i.pointer.latest_pos(), moved, i.focused, i.content_rect())
+        });
         let wrap = self.drawing.view.wrap.get_or_insert_default();
-        let (at, put_back) = wrap.step(map.rect, raw);
+        let (at, put_back) = match raw {
+            Some(raw) => {
+                let (at, put_back) = wrap.step(map.rect, raw);
+                (Some(at), put_back)
+            }
+            // It left the window: brought back in at the canvas's other side.
+            None if focused => wrap.left_window(map.rect, window, moved),
+            None => (None, None),
+        };
         if let Some(to) = put_back {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CursorPosition(to));
         }
-        Some(at)
+        at
     }
 
     fn feed_tool(

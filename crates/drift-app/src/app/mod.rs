@@ -1,5 +1,6 @@
 //! `DriftApp` behaviour, split by area.
 
+mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;
 pub(crate) mod blocks_ui;
@@ -36,6 +37,7 @@ mod pattern_browser;
 pub(crate) mod pick_filter_ui;
 pub(crate) mod pie;
 pub(crate) mod pie_style;
+pub(crate) mod pointer_wrap;
 pub(crate) mod quick_bar;
 pub(crate) mod rail;
 pub(crate) mod recovery;

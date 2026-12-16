@@ -1650,7 +1650,9 @@ impl DriftApp {
         let snap = !mods.alt; // hold Alt to place freely
         let picks = self.annotation_picks(laid);
         let dragging = response.dragged_by(PointerButton::Primary);
-        let pos = if dragging {
+        let pos = if let Some(at) = self.modal_pointer(ui, map) {
+            Some(at)
+        } else if dragging {
             response.interact_pointer_pos()
         } else {
             response.hover_pos()
@@ -1695,6 +1697,12 @@ impl DriftApp {
             && response.drag_started_by(PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
+            // (A press that confirms a modal move is where its pointer is, carried on.)
+            let origin = if self.drawing.view.wrap.is_some() {
+                pos.unwrap_or(origin)
+            } else {
+                origin
+            };
             let p = self.make_pointer(map, origin, snap);
             if self.refuse_on_closed_layer() {
                 self.drawing.refused_drag = true;
@@ -1722,6 +1730,50 @@ impl DriftApp {
     }
 
     /// The pointer's hover, drag, release and clicks, to the active tool.
+    /// During a modal move, rotate or scale, or a move by a mouse drag: the pointer wherever
+    /// it is (over a panel too, so nothing interrupts it), put back at the canvas's other side
+    /// when it reaches an edge and carried on from there (Blender's continuous grab). None
+    /// otherwise (drawing tools never wrap).
+    fn modal_pointer(&mut self, ui: &egui::Ui, map: &ScreenMap) -> Option<egui::Pos2> {
+        // (On the canvas: clear of the edge where a pointer would be put back.)
+        const EDGE_IN: f32 = 4.0;
+        let moving = self.tool.kind() == ToolKind::Select && self.tool.wants_snap();
+        if !(self.tool.is_modal() || moving) {
+            self.drawing.view.wrap = None;
+            return None;
+        }
+        // (Out of the window the system stops reporting the pointer: where it was last seen
+        // this frame, if it was.)
+        let (raw, moved, focused, window) = ui.input(|i| {
+            let moved = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerMoved(at) => Some(*at),
+                _ => None,
+            });
+            (i.pointer.latest_pos(), moved, i.focused, i.content_rect())
+        });
+        let wrap = self.drawing.view.wrap.get_or_insert_default();
+        // Begun from the rail or a menu, the pointer is off the canvas: the operation has no
+        // pointer until it comes onto the canvas (a scale would otherwise take the rail as
+        // its 100%), as before wrapping.
+        if !wrap.is_armed() && !raw.is_some_and(|r| map.rect.shrink(EDGE_IN).contains(r)) {
+            return None;
+        }
+        let (at, put_back) = match raw {
+            Some(raw) => {
+                let (at, put_back) = wrap.step(map.rect, raw);
+                (Some(at), put_back)
+            }
+            // It left the window: brought back in at the canvas's other side.
+            None if focused => wrap.left_window(map.rect, window, moved),
+            None => (None, None),
+        };
+        if let Some(to) = put_back {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CursorPosition(to));
+        }
+        at
+    }
+
     fn feed_tool(
         &mut self,
         ui: &egui::Ui,
@@ -1752,8 +1804,12 @@ impl DriftApp {
             }
             // Use the exact release position: if a slow frame batched the release with later
             // pointer motion, the current position is no longer where the user clicked.
-            let released = release_pos(ui, PointerButton::Primary)
-                .map_or(p, |pos| self.make_pointer(map, pos, snap));
+            // (During a modal move, rotate or scale the pointer is carried on past the edges:
+            // the click is where it is.)
+            let released = match release_pos(ui, PointerButton::Primary) {
+                Some(pos) if self.drawing.view.wrap.is_none() => self.make_pointer(map, pos, snap),
+                _ => p,
+            };
             if response.drag_stopped_by(PointerButton::Primary) {
                 self.tool_input(Input::DragEnd(released, mods));
             }
@@ -1884,8 +1940,8 @@ impl DriftApp {
         if let Some(id) = self.drawing.editor.out.pending_note_edit.take() {
             self.open_note_edit(id, true);
         }
-        // A base point just picked: back to the select tool.
-        if std::mem::take(&mut self.drawing.editor.out.base_point_done) {
+        // The tool is done (a base point picked, say): back to the select tool.
+        if std::mem::take(&mut self.drawing.editor.out.tool_done) {
             self.set_tool(ToolKind::Select);
         }
         // A view just drawn: picked, with the select tool, to name and reframe.
@@ -2080,6 +2136,10 @@ impl DriftApp {
                     referenced,
                 };
                 overlay::rotate_guide(painter, map, &guide, colors);
+            }
+            Some(Overlay::Stays { edge }) => {
+                let pointer = self.drawing.view.pointer.map(|p| p.raw);
+                overlay::stays(painter, map, edge, pointer, colors);
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();

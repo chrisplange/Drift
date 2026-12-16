@@ -35,8 +35,9 @@ pub struct Outbox {
     pub new_sheet_annotation: Option<drift_core::SheetAnnotationId>,
     /// A view just drawn with the View tool, for the UI to pick.
     pub new_view: Option<drift_core::ViewId>,
-    /// The Base point tool has done its one pick (the app goes back to the select tool).
-    pub base_point_done: bool,
+    /// The tool in hand is done (Base point has its one pick, Align was ended): the app goes
+    /// back to the select tool.
+    pub tool_done: bool,
     /// What edits did to fills beyond following their outlines, until taken (by the
     /// assistant's results; the app clears it).
     pub fill_changes: Vec<crate::fills::FillChange>,

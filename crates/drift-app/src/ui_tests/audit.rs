@@ -377,7 +377,7 @@ fn dialogs(dark: bool) {
         ed.commit("Outline");
     }
     h.run();
-    h.get_by_label("Modify").click();
+    h.get_by_label("Inspect").click();
     h.run();
     h.get_by_label("Check sketch…").click();
     h.run();

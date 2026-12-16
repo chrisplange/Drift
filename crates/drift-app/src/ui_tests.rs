@@ -12,6 +12,8 @@ use crate::dock::{Panel, Place, Side};
 use crate::overlay::ScreenMap;
 use drift_edit::tools::{Overlay, ToolKind};
 
+/// The Align tool: edges clicked to line up with one that stays.
+mod align;
 /// A visual audit of every surface, in both themes.
 mod audit;
 /// The sheets and views workflow, step by step.
@@ -7490,8 +7492,8 @@ fn check_sketch_finds_and_fixes_gaps() {
         "not closed"
     );
 
-    // Modify → Check sketch…: two issues, marked on the canvas.
-    h.get_by_label("Modify").click();
+    // Inspect → Check sketch…: two issues, marked on the canvas.
+    h.get_by_label("Inspect").click();
     h.run();
     h.get_by_label("Check sketch…").click();
     h.run();

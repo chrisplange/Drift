@@ -341,6 +341,16 @@ impl Editor {
             .find_map(|i| i.query(here).find(|s| on(s)).copied())
     }
 
+    /// The curves of the underlays snapped to that reach into `here`.
+    pub(crate) fn underlay_shapes_near(&self, here: Bounds) -> Vec<Shape> {
+        self.doc
+            .underlays()
+            .filter(|(_, u)| u.visible && u.snap)
+            .filter_map(|(id, _)| self.cached(id))
+            .flat_map(|i| i.query(here).copied().collect::<Vec<_>>())
+            .collect()
+    }
+
     /// [`snap_excluding`](Self::snap_excluding), but anywhere along a curve.
     fn snap_off_grid_too(
         &self,

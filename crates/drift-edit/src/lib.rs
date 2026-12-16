@@ -3,6 +3,7 @@
 //! [`tools`], which turn gestures into edits. Nothing here depends on egui, eframe or the GPU;
 //! the app (drift-app) draws what the editor holds and feeds the tools its input.
 
+pub mod align;
 #[cfg(test)]
 mod areas_props;
 mod block_dims;

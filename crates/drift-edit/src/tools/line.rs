@@ -500,7 +500,8 @@ pub(super) fn follow_parallels(from: DVec2, p: &mut Pointer) {
         g.from[0] == Some(from) && !matches!(g.kind, GuideKind::Aligned | GuideKind::Direction)
     });
     let snapped = p.exact_snap();
-    if directed || snapped.is_some_and(|s| !infers_direction(s.kind)) {
+    // (Where two guides meet is a better place than along another.)
+    if directed || p.at_intersection() || snapped.is_some_and(|s| !infers_direction(s.kind)) {
         return;
     }
     let d = p.pos() - from;

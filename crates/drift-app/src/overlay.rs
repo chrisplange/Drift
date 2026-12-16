@@ -277,7 +277,8 @@ pub fn intersection_marker(
     let now = ctx.input(|i| i.time);
     let since = ctx.data_mut(|d| {
         let reached = d.get_temp_mut_or(id, (at, now));
-        if reached.0 != at {
+        // (Worked out afresh each frame, the same place can differ by a hair.)
+        if map.to_screen(reached.0).distance(map.to_screen(at)) > 0.5 {
             *reached = (at, now);
         }
         reached.1

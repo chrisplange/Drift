@@ -73,15 +73,16 @@ impl SnapKind {
         )
     }
 
-    /// Lower is stronger: points beat perpendicular / tangent points and crossings, which beat other derived
+    /// Lower is stronger: points beat crossings, which beat perpendicular / tangent points, which beat other derived
     /// points, which beat on-curve, which beats grid.
     pub fn priority(self) -> u8 {
         match self {
             SnapKind::Endpoint | SnapKind::Point | SnapKind::Center => 0,
-            SnapKind::Perpendicular | SnapKind::Tangent | SnapKind::Intersection => 1,
-            SnapKind::Midpoint | SnapKind::Quadrant | SnapKind::Origin => 2,
-            SnapKind::OnCurve => 3,
-            SnapKind::Grid => 4,
+            SnapKind::Intersection => 1,
+            SnapKind::Perpendicular | SnapKind::Tangent => 2,
+            SnapKind::Midpoint | SnapKind::Quadrant | SnapKind::Origin => 3,
+            SnapKind::OnCurve => 4,
+            SnapKind::Grid => 5,
         }
     }
 }

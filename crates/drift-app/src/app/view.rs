@@ -233,9 +233,7 @@ impl DriftApp {
                     ..*l
                 });
             }
-            let last = self.drawing.view.pointer;
-            pointer.held = last.and_then(|p| p.guide);
-            pointer.held_objects = last.map_or([None; 2], |p| p.objects);
+            pointer.hold(self.drawing.view.pointer);
             drift_edit::guides::decide(&mut pointer, tool.as_ref(), ed, options.grid);
         } else if snap {
             self.tool.refine_pointer(&mut pointer);

@@ -1,5 +1,6 @@
-//! The selection lasso: Alt+drag from nothing draws a freehand outline, which picks as a
-//! selection box does (Shift adds, Ctrl toggles).
+//! The selection lasso: Lasso in the Select tool's flyout (or Alt+drag with Select)
+//! draws a freehand outline from nothing, which picks as a selection box does (Shift adds,
+//! Ctrl toggles).
 
 use drift_core::EntityId;
 
@@ -16,11 +17,21 @@ fn line(h: &mut Harness<'_, DriftApp>, y: f64) -> EntityId {
     l
 }
 
-/// Alt+drag a lasso through the world points `path`, with `end` held as well when it is let
-/// go. Whether a lasso showed on the way.
+/// Drag a lasso through the world points `path` with Lasso in hand, with `end` held
+/// when it is let go. Whether a lasso showed on the way.
 fn lasso(h: &mut Harness<'_, DriftApp>, path: &[DVec2], end: EguiModifiers) -> bool {
+    drag_through(h, path, EguiModifiers::NONE, end)
+}
+
+/// Drag through `path` with `held` down from the press, and `end` too when it is let go.
+fn drag_through(
+    h: &mut Harness<'_, DriftApp>,
+    path: &[DVec2],
+    held: EguiModifiers,
+    end: EguiModifiers,
+) -> bool {
     let start = screen(h, path[0]);
-    h.event(Event::ModifiersChanged(EguiModifiers::ALT));
+    h.event(Event::ModifiersChanged(held));
     h.hover_at(start);
     h.run();
     button(h, start, true);
@@ -38,7 +49,7 @@ fn lasso(h: &mut Harness<'_, DriftApp>, path: &[DVec2], end: EguiModifiers) -> b
             );
         }
     }
-    h.event(Event::ModifiersChanged(EguiModifiers::ALT | end));
+    h.event(Event::ModifiersChanged(held | end));
     h.run();
     let last = screen(h, path[path.len() - 1]);
     button(h, last, false);
@@ -75,6 +86,13 @@ fn a_lasso_drag_with_shift_adds_and_with_ctrl_toggles() {
     h.state_mut().drawing.view.fit_target = None;
     h.run();
     let picked = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.selection.clone();
+    // Lasso, from the Select tool's flyout.
+    h.get_by_label("Select").click_secondary();
+    h.run();
+    h.get_all_by_label("Lasso").next().unwrap().click();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert!(h.state().drawing.editor.prefs.select_lasso);
     // A plain lasso round a and b.
     assert!(
         lasso(&mut h, &round(0.0, 6.0), EguiModifiers::NONE),
@@ -94,12 +112,36 @@ fn a_lasso_drag_with_shift_adds_and_with_ctrl_toggles() {
     // Plain again: only what's in it.
     lasso(&mut h, &round(30.0, 30.0), EguiModifiers::NONE);
     assert_eq!(picked(&h), [c].into());
+    // S again switches Select's box and lasso, as C does the circles.
+    for lasso in [false, true, false] {
+        h.key_press(Key::S);
+        h.run();
+        assert_eq!(h.state().drawing.editor.prefs.select_lasso, lasso);
+    }
+    // With Select, Alt+drag still draws a lasso.
+    assert!(drag_through(
+        &mut h,
+        &round(0.0, 6.0),
+        EguiModifiers::ALT,
+        EguiModifiers::NONE
+    ));
+    assert_eq!(picked(&h), [a, b].into());
 }
 
-/// A concave lasso half drawn, window then crossing, for review (target/tmp).
+/// The Select tool's flyout, and a concave lasso half drawn, window then crossing, for
+/// review (target/tmp).
 #[test]
 fn a_lasso_as_drawn() {
     let Some(mut h) = harness() else { return };
+    h.get_by_label("Select").click_secondary();
+    h.run();
+    let row = h.get_all_by_label("Lasso").next().unwrap().rect().center();
+    h.hover_at(row);
+    h.run();
+    save_png("drift_ui_lasso_flyout.png", &mut h);
+    // (Its tooltip is named so too.)
+    h.get_all_by_label("Lasso").next().unwrap().click();
+    h.run();
     for y in [0.0, 6.0, 30.0] {
         line(&mut h, y);
     }
@@ -137,7 +179,7 @@ fn a_lasso_as_drawn() {
         h.state_mut().drawing.editor.selection.clear();
         h.run();
         let start = screen(&h, path[0]);
-        h.event(Event::ModifiersChanged(EguiModifiers::ALT));
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
         h.hover_at(start);
         h.run();
         button(&h, start, true);

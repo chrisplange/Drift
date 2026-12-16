@@ -442,6 +442,9 @@ pub struct SelectTool {
     frame: Option<Bounds>,
     /// What is around it.
     around: crate::objects::Neighbours,
+    /// Lasso ([`EditPrefs::select_lasso`](crate::editor::EditPrefs)), as of the last
+    /// input: for the hint.
+    lasso_mode: bool,
 }
 
 impl SelectTool {
@@ -986,7 +989,7 @@ impl Tool for SelectTool {
         }
         match &self.drag {
             Some(SelectDrag::Box { .. }) => {
-                "Drag right for window selection, left for crossing selection · Alt: lasso".into()
+                "Drag right for window selection, left for crossing selection".into()
             }
             Some(SelectDrag::Lasso { crossing, .. }) => {
                 let kind = if *crossing == Some(true) {
@@ -1016,6 +1019,9 @@ impl Tool for SelectTool {
             Some(SelectDrag::Scale { .. }) => "Scaling: dimensions hold · Shift: keep the \
                  shape · Ctrl: about the middle · Alt: scale the dimensions too · Esc to cancel"
                 .into(),
+            None if self.lasso_mode => "Lasso: drag round what to select (right first: \
+                 window, left: crossing) · Shift adds · Ctrl toggles · Alt: box · Tab: chain"
+                .into(),
             None => "Click to select · Shift adds (the last picked is active) · Ctrl toggles · \
                  drag to move or box-select (Alt: lasso) · Tab: chain"
                 .into(),
@@ -1023,6 +1029,7 @@ impl Tool for SelectTool {
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
+        self.lasso_mode = ed.prefs.select_lasso;
         self.forget_rest();
         self.handle_select(input, ed);
         self.note_rest(ed);
@@ -1533,7 +1540,7 @@ impl SelectTool {
                     self.grab_area(ids, centre, p, ed);
                 }
             }
-            None if mods.alt => {
+            None if mods.alt != ed.prefs.select_lasso => {
                 self.drag = Some(SelectDrag::Lasso {
                     points: vec![p.raw],
                     crossing: None,

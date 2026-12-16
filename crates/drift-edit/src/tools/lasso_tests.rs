@@ -1,6 +1,7 @@
-//! The selection lasso (Alt+drag from nothing): it picks as a selection box does (window or
-//! crossing, Shift adds, Ctrl toggles, locked and hidden layers left alone, groups, fills,
-//! walls, text and copies of blocks whole), by its freehand outline.
+//! The selection lasso (the Lasso tool in Select's flyout, or Alt+drag from nothing with
+//! Select): it picks as a selection box does (window or crossing, Shift adds, Ctrl toggles,
+//! locked and hidden layers left alone, groups, fills, walls, text and copies of blocks
+//! whole), by its freehand outline.
 
 use super::ctrl_box_tests as boxes;
 use super::*;
@@ -351,4 +352,31 @@ fn a_lasso_takes_nothing_on_a_locked_or_hidden_layer() {
         assert!(!ed.selection.contains(&held[0]), "hidden {hidden}");
         assert!(ed.selection.contains(&held[1]));
     }
+}
+
+#[test]
+fn lasso_select_lassos_a_plain_drag_and_alt_boxes() {
+    let Scene { mut ed, held, .. } = scene();
+    ed.prefs.select_lasso = true;
+    let mut sel = SelectTool::default();
+    let u = u_lasso(false);
+    let at = |p: DVec2| Pointer::new(p, TOL);
+    sel.handle(Input::Hover(at(u[0])), &mut ed);
+    assert!(sel.hint().starts_with("Lasso"), "{}", sel.hint());
+    sel.handle(Input::DragStart(at(u[0]), PLAIN), &mut ed);
+    for p in &u[1..] {
+        sel.handle(Input::Drag(at(*p)), &mut ed);
+    }
+    assert!(matches!(
+        sel.overlay(),
+        Some(Overlay::SelectionLasso { .. })
+    ));
+    sel.handle(Input::DragEnd(at(u[u.len() - 1]), PLAIN), &mut ed);
+    assert!(held.iter().all(|id| ed.selection.contains(id)));
+    // Alt: a box instead.
+    sel.handle(Input::DragStart(at(v(-5.0, -5.0)), ALT), &mut ed);
+    sel.handle(Input::Drag(at(v(105.0, 105.0))), &mut ed);
+    assert!(matches!(sel.overlay(), Some(Overlay::SelectionBox { .. })));
+    sel.handle(Input::DragEnd(at(v(105.0, 105.0)), PLAIN), &mut ed);
+    assert!(ed.out.box_pick.as_ref().unwrap().lasso.is_none());
 }

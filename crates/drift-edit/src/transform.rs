@@ -345,6 +345,7 @@ impl Editor {
             ids.iter().copied().chain(points.iter().copied()).collect();
         let seeds: Vec<EntityId> = inside.iter().copied().collect();
         let scope = self.drag_scope(&seeds);
+        let locked = self.locked_points(&scope);
         let mut dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
         for id in ids {
             if let Some(EntityKind::Circle { radius, .. }) = self.doc.get(*id).map(|e| e.kind)
@@ -359,6 +360,7 @@ impl Editor {
             }
         }
         self.doc.normalize_arcs_using(points);
+        self.put_back(&locked);
         if dimensions {
             // The geometry is exactly scaled now: each length takes what it measures.
             let lengths: Vec<_> = self
@@ -388,6 +390,7 @@ impl Editor {
             let shift = anchor - (after.min + (after.max - after.min) * fraction);
             if shift.length() > tolerance::same(anchor.abs().max_element()) {
                 self.doc.translate(points.iter().copied(), shift);
+                self.put_back(&locked);
                 report = self.solve_in(&dragged, scope.clone());
             }
         }

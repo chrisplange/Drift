@@ -727,6 +727,31 @@ impl Editor {
         }
     }
 
+    /// The points of `scope` on a locked layer (or used by a curve on one), and where they
+    /// are: for [`put_back`](Self::put_back). `scope` is closed under shared points.
+    pub(crate) fn locked_points(
+        &self,
+        scope: &std::collections::HashSet<EntityId>,
+    ) -> Vec<(EntityId, DVec2)> {
+        self.doc
+            .locked_entities_in(scope)
+            .into_iter()
+            .filter_map(|id| Some((id, self.doc.point(id).ok()?)))
+            .collect()
+    }
+
+    /// Put [locked points](Self::locked_points) back where they were, after a move placed
+    /// what it moves and before it solves. The solver pins locked geometry where it finds it,
+    /// and a curve on an open layer can share a point with it: moved as drawn, the curve
+    /// takes the locked end along (or, an arc ending there, has it put back on its circle).
+    pub(crate) fn put_back(&mut self, locked: &[(EntityId, DVec2)]) {
+        for &(id, p) in locked {
+            if self.doc.point(id).ok() != Some(p) {
+                let _ = self.doc.set_point(id, p);
+            }
+        }
+    }
+
     /// Resize a circle inside an open transaction, keeping constraints satisfied (the radius
     /// follows the pointer; constraints move the rest). Returns false, leaving it as it was, if
     /// the size is impossible (e.g. fixed by a dimension).
@@ -823,6 +848,7 @@ impl Editor {
         // relations are lifted, so it's the same every move).
         let seeds: Vec<EntityId> = inside.iter().copied().collect();
         let scope = self.drag_scope(&seeds);
+        let locked = self.locked_points(&scope);
         let internal: Vec<(ConstraintId, Constraint)> = self
             .doc
             .constraints()
@@ -832,6 +858,11 @@ impl Editor {
         let mut removed = Vec::new();
         for (id, c) in internal {
             match c {
+                // (A locked point doesn't turn, so neither does what fixes it.)
+                Constraint::Fix { point, .. }
+                | Constraint::FixX { point, .. }
+                | Constraint::FixY { point, .. }
+                    if locked.iter().any(|&(id, _)| id == point) => {}
                 Constraint::Horizontal { .. }
                 | Constraint::Vertical { .. }
                 | Constraint::HorizontalPoints { .. }
@@ -869,6 +900,7 @@ impl Editor {
                 let _ = self.doc.set_point(*p, turn(at));
             }
         }
+        self.put_back(&locked);
         let dragged: Vec<Param> = points.iter().copied().flat_map(Param::point).collect();
         let report = self.solve_in(&dragged, scope.clone());
         let ok = !self.new_conflicts(&report);

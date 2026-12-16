@@ -207,6 +207,7 @@ pub fn snap_glyph(painter: &egui::Painter, c: egui::Pos2, kind: SnapKind, color:
             painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
             painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
         }
+        SnapKind::Intersection => intersection_mark(painter, c, color, 1.0),
         SnapKind::Origin => {
             // A ring round the crossing of the axes.
             painter.circle_stroke(c, s + 2.0, stroke);
@@ -243,12 +244,82 @@ pub fn landing_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color
     painter.circle_filled(c, 2.0, color);
 }
 
+/// Where a line from `from` through `at`, a place in `view`, leaves the view. None if `at`
+/// isn't in it, or the two are one place.
+pub fn edge_along(view: Rect, from: Pos2, at: Pos2) -> Option<Pos2> {
+    let d = (at - from).normalized();
+    if !view.contains(at) || d == egui::Vec2::ZERO {
+        return None;
+    }
+    let out = |d: f32, at: f32, lo: f32, hi: f32| {
+        if d.abs() < 1e-6 {
+            f32::INFINITY
+        } else {
+            (if d > 0.0 { hi - at } else { lo - at }) / d
+        }
+    };
+    let t = out(d.x, at.x, view.min.x, view.max.x).min(out(d.y, at.y, view.min.y, view.max.y));
+    t.is_finite().then(|| at + d * t)
+}
+
+/// Where curves or guides cross, and the click lands: a ring round a bold X, heavier than the
+/// other markers, so it shows among the lines that meet there. `settled` goes from 0, as the
+/// point gets there, to 1: the ring closes in on it once, and stays.
+fn intersection_mark(painter: &egui::Painter, c: Pos2, color: Color32, settled: f32) {
+    let (arm, left) = (5.0, (1.0 - settled).powi(2));
+    let ring = 9.0 + 11.0 * left;
+    painter.circle_filled(c, 9.0, color.gamma_multiply(0.22));
+    painter.circle_stroke(c, ring, Stroke::new(2.0 + left, color));
+    for d in [vec2(arm, arm), vec2(arm, -arm)] {
+        painter.line_segment([c - d, c + d], Stroke::new(2.0, color));
+    }
+}
+
+/// How long an intersection's ring takes to close in, in seconds.
+const SETTLE: f64 = 0.15;
+
+/// Where the pointer is on an intersection: [`intersection_mark`] there, closing in on it when
+/// it has just got there. `None`: it is on none.
+pub fn intersection_marker(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    at: Option<DVec2>,
+    color: Color32,
+) {
+    let ctx = painter.ctx();
+    let id = egui::Id::new("intersection_reached");
+    let Some(at) = at else {
+        ctx.data_mut(|d| d.remove::<(DVec2, f64)>(id));
+        return;
+    };
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| {
+        let reached = d.get_temp_mut_or(id, (at, now));
+        // (Worked out afresh each frame, the same place can differ by a hair.)
+        if map.to_screen(reached.0).distance(map.to_screen(at)) > 0.5 {
+            *reached = (at, now);
+        }
+        reached.1
+    });
+    let settled = ((now - since) / SETTLE).clamp(0.0, 1.0) as f32;
+    if settled < 1.0 {
+        ctx.request_repaint();
+    }
+    intersection_mark(painter, map.to_screen(at), color, settled);
+}
+
 /// A point smart guides start from: a small +.
 pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color: Color32) {
     let c = map.to_screen(at);
     for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
         painter.line_segment([c - arm, c + arm], Stroke::new(1.5, color));
     }
+}
+
+/// A line smart guides extend: lit along its length.
+pub fn source_line(painter: &egui::Painter, map: &ScreenMap, [a, b]: [DVec2; 2], color: Color32) {
+    let ends = [map.to_screen(a), map.to_screen(b)];
+    painter.line_segment(ends, Stroke::new(4.0, color.gamma_multiply(0.35)));
 }
 
 /// Window selection draws a solid blue box; crossing selection a dashed green one.
@@ -1111,5 +1182,36 @@ mod tests {
         );
         // (From 0, they'd be out of step.)
         assert!(!matches(&unshifted));
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_leaves_the_view_at_its_edge() {
+        let view = Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(110.0, 60.0));
+        let p = Pos2::new;
+        let near = |a: Option<Pos2>, b: Pos2| a.is_some_and(|a| a.distance(b) < 1e-3);
+        assert!(near(
+            edge_along(view, p(20.0, 30.0), p(40.0, 30.0)),
+            p(110.0, 30.0)
+        ));
+        assert!(near(
+            edge_along(view, p(40.0, 50.0), p(40.0, 30.0)),
+            p(40.0, 10.0)
+        ));
+        assert!(near(
+            edge_along(view, p(20.0, 20.0), p(30.0, 30.0)),
+            p(60.0, 60.0)
+        ));
+        // The other end can be out of view; the one dragged can't.
+        assert!(near(
+            edge_along(view, p(-500.0, 30.0), p(40.0, 30.0)),
+            p(110.0, 30.0)
+        ));
+        assert_eq!(edge_along(view, p(20.0, 30.0), p(400.0, 30.0)), None);
+        assert_eq!(edge_along(view, p(20.0, 30.0), p(20.0, 30.0)), None);
     }
 }

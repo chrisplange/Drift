@@ -152,6 +152,7 @@ pub(crate) enum ViewFlag {
     Axes,
     Snap,
     PerpTangent,
+    SmartGuides,
     Thin,
     Status,
     Endpoints,
@@ -1579,6 +1580,16 @@ fn table() -> Vec<Spec> {
         )
         .menu("Perpendicular & tangent")
         .aliases(&["OSNAP"]),
+        Spec::new(
+            "view.smart_guides",
+            C::View,
+            K::Toggle(ViewFlag::SmartGuides),
+            "Smart guides",
+            "Line up with points and lines you rest on, and with objects near what you move",
+        )
+        .in_grab()
+        .words("inference align alignment object tracking extension parallel")
+        .aliases(&["OTRACK", "AUTOSNAP"]),
         Spec::new(
             "view.thin",
             C::View,

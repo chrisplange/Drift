@@ -7,11 +7,11 @@ These are Drift's default keys. Change any of them in **Preferences → Input**:
 key to change it, + to add one, and pick a preset:
 
 - **Drift default**
-- **AutoCAD-style**: F3 snaps, F7 grid, F9 snap to grid, Ctrl+1 the Inspector, M move,
-  E erase, T text.
+- **AutoCAD-style**: F3 snaps, F7 grid, F9 snap to grid, F11 smart guides, Ctrl+1 the
+  Inspector, M move, E erase, T text.
 - **Illustrator-style**: V or A select, \ line, M rectangle, L ellipse, T text, O mirror,
   S scale, C split, K fill, Ctrl+0 zoom to fit, Ctrl+1 life size, Ctrl+Shift+' snap to grid,
-  Ctrl+U perpendicular and tangent snaps, Ctrl+K preferences (the command palette is
+  Ctrl+U smart guides, Ctrl+K preferences (the command palette is
   Ctrl+Shift+P), F7 layers. Arc, point, polygon, offset and trim have no key in this one.
 
 Your changes are kept as your own preset; the shortcuts list, menus, tooltips and the

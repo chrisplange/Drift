@@ -634,6 +634,7 @@ pub struct DriftApp {
     grid_snap: bool,
     /// Perpendicular and tangent snaps and guides while drawing lines.
     perp_tangent_snap: bool,
+    smart_guides: app::smart_guides::SmartGuides,
     files: Files,
     pending: Option<Pending>,
     status: Option<Status>,
@@ -918,6 +919,7 @@ impl DriftApp {
             },
             grid_snap: false,
             perp_tangent_snap: true,
+            smart_guides: Default::default(),
             files,
             pending: None,
             status: None,

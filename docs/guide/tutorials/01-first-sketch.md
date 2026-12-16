@@ -107,6 +107,8 @@ whatever angle it has. Mark two lines and the guides show where they would meet,
 don't reach. While drawing beside a marked line, the new one snaps **Parallel** to it. The
 extension adds no relation; Parallel does. Up to three lines are marked; rest on one again to
 drop it. Where two drawn lines cross, the crossing is a snap of its own, with nothing to mark.
+A ringed **X** and the label **Intersection** show that the point is exactly where two lines or
+guides meet.
 
 **Moving or placing lines up by itself**, with nothing to rest on first: the base point, edges
 and middle of what you move line up with the shapes, groups, block copies and straight edges

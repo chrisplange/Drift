@@ -140,7 +140,7 @@ fn a_picked_hatched_shape_shows_its_pattern_handles() {
     let ed = &h.state().drawing.editor;
     let first = ed.doc.get(sides[0]).unwrap().kind;
     let EntityKind::Line { a, .. } = first else {
-        unreachable!()
+        panic!("not a line")
     };
     assert_eq!(ed.doc.point(a).unwrap(), DVec2::ZERO);
 }
@@ -222,7 +222,7 @@ fn a_shape_moved_or_turned_carries_its_pattern() {
     let corner = |h: &Harness<'_, DriftApp>| {
         let ed = &h.state().drawing.editor;
         let EntityKind::Line { a, .. } = ed.doc.get(sides[1]).unwrap().kind else {
-            unreachable!()
+            panic!("not a line")
         };
         ed.doc.point(a).unwrap()
     };

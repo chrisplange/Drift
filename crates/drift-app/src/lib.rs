@@ -3,6 +3,24 @@
 //! The same [`DriftApp`] runs natively and in the browser via eframe. Editing logic lives in
 //! [`editor`] and [`tools`], which don't depend on egui.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    reason = "gated files: their sites are fixed in their own gated PR (#442)"
+)]
 pub mod agent;
 #[cfg(test)]
 mod anno_scale_tests;
@@ -48,6 +66,15 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    reason = "gated files: their sites are fixed in their own gated PR (#442)"
+)]
 mod update;
 #[cfg(test)]
 mod walls_from_lines_gallery;
@@ -865,6 +892,11 @@ impl DriftApp {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "eframe is built with wgpu as its only renderer, so it always hands over a \
+                      wgpu render state (a failed wgpu start ends in eframe, before this)"
+        )]
         let render_state = cc
             .wgpu_render_state
             .as_ref()

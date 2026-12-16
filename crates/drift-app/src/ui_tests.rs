@@ -705,7 +705,7 @@ fn constrain_a_line_from_the_properties_panel() {
         .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
         .unwrap();
     let EntityKind::Line { a, b } = line.kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let (pa, pb) = (
         app.drawing.editor.doc.point(a).unwrap(),
@@ -773,7 +773,7 @@ fn the_line(h: &Harness<'_, DriftApp>) -> (DVec2, DVec2) {
         .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
         .expect("a line");
     let EntityKind::Line { a, b } = line.kind else {
-        unreachable!()
+        panic!("not a line")
     };
     (doc.point(a).unwrap(), doc.point(b).unwrap())
 }
@@ -1108,7 +1108,7 @@ fn pick_a_midpoint_and_constrain_an_end_point_to_it() {
         panic!("no midpoint relation")
     };
     let EntityKind::Line { a, b } = doc.get(line).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let mid = (doc.point(a).unwrap() + doc.point(b).unwrap()) * 0.5;
     assert!((doc.point(point).unwrap() - mid).length() < 1e-9);
@@ -2464,7 +2464,7 @@ fn notes_take_leaders_from_their_grips_and_lose_them_with_delete() {
             .map(|(id, a)| (id, a.clone()))
             .unwrap();
         let Annotation::Note { leaders, .. } = a else {
-            unreachable!()
+            panic!("not a note")
         };
         (id, leaders)
     };
@@ -2514,7 +2514,7 @@ fn notes_take_leaders_from_their_grips_and_lose_them_with_delete() {
             mut style,
         }) = doc.annotation(id).cloned()
         else {
-            unreachable!()
+            panic!("not a note")
         };
         style.frame = NoteFrame::Rounded;
         style.mask = true;
@@ -2682,7 +2682,7 @@ fn g_moves_the_selection_with_typed_offsets_and_base_points() {
             .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
             .unwrap();
         let EntityKind::Line { a, b } = e.kind else {
-            unreachable!()
+            panic!("not a line")
         };
         (doc.point(a).unwrap(), doc.point(b).unwrap())
     };
@@ -5072,7 +5072,7 @@ fn pen_draws_curves_like_illustrator() {
             .find(|(_, e)| matches!(e.kind, EntityKind::Bezier { .. }))
             .unwrap();
         let EntityKind::Bezier { a, c1, c2, b } = e.kind else {
-            unreachable!()
+            panic!("not a curve")
         };
         let p = [a, c1, c2, b].map(|q| doc.point(q).unwrap());
         drift_core::shape::bezier_point(&p, 0.5)

@@ -2247,7 +2247,18 @@ impl DriftApp {
             return;
         };
         let mut info = overlay::CursorInfo::default();
-        if let Some((at, None)) = self.snap_mark() {
+        let meets = p.at_intersection();
+        overlay::intersection_marker(painter, map, meets.then(|| p.pos()), colors.snap);
+        if meets {
+            let relation = p
+                .guide
+                .and_then(|g| relation_name(g.kind))
+                .filter(|_| self.drawing.editor.prefs.auto_relations);
+            info.snap = Some(match relation {
+                Some(relation) => format!("Intersection \u{b7} {relation}"),
+                None => "Intersection".to_owned(),
+            });
+        } else if let Some((at, None)) = self.snap_mark() {
             // A guide took the point off the grid: the marker is where the click lands.
             overlay::landing_marker(painter, map, at, colors.snap);
             info.snap = p.guide.map(|g| {

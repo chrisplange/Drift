@@ -417,9 +417,11 @@ fn guided_over(
     let locked = tool.axis_lock().is_some();
     if let Some(g) = guided(p.raw, 1.0).guide
         && !(locked && g.kind == GuideKind::Aligned)
-        && let Some(g) = cross(&g, curve, p)
+        && let Some(there) = cross(&g, curve, p)
     {
         let mut q = *p;
+        q.crosses_curve = there.at != g.at;
+        let g = there;
         q.snap = Some(Snap { at: g.at, ..on });
         q.guide = Some(g);
         return Some(q);

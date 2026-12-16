@@ -2630,7 +2630,7 @@ mod pick_memo_tests {
             .unwrap();
         let (a, b) = match ed.doc.get(lines[0]).unwrap().kind {
             drift_core::EntityKind::Line { a, b } => (a, b),
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let dim = ed
             .add_dimension(Constraint::Distance { a, b, value: 30.0 }, None)
@@ -2706,7 +2706,7 @@ mod pick_memo_tests {
                     let made = memo.made;
                     let origin = |ed: &Editor| match &ed.doc.fill(hatch).unwrap().kind {
                         drift_core::FillKind::Hatch(h) => h.origin,
-                        _ => unreachable!(),
+                        _ => panic!("not a hatch"),
                     };
                     let was = origin(&ed);
                     for k in 1..4 {

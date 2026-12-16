@@ -378,6 +378,7 @@ fn smoke_drawing_two_lines_rested_on_give_where_they_would_meet() {
     hover_world(&mut h, meet + v(0.4, -0.3));
     let p = h.state().drawing.view.pointer.expect("a pointer");
     assert!(p.pos().distance(meet) < 1e-9, "{:?}", p.pos());
+    assert!(p.at_intersection(), "marked");
 }
 
 /// Off, no smart guide shows while drawing or moving, the switch is kept across a restart, and

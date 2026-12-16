@@ -74,7 +74,7 @@ fn smoke_fills_solid_and_hatched_shapes_and_hatch_handles() {
         .kind
         .clone()
     else {
-        unreachable!()
+        panic!("not a hatch")
     };
     assert!(
         (aligned.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6,
@@ -97,7 +97,7 @@ fn smoke_fills_solid_and_hatched_shapes_and_hatch_handles() {
         .kind
         .clone()
     else {
-        unreachable!()
+        panic!("not a hatch")
     };
     assert_eq!(back.angle, 0.0, "one undo step");
 }
@@ -809,7 +809,7 @@ fn smoke_fills_hatch_quick_switch_from_the_canvas_menu() {
         let ed = &mut h.state_mut().drawing.editor;
         let mut f = ed.doc.fill(fill).unwrap().clone();
         let drift_core::FillKind::Hatch(hatch) = &mut f.kind else {
-            unreachable!()
+            panic!("not a hatch")
         };
         hatch.scale = 3.0;
         ed.update_fill(fill, f);

@@ -237,11 +237,11 @@ fn the_note_tool_works_on_a_sheet_and_its_text_is_typed_and_restyled() {
     }
     let text_now = |h: &Harness<'_, DriftApp>| match &annotations(h, p.sheet)[0].1 {
         SheetAnnotation::Note { text, .. } => text.clone(),
-        _ => unreachable!(),
+        _ => panic!("not a note"),
     };
     let style_now = |h: &Harness<'_, DriftApp>| match &annotations(h, p.sheet)[0].1 {
         SheetAnnotation::Note { style, .. } => (style.bold, style.italic),
-        _ => unreachable!(),
+        _ => panic!("not a note"),
     };
     assert_eq!(text_now(&h), "SEE DETAIL 3");
     assert_eq!(

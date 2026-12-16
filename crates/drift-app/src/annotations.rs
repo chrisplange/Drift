@@ -5060,7 +5060,7 @@ mod tests {
         assert_eq!(cache.made, 2);
         // A point moved.
         let EntityKind::Line { a, .. } = doc.get(lines[0]).unwrap().kind else {
-            unreachable!()
+            panic!("not a line")
         };
         doc.set_point(a, DVec2::new(-3.0, 0.0)).unwrap();
         let moved = cache.layout(&doc, &zoomed, |_| false);
@@ -5157,14 +5157,14 @@ mod tests {
         // Every Horizontal symbol at its own spot, overlapping as they fall.
         let spot = |line: EntityId| {
             let EntityKind::Line { a, b } = doc.get(line).unwrap().kind else {
-                unreachable!()
+                panic!("not a line")
             };
             let (pa, pb) = (doc.point(a).unwrap(), doc.point(b).unwrap());
             map.to_screen(pa.lerp(pb, 0.5)) + vec2(0.0, -GLYPH_OFF_LINE)
         };
         for g in glyphs.iter().filter(|g| g.kind == GlyphKind::Horizontal) {
             let Constraint::Horizontal { line } = *doc.constraint(g.id).unwrap() else {
-                unreachable!()
+                panic!("not a Horizontal")
             };
             assert!(g.rect.center().distance(spot(line)) < 1e-3);
         }

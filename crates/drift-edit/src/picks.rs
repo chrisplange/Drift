@@ -54,13 +54,15 @@ pub(crate) fn toggle_each<T: Ord>(picked: &mut BTreeSet<T>, found: impl IntoIter
     }
 }
 
-/// A selection box just made: its corners (world), whether it is a crossing box (dragged
-/// right to left), and what it does to what was picked.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A selection box or lasso just made: its corners (world; a lasso's box), whether it is a
+/// crossing box (dragged right to left), and what it does to what was picked.
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoxPick {
     pub rect: Bounds,
     pub crossing: bool,
     pub mode: BoxMode,
+    /// A lasso's outline (world), which closes from its last point back to the first.
+    pub lasso: Option<Vec<DVec2>>,
 }
 
 /// Sketch text and annotations picked with the geometry, as they were when a move, turn or
@@ -399,6 +401,12 @@ impl Editor {
     /// The sketch texts in a box (world): all of their outline inside it, or (crossing) any
     /// of it. Text on hidden or locked layers is left out.
     pub fn texts_in(&self, rect: &Bounds, crossing: bool) -> Vec<TextId> {
+        self.texts_in_area(&drift_geom::SelectArea::Rect(*rect), crossing)
+    }
+
+    /// The sketch texts in a selection box or lasso, by their outlines' boxes as
+    /// [`Self::texts_in`].
+    pub fn texts_in_area(&self, area: &drift_geom::SelectArea, crossing: bool) -> Vec<TextId> {
         self.doc
             .texts()
             .filter(|(_, t)| {
@@ -408,15 +416,7 @@ impl Editor {
             })
             .filter_map(|(id, _)| {
                 let b = self.text_outline(id)?.bounds;
-                let inside = b.min.x >= rect.min.x
-                    && b.min.y >= rect.min.y
-                    && b.max.x <= rect.max.x
-                    && b.max.y <= rect.max.y;
-                let touches = b.min.x <= rect.max.x
-                    && b.max.x >= rect.min.x
-                    && b.min.y <= rect.max.y
-                    && b.max.y >= rect.min.y;
-                (if crossing { touches } else { inside }).then_some(id)
+                area.takes_bounds(&b, crossing).then_some(id)
             })
             .collect()
     }

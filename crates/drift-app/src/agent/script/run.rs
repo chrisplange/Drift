@@ -2245,7 +2245,12 @@ impl<'s> Runner<'s> {
                         let (pt, _) = near(self, self.at(a));
                         json!({ "type": "distance", "a": s(pt), "b": s(l), "value": self.val(by) })
                     }
-                    _ => unreachable!("checked above"),
+                    t => {
+                        return Err(format!(
+                            "{from} is {}; measure from a point or a line",
+                            Self::kind_words(&t)
+                        ));
+                    }
                 };
                 self.dims(vec![dim])?;
             }

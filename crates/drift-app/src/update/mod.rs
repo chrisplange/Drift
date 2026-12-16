@@ -38,6 +38,11 @@ const SIGNATURE_LIMIT: u64 = 4 << 10;
 const ASSET_LIMIT: u64 = 1 << 30;
 
 /// The running version.
+#[expect(
+    clippy::expect_used,
+    reason = "drift_platform::VERSION is the crate version, which Cargo requires to be semver \
+              (update::tests checks it parses)"
+)]
 pub(crate) fn current_version() -> Version {
     Version::parse(drift_platform::VERSION).expect("the crate version is semver")
 }

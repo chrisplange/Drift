@@ -1,11 +1,12 @@
 //! The Scale command: a modal scale of the selection about a base point, run by the select
 //! tool (as Rotate is). Where the pointer is when it starts is 100% (it never jumps): its
-//! distance from the base over that distance sets the factor, a ring marking 100%; with the
-//! pointer on the base or off the canvas, 100% is where it first moves a little way out
-//! (as Blender's S). A factor can be typed; B
-//! picks the base; R scales by reference: pick two points for a known length, then point at
-//! or type the length it should be. As with the box's handles, dimensions hold the sizes
-//! they drive, and Alt scales them too.
+//! distance from the base over that distance sets the factor; with the pointer on the base
+//! or off the canvas, 100% is where it first moves a little way out (as Blender's S). A
+//! factor can be typed; B picks the base; R scales by reference: pick the two ends of a
+//! known length, then stretch its far end to where the length should reach (measured from
+//! its first end, so it is 100% the moment the second is picked), or type the length it
+//! should be. As with the box's handles, dimensions hold the sizes they drive, and Alt
+//! scales them too.
 
 use super::*;
 use crate::transform::TransformBox;
@@ -19,13 +20,14 @@ const REACH: f64 = 4.0;
 /// Where a scale by reference is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Reference {
-    /// No reference: the factor is the pointer's distance over the ring's radius.
+    /// No reference: the factor is the pointer's distance from the base over the 100% one.
     None,
     /// Picking the reference's first point.
     First,
     /// Picking its second point (the first is given).
     Second(DVec2),
-    /// The reference: two points, the known length between them.
+    /// The reference: two points, the known length between them. The new length is the
+    /// pointer's distance from the first.
     Picked(DVec2, DVec2),
 }
 
@@ -37,8 +39,8 @@ pub(super) struct Sizing {
     pub(super) pointer: DVec2,
     /// The factor the pointer gives.
     pub(super) factor: f64,
-    /// The pointer's distance from the base that is 100% (the 100% ring's radius): where it
-    /// was when the scale began, or (none yet) where it first moves to clear of the base.
+    /// The pointer's distance from the base that is 100%: where it was when the scale
+    /// began, or (none yet) where it first moves to clear of the base.
     pub(super) reach: Option<f64>,
     /// A typed factor, or (by reference) a typed new length.
     pub(super) typed: Option<f64>,
@@ -64,11 +66,6 @@ impl Sizing {
         }
     }
 
-    /// The 100% ring's radius, once there is one.
-    pub(super) fn ring(&self) -> Option<f64> {
-        self.reach
-    }
-
     /// 100% from `at` if it is far enough from the base to measure from (a few picking
     /// tolerances, so the factor doesn't race near the base).
     fn reach_from(&self, at: DVec2, tolerance: f64) -> Option<f64> {
@@ -85,17 +82,19 @@ impl Sizing {
         }
     }
 
-    /// Follow the pointer: its distance from the base over the 100% distance (by reference,
-    /// over the known length). Until there is a 100% distance, the first place clear of the
-    /// base is it, so the scale starts from 100% wherever the pointer is. An exact snap gives
-    /// an exact factor; otherwise quarter steps stick.
+    /// Follow the pointer: its distance from the base over the 100% distance. Until there is
+    /// a 100% distance, the first place clear of the base is it, so the scale starts from
+    /// 100% wherever the pointer is. By reference: its distance from the reference's first
+    /// point over the known length (the pointer stretches the reference's far end, from 100%
+    /// where that end was picked). An exact snap gives an exact factor; otherwise quarter
+    /// steps stick.
     pub(super) fn track(&mut self, p: &Pointer) {
         self.dims = p.alt;
         self.pointer = p.exact_snap().map_or(p.raw, |s| s.at);
-        let over = match (self.reference_length(), self.reach) {
-            (Some(known), _) => known,
-            (None, Some(reach)) => reach,
-            (None, None) => {
+        let (from, over) = match (self.reference, self.reach) {
+            (Reference::Picked(a, b), _) => (a, a.distance(b)),
+            (_, Some(reach)) => (self.base, reach),
+            (_, None) => {
                 self.reach = self.reach_from(self.pointer, p.tolerance);
                 return;
             }
@@ -103,7 +102,7 @@ impl Sizing {
         if over <= 0.0 {
             return;
         }
-        let mut f = self.pointer.distance(self.base) / over;
+        let mut f = self.pointer.distance(from) / over;
         if p.exact_snap().is_none() {
             let step = (f * 4.0).round() / 4.0;
             if step > 0.0 && (f - step).abs() <= MAGNET {
@@ -334,11 +333,10 @@ impl SelectTool {
                 sizing.base
             },
             pointer: sizing.pointer,
-            ring: (sizing.reference == Reference::None && !sizing.picking_base)
-                .then(|| sizing.ring())
-                .flatten(),
             reference: match sizing.reference {
                 Reference::Second(a) => Some((a, sizing.pointer)),
+                // (The length being set: from the reference's first point to the pointer.)
+                Reference::Picked(a, _) if !sizing.picking_base => Some((a, sizing.pointer)),
                 Reference::Picked(a, b) => Some((a, b)),
                 _ => None,
             },
@@ -401,12 +399,13 @@ impl SelectTool {
                     "Click the other end of the length you know · Esc: cancel".into()
                 }
                 Reference::Picked(..) => {
-                    "Point at or type the length it should be · click / Enter to place · \
-                     B: base · Alt: dimensions too · Esc: cancel"
+                    "Stretch the length's far end to where it should reach, or type the \
+                     length it should be · click / Enter to place · B: base · \
+                     Alt: dimensions too · Esc: cancel"
                         .into()
                 }
                 Reference::None => {
-                    "Scale: out grows, in shrinks (the ring is 100%) · click / Enter to place · type a factor · \
+                    "Scale: out grows, in shrinks · click / Enter to place · type a factor · \
                      B: base · R: by reference · Alt: dimensions too · Esc: cancel"
                         .into()
                 }

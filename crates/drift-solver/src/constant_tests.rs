@@ -370,6 +370,18 @@ fn constants_a_rounding_error_apart_agree() {
     }
 }
 
+/// Far from the origin, and on a short guide, what isn't met is still a conflict.
+#[test]
+fn a_short_guide_far_out_off_its_relation_conflicts() {
+    let mut doc = Document::new();
+    let [g, ..] = line(&mut doc, v(1e6, 0.0), v(1e6 + 0.0005, 0.01));
+    doc.set_constants([g]);
+    let cid = doc
+        .add_constraint(Constraint::Vertical { line: g })
+        .unwrap();
+    assert_eq!(solved(&mut doc).conflicts, vec![cid]);
+}
+
 /// A relation that can't be met isn't half met: where one coordinate is held apart the other
 /// isn't made one either, so what it names stays where it was.
 #[test]

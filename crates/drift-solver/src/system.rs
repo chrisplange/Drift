@@ -664,9 +664,13 @@ impl System {
             }
         }
         // (Where a constant was worked out from far away it carries that far's rounding, so
-        // two a rounding error apart agree.)
-        let one_place =
-            |a: f64, b: f64| (a - b).abs() <= drift_core::tolerance::same(a.abs().max(b.abs()));
+        // two a rounding error apart agree: a millionth of a micron, or a few ulps of them far
+        // from the origin. Not a share of the coordinates, which out there is more than a
+        // short line is long.)
+        let one_place = |a: f64, b: f64| {
+            let ulps = crate::FLOOR_ULPS * f64::EPSILON * a.abs().max(b.abs());
+            (a - b).abs() <= drift_core::tolerance::SAME.max(ulps)
+        };
         let mut constant_sets = constant.clone();
         // Collinear relations are built after all merges are known (see below).
         let mut collinear = Vec::new();

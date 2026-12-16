@@ -209,6 +209,27 @@ impl Editor {
         found.into_iter().map(|(_, _, e)| e).collect()
     }
 
+    /// `edge` where it is now, after edits and undo: none if it is gone.
+    pub fn edge_now(&self, edge: &Edge) -> Option<Edge> {
+        match edge.of {
+            Source::Entity(id) => match self.index.shape(id)? {
+                Shape::Line { a, b } if a != b => Some(Edge {
+                    a: *a,
+                    b: *b,
+                    of: edge.of,
+                }),
+                _ => None,
+            },
+            Source::Copy(id) => self
+                .doc
+                .instance_items(id)
+                .iter()
+                .any(|i| matches!(i.shape, Shape::Line { a, b } if landed(a, edge.a) && landed(b, edge.b)))
+                .then_some(*edge),
+            Source::Underlay => Some(*edge),
+        }
+    }
+
     /// Whether `edge` is part of what would move with `target`, or of the same thing: it can't
     /// be lined up with itself.
     pub fn same_thing(&self, edge: &Edge, target: &Edge) -> bool {

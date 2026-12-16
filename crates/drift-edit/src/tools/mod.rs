@@ -20,6 +20,7 @@ use crate::editor::{Anchor, EditError, Editor, Guide, GuideKind, Pointer};
 
 #[cfg(test)]
 mod active_pick_tests;
+mod align;
 mod annotate;
 mod arc;
 mod base_point;
@@ -74,6 +75,7 @@ mod wall_snap_tests;
 mod wall_tests;
 
 pub use self::{
+    align::AlignTool,
     annotate::{CalloutTool, CentreMarkTool, ElevationTool, NoteTool, OrdinateTool, SectionTool},
     base_point::BasePointTool,
     corners::{ChamferTool, FilletTool},
@@ -166,6 +168,10 @@ pub enum Input {
 /// What the overlay should draw for the tool, beyond its preview geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
+    /// The edge the Align tool lines things up with: it stays.
+    Stays {
+        edge: [DVec2; 2],
+    },
     SelectionBox {
         rect: Bounds,
         crossing: bool,
@@ -224,6 +230,10 @@ pub enum ToolKey {
     LineNext,
     /// Backspace: take back the last step.
     Backspace,
+    /// Tab: the next of what is under the pointer.
+    Next,
+    /// Only parallel, or flush (Align).
+    P,
 }
 
 /// A world axis a drawing tool can lock the segment being drawn to (Blender-style X / Y keys).
@@ -293,6 +303,8 @@ pub enum ToolKind {
     Chamfer,
     Offset,
     Mirror,
+    /// Line edges up with an edge that stays, leaving no relation.
+    Align,
     /// Set an underlay's scale from two points and a known distance (from the Layers tab).
     Calibrate,
     /// Move an underlay by two points (from the Layers tab).
@@ -302,7 +314,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 34] = [
+    pub const ALL: [ToolKind; 35] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -337,6 +349,7 @@ impl ToolKind {
         ToolKind::Chamfer,
         ToolKind::Offset,
         ToolKind::Mirror,
+        ToolKind::Align,
     ];
 
     /// The circle tools, in the order pressing C cycles through them.
@@ -399,6 +412,7 @@ impl ToolKind {
             ToolKind::Chamfer => "Chamfer",
             ToolKind::Offset => "Offset",
             ToolKind::Mirror => "Mirror",
+            ToolKind::Align => "Align",
             ToolKind::Calibrate => "Calibrate underlay",
             ToolKind::MoveUnderlay => "Move underlay",
             ToolKind::BasePoint => "Base point",
@@ -458,6 +472,10 @@ impl ToolKind {
             ToolKind::Mirror => {
                 "Mirror the selection about a line (kept symmetric) or two clicked points"
             }
+            ToolKind::Align => {
+                "Click an edge that stays, then edges to put flush with it or parallel: nothing \
+                 is left relating them"
+            }
             ToolKind::Calibrate => {
                 "Two points on the underlay, then the real distance between them"
             }
@@ -512,6 +530,7 @@ impl ToolKind {
             ToolKind::Fillet => Box::<FilletTool>::default(),
             ToolKind::Chamfer => Box::<ChamferTool>::default(),
             ToolKind::Offset => Box::<OffsetTool>::default(),
+            ToolKind::Align => Box::<AlignTool>::default(),
             ToolKind::Mirror => Box::<MirrorTool>::default(),
             ToolKind::Calibrate => Box::new(UnderlayTool::new(UnderlayMode::Calibrate)),
             ToolKind::MoveUnderlay => Box::new(UnderlayTool::new(UnderlayMode::Move)),
@@ -708,6 +727,11 @@ pub trait Tool {
     /// Text Copy puts on the clipboard in place of the selection (the Measure tool's
     /// readout), if any.
     fn copy_text(&self, _ed: &Editor) -> Option<String> {
+        None
+    }
+
+    /// How the Align tool lines things up, to show and change in its bar.
+    fn align_ask(&mut self) -> Option<&mut crate::align::Ask> {
         None
     }
 

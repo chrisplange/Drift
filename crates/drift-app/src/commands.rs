@@ -820,6 +820,7 @@ pub(crate) const RAIL: &[(Option<Category>, &[Slot])] = {
             &[
                 Slot::one(K::Move),
                 Slot::one(K::Rotate),
+                Slot::one(tool(T::Align)),
                 Slot::one(tool(T::Mirror)),
                 Slot::one(tool(T::Offset)),
                 Slot {
@@ -1910,6 +1911,10 @@ fn table() -> Vec<Spec> {
         tool("modify.offset", C::Modify, ToolKind::Offset)
             .keys(const { &[plain(Key::O)] })
             .aliases(&["OFFSET", "O"]),
+        tool("modify.align", C::Modify, ToolKind::Align)
+            .keys(const { &[shift(Key::A)] })
+            .aliases(&["ALIGN", "AL"])
+            .words("flush parallel line up collinear edge wall"),
         Spec::new(
             "modify.detach_offset",
             C::Modify,

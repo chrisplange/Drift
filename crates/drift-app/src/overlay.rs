@@ -308,6 +308,28 @@ pub fn intersection_marker(
     intersection_mark(painter, map.to_screen(at), color, settled);
 }
 
+/// The edge the Align tool lines things up with: lit, and tagged that it stays.
+pub fn stays(painter: &egui::Painter, map: &ScreenMap, edge: [DVec2; 2], colors: &OverlayColors) {
+    let color = colors.snap;
+    let [a, b] = edge.map(|p| map.to_screen(p));
+    painter.line_segment([a, b], Stroke::new(6.0, color.gamma_multiply(0.35)));
+    painter.line_segment([a, b], Stroke::new(2.0, color));
+    // The tag, at the middle of the part in view, off the line.
+    let view = painter.clip_rect().shrink(24.0);
+    let middle = view.clamp(a + (b - a) * 0.5);
+    let square = (b - a).normalized().rot90();
+    let up = if square.y > 0.0 { -square } else { square };
+    let font = egui::FontId::proportional(crate::theme::size::LABEL);
+    let text = painter.layout_no_wrap("Stays".to_owned(), font, colors.label_fg);
+    let pad = vec2(6.0, 2.0);
+    let size = text.size() + 2.0 * pad;
+    let at = middle + up * (8.0 + 0.5 * (size.x * up.x.abs() + size.y * up.y.abs()));
+    let rect = Rect::from_center_size(at, size);
+    painter.rect_filled(rect, 4.0, colors.label_bg);
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, color), StrokeKind::Middle);
+    painter.galley(rect.min + pad, text, colors.label_fg);
+}
+
 /// A point smart guides start from: a small +.
 pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color: Color32) {
     let c = map.to_screen(at);

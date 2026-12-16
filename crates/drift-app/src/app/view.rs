@@ -1884,8 +1884,8 @@ impl DriftApp {
         if let Some(id) = self.drawing.editor.out.pending_note_edit.take() {
             self.open_note_edit(id, true);
         }
-        // A base point just picked: back to the select tool.
-        if std::mem::take(&mut self.drawing.editor.out.base_point_done) {
+        // The tool is done (a base point picked, say): back to the select tool.
+        if std::mem::take(&mut self.drawing.editor.out.tool_done) {
             self.set_tool(ToolKind::Select);
         }
         // A view just drawn: picked, with the select tool, to name and reframe.
@@ -2064,6 +2064,9 @@ impl DriftApp {
                     referenced,
                 };
                 overlay::rotate_guide(painter, map, &guide, colors);
+            }
+            Some(Overlay::Stays { edge }) => {
+                overlay::stays(painter, map, edge, colors);
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();

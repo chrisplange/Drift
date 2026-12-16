@@ -430,6 +430,15 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.arrow_head((10.0, 9.5), vec2(0.0, 1.0));
             p.line((10.0, 6.0), (10.0, 8.0));
         }
+        ToolKind::Align => {
+            // The line that stays, and two boxes flush with it.
+            p.line((3.0, 2.5), (3.0, 17.5));
+            p.poly(&[(3.0, 4.0), (16.5, 4.0), (16.5, 8.5), (3.0, 8.5)], false);
+            p.poly(
+                &[(3.0, 11.5), (11.5, 11.5), (11.5, 16.0), (3.0, 16.0)],
+                false,
+            );
+        }
         ToolKind::Mirror => {
             p.dashed((10.0, 2.5), (10.0, 17.5));
             p.poly(&[(3.0, 15.0), (8.0, 15.0), (8.0, 6.0)], true);

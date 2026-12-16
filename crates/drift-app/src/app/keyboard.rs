@@ -16,7 +16,7 @@ enum Phase {
     Global,
     /// Keys that act during a grab or a turn too.
     Early,
-    /// The rest (with `skip_tools`: R was taken by a turn, so no tool key acts).
+    /// The rest (with `skip_tools`: R was taken by a turn, or P by Align, so no tool key acts).
     Late { skip_tools: bool },
 }
 
@@ -110,9 +110,17 @@ impl DriftApp {
         }
         let plain = ctx.input(|i| i.modifiers.is_none());
         let pressed = |key| plain && ctx.input(|i| i.key_pressed(key));
+        // Tab steps through what is under the pointer, with a tool that takes it.
+        let next = pressed(Key::Tab) && self.tool_modal_key(ToolKey::Next);
+        if next {
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         // Tab selects a chain of connected curves (Revit-style). egui moves keyboard focus on
         // Tab, so take focus back from any button it landed on.
-        if pressed(Key::Tab) && !self.tool.is_busy() {
+        if pressed(Key::Tab) && !next && !self.tool.is_busy() {
             if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -152,6 +160,8 @@ impl DriftApp {
         // Placing a block: Space steps through its types.
         let space_claimed = claimed(Key::Space, ToolKey::Space);
         claimed(Key::Backspace, ToolKey::Backspace);
+        // P: flush or parallel, aligning; otherwise it's the pen.
+        let p_claimed = claimed(Key::P, ToolKey::P);
         if space_claimed && self.tool.kind() == ToolKind::Block {
             let now = ctx.input(|i| i.time);
             self.placing_type_stepped(now);
@@ -226,7 +236,7 @@ impl DriftApp {
         self.key_commands(
             ctx,
             Phase::Late {
-                skip_tools: r_claimed,
+                skip_tools: r_claimed || p_claimed,
             },
         );
     }

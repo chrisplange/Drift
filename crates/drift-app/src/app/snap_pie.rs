@@ -7,10 +7,9 @@
 //! on a kind turns it on or off too. Esc, a right click or the key again closes it. The kinds
 //! that are on are lit.
 //!
-//! Grid is the same switch as grid snapping. Perpendicular and Tangent are the two halves of
-//! the perpendicular & tangent switch (on the status bar): turning one on here while that is
-//! off turns it on for that one alone, turning both off turns it off, and turning it on there
-//! brings back both.
+//! Grid is the same switch as grid snapping. Perpendicular and Tangent are the points on a
+//! curve where a line meets it so; the directions square to a line and on along a curve are
+//! smart guides ([`super::smart_guides`]).
 //!
 //! The same flick-or-click model as the Selection filter pie ([`super::select_pie`]), and the
 //! relations pie's geometry.
@@ -54,7 +53,6 @@ pub(crate) const KEYS: [Key; 8] = [
 struct Switches {
     kinds: SnapKinds,
     grid: bool,
-    perp_tangent: bool,
 }
 
 impl Switches {
@@ -63,9 +61,6 @@ impl Switches {
         let kinds = PLACES[place].1;
         match kinds[0] {
             SnapKind::Grid => self.grid,
-            SnapKind::Perpendicular | SnapKind::Tangent => {
-                self.perp_tangent && self.kinds.has(kinds[0])
-            }
             _ => kinds.iter().all(|k| self.kinds.has(*k)),
         }
     }
@@ -76,25 +71,6 @@ impl Switches {
         let kinds = PLACES[place].1;
         match kinds[0] {
             SnapKind::Grid => self.grid = on,
-            kind @ (SnapKind::Perpendicular | SnapKind::Tangent) => {
-                let other = if kind == SnapKind::Perpendicular {
-                    SnapKind::Tangent
-                } else {
-                    SnapKind::Perpendicular
-                };
-                if on && !self.perp_tangent {
-                    // The shared switch comes on for this one alone: the other was off, and
-                    // stays off.
-                    self.perp_tangent = true;
-                    self.kinds = self.kinds.with(other, false);
-                }
-                self.kinds = self.kinds.with(kind, on);
-                if !on && !self.kinds.has(other) {
-                    // Both off: the shared switch goes off, and coming on again brings both.
-                    self.perp_tangent = false;
-                    self.kinds = self.kinds.with(kind, true).with(other, true);
-                }
-            }
             _ => {
                 for k in kinds {
                     self.kinds = self.kinds.with(*k, on);
@@ -105,8 +81,7 @@ impl Switches {
     }
 
     /// The places whose kinds are turned off, for the status bar's Snap kinds button. Not
-    /// Grid, nor Perpendicular and Tangent with their shared switch off: the status bar
-    /// shows those with switches of their own.
+    /// Grid: the status bar shows that with a switch of its own.
     fn turned_off(self) -> Vec<&'static str> {
         (0..8)
             .filter(|p| PLACES[*p].1[0] != SnapKind::Grid)
@@ -116,30 +91,23 @@ impl Switches {
     }
 
     /// The Snap kinds button's tooltip: the kinds it is lit for, by name. Unlit, it still
-    /// names what is off by the status bar's other switches (Grid, Perpendicular and Tangent),
-    /// so it never says nothing is off while the menu shows a row unchecked. `key`: the snap
-    /// pie's key, as a suffix.
+    /// names Grid if that is off, so it never says nothing is off while the menu shows a row
+    /// unchecked. `key`: the snap pie's key, as a suffix.
     fn button_tip(self, key: &str) -> String {
         let off = self.turned_off();
-        if off.is_empty() {
-            let unlit: Vec<&str> = (0..8)
-                .filter(|p| !self.lit(*p))
-                .map(|p| PLACES[p].0)
-                .collect();
-            let which = match unlit.len() {
-                0 => return format!("Snap kinds: every kind on · click to turn kinds off{key}"),
-                1 => "its own switch",
-                _ => "their own switches",
-            };
-            format!(
-                "Snap kinds: none off besides {} ({which}) · click to turn kinds off{key}",
-                unlit.join(", ")
-            )
-        } else {
-            format!(
+        match off.len() {
+            0 if self.grid => {
+                format!("Snap kinds: every kind on · click to turn kinds off{key}")
+            }
+            0 => format!(
+                "Snap kinds: none off besides Grid (its own switch) · click to turn kinds \
+                 off{key}"
+            ),
+            7 => format!("Snap kinds: object snaps off · click to choose{key}"),
+            _ => format!(
                 "Snap kinds: {} turned off · click to choose{key}",
                 off.join(", ")
-            )
+            ),
         }
     }
 
@@ -167,22 +135,19 @@ impl DriftApp {
         Switches {
             kinds: self.drawing.editor.prefs.snap_kinds,
             grid: self.grid_snap,
-            perp_tangent: self.perp_tangent_snap,
         }
     }
 
     fn set_snap_switches(&mut self, s: Switches) {
         self.drawing.editor.prefs.snap_kinds = s.kinds;
         self.grid_snap = s.grid;
-        self.perp_tangent_snap = s.perp_tangent;
     }
 
     /// The status bar's snap kinds: a button, lit while some kind is off that no other
     /// status-bar switch shows, that opens the snap pie's kinds as rows to check on and off,
     /// and one to turn every kind back on. So a kind turned off (by a stray flick, say, and
     /// kept across restarts) shows where snapping is shown. Grid alone never lights it (grid
-    /// snap has its own switch), nor do Perpendicular and Tangent with the perpendicular &
-    /// tangent switch off (that switch shows it).
+    /// snap has its own switch).
     pub(crate) fn snap_kinds_button(&mut self, ui: &mut egui::Ui) {
         let s = self.snap_switches();
         let filtered = !s.turned_off().is_empty();
@@ -207,7 +172,6 @@ impl DriftApp {
                 let every = Switches {
                     kinds: SnapKinds::ALL,
                     grid: true,
-                    perp_tangent: true,
                 };
                 let all_on = (0..8).all(|p| self.snap_switches().lit(p));
                 if ui
@@ -219,16 +183,25 @@ impl DriftApp {
             });
     }
 
-    /// The perpendicular & tangent switch (the status bar, the palette, the settings): turned
-    /// on, it snaps both, whichever of the two the snap pie had left off.
-    pub(crate) fn set_perp_tangent_snap(&mut self, on: bool) {
-        self.perp_tangent_snap = on;
-        if on {
-            let kinds = &mut self.drawing.editor.prefs.snap_kinds;
-            *kinds = kinds
-                .with(SnapKind::Perpendicular, true)
-                .with(SnapKind::Tangent, true);
-        }
+    /// Whether anything but the grid snaps.
+    pub(crate) fn object_snaps(&self) -> bool {
+        let s = self.snap_switches();
+        (0..8).any(|p| PLACES[p].1[0] != SnapKind::Grid && s.lit(p))
+    }
+
+    /// Turn every object snap off, or back on as they were (AutoCAD's F3). Not the grid's.
+    pub(crate) fn toggle_object_snaps(&mut self) {
+        let kinds = self.drawing.editor.prefs.snap_kinds;
+        self.drawing.editor.prefs.snap_kinds = if self.object_snaps() {
+            self.snaps_before = Some(kinds);
+            PLACES
+                .iter()
+                .flat_map(|(_, kinds)| *kinds)
+                .filter(|k| **k != SnapKind::Grid)
+                .fold(kinds, |all, k| all.with(*k, false))
+        } else {
+            self.snaps_before.take().unwrap_or(SnapKinds::ALL)
+        };
     }
 
     /// The snap pie's key: down opens the ring at once. While it is down or the ring is open
@@ -415,13 +388,11 @@ mod tests {
     use super::*;
 
     const PERP: usize = 6;
-    const TANGENT: usize = 7;
 
     fn defaults() -> Switches {
         Switches {
             kinds: SnapKinds::ALL,
             grid: true,
-            perp_tangent: true,
         }
     }
 
@@ -444,34 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn perpendicular_and_tangent_both_off_turn_the_shared_switch_off() {
-        let s = defaults().toggled(PERP);
-        assert!(s.perp_tangent && !s.lit(PERP) && s.lit(TANGENT));
-        let s = s.toggled(TANGENT);
-        assert!(
-            !s.perp_tangent,
-            "nothing of it is left on, so the guides go too"
-        );
-        assert!(!s.lit(PERP) && !s.lit(TANGENT));
-        // The shared switch turned on again (the bar) brings back both.
-        let mut back = s;
-        back.perp_tangent = true;
-        assert!(back.lit(PERP) && back.lit(TANGENT));
-    }
-
-    #[test]
-    fn one_turned_on_with_the_shared_switch_off_comes_on_alone() {
-        let off = Switches {
-            perp_tangent: false,
-            ..defaults()
-        };
-        let s = off.toggled(TANGENT);
-        assert!(s.perp_tangent && s.lit(TANGENT) && !s.lit(PERP));
-        // And turning it off again leaves the shared switch off, with both ready for it.
-        assert_eq!(s.toggled(TANGENT), off);
-    }
-
-    #[test]
     fn the_summary_names_what_is_off_or_on() {
         assert_eq!(defaults().summary(), "everything");
         assert_eq!(defaults().toggled(1).summary(), "all but Midpoint");
@@ -484,15 +427,13 @@ mod tests {
     }
 
     /// The Snap kinds button's lit state: a kind off, but not Grid alone (grid snap's own
-    /// switch) nor Perpendicular and Tangent with their shared switch off.
+    /// switch).
     #[test]
     fn what_the_snap_kinds_button_names_as_turned_off() {
         assert!(defaults().turned_off().is_empty());
         assert_eq!(defaults().toggled(0).turned_off(), ["Points"]);
         assert!(defaults().toggled(2).turned_off().is_empty(), "Grid alone");
         assert_eq!(defaults().toggled(PERP).turned_off(), ["Perpendicular"]);
-        let both = defaults().toggled(PERP).toggled(TANGENT);
-        assert!(both.turned_off().is_empty(), "the shared switch shows it");
         // A stray Grid bit (no build writes one) lights nothing either.
         let stray = Switches {
             kinds: SnapKinds::ALL.with(SnapKind::Grid, false),
@@ -513,24 +454,8 @@ mod tests {
             defaults().toggled(2).button_tip(""),
             "Snap kinds: none off besides Grid (its own switch) · click to turn kinds off"
         );
-        let shared_off = Switches {
-            grid: false,
-            perp_tangent: false,
-            ..defaults()
-        };
-        assert!(shared_off.turned_off().is_empty());
-        assert_eq!(
-            shared_off.button_tip(""),
-            "Snap kinds: none off besides Grid, Perpendicular, Tangent (their own switches) · \
-             click to turn kinds off"
-        );
         // Lit iff a kind bit other than Grid is off.
-        for s in [
-            defaults().toggled(1),
-            both,
-            stray,
-            defaults().toggled(TANGENT),
-        ] {
+        for s in [defaults().toggled(1), stray, defaults().toggled(PERP)] {
             assert_eq!(
                 !s.turned_off().is_empty(),
                 s.kinds.with(SnapKind::Grid, true) != SnapKinds::ALL

@@ -1053,7 +1053,7 @@ impl DriftApp {
                     None,
                     Some(Command::Toggle(ViewFlag::Grid)),
                     Some(Command::Toggle(ViewFlag::Snap)),
-                    Some(Command::Toggle(ViewFlag::PerpTangent)),
+                    Some(Command::ObjectSnaps),
                     Some(Command::Toggle(ViewFlag::SmartGuides)),
                     None,
                     Some(Command::Palette),

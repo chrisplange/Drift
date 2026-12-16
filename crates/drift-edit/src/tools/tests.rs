@@ -6677,7 +6677,7 @@ fn a_dimension_that_a_reshape_would_break_refuses_it() {
 /// A pointer as the canvas makes it with perpendicular and tangent snaps on.
 fn ptr_square(ed: &Editor, tool: &dyn Tool, at: DVec2) -> Pointer {
     let mut p = Pointer::new(at, TOL);
-    p.perp_tangent = true;
+    p.directions = true;
     p.snap = ed.index.snap(
         at,
         SnapOptions {
@@ -6822,24 +6822,9 @@ fn drawing_on_from_a_line_follows_a_square_guide() {
 
     // Turned off: no guide, the point goes where the pointer is.
     let mut p = Pointer::new(on_guide, TOL);
-    p.perp_tangent = false;
+    p.directions = false;
     tool.refine_pointer(&mut p);
     assert_eq!(p.guide, None);
-    // Drawing on from the second line: near the guide square to it, with Perpendicular alone
-    // turned off (the snap pie), no guide; with only Tangent off, the square guide.
-    let near = on_guide + dir.perp() * 10.0 + dir * 0.3;
-    let guide_with = |off: drift_geom::SnapKind| {
-        let mut p = Pointer::new(near, TOL);
-        p.perp_tangent = true;
-        p.guide_kinds = drift_geom::SnapKinds::ALL.with(off, false);
-        tool.refine_pointer(&mut p);
-        p.guide.map(|g| g.kind)
-    };
-    assert_eq!(
-        guide_with(drift_geom::SnapKind::Tangent),
-        Some(GuideKind::Perpendicular(second))
-    );
-    assert_eq!(guide_with(drift_geom::SnapKind::Perpendicular), None);
 }
 
 #[test]
@@ -9933,6 +9918,26 @@ fn a_line_beside_a_marked_one_comes_out_parallel() {
     assert_eq!(ed.doc.shape(ids[0]).unwrap().bounds().max, v(10.0, 20.0));
 }
 
+/// Square to a line rested on, from anywhere beside it and from a place along it.
+#[test]
+fn a_line_drawn_near_square_to_a_marked_one_comes_out_square() {
+    for from in [v(50.0, 0.0), v(5.0, 10.0)] {
+        let (mut ed, ids) = loose_lines(&[(v(0.0, 0.0), v(10.0, 20.0))]);
+        let mut tool = LineTool::default();
+        click(&mut ed, &mut tool, from);
+        let near = from + v(20.1, -9.9);
+        // Not marked: nothing.
+        assert_eq!(beside_lines(&ed, &tool, near, &[]).guide, None);
+        let p = beside_lines(&ed, &tool, near, &ids);
+        assert_eq!(p.auto_relation(), Some(GuideKind::Perpendicular(ids[0])));
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        let (line, a, b) = newest_line(&ed);
+        assert!((b - a).normalize().dot(v(1.0, 2.0)).abs() < 1e-9);
+        assert!(constraints(&ed).contains(&Constraint::Perpendicular { a: line, b: ids[0] }));
+        assert_eq!(ed.doc.shape(ids[0]).unwrap().bounds().max, v(10.0, 20.0));
+    }
+}
+
 /// What is moved lines its base point up with a line extended.
 #[test]
 fn a_move_lands_on_a_line_extended() {
@@ -10039,7 +10044,7 @@ fn an_intersection_stays_put_while_the_pointer_moves_inside_its_mark() {
                 let t = f64::from(k) * 0.21;
                 let at = c + DVec2::from_angle(t) * tol * 1.1 * (0.37 * t).sin().abs();
                 let mut p = Pointer::new(at, tol);
-                p.perp_tangent = true;
+                p.directions = true;
                 p.angle_step = (mode == "45").then_some(45.0);
                 let options = SnapOptions {
                     tolerance: tol,

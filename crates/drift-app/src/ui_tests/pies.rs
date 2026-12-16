@@ -1,7 +1,6 @@
-//! The three pies together: the snap pie's switches (flick, click, letter, and the
-//! perpendicular & tangent switch they share), what a flick chooses (what is lit, and nothing
-//! for a tap however far the window's edge kept the hub from the pointer), switching between
-//! pies, and none on a sheet.
+//! The three pies together: the snap pie's switches (flick, click, letter),
+//! what a flick chooses (what is lit, and nothing for a tap however far the window's edge kept
+//! the hub from the pointer), switching between pies, and none on a sheet.
 
 use drift_edit::editor::{PickFilter, PickKind};
 use drift_geom::{SnapKind, SnapKinds};
@@ -9,7 +8,7 @@ use egui_kittest::kittest::NodeT as _;
 
 use super::*;
 use crate::app::pie_style::{DEAD_ZONE, hot_place, pill_under, place_at};
-use crate::commands::{Command, ViewFlag, spec};
+use crate::commands::{Command, spec};
 
 const SHIFT: egui::Modifiers = egui::Modifiers::SHIFT;
 
@@ -126,7 +125,7 @@ fn a_tap_near_the_edge_leaves_the_ring_open() {
     let at = egui::pos2(canvas.center().x, canvas.bottom() - 20.0);
     h.hover_at(at);
     h.run();
-    let before = (kinds(&h), h.state().grid_snap, h.state().perp_tangent_snap);
+    let before = (kinds(&h), h.state().grid_snap);
     h.key_down_modifiers(SHIFT, Key::S);
     h.run();
     let pie = h.state().snap_pie.as_ref().expect("open");
@@ -141,11 +140,7 @@ fn a_tap_near_the_edge_leaves_the_ring_open() {
         h.state().snap_pie.as_ref().is_some_and(|p| !p.held),
         "open to click"
     );
-    assert_eq!(
-        (kinds(&h), h.state().grid_snap, h.state().perp_tangent_snap),
-        before,
-        "nothing changed"
-    );
+    assert_eq!((kinds(&h), h.state().grid_snap), before, "nothing changed");
 }
 
 /// Near the window's bottom the hub opens well above the pointer. Hold the key and move left:
@@ -191,7 +186,7 @@ fn a_flick_near_the_edge_goes_the_way_the_hand_moves_over_a_pill_behind() {
     let at = egui::pos2(canvas.center().x, canvas.bottom() - 20.0);
     h.hover_at(at);
     h.run();
-    let (grid, perp) = (h.state().grid_snap, h.state().perp_tangent_snap);
+    let grid = h.state().grid_snap;
     h.key_down_modifiers(SHIFT, Key::S);
     h.run();
     let pie = h.state().snap_pie.as_ref().expect("open");
@@ -220,7 +215,6 @@ fn a_flick_near_the_edge_goes_the_way_the_hand_moves_over_a_pill_behind() {
     assert!(h.state().snap_pie.is_none(), "a flick closes the ring");
     assert_eq!(kinds(&h), SnapKinds::ALL, "no kind touched");
     assert_eq!(h.state().grid_snap, !grid, "Grid turned over");
-    assert_eq!(h.state().perp_tangent_snap, perp, "Perpendicular untouched");
 }
 
 #[test]
@@ -258,46 +252,36 @@ fn a_kinds_letter_turns_it_on_or_off_with_the_ring_open() {
     assert!(h.state().select_pie.is_some());
 }
 
-/// The perpendicular & tangent switch, as F3 (in the AutoCAD keys), the palette and the
-/// context menu flip it.
-fn toggle_perp_tangent(h: &mut Harness<'_, DriftApp>) {
-    let ctx = h.ctx.clone();
-    h.state_mut()
-        .run_command(&ctx, Command::Toggle(ViewFlag::PerpTangent));
-    h.run();
-}
-
+/// Object snaps (F3 in the AutoCAD keys) turns every kind but the grid's off, and on again as
+/// they were.
 #[test]
-fn perpendicular_and_tangent_share_one_switch() {
+fn object_snaps_go_off_and_come_back_as_they_were() {
     let Some(mut h) = harness() else { return };
-    assert!(h.state().perp_tangent_snap);
-    // Both off in the pie: the switch goes off (the bar's button, the guides).
-    tap_snap_pie(&mut h);
-    let p = pill(&h, 6).center();
-    click_at(&mut h, p);
-    assert!(h.state().perp_tangent_snap, "Tangent is still on");
-    let p = pill(&h, 7).center();
-    click_at(&mut h, p);
-    assert!(!h.state().perp_tangent_snap, "neither is on");
-    h.key_press(Key::Escape);
-    h.run();
-    // Turned on again (the bar, the palette): both.
-    toggle_perp_tangent(&mut h);
-    assert!(h.state().perp_tangent_snap);
+    let toggle = |h: &mut Harness<'_, DriftApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::ObjectSnaps);
+        h.run();
+    };
+    let chosen = SnapKinds::ALL.with(SnapKind::Midpoint, false);
+    h.state_mut().drawing.editor.prefs.snap_kinds = chosen;
+    let grid = h.state().grid_snap;
+    toggle(&mut h);
+    assert_eq!(status(&h), "Object snaps off");
+    for kind in SnapKind::EVERY {
+        assert_eq!(kinds(&h).has(kind), kind == SnapKind::Grid, "{kind:?}");
+    }
+    assert!(snap_kinds_lit(&h), "the status bar shows it");
+    toggle(&mut h);
+    assert_eq!(status(&h), "Object snaps on");
+    assert_eq!(kinds(&h), chosen);
+    assert_eq!(h.state().grid_snap, grid, "the grid's is its own");
+    // With nothing to go back to (off one by one, or since a restart): every kind.
+    h.state_mut().drawing.editor.prefs.snap_kinds = SnapKind::EVERY
+        .into_iter()
+        .filter(|k| *k != SnapKind::Grid)
+        .fold(SnapKinds::ALL, |all, k| all.with(k, false));
+    toggle(&mut h);
     assert_eq!(kinds(&h), SnapKinds::ALL);
-    // With it off, Tangent turned on in the pie comes on alone; the switch off and on brings both.
-    toggle_perp_tangent(&mut h);
-    tap_snap_pie(&mut h);
-    let p = pill(&h, 7).center();
-    click_at(&mut h, p);
-    assert!(h.state().perp_tangent_snap);
-    assert!(kinds(&h).has(SnapKind::Tangent) && !kinds(&h).has(SnapKind::Perpendicular));
-    h.key_press(Key::Escape);
-    h.run();
-    toggle_perp_tangent(&mut h);
-    toggle_perp_tangent(&mut h);
-    assert!(h.state().perp_tangent_snap);
-    assert_eq!(kinds(&h), SnapKinds::ALL, "Perpendicular is back");
 }
 
 /// A pie's key whose pie can't open now leaves the open pie as it is.
@@ -414,53 +398,36 @@ fn snap_kinds_lit(h: &Harness<'_, DriftApp>) -> bool {
 }
 
 /// The Snap kinds button is lit while a kind is off that no other status-bar switch shows:
-/// not for Grid alone (grid snap's own switch), nor for Perpendicular and Tangent with the
-/// perpendicular & tangent switch off.
+/// not for Grid alone (grid snap's own switch).
 #[test]
 fn the_snap_kinds_button_is_lit_for_what_no_other_switch_shows() {
     let Some(mut h) = harness() else { return };
     h.run();
-    let set = |h: &mut Harness<'_, DriftApp>, kinds: SnapKinds, grid: bool, pt: bool| {
+    let set = |h: &mut Harness<'_, DriftApp>, kinds: SnapKinds, grid: bool| {
         let s = h.state_mut();
         s.drawing.editor.prefs.snap_kinds = kinds;
         s.grid_snap = grid;
-        s.perp_tangent_snap = pt;
         h.run();
     };
-    set(&mut h, SnapKinds::ALL, true, true);
+    set(&mut h, SnapKinds::ALL, true);
     assert!(!snap_kinds_lit(&h), "every kind on");
     let points_off = SnapKinds::ALL
         .with(SnapKind::Endpoint, false)
         .with(SnapKind::Point, false)
         .with(SnapKind::Origin, false);
-    set(&mut h, points_off, true, true);
+    set(&mut h, points_off, true);
     assert!(snap_kinds_lit(&h), "Points off");
-    set(&mut h, SnapKinds::ALL, false, true);
+    set(&mut h, SnapKinds::ALL, false);
     assert!(
         !snap_kinds_lit(&h),
         "Grid off only: grid snap's switch shows it"
     );
     // A Grid kind bit off (no build writes one) lights nothing: there'd be no way back.
-    set(
-        &mut h,
-        SnapKinds::ALL.with(SnapKind::Grid, false),
-        true,
-        true,
-    );
+    set(&mut h, SnapKinds::ALL.with(SnapKind::Grid, false), true);
     assert!(!snap_kinds_lit(&h), "a stray Grid bit");
     let perp_off = SnapKinds::ALL.with(SnapKind::Perpendicular, false);
-    set(&mut h, perp_off, true, true);
-    assert!(snap_kinds_lit(&h), "Perpendicular off, the switch on");
-    // Perpendicular then Tangent off in the menu: the shared switch goes off and shows it.
-    h.get_by_label("Snap kinds").click();
-    h.run();
-    h.get_by_label("Tangent").click();
-    h.run();
-    assert!(!h.state().perp_tangent_snap);
-    assert!(
-        !snap_kinds_lit(&h),
-        "the perpendicular & tangent switch shows it"
-    );
+    set(&mut h, perp_off, true);
+    assert!(snap_kinds_lit(&h), "Perpendicular off");
 }
 
 /// A kind turned off shows on the status bar: the Snap kinds button is lit and its menu
@@ -471,11 +438,7 @@ fn the_status_bar_shows_and_sets_the_snap_kinds() {
     h.run();
     let switches = |h: &Harness<'_, DriftApp>| {
         let s = h.state();
-        (
-            s.drawing.editor.prefs.snap_kinds,
-            s.grid_snap,
-            s.perp_tangent_snap,
-        )
+        (s.drawing.editor.prefs.snap_kinds, s.grid_snap)
     };
     assert_eq!(kinds(&h), SnapKinds::ALL);
     // Points off, as a stray flick would leave it.
@@ -495,10 +458,10 @@ fn the_status_bar_shows_and_sets_the_snap_kinds() {
     h.get_by_label("Midpoint").click();
     h.run();
     assert_eq!(kinds(&h), SnapKinds::ALL.with(SnapKind::Midpoint, false));
-    // Every kind back on, Grid and the perpendicular & tangent switch too.
+    // Every kind back on, Grid too.
     h.get_by_label("Snap to every kind").click();
     h.run();
-    assert_eq!(switches(&h), (SnapKinds::ALL, true, true));
+    assert_eq!(switches(&h), (SnapKinds::ALL, true));
 }
 
 /// A repeat of the key held down, as the system sends while a key is held.

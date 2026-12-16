@@ -170,16 +170,12 @@ impl DriftApp {
         pointer.merge = self.drawing.editor.prefs.auto_merge != pointer.command;
         pointer.round_scale = self.round_scale;
         pointer.angle_step = self.angle_snap.filter(|_| snap);
-        pointer.perp_tangent = self.perp_tangent_snap;
-        pointer.guide_kinds = self.drawing.editor.prefs.snap_kinds;
+        pointer.directions = self.smart_guides.points_on();
         if snap && self.tool.wants_snap() {
             let options = SnapOptions {
                 tolerance: pointer.tolerance,
                 grid: self.grid_snap.then(|| self.grid().minor),
-                from: self
-                    .perp_tangent_snap
-                    .then(|| self.tool.snap_from())
-                    .flatten(),
+                from: self.tool.snap_from(),
             };
             let ed = &self.drawing.editor;
             let tool = &self.tool;

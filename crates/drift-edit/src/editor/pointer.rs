@@ -13,7 +13,8 @@ pub enum GuideKind {
     Horizontal,
     /// Made exactly vertical from the previous point; the new line gets a Vertical relation.
     Vertical,
-    /// Square to this line (a guide from its end), or onto it (a perpendicular snap); onto a
+    /// Square to this line (a guide from its end, or for one the pointer rested on, from
+    /// anywhere), or onto it (a perpendicular snap); onto a
     /// circle or arc, along its radius. The new line gets a Perpendicular relation (through
     /// the centre for a circle or arc).
     Perpendicular(EntityId),
@@ -96,10 +97,9 @@ pub struct Pointer {
     pub round_scale: bool,
     /// Lines being drawn turn in steps of this many degrees, if angle snapping is on.
     pub angle_step: Option<f64>,
-    /// Perpendicular and tangent guides from the end a line is drawn on from.
-    pub perp_tangent: bool,
-    /// Of those, the kinds that are on (the snap pie's Perpendicular and Tangent).
-    pub guide_kinds: drift_geom::SnapKinds,
+    /// Guides square to a line, or on along a curve, from the end a line is drawn on from
+    /// (smart guides' directions).
+    pub directions: bool,
     /// A snap target an axis lock moved the point off: the point goes in line with it on the
     /// axis instead. Kept so the canvas can mark both it and where the click lands.
     pub overridden: Option<Snap>,
@@ -130,8 +130,7 @@ impl Pointer {
             command: false,
             round_scale: true,
             angle_step: None,
-            perp_tangent: false,
-            guide_kinds: drift_geom::SnapKinds::ALL,
+            directions: false,
             overridden: None,
         }
     }

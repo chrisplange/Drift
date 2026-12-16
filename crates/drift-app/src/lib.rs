@@ -358,7 +358,7 @@ struct Drawing {
     typing: Option<Typing>,
     /// The points smart guides start from.
     guide_sources: drift_edit::guides::GuideSources,
-    /// What moves follow (Set as coordinate base), for this session; none: the page.
+    /// What moves follow (Set as coordinate base), for this session; none: global coordinates.
     coordinate_base: Option<drift_edit::tools::CoordinateBase>,
     /// The Parameters tab's state.
     params: parameters::ParamUi,

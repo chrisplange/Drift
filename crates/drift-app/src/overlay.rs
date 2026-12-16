@@ -410,6 +410,18 @@ pub fn local_axes(
     }
 }
 
+/// The coordinate base's very point, where its axes meet: a ring with a dot in it, clear of the
+/// line or the block it is on. `lit`: moves follow it now.
+pub fn base_centre(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dark: bool, lit: bool) {
+    let c = map.to_screen(at);
+    let ink = Color32::from_gray(if dark { 0xff } else { 0x18 });
+    let ink = ink.gamma_multiply(if lit { 1.0 } else { 0.45 });
+    let ground = crate::theme::canvas(dark);
+    painter.circle(c, 7.0, ground, Stroke::new(4.0, ground));
+    painter.circle_stroke(c, 7.0, Stroke::new(1.5, ink));
+    painter.circle_filled(c, 2.5, ink);
+}
+
 /// A line smart guides extend: lit along its length.
 pub fn source_line(painter: &egui::Painter, map: &ScreenMap, [a, b]: [DVec2; 2], color: Color32) {
     let ends = [map.to_screen(a), map.to_screen(b)];

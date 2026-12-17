@@ -153,6 +153,8 @@ pub const EXTENSION: &str = "drift";
 /// to `corner4`, `side1` to `side4`, `box_centre` or `insert`, with no `curve`. Breaking:
 /// `reader` is 50 too. An addition at 50 (fixture v50.1): the drafting style's `mark` (how
 /// section and elevation marks are drawn); an older build passes over it and draws its own.
+/// Another at 50 (fixture v50.2): a parametric block's `limits` (what each of its values may
+/// be: `min`, `max`, `step`, #607); an older build passes over them and keeps them.
 pub const FORMAT_VERSION: u32 = 50;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's

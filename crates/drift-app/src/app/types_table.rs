@@ -9,9 +9,13 @@
 //! type here updates it, any other is a new type, all in one undo step. The table copies out
 //! the same way. A row's menu picks every copy of the type, makes them of another type, or
 //! deletes the type.
+//!
+//! Over the types, Min, Max and Step rows say what each value may be (#607 slice 3): typed
+//! like a value, emptied for none. Check types draws every type, the copies' own values and
+//! each limited value at its least and most, and lists what breaks a limit or can't be drawn.
 
 use drift_core::{BlockId, VariableId};
-use drift_edit::parametric::{TableRow, TypeTable};
+use drift_edit::parametric::{Limit, TableRow, TypeCheck, TypeTable};
 
 use crate::icons::Glyph;
 use crate::*;
@@ -24,14 +28,16 @@ const MOVE: f32 = 64.0;
 /// The width of a row's grip.
 const GRIP: f32 = 14.0;
 const COPIES: f32 = 96.0;
-/// The most of the table that shows before it scrolls.
-const SHOWN: egui::Vec2 = egui::vec2(820.0, 330.0);
+/// The most of the table that shows before it scrolls (its Min, Max and Step rows and
+/// about ten types).
+const SHOWN: egui::Vec2 = egui::vec2(820.0, 430.0);
 
 /// A cell of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Cell {
     Name(u32),
     Value(u32, VariableId),
+    Limit(Limit, VariableId),
 }
 
 /// What the window is asking, under the table.
@@ -59,6 +65,8 @@ pub(crate) struct TypesTable {
     cell_focused: bool,
     /// The Paste rows button asked the system for the clipboard.
     awaiting_paste: bool,
+    /// What Check types found, until the block next changes.
+    check: Option<TypeCheck>,
 }
 
 /// What was asked for in the window this frame.
@@ -72,6 +80,8 @@ enum Act {
     Select(Option<u32>),
     Delete(u32, Option<u32>),
     Replace(u32, Option<u32>),
+    Limit(VariableId, Limit, String),
+    Check,
     Close,
 }
 
@@ -195,6 +205,7 @@ impl DriftApp {
             dragging: None,
             cell_focused: false,
             awaiting_paste: false,
+            check: None,
         });
     }
 
@@ -288,6 +299,31 @@ impl DriftApp {
                             }
                             heading(ui, "Copies", COPIES);
                         });
+                        for (limit, name) in [
+                            (Limit::Min, "Min"),
+                            (Limit::Max, "Max"),
+                            (Limit::Step, "Step"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.add_space(MOVE + ui.spacing().item_spacing.x);
+                                heading(ui, name, NAME);
+                                for (v, column) in &table.columns {
+                                    let now = self.limit_text(t.block, *v, limit);
+                                    let (typed, _) = cell(
+                                        ui,
+                                        &mut t.typing,
+                                        Cell::Limit(limit, *v),
+                                        &now,
+                                        VALUE,
+                                        format!("{name} of {column}"),
+                                    );
+                                    if let Some(text) = typed {
+                                        act = Some(Act::Limit(*v, limit, text));
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
                         let mut rects: Vec<(u32, egui::Rect)> = Vec::new();
                         for (k, row) in table.rows.iter().enumerate() {
                             let line = ui.horizontal(|ui| {
@@ -363,6 +399,17 @@ impl DriftApp {
                         .clicked()
                     {
                         act = Some(Act::Copy);
+                    }
+                    if ui
+                        .button("Check types")
+                        .on_hover_text(
+                            "Draw every type, the copies' own values and each value at its \
+                             Min and Max (and every Step between), and list what breaks a \
+                             limit or can't be drawn",
+                        )
+                        .clicked()
+                    {
+                        act = Some(Act::Check);
                     }
                     if table.untyped > 0
                         && ui
@@ -470,6 +517,9 @@ impl DriftApp {
                 } else if let Some(note) = &t.note {
                     theme::hint(ui, note);
                 }
+                if let Some(check) = &t.check {
+                    check_results(ui, check, dark);
+                }
             });
         // Esc steps back from a question, and from the table closes the window. (In a cell
         // it leaves the cell: egui has taken its keyboard by now.)
@@ -502,10 +552,33 @@ impl DriftApp {
         };
         let now = ctx.input(|i| i.time);
         let block = t.block;
+        // (What was checked is the block before this change.)
+        if !matches!(act, Act::Check | Act::Copy | Act::Select(_) | Act::Close) {
+            t.check = None;
+        }
         let ed = &mut self.drawing.editor;
         // What it did (said under the table), or why not.
         let done: Result<Option<String>, String> = match act {
             Act::Close => return,
+            Act::Check => match ed.check_types(block) {
+                Ok(check) => {
+                    t.check = Some(check);
+                    Ok(None)
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            Act::Limit(v, limit, text) => ed
+                .set_value_limit(block, v, limit, &text)
+                .map(|outside| {
+                    (outside > 0).then(|| {
+                        format!(
+                            "{} outside the limits now: they keep their values (Check types \
+                             lists them)",
+                            types(outside)
+                        )
+                    })
+                })
+                .map_err(|e| e.to_string()),
             Act::Rename(ty, name) => ed
                 .rename_type(block, ty, &name)
                 .map(|()| None)
@@ -591,6 +664,27 @@ impl DriftApp {
             self.set_status(notice, true, now);
         }
         self.drawing.types_table = Some(t);
+    }
+
+    /// A limit of one of a block's values, as its cell shows it ("" for none).
+    fn limit_text(&self, block: BlockId, v: VariableId, limit: Limit) -> String {
+        let ed = &self.drawing.editor;
+        let Some(l) = ed.value_limits(block).get(&v).copied() else {
+            return String::new();
+        };
+        let value = match limit {
+            Limit::Min => l.min,
+            Limit::Max => l.max,
+            Limit::Step => l.step,
+        };
+        let kind = ed
+            .doc
+            .block(block)
+            .and_then(|b| b.sketch.as_ref()?.variable(v).map(|x| x.kind))
+            .unwrap_or_default();
+        value.map_or_else(String::new, |x| {
+            drift_core::units::tidy_expression(&ed.doc.units().literal(kind, x))
+        })
     }
 
     /// One row of the table: its place, its name, its values, its copies and its menu.
@@ -786,4 +880,53 @@ impl DriftApp {
         });
         act
     }
+}
+
+/// What Check types found, under the table.
+fn check_results(ui: &mut egui::Ui, check: &TypeCheck, dark: bool) {
+    let n = theme::neutrals(dark);
+    ui.add_space(4.0);
+    let tried = if check.drawn == 1 {
+        "Drew 1 set of values".to_owned()
+    } else {
+        format!("Drew {} sets of values", check.drawn)
+    };
+    let more = if check.cut_short {
+        " (stopped there: more were to be tried)"
+    } else {
+        ""
+    };
+    if check.problems.is_empty() {
+        theme::hint(
+            ui,
+            &format!("Check types: {tried}{more}. Every one is fine."),
+        );
+        return;
+    }
+    let found = if check.problems.len() == 1 {
+        "1 problem".to_owned()
+    } else {
+        format!("{} problems", check.problems.len())
+    };
+    ui.label(
+        egui::RichText::new(format!("Check types: {tried}{more}, {found}"))
+            .color(theme::warning_color(dark)),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt("types_table_check")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for p in &check.problems {
+                let mut line = egui::text::LayoutJob::default();
+                let font = egui::FontId::proportional(theme::size::BODY);
+                line.append(&p.what, 0.0, egui::TextFormat::simple(font.clone(), n.text));
+                line.append(
+                    &format!("  {}", p.why),
+                    0.0,
+                    egui::TextFormat::simple(font, n.secondary),
+                );
+                ui.label(line);
+            }
+        });
 }

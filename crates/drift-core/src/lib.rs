@@ -40,7 +40,9 @@ pub mod units;
 pub mod walls;
 
 pub use affine::Affine2;
-pub use blocks::{Block, BlockId, BlockItem, Instance, InstanceId, Placement, ValueSet};
+pub use blocks::{
+    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ValueLimits, ValueSet,
+};
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};
 pub use document::{

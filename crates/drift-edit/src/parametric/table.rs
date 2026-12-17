@@ -210,13 +210,16 @@ impl Editor {
                     let mut all = b.sets[&ty].values.clone();
                     all.extend(says);
                     if all != b.sets[&ty].values {
+                        keep_to_limits(&b, &sketch, &all, &b.sets[&ty].values).map_err(at)?;
                         out.failed += retype(&mut b, &sketch, ty, &all).map_err(at)?;
                         out.updated += 1;
                     }
                 }
                 None => {
-                    let mut all = plain_variables(&sketch);
+                    let drawn = plain_variables(&sketch);
+                    let mut all = drawn.clone();
                     all.extend(says);
+                    keep_to_limits(&b, &sketch, &all, &drawn).map_err(at)?;
                     new_type(&mut b, &sketch, &name, all).map_err(at)?;
                     out.added += 1;
                 }

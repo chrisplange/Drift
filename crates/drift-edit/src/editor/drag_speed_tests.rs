@@ -1151,9 +1151,61 @@ fn whole_moves_with_changes_between_frames_keep_the_index_exact() {
     }
 }
 
+/// Arcs made mid-drag on points the drag moves whole, at random: normalizing can set an end
+/// a rounding error off where the drag moved it, and the next frame finds the points where
+/// normalizing left them (debug builds check: the drag read them as plainly moved and
+/// panicked, #740). The index has each arc's shape where it is, frame by frame.
+#[test]
+fn arcs_made_mid_drag_on_dragged_points_are_found_where_they_are() {
+    for seed in 0..300u64 {
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut r = |lo: f64, hi: f64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            lo + (hi - lo) * ((s >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let center = v(r(-50.0, 50.0), r(-50.0, 50.0));
+        let radius = r(0.5, 80.0);
+        let (a0, a1) = (r(0.0, 6.3), r(0.3, 6.0));
+        let on = |t: f64| center + DVec2::from_angle(t) * radius;
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let p = [center, on(a0), on(a0 + a1)].map(|p| ed.doc.add_point(p));
+        let lines = [
+            ed.doc.add_line(p[0], p[1]).unwrap(),
+            ed.doc.add_line(p[0], p[2]).unwrap(),
+        ];
+        ed.commit("Setup");
+        ed.doc.begin();
+        let d = dragged(&ed, &lines);
+        assert!(ed.drag(&lines, v(r(-9.0, 9.0), r(-9.0, 9.0)), &d));
+        let arc = ed.doc.add_arc(p[0], p[1], p[2]).unwrap();
+        ed.sync();
+        for frame in 0..5 {
+            let step = v(r(-7.0, 7.0), r(-7.0, 7.0));
+            assert!(ed.drag(&lines, step, &d), "seed {seed}, frame {frame}");
+            if let Some(off) = index_off(&ed) {
+                panic!("seed {seed}, frame {frame}: {off}");
+            }
+            // (Each frame's write is checked against `normalize_arcs_using` in debug builds;
+            // normalizing again can differ in the last bit, so here the ends are on the
+            // circle.)
+            let at = |i: usize| ed.doc.point(p[i]).unwrap();
+            let r = at(1).distance(at(0));
+            assert!(
+                (at(2).distance(at(0)) - r).abs() <= 1e-9 * r.max(1.0),
+                "seed {seed}, frame {frame}: an end off the circle"
+            );
+        }
+        assert!(ed.doc.get(arc).is_some());
+        ed.sync();
+        assert!(index_off(&ed).is_none(), "seed {seed}: after sync");
+    }
+}
+
 /// An arc made mid-drag on points the drag moves whole: the frames after it normalize it as
-/// `normalize_arcs_using` would (debug builds check each frame's write against that). (Not
-/// the index: the arc isn't among the ids the drag refreshes, on main too.)
+/// `normalize_arcs_using` would (debug builds check each frame's write against that).
 #[test]
 fn an_arc_made_mid_drag_on_its_points_is_normalized() {
     let mut ed = Editor::default();

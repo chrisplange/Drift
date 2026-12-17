@@ -11,6 +11,8 @@ Record a demo story: a real, isolated Drift plays it while ffmpeg captures the s
 
 .DESCRIPTION
   scripts\demo\record.ps1 scripts\demo\stories\room.json
+  scripts\demo\record.ps1 scripts\demo\stories\sideboard.json -Open scripts\demo\stories\sideboard.drift `
+      -Setup scripts\demo\stories\sideboard-setup.json
 
 Starts its own Drift with the UI control channel on (drift --control PORT), which keeps its
 own settings (app ID DriftControl) and, here, its own data folder (LOCALAPPDATA points into
@@ -39,6 +41,11 @@ param(
     [string]$Out = "target\demo",
     # Drift to record; by default target\release\drift.exe (built if it isn't there).
     [string]$Drift = "",
+    # A drawing for the take's Drift to open first (a story that starts from a finished drawing).
+    [string]$Open = "",
+    # A story played before the recording starts: view switches and the like, kept out of the
+    # video. A take starts from fresh settings, so this is where its look is set.
+    [string]$Setup = "",
     [int]$Port = 7979,
     [int]$Width = 1920,
     [int]$Height = 1080,
@@ -81,6 +88,8 @@ if (-not $Drift) {
     }
 }
 $Drift = (Resolve-Path $Drift).Path
+$driftArgs = @("--control", "$Port")
+if ($Open) { $driftArgs += '"' + (Resolve-Path $Open).Path + '"' }
 
 # The take's Drift starts from nothing: no settings of its own from a previous take (eframe
 # keeps them under the app ID, DriftControl, in the roaming application data; never the
@@ -129,10 +138,14 @@ function Finish-Take {
 $app = $null
 $ffmpeg = $null
 try {
-    $app = Start-Process -FilePath $Drift -ArgumentList @("--control", "$Port") -PassThru `
+    $app = Start-Process -FilePath $Drift -ArgumentList $driftArgs -PassThru `
         -RedirectStandardError (Join-Path $take "drift.log") -RedirectStandardOutput (Join-Path $take "drift.out")
     $rect = python (Join-Path $here "story.py") prepare --port $Port --size "${Width}x${Height}" | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw "couldn't size the window" }
+    if ($Setup) {
+        python (Join-Path $here "story.py") play (Resolve-Path $Setup).Path --port $Port --pause 0.3
+        if ($LASTEXITCODE -ne 0) { throw "the setup story stopped (see above)" }
+    }
     Write-Host "Recording ${Width}x${Height} at $($rect.x),$($rect.y)"
 
     $progress = Join-Path $take "progress.txt"

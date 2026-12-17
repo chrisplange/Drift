@@ -160,7 +160,8 @@ const toc = headings.filter((h) => h.depth === 2);
   }
   .sidebar a[aria-current="page"] {
     color: var(--text);
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    background: var(--panel);
+    box-shadow: inset 1px 0 0 var(--accent);
   }
   .toc {
     border-left: 1px solid var(--line);
@@ -187,12 +188,12 @@ const toc = headings.filter((h) => h.depth === 2);
     padding: 14px 18px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    background: var(--panel);
+    background: transparent;
     color: var(--text);
-    font-weight: 600;
+    font-weight: 400;
   }
   .pager a:hover {
-    border-color: var(--accent);
+    border-color: var(--text-weak);
     text-decoration: none;
   }
   .pager span {

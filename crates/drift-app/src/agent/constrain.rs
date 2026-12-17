@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::args;
 use super::{Res, Session};
-use drift_edit::editor::EditError;
+use drift_edit::editor::{EditError, Editor};
 
 fn line_ends(doc: &Document, line: EntityId) -> Result<(EntityId, EntityId), String> {
     match doc.get(line).map(|e| e.kind) {
@@ -129,7 +129,8 @@ const PARALLEL_DEGREES: f64 = 1.0;
 
 /// The distance between two lines that run alongside each other, as the Dimension tool
 /// makes it: from the first line's start (a wall's face itself) square to the second.
-fn line_gap(doc: &Document, l1: EntityId, l2: EntityId) -> Result<Constraint, String> {
+fn line_gap(ed: &Editor, l1: EntityId, l2: EntityId) -> Result<Constraint, String> {
+    let doc = &ed.doc;
     let dir = |l: EntityId| match doc.shape(l) {
         Some(drift_core::Shape::Line { a, b }) => (b - a).try_normalize(),
         _ => None,
@@ -140,8 +141,11 @@ fn line_gap(doc: &Document, l1: EntityId, l2: EntityId) -> Result<Constraint, St
     if l1 == l2 || u.perp_dot(v).abs() > PARALLEL_DEGREES.to_radians().sin() {
         return Err("the distance between two lines needs them parallel; use type `angle` for lines at an angle".into());
     }
-    let face = doc.has_walls() && doc.wall_owners().generated(l1);
-    let point = if face { l1 } else { line_ends(doc, l1)?.0 };
+    let point = if ed.is_made(l1) {
+        l1
+    } else {
+        line_ends(doc, l1)?.0
+    };
     Ok(Constraint::PointLineDistance {
         point,
         line: l2,
@@ -150,7 +154,8 @@ fn line_gap(doc: &Document, l1: EntityId, l2: EntityId) -> Result<Constraint, St
 }
 
 /// A dimension from its JSON description, with a placeholder value.
-fn dimension(doc: &Document, d: &Value) -> Result<Constraint, String> {
+fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
+    let doc = &ed.doc;
     let t = args::str_(d, "type")?;
     let e = |k: &str| args::entity_at(doc, d, k);
     // Ends of a distance: points, or lines (their midpoints); `line` alone measures its
@@ -181,7 +186,7 @@ fn dimension(doc: &Document, d: &Value) -> Result<Constraint, String> {
                         value: 1.0,
                     },
                     // Two lines: the gap between them, as the Dimension tool measures it.
-                    (true, true) => line_gap(doc, a, b)?,
+                    (true, true) => line_gap(ed, a, b)?,
                     _ => Constraint::Distance { a, b, value: 1.0 },
                 }
             } else {
@@ -291,7 +296,7 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
     let mut added = Vec::new();
     for (i, d) in list.iter().enumerate() {
         let at = |e: String| format!("dimensions[{i}]: {e}");
-        let c = dimension(&s.editor.doc, d).map_err(at)?;
+        let c = dimension(&s.editor, d).map_err(at)?;
         let value = wanted(d.get("value")).map_err(at)?;
         let driven = args::opt_bool(d, "driven").map_err(at)?.unwrap_or(false);
         let placement = match args::opt_vec2(d, "label_offset").map_err(at)? {

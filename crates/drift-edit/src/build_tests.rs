@@ -1127,7 +1127,7 @@ const DECIDES: [&str; 9] = [
 ];
 
 /// The files that may, and why. Anything else asks [`Editor::build_at`] (#589).
-const MAY: [(&str, &str); 7] = [
+const MAY: [(&str, &str); 6] = [
     ("drift-edit/src/build.rs", "the query itself"),
     ("drift-edit/src/walls.rs", "what a wall is"),
     ("drift-edit/src/openings.rs", "what an opening is"),
@@ -1139,10 +1139,6 @@ const MAY: [(&str, &str); 7] = [
     (
         "drift-edit/src/editor/constraints.rs",
         "lowering, and what it refuses",
-    ),
-    (
-        "drift-app/src/agent/constrain.rs",
-        "the AI link: its own PR (#589)",
     ),
 ];
 

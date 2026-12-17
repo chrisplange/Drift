@@ -2005,3 +2005,55 @@ fn smoke_distance_between_parallel_lines() {
     );
     assert!(e.contains("angle"), "{e}");
 }
+
+/// #589: the distance between two walls' faces is held by the first face itself, and setting
+/// it moves a wall to give that clear width.
+#[test]
+fn a_distance_between_wall_faces_drives_the_clear_width() {
+    let mut s = Session::new();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let layer = ed.doc.current_layer();
+    let walls = [0.0, 3300.0].map(|x| {
+        let a = ed.doc.add_point(drift_core::DVec2::new(x, 0.0));
+        let b = ed.doc.add_point(drift_core::DVec2::new(x, 4000.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        let centre = ed.doc.add_path(drift_core::Path {
+            curves: vec![line],
+            closed: false,
+        });
+        let wall = drift_core::Wall::new(centre.unwrap(), 100.0, layer);
+        ed.doc.add_wall(wall).unwrap()
+    });
+    assert!(ed.commit("Walls"));
+    // The faces toward each other, at x = 50 and x = 3250.
+    let face = |s: &Session, k: usize| {
+        let doc = &s.editor.doc;
+        let made = doc.wall(walls[k]).unwrap().made.curves.values().copied();
+        let mut upright: Vec<(f64, drift_core::EntityId)> = made
+            .filter_map(|id| match doc.shape(id)? {
+                drift_core::Shape::Line { a, b } if (a.x - b.x).abs() < 1e-6 => Some((a.x, id)),
+                _ => None,
+            })
+            .collect();
+        upright.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(upright.len(), 2);
+        upright[1 - k]
+    };
+    let ((x0, first), (x1, second)) = (face(&s, 0), face(&s, 1));
+    assert!((x1 - x0 - 3200.0).abs() < 1e-6, "{x0} {x1}");
+    ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{
+            "type": "distance", "a": first.to_string(), "b": second.to_string(), "value": 3000
+        }] }),
+    );
+    let held = s.editor.doc.constraints().any(|(_, c)| {
+        matches!(*c, drift_core::Constraint::PointLineDistance { point, line, .. }
+            if (point, line) == (first, second))
+    });
+    assert!(held, "from the face itself");
+    let gap = face(&s, 1).0 - face(&s, 0).0;
+    assert!((gap - 3000.0).abs() < 1e-6, "{gap}");
+}

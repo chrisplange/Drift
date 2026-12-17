@@ -334,6 +334,12 @@ pub fn qr_rank(rows: &[Vec<(usize, f64)>], n: usize) -> (usize, Vec<bool>) {
     let mut r = vec![0.0; len];
     let mut filled = vec![false; n];
     let at = |k: usize, j: usize| row_start[k] + (j - k);
+    let mut fold = Fold {
+        r: &mut r,
+        filled: &mut filled,
+        last: &last,
+        row_start: &row_start,
+    };
 
     let mut w = vec![0.0; n];
     for row in rows {
@@ -347,44 +353,29 @@ pub fn qr_rank(rows: &[Vec<(usize, f64)>], n: usize) -> (usize, Vec<bool>) {
             hi = hi.max(c);
             scale = scale.max(g.abs());
         }
-        let noise = 1e-13 * scale;
-        let mut k = lo;
-        while k <= hi && k < n {
-            let wk = w[k];
-            if wk.abs() <= noise {
-                w[k] = 0.0;
-                k += 1;
-                continue;
+        fold.row(&mut w, lo, hi, 1e-13 * scale);
+    }
+    // A row that came to rest where its leading entry had cancelled to round-off leaves that
+    // column free, but the rest of it still holds the columns after: it is carried on to
+    // them, as a row of its own would be. Left where it was, a whole equation went uncounted
+    // (a pin on a point sliding along a fixed line read as dependent, #688).
+    for k in 0..n {
+        if fold.filled[k] && fold.r[at(k, k)].abs() <= PIVOT {
+            fold.filled[k] = false;
+            fold.r[at(k, k)] = 0.0;
+            for j in k + 1..=last[k] {
+                w[j] = std::mem::take(&mut fold.r[at(k, j)]);
             }
-            if !filled[k] {
-                for j in k..=hi.max(k) {
-                    r[at(k, j)] = w[j];
-                    w[j] = 0.0;
-                }
-                filled[k] = true;
-                hi = 0;
-                break;
+            if last[k] > k {
+                // (Columns are unit length: what is below this is round-off.)
+                fold.row(&mut w, k + 1, last[k], 1e-13);
             }
-            let rkk = r[at(k, k)];
-            let h = rkk.hypot(wk);
-            let (c, s) = (rkk / h, wk / h);
-            for j in k..=last[k] {
-                let (a, b) = (r[at(k, j)], w[j]);
-                r[at(k, j)] = c * a + s * b;
-                w[j] = -s * a + c * b;
-            }
-            w[k] = 0.0;
-            hi = hi.max(last[k]);
-            k += 1;
-        }
-        for v in w.iter_mut().take(hi + 1) {
-            *v = 0.0;
         }
     }
 
     // Columns are unit length, so a dependent column leaves a diagonal at round-off level.
     let free: Vec<bool> = (0..n)
-        .map(|k| !filled[k] || r[at(k, k)].abs() <= 1e-9)
+        .map(|k| !filled[k] || r[at(k, k)].abs() <= PIVOT)
         .collect();
     let rank = free.iter().filter(|f| !**f).count();
 
@@ -414,6 +405,61 @@ pub fn qr_rank(rows: &[Vec<(usize, f64)>], n: usize) -> (usize, Vec<bool>) {
     }
     let movable = (0..n).map(|old| movable_new[sky.to_new[old]]).collect();
     (rank, movable)
+}
+
+/// A diagonal of [`qr_rank`]'s R at or below this (its columns unit length) is round-off: that
+/// column depends on the ones before it.
+const PIVOT: f64 = 1e-9;
+
+/// [`qr_rank`]'s R, in its envelope, as rows are folded into it.
+struct Fold<'a> {
+    r: &'a mut [f64],
+    filled: &'a mut [bool],
+    /// R row k spans columns `k..=last[k]`.
+    last: &'a [usize],
+    row_start: &'a [usize],
+}
+
+impl Fold<'_> {
+    /// Fold the row in `w` (non-zero in columns `k..=hi` only, new order) into R by Givens
+    /// rotations: it either rests in the first empty row it reaches or is used up. Entries at
+    /// or below `noise` count as zero. Leaves `w` all zero.
+    fn row(&mut self, w: &mut [f64], mut k: usize, mut hi: usize, noise: f64) {
+        let n = self.filled.len();
+        let row_start = self.row_start;
+        let at = |k: usize, j: usize| row_start[k] + (j - k);
+        while k <= hi && k < n {
+            let wk = w[k];
+            if wk.abs() <= noise {
+                w[k] = 0.0;
+                k += 1;
+                continue;
+            }
+            if !self.filled[k] {
+                for j in k..=hi.max(k) {
+                    self.r[at(k, j)] = w[j];
+                    w[j] = 0.0;
+                }
+                self.filled[k] = true;
+                hi = 0;
+                break;
+            }
+            let rkk = self.r[at(k, k)];
+            let h = rkk.hypot(wk);
+            let (c, s) = (rkk / h, wk / h);
+            for j in k..=self.last[k] {
+                let (a, b) = (self.r[at(k, j)], w[j]);
+                self.r[at(k, j)] = c * a + s * b;
+                w[j] = -s * a + c * b;
+            }
+            w[k] = 0.0;
+            hi = hi.max(self.last[k]);
+            k += 1;
+        }
+        for v in w.iter_mut().take(hi + 1) {
+            *v = 0.0;
+        }
+    }
 }
 
 /// Nodes with more neighbours than this (and well above average) are ordered last.

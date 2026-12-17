@@ -2741,3 +2741,152 @@ fn a_square_between_level_and_plumb_lines_takes_no_freedom() {
     let moved = doc.point(inner).unwrap();
     assert!(moved.distance(v(10.0, 10.0)) < 1e-9, "{moved}");
 }
+
+/// #688's scissor lift, its floor at `turn` radians and its first foot `slide` along it: a
+/// fixed floor line, two bars of one length pinned at their middles, both feet on the floor,
+/// placed where every relation holds. Returns the document and its moving points: the first
+/// bar's foot and far end, the second's, and the pin.
+fn scissor(turn: f64, slide: f64) -> (Document, [EntityId; 5]) {
+    const LENGTH: f64 = 116.6;
+    let r = DVec2::from_angle(turn);
+    let at = |x: f64, y: f64| r.rotate(v(x, y));
+    let mut doc = Document::new();
+    let f0 = doc.add_point(at(-10.0, 0.0));
+    let f1 = doc.add_point(at(130.0, 0.0));
+    let floor = doc.add_line(f0, f1).unwrap();
+    // (Level, as the corpus script holds it: one end fixed, the other's x. At an angle, both
+    // ends fixed.)
+    let at0 = doc.point(f0).unwrap();
+    doc.add_constraint(Constraint::Fix { point: f0, at: at0 })
+        .unwrap();
+    if turn == 0.0 {
+        doc.add_constraint(Constraint::Horizontal { line: floor })
+            .unwrap();
+        doc.add_constraint(Constraint::FixX {
+            point: f1,
+            x: 130.0,
+        })
+        .unwrap();
+    } else {
+        let at1 = doc.point(f1).unwrap();
+        doc.add_constraint(Constraint::Fix { point: f1, at: at1 })
+            .unwrap();
+    }
+    // Open as drawn: 100 along, 60 up.
+    let (along, up) = (100.0 / 116.619_037_896_906, 60.0 / 116.619_037_896_906);
+    let (dx, dy) = (LENGTH * along, LENGTH * up);
+    let bar = |doc: &mut Document, a: DVec2, b: DVec2| {
+        let (a, b) = (doc.add_point(a), doc.add_point(b));
+        let line = doc.add_line(a, b).unwrap();
+        doc.add_constraint(Constraint::Distance {
+            a,
+            b,
+            value: LENGTH,
+        })
+        .unwrap();
+        ((a, b), line)
+    };
+    let ((a, a1), bara) = bar(&mut doc, at(slide, 0.0), at(slide + dx, dy));
+    let ((b, b1), barb) = bar(&mut doc, at(slide + dx, 0.0), at(slide, dy));
+    let pin = doc.add_point(at(slide + dx / 2.0, dy / 2.0));
+    for line in [bara, barb] {
+        doc.add_constraint(Constraint::Midpoint { point: pin, line })
+            .unwrap();
+    }
+    for point in [a, b] {
+        doc.add_constraint(Constraint::PointOnCurve {
+            point,
+            curve: floor,
+        })
+        .unwrap();
+    }
+    (doc, [a, a1, b, b1, pin])
+}
+
+/// #688: a Fix on a foot that slides along a fixed line holds the slide. Its y (across the
+/// line) is implied, its x is not: the analysis counts one freedom less wherever the foot is,
+/// on a level floor and on one at an angle. Where the corpus script's solve left the points
+/// (to the last bit), the pin's x read as dependent and the Fix was refused.
+#[test]
+fn a_fix_on_a_point_sliding_along_a_fixed_line_holds_the_slide() {
+    let as_solved = [
+        v(0.002734403401995798, 1.4800727783242953e-15),
+        v(99.98640952644126, 59.99020510792188),
+        v(99.98640953396294, 1.2536134430449271e-8),
+        v(0.002734395880312844, 59.990205095385754),
+        v(49.99457196492163, 29.995102553960944),
+    ];
+    let mut cases: Vec<(String, Document, EntityId)> = Vec::new();
+    let (mut doc, points) = scissor(0.0, 0.0);
+    for (p, at) in points.iter().zip(as_solved) {
+        doc.set_point(*p, at).unwrap();
+    }
+    cases.push(("as the corpus script solved it".into(), doc, points[0]));
+    for turn in [0.0, 0.5, -1.1] {
+        for slide in [0.0, 0.4, 17.0] {
+            let (doc, points) = scissor(turn, slide);
+            cases.push((format!("turn {turn}, slide {slide}"), doc, points[0]));
+        }
+    }
+    for (case, mut doc, a) in cases {
+        let base = analyze(&doc);
+        assert_eq!(base.dof, Some(2), "{case}: the slide and the scissor");
+        assert!(base.conflicts.is_empty(), "{case}");
+        let at = doc.point(a).unwrap();
+        doc.add_constraint(Constraint::Fix { point: a, at })
+            .unwrap();
+        let report = analyze(&doc);
+        assert_eq!(report.dof, Some(1), "{case}: the scissor alone");
+        assert!(report.conflicts.is_empty(), "{case}");
+        // Across the floor the pin says what the floor does: one dependent equation at most
+        // (on a level floor its row is folded away).
+        assert!(report.dependent_equations <= 1, "{case}");
+        // Its x alone holds the slide too, and adds nothing dependent.
+        let fix = doc.constraints().last().unwrap().0;
+        doc.remove_constraint(fix);
+        doc.add_constraint(Constraint::FixX { point: a, x: at.x })
+            .unwrap();
+        let report = analyze(&doc);
+        assert_eq!(report.dof, Some(1), "{case}: FixX holds the slide");
+        assert_eq!(
+            report.dependent_equations, base.dependent_equations,
+            "{case}"
+        );
+    }
+}
+
+/// #688's rank, as the analysis saw it: R's row for one column came to rest with its leading
+/// entry cancelled to round-off (−2e-10) and an entry of 0.58 after it. The column is free,
+/// but the rest of that row held the next one: the rank is 8, not 7.
+#[test]
+fn a_row_whose_lead_cancelled_still_holds_the_columns_after() {
+    let jac = vec![
+        vec![
+            (0, -0.5144957556425548),
+            (1, 0.8574929255835272),
+            (2, 0.5144957556425548),
+        ],
+        vec![
+            (3, 0.8574929257125441),
+            (4, -0.5144957554275268),
+            (5, -0.8574929257125441),
+            (6, 0.5144957554275268),
+        ],
+        vec![(7, 1.0), (1, -0.5)],
+        vec![(8, 1.0), (0, -0.5), (2, -0.5)],
+        vec![(7, 1.0), (3, -0.5), (5, -0.5)],
+        vec![(8, 1.0), (4, -0.5), (6, -0.5)],
+        vec![(0, 1.0)],
+        vec![(4, 1.0)],
+    ];
+    let (pivots, _) = dense_rref_for_test(&jac, 9);
+    assert_eq!(pivots.len(), 8);
+    let (rank, movable) = sparse_rank_for_test(&jac, 9);
+    assert_eq!(rank, 8);
+    // The bar about its fixed foot: the foot and the other foot's y stay, and (to first
+    // order) so does the far end of the other bar's x.
+    assert_eq!(
+        movable,
+        vec![false, true, true, true, false, false, true, true, true]
+    );
+}

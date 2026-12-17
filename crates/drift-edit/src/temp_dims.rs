@@ -1488,4 +1488,126 @@ mod tests {
             }
         }
     }
+
+    /// #690: a slot, two R20 arcs with centres (300, 200) and (400, 200) joined by lines
+    /// tangent to both (sharing the arcs' ends), with nothing else: no Equal, no Fix. The
+    /// first arc's radius typed `wanted` in the Inspector (0), by editing a radius dimension
+    /// already there (1) or in the temporary dimension (2). Returns the editor, the points
+    /// as they were, the two arcs and their centres.
+    fn typed_in_a_slot(
+        equal: bool,
+        how: usize,
+        wanted: f64,
+    ) -> (Editor, Vec<(EntityId, DVec2)>, [EntityId; 4]) {
+        let mut doc = Document::new();
+        let mut p = |x: f64, y: f64| doc.add_point(DVec2::new(x, y));
+        let (c1, c2) = (p(300.0, 200.0), p(400.0, 200.0));
+        let (t1, b1) = (p(300.0, 220.0), p(300.0, 180.0));
+        let (t2, b2) = (p(400.0, 220.0), p(400.0, 180.0));
+        let first = doc.add_arc(c1, t1, b1).unwrap();
+        let second = doc.add_arc(c2, b2, t2).unwrap();
+        let top = doc.add_line(t1, t2).unwrap();
+        let bottom = doc.add_line(b1, b2).unwrap();
+        let mut ed = Editor::new(doc);
+        let mut rel: Vec<Constraint> = [top, bottom]
+            .iter()
+            .flat_map(|&a| [first, second].map(|b| Constraint::Tangent { a, b }))
+            .collect();
+        if equal {
+            rel.push(Constraint::Equal {
+                a: first,
+                b: second,
+            });
+        }
+        ed.add_constraints("Relations", &rel).unwrap();
+        let radius = Constraint::Radius {
+            curve: first,
+            value: wanted,
+        };
+        if how == 1 {
+            ed.add_constraints("Radius", &[radius.with_value(20.0)])
+                .unwrap();
+        }
+        let was: Vec<(EntityId, DVec2)> = ed
+            .doc
+            .iter()
+            .filter(|(_, e)| e.kind.is_point())
+            .map(|(id, _)| (id, ed.doc.point(id).unwrap()))
+            .collect();
+        ed.selection = [first].into();
+        let what = format!("equal {equal}, way {how}, {wanted}");
+        if how == 2 {
+            let dim = *ed
+                .temp_dims()
+                .iter()
+                .find(|t| matches!(t.moves, TempMove::Size { .. }))
+                .unwrap();
+            let value = if matches!(dim.moves, TempMove::Size { diameter: true, .. }) {
+                2.0 * wanted
+            } else {
+                wanted
+            };
+            ed.set_temp_dim(&dim, value)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        } else {
+            ed.set_size(radius, &format!("{wanted} mm"))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        (ed, was, [first, second, c1, c2])
+    }
+
+    /// #690: a radius typed on one end of a slot whose ends aren't Equal moves the sketch on
+    /// the order of the change, as SolidWorks, Onshape and Fusion do: the arc grows about its
+    /// centre, the other end (its centre and radius) stays, and the lines turn a little to
+    /// stay tangent to both. Before, every way of typing it slid the arc about 108 mm,
+    /// whatever the change (20.1: 107.7 mm; 30: 108.2). With the ends Equal, both grow and
+    /// every point moves by the change exactly, as before.
+    #[test]
+    fn a_typed_radius_on_one_end_of_a_slot_moves_it_by_about_the_change() {
+        for equal in [false, true] {
+            for how in 0..3 {
+                for wanted in [20.1, 21.0, 24.0, 30.0, 16.0] {
+                    let what = format!("equal {equal}, way {how}, {wanted}");
+                    let (ed, was, [first, second, c1, c2]) = typed_in_a_slot(equal, how, wanted);
+                    let r = drift_solver::radius_of(&ed.doc, first).unwrap();
+                    assert!((r - wanted).abs() < 1e-6 * wanted, "{what}: radius {r}");
+                    assert!(ed.analysis().conflicts.is_empty(), "{what}");
+                    let change = (wanted - 20.0_f64).abs();
+                    let moved = |p: EntityId| {
+                        let w = was.iter().find(|(q, _)| *q == p).unwrap().1;
+                        ed.doc.point(p).unwrap().distance(w)
+                    };
+                    assert!(moved(c1) < 1e-6, "{what}: the centre moved {}", moved(c1));
+                    let most = was.iter().map(|(p, _)| moved(*p)).fold(0.0, f64::max);
+                    if equal {
+                        let r2 = drift_solver::radius_of(&ed.doc, second).unwrap();
+                        assert!(
+                            (r2 - wanted).abs() < 1e-6 * wanted,
+                            "{what}: the other {r2}"
+                        );
+                        assert!(
+                            (most - change).abs() < 1e-6,
+                            "{what}: a point moved {most}, not the change"
+                        );
+                    } else {
+                        let r2 = drift_solver::radius_of(&ed.doc, second).unwrap();
+                        assert!(
+                            (r2 - 20.0).abs() < 1e-6,
+                            "{what}: the other end's radius {r2}"
+                        );
+                        assert!(
+                            moved(c2) < 1e-6,
+                            "{what}: the other centre moved {}",
+                            moved(c2)
+                        );
+                        assert!(
+                            most <= 4.0 * change,
+                            "{what}: a point moved {most}, {} times the change",
+                            most / change
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

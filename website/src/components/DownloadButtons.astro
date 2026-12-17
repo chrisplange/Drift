@@ -48,7 +48,7 @@ const links = options.map((o) => {
     {
       links.slice(0, 2).map((l) => (
         <a class="btn btn-primary big" href={l.href} data-platform={l.platform} data-os={l.os}>
-          <span class="label">{l.label}</span>
+          <span class="main">{l.label}</span>
           <small>
             <span data-version>{latest ? friendlyVersion(latest.version) : "latest"}</span>
             {l.size && <span data-size> · {l.size}</span>}
@@ -57,9 +57,13 @@ const links = options.map((o) => {
       ))
     }
     <a class="btn big" href="/app/" data-os="other">
-      <span class="label">Open Drift in your browser</span>
+      <span class="main">Open Drift in your browser</span>
       <small>Nothing to install</small>
     </a>
+    <p class="on-a-computer" data-os="touch" hidden>
+      Drift is made for a computer with a mouse or trackpad. Open this page on your Windows PC or
+      Mac to download it, or to use it in the browser there.
+    </p>
   </div>
 
   <ul class="others">
@@ -73,7 +77,7 @@ const links = options.map((o) => {
         </li>
       ))
     }
-    <li><a href="/app/">Browser</a> <span class="detail">Chrome, Edge, Firefox, Safari</span></li>
+    <li class="desk-only"><a href="/app/">Browser</a> <span class="detail">Chrome, Edge, Firefox, Safari</span></li>
   </ul>
 </div>
 
@@ -85,7 +89,9 @@ const links = options.map((o) => {
     macos: "-macos-universal.dmg",
   };
 
-  function detectOs(): "windows" | "macos" | "other" {
+  function detectOs(): "windows" | "macos" | "touch" | "other" {
+    // Phones and tablets: Drift needs a mouse or trackpad.
+    if (matchMedia("(hover: none) and (pointer: coarse)").matches) return "touch";
     const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
     const p = (nav.userAgentData?.platform || navigator.platform || navigator.userAgent).toLowerCase();
     // iPads report a Mac too; touch points tell them apart.
@@ -97,7 +103,7 @@ const links = options.map((o) => {
   // With scripts off, every primary button shows; with them on, only the visitor's.
   function showPrimary(root: HTMLElement) {
     const os = detectOs();
-    root.querySelectorAll<HTMLElement>("[data-primary] > a").forEach((a) => {
+    root.querySelectorAll<HTMLElement>("[data-primary] > [data-os]").forEach((a) => {
       a.hidden = a.dataset.os !== os;
     });
   }
@@ -161,14 +167,23 @@ const links = options.map((o) => {
     margin: 28px 0 0;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 12px 24px;
+    gap: 4px 24px;
     font-size: 0.92rem;
   }
+  /* 44px tall: easy to hit with a thumb */
   .others a {
-    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-weight: 500;
+  }
+  .main {
+    font-size: 1rem;
+    font-weight: 500;
   }
   .detail {
     display: block;
+    margin-top: -8px;
     color: var(--text-weak);
     font-size: 0.85rem;
   }

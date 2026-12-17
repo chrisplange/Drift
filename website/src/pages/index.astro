@@ -2,298 +2,299 @@
 import Base from "../layouts/Base.astro";
 ---
 
-<!-- The front page is a drawing sheet: four columns with their rules showing, the wordmark drawn as
-     constrained geometry, four features, and a title block. -->
+<!-- The front page: the wordmark with its drifted dot, one line of thesis, the app at
+     work, four features, and a quiet way in. Lots of room; the only colour is the red dot. -->
 <Base home>
-  <div class="wrap sheet">
-    <div class="rules" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-
+  <div class="wrap">
     <section class="hero" aria-label="Drift">
-      <div class="hero-pin">
-        <svg id="mark" viewBox="0 -70 1440 440" role="img" aria-label="DRIFT">
-          <line class="cons" x1="-20" y1="36" x2="1420" y2="36"></line>
-          <line class="cons" x1="-20" y1="330" x2="1420" y2="330"></line>
-          <g>
-            <path class="glyph" fill-rule="evenodd" d="M0 36 L150 36 C240 36 300 100 300 183 C300 266 240 330 150 330 L0 330 Z M78 102 L145 102 C195 102 222 135 222 183 C222 231 195 264 145 264 L78 264 Z"></path>
-            <path class="glyph" fill-rule="evenodd" d="M342 36 L502 36 C580 36 632 80 632 145 C632 195 600 230 555 242 L632 330 L542 330 L472 252 L420 252 L420 330 L342 330 Z M420 102 L495 102 C530 102 552 120 552 145 C552 170 530 188 495 188 L420 188 Z"></path>
-            <path class="glyph" d="M674 36 L764 36 L764 330 L674 330 Z"></path>
-            <path class="glyph" d="M806 36 L1056 36 L1056 102 L884 102 L884 156 L1030 156 L1030 220 L884 220 L884 330 L806 330 Z"></path>
-            <path class="glyph" d="M1100 36 L1400 36 L1400 102 L1289 102 L1289 330 L1211 330 L1211 102 L1100 102 Z"></path>
-          </g>
-        </svg>
+      <!-- The hero wordmark (apps/native/assets/drift-wordmark-hero.svg) in currentColor: the
+           i-dot has drifted up and right, with a ghost where it was and a dashed trail. -->
+      <svg id="mark" class="mark" viewBox="40 84 200 104" role="img" aria-label="Drift">
+        <rect x="40" y="110" width="12" height="76" fill="currentColor"></rect>
+        <path d="M62 110 A38 38 0 0 1 62 186 L62 174 A26 26 0 0 0 62 122 Z" fill="currentColor"></path>
+        <g fill="none" stroke="currentColor" stroke-width="12">
+          <path d="M122 134 V186 M122 162 Q122 140 146 140"></path>
+          <path d="M162 134 V186"></path>
+          <path d="M190 186 V132 Q190 116 208 116"></path>
+          <path d="M178 146 H204" stroke-width="10"></path>
+          <path d="M224 122 V186"></path>
+          <path d="M212 146 H236" stroke-width="10"></path>
+        </g>
+        <circle class="ghost" cx="162" cy="118" r="6" fill="none" stroke-width="0.6" stroke-dasharray="2 2"></circle>
+        <path class="trail" d="M166 113 L176 102" fill="none" stroke-width="0.6" stroke-dasharray="3 2"></path>
+        <circle class="dot" cx="182" cy="96" r="8"></circle>
+      </svg>
 
-        <div class="thesis">
-          <span class="label">2D technical illustration for designers and artists · in beta</span>
+      <div class="thesis">
+        <div>
+          <span class="label">2D technical illustration · in beta</span>
           <h1>Draw it wrong first.</h1>
+        </div>
+        <div class="say">
           <p>
             Rough it in. Then say what you meant: this wall is 12 feet, that gap is 900 mm, these two
-            match. The drawing pulls itself into shape.
+            match. The drawing settles into shape.
+          </p>
+          <div class="actions desk-only">
+            <a class="btn btn-primary" href="/download/">Download</a>
+            <a class="btn" href="/app/">Open in browser</a>
+          </div>
+          <p class="on-a-computer touch-only">
+            Drift is made for a computer with a mouse or trackpad. Open this page on your Windows PC
+            or Mac to try it.
           </p>
         </div>
       </div>
     </section>
-  </div>
 
-  <div class="wrap sheet">
-    <div class="rules" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <!-- Recorded from a real Drift: scripts/demo/stories/sideboard.json. Plays muted and loops;
+         with reduced motion it stays on its first frame. -->
+    <figure class="film">
+      <video
+        id="film"
+        src="/media/sideboard.mp4"
+        poster="/media/sideboard.webp"
+        muted
+        loop
+        playsinline
+        preload="metadata"
+        aria-label="Drift with a sideboard's front and side elevations. W is typed as 5 feet, then H as 34 inches: the four doors, their dimensions and the side view follow, then both go back."
+      ></video>
+    </figure>
 
-    <section class="zones" id="features">
-      <h2>Numbers that push back</h2>
-      <article class="zone lead">
-        <span class="label"><span>A</span><span>12′ → 14′</span></span>
-        <h3>Change a number. Watch the wall move.</h3>
-        <p>The dimension is the drawing. Type a new one, in feet or millimeters, and everything tied to it follows.</p>
-      </article>
-      <article class="zone">
-        <span class="label"><span>B</span><span>Q</span></span>
-        <h3>Hold Q and flick</h3>
-        <p>Parallel. Tangent. Equal. Done.</p>
-      </article>
-      <article class="zone">
-        <span class="label"><span>C</span><span>.dwg</span></span>
-        <h3>Bring the old files</h3>
-        <p>DWG, DXF, PDF, Illustrator. Trace right over them.</p>
-      </article>
-      <article class="zone">
-        <span class="label"><span>D</span><span>AI</span></span>
-        <h3>Lend Claude the pencil</h3>
-        <p>It draws in the file you have open. You keep the undo.</p>
-      </article>
+    <section class="features" id="features" aria-labelledby="features-h">
+      <header>
+        <span class="label">What it does</span>
+        <h2 id="features-h">Numbers that push back.</h2>
+      </header>
+      <ol>
+        <li class="lead">
+          <span class="label"><span>01</span><span>12′ → 14′</span></span>
+          <h3>Change a number. Watch the wall move.</h3>
+          <p>The dimension is the drawing. Type a new one, in feet or millimeters, and everything tied to it follows.</p>
+        </li>
+        <li>
+          <span class="label"><span>02</span><span>Q</span></span>
+          <h3>Hold Q and flick</h3>
+          <p>Parallel. Tangent. Equal. Done.</p>
+        </li>
+        <li>
+          <span class="label"><span>03</span><span>.dwg</span></span>
+          <h3>Bring the old files</h3>
+          <p>DWG, DXF, PDF, Illustrator. Trace right over them.</p>
+        </li>
+        <li>
+          <span class="label"><span>04</span><span>AI</span></span>
+          <h3>Lend Claude the pencil</h3>
+          <p>It draws in the file you have open. You keep the undo.</p>
+        </li>
+      </ol>
     </section>
 
     <section class="end" aria-label="Get Drift">
-      <a class="big" href="/app/">
-        <svg viewBox="0 0 1400 170" role="img" aria-label="Open in browser">
-          <text x="0" y="150" textLength="1400" lengthAdjust="spacingAndGlyphs" font-size="190">OPEN IN BROWSER ↗</text>
-        </svg>
-      </a>
-      <div class="tb">
-        <div><span class="label">Project</span><span class="v">Drift</span></div>
-        <div><span class="label">Status</span><span class="v">In beta</span></div>
-        <div><span class="label">Runs on</span><span class="v">Windows · macOS · Browser</span></div>
-        <div><span class="label">Sheet</span><a class="btn btn-primary" href="/download/">Download</a></div>
+      <h2 class="desk-only">Nothing to install.<br /><em>Open it and start drawing.</em></h2>
+      <h2 class="touch-only">Read how it works.<br /><em>Then draw on your computer.</em></h2>
+      <div class="actions desk-only">
+        <a class="btn btn-primary" href="/app/">Open in browser</a>
+        <a class="btn" href="/download/">Download for Windows or macOS</a>
+      </div>
+      <div class="actions touch-only">
+        <a class="btn" href="/guide/">Read the guide</a>
       </div>
     </section>
   </div>
 </Base>
 
 <style>
-  .sheet {
-    position: relative;
-  }
-  /* the visible grid */
-  .rules {
-    position: absolute;
-    inset: 0 16px;
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    pointer-events: none;
-  }
-  @media (min-width: 720px) {
-    .rules {
-      inset: 0 32px;
-    }
-  }
-  .rules span {
-    border-left: 1px solid var(--line);
-  }
-  .rules span:last-child {
-    border-right: 1px solid var(--line);
-  }
-  .sheet > section {
-    position: relative;
-  }
-
   /* hero */
-  .hero-pin {
-    padding-top: clamp(24px, 5vw, 56px);
+  .hero {
+    padding: clamp(72px, 14vh, 160px) 0 clamp(96px, 16vh, 176px);
   }
-  .hero:global(.scrub) {
-    height: calc(100vh - var(--header) + var(--scrub));
-  }
-  .hero:global(.scrub) .hero-pin {
-    position: sticky;
-    top: var(--header);
-  }
-  .hero svg {
+  .mark {
     display: block;
-    width: 100%;
+    width: clamp(240px, 32vw, 440px);
     height: auto;
+    color: var(--text);
     overflow: visible;
   }
-  .glyph {
-    transform-box: fill-box;
-    transform-origin: 50% 100%;
-    fill: var(--accent);
-    stroke: var(--accent);
-    stroke-width: 2;
-    stroke-linejoin: round;
+  .mark .dot {
+    fill: var(--dot);
   }
-  .cons {
-    stroke: var(--text);
-    stroke-width: 0.8;
-    stroke-dasharray: 6 5;
-    fill: none;
-    opacity: 0.55;
+  .mark .ghost {
+    stroke: var(--text-weak);
+  }
+  .mark .trail {
+    stroke: var(--dot);
   }
   .thesis {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    margin-top: clamp(32px, 6vw, 80px);
-    padding-bottom: clamp(40px, 7vw, 96px);
+    grid-template-columns: 7fr 5fr;
+    gap: 48px;
+    align-items: end;
+    margin-top: clamp(80px, 14vh, 152px);
   }
   .thesis .label {
-    grid-column: 1 / -1;
-    margin-bottom: 14px;
+    display: block;
+    margin-bottom: 20px;
   }
   .thesis h1 {
-    grid-column: 1 / 3;
-    font-size: clamp(1.6rem, 3vw, 2.4rem);
-    font-stretch: 85%;
-    line-height: 1;
     margin: 0;
-    padding-right: 24px;
   }
-  .thesis p {
-    grid-column: 3 / 5;
+  .say p {
     margin: 0;
-    max-width: 52ch;
-    align-self: end;
-    color: var(--text-weak);
-    padding-left: 16px;
+    max-width: 30em;
+    font-weight: 300;
+    font-size: 1.08rem;
+    color: var(--text-mid);
+  }
+  .say .on-a-computer {
+    margin-top: 32px;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 32px;
   }
 
   /* features */
-  .zones {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    padding: clamp(48px, 8vw, 112px) 0;
+  /* the app at work */
+  .film {
+    margin: 0 0 clamp(96px, 14vh, 160px);
   }
-  .zones h2 {
-    grid-column: 1 / -1;
-    font-size: clamp(2.75rem, 8.5vw, 8rem);
-    line-height: 0.86;
-    margin: 0 0 clamp(32px, 5vw, 64px);
-  }
-  .zone {
-    padding: 20px 16px 28px;
-    border-top: 2px solid var(--text);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-width: 0;
-  }
-  .zone .label {
-    display: flex;
-    justify-content: space-between;
-  }
-  .zone h3 {
-    font-size: 1.25rem;
-    margin: 0;
-  }
-  .zone p {
-    margin: 0;
-    color: var(--text-weak);
-    font-size: 0.95rem;
-  }
-  .zone.lead {
-    background: var(--text);
-    color: var(--bg);
-  }
-  .zone.lead p,
-  .zone.lead .label {
-    color: #55554f;
-  }
-  .zone.lead h3 {
-    font-size: clamp(1.6rem, 2.6vw, 2.4rem);
-    font-stretch: 75%;
-    line-height: 0.95;
-  }
-
-  /* sign-off and title block */
-  .end {
-    padding-top: clamp(40px, 6vw, 80px);
-  }
-  .big {
-    display: block;
-    text-decoration: none;
-  }
-  .big svg {
+  .film video {
     display: block;
     width: 100%;
     height: auto;
+    aspect-ratio: 16 / 9;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
   }
-  .big text {
-    font-family: var(--display);
-    font-weight: 900;
-    font-stretch: 75%;
-    fill: var(--text);
-    transition: fill 0.2s;
+  .features {
+    padding: 0 0 clamp(64px, 10vh, 120px);
   }
-  .big:hover text {
-    fill: var(--accent);
+  .features header {
+    margin-bottom: clamp(48px, 8vh, 96px);
   }
-  .tb {
+  .features header .label {
+    display: block;
+    margin-bottom: 20px;
+  }
+  .features h2 {
+    margin: 0;
+  }
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: grid;
-    grid-template-columns: 2fr 1fr 1fr 1fr;
-    border: 2px solid var(--text);
-    margin: 24px 0 0;
-    background: var(--bg);
+    grid-template-columns: repeat(3, 1fr);
+    gap: 56px 40px;
   }
-  .tb > div {
-    padding: 10px 12px;
-    border-left: 1px solid var(--text);
+  li {
+    padding-top: 20px;
+    border-top: 1px solid var(--line-strong);
     min-width: 0;
   }
-  .tb > div:first-child {
-    border-left: 0;
+  li .label {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 28px;
   }
-  .tb .label {
-    display: block;
-    margin-bottom: 4px;
+  li .label span:first-child {
+    color: var(--text-mid);
   }
-  .tb .v {
-    font: 800 0.95rem var(--display);
-    text-transform: uppercase;
+  li h3 {
+    margin: 0 0 10px;
+  }
+  li p {
+    margin: 0;
+    font-size: 0.95rem;
+    color: var(--text-weak);
+  }
+  /* The core idea gets the full width and a bigger voice. */
+  .lead {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 7fr 5fr;
+    column-gap: 48px;
+    align-items: end;
+  }
+  .lead .label {
+    grid-column: 1 / -1;
+  }
+  .lead h3 {
+    margin: 0;
+    font-size: clamp(1.6rem, 2.6vw, 2.2rem);
+    font-weight: 300;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+  }
+  .lead p {
+    font-size: 1.05rem;
+    color: var(--text-mid);
   }
 
-  @media (max-width: 760px) {
-    .rules {
-      grid-template-columns: repeat(2, 1fr);
-    }
-    .rules span:nth-child(n + 3) {
-      display: none;
-    }
+  /* the way in */
+  .end {
+    padding: clamp(96px, 16vh, 176px) 0 0;
+    border-top: 1px solid var(--line);
+  }
+  .end h2 {
+    margin: 0;
+  }
+  .end .actions {
+    margin-top: 40px;
+  }
+
+  @media (max-width: 1024px) {
     .thesis,
-    .zones {
-      grid-template-columns: 1fr 1fr;
+    .lead {
+      grid-template-columns: 1fr;
+      gap: 32px;
     }
-    .thesis h1,
-    .thesis p {
-      grid-column: 1 / -1;
-      padding: 0;
+    .lead {
+      gap: 14px;
     }
-    .thesis p {
-      margin-top: 16px;
+    .say p {
+      max-width: 36em;
     }
-    .zone {
-      grid-column: 1 / -1;
-      padding-left: 0;
-      padding-right: 0;
+  }
+  @media (max-width: 760px) {
+    ol {
+      grid-template-columns: 1fr;
     }
-    .zone.lead {
-      padding-left: 16px;
-      padding-right: 16px;
+  }
+
+  /* The dot drifts out from its home over the i, then the ghost and trail fade in behind it.
+     Without motion it simply sits where it ends. */
+  @media (prefers-reduced-motion: no-preference) {
+    .mark .dot {
+      animation: drift 1.6s cubic-bezier(0.22, 1, 0.36, 1) 0.5s both;
     }
-    .tb {
-      grid-template-columns: 1fr 1fr;
+    .mark .ghost,
+    .mark .trail {
+      animation: appear 1.2s ease 1.4s both;
     }
-    .tb > div:nth-child(3) {
-      border-left: 0;
+  }
+  @keyframes drift {
+    from {
+      transform: translate(-20px, 22px) scale(0.75);
     }
-    .tb > div:nth-child(n + 3) {
-      border-top: 1px solid var(--text);
+    to {
+      transform: none;
     }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  .mark .dot {
+    transform-box: fill-box;
+    transform-origin: center;
   }
 </style>
 
@@ -302,96 +303,14 @@ import Base from "../layouts/Base.astro";
   const head = document.getElementById("site-header")!;
   const mark = document.getElementById("mark")!;
   new IntersectionObserver(([e]) => head.classList.toggle("past", !e.isIntersecting), {
-    rootMargin: "-64px 0px 0px 0px",
+    rootMargin: "-72px 0px 0px 0px",
   }).observe(mark);
 
-  // The wordmark is drawn the way Drift works: it opens as a rough sketch with every point thrown
-  // off, and scrolling solves it into shape and fills it while the hero holds still.
-  // Then the guides clear and the letters tip forward as the page moves on. Scrolling back up
-  // runs it in reverse. Without JS, or with reduced motion, the finished wordmark simply shows.
+  // The film plays while it's on screen, unless the visitor asked for less motion.
+  const film = document.getElementById("film") as HTMLVideoElement;
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const $$ = (s: string) => [...document.querySelectorAll<SVGElement>(s)];
-    const clamp = (v: number) => Math.max(0, Math.min(1, v));
-    const span = (t: number, a: number, b: number) => clamp((t - a) / (b - a));
-    const play = (ms: number, frame: (t: number) => void) => {
-      const t0 = performance.now();
-      const tick = (now: number) => {
-        const t = clamp((now - t0) / ms);
-        frame(t);
-        if (t < 1) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    };
-
-    const glyphs = $$("#mark .glyph");
-    const truth = glyphs.map((g) => g.getAttribute("d")!);
-    let seed = 7;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
-    // a lean, stretch and shift per letter, plus a little jitter on every point
-    const centres = [150, 487, 719, 931, 1250];
-    const throws = glyphs.map((_, li) => ({
-      sx: 1 + rnd() * 0.5,
-      sy: 1 + rnd() * 0.5,
-      skew: rnd() * 0.5,
-      dx: rnd() * 90,
-      dy: rnd() * 60,
-      cx: centres[li],
-    }));
-    // each coordinate pair becomes "x y X Y": its true and its thrown position
-    const bent = truth.map((d, li) => {
-      const t = throws[li];
-      return d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, xs: string, ys: string) => {
-        const x = +xs, y = +ys;
-        const X = t.cx + (x - t.cx) * t.sx + (y - 183) * t.skew + t.dx + rnd() * 24;
-        const Y = 183 + (y - 183) * t.sy + t.dy + rnd() * 24;
-        return `${x} ${y} ${X} ${Y}`;
-      });
-    });
-    const shape = (li: number, k: number) =>
-      bent[li].replace(/(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)/g, (_, x: string, y: string, X: string, Y: string) =>
-        `${(+x + (+X - +x) * k).toFixed(1)} ${(+y + (+Y - +y) * k).toFixed(1)}`,
-      );
-
-    const cons = $$("#mark .cons");
-    cons.forEach((el) => (el.style.opacity = "0"));
-    glyphs.forEach((g, li) => {
-      g.style.fillOpacity = "0";
-      g.setAttribute("d", shape(li, 1));
-    });
-    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-
-    const frame = (t: number) => {
-      const k = 1 - ease(span(t, 0.32, 0.62));
-      glyphs.forEach((g, li) => {
-        g.setAttribute("d", shape(li, k));
-        g.style.fillOpacity = String(span(t, 0.62, 0.78));
-      });
-      cons.forEach((el) => (el.style.opacity = String(0.55 * span(t, 0.3, 0.5))));
-    };
-
-    // SCRUB px of scrolling solves and fills the wordmark; over FALL px more the guides clear
-    // and the letters fall. The hero lets go as soon as the letters are filled, so the page moves while they fall.
-    const SCRUB = 450, FALL = 400;
-    const hero = document.querySelector<HTMLElement>(".hero")!;
-    hero.classList.add("scrub");
-    hero.style.setProperty("--scrub", `${SCRUB}px`);
-    const fall = (f: number) => {
-      cons.forEach((el) => (el.style.opacity = String(0.55 * (1 - span(f, 0, 0.25)))));
-      const a = span(f, 0.25, 1) ** 2 * (Math.PI / 2);
-      // seen from the front, a letter falling towards you shortens to its baseline and spreads at the top
-      glyphs.forEach((g) => (g.style.transform = a ? `scale(${1 + 0.12 * Math.sin(a)}, ${Math.cos(a)})` : ""));
-    };
-    let ready = false;
-    const onScroll = () => {
-      if (!ready) return;
-      frame(0.3 + 0.48 * clamp(scrollY / SCRUB)); // the timeline's fill ends at 0.78
-      fall(clamp((scrollY - SCRUB) / FALL));
-    };
-    addEventListener("scroll", () => requestAnimationFrame(onScroll), { passive: true });
-    setTimeout(() => play(700, (u) => frame(0.3 * u)), 150);
-    setTimeout(() => {
-      ready = true;
-      onScroll();
-    }, 900);
+    new IntersectionObserver(([e]) => (e.isIntersecting ? film.play().catch(() => {}) : film.pause()), {
+      threshold: 0.25,
+    }).observe(film);
   }
 </script>

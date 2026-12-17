@@ -476,6 +476,59 @@ fn a_drag_tells_where_its_points_are_as_looking_would() {
             ed.undo();
         }
     });
+    // A dragged curve put on a hidden layer, then a locked one, then back (no point moves):
+    // the ids and scope the drag found are looked for again (#253's frames that don't).
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        let line = curves(ed)[2];
+        let mut layer = drift_core::Layer::new("Aside");
+        match k {
+            3 => {
+                layer.visible = false;
+                let l = ed.doc.add_layer(layer);
+                ed.doc.set_entity_layer(line, l).unwrap();
+            }
+            5 => {
+                layer.locked = true;
+                let l = ed.doc.add_layer(layer);
+                ed.doc.set_entity_layer(line, l).unwrap();
+            }
+            8 => ed
+                .doc
+                .set_entity_layer(line, drift_core::LayerId::DEFAULT)
+                .unwrap(),
+            _ => {}
+        }
+    });
+    // A relation added between frames that joins a curve the drag didn't reach to one it
+    // moves (no entity changes): its scope grows, as looking finds.
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        if k == 4 {
+            let moved = curves(ed)[0];
+            let far = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
+                .map(|(id, _)| id)
+                .last()
+                .unwrap();
+            ed.doc
+                .add_constraint(Constraint::Parallel { a: moved, b: far })
+                .unwrap();
+        }
+    });
+    // A curve the drag doesn't move deleted between frames.
+    goes_on_as_looking(&free_drawing, &curves, &|ed, k| {
+        if k == 4 {
+            let last = ed
+                .doc
+                .iter()
+                .filter(|(_, e)| !e.kind.is_point())
+                .map(|(id, _)| id)
+                .last()
+                .unwrap();
+            ed.doc.delete([last]);
+        }
+    });
 }
 
 #[test]
@@ -978,5 +1031,151 @@ fn a_move_with_anything_else_changed_during_it_goes_the_long_way() {
                 &format!("{what}, {when:?}"),
             );
         }
+    }
+}
+
+/// Where the index differs from a fresh build of the drawing, if anywhere: searches over a
+/// grid of boxes, and every shape.
+fn index_off(ed: &Editor) -> Option<String> {
+    let fresh = drift_geom::SceneIndex::build(&ed.doc);
+    let sorted = |i: &drift_geom::SceneIndex, b: drift_core::Bounds| {
+        let mut ids: Vec<EntityId> = i.query(b).collect();
+        ids.sort_unstable();
+        ids
+    };
+    for x in -6..20 {
+        for y in -6..20 {
+            let min = v(x as f64 * 10.0, y as f64 * 10.0);
+            let b = drift_core::Bounds {
+                min,
+                max: min + v(9.0, 9.0),
+            };
+            let (got, want) = (sorted(&ed.index, b), sorted(&fresh, b));
+            if got != want {
+                return Some(format!("box at {min}: {got:?}, fresh {want:?}"));
+            }
+        }
+    }
+    (ed.doc.iter())
+        .find(|(id, _)| ed.index.shape(*id) != fresh.shape(*id))
+        .map(|(id, _)| format!("shape of {id:?}"))
+}
+
+/// Whole moves with the drawing changed between frames (layers, points, deletes, lines
+/// re-pointed), two in a row in one transaction, committed or rolled back: after each frame
+/// the index finds what a fresh build finds (#739's review: the ids carried before a second
+/// move's were left at their old places).
+#[test]
+fn whole_moves_with_changes_between_frames_keep_the_index_exact() {
+    for seed in 0..120u64 {
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut r = move |n: usize| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 20) as usize % n
+        };
+        let mut ed = free_drawing();
+        let all: Vec<EntityId> = (ed.doc.iter())
+            .filter(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id)
+            .collect();
+        let mut log = String::new();
+        for tx in 0..2 {
+            let ids: Vec<EntityId> = all.iter().copied().filter(|_| r(2) == 0).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let d = dragged(&ed, &ids);
+            ed.doc.begin();
+            for k in 0..10 {
+                let pick = all[r(all.len())];
+                match r(10) {
+                    0 => {
+                        let visible = r(2) == 0;
+                        let layer = ed.doc.add_layer(drift_core::Layer {
+                            visible,
+                            ..drift_core::Layer::new("L")
+                        });
+                        let _ = ed.doc.set_entity_layer(pick, layer);
+                        log += &format!("{k}: {pick:?} on a layer, shown {visible}; ");
+                    }
+                    1 => {
+                        let _ = ed.doc.set_entity_layer(pick, drift_core::LayerId::DEFAULT);
+                        log += &format!("{k}: {pick:?} on the default layer; ");
+                    }
+                    2 => {
+                        if let Some(p) = ed.doc.defining_points([pick]).into_iter().next() {
+                            let at = ed.doc.point(p).unwrap();
+                            let _ = ed.doc.set_point(p, at + v(3.0, 1.0));
+                            log += &format!("{k}: {p:?} moved; ");
+                        }
+                    }
+                    3 => {
+                        ed.doc.delete([pick]);
+                        log += &format!("{k}: {pick:?} deleted; ");
+                    }
+                    4 => {
+                        let other = all[r(all.len())];
+                        if let (
+                            Some(EntityKind::Line { a, .. }),
+                            Some(EntityKind::Line { b, .. }),
+                        ) = (
+                            ed.doc.get(pick).map(|e| e.kind),
+                            ed.doc.get(other).map(|e| e.kind),
+                        ) {
+                            let _ = ed.doc.set_entity_kind(pick, EntityKind::Line { a, b });
+                            log += &format!("{k}: {pick:?} re-pointed; ");
+                        }
+                    }
+                    _ => {}
+                }
+                ed.sync();
+                let delta = v(r(100) as f64 * 0.13 - 6.0, r(100) as f64 * 0.11 - 5.0);
+                ed.drag(&ids, delta, &d);
+                ed.sync();
+                if let Some(off) = index_off(&ed) {
+                    panic!("seed {seed}, move {tx}, frame {k} [{log}]: {off}");
+                }
+            }
+            if r(2) == 0 {
+                ed.doc.rollback();
+                ed.sync();
+            } else {
+                ed.commit("Move");
+            }
+            if let Some(off) = index_off(&ed) {
+                panic!("seed {seed}, after move {tx} [{log}]: {off}");
+            }
+        }
+    }
+}
+
+/// An arc made mid-drag on points the drag moves whole: the frames after it normalize it as
+/// `normalize_arcs_using` would (debug builds check each frame's write against that). (Not
+/// the index: the arc isn't among the ids the drag refreshes, on main too.)
+#[test]
+fn an_arc_made_mid_drag_on_its_points_is_normalized() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let p = [v(0.0, 0.0), v(10.0, 0.0), v(0.0, 10.0)].map(|p| ed.doc.add_point(p));
+    let lines = [
+        ed.doc.add_line(p[0], p[1]).unwrap(),
+        ed.doc.add_line(p[0], p[2]).unwrap(),
+    ];
+    ed.commit("Setup");
+    ed.doc.begin();
+    let d = dragged(&ed, &lines);
+    assert!(ed.drag(&lines, v(1.0, 2.0), &d));
+    let arc = ed.doc.add_arc(p[0], p[1], p[2]).unwrap();
+    ed.sync();
+    for _ in 0..3 {
+        assert!(ed.drag(&lines, v(0.37, 0.113), &d));
+        let mut normalized = ed.doc.clone();
+        normalized.normalize_arcs(&[arc]);
+        assert!(
+            normalized == ed.doc,
+            "the arc left as normalizing leaves it"
+        );
     }
 }

@@ -1201,3 +1201,103 @@ mod text_height {
         assert_eq!(doc.text(id).unwrap().height, 6.0);
     }
 }
+
+/// [`Document::move_points`] (a drag's whole move, #253) leaves the document, its revision,
+/// its change log and the step committed as [`Document::set_point`] one point at a time
+/// does: in a fresh transaction, in one reopened on the step before, and outside one, with
+/// points already in place, ids that aren't points and places that aren't finite.
+#[cfg(test)]
+mod move_points {
+    use super::*;
+
+    fn v(x: f64, y: f64) -> DVec2 {
+        DVec2::new(x, y)
+    }
+
+    fn one_by_one(doc: &mut Document, points: &[(EntityId, DVec2)], offset: DVec2) {
+        for &(id, p) in points {
+            let at = p + offset;
+            if doc.point(id).ok() != Some(at) {
+                let _ = doc.set_point(id, at);
+            }
+        }
+    }
+
+    /// Both ways from the same document, compared.
+    fn same(doc: &Document, points: &[(EntityId, DVec2)], offset: DVec2, what: &str) {
+        let (mut a, mut b) = (doc.clone(), doc.clone());
+        let (from_a, from_b) = (a.revision(), b.revision());
+        one_by_one(&mut a, points, offset);
+        b.move_points(points, offset);
+        assert!(a == b, "{what}: the drawing");
+        assert_eq!(a.revision(), b.revision(), "{what}: revision");
+        assert_eq!(
+            a.geometry() == doc.geometry(),
+            b.geometry() == doc.geometry(),
+            "{what}"
+        );
+        let changes = |d: &Document, from| d.changes_since(d.lineage(), from).map(|c| c.entities);
+        assert_eq!(changes(&a, from_a), changes(&b, from_b), "{what}: changes");
+        if a.in_transaction() {
+            assert_eq!(a.commit("Move"), b.commit("Move"), "{what}: the step");
+        }
+    }
+
+    #[test]
+    fn move_points_is_set_point_one_by_one() {
+        let mut doc = Document::new();
+        let p: Vec<EntityId> = (0..12)
+            .map(|i| doc.add_point(v(i as f64 * 3.0, (i % 4) as f64)))
+            .collect();
+        let line = doc.add_line(p[0], p[1]).unwrap();
+        let c = doc.add_point(v(50.0, 50.0));
+        let s = doc.add_point(v(60.0, 50.0));
+        let e = doc.add_point(v(50.0, 60.0));
+        doc.add_arc(c, s, e).unwrap();
+        let circle = doc.add_circle(p[5], 2.0).unwrap();
+        let at = |doc: &Document, ids: &[EntityId]| -> Vec<(EntityId, DVec2)> {
+            ids.iter()
+                .map(|&id| (id, doc.point(id).unwrap_or(DVec2::ZERO)))
+                .collect()
+        };
+        // Points in no id order, one twice, a line and a circle (not points), an id that
+        // isn't there; one point already where it goes.
+        let mut ids = vec![
+            p[7],
+            p[2],
+            c,
+            s,
+            e,
+            p[2],
+            p[0],
+            line,
+            circle,
+            EntityId(9_999),
+        ];
+        ids.extend(p[8..].iter().copied());
+        let mut points = at(&doc, &ids);
+        let offset = v(1.5, -2.25);
+        points[1].1 = doc.point(p[2]).unwrap() - offset;
+        same(&doc, &points, offset, "outside a transaction");
+        same(&doc, &points, DVec2::ZERO, "no offset");
+        let mut nan = points.clone();
+        nan[0].1 = v(f64::NAN, 0.0);
+        same(&doc, &nan, offset, "a place not finite");
+
+        doc.begin();
+        same(&doc, &points, offset, "a fresh transaction");
+        // Frames of a drag: the same points again, further each time.
+        let mut frames = doc.clone();
+        for k in 1..4 {
+            same(&frames, &points, offset * k as f64, &format!("frame {k}"));
+            frames.move_points(&points, offset * k as f64);
+        }
+        same(&frames, &points, offset, "back to the first frame");
+
+        // Reopened on a step that moved some of them: those touched again, and new ones.
+        one_by_one(&mut doc, &points[..4], v(9.0, 9.0));
+        let step = doc.commit("Earlier");
+        doc.reopen(step);
+        same(&doc, &points, offset, "reopened");
+    }
+}

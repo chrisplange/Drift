@@ -69,7 +69,7 @@ and **Explode walls** are in the **Build** menu; **Walls from curves** and
 
 | Tool | Key | What it does |
 |---|---|---|
-| **Move** | G | Moves what is picked (dimmed with nothing picked). From the palette it starts where the pointer last was on the canvas; X / Y lock an axis, type dX Tab dY, B picks the base point. Dragging the selection with the mouse shows how far it has moved and takes a typed distance towards the pointer (or along a locked axis). |
+| **Move** | G | Moves what is picked (dimmed with nothing picked). From the palette it starts where the pointer last was on the canvas; X / Y lock an axis, type dX Tab dY, B picks the base point. Rest on a straight line and X goes along it, Y square to it (again: the global axis). Dragging the selection with the mouse shows how far it has moved and takes a typed distance towards the pointer (or along a locked axis). |
 | **Rotate** | R with a selection | Turns what is picked: type an angle, B picks the pivot, R again rotates by reference. |
 | **Trim** | T | Click a piece to remove it, up to the curves that cut it; or drag across pieces to trim several. |
 | **Extend** | E | Click near the end of a line or arc to lengthen it to the next curve. |

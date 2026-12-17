@@ -39,6 +39,9 @@ mod fillet_drag_tests;
 #[cfg(test)]
 mod lasso_tests;
 mod line;
+mod local_axes;
+#[cfg(test)]
+mod local_axes_tests;
 mod measure;
 #[cfg(test)]
 mod mirror_tests;
@@ -108,6 +111,7 @@ pub use self::{
     tangent_arc::{ArcMode, TangentArcTool},
     three_point_arc::ThreePointArcTool,
 };
+pub use local_axes::{CoordinateBase, GLOBAL};
 
 pub(crate) use self::picking::Pick;
 
@@ -704,6 +708,28 @@ pub trait Tool {
     /// The active axis lock and the point the locked segment runs from, for the overlay.
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
         None
+    }
+
+    /// The directions X and Y go in: the global ones, or along a line rested on during a move and
+    /// square to it.
+    fn axis_dirs(&self) -> [DVec2; 2] {
+        local_axes::GLOBAL
+    }
+
+    /// The directions X and Y follow in the moves to come, when no line is rested on (the
+    /// coordinate base's); none: the global ones.
+    fn set_base_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
+
+    /// Where the axes of a line rested on are drawn, while X and Y follow it, locked or not: at
+    /// the base point, where it has been moved to. (The coordinate base's stay on it.)
+    fn local_axes(&self) -> Option<DVec2> {
+        None
+    }
+
+    /// What is being moved, turned or scaled, as it was when that began (nothing while it is
+    /// there still).
+    fn began_at(&self) -> &[Shape] {
+        &[]
     }
 
     /// Labels of the values the user can type right now (at most two), e.g. length and angle.

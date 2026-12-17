@@ -1838,6 +1838,12 @@ impl DriftApp {
         // With the select tool, right-click opens a menu for what's under the pointer (picking
         // it first, as in Illustrator) or for the view.
         let menu_tool = self.tool.kind() == ToolKind::Select && !self.tool.is_busy();
+        // Shift+right-click sets the coordinate base there (Blender's places its 3D cursor).
+        let (shift, now) = response.ctx.input(|i| (i.modifiers.shift_only(), i.time));
+        if menu_tool && self.shift_click_base && shift && response.secondary_clicked() {
+            self.set_base_at_pointer(now);
+            return;
+        }
         if menu_tool
             && response.secondary_clicked()
             && let Some(h) = self.drawing.editor.hovered
@@ -1914,9 +1920,24 @@ impl DriftApp {
         if let Some(guide) = pointer.and_then(|p| p.guide) {
             sources.used(guide.from);
         }
-        if let Some(left) =
-            sources.rest(pointer.as_ref(), &self.drawing.editor, ui.input(|i| i.time))
-        {
+        let ed = &self.drawing.editor;
+        let moving = self.tool.kind() == ToolKind::Select && self.tool.is_busy();
+        sources.keep_lines(moving);
+        let points = (sources.iter().count(), sources.iter().last().copied());
+        let lines = sources.lines().last().copied();
+        let left = sources.rest(pointer.as_ref(), ed, ui.input(|i| i.time));
+        // Moving: a line's middle gives its direction too.
+        // (Not when one is dropped, and an older one is the last again.)
+        let added =
+            sources.iter().count() >= points.0 && sources.iter().last().copied() != points.1;
+        if moving && added {
+            sources.add_line_of_middle(ed);
+        }
+        // What X and Y follow changed: shown at once, not when the pointer next moves.
+        if sources.lines().last().copied() != lines {
+            ui.ctx().request_repaint();
+        }
+        if let Some(left) = left {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
@@ -2592,21 +2613,17 @@ impl DriftApp {
         if let Some(at) = ed.hovered_midpoint.and_then(midpoint_at) {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
         }
+        // Preferences → Editing → Show where a move, rotate or scale began.
+        if self.show_began {
+            let faint = egui::Stroke::new(1.2, colors.selected.gamma_multiply(0.45));
+            for shape in self.tool.began_at() {
+                crate::parameters::paint_shape(painter, map, shape, faint);
+            }
+        }
         // An axis lock: a full-width line through the segment's start, red for X, green for Y.
         if let Some((through, axis)) = self.tool.axis_lock() {
-            let at = map.to_screen(through);
-            let r = map.rect;
-            let (ends, color) = match axis {
-                Axis::X => (
-                    [egui::pos2(r.left(), at.y), egui::pos2(r.right(), at.y)],
-                    egui::Color32::from_rgb(0xe8, 0x4a, 0x5f),
-                ),
-                Axis::Y => (
-                    [egui::pos2(at.x, r.top()), egui::pos2(at.x, r.bottom())],
-                    egui::Color32::from_rgb(0x7c, 0xc4, 0x4e),
-                ),
-            };
-            painter.line_segment(ends, egui::Stroke::new(1.5, color.gamma_multiply(0.85)));
+            let slot = usize::from(axis == Axis::Y);
+            overlay::axis_line(painter, map, through, self.tool.axis_dirs()[slot], slot);
         }
         // The points guides start from.
         if self.tool.wants_snap() {
@@ -2661,6 +2678,25 @@ impl DriftApp {
                 };
                 paint(painter, at + egui::vec2(-14.0, -16.0), kind, &colors);
             }
+        }
+        // With a line rested on while moving: which way X and Y go, the locked one lit. Over
+        // the lit line and the guides, which run the same way from the same place.
+        if let Some(at) = self.tool.local_axes() {
+            let locked = self.tool.axis_lock().map(|(_, axis)| axis);
+            overlay::local_axes(painter, map, at, self.tool.axis_dirs(), Ok(locked));
+        }
+        // The coordinate base's stay on what was picked for it, dim while X and Y don't follow
+        // it: with a drawing tool in hand, or a move along a line rested on or a global axis.
+        if let Some(base) = self.drawing.coordinate_base
+            && let (Some(at), Some(dirs)) = (base.at(ed), base.axes(ed))
+        {
+            let lock = self.tool.axis_lock().map(|(_, axis)| axis);
+            let global = lock.is_some() && self.tool.axis_dirs() == drift_edit::tools::GLOBAL;
+            let followed =
+                self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none() && !global;
+            let look = if followed { Ok(lock) } else { Err(()) };
+            overlay::local_axes(painter, map, at, dirs, look);
+            overlay::base_centre(painter, map, at, dark, followed);
         }
     }
 

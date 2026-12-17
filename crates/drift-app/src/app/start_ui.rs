@@ -911,6 +911,14 @@ impl DriftApp {
                  (snaps apply to both). Nothing moves until the base point is picked; Esc \
                  cancels. Off: G grabs from where the pointer is",
             );
+        crate::theme::checkbox(
+            ui,
+            &mut self.show_began,
+            "Show where a move, rotate or scale began",
+        )
+        .on_hover_text(
+            "A faint outline of the picked geometry stays where it started until you place it",
+        );
         theme::section(ui, "Selection");
         crate::theme::checkbox(
             ui,
@@ -969,6 +977,16 @@ impl DriftApp {
             egui::RichText::new("The middle mouse button drags the view either way.")
                 .small()
                 .weak(),
+        );
+        crate::theme::checkbox(
+            ui,
+            &mut self.shift_click_base,
+            "Shift+right-click sets the coordinate base",
+        )
+        .on_hover_text(
+            "With the Select tool, Shift+right-click a straight line, a wall or a block copy and \
+             moves follow it; on empty canvas it clears the base. Off: it opens the menu, as a \
+             right-click does",
         );
     }
 

@@ -7,7 +7,7 @@ sheets with a title block and out as PDF, SVG or DXF.
 
 It runs on Windows and macOS, and in a browser.
 
-This guide is for **0.1.0-beta.2.0**. It is written for architects, designers and engineers
+This guide is for **0.1.0-beta.2.0.1**. It is written for architects, designers and engineers
 who already know a CAD or drawing program (Revit, AutoCAD, SolidWorks, Illustrator,
 Affinity) but have never used Drift.
 

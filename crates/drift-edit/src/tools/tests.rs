@@ -10296,7 +10296,7 @@ fn a_dragged_end_keeps_its_lines_direction_until_pulled_off_it() {
 }
 
 #[test]
-fn a_kept_direction_gives_way_to_points_and_stops_where_it_meets_things() {
+fn a_coordinate_base_gives_way_to_points_and_stops_where_it_meets_things() {
     let (mut ed, mut tool, _) = end_dragged(&[
         (v(60.0, 20.3), v(60.0, 45.0)),
         (v(90.0, -50.0), v(90.0, 80.0)),
@@ -10325,7 +10325,7 @@ fn a_kept_direction_gives_way_to_points_and_stops_where_it_meets_things() {
 
 /// Along it, the end stops level with an edge nearby.
 #[test]
-fn a_kept_direction_stops_in_line_with_an_object() {
+fn a_coordinate_base_stops_in_line_with_an_object() {
     let (mut ed, mut tool, end) = end_dragged(&[(v(60.0, 18.0), v(70.0, 18.0))]);
     let p = around(&ed, &mut tool, v(54.2, 18.1), None);
     assert!(p.objects[1].is_some() && p.along.is_some());

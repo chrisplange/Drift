@@ -2,6 +2,7 @@
 //! selection box and cursor labels. Geometry itself is always drawn by the GPU renderer.
 
 use drift_core::{Bounds, DVec2};
+use drift_edit::tools::Axis;
 use drift_geom::{Snap, SnapKind};
 use drift_render::Camera;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
@@ -346,6 +347,79 @@ pub fn source_marker(painter: &egui::Painter, map: &ScreenMap, at: DVec2, color:
     for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
         painter.line_segment([c - arm, c + arm], Stroke::new(1.5, color));
     }
+}
+
+/// X's colour, and Y's.
+const AXES: [Color32; 2] = [
+    Color32::from_rgb(0xe8, 0x4a, 0x5f),
+    Color32::from_rgb(0x7c, 0xc4, 0x4e),
+];
+
+/// A locked axis (0: X, 1: Y) through `at`, going `dir`: a line across the whole canvas.
+pub fn axis_line(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dir: DVec2, slot: usize) {
+    // (From the place on it nearest the canvas's middle, however far off `at` is.)
+    let middle = map.to_world(map.rect.center());
+    let near = map.to_screen(at + dir * (middle - at).dot(dir));
+    let reach = vec2(dir.x as f32, -dir.y as f32) * map.rect.size().length();
+    let stroke = Stroke::new(1.5, AXES[slot].gamma_multiply(0.85));
+    painter.line_segment([near - reach, near + reach], stroke);
+}
+
+/// The length of the axes drawn at a move's base point (points).
+const LOCAL_AXIS: f32 = 40.0;
+
+/// A line's axes at `at`, where X and Y go: a short arm each way a positive distance goes, with
+/// its letter. `look` is the one locked, if any, the other then dim; or, both dim, that nothing
+/// follows them now.
+pub fn local_axes(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    at: DVec2,
+    dirs: [DVec2; 2],
+    look: Result<Option<Axis>, ()>,
+) {
+    let locked = look.ok().flatten();
+    let c = map.to_screen(at);
+    for (slot, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+        let (dir, name) = (dirs[slot], ["X", "Y"][slot]);
+        let lit = look.is_ok_and(|locked| locked.is_none_or(|l| l == axis));
+        let color = AXES[slot].gamma_multiply(if lit { 1.0 } else { 0.35 });
+        let width = if locked == Some(axis) { 3.0 } else { 2.0 };
+        let way = vec2(dir.x as f32, -dir.y as f32);
+        // (Clear of the base point's ring.)
+        let ends = [c + way * 8.0, c + way * LOCAL_AXIS];
+        painter.line_segment(ends, Stroke::new(width, color));
+        // An arrowhead: along a locked axis's own line, it alone says which way is positive.
+        let side = way.rot90();
+        let (tip, back) = (c + way * (LOCAL_AXIS + 8.0), c + way * (LOCAL_AXIS - 3.0));
+        let head = vec![tip, back + side * 5.0, back - side * 5.0];
+        painter.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
+        // Its letter: past the arrow, or beside it, off a locked axis's line.
+        let letter = if locked == Some(axis) {
+            c + way * LOCAL_AXIS - side * 13.0
+        } else {
+            tip + way * 8.0
+        };
+        painter.text(
+            letter,
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(12.0),
+            color,
+        );
+    }
+}
+
+/// The coordinate base's very point, where its axes meet: a ring with a dot in it, clear of the
+/// line or the block it is on. `lit`: moves follow it now.
+pub fn base_centre(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dark: bool, lit: bool) {
+    let c = map.to_screen(at);
+    let ink = Color32::from_gray(if dark { 0xff } else { 0x18 });
+    let ink = ink.gamma_multiply(if lit { 1.0 } else { 0.45 });
+    let ground = crate::theme::canvas(dark);
+    painter.circle(c, 7.0, ground, Stroke::new(4.0, ground));
+    painter.circle_stroke(c, 7.0, Stroke::new(1.5, ink));
+    painter.circle_filled(c, 2.5, ink);
 }
 
 /// A line smart guides extend: lit along its length.

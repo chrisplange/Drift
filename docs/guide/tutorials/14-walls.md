@@ -156,8 +156,11 @@ to type a new one.
 
 Dragging a picked wall's centreline points moves its corners (and the walls joined there).
 Drag a free end into another wall and it joins as you go; drag it out and it lets go.
-Fillet a centreline corner to round the wall. Trim, Extend, Split, Fillet and Chamfer refuse a
-wall's faces: work on its centreline, or Explode it.
+Trim, Extend and Split work on a wall's faces: click a face and the wall is cut or extended
+there, centreline and both faces together. A door stays where it is, or goes with the piece
+trimmed away; a split through a door is refused. Fillet and Chamfer take a wall's corner, inner
+or outer, and round or cut the whole wall there. They refuse a wall's free end and a corner
+between two separate walls, and say why.
 
 Copy and Paste, Shift+D, Mirror and the arrays copy a wall with its room's floor fill. A
 mirrored wall is justified to its other face, so its faces mirror truly.

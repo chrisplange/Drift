@@ -878,7 +878,10 @@ impl Editor {
             }
             let mut pieces_made = vec![id];
             let mut made = made.into_iter();
-            let (curves, closed, ends) = made.next().expect("a piece");
+            // (One for each piece, and there are pieces: checked above.)
+            let Some((curves, closed, ends)) = made.next() else {
+                continue;
+            };
             let new_path = Path { curves, closed };
             if self.doc.path(wall.centre) != Some(&new_path) {
                 let _ = self.doc.set_path(wall.centre, new_path);
@@ -2104,8 +2107,7 @@ fn runs_in_order(
                 runs[0].closed = true;
                 runs[0].points.pop();
             }
-        } else if joins {
-            let mut last = runs.pop().expect("more than one");
+        } else if joins && let Some(mut last) = runs.pop() {
             let first = runs.remove(0);
             last.curves.extend(first.curves);
             last.points.extend(first.points.into_iter().skip(1));
@@ -2144,14 +2146,13 @@ pub(crate) fn chains(
                     closed = true;
                     break;
                 }
-                let next = left
-                    .iter()
-                    .position(|c| ends(*c).is_some_and(|e| e.contains(&at)));
-                let Some(i) = next else {
+                let next = left.iter().enumerate().find_map(|(i, c)| {
+                    ends(*c).filter(|e| e.contains(&at)).map(|found| (i, found))
+                });
+                let Some((i, [s, e])) = next else {
                     break;
                 };
                 let c = left.remove(i);
-                let [s, e] = ends(c).expect("has ends");
                 if forward {
                     chain.push(c);
                 } else {
@@ -2249,13 +2250,15 @@ pub(crate) fn wall_parts(
         } else {
             0
         };
-        let mut runs: Vec<Vec<(usize, EntityId)>> = vec![Vec::new()];
+        let mut runs: Vec<Vec<(usize, EntityId)>> = Vec::new();
+        let mut run: Vec<(usize, EntityId)> = Vec::new();
         for k in (0..n).map(|i| (from + i) % n) {
             match copied[k] {
-                Some(c) => runs.last_mut().expect("never empty").push((k, c)),
-                None => runs.push(Vec::new()),
+                Some(c) => run.push((k, c)),
+                None => runs.push(std::mem::take(&mut run)),
             }
         }
+        runs.push(run);
         for run in runs {
             let (Some(first), Some(last)) = (run.first(), run.last()) else {
                 continue;

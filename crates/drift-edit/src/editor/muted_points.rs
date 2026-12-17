@@ -189,7 +189,7 @@ mod tests {
     fn centre_of(ed: &Editor, arc: EntityId) -> EntityId {
         match ed.doc.get(arc).unwrap().kind {
             EntityKind::Arc { center, .. } => center,
-            _ => unreachable!(),
+            _ => panic!("not an arc"),
         }
     }
 

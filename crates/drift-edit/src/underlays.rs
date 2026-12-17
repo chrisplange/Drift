@@ -991,7 +991,7 @@ mod tests {
             .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
             .expect("a line");
         let EntityKind::Line { a, b } = line.kind else {
-            unreachable!()
+            panic!("not a line")
         };
         assert_eq!(ed.doc.point(a).unwrap(), v(0.0, 0.0));
         assert_eq!(ed.doc.point(b).unwrap(), v(100.0, 50.0));

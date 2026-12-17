@@ -1,6 +1,7 @@
 //! Looking at the drawing: what's in it, its constraints, and measurements.
 
 use drift_core::{Constraint, ConstraintId, DVec2, Document, EntityId, EntityKind, Kind};
+use drift_edit::measure::{self, Measurement};
 use serde_json::{Map, Value, json};
 
 use super::args::{self, num, pt};
@@ -437,14 +438,20 @@ pub(super) fn measure(s: &mut Session, a: &Value) -> Res {
     // The area of the closed region around a point.
     if let Some(p) = args::opt_vec2(a, "inside")? {
         let regions = s.editor.regions();
-        let r = drift_geom::regions::region_at(&regions, p)
-            .ok_or("no closed area there")?
-            .clone();
+        let Some(Measurement::Area {
+            area,
+            perimeter,
+            centroid,
+            ..
+        }) = measure::area_at(&regions, p)
+        else {
+            return Err("no closed area there".into());
+        };
         let units = s.editor.doc.units();
         return Ok(json!({
-            "area_mm2": num(r.area), "area_m2": num(r.area / 1e6),
-            "area": units.format_area(r.area),
-            "perimeter": num(r.perimeter), "centroid": pt(r.centroid),
+            "area_mm2": num(area), "area_m2": num(area / 1e6),
+            "area": units.format_area(area),
+            "perimeter": num(perimeter), "centroid": pt(centroid),
         }));
     }
     let first = target(doc, a.get("a").ok_or("`a` is required")?)?;
@@ -465,27 +472,28 @@ pub(super) fn measure(s: &mut Session, a: &Value) -> Res {
             }
             v
         }
-        (Target::At(p), Some(Target::At(q))) => json!({
-            "distance": length(p.distance(q)),
-            "dx": length(q.x - p.x), "dy": length(q.y - p.y),
-        }),
+        (Target::At(p), Some(Target::At(q))) => {
+            let m = Measurement::Points { from: p, to: q };
+            let (distance, d) = (m.distance(), m.delta());
+            let (Some(distance), Some(d)) = (distance, d) else {
+                return Err("can't measure between those points".into());
+            };
+            json!({
+                "distance": length(distance),
+                "dx": length(d.x), "dy": length(d.y),
+            })
+        }
         (Target::At(p), Some(Target::Curve(c))) | (Target::Curve(c), Some(Target::At(p))) => {
-            match line_of(c) {
-                Some((u, w)) => {
-                    let d = (w - u).normalize_or_zero();
-                    json!({ "distance_to_line": length((p - u).perp_dot(d).abs()) })
+            match measure::to_curve(doc, p, c) {
+                Some(Measurement::ToLine { distance, .. }) => {
+                    json!({ "distance_to_line": length(distance) })
                 }
-                None => {
-                    let r = drift_solver::radius_of(doc, c)
-                        .ok_or("measure to a line, circle or arc")?;
-                    let center = match doc.get(c).map(|e| e.kind) {
-                        Some(
-                            EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. },
-                        ) => doc.point(center).unwrap_or_default(),
-                        _ => return Err("measure to a line, circle or arc".into()),
-                    };
-                    json!({ "distance_to_circle": length((p.distance(center) - r).abs()), "distance_to_center": length(p.distance(center)) })
+                Some(m @ Measurement::ToCircle { from, center, .. }) => {
+                    let to_circle = m.distance().ok_or("can't measure to that circle")?;
+                    json!({ "distance_to_circle": length(to_circle), "distance_to_center": length(from.distance(center)) })
                 }
+                _ if line_of(c).is_some() => return Err("that line has no length".into()),
+                _ => return Err("measure to a line, circle or arc".into()),
             }
         }
         (Target::Curve(x), Some(Target::Curve(y))) => match (line_of(x), line_of(y)) {

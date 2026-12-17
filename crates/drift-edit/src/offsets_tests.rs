@@ -155,7 +155,7 @@ fn the_offset_follows_its_source_and_adds_no_freedom() {
                 b
             }
         }
-        _ => unreachable!(),
+        _ => panic!("not a line"),
     };
     let (p0, p1) = (corner(&ed, ids[0], true), corner(&ed, ids[0], false));
     let p3 = corner(&ed, ids[3], true);
@@ -209,7 +209,7 @@ fn the_offset_follows_its_source_and_adds_no_freedom() {
     let right =
         ed.doc.offset(x).unwrap().made.curves[&drift_core::PieceKey::Of { of: ids[1], n: 0 }];
     let Some(Shape::Line { a, .. }) = ed.doc.shape(right) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert!((a.x - 103.0).abs() < 1e-7, "{a}");
     // One undo step puts both back.
@@ -255,7 +255,7 @@ fn dragging_a_source_corner_moves_the_pieces_as_it_goes() {
     let mut ed = related();
     let (ids, x) = rectangle_offset(&mut ed);
     let EntityKind::Line { b, .. } = ed.doc.get(ids[0]).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let bottom =
         ed.doc.offset(x).unwrap().made.curves[&drift_core::PieceKey::Of { of: ids[0], n: 0 }];
@@ -263,7 +263,7 @@ fn dragging_a_source_corner_moves_the_pieces_as_it_goes() {
     let dragged: Vec<Param> = Param::point(b).into_iter().collect();
     assert!(ed.drag(&[b], v(10.0, 0.0), &dragged));
     let Some(Shape::Line { b: end, .. }) = ed.doc.shape(bottom) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert!(end.x > 50.0, "the piece followed mid-drag: {end}");
     ed.doc.rollback();
@@ -311,13 +311,13 @@ fn detach_leaves_plain_curves_with_their_look() {
     assert_eq!(ed.selection, made.iter().copied().collect::<BTreeSet<_>>());
     // They no longer follow.
     let EntityKind::Line { b, .. } = ed.doc.get(ids[0]).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     ed.doc.begin();
     ed.doc.set_point(b, v(50.0, 0.0)).unwrap();
     ed.commit("Move");
     let Some(Shape::Line { b: end, .. }) = ed.doc.shape(made[0]) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert!(end.x <= 42.0 + 1e-9, "{end}");
     assert!(ed.undo() && ed.undo());
@@ -347,7 +347,7 @@ fn copies_keep_the_offset_when_the_source_comes_too_else_plain_curves() {
         .unwrap()
         .kind
     else {
-        unreachable!()
+        panic!("not a line")
     };
     ed.doc.begin();
     ed.doc.set_point(b, v(70.0, 0.0)).unwrap();
@@ -388,7 +388,7 @@ fn copies_keep_the_offset_when_the_source_comes_too_else_plain_curves() {
     // Outward still: its pieces lie outside the mirrored plate (x from 60 to 100).
     for c in pieces(&ed, image) {
         let Some(Shape::Line { a, b }) = ed.doc.shape(c) else {
-            unreachable!()
+            panic!("not a line")
         };
         let m = (a + b) * 0.5;
         assert!(m.x < 60.0 || m.x > 100.0 || m.y < 0.0 || m.y > 30.0, "{m}");
@@ -407,7 +407,7 @@ fn the_guards_refuse_edits_of_the_pieces_and_name_detach() {
     };
     assert!(says_detach(ed.trim_at(piece, v(20.0, -2.0))));
     let EntityKind::Line { a, .. } = ed.doc.get(piece).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     assert!(says_detach(ed.fillet(a, 1.0).map(|_| ())));
     assert!(says_detach(
@@ -529,7 +529,7 @@ fn a_family_of_hidden_dimensions_from_before_247_still_moves_as_one() {
     );
     let point_of = |ed: &Editor, line: EntityId| match ed.doc.get(line).unwrap().kind {
         EntityKind::Line { a, .. } => a,
-        _ => unreachable!(),
+        _ => panic!("not a line"),
     };
     ed.doc.begin();
     let mut dims = Vec::new();

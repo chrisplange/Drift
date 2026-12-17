@@ -490,7 +490,7 @@ mod tests {
             for (t, now) in [(0.4, V(40.0, 0.0)), (0.95, V(90.0, 0.0))] {
                 let (mut ed, l, tips) = noted(corner, t);
                 let drift_core::EntityKind::Line { b: p, .. } = ed.doc.get(l).unwrap().kind else {
-                    unreachable!("a line");
+                    panic!("not a line");
                 };
                 if chamfer {
                     ed.chamfer(p, 10.0, 10.0).unwrap();
@@ -518,10 +518,10 @@ mod tests {
         };
         let (mut ed, l, tips) = noted(corner, 0.4);
         let drift_core::EntityKind::Line { b: p, .. } = ed.doc.get(l).unwrap().kind else {
-            unreachable!("a line");
+            panic!("not a line");
         };
         let TipOf::Note(note, _) = tips[0] else {
-            unreachable!("a model note");
+            panic!("not a model note");
         };
         let text = |ed: &Editor| match ed.doc.annotation(note) {
             Some(Annotation::Note { at, leaders, .. }) => {

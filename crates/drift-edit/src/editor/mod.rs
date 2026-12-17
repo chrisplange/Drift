@@ -12,6 +12,15 @@ use drift_core::{
 use drift_geom::{PointRole, SceneIndex, Snap};
 use drift_solver::{Definition, Param, SolveOptions, SolveReport};
 
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    reason = "solver-tier files: their sites are fixed in their own solver PR (#442)"
+)]
 mod drag;
 use drag::DragSession;
 #[cfg(test)]
@@ -26,6 +35,15 @@ mod filter;
 #[cfg(test)]
 mod hidden_points_tests;
 mod items;
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    reason = "solver-tier files: their sites are fixed in their own solver PR (#442)"
+)]
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;

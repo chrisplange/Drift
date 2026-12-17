@@ -72,20 +72,24 @@ impl Editor {
         }
     }
 
-    /// Run `f` in a transaction and finish it as a parameter edit.
-    pub(super) fn parameter_edit(
+    /// Run `f` in a transaction and finish it as a parameter edit; what `f` gave back.
+    pub(super) fn parameter_edit<T>(
         &mut self,
         label: &str,
-        f: impl FnOnce(&mut Document) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+        f: impl FnOnce(&mut Document) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         self.doc.begin();
-        if let Err(e) = f(&mut self.doc) {
-            self.doc.rollback();
-            self.sync();
-            return Err(e);
-        }
-        self.finish_parameter_edit(label, &degenerate_before)
+        let made = match f(&mut self.doc) {
+            Ok(made) => made,
+            Err(e) => {
+                self.doc.rollback();
+                self.sync();
+                return Err(e);
+            }
+        };
+        self.finish_parameter_edit(label, &degenerate_before)?;
+        Ok(made)
     }
 
     /// Add a variable from typed text (bare numbers in the document's unit).
@@ -96,19 +100,14 @@ impl Editor {
         kind: Kind,
     ) -> Result<VariableId, EditError> {
         let evaluated = self.evaluate_text(text, kind)?;
-        let mut id = None;
         self.parameter_edit("Add variable", |doc| {
-            id = Some(
-                doc.add_variable(Variable {
-                    name: name.trim().to_owned(),
-                    expr: evaluated.text,
-                    kind,
-                })
-                .map_err(|e| EditError::Invalid(e.to_string()))?,
-            );
-            Ok(())
-        })?;
-        Ok(id.expect("added"))
+            doc.add_variable(Variable {
+                name: name.trim().to_owned(),
+                expr: evaluated.text,
+                kind,
+            })
+            .map_err(|e| EditError::Invalid(e.to_string()))
+        })
     }
 
     /// Change a variable's expression; everything that uses it updates.
@@ -171,7 +170,7 @@ impl Editor {
         }
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let previous = var.expr.clone();
-        let literal = self.doc.units().literal(var.kind, value);
+        let literal = scrub_text(self.doc.units(), var.kind, value);
         let _ = self.doc.set_variable_expr(id, &literal);
         let ok = self.apply_parameters().is_ok() && {
             let report = self.solve_commit();
@@ -378,5 +377,18 @@ impl Editor {
         copy.apply_parameters().ok()?;
         let report = copy.solve_commit();
         report.converged.then(|| curves(&copy.doc))
+    }
+}
+
+/// What a slider writes for `value` (a `kind` in its stored unit): as the drawing shows it,
+/// `5'-2"` in feet and inches, when that is the value (the slider stops at round numbers of
+/// what is shown, and a value within rounding of zero is zero), else the value exactly
+/// ([`Units::literal`](drift_core::units::Units::literal)). Never float noise (#742).
+fn scrub_text(units: drift_core::units::Units, kind: Kind, value: f64) -> String {
+    let shown = units.format(kind, value);
+    let none = |_: &str| None;
+    match drift_core::expr::evaluate_input(&shown, kind, units.length, &none) {
+        Ok(e) if (e.value - value).abs() <= 1e-9 * value.abs().max(1.0) => e.text,
+        _ => units.literal(kind, value),
     }
 }

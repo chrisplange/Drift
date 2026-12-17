@@ -175,7 +175,7 @@ fn perf_walls_from_lines() {
         .iter()
         .map(|id| {
             let EntityKind::Line { a, b } = ed.doc.get(*id).unwrap().kind else {
-                unreachable!()
+                panic!("not a line")
             };
             drift_geom::walls::from_lines::LineIn {
                 id: *id,

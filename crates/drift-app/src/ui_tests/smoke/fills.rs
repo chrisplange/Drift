@@ -133,6 +133,31 @@ fn smoke_fills_arrange_stroke_none_and_print_order() {
         pixel(&mut h, overlap)
     );
     save_png("drift_smoke_arrange.png", &mut h);
+    // Picked again and brought to the front with the Inspector's icon button: blue on top.
+    click_world(&mut h, DVec2::new(50.0, 50.0));
+    h.run();
+    save_png("drift_smoke_arrange_inspector.png", &mut h);
+    h.get_by_label("Bring to front").click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(
+        near(pixel(&mut h, overlap), BLUE),
+        "{:?}",
+        pixel(&mut h, overlap)
+    );
+    // And one step back again with its neighbour: the red one over it, as before.
+    click_world(&mut h, DVec2::new(50.0, 50.0));
+    h.run();
+    h.get_by_label("Send backward").click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(
+        near(pixel(&mut h, overlap), RED),
+        "{:?}",
+        pixel(&mut h, overlap)
+    );
     // The PDF and SVG paint it in the same order: blue first, then red over it.
     let painter = egui::Painter::new(
         h.ctx.clone(),

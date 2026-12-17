@@ -32,32 +32,8 @@ impl DriftApp {
         });
     }
 
-    /// The Inspector's Arrange buttons, for picked fills and shapes.
-    pub(crate) fn arrange_row(&mut self, ui: &mut egui::Ui) {
-        let now = ui.input(|i| i.time);
-        const STEPS: [(Arrange, &str); 4] = [
-            (Arrange::ToFront, "To front"),
-            (Arrange::Forward, "Forward"),
-            (Arrange::Backward, "Backward"),
-            (Arrange::ToBack, "To back"),
-        ];
-        let labels = STEPS.map(|(_, label)| label);
-        let clicked = theme::button_row(ui, &labels, |i, response| {
-            let how = STEPS[i].0;
-            response.on_hover_text(format!(
-                "{} on its layer ({})",
-                how.label(),
-                Self::arrange_keys(how)
-            ))
-        });
-        if let Some(i) = clicked {
-            self.arrange(STEPS[i].0, now);
-        }
-    }
-
     /// The Arrange steps as a row of four icon buttons, each with its name and shortcut in
-    /// its tooltip, as Figma has them: one row's width, where a card has no room for four
-    /// worded buttons (the Underlays card, #531).
+    /// its tooltip, as Figma has them: the Inspector's and the Underlays card's (#531).
     pub(crate) fn arrange_icons(&mut self, ui: &mut egui::Ui) {
         use crate::icons::Glyph;
         let now = ui.input(|i| i.time);

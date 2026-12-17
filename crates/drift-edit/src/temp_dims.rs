@@ -776,7 +776,7 @@ mod tests {
     fn a_held_line_says_so() {
         let (mut ed, [_, mid, _]) = walls();
         let Some(EntityKind::Line { a, b }) = ed.doc.get(mid).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not a line")
         };
         ed.doc.begin();
         for p in [a, b] {
@@ -803,7 +803,7 @@ mod tests {
         let to_low = ed.retarget_temp_dim(&above, low).unwrap();
         assert_eq!(value(&ed, &to_low), 100.0);
         let Some(EntityKind::Line { a: corner, .. }) = ed.doc.get(high).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not a line")
         };
         assert_eq!(
             value(&ed, &ed.retarget_temp_dim(&above, corner).unwrap()),
@@ -858,7 +858,7 @@ mod tests {
     fn a_held_arc_keeps_its_radius_and_says_so() {
         let (mut ed, _, arc) = arc_on_a_line();
         let Some(EntityKind::Arc { center, start, .. }) = ed.doc.get(arc).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not an arc")
         };
         ed.doc.begin();
         for point in [center, start] {
@@ -979,10 +979,10 @@ mod tests {
     fn a_typed_distance_that_cant_be_reached_is_refused() {
         let (mut ed, low, high, inner, outer) = concentric_between_parallels(DVec2::ZERO);
         let Some(EntityKind::Arc { center, .. }) = ed.doc.get(outer).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not an arc")
         };
         let Some(EntityKind::Line { a, b }) = ed.doc.get(low).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not a line")
         };
         ed.doc.begin();
         for point in [a, b, center] {
@@ -1019,7 +1019,7 @@ mod tests {
     fn a_typed_length_keeps_the_other_end() {
         let (mut ed, _, high, ..) = concentric_between_parallels(DVec2::ZERO);
         let Some(EntityKind::Line { a, .. }) = ed.doc.get(high).map(|e| e.kind) else {
-            unreachable!()
+            panic!("not a line")
         };
         let start = ed.doc.point(a).unwrap();
         ed.selection = [high].into();
@@ -1095,7 +1095,7 @@ mod tests {
                 let Some(EntityKind::Arc { center, start, end }) =
                     ed.doc.get(second).map(|e| e.kind)
                 else {
-                    unreachable!()
+                    panic!("not an arc")
                 };
                 assert!(
                     moved(center).length() < 1e-4,
@@ -1106,7 +1106,7 @@ mod tests {
                 // plumb one at its end out by it.
                 let Some(EntityKind::Line { a: h0, b: h1 }) = ed.doc.get(high).map(|e| e.kind)
                 else {
-                    unreachable!()
+                    panic!("not a line")
                 };
                 for p in [start, h0, h1] {
                     assert!(
@@ -1160,7 +1160,7 @@ mod tests {
             let (mut ed, _, high, _, second) = concentric_between_parallels(DVec2::ZERO);
             let Some(EntityKind::Arc { center, end, .. }) = ed.doc.get(second).map(|e| e.kind)
             else {
-                unreachable!()
+                panic!("not an arc")
             };
             let up2 = ed
                 .doc
@@ -1172,7 +1172,7 @@ mod tests {
                 .unwrap();
             let far = |line: EntityId| match ed.doc.get(line).map(|e| e.kind) {
                 Some(EntityKind::Line { b, .. }) => b,
-                _ => unreachable!(),
+                _ => panic!("not a line"),
             };
             let fixed = [far(high), far(up2)];
             ed.doc.begin();
@@ -1227,10 +1227,10 @@ mod tests {
             let how = if inspector { "inspector" } else { "temporary" };
             let (mut ed, low, _, first, _) = concentric_between_parallels(DVec2::ZERO);
             let Some(EntityKind::Line { a, .. }) = ed.doc.get(low).map(|e| e.kind) else {
-                unreachable!()
+                panic!("not a line")
             };
             let Some(EntityKind::Arc { center, .. }) = ed.doc.get(first).map(|e| e.kind) else {
-                unreachable!()
+                panic!("not an arc")
             };
             ed.doc.begin();
             let at = ed.doc.point(a).unwrap();

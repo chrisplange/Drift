@@ -666,7 +666,7 @@ mod tests {
         // drawn there).
         let start = match ed.doc.get(line).unwrap().kind {
             drift_core::EntityKind::Line { a, .. } => a,
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let mut put = |spot| {
             let to = ed.doc.block_ref(BlockRef::of_copy(table, spot)).unwrap();
@@ -1142,7 +1142,7 @@ mod tests {
         // Nor geometry: no line from it, and it isn't moved.
         let end = match ed.doc.get(id).unwrap().kind {
             drift_core::EntityKind::Line { a, .. } => a,
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let own = ed.doc.iter().next().unwrap().0;
         assert!(ed.doc.add_line(own, end).is_err());
@@ -1157,7 +1157,7 @@ mod tests {
         assert!(ed.redo() && ed.redo());
         let (a, _) = match ed.doc.get(line).unwrap().kind {
             drift_core::EntityKind::Line { a, b } => (a, b),
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let was = *ed.doc.instance(copy).unwrap();
         ed.doc.begin();

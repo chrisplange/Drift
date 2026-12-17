@@ -33,10 +33,15 @@ fn copy_name<'a>(title: &str, taken: impl Iterator<Item = &'a str>) -> String {
     if !taken.contains(first.as_str()) {
         return first;
     }
-    (2..)
-        .map(|n| format!("{first} {n}"))
-        .find(|n| !taken.contains(n.as_str()))
-        .expect("a free name")
+    // `taken` is finite, so one of the numbers is free and the loop ends.
+    let mut n = 2;
+    loop {
+        let candidate = format!("{first} {n}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 impl Editor {

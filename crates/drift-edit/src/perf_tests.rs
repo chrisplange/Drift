@@ -2174,7 +2174,7 @@ fn perf_select_tool_moves() {
             .expect("a picked line");
         let on = match ed.doc.shape(line) {
             Some(drift_core::Shape::Line { a, b }) => a + (b - a) / 3.0,
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let p = |at: DVec2| Pointer::new(at, 1e-3);
         for how in ["G move", "mouse drag"] {

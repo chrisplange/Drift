@@ -208,25 +208,32 @@ pub fn next_mark_label(doc: &Document, section: bool) -> String {
             _ => None,
         })
         .collect();
-    let free = |label: &String| !used.contains(&label.as_str());
+    // `used` is finite, so one of the labels is free and the loops end.
+    let free = |label: &str| !used.contains(&label);
     if section {
-        (0..)
-            .flat_map(|round: u32| {
-                ('A'..='Z').map(move |c| {
-                    if round == 0 {
-                        c.to_string()
-                    } else {
-                        format!("{c}{round}")
-                    }
-                })
-            })
-            .find(free)
-            .expect("an unbounded supply")
+        let mut round: u32 = 0;
+        loop {
+            for c in 'A'..='Z' {
+                let label = if round == 0 {
+                    c.to_string()
+                } else {
+                    format!("{c}{round}")
+                };
+                if free(&label) {
+                    return label;
+                }
+            }
+            round += 1;
+        }
     } else {
-        (1u32..)
-            .map(|n| n.to_string())
-            .find(free)
-            .expect("an unbounded supply")
+        let mut n: u32 = 1;
+        loop {
+            let label = n.to_string();
+            if free(&label) {
+                return label;
+            }
+            n += 1;
+        }
     }
 }
 

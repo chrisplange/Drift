@@ -602,7 +602,7 @@ fn free_arc_takes_an_end_and_a_through_point_without_tangency() {
     assert!(close(s, v(30.0, 0.0)) && close(e, v(10.0, 0.0)), "{s} {e}");
     assert_eq!(tangents(&ed), 0);
     let EntityKind::Arc { end: joined, .. } = ed.doc.get(arc).unwrap().kind else {
-        unreachable!()
+        panic!("not an arc")
     };
     assert_eq!(joined, end, "the arc starts on the line's end");
     assert_eq!(tool.mode, ArcMode::Free);
@@ -898,7 +898,7 @@ fn near_horizontal_line_snaps_and_gets_a_relation() {
         .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
         .unwrap();
     let EntityKind::Line { a, b } = line.kind else {
-        unreachable!()
+        panic!("not a line")
     };
     assert_eq!(ed.doc.point(b).unwrap().y, ed.doc.point(a).unwrap().y);
     assert!(matches!(
@@ -1119,7 +1119,7 @@ fn midpoints_can_be_hovered_picked_and_constrained() {
         .unwrap();
     // Nothing is fixed, so the smallest change moves both: check the relation holds.
     let EntityKind::Line { a, b } = ed.doc.get(base).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let mid = (ed.doc.point(a).unwrap() + ed.doc.point(b).unwrap()) * 0.5;
     // (To the solver's bar, 1e-9 of a quarter of the part's size, some 30 mm here: where the
@@ -1148,7 +1148,7 @@ fn starting_a_line_on_a_midpoint_adds_the_relation() {
     // Dragging the base (weighting its points, as the select tool does) carries the new
     // line's start along with its midpoint.
     let EntityKind::Line { a, b } = ed.doc.get(base).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let dragged: Vec<Param> = [a, b].into_iter().flat_map(Param::point).collect();
     ed.doc.begin();
@@ -1199,7 +1199,7 @@ fn a_line_ending_on_a_curve_stays_on_it() {
     });
     ed.commit("Radius");
     let EntityKind::Circle { center, radius } = ed.doc.get(circle).unwrap().kind else {
-        unreachable!()
+        panic!("not a circle")
     };
     // (Within the solver's bar: a billionth of a quarter of the sketch's size.)
     assert!((radius - 15.0).abs() < 1e-7);
@@ -1973,7 +1973,7 @@ fn typed_sizes_leave_no_dimension_when_automatic_relations_are_off() {
         // The inspector's length field: off, it resizes and keeps nothing; on, it adds the
         // dimension. One undo step either way.
         let EntityKind::Line { a, b } = ed.doc.get(line).unwrap().kind else {
-            unreachable!()
+            panic!("not a line")
         };
         let wanted = Constraint::Distance { a, b, value: 0.0 };
         if relations {
@@ -2029,7 +2029,7 @@ fn two_lines_dimension_by_distance_when_they_run_alongside() {
     assert!(matches!(pair(&ed, skew), Some(DimBase::Angle(..))));
     // The distance it measures is the gap between the lines.
     let Some(base_dim) = pair(&ed, reversed) else {
-        unreachable!()
+        panic!("no dimension base")
     };
     let c = DimensionTool::dimension(&ed, base_dim, v(20.0, 10.0)).unwrap();
     assert!(
@@ -4744,7 +4744,7 @@ fn finish_tells_what_a_block_leaves_out() {
     let (mut ed, copy, _, loose, _) = block_edit_fixture();
     // A dimension outside the block: the loose line's length.
     let EntityKind::Line { a: la, b: lb } = ed.doc.get(loose).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let outside = ed
         .add_dimension(
@@ -4766,7 +4766,7 @@ fn finish_tells_what_a_block_leaves_out() {
     ed.edit_block(copy);
     let bottom = member_line(&ed, v(0.0, 0.0), v(20.0, 0.0));
     let EntityKind::Line { a, b } = ed.doc.get(bottom).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     ed.add_dimension(drift_core::Constraint::Distance { a, b, value: 20.0 }, None)
         .unwrap();
@@ -4780,7 +4780,7 @@ fn finish_tells_what_a_block_leaves_out() {
     ed.edit_block(copy);
     let bottom = member_line(&ed, v(0.0, 0.0), v(20.0, 0.0));
     let EntityKind::Line { a, .. } = ed.doc.get(bottom).unwrap().kind else {
-        unreachable!()
+        panic!("not a line")
     };
     let gap = ed.doc.point(a).unwrap().distance(ed.doc.point(la).unwrap());
     ed.add_dimension(
@@ -7362,7 +7362,7 @@ fn text_and_annotations_move_with_the_geometry() {
         Some(Annotation::Section { a, b, .. }) => {
             assert_eq!((*a, *b), (v(40.0, -5.0) + d, v(40.0, 5.0) + d));
         }
-        _ => unreachable!(),
+        _ => panic!("not a section mark"),
     }
     // One undo step puts it all back.
     ed.undo();
@@ -7401,7 +7401,7 @@ fn text_and_annotations_turn_with_the_geometry() {
     assert!((t.angle - 90.0).abs() < 1e-9);
     assert!((note_label(&ed, free) - turn(v(30.0, 0.0))).length() < 1e-9);
     let Some(Annotation::Section { a, .. }) = ed.doc.annotation(section) else {
-        unreachable!()
+        panic!("not a section mark")
     };
     assert!((*a - turn(v(40.0, -5.0))).length() < 1e-9);
 }
@@ -7433,12 +7433,12 @@ fn mirror_copy_and_delete_take_text_and_annotations_along() {
     // The free note lands mirrored; the section mark looks the other way.
     assert!((note_label(&ed, notes[0]) - v(70.0, 0.0)).length() < 1e-9);
     let Some(Annotation::Section { a, flip, .. }) = ed.doc.annotation(notes[2]) else {
-        unreachable!()
+        panic!("not a section mark")
     };
     assert!((*a - v(60.0, -5.0)).length() < 1e-9 && *flip);
     // The leader note's copy points at the mirrored line's end.
     let Some(Annotation::Note { leaders, .. }) = ed.doc.annotation(notes[1]) else {
-        unreachable!()
+        panic!("not a note")
     };
     let tip = ed.doc.anchor_pos(&leaders[0].to).unwrap();
     assert!((tip - v(100.0, 0.0)).length() < 1e-6, "{tip}");
@@ -7593,7 +7593,7 @@ fn a_move_confirmed_after_letting_go_of_a_shared_centre_solves() {
     assert!(ed.drag(&ids, v(0.0, 30.0), &dragged(&ed)));
     ed.commit("Move");
     let EntityKind::Arc { center, .. } = ed.doc.get(middle).unwrap().kind else {
-        unreachable!()
+        panic!("not an arc")
     };
     assert_ne!(center, c, "the piece took its own centre");
     assert_eq!(ed.doc.point(center).unwrap(), v(0.0, 30.0));
@@ -10251,7 +10251,7 @@ fn end_dragged(others: &[(DVec2, DVec2)]) -> (Editor, SelectTool, EntityId) {
     lines.extend(others);
     let (mut ed, ids) = loose_lines(&lines);
     let Some(EntityKind::Line { b, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     let mut tool = SelectTool::default();
     let grab = ptr(&ed, &tool, v(30.0, 10.0));
@@ -10339,7 +10339,7 @@ fn a_corner_keeps_to_either_line() {
     let mut ed = Editor::default();
     let sides = box_of(&mut ed, v(0.0, 0.0), v(40.0, 20.0));
     let Some(EntityKind::Line { b: corner, .. }) = ed.doc.get(sides[1]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     let mut tool = SelectTool::default();
     let grab = ptr(&ed, &tool, v(40.0, 20.0));

@@ -295,7 +295,7 @@ fn clicks_a_pixel_apart_on_the_spot_keep_the_order() {
 fn y_of(ed: &Editor, id: EntityId) -> f64 {
     match ed.doc.get(id).unwrap().kind {
         EntityKind::Line { a, .. } => ed.doc.point(a).unwrap().y,
-        _ => unreachable!(),
+        _ => panic!("not a line"),
     }
 }
 

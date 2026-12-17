@@ -251,9 +251,13 @@ impl WallTool {
             && (to.existing.is_some() && to.existing == first.existing
                 || to.pos.distance(first.pos) <= gap);
         ed.doc.begin();
-        let a = match self.corners.last().and_then(|c| c.existing) {
+        // (The callers put the first corner down instead of placing, so there is a last
+        // corner, as there is the first above.)
+        #[expect(clippy::expect_used, reason = "there is a corner: see above")]
+        let last = *self.corners.last().expect("a corner");
+        let a = match last.existing {
             Some(id) if ed.doc.contains(id) => id,
-            _ => ed.doc.add_point(self.corners.last().expect("a corner").pos),
+            _ => ed.doc.add_point(last.pos),
         };
         if let Some(c) = self.corners.last_mut() {
             c.existing = Some(a);
@@ -301,7 +305,7 @@ impl WallTool {
                 _ => None,
             },
         };
-        let wall = match self.wall.filter(|w| ed.doc.wall(*w).is_some()) {
+        let wall = match self.wall.and_then(|w| Some((w, ed.doc.wall(w)?.centre))) {
             None => {
                 let Ok(path) = ed.doc.add_path(Path {
                     curves: vec![curve],
@@ -326,8 +330,7 @@ impl WallTool {
                     }
                 }
             }
-            Some(id) => {
-                let centre = ed.doc.wall(id).expect("checked").centre;
+            Some((id, centre)) => {
                 let mut path = ed.doc.path(centre).cloned().unwrap_or_default();
                 path.curves.push(curve);
                 path.closed = closes;

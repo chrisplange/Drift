@@ -1910,6 +1910,11 @@ impl Editor {
     /// The dimension that already sets what `wanted` would (a line's length is the distance
     /// between its ends, either way round; a circle's radius and diameter are one size).
     pub fn size_dimension(&self, wanted: &Constraint) -> Option<ConstraintId> {
+        self.size_dimension_found(wanted).map(|(id, _)| id)
+    }
+
+    /// [`Self::size_dimension`] with the dimension as it is.
+    fn size_dimension_found(&self, wanted: &Constraint) -> Option<(ConstraintId, Constraint)> {
         let same = |c: &Constraint| match (c, wanted) {
             (
                 Constraint::Distance { a: a1, b: b1, .. },
@@ -1924,15 +1929,14 @@ impl Editor {
         self.doc
             .constraints()
             .find(|(_, c)| same(c))
-            .map(|(id, _)| id)
+            .map(|(id, c)| (id, *c))
     }
 
     /// Set a size typed into the inspector (`text` may use units and variables): changes the
     /// dimension that already sets it, or adds one.
     pub fn set_size(&mut self, wanted: Constraint, text: &str) -> Result<ConstraintId, EditError> {
         let evaluated = self.evaluate_text(text, dimension_kind(&wanted))?;
-        if let Some(id) = self.size_dimension(&wanted) {
-            let existing = self.doc.constraint(id).copied().expect("found above");
+        if let Some((id, existing)) = self.size_dimension_found(&wanted) {
             // A radius typed where the diameter is dimensioned (or the reverse).
             let factor = match (&existing, &wanted) {
                 (Constraint::Diameter { .. }, Constraint::Radius { .. }) => 2.0,

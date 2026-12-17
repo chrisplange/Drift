@@ -72,20 +72,24 @@ impl Editor {
         }
     }
 
-    /// Run `f` in a transaction and finish it as a parameter edit.
-    pub(super) fn parameter_edit(
+    /// Run `f` in a transaction and finish it as a parameter edit; what `f` gave back.
+    pub(super) fn parameter_edit<T>(
         &mut self,
         label: &str,
-        f: impl FnOnce(&mut Document) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+        f: impl FnOnce(&mut Document) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         self.doc.begin();
-        if let Err(e) = f(&mut self.doc) {
-            self.doc.rollback();
-            self.sync();
-            return Err(e);
-        }
-        self.finish_parameter_edit(label, &degenerate_before)
+        let made = match f(&mut self.doc) {
+            Ok(made) => made,
+            Err(e) => {
+                self.doc.rollback();
+                self.sync();
+                return Err(e);
+            }
+        };
+        self.finish_parameter_edit(label, &degenerate_before)?;
+        Ok(made)
     }
 
     /// Add a variable from typed text (bare numbers in the document's unit).
@@ -96,19 +100,14 @@ impl Editor {
         kind: Kind,
     ) -> Result<VariableId, EditError> {
         let evaluated = self.evaluate_text(text, kind)?;
-        let mut id = None;
         self.parameter_edit("Add variable", |doc| {
-            id = Some(
-                doc.add_variable(Variable {
-                    name: name.trim().to_owned(),
-                    expr: evaluated.text,
-                    kind,
-                })
-                .map_err(|e| EditError::Invalid(e.to_string()))?,
-            );
-            Ok(())
-        })?;
-        Ok(id.expect("added"))
+            doc.add_variable(Variable {
+                name: name.trim().to_owned(),
+                expr: evaluated.text,
+                kind,
+            })
+            .map_err(|e| EditError::Invalid(e.to_string()))
+        })
     }
 
     /// Change a variable's expression; everything that uses it updates.

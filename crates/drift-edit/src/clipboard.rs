@@ -89,10 +89,15 @@ fn numbered_name<'a>(name: &str, taken: impl Iterator<Item = &'a str>) -> String
         },
         _ => (name, 2),
     };
-    (from..)
-        .map(|n| format!("{stem} {n}"))
-        .find(|n| !taken.contains(n.as_str()))
-        .expect("a free name")
+    // `taken` is finite, so one of the numbers is free and the loop ends.
+    let mut n = from;
+    loop {
+        let candidate = format!("{stem} {n}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// New groups in `dst` for those of `groups` whose members were all copied (`copy` gives

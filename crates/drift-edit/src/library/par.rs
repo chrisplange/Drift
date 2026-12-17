@@ -490,6 +490,12 @@ fn inches_text(v: f64) -> String {
 /// The parametric block of a family: `par` as a sketch drawn with `values` as they are
 /// given, and one named type for each of `types` (its name, and its values in the order of
 /// `values`). A type with the values the block is drawn with is the block as drawn.
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "builds the compiled-in library's blocks from constant data, once; the library \
+              tests build every family (library::all), so a bad entry fails them, not a user"
+)]
 pub fn master(name: String, par: &Par, values: &[Value], types: &[(String, Vec<f64>)]) -> Block {
     assert!(values.len() <= MAX_VALUES);
     let drawn: Vec<f64> = values.iter().map(|v| v.drawn).collect();

@@ -231,7 +231,7 @@ mod editing {
         let radius = drift_solver::radius_of(&ed.doc, circle).unwrap();
         let (a, b) = match ed.doc.get(line).unwrap().kind {
             EntityKind::Line { a, b } => (ed.doc.point(a).unwrap(), ed.doc.point(b).unwrap()),
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let distance = (b - a).perp_dot(centre - a).abs() / (b - a).length();
         assert!((distance - radius).abs() < 1e-9, "{distance} vs {radius}");
@@ -247,7 +247,7 @@ mod editing {
         let centres = |ed: &Editor| {
             [circle, circle2].map(|e| match ed.doc.get(e).unwrap().kind {
                 EntityKind::Circle { center, radius } => (ed.doc.point(center).unwrap(), radius),
-                _ => unreachable!(),
+                _ => panic!("not a circle"),
             })
         };
         let [(c1, r1), (c2, r2)] = centres(&ed);
@@ -275,7 +275,7 @@ mod editing {
         apply(&mut ed, "On curve");
         let (centre, radius) = match ed.doc.get(circle).unwrap().kind {
             EntityKind::Circle { center, radius } => (ed.doc.point(center).unwrap(), radius),
-            _ => unreachable!(),
+            _ => panic!("not a circle"),
         };
         assert!((ed.doc.point(p).unwrap().distance(centre) - radius).abs() < 1e-9);
 
@@ -288,7 +288,7 @@ mod editing {
         // The line is the x axis (it may have moved, but stays horizontal-ish): q mirrors p.
         let (a, b) = match ed.doc.get(line).unwrap().kind {
             EntityKind::Line { a, b } => (ed.doc.point(a).unwrap(), ed.doc.point(b).unwrap()),
-            _ => unreachable!(),
+            _ => panic!("not a line"),
         };
         let (pp, qq) = (ed.doc.point(p).unwrap(), ed.doc.point(q).unwrap());
         let u = (b - a).normalize();
@@ -732,7 +732,7 @@ mod drag_parts {
         ed.doc.begin();
         let (line, arc) = line_with_arc(&mut ed, v(0.0, 0.0));
         let EntityKind::Arc { end, .. } = ed.doc.get(arc).unwrap().kind else {
-            unreachable!()
+            panic!("not an arc")
         };
         let e = ed.doc.point(end).unwrap();
         let tip = ed.doc.add_point(e + v(0.0007, 0.0007));
@@ -754,7 +754,7 @@ mod drag_parts {
             );
         }
         let EntityKind::Line { a, b } = ed.doc.get(sliver).unwrap().kind else {
-            unreachable!()
+            panic!("not a line")
         };
         // (It did turn round.)
         let now = ed.doc.point(b).unwrap() - ed.doc.point(a).unwrap();
@@ -1293,7 +1293,7 @@ mod circle_drag {
                     );
                 }
                 let EntityKind::Circle { radius, .. } = ed.doc.get(circle).unwrap().kind else {
-                    unreachable!()
+                    panic!("not a circle")
                 };
                 assert!(
                     radius > 0.0,
@@ -1887,7 +1887,7 @@ mod a_stalled_relation {
             assert!(drift_solver::unmet(&ed.doc, 1e-9).is_empty());
             for &arc in &a {
                 let EntityKind::Arc { center, start, end } = ed.doc.get(arc).unwrap().kind else {
-                    unreachable!()
+                    panic!("not an arc")
                 };
                 let pos = |q| ed.doc.point(q).unwrap();
                 let (r0, r1) = (

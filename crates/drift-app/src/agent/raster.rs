@@ -7,10 +7,14 @@ use tiny_skia::{
 };
 
 /// A picture of a page: page millimetres (y up, from the lower left) onto pixels.
-pub(super) struct Canvas {
+pub(crate) struct Canvas {
     pub pixmap: Pixmap,
     /// Pixels per page millimetre.
     pub k: f64,
+    /// Pixels per millimetre of line width (as `k` unless the page is drawn at a scale).
+    pen_k: f64,
+    /// No paper: masks clear to transparent instead of painting white.
+    transparent: bool,
     page_height: f64,
 }
 
@@ -31,11 +35,46 @@ impl Canvas {
     pub fn new(width: u32, height: u32, page_size: DVec2) -> Option<Self> {
         let mut pixmap = Pixmap::new(width, height)?;
         pixmap.fill(Color::WHITE);
+        let k = f64::from(width) / page_size.x;
         Some(Self {
             pixmap,
-            k: f64::from(width) / page_size.x,
+            k,
+            pen_k: k,
+            transparent: false,
             page_height: page_size.y,
         })
+    }
+
+    /// A clear (transparent) canvas of `width` × `height` pixels showing `page_size` mm, line
+    /// widths drawn at `pen_k` pixels per millimetre.
+    pub fn clear(width: u32, height: u32, page_size: DVec2, pen_k: f64) -> Option<Self> {
+        Some(Self {
+            pixmap: Pixmap::new(width, height)?,
+            k: f64::from(width) / page_size.x,
+            pen_k,
+            transparent: true,
+            page_height: page_size.y,
+        })
+    }
+
+    /// Wipe rings back to clear (a mask with no paper behind it).
+    fn erase(&mut self, rings: &[Vec<DVec2>]) {
+        let mut b = PathBuilder::new();
+        for ring in rings.iter().filter(|r| r.len() >= 3) {
+            let (x, y) = self.px(ring[0]);
+            b.move_to(x, y);
+            for p in &ring[1..] {
+                let (x, y) = self.px(*p);
+                b.line_to(x, y);
+            }
+            b.close();
+        }
+        if let Some(path) = b.finish() {
+            let mut p = paint(Rgb([0, 0, 0]), 1.0);
+            p.blend_mode = tiny_skia::BlendMode::Clear;
+            self.pixmap
+                .fill_path(&path, &p, FillRule::EvenOdd, Transform::identity(), None);
+        }
     }
 
     fn px(&self, p: DVec2) -> (f32, f32) {
@@ -245,7 +284,7 @@ fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
 
 /// Line widths (page mm) and dash patterns into pixels.
 fn pen_px(canvas: &Canvas, pen: &Pen, line_type_scale: f64) -> (f32, Option<Vec<f32>>) {
-    let width = ((pen.width * canvas.k) as f32).max(1.0);
+    let width = ((pen.width * canvas.pen_k) as f32).max(1.0);
     let pattern = drift_draft::page::dash_pattern(pen.line_type);
     let dash = (!pattern.is_empty()).then(|| {
         pattern
@@ -256,10 +295,9 @@ fn pen_px(canvas: &Canvas, pen: &Pen, line_type_scale: f64) -> (f32, Option<Vec<
     (width, dash)
 }
 
-/// Draw everything on a page.
 /// Draw a page, with `between` drawn over its filled areas and under everything else (as the
 /// canvas draws underlays).
-pub(super) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&mut Canvas)) {
+pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&mut Canvas)) {
     let d = d.exploded();
     let lts = if d.line_type_scale > 0.0 {
         d.line_type_scale
@@ -281,6 +319,9 @@ pub(super) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
     for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
             Prim::Fill { mask: false, .. } if k < first_mask => {}
+            Prim::Fill {
+                rings, mask: true, ..
+            } if canvas.transparent => canvas.erase(rings),
             Prim::Fill { rings, mask, .. } => {
                 let c = if *mask {
                     Rgb([255, 255, 255])
@@ -323,5 +364,166 @@ pub(super) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
                 }
             }
         }
+    }
+}
+
+/// Pixels per millimetre of paper in a picture export: 300 dpi.
+const PRINT_K: f64 = 300.0 / 25.4;
+/// A picture export's longer side starts at least this many pixels (small drawings are
+/// enlarged to it) and at most [`MOST_PX`] (big ones made smaller).
+const LEAST_PX: f64 = 3000.0;
+const MOST_PX: f64 = 6000.0;
+/// Clear pixels left round the drawing after cropping.
+const PAD_PX: u32 = 8;
+
+/// A model page (`d`, at 1 : 1 with its annotations and line types sized for 1 : `n`) as a
+/// PNG for slides and Canva: as it prints at 1 : `n` at 300 dpi, enlarged or reduced so its
+/// longer side is 3000 to 6000 pixels; cropped to what's drawn, on a clear background or
+/// (with `white`) on white.
+pub(crate) fn model_png(d: &Drawing, n: f64, white: bool) -> Result<Vec<u8>, String> {
+    let n = if n > 0.0 { n } else { 1.0 };
+    let size = d.size;
+    if size.min_element() <= 0.0 {
+        return Err("nothing to draw".into());
+    }
+    let mut pen_k = PRINT_K;
+    let long = size.max_element() * pen_k / n;
+    pen_k *= long.clamp(LEAST_PX, MOST_PX) / long;
+    let k = pen_k / n;
+    let (w, h) = (
+        ((size.x * k).ceil() as u32).max(1),
+        ((size.y * k).ceil() as u32).max(1),
+    );
+    let mut canvas = Canvas::clear(w, h, size, pen_k).ok_or("the picture is too big")?;
+    canvas.k = k;
+    draw_over(&mut canvas, d, |_| {});
+    let mut pixmap = crop(&canvas.pixmap).ok_or("nothing to draw")?;
+    if white {
+        let mut paper = Pixmap::new(pixmap.width(), pixmap.height()).ok_or("too big")?;
+        paper.fill(Color::WHITE);
+        paper.draw_pixmap(
+            0,
+            0,
+            pixmap.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        pixmap = paper;
+    }
+    pixmap.encode_png().map_err(|e| e.to_string())
+}
+
+/// The pixels with anything drawn (alpha above zero), with [`PAD_PX`] clear round them.
+fn crop(p: &Pixmap) -> Option<Pixmap> {
+    let w = p.width();
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, px) in p.pixels().iter().enumerate() {
+        if px.alpha() > 0 {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x0 > x1 {
+        return None;
+    }
+    let (cw, ch) = (x1 - x0 + 1 + 2 * PAD_PX, y1 - y0 + 1 + 2 * PAD_PX);
+    let mut out = Pixmap::new(cw, ch)?;
+    out.draw_pixmap(
+        PAD_PX as i32 - x0 as i32,
+        PAD_PX as i32 - y0 as i32,
+        p.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drift_draft::page::Item;
+
+    fn item(prim: Prim) -> Item {
+        Item {
+            layer: "0".into(),
+            pen: Pen::new(0.35),
+            prim,
+            clip: None,
+        }
+    }
+
+    fn square_page() -> Drawing {
+        let mut d = Drawing::new(DVec2::new(110.0, 60.0));
+        let pts = vec![
+            DVec2::new(5.0, 5.0),
+            DVec2::new(105.0, 5.0),
+            DVec2::new(105.0, 55.0),
+            DVec2::new(5.0, 55.0),
+        ];
+        d.items.push(item(Prim::Polyline {
+            points: pts,
+            closed: true,
+        }));
+        d
+    }
+
+    fn decode(bytes: &[u8]) -> Pixmap {
+        Pixmap::decode_png(bytes).expect("a png")
+    }
+
+    #[test]
+    fn a_picture_export_is_clear_round_the_drawing_and_cropped_to_it() {
+        let p = decode(&model_png(&square_page(), 1.0, false).unwrap());
+        // The 110 mm page enlarged to 3000 px across: the 100 x 50 mm square is 2727 x 1364
+        // px, plus the line and the padding.
+        assert!((2730..2780).contains(&p.width()), "{}", p.width());
+        assert!((1366..1416).contains(&p.height()), "{}", p.height());
+        // Its corner and middle are clear; its outline is drawn.
+        assert_eq!(p.pixel(0, 0).unwrap().alpha(), 0);
+        assert_eq!(p.pixel(p.width() / 2, p.height() / 2).unwrap().alpha(), 0);
+        assert!(p.pixel(PAD_PX + 1, p.height() / 2).unwrap().alpha() > 0);
+    }
+
+    #[test]
+    fn a_picture_export_on_white_has_no_clear_pixels() {
+        let p = decode(&model_png(&square_page(), 1.0, true).unwrap());
+        assert!(p.pixels().iter().all(|px| px.alpha() == 255));
+    }
+
+    #[test]
+    fn a_big_drawing_is_made_smaller_to_six_thousand_pixels() {
+        let mut d = square_page();
+        for it in &mut d.items {
+            if let Prim::Polyline { points, .. } = &mut it.prim {
+                points.iter_mut().for_each(|p| *p *= 100.0);
+            }
+        }
+        d.size *= 100.0;
+        let p = decode(&model_png(&d, 1.0, false).unwrap());
+        assert!(p.width() <= 6000 + 2 * PAD_PX + 64, "{}", p.width());
+    }
+
+    #[test]
+    fn a_mask_clears_what_is_under_it() {
+        let mut d = square_page();
+        let ring = vec![
+            DVec2::new(0.0, 0.0),
+            DVec2::new(30.0, 0.0),
+            DVec2::new(30.0, 60.0),
+            DVec2::new(0.0, 60.0),
+        ];
+        d.items.push(item(Prim::Fill {
+            rings: vec![ring],
+            triangles: Vec::new(),
+            mask: true,
+        }));
+        let p = decode(&model_png(&d, 1.0, false).unwrap());
+        // The left edge is masked off, so the picture starts at the mask's right side.
+        assert!(p.width() < 2400, "{}", p.width());
     }
 }

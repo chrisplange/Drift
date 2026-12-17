@@ -28,6 +28,10 @@ pub(crate) const DWG_FILE: FileType = FileType {
     name: "DWG",
     extensions: &["dwg"],
 };
+pub(crate) const PNG_FILE: FileType = FileType {
+    name: "PNG",
+    extensions: &["png"],
+};
 pub(crate) const PROFILES_FILE: FileType = FileType {
     name: "Drift profiles for Blender",
     extensions: &["json"],
@@ -900,6 +904,26 @@ impl DriftApp {
             let text = drift_io::svg::write(&d);
             self.files
                 .export(&format!("{stem}.svg"), SVG_FILE, text.into_bytes());
+        }
+    }
+
+    /// The selection (or everything that prints) as a PNG: cropped tight, on a clear
+    /// background unless PNG on white is on, as it prints at the drawing scale, sized to stay
+    /// sharp (see [`crate::agent::raster::model_png`]). `None` when nothing prints.
+    pub(crate) fn png_bytes(&mut self, painter: &egui::Painter) -> Option<Result<Vec<u8>, String>> {
+        let d = self.model_page(painter)?;
+        let n = self.drawing.editor.doc.draft_style().scale;
+        Some(crate::agent::raster::model_png(&d, n, self.png_white))
+    }
+
+    pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
+        match self.png_bytes(painter) {
+            None => self.status_next = Some("Nothing to export: no geometry that prints".into()),
+            Some(Ok(bytes)) => {
+                let name = format!("{}.png", self.file_stem());
+                self.files.export(&name, PNG_FILE, bytes);
+            }
+            Some(Err(e)) => self.status_next = Some(format!("Couldn't export: {e}")),
         }
     }
 

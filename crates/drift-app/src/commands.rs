@@ -64,6 +64,7 @@ pub(crate) enum Command {
     ExportProfiles,
     ExportModelSvg,
     ExportModelPdf,
+    ExportPng,
     Print,
     Undo,
     Redo,
@@ -1080,6 +1081,17 @@ fn table() -> Vec<Spec> {
             "The selection (or everything that prints) at true size on a page fitted to it",
         )
         .menu("Model as PDF…"),
+        Spec::new(
+            "file.export_png",
+            C::File,
+            K::ExportPng,
+            "Export PNG…",
+            "The selection (or everything that prints) as a picture, cropped tight on a clear \
+             background, big enough to stay sharp: for slides, Canva and the like",
+        )
+        .menu("PNG…")
+        .aliases(&["PNGOUT"])
+        .words("png image picture raster transparent canva slides"),
         Spec::new(
             "file.export_profiles",
             C::File,

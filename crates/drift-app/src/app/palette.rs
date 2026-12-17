@@ -301,6 +301,7 @@ impl DriftApp {
             Command::ExportProfiles => self.export_profiles(),
             Command::ExportModelSvg => self.export_model(&painter, false),
             Command::ExportModelPdf => self.export_model(&painter, true),
+            Command::ExportPng => self.export_png(&painter),
             Command::Print => self.print(&painter),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),

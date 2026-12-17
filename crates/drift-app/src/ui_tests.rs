@@ -4284,6 +4284,50 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
 }
 
 #[test]
+fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Open example").click();
+    h.run();
+    h.run();
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label_contains("Export").click();
+    h.run();
+    assert!(h.query_by_label("PNG…").is_some());
+    assert!(!h.state().png_white);
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let bytes = h
+        .state_mut()
+        .png_bytes(&painter)
+        .expect("the plate")
+        .unwrap();
+    let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+    // Big enough to stay sharp, clear round the plate, with the plate drawn.
+    assert!(
+        p.width().max(p.height()) >= 2500,
+        "{}x{}",
+        p.width(),
+        p.height()
+    );
+    assert_eq!(p.pixel(0, 0).unwrap().alpha(), 0);
+    assert!(p.pixels().iter().any(|px| px.alpha() == 255));
+    let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
+    // PNG on white: no clear pixels.
+    h.get_by_label("PNG on white").click();
+    h.run();
+    assert!(h.state().png_white);
+    let bytes = h
+        .state_mut()
+        .png_bytes(&painter)
+        .expect("the plate")
+        .unwrap();
+    let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+    assert!(p.pixels().iter().all(|px| px.alpha() == 255));
+}
+
+#[test]
 fn the_model_exports_as_svg_and_pdf_from_the_file_menu() {
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();

@@ -89,23 +89,18 @@ jobs:
       - name: cargo test --workspace
         if: runner.os != 'Windows' && steps.changes.outputs.code == 'true'
         run: cargo test --workspace
-      # Windows: the same tests, with one retry for drift-app's alone. Its test binary sometimes
-      # dies mid UI tests under the WARP software renderer, at a different test each time
-      # (#353), so no single test can be quarantined. Every other crate gets no retry. The cause
-      # found: every UI test making and dropping its own WARP device on parallel threads; they
-      # now share a few devices made once per run. The retry stays until Windows CI has run
-      # clean for a while. DRIFT_LOG_UI_TESTS prints each UI test's name as it starts, so a
-      # binary that still dies shows which tests were running.
-      - name: cargo test --workspace (Windows, drift-app retried once for #353)
+      # Windows: the same tests. drift-app's test binary used to die mid UI tests under the
+      # WARP software renderer, at a different test each time (#353): every UI test made and
+      # dropped its own WARP device on parallel threads. They share a few devices made once per
+      # run since 2026-11-30, and no Windows run has died since, so the retry that covered it
+      # is gone. DRIFT_LOG_UI_TESTS prints each UI test's name as it starts, so a binary that
+      # dies again shows which tests were running.
+      - name: cargo test --workspace (Windows)
         if: runner.os == 'Windows' && steps.changes.outputs.code == 'true'
         shell: bash
         env:
           DRIFT_LOG_UI_TESTS: "1"
-        run: |
-          cargo test --workspace --exclude drift-app
-          cargo test -p drift-app && exit 0
-          echo "::warning::drift-app tests failed on Windows; retrying once (#353)"
-          cargo test -p drift-app
+        run: cargo test --workspace
       # The editor, edits and tools without a window (no GPU; also part of the line above).
       - run: cargo test -p drift-edit
         if: steps.changes.outputs.code == 'true'

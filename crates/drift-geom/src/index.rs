@@ -574,7 +574,9 @@ impl SceneIndex {
                 _ => known = false,
             }
         }
-        if known {
+        // (Only moves since the last update: a change of make-up `update` hasn't seen, a line
+        // re-pointed say, is left for it, #740.)
+        if known && self.make_up == Some(doc.make_up()) {
             self.revision = Some(doc.revision());
         }
     }
@@ -720,12 +722,7 @@ impl SceneIndex {
     /// shapes brought up to date, and put in a tree of their own where they are now.
     fn carry(&mut self, doc: &Document, ids: &[EntityId], offset: DVec2) {
         let maps_current = self.make_up == Some(doc.make_up());
-        let revision = self.revision;
         self.update_moved(doc, ids.iter().copied());
-        if !maps_current {
-            // (As in `update_carried`: a make-up `update` hasn't seen is left for it.)
-            self.revision = revision;
-        }
         let boxes: Vec<Option<AABB<[f64; 2]>>> = ids
             .iter()
             .map(|id| self.shapes.get(id).map(envelope))
@@ -1829,6 +1826,51 @@ mod tests {
         doc.commit("Move");
         index.update(&doc);
         as_fresh(&index, &doc, "after the commit");
+    }
+
+    /// A follow-up's `update_moved` (walls or offsets following a drag) after a change of
+    /// make-up the index hasn't seen: it leaves the change for `update` too, which then sees
+    /// it, and the drag goes on keeping its recipe (#740).
+    #[test]
+    fn moves_after_an_unseen_change_leave_it_to_update() {
+        let mut doc = Document::new();
+        let hidden = doc.add_layer(drift_core::Layer {
+            visible: false,
+            ..drift_core::Layer::new("Hidden")
+        });
+        let [p, q, r, s] =
+            [v(0.0, 0.0), v(10.0, 0.0), v(0.0, 10.0), v(-10.0, -10.0)].map(|at| doc.add_point(at));
+        let h = doc.add_line(p, s).unwrap();
+        doc.set_entity_layer(h, hidden).unwrap();
+        let l = doc.add_line(p, q).unwrap();
+        let mut index = SceneIndex::build(&doc);
+        let ids = vec![p, q, r, l];
+        let start: Vec<(EntityId, DVec2)> = [p, q, r].map(|i| (i, doc.point(i).unwrap())).to_vec();
+        doc.begin();
+        let go = |doc: &mut Document, index: &mut SceneIndex, to: DVec2| {
+            doc.move_points(&start, to);
+            index.update_carried(doc, &ids, to);
+            index.rebuild_if_many_moved(doc);
+        };
+        go(&mut doc, &mut index, v(1.0, 1.0));
+        index.update(&doc);
+        // (p is then used only by the hidden line, so it leaves the index.)
+        doc.set_entity_kind(l, EntityKind::Line { a: r, b: q })
+            .unwrap();
+        index.update_moved(&doc, [l]);
+        assert!(!index.is_current(&doc), "the re-point left for update");
+        index.update(&doc);
+        as_fresh(&index, &doc, "the re-point, updated");
+        for f in 2..6 {
+            go(&mut doc, &mut index, v(f as f64, 1.0));
+            index.update_moved(&doc, [q]);
+            assert!(index.is_current(&doc), "frame {f}");
+            assert!(
+                index.carried.as_ref().is_some_and(|c| c.make_up.is_some()),
+                "frame {f}: the recipe kept"
+            );
+            as_fresh(&index, &doc, &format!("frame {f}"));
+        }
     }
 
     /// How far `ids` are carried now (none if they aren't).

@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 12] = [
+const WINDOWS: [&str; 13] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -13,6 +13,7 @@ const WINDOWS: [&str; 12] = [
     "Solver benchmark",
     "output_sheets",
     "cad_export",
+    "png_export",
     "pdf_placement",
     "import_report",
     "sketch_check",
@@ -88,6 +89,7 @@ impl DriftApp {
             "Solver benchmark" => self.benchmark.is_some(),
             "output_sheets" => self.drawing.output_dialog.is_some(),
             "cad_export" => self.cad_dialog,
+            "png_export" => self.png_dialog.is_some(),
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
@@ -106,6 +108,7 @@ impl DriftApp {
             "Solver benchmark" => self.benchmark = None,
             "output_sheets" => self.drawing.output_dialog = None,
             "cad_export" => self.cad_dialog = false,
+            "png_export" => self.png_dialog = None,
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
@@ -184,6 +187,7 @@ impl DriftApp {
         self.import_report_window(ctx);
         self.output_window(ctx);
         self.cad_window(ctx);
+        self.png_window(ctx);
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]

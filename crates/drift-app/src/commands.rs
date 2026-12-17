@@ -64,6 +64,8 @@ pub(crate) enum Command {
     ExportProfiles,
     ExportModelSvg,
     ExportModelPdf,
+    ExportPng,
+    CopyPng,
     Print,
     Undo,
     Redo,
@@ -1081,6 +1083,17 @@ fn table() -> Vec<Spec> {
         )
         .menu("Model as PDF…"),
         Spec::new(
+            "file.export_png",
+            C::File,
+            K::ExportPng,
+            "Export PNG…",
+            "The selection (or everything that prints) as a picture, cropped tight on a clear \
+             background, at a size or PPI you choose: for slides, Canva and the like",
+        )
+        .menu("PNG…")
+        .aliases(&["PNGOUT"])
+        .words("png image picture raster transparent canva slides"),
+        Spec::new(
             "file.export_profiles",
             C::File,
             K::ExportProfiles,
@@ -1145,6 +1158,17 @@ fn table() -> Vec<Spec> {
         .clipboard()
         .when(When::Picked)
         .aliases(&["COPYCLIP"]),
+        Spec::new(
+            "edit.copy_png",
+            C::Edit,
+            K::CopyPng,
+            "Copy as PNG",
+            "The selection (or everything that prints) as a picture on the clipboard, cropped \
+             tight on a clear background at Export PNG's size: paste it into Canva, slides and \
+             the like",
+        )
+        .keys(const { &[cmd_shift(Key::C)] })
+        .words("png image picture clipboard transparent canva slides"),
         Spec::new(
             "edit.paste",
             C::Edit,

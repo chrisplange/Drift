@@ -1007,6 +1007,7 @@ impl DriftApp {
                         None,
                         Some(C::ExportModelSvg),
                         Some(C::ExportModelPdf),
+                        Some(C::ExportPng),
                     ],
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
@@ -1025,6 +1026,7 @@ impl DriftApp {
                     None,
                     Some(C::Cut),
                     Some(C::Copy),
+                    Some(C::CopyPng),
                     Some(C::Paste),
                     Some(C::PasteInPlace),
                     Some(C::Duplicate),

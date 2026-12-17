@@ -23,7 +23,7 @@ mod geometry;
 mod inspect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
-mod raster;
+pub(crate) mod raster;
 mod render;
 mod schema;
 mod script;

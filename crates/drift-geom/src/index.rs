@@ -118,10 +118,11 @@ struct Carried {
     /// further off waits in `moved` instead).
     slack: f64,
     /// How each one's shape is made a frame ([`Make`]), for the drawing's
-    /// [`make_up`](Document::make_up) `make_up`: the points these read, in `points`.
+    /// [`make_up`](Document::make_up) `make_up`: the points these read, in `points`. (None:
+    /// made while the index's own maps were out of date, so made again next frame.)
     makes: Vec<Make>,
     points: Vec<EntityId>,
-    make_up: u64,
+    make_up: Option<u64>,
 }
 
 /// How a carried id's shape is made each frame (#253): what [`Document::shape`] gives for it,
@@ -141,6 +142,10 @@ enum Make {
 /// Rebuild with [`update`](Self::update) whenever the document changes.
 pub struct SceneIndex {
     revision: Option<u64>,
+    /// The drawing's [`make_up`](Document::make_up) when [`update`](Self::update) last
+    /// looked at it: while the drawing's is another, `users`, `kinds` and the hidden maps
+    /// may be out of date, and a drag frame leaves the index for `update` to bring up to date.
+    make_up: Option<u64>,
     tree: RTree<Entry>,
     shapes: IdMap<Shape>,
     /// What each entity was at the last update (a change means roles need working out).
@@ -174,6 +179,7 @@ impl Default for SceneIndex {
     fn default() -> Self {
         Self {
             revision: None,
+            make_up: None,
             tree: RTree::new(),
             shapes: IdMap::default(),
             kinds: IdMap::default(),
@@ -291,10 +297,12 @@ impl SceneIndex {
             && !self.touches_hidden_curves(doc, &changes.entities)
         {
             self.revision = Some(doc.revision());
+            self.make_up = Some(doc.make_up());
             self.update_changed(doc, &changes.entities);
             return;
         }
         self.revision = Some(doc.revision());
+        self.make_up = Some(doc.make_up());
         self.lineage = Some(doc.lineage());
 
         // The points only curves on hidden layers use, left out with them.
@@ -598,14 +606,26 @@ impl SceneIndex {
     /// frame (#253). A shape that didn't go by the offset (more than rounding) is found as
     /// moved shapes are. The main tree takes them back when the drag is over.
     pub fn update_carried(&mut self, doc: &Document, ids: &[EntityId], offset: DVec2) {
-        let Some(mut carried) = self.carried.take().filter(|c| c.ids == ids) else {
-            return self.carry(doc, ids, offset);
+        let mut carried = match self.carried.take() {
+            Some(c) if c.ids == ids => c,
+            other => {
+                // Other ids carried in the same transaction: those carried until now keep
+                // their old places in the main tree, so they wait in `moved` (found where
+                // they are now) until it is rebuilt.
+                if let Some(old) = other {
+                    self.moved.extend(old.set);
+                }
+                return self.carry(doc, ids, offset);
+            }
         };
         self.moved_tree = OnceLock::new();
-        // (What shows and what each shape reads change only with the drawing's make-up.)
-        if carried.make_up != doc.make_up() {
+        // (What shows and what each shape reads change only with the drawing's make-up, and
+        // what shows also with the index's own maps, which `update` keeps: a recipe made
+        // before `update` saw a new make-up is made again.)
+        let maps_current = self.make_up == Some(doc.make_up());
+        if carried.make_up != Some(doc.make_up()) {
             (carried.makes, carried.points) = self.makes(doc, ids);
-            carried.make_up = doc.make_up();
+            carried.make_up = maps_current.then(|| doc.make_up());
         }
         let at: Vec<Option<DVec2>> = (carried.points.iter())
             .map(|&p| doc.point(p).ok())
@@ -646,7 +666,9 @@ impl SceneIndex {
         carried.shift = shift;
         carried.slack = slack;
         self.carried = Some(carried);
-        if known {
+        // (A change of make-up `update` hasn't seen is left for it: the index isn't up to
+        // date with the drawing until it has.)
+        if known && maps_current {
             self.revision = Some(doc.revision());
         }
     }
@@ -697,7 +719,13 @@ impl SceneIndex {
     /// Start carrying `ids` at `offset` ([`update_carried`](Self::update_carried)): their
     /// shapes brought up to date, and put in a tree of their own where they are now.
     fn carry(&mut self, doc: &Document, ids: &[EntityId], offset: DVec2) {
+        let maps_current = self.make_up == Some(doc.make_up());
+        let revision = self.revision;
         self.update_moved(doc, ids.iter().copied());
+        if !maps_current {
+            // (As in `update_carried`: a make-up `update` hasn't seen is left for it.)
+            self.revision = revision;
+        }
         let boxes: Vec<Option<AABB<[f64; 2]>>> = ids
             .iter()
             .map(|id| self.shapes.get(id).map(envelope))
@@ -726,7 +754,7 @@ impl SceneIndex {
             slack: 0.0,
             makes,
             points,
-            make_up: doc.make_up(),
+            make_up: maps_current.then(|| doc.make_up()),
         });
     }
 
@@ -1741,5 +1769,119 @@ mod tests {
         index.update(&doc);
         assert!(index.carried.is_none(), "back in the tree after the drag");
         check(&index, &doc, "after the commit");
+    }
+
+    /// Every search and shape as a fresh build gives them.
+    fn as_fresh(index: &SceneIndex, doc: &Document, what: &str) {
+        let fresh = SceneIndex::build(doc);
+        let sorted = |i: &SceneIndex, b: Bounds| {
+            let mut ids: Vec<EntityId> = i.query(b).collect();
+            ids.sort_unstable();
+            ids
+        };
+        for x in -2..50 {
+            for y in -2..120 {
+                let min = v(x as f64 * 100.0, y as f64 * 10.0);
+                let b = Bounds {
+                    min,
+                    max: min + v(99.0, 9.0),
+                };
+                assert_eq!(sorted(index, b), sorted(&fresh, b), "{what}: box at {min}");
+            }
+        }
+        assert_eq!(index.shapes.len(), fresh.shapes.len(), "{what}: shapes");
+        for (id, shape) in &fresh.shapes {
+            assert_eq!(index.shape(*id), Some(shape), "{what}: shape of {id:?}");
+        }
+    }
+
+    /// Other ids carried in the same transaction (a second move, or the first's ids changed
+    /// by a delete): those carried before are found where they are now, not where the main
+    /// tree last had them (#739's review).
+    #[test]
+    fn ids_carried_before_others_are_found_where_they_are() {
+        let mut doc = Document::new();
+        let parts: Vec<[EntityId; 3]> = (0..400)
+            .map(|k| {
+                let a = doc.add_point(v(k as f64 * 10.0, 0.0));
+                let b = doc.add_point(v(k as f64 * 10.0 + 5.0, 3.0));
+                [a, b, doc.add_line(a, b).unwrap()]
+            })
+            .collect();
+        let mut index = SceneIndex::build(&doc);
+        doc.begin();
+        let mv = |doc: &mut Document, index: &mut SceneIndex, n: std::ops::Range<usize>, to| {
+            let ids: Vec<EntityId> = parts[n].iter().flatten().copied().collect();
+            let start: Vec<(EntityId, DVec2)> = (ids.iter())
+                .filter_map(|&id| Some((id, doc.point(id).ok()? - index_shift(index, &ids))))
+                .collect();
+            doc.move_points(&start, to);
+            index.update_carried(doc, &ids, to);
+            index.rebuild_if_many_moved(doc);
+        };
+        mv(&mut doc, &mut index, 0..200, v(0.0, 500.0));
+        mv(&mut doc, &mut index, 0..200, v(0.0, 1000.0));
+        as_fresh(&index, &doc, "the first move");
+        mv(&mut doc, &mut index, 300..303, v(0.0, 700.0));
+        as_fresh(&index, &doc, "a second move");
+        index.update(&doc);
+        as_fresh(&index, &doc, "a second move, updated");
+        doc.commit("Move");
+        index.update(&doc);
+        as_fresh(&index, &doc, "after the commit");
+    }
+
+    /// How far `ids` are carried now (none if they aren't).
+    fn index_shift(index: &SceneIndex, ids: &[EntityId]) -> DVec2 {
+        (index.carried.as_ref())
+            .filter(|c| c.ids == ids)
+            .map_or(DVec2::ZERO, |c| c.shift_from + c.shift)
+    }
+
+    /// A drag frame after a change of the drawing's make-up the index hasn't seen yet (a line
+    /// re-pointed, a point deleted): it leaves the index for `update`, and the frames after
+    /// it make each carried shape again (#739's review).
+    #[test]
+    fn a_frame_before_update_leaves_the_make_up_to_it() {
+        let mut doc = Document::new();
+        let hidden = doc.add_layer(drift_core::Layer {
+            visible: false,
+            ..drift_core::Layer::new("Hidden")
+        });
+        let [p, q, r, s, t] = [
+            v(0.0, 0.0),
+            v(10.0, 0.0),
+            v(0.0, 10.0),
+            v(-10.0, -10.0),
+            v(30.0, 30.0),
+        ]
+        .map(|at| doc.add_point(at));
+        let h = doc.add_line(p, s).unwrap();
+        doc.set_entity_layer(h, hidden).unwrap();
+        let l = doc.add_line(p, q).unwrap();
+        let mut index = SceneIndex::build(&doc);
+        let ids = vec![p, q, r, t, l];
+        let start: Vec<(EntityId, DVec2)> = [p, q, r].map(|i| (i, doc.point(i).unwrap())).to_vec();
+        doc.begin();
+        let go = |doc: &mut Document, index: &mut SceneIndex, to: DVec2| {
+            doc.move_points(&start, to);
+            index.update_carried(doc, &ids, to);
+            index.rebuild_if_many_moved(doc);
+        };
+        go(&mut doc, &mut index, v(1.0, 1.0));
+        assert!(index.is_current(&doc), "a frame of only moves");
+        as_fresh(&index, &doc, "frame 1");
+        // (p is then used only by the hidden line, so it leaves the index.)
+        doc.set_entity_kind(l, EntityKind::Line { a: r, b: q })
+            .unwrap();
+        doc.delete([t]);
+        go(&mut doc, &mut index, v(2.0, 1.0));
+        assert!(!index.is_current(&doc), "the change left for update");
+        index.update(&doc);
+        assert!(index.carried.is_some(), "still carried");
+        as_fresh(&index, &doc, "frame 2, updated");
+        go(&mut doc, &mut index, v(3.0, 1.0));
+        assert!(index.is_current(&doc), "frame 3");
+        as_fresh(&index, &doc, "frame 3");
     }
 }

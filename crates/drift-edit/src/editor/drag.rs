@@ -365,6 +365,9 @@ struct WholeMove {
     /// `Document::normalize_arcs_using` would re-project, found once for the drag
     /// ([`Editor::write_whole`]).
     arcs: Vec<EntityId>,
+    /// The drawing's make-up when `arcs` was found: once it's another (an arc made or
+    /// re-pointed mid-drag), a frame looks for them again.
+    make_up: u64,
 }
 
 /// The curves a frame's steps pushed along (an arc squeezed as small as it goes, a line that
@@ -1665,6 +1668,7 @@ impl Editor {
             .collect();
         whole.arcs.sort_unstable();
         whole.arcs.dedup();
+        whole.make_up = self.doc.make_up();
         whole.read_back = (whole.points.iter().chain(&whole.kept))
             .enumerate()
             .filter(|(_, (id, _))| whole.rounds.contains(id))
@@ -1693,12 +1697,19 @@ impl Editor {
         };
         self.doc.move_points(&whole.points, to);
         if to != DVec2::ZERO {
-            debug_assert_eq!(
-                whole.arcs,
-                self.doc.arcs_using(&whole.moved),
-                "the arcs a whole move normalizes"
-            );
-            self.doc.normalize_arcs(&whole.arcs);
+            // (Points moving change no make-up: the arcs found for the drag hold until
+            // something else changed, an arc made on its points say, #739.)
+            if self.doc.make_up() == whole.make_up {
+                debug_assert_eq!(
+                    whole.arcs,
+                    self.doc.arcs_using(&whole.moved),
+                    "the arcs a whole move normalizes"
+                );
+                self.doc.normalize_arcs(&whole.arcs);
+            } else {
+                let arcs = self.doc.arcs_using(&whole.moved);
+                self.doc.normalize_arcs(&arcs);
+            }
         }
         #[cfg(debug_assertions)]
         {

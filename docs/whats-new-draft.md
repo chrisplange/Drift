@@ -1,3 +1,41 @@
+# What's new in Beta 2.0.2
+
+Another quick update (Beta 2.0.1's notes are below). Drawings are still file format 50, so Beta 2.0,
+2.0.1 and 2.0.2 open each other's drawings. A block's value limits, new here, are kept by the
+older builds but not enforced by them.
+
+## Walls
+
+- **A click picks a segment; a double-click picks the whole wall.** A click on a wall's face,
+  end, fill or centreline picks that segment only: Delete, Move, Copy, a drag by the face and
+  relations act on it, and only its faces light up. Shift adds segments, Ctrl takes them away.
+  Double-click (or Tab, then click) for the whole wall; a box still picks whole walls. The
+  Inspector says which segment it is ("Segment 2 of 4"), and wall settings such as thickness,
+  justify and joins still apply to the whole wall.
+- **Changed:** dragging a wall by its face without picking it whole first moves that segment,
+  and the segments joined to it stretch. Double-click first to move the whole wall.
+
+## Parametric blocks
+
+- **Value limits.** Give a block's values a Min, Max and Step in the types table. A value below
+  Min, above Max or between steps is refused, with the limit named ("between steps: 600 mm or
+  700 mm"). Dragging a value in the Inspector keeps within the limits and moves by the Step.
+  Narrowing a limit changes no copy that is already drawn.
+- **Check types.** A button in the types table draws the block with every type, every copy's
+  values and each limited value at its ends and steps, and lists what breaks a limit or can't
+  be drawn. It changes nothing.
+
+## Fixed
+
+- **Parameters sliders.** Dragging one length's slider no longer runs it down toward zero. A
+  slider now ranges from half to one and a half times the value (an angle ±45°), and a scrubbed
+  value is written in the drawing's units, such as `5'-2"`.
+- **Big moves are quicker.** Dragging a large selection does less work each frame.
+- **Drag.** An arc made on points that are being dragged now shows where it is during the drag.
+- **Fewer crashes.** More of the editor recovers from an unexpected state instead of closing.
+
+<!-- PRs: #739 #741 #743 #746 #747 #748 #749 #751 (also #744 website, #745 CI) -->
+
 # What's new in Beta 2.0.1
 
 A quick update to Beta 2.0 (its notes are below). Drawings are still file format 50, so Beta 2.0

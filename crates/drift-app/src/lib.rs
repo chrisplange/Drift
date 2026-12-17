@@ -763,7 +763,13 @@ pub struct DriftApp {
     status_error_next: Option<String>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
-    /// PNG exports on white instead of clear.
+    /// The Export PNG dialog, while open.
+    png_dialog: Option<app::sheets_ui::PngPrompt>,
+    /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
+    /// and whether it's on white instead of clear.
+    png_mode: app::sheets_ui::PngMode,
+    png_ppi: f64,
+    png_px: u32,
     png_white: bool,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
@@ -1002,6 +1008,10 @@ impl DriftApp {
             status_next: None,
             status_error_next: None,
             model_annotations: true,
+            png_dialog: None,
+            png_mode: Default::default(),
+            png_ppi: 300.0,
+            png_px: 4000,
             png_white: false,
             cad_dialog: false,
             cad_format: Default::default(),

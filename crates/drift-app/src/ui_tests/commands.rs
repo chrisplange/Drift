@@ -81,7 +81,6 @@ fn every_menu_item_comes_from_the_registry() {
         "Join",
         "Appearance",
         "Dimensions and notes",
-        "PNG on white",
         "System",
         "Midnight",
         "Obsidian",

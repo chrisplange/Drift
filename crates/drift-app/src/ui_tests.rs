@@ -4285,6 +4285,7 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
 
 #[test]
 fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
+    use crate::app::sheets_ui::PngMode;
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();
     h.run();
@@ -4295,18 +4296,28 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     h.run();
     h.get_by_label_contains("Export").click();
     h.run();
-    assert!(h.query_by_label("PNG…").is_some());
-    assert!(!h.state().png_white);
+    h.get_by_label("PNG…").click();
+    h.run();
+    h.run();
+    // A dialog: what (the whole drawing, nothing being picked), its size (Auto to start
+    // with) and background, and what that makes.
+    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    assert!(prompt.whole_drawing && prompt.selection.is_none());
+    assert!(h.query_by_label("Selection").is_some());
+    assert_eq!(h.state().png_mode, PngMode::Auto);
+    assert!(h.query_by_label("White background").is_some());
+    assert!(h.query_by_label_contains(" px at ").is_some());
+    save_png("drift_ui_export_png_dialog.png", &mut h);
     let painter = h.ctx.layer_painter(egui::LayerId::background());
     let bytes = h
         .state_mut()
-        .png_bytes(&painter)
+        .png_bytes(&painter, true)
         .expect("the plate")
         .unwrap();
     let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
     // Big enough to stay sharp, clear round the plate, with the plate drawn.
     assert!(
-        p.width().max(p.height()) >= 2500,
+        p.width().max(p.height()) >= 2800,
         "{}x{}",
         p.width(),
         p.height()
@@ -4314,17 +4325,31 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     assert_eq!(p.pixel(0, 0).unwrap().alpha(), 0);
     assert!(p.pixels().iter().any(|px| px.alpha() == 255));
     let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
-    // PNG on white: no clear pixels.
-    h.get_by_label("PNG on white").click();
+    // A width in pixels, exactly; on white, no clear pixels.
+    h.get_by_label("Width").click();
+    h.run();
+    assert_eq!(h.state().png_mode, PngMode::Width);
+    h.get_by_label("White background").click();
     h.run();
     assert!(h.state().png_white);
     let bytes = h
         .state_mut()
-        .png_bytes(&painter)
+        .png_bytes(&painter, true)
         .expect("the plate")
         .unwrap();
     let p = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+    assert_eq!(p.width(), 4000);
     assert!(p.pixels().iter().all(|px| px.alpha() == 255));
+    // Cancel closes it.
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().png_dialog.is_none());
+    // Copy as PNG puts the same picture on the clipboard, with no dialog.
+    let ctx = h.ctx.clone();
+    h.state_mut().copy_png(&ctx, &painter, false);
+    let status = h.state().status_next.clone().unwrap_or_default();
+    assert!(status.starts_with("Copied a 4000 × "), "{status}");
+    assert!(h.state().png_dialog.is_none());
 }
 
 #[test]

@@ -1012,8 +1012,6 @@ impl DriftApp {
                 );
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
-                theme::checkbox(ui, &mut self.png_white, "PNG on white")
-                    .on_hover_text("PNG exports have a white background instead of a clear one");
                 ui.separator();
                 self.command_item(ui, C::ExportProfiles);
             });
@@ -1028,6 +1026,7 @@ impl DriftApp {
                     None,
                     Some(C::Cut),
                     Some(C::Copy),
+                    Some(C::CopyPng),
                     Some(C::Paste),
                     Some(C::PasteInPlace),
                     Some(C::Duplicate),

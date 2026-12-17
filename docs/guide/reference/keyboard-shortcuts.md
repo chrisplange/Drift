@@ -47,6 +47,7 @@ does the last command or tool again, as in AutoCAD.
 | Ctrl+Shift+Z / Ctrl+Y | **Redo** | Redo what was undone |
 | Ctrl+X | **Cut** | Copy the selection and delete it |
 | Ctrl+C | **Copy** | Copy the selection; works between windows |
+| Ctrl+Shift+C | **Copy as PNG** | The selection (or everything that prints) as a picture on the clipboard, cropped tight on a clear background at Export PNG's size: paste it into Canva, slides and the like |
 | Ctrl+V | **Paste** | Under the pointer, or in the middle of the view |
 | Ctrl+Shift+V | **Paste in place** | Where it was copied from |
 | Del / Backspace | **Delete selection** | Delete the selection, or the picked relation or dimension |

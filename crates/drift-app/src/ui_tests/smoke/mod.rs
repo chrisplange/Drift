@@ -312,3 +312,10 @@ fn is_hatch(h: &Harness<'_, DriftApp>, fill: FillId) -> bool {
         FillKind::Hatch(_)
     )
 }
+
+/// With nothing picked, double-click at `p`.
+fn double_click_at(h: &mut Harness<'_, DriftApp>, p: DVec2) {
+    picking::clear(h);
+    let pos = screen(h, p);
+    double_click(h, pos);
+}

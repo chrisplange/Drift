@@ -1849,7 +1849,16 @@ impl DriftApp {
             && let Some(h) = self.drawing.editor.hovered
             && !self.drawing.editor.selection.contains(&h)
         {
-            self.drawing.editor.selection = [h].into_iter().collect();
+            // (A wall's face: its segment, unless that is picked.)
+            let ed = &mut self.drawing.editor;
+            if ed.is_made(h) {
+                let set = ed.click_set(h);
+                if !set.is_subset(&ed.selection) {
+                    ed.selection = set;
+                }
+            } else {
+                ed.selection = [h].into_iter().collect();
+            }
         }
         // On a dimension or annotation: pick it (unless it already is), for its menu.
         if menu_tool && response.secondary_clicked() && self.drawing.editor.hovered.is_none() {
@@ -2207,7 +2216,15 @@ impl DriftApp {
             .selected_fills
             .iter()
             .map(|id| (*id, 0.3))
-            .chain(self.drawing.editor.hovered_fill.map(|id| (id, 0.14)))
+            // (A wall's poché spans the walls joined to it: its segment's faces light up
+            // instead, as that is what a click picks.)
+            .chain(
+                self.drawing
+                    .editor
+                    .hovered_fill
+                    .filter(|_| self.drawing.editor.hovered_seg.is_none())
+                    .map(|id| (id, 0.14)),
+            )
         {
             if let Some(shape) = fill_shapes.get(&id) {
                 let color = if shape.lost {

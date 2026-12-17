@@ -4,10 +4,10 @@
 //! standing for its wall). The tools that act on the point or curve under the pointer pick
 //! through [`entity_at`], each with its own [`Rule`].
 
-use drift_core::{FillId, InstanceId, TextId, WallId};
+use drift_core::{FillId, InstanceId, TextId};
 
 use super::*;
-use crate::build::BuildObject;
+use crate::build::{BuildHit, BuildObject};
 use crate::editor::PickFilter;
 use crate::pick_cycle::{Spot, cycle_status};
 
@@ -177,8 +177,9 @@ pub(crate) enum Pick {
     Geometry(Target),
     Text(TextId),
     Copy(InstanceId),
-    /// Inside a wall's poché: the wall (the nearest, where walls merge), and the poché.
-    Wall(WallId, FillId),
+    /// Inside a wall's poché: the wall's segment (the nearest, where walls merge), and the
+    /// poché.
+    Wall(BuildHit, FillId),
     Fill(FillId),
 }
 
@@ -263,7 +264,7 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
     // ([`fill_at`](Editor::fill_at) keeps to the open group's.)
     let f = ed.fill_at(p.raw)?;
     Some(match ed.build_in_fill(f, p.raw) {
-        Some(hit) => Pick::Wall(hit.wall(), f),
+        Some(hit) => Pick::Wall(hit, f),
         None => Pick::Fill(f),
     })
 }
@@ -273,7 +274,7 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
 /// rest of the geometry (points, then curves, nearest first), sketch texts (smallest first),
 /// the copy of a block, and the fills (topmost first; a wall by its poché), as the filter and
 /// the open group let pick. Two that would pick the same count once: a line and its
-/// midpoint, members of one closed group, a wall's face and its poché.
+/// midpoint, members of one closed group, a wall segment's face and its poché.
 pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
     let filter = ed.prefs.pick_filter;
     let scoped = ed.edit_scope().is_some();
@@ -306,7 +307,7 @@ pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
     if filter.fills() {
         for f in ed.fills_at(p.raw) {
             picks.push(match ed.build_in_fill(f, p.raw) {
-                Some(hit) => Pick::Wall(hit.wall(), f),
+                Some(hit) => Pick::Wall(hit, f),
                 None => Pick::Fill(f),
             });
         }
@@ -334,11 +335,22 @@ enum Picks {
     Other(Pick),
 }
 
+/// (A wall's segment picked alone is its centreline curve.)
+fn picks_of_build(ed: &Editor, hit: BuildHit) -> Picks {
+    if hit.object() == BuildObject::Wall(hit.wall()) {
+        let set = ed.clicked_set(hit);
+        if let (1, Some(&curve)) = (set.len(), set.first()) {
+            return Picks::One(curve);
+        }
+    }
+    Picks::Build(hit.object())
+}
+
 fn picks_of(ed: &Editor, pick: Pick) -> Picks {
     // (A line's midpoint stands for the line: picked alone near its middle, as before.)
     let id = match pick {
         Pick::Geometry(Target::Entity(id) | Target::Midpoint(id)) => id,
-        Pick::Wall(w, _) => return Picks::Build(BuildObject::Wall(w)),
+        Pick::Wall(hit, _) => return picks_of_build(ed, hit),
         // (A grouped shape's fill picks the group, as its edges do.)
         Pick::Fill(f) => {
             return match ed.fill_group(f) {
@@ -349,7 +361,7 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
         other => return Picks::Other(other),
     };
     if let Some(hit) = ed.clicked_whole(id) {
-        return Picks::Build(hit.object());
+        return picks_of_build(ed, hit);
     }
     if let Some(x) = ed.offset_of(id) {
         return Picks::Offset(x);

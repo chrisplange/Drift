@@ -59,7 +59,7 @@ fn picked(h: &Harness<'_, DriftApp>) -> Picked {
 }
 
 /// Pick nothing.
-fn clear(h: &mut Harness<'_, DriftApp>) {
+pub(super) fn clear(h: &mut Harness<'_, DriftApp>) {
     let ed = &mut h.state_mut().drawing.editor;
     ed.selection.clear();
     ed.selected_midpoints.clear();
@@ -75,13 +75,6 @@ fn click(h: &mut Harness<'_, DriftApp>, p: DVec2) -> Picked {
     clear(h);
     click_world(h, p);
     picked(h)
-}
-
-/// With nothing picked, double-click at `p`.
-fn double_click_at(h: &mut Harness<'_, DriftApp>, p: DVec2) {
-    clear(h);
-    let pos = screen(h, p);
-    double_click(h, pos);
 }
 
 /// A line from `a` to `b` on the current layer. Returns it.

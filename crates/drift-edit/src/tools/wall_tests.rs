@@ -338,12 +338,12 @@ fn keys_flip_switch_and_take_back() {
 }
 
 #[test]
-fn picking_a_face_or_the_poche_picks_the_wall() {
+fn picking_a_face_or_the_poche_picks_the_segment() {
     let mut ed = editor();
     ed.show_centrelines = false;
     run(&mut ed, &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0)]);
     let w = ed.doc.walls().next().unwrap().0;
-    let curves: std::collections::BTreeSet<EntityId> = ed.wall_curves(w).into_iter().collect();
+    let curves: std::collections::BTreeSet<EntityId> = [ed.wall_curves(w)[0]].into();
     let mut select = SelectTool::default();
     // On the outer face.
     click(&mut ed, &mut select, v(50.0, -5.0));
@@ -353,7 +353,7 @@ fn picking_a_face_or_the_poche_picks_the_wall() {
     // Inside the poché.
     click(&mut ed, &mut select, v(50.0, 1.0));
     assert_eq!(ed.selection, curves);
-    // On a face, just inside the poché: the face and the poché pick the same wall, so a
+    // On a face, just inside the poché: the face and the poché pick the same segment, so a
     // click again there picks it again, and says nothing (PAPERCUTS 2026-11-11).
     ed.out.info = None;
     for _ in 0..2 {

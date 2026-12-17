@@ -199,7 +199,7 @@ fn smoke_walls_moved_by_poche_or_face_take_their_faces() {
         ("poché", DVec2::new(50.0, 1.0)),
         ("face", DVec2::new(50.0, -5.0)),
     ] {
-        click_world(&mut h, at);
+        double_click_at(&mut h, at);
         assert_eq!(
             h.state().drawing.editor.selected_walls().len(),
             1,
@@ -227,8 +227,8 @@ fn smoke_walls_moved_by_poche_or_face_take_their_faces() {
         h.key_press(Key::Escape);
         h.run_steps(2);
     }
-    // Picked by its poché, then dragged from there.
-    click_world(&mut h, DVec2::new(50.0, 1.0));
+    // Picked whole by its poché, then dragged from there.
+    double_click_at(&mut h, DVec2::new(50.0, 1.0));
     let (from, to) = (
         screen(&h, DVec2::new(50.0, 1.0)),
         screen(&h, DVec2::new(50.0, 31.0)),
@@ -263,7 +263,7 @@ fn smoke_walls_pasted_room_moves_whole() {
     let Some(mut h) = harness() else { return };
     view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(260.0, 160.0));
     room(&mut h);
-    click_world(&mut h, DVec2::new(50.0, 1.0));
+    double_click_at(&mut h, DVec2::new(50.0, 1.0));
     h.event(Event::Copy);
     h.run_steps(2);
     let text = h.state().drawing.editor.copy_selection().unwrap();
@@ -407,7 +407,7 @@ fn smoke_walls_mirror_copies_the_floor_and_the_faces() {
                 drift_core::Justify::Left => -10.0,
                 drift_core::Justify::Right => 10.0,
             };
-            click_world(&mut h, DVec2::new(50.0, y));
+            double_click_at(&mut h, DVec2::new(50.0, y));
         }
         assert_eq!(h.state().drawing.editor.selected_walls().len(), 1);
         palette(&mut h, "Mirror");
@@ -498,7 +498,7 @@ fn smoke_walls_copies_take_the_floor() {
         view(&mut h, DVec2::new(-30.0, -30.0), DVec2::new(430.0, 200.0));
         bay_room(&mut h, drift_core::Justify::Centre);
         let floor = floors(&mut h)[0];
-        click_world(&mut h, DVec2::new(50.0, -5.0));
+        double_click_at(&mut h, DVec2::new(50.0, -5.0));
         assert_eq!(h.state().drawing.editor.selected_walls().len(), 1);
         match how {
             "paste" => {
@@ -578,4 +578,33 @@ fn smoke_walls_temporary_dimensions_of_a_clicked_segment() {
     let thickness: Vec<f64> = ed.doc.walls().map(|(_, w)| w.thickness).collect();
     assert_eq!(thickness, [14.0]);
     assert_eq!(h.state().drawing.temp_dims.dims.len(), 3, "still picked");
+}
+
+/// #589: a click in a room's poché picks that side alone, and Delete takes it alone; the
+/// other three stay a wall.
+#[test]
+fn smoke_walls_one_segment_picked_and_deleted() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 80.0));
+    room(&mut h);
+    // (Off the bottom side's middle and centreline.)
+    let at = DVec2::new(30.0, -3.0);
+    click_world(&mut h, at);
+    let ed = &h.state().drawing.editor;
+    let (w, _) = ed.doc.walls().next().unwrap();
+    let bottom = ed.wall_curves(w)[0];
+    assert_eq!(ed.selection, [bottom].into());
+    h.key_press(Key::Delete);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    assert!(ed.doc.get(bottom).is_none());
+    let left: usize = ed.doc.walls().map(|(w, _)| ed.wall_curves(w).len()).sum();
+    assert_eq!((ed.doc.walls().count(), left), (1, 3));
+    undo(&mut h);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.wall_curves(w).len(), 4);
+    // A double-click picks the room.
+    double_click_at(&mut h, at);
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.selection, ed.wall_pick_set(w));
 }

@@ -14,7 +14,8 @@ polyline. The wall's faces, its end caps and its corners are made from the centr
 **thickness** and its **justification** (the centreline in the middle, or along its left or
 right face). Change the centreline (drag a corner, fillet it, type a length) and the faces
 follow. You never edit a face on its own: click a face, the fill inside, or the centreline,
-and you pick the whole wall.
+and you pick that **segment** of the wall. Shift+click adds another segment, Ctrl+click takes
+one away, and a double-click picks the whole wall.
 
 Walls **join** where they meet, worked out from where their ends are, so you don't have to
 hit the exact spot:
@@ -126,7 +127,11 @@ choice. It also turns walls a Drift script drew (as face lines, centrelines incl
 
 ## 6. Change a wall
 
-Click a wall (a face, its fill or its centreline). The **Inspector** shows:
+Click a wall (a face, its fill or its centreline). That picks the segment you clicked: Move,
+Delete, Copy and relations act on it alone, and the walls joined to it stretch to follow.
+Double-click to act on the whole wall, and drag a box to pick several whole walls.
+
+The **Inspector** names the segment; its settings are the whole wall's:
 
 - **Layer**, straight under the title.
 - **Thickness:** type a value, pick a preset, or type a variable's name (for example

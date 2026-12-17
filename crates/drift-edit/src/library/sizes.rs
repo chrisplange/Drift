@@ -265,6 +265,10 @@ fn parse(id: &'static str, text: &str) -> Result<SizeSet, String> {
 /// Every size set, in the order the pickers list them.
 pub fn all() -> &'static [SizeSet] {
     static SETS: OnceLock<Vec<SizeSet>> = OnceLock::new();
+    #[expect(
+        clippy::expect_used,
+        reason = "the size sets are compiled in, and the size set tests read every one"
+    )]
     SETS.get_or_init(|| {
         SOURCES
             .iter()

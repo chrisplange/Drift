@@ -114,10 +114,10 @@ fn trim_joins_an_existing_end_point() {
     let (mut ed, ids) = with_lines(&[(v(0.0, 0.0), v(30.0, 0.0)), (v(10.0, 0.0), v(10.0, 8.0))]);
     ed.trim_at(ids[0], v(4.0, 0.0)).unwrap();
     let Some(EntityKind::Line { a: bar_a, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     let Some(EntityKind::Line { a: stem_a, .. }) = ed.doc.get(ids[1]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert_eq!(bar_a, stem_a, "now connected");
     assert_eq!(
@@ -327,7 +327,7 @@ fn chamfer_cuts_a_corner() {
     // Not a two-line corner.
     let (mut ed, ids) = with_lines(&[(v(0.0, 0.0), v(5.0, 0.0))]);
     let Some(EntityKind::Line { a, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert!(ed.chamfer(a, 1.0, 1.0).is_err());
 }
@@ -1556,7 +1556,7 @@ fn mirror_keeps_copies_symmetric() {
         .collect();
     ed.add_constraints("Fix", &fixes).unwrap();
     let Some(EntityKind::Line { a: pid, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     ed.doc.begin();
     assert!(ed.drag(&[pid], v(1.0, 0.0), &drift_solver::Param::point(pid)));
@@ -1567,10 +1567,10 @@ fn mirror_keeps_copies_symmetric() {
     let (mut ed, ids) = with_lines(&[(v(0.0, 2.0), v(5.0, 4.0)), (v(0.0, -10.0), v(0.0, 10.0))]);
     let copies = ed.mirror(&[ids[0]], ids[1]).unwrap();
     let Some(EntityKind::Line { a: orig_a, .. }) = ed.doc.get(ids[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     let Some(EntityKind::Line { a: copy_a, .. }) = ed.doc.get(copies[0]).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not a line")
     };
     assert_eq!(orig_a, copy_a);
 }
@@ -2220,7 +2220,7 @@ fn nothing_is_related_when_automatic_relations_are_off() {
     ed.trim_at(ids[1], v(10.0, -5.0)).unwrap();
     let corner = |id| match ed.doc.get(id).unwrap().kind {
         EntityKind::Line { a, b } => [a, b],
-        _ => unreachable!(),
+        _ => panic!("not a line"),
     };
     let shared = corner(ids[0])
         .iter()

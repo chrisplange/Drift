@@ -406,20 +406,23 @@ impl AreasState {
     /// The areas among `input`: as found before, from the thread finding them, or found
     /// now (`prior`: the last areas found, for their centroids).
     fn found(&mut self, input: AreasInput, prior: Option<&Regions>) -> Found {
-        if let Some(k) = self.memo.iter().position(|(i, _)| i.same(&input)) {
-            let hit = self.memo.remove(k).unwrap();
+        if let Some(hit) = self
+            .memo
+            .iter()
+            .position(|(i, _)| i.same(&input))
+            .and_then(|k| self.memo.remove(k))
+        {
             let out = hit.1.clone();
             self.memo.push_front(hit);
             return out;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.worker.as_ref().is_some_and(|(i, _)| i.same(&input)) {
-            let (input, handle) = self.worker.take().unwrap();
-            if let Ok((ids, regions)) = handle.join() {
-                let out = (std::rc::Rc::new(ids), std::sync::Arc::new(regions));
-                self.remember(input, out.clone());
-                return out;
-            }
+        if let Some((input, handle)) = self.worker.take_if(|(i, _)| i.same(&input))
+            && let Ok((ids, regions)) = handle.join()
+        {
+            let out = (std::rc::Rc::new(ids), std::sync::Arc::new(regions));
+            self.remember(input, out.clone());
+            return out;
         }
         let (ids, regions) = input.find(prior.map_or(&[][..], |r| &r[..]));
         let out = (std::rc::Rc::new(ids), std::sync::Arc::new(regions));
@@ -452,11 +455,10 @@ impl AreasState {
     pub(crate) fn worker_done(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.worker.as_ref().is_some_and(|(_, h)| h.is_finished()) {
-                let (input, handle) = self.worker.take().unwrap();
-                if let Ok((ids, regions)) = handle.join() {
-                    self.remember(input, (std::rc::Rc::new(ids), std::sync::Arc::new(regions)));
-                }
+            if let Some((input, handle)) = self.worker.take_if(|(_, h)| h.is_finished())
+                && let Ok((ids, regions)) = handle.join()
+            {
+                self.remember(input, (std::rc::Rc::new(ids), std::sync::Arc::new(regions)));
             }
             self.worker.is_none()
         }

@@ -173,7 +173,7 @@ fn drag_centre(ed: &mut Editor, arc: EntityId, by: DVec2, steps: usize) {
     let mut tool = SelectTool::default();
     // Pick the arc's centre (both arcs may have one there: make sure it's this one's).
     let Some(EntityKind::Arc { center, .. }) = ed.doc.get(arc).map(|e| e.kind) else {
-        unreachable!()
+        panic!("not an arc")
     };
     ed.selection = [center].into();
     let start = ptr(ed, &tool, c);

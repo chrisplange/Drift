@@ -832,13 +832,10 @@ impl<'a> TransactionMoves<'a> {
         // ...and nothing that moved otherwise was there before (nothing did, if all moved
         // as one by its offset).
         let clear = self.common.is_some_and(|c| same_offset(c, offset, size)) || {
-            if others
-                .as_ref()
-                .is_none_or(|(o, _)| !same_offset(*o, offset, size))
-            {
-                *others = Some((offset, self.others_for(offset)));
-            }
-            let (_, index) = others.as_ref().expect("found above");
+            let (_, index) = match others.take() {
+                Some(kept) if same_offset(kept.0, offset, size) => others.insert(kept),
+                _ => others.insert((offset, self.others_for(offset))),
+            };
             index.near(&was).is_empty() && index.near(&now).is_empty()
         };
         clear.then_some(offset)
@@ -1627,10 +1624,10 @@ impl Editor {
             if is_poche(walls, *id) {
                 continue;
             }
-            let Some(path) = f
+            let Some((pid, path)) = f
                 .path
-                .and_then(|pid| self.doc.path(pid))
-                .filter(|p| p.closed)
+                .and_then(|pid| Some((pid, self.doc.path(pid)?)))
+                .filter(|(_, p)| p.closed)
             else {
                 continue;
             };
@@ -1645,7 +1642,7 @@ impl Editor {
                 continue;
             }
             let solid = shape_solid.get_or_insert_with(|| self.solid_curves());
-            if let Some((region, holes)) = self.path_region_and_holes(f.path.unwrap(), solid) {
+            if let Some((region, holes)) = self.path_region_and_holes(pid, solid) {
                 let opened = self.shape_hole_opened(*id, &region, &holes);
                 insides.insert(*id, (region, holes, opened));
             }
@@ -2889,7 +2886,7 @@ impl Editor {
         }
         let (outline, near) = self.near_outline(&fill.boundary, solid)?;
         let mut memo = self.uncrossed_memo.borrow_mut();
-        if let Some(found) = memo.get(&id)
+        if let Some(found) = memo.get_mut(&id)
             && found.boundary == fill.boundary
         {
             if found.seed == fill.seed && found.outline == outline && found.near == near {
@@ -2922,7 +2919,6 @@ impl Editor {
                     crossed: true,
                     parts: 0,
                 });
-                let found = memo.get_mut(&id).expect("looked up above");
                 found.seed = fill.seed;
                 found.outline = outline;
                 found.near = near;

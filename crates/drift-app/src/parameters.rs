@@ -39,14 +39,21 @@ pub struct ParamUi {
     free: Option<(u64, HashMap<EntityId, Freedom>)>,
 }
 
-/// A slider range around a value: from a tenth to double (or symmetric for zero).
+/// A slider range around a value, so a short drag makes a small change: half as much again
+/// either way (45° for an angle, ±1 for a number at zero). A length's never reaches zero
+/// (#742); a length at zero or below gets no slider.
 fn slider_range(kind: Kind, v: f64) -> (f64, f64) {
     match kind {
-        Kind::Angle => (v.min(0.0).min(v - 90.0), v.max(180.0).max(v + 90.0)),
-        _ if v > 0.0 => (v * 0.1, v * 2.0),
-        _ if v < 0.0 => (v * 2.0, v * 0.1),
-        _ => (-10.0, 10.0),
+        Kind::Angle => (v - 45.0, v + 45.0),
+        _ if v > 0.0 => (v * 0.5, v * 1.5),
+        _ if v < 0.0 => (v * 1.5, v * 0.5),
+        _ => (-1.0, 1.0),
     }
+}
+
+/// Whether a variable of `kind` at `v` gets a slider (see [`slider_range`]).
+fn has_slider(kind: Kind, v: f64) -> bool {
+    kind != Kind::Length || v > 0.0
 }
 
 impl DriftApp {
@@ -266,7 +273,9 @@ impl DriftApp {
             });
             // A plain value gets a slider to scrub it; an expression shows what it comes to.
             match value {
-                Some(Ok(v)) if self.drawing.editor.is_scrubbable(*id) => {
+                Some(Ok(v))
+                    if self.drawing.editor.is_scrubbable(*id) && has_slider(var.kind, v) =>
+                {
                     self.slider(ui, *id, var.kind, v);
                 }
                 Some(Ok(v)) => {
@@ -363,15 +372,29 @@ impl DriftApp {
             0.0
         };
         crate::theme::paint_slider(ui, &r, at as f32);
-        if r.drag_started() {
+        // (Held from the press: a click on the track changes it too, and ends below.)
+        if r.drag_started() || r.changed() {
             self.drawing.params.slider_range = Some((id, lo, hi));
         }
         if r.changed() && v != value / unit {
+            // (A value within rounding of zero is zero: an angle or number range spans it.)
+            let v = if v.abs() <= 1e-9 * (hi - lo) / unit {
+                0.0
+            } else {
+                v
+            };
             self.drawing.editor.scrub_variable(id, v * unit);
         }
-        if !r.dragged() && self.drawing.editor.is_scrubbing() {
-            self.drawing.editor.end_scrub();
+        // Only this slider's own drag ends here: every other slider is drawn, not dragged,
+        // while this one is, and ending the scrub from there let go of this one's range. It
+        // was then made around each new value, frame by frame, and the value ran down to
+        // zero (#742).
+        let owns = matches!(self.drawing.params.slider_range, Some((v, ..)) if v == id);
+        if owns && !r.dragged() {
             self.drawing.params.slider_range = None;
+            if self.drawing.editor.is_scrubbing() {
+                self.drawing.editor.end_scrub();
+            }
         }
     }
 
@@ -730,9 +753,16 @@ mod tests {
 
     #[test]
     fn slider_ranges_bracket_the_value() {
-        assert_eq!(slider_range(Kind::Length, 20.0), (2.0, 40.0));
-        assert_eq!(slider_range(Kind::Number, 0.0), (-10.0, 10.0));
-        let (lo, hi) = slider_range(Kind::Angle, 30.0);
-        assert!(lo <= 0.0 && hi >= 120.0);
+        assert_eq!(slider_range(Kind::Length, 20.0), (10.0, 30.0));
+        assert_eq!(slider_range(Kind::Number, -4.0), (-6.0, -2.0));
+        assert_eq!(slider_range(Kind::Number, 0.0), (-1.0, 1.0));
+        assert_eq!(slider_range(Kind::Angle, 30.0), (-15.0, 75.0));
+        // A length's slider never reaches zero, and a length at zero or below has none.
+        for v in [1e-6, 0.3, 1828.8, 1e7] {
+            let (lo, hi) = slider_range(Kind::Length, v);
+            assert!(lo > 0.0 && lo < v && v < hi, "{v}: {lo}..{hi}");
+        }
+        assert!(!has_slider(Kind::Length, 0.0) && !has_slider(Kind::Length, -5.0));
+        assert!(has_slider(Kind::Angle, 0.0) && has_slider(Kind::Number, -5.0));
     }
 }

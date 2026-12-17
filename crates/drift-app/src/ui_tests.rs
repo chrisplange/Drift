@@ -71,6 +71,8 @@ mod note_typing;
 mod nudge;
 /// The drawing's own blocks with no copy picked: found, placed, deleted, purged (#615).
 mod own_blocks;
+/// The Parameters tab's sliders: a short drag, never to zero, units in the field (#742).
+mod parameters;
 /// Selection filters you can combine.
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.

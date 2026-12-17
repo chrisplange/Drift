@@ -45,13 +45,17 @@ const path = Astro.url.pathname;
     </ul>
   </nav>
   <details class="menu">
-    <summary>Menu +</summary>
+    <summary
+      >Menu <svg class="chev" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"
+        ><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2"></path></svg
+      ></summary
+    >
     <ul>
       {links.map((l) => <li><a href={l.href}>{l.label}</a></li>)}
       <li><a href={site.repoUrl}>GitHub</a></li>
     </ul>
   </details>
-  <a class="btn btn-primary try" href="/app/">Open in browser</a>
+  <a class="btn try desk-only" href="/app/">Open in browser</a>
 </header>
 
 <style>
@@ -62,15 +66,16 @@ const path = Astro.url.pathname;
     height: var(--header);
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
+    gap: 4px;
+    padding: 0 max(20px, env(safe-area-inset-right, 0px)) 0 max(20px, env(safe-area-inset-left, 0px));
     background: var(--bg);
     border-bottom: 1px solid var(--line);
-    transition: border-color 0.3s;
+    transition: border-color 0.4s;
   }
   @media (min-width: 720px) {
+    /* line up with the page's centred column */
     .site-header {
-      padding: 0 32px;
+      padding: 0 max(48px, calc((100% - var(--max)) / 2 + 48px));
     }
   }
   .brand {
@@ -80,30 +85,40 @@ const path = Astro.url.pathname;
     color: var(--text);
     text-decoration: none;
     transition:
-      opacity 0.3s,
-      transform 0.3s;
+      opacity 0.4s,
+      transform 0.4s,
+      visibility 0s;
   }
   .brand :global(svg) {
     display: block;
-    height: 30px;
+    height: 24px;
     width: auto;
   }
   .brand:hover {
-    opacity: 0.8;
+    color: var(--text);
+    opacity: 0.75;
   }
   /* Front page: no rule and no small wordmark until the big one has gone */
   .home:not(.past) {
     border-bottom-color: transparent;
   }
-  .home:not(.past) .brand {
+  /* Hidden, not just faded, so it isn't a stop for the keyboard either. The header's "Open in
+     browser" waits too: the hero offers it already. */
+  .home:not(.past) .brand,
+  .home:not(.past) .try {
     opacity: 0;
-    transform: translateY(-8px);
+    visibility: hidden;
+    transform: translateY(-6px);
     pointer-events: none;
+    transition:
+      opacity 0.4s,
+      transform 0.4s,
+      visibility 0s linear 0.4s;
   }
   ul {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -114,20 +129,30 @@ const path = Astro.url.pathname;
     display: flex;
     align-items: center;
     height: 40px;
-    padding: 0 12px;
-    color: var(--text);
-    font: 800 0.75rem var(--display);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    padding: 0 14px;
+    color: var(--text-weak);
+    font: 400 0.88rem var(--font);
+    letter-spacing: 0.01em;
     text-decoration: none;
   }
   nav a:hover,
+  .menu a:hover {
+    color: var(--text);
+  }
   nav a[aria-current="page"] {
-    color: var(--accent);
+    color: var(--text);
   }
   .try {
-    padding: 0 14px;
-    height: 40px;
+    transition:
+      opacity 0.4s,
+      transform 0.4s,
+      visibility 0s,
+      border-color 0.2s;
+    min-height: 0;
+    margin-left: 12px;
+    padding: 0 16px;
+    height: 36px;
+    font-size: 0.85rem;
   }
   .menu {
     display: none;
@@ -136,6 +161,13 @@ const path = Astro.url.pathname;
   .menu summary {
     list-style: none;
     cursor: pointer;
+    gap: 8px;
+  }
+  .chev {
+    transition: transform 0.2s;
+  }
+  .menu[open] .chev {
+    transform: rotate(180deg);
   }
   .menu summary::-webkit-details-marker {
     display: none;
@@ -143,12 +175,13 @@ const path = Astro.url.pathname;
   .menu ul {
     position: absolute;
     right: 0;
-    top: 44px;
+    top: 46px;
     flex-direction: column;
     align-items: stretch;
     min-width: 180px;
-    background: var(--bg);
+    background: var(--panel);
     border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
     padding: 6px 0;
   }
   @media (max-width: 760px) {

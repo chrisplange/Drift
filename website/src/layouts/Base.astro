@@ -1,9 +1,10 @@
 ---
-// Fonts, self-hosted: Archivo (with its width axis) for display and text, IBM Plex Mono for
-// sheet labels, Inter Tight Light for dimension figures.
-import "@fontsource-variable/archivo/wdth.css";
+// Fonts, self-hosted: Inter Tight (light, regular, medium) for everything, IBM Plex Mono for
+// small labels.
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/inter-tight/latin-300.css";
+import "@fontsource/inter-tight/latin-400.css";
+import "@fontsource/inter-tight/latin-500.css";
 import "../styles/global.css";
 import Header from "../components/Header.astro";
 import Footer from "../components/Footer.astro";
@@ -37,7 +38,7 @@ const shareImage = await getImage({ src: screen("window"), width: 1200, height: 
     {canonical && <link rel="canonical" href={canonical} />}
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/icon.png" type="image/png" sizes="256x256" />
-    <meta name="theme-color" content="#0c0c0e" />
+    <meta name="theme-color" content="#171718" />
     <meta property="og:title" content={fullTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />

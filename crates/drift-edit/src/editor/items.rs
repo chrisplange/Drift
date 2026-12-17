@@ -62,12 +62,14 @@ impl Editor {
         } else {
             self.shown_ends()
         };
-        let (picked_walls, hovered_wall) = self.lit_walls();
-        let hovered_wall = hovered_wall.filter(|_| !rest);
+        let picked_pieces = self.picked_pieces();
+        let hovered_pieces = if rest {
+            HashSet::new()
+        } else {
+            self.hovered_pieces()
+        };
         let hovered_offset = self.hovered_offset().filter(|_| !rest);
-        let wall_owners =
-            (!picked_walls.is_empty() || hovered_wall.is_some() || hovered_offset.is_some())
-                .then(|| self.wall_owners());
+        let wall_owners = hovered_offset.is_some().then(|| self.wall_owners());
         ItemLook {
             status_colors,
             dark,
@@ -77,8 +79,8 @@ impl Editor {
             shown_ends,
             selected: self.selection.iter().copied().collect(),
             active: self.active(),
-            picked_walls,
-            hovered_wall,
+            picked_pieces,
+            hovered_pieces,
             hovered_offset,
             wall_owners,
         }
@@ -337,21 +339,16 @@ impl Editor {
             item = item.as_marker();
         }
         let owner = look.wall_owners.as_ref().and_then(|o| o.get(id));
-        let wall = owner
-            .filter(|o| matches!(o, drift_core::Owner::Wall(_)))
-            .and_then(drift_core::Owner::wall);
         let offset = match owner {
             Some(drift_core::Owner::Offset(x)) => Some(x),
             _ => None,
         };
         let emphasis = if look.active == Some(id) {
             Emphasis::Active
-        } else if look.selected.contains(&id)
-            || wall.is_some_and(|w| look.picked_walls.contains(&w))
-        {
+        } else if look.selected.contains(&id) || look.picked_pieces.contains(&id) {
             Emphasis::Selected
         } else if !look.rest
-            && ((wall.is_some() && wall == look.hovered_wall)
+            && (look.hovered_pieces.contains(&id)
                 || (offset.is_some() && offset == look.hovered_offset)
                 || self.hovered == Some(id)
                 || self.highlight.contains(&id)
@@ -443,8 +440,9 @@ pub(crate) struct ItemLook {
     selected: HashSet<EntityId>,
     /// Its active element (see [`Editor::active`]).
     active: Option<EntityId>,
-    picked_walls: BTreeSet<drift_core::WallId>,
-    hovered_wall: Option<drift_core::WallId>,
+    /// What picked wall segments made (see [`Editor::picked_pieces`]), and the one hovered.
+    picked_pieces: HashSet<EntityId>,
+    hovered_pieces: HashSet<EntityId>,
     hovered_offset: Option<drift_core::OffsetId>,
     wall_owners: Option<std::rc::Rc<drift_core::Owners>>,
     /// The points drawn muted when nothing they belong to is lit (#501).

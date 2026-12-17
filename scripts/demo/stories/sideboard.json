@@ -1,0 +1,24 @@
+{
+  "title": "Sideboard: change a number, the drawing follows",
+  "description": "The website's hero loop. A finished, fully defined sideboard (front and side elevations, sideboard.drift) with its Parameters open; W and H are typed in and the doors, their W/4 dimension chain and the side view follow, then both go back so the video loops. No captions. Record with: record.ps1 stories\\sideboard.json -Open stories\\sideboard.drift -Setup stories\\sideboard-setup.json",
+  "steps": [
+    {"wait": 1.2},
+
+    {"click": {"value": "6'"}, "glide": 0.9},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "5'", "enter": true, "pause": 1.6},
+
+    {"click": {"value": "28\""}, "glide": 0.7},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "34\"", "enter": true, "pause": 1.6},
+
+    {"click": {"value": "5'"}, "glide": 0.7},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "6'", "enter": true, "pause": 0.8},
+
+    {"click": {"value": "34\""}, "glide": 0.6},
+    {"key": "A", "modifiers": ["ctrl"]},
+    {"type": "28\"", "enter": true, "pause": 0.4},
+    {"move": {"canvas": [0.62, 0.55]}, "glide": 1.0, "pause": 1.0}
+  ]
+}

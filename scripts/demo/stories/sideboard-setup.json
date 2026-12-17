@@ -1,0 +1,14 @@
+{
+  "title": "Sideboard: the clean view, before recording",
+  "description": "Played by record.ps1 -Setup before ffmpeg starts: relation symbols off, no grid or origin axes, the drawing fitted to the window, Parameters open.",
+  "steps": [
+    {"click": {"canvas": [0.5, 0.97]}, "glide": 0.1},
+    {"key": "R", "modifiers": ["alt"]},
+    {"key": "Quote", "modifiers": ["ctrl"]},
+    {"key": "K", "modifiers": ["ctrl"]},
+    {"type": "Origin axes", "enter": true},
+    {"key": "Escape"},
+    {"key": "F", "modifiers": ["shift"]},
+    {"click": "Parameters", "glide": 0.1, "pause": 1.5}
+  ]
+}

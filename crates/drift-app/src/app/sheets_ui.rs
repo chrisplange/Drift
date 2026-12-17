@@ -9,6 +9,7 @@ use drift_core::{
 use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
+use crate::agent::raster::PngSize;
 use crate::output::PdfPlacement;
 use crate::*;
 
@@ -28,6 +29,29 @@ pub(crate) const DWG_FILE: FileType = FileType {
     name: "DWG",
     extensions: &["dwg"],
 };
+pub(crate) const PNG_FILE: FileType = FileType {
+    name: "PNG",
+    extensions: &["png"],
+};
+/// The Export PNG dialog's pages (at 1 : 1, annotations for 1 : `n`): everything that
+/// prints and the selection, each `None` when there's nothing; and which it exports.
+pub(crate) struct PngPrompt {
+    pub whole: Option<Drawing>,
+    pub selection: Option<Drawing>,
+    pub n: f64,
+    pub whole_drawing: bool,
+}
+
+/// How Export PNG sizes the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PngMode {
+    #[default]
+    Auto,
+    Ppi,
+    Width,
+    Height,
+}
+
 pub(crate) const PROFILES_FILE: FileType = FileType {
     name: "Drift profiles for Blender",
     extensions: &["json"],
@@ -870,8 +894,17 @@ impl DriftApp {
     /// The model at true size on a page fitted to it: the selection, or (with nothing picked)
     /// everything that prints. `None` when there is nothing to draw.
     pub(crate) fn model_page(&mut self, painter: &egui::Painter) -> Option<Drawing> {
+        self.model_page_of(painter, false)
+    }
+
+    /// [`Self::model_page`], or with `whole` everything that prints whatever is picked.
+    pub(crate) fn model_page_of(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+    ) -> Option<Drawing> {
         self.sync_patterns();
-        let only = self.model_scope();
+        let only = if whole { None } else { self.model_scope() };
         let (patterns, annotate) = (&self.hatch_patterns, self.model_annotations);
         let page = |ed: &mut Editor| {
             crate::output::model_page(ed, patterns, painter, only.as_ref(), annotate)
@@ -900,6 +933,206 @@ impl DriftApp {
             let text = drift_io::svg::write(&d);
             self.files
                 .export(&format!("{stem}.svg"), SVG_FILE, text.into_bytes());
+        }
+    }
+
+    /// How big Export PNG makes the picture, from its choices.
+    pub(crate) fn png_size(&self) -> PngSize {
+        match self.png_mode {
+            PngMode::Auto => PngSize::Auto,
+            PngMode::Ppi => PngSize::Ppi(self.png_ppi),
+            PngMode::Width => PngSize::Width(self.png_px),
+            PngMode::Height => PngSize::Height(self.png_px),
+        }
+    }
+
+    /// The selection (or everything that prints; with `whole`, everything whatever is
+    /// picked) as a PNG at Export PNG's choices (see [`crate::agent::raster::model_png`]).
+    /// `None` when nothing prints.
+    pub(crate) fn png_bytes(
+        &mut self,
+        painter: &egui::Painter,
+        whole: bool,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let d = self.model_page_of(painter, whole)?;
+        let n = self.drawing.editor.doc.draft_style().scale;
+        Some(crate::agent::raster::model_png(
+            &d,
+            n,
+            self.png_size(),
+            self.png_white,
+        ))
+    }
+
+    /// Export PNG: first the dialog with its size and background.
+    pub(crate) fn export_png(&mut self, painter: &egui::Painter) {
+        let whole = self.model_page_of(painter, true);
+        let selection = if self.model_scope().is_some() {
+            self.model_page_of(painter, false)
+        } else {
+            None
+        };
+        if whole.is_none() && selection.is_none() {
+            self.status_next = Some("Nothing to export: no geometry that prints".into());
+            return;
+        }
+        self.png_dialog = Some(PngPrompt {
+            whole_drawing: selection.is_none(),
+            whole,
+            selection,
+            n: self.drawing.editor.doc.draft_style().scale,
+        });
+    }
+
+    /// The selection (or everything that prints) on the clipboard as a picture, at Export
+    /// PNG's choices. (On Windows it goes as PNG and as a bitmap with alpha, so it pastes
+    /// clear into browsers and Canva.)
+    pub(crate) fn copy_png(&mut self, ctx: &egui::Context, painter: &egui::Painter, whole: bool) {
+        let Some(d) = self.model_page_of(painter, whole) else {
+            self.status_next = Some("Nothing to copy: no geometry that prints".into());
+            return;
+        };
+        let n = self.drawing.editor.doc.draft_style().scale;
+        let picture = crate::agent::raster::model_picture(&d, n, self.png_size(), self.png_white);
+        match picture {
+            Ok((p, _)) => {
+                let (w, h) = (p.width(), p.height());
+                // The clipboard takes these bytes as they are, as straight RGBA: so each pixel
+                // is built from its straight values (not premultiplied again by egui).
+                let pixels = crate::agent::raster::straight_rgba(&p)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| egui::Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3]))
+                    .collect();
+                ctx.copy_image(egui::ColorImage::new([w as usize, h as usize], pixels));
+                self.status_next = Some(format!("Copied a {w} × {h} px picture"));
+            }
+            Err(e) => self.status_next = Some(format!("Couldn't copy: {e}")),
+        }
+    }
+
+    fn write_png(&mut self, painter: &egui::Painter, whole: bool) {
+        match self.png_bytes(painter, whole) {
+            None => self.status_next = Some("Nothing to export: no geometry that prints".into()),
+            Some(Ok(bytes)) => {
+                let name = format!("{}.png", self.file_stem());
+                self.files.export(&name, PNG_FILE, bytes);
+            }
+            Some(Err(e)) => self.status_next = Some(format!("Couldn't export: {e}")),
+        }
+    }
+
+    /// The Export PNG dialog: how big (automatic, a PPI, or a width or height in pixels) and
+    /// on what, with the size in pixels it makes; then the file.
+    pub(crate) fn png_window(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.png_dialog.take() else {
+            return;
+        };
+        let title = "Export PNG";
+        let dark = ctx.global_style().visuals.dark_mode;
+        let (mut close, mut go, mut copy) = (false, false, false);
+        let page = if prompt.whole_drawing {
+            prompt.whole.as_ref()
+        } else {
+            prompt.selection.as_ref()
+        };
+        let plan = page.and_then(|d| crate::agent::raster::png_plan(d, prompt.n, self.png_size()));
+        theme::dialog(ctx, title)
+            .id(egui::Id::new("png_export"))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                if theme::dialog_title(ui, title, true) {
+                    close = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
+                        theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
+                    });
+                    ui.add_enabled_ui(prompt.whole.is_some(), |ui| {
+                        theme::radio_value(ui, &mut prompt.whole_drawing, true, "Whole drawing");
+                    });
+                });
+                ui.add_space(6.0);
+                theme::radio_value(ui, &mut self.png_mode, PngMode::Auto, "Auto")
+                    .on_hover_text("3000 to 6000 pixels on its longer side");
+                ui.horizontal(|ui| {
+                    theme::radio_value(ui, &mut self.png_mode, PngMode::Ppi, "PPI");
+                    let r = theme::drag_sized(
+                        ui,
+                        80.0,
+                        egui::DragValue::new(&mut self.png_ppi)
+                            .range(1.0..=2400.0)
+                            .speed(1.0)
+                            .max_decimals(0),
+                    )
+                    .on_hover_text("Pixels per inch of paper, at the drawing scale");
+                    if r.changed() || r.gained_focus() {
+                        self.png_mode = PngMode::Ppi;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    theme::radio_value(ui, &mut self.png_mode, PngMode::Width, "Width");
+                    theme::radio_value(ui, &mut self.png_mode, PngMode::Height, "Height");
+                    let r = theme::drag_sized(
+                        ui,
+                        80.0,
+                        egui::DragValue::new(&mut self.png_px)
+                            .range(32..=16_000)
+                            .speed(10.0)
+                            .suffix(" px"),
+                    )
+                    .on_hover_text("The picture's width or height in pixels; the other follows");
+                    if (r.changed() || r.gained_focus())
+                        && !matches!(self.png_mode, PngMode::Width | PngMode::Height)
+                    {
+                        self.png_mode = PngMode::Width;
+                    }
+                });
+                ui.add_space(4.0);
+                theme::checkbox(ui, &mut self.png_white, "White background")
+                    .on_hover_text("Clear (transparent) when off");
+                ui.add_space(4.0);
+                let size = match plan {
+                    Some(p) if p.reduced => format!(
+                        "{} × {} px at {:.0} ppi: reduced to the most Drift makes",
+                        p.width,
+                        p.height,
+                        p.ppi()
+                    ),
+                    // (A width or height is exact; otherwise text is measured by its box.)
+                    Some(p) if matches!(self.png_mode, PngMode::Width | PngMode::Height) => {
+                        format!("{} × {} px at {:.0} ppi", p.width, p.height, p.ppi())
+                    }
+                    Some(p) => format!("About {} × {} px at {:.0} ppi", p.width, p.height, p.ppi()),
+                    None => "Nothing to draw".into(),
+                };
+                ui.label(egui::RichText::new(size).small().weak());
+                theme::dialog_buttons(ui, |ui| {
+                    if ui.add(theme::primary_button("Export…", dark)).clicked() {
+                        go = true;
+                    }
+                    if ui
+                        .button("Copy")
+                        .on_hover_text("Put the picture on the clipboard instead, to paste (Edit → Copy as PNG)")
+                        .clicked()
+                    {
+                        copy = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        let whole = prompt.whole_drawing;
+        if copy {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            self.copy_png(ctx, &painter, whole);
+        } else if go {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            self.write_png(&painter, whole);
+        } else if !close {
+            self.png_dialog = Some(prompt);
         }
     }
 

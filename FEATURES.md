@@ -18,6 +18,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Export DWG with fills, hatches and blocks. `crates/drift-io/src/cad.rs`
 - Export PDF of sheets or the model. `crates/drift-io/src/pdf.rs`
 - Export SVG of the model or a sheet. `crates/drift-io/src/svg.rs`
+- Export PNG of the selection or the model: clear background (or white), cropped tight, sized Auto / PPI / exact width or height; Copy as PNG to the clipboard. `crates/drift-app/src/agent/raster.rs`
 - Print sheets (through PDF). `crates/drift-app/src/commands.rs`
 - Export profiles for the Blender add-on. `crates/drift-io/src/profiles.rs`
 - Underlays: reference drawings placed under the sketch. `crates/drift-io/src/underlays.rs`

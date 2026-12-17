@@ -170,7 +170,7 @@ impl Editor {
         }
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let previous = var.expr.clone();
-        let literal = self.doc.units().literal(var.kind, value);
+        let literal = scrub_text(self.doc.units(), var.kind, value);
         let _ = self.doc.set_variable_expr(id, &literal);
         let ok = self.apply_parameters().is_ok() && {
             let report = self.solve_commit();
@@ -377,5 +377,18 @@ impl Editor {
         copy.apply_parameters().ok()?;
         let report = copy.solve_commit();
         report.converged.then(|| curves(&copy.doc))
+    }
+}
+
+/// What a slider writes for `value` (a `kind` in its stored unit): as the drawing shows it,
+/// `5'-2"` in feet and inches, when that is the value (the slider stops at round numbers of
+/// what is shown, and a value within rounding of zero is zero), else the value exactly
+/// ([`Units::literal`](drift_core::units::Units::literal)). Never float noise (#742).
+fn scrub_text(units: drift_core::units::Units, kind: Kind, value: f64) -> String {
+    let shown = units.format(kind, value);
+    let none = |_: &str| None;
+    match drift_core::expr::evaluate_input(&shown, kind, units.length, &none) {
+        Ok(e) if (e.value - value).abs() <= 1e-9 * value.abs().max(1.0) => e.text,
+        _ => units.literal(kind, value),
     }
 }

@@ -1657,7 +1657,7 @@ impl DriftApp {
                 self.shapes_fill_section(ui, &shapes);
             }
             theme::section(ui, "Arrange");
-            self.arrange_row(ui);
+            self.arrange_icons(ui);
         }
 
         let now = ui.input(|i| i.time);

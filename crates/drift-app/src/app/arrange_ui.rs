@@ -32,26 +32,34 @@ impl DriftApp {
         });
     }
 
-    /// The Inspector's Arrange buttons, for picked fills and shapes.
-    pub(crate) fn arrange_row(&mut self, ui: &mut egui::Ui) {
+    /// The Arrange steps as a row of four icon buttons, each with its name and shortcut in
+    /// its tooltip, as Figma has them: the Inspector's and the Underlays card's (#531).
+    pub(crate) fn arrange_icons(&mut self, ui: &mut egui::Ui) {
+        use crate::icons::Glyph;
         let now = ui.input(|i| i.time);
-        const STEPS: [(Arrange, &str); 4] = [
-            (Arrange::ToFront, "To front"),
-            (Arrange::Forward, "Forward"),
-            (Arrange::Backward, "Backward"),
-            (Arrange::ToBack, "To back"),
-        ];
-        let labels = STEPS.map(|(_, label)| label);
-        let clicked = theme::button_row(ui, &labels, |i, response| {
-            let how = STEPS[i].0;
-            response.on_hover_text(format!(
-                "{} on its layer ({})",
-                how.label(),
-                Self::arrange_keys(how)
-            ))
+        let size = ui.spacing().interact_size.y;
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (how, glyph) in [
+                (Arrange::ToFront, Glyph::ToFront),
+                (Arrange::Forward, Glyph::Forward),
+                (Arrange::Backward, Glyph::Backward),
+                (Arrange::ToBack, Glyph::ToBack),
+            ] {
+                let tip = format!("{} on its layer ({})", how.label(), Self::arrange_keys(how));
+                if crate::icons::button(ui, size, false, how.label(), |p, r, c| {
+                    crate::icons::glyph(p, r, glyph, c)
+                })
+                .on_hover_text(tip)
+                .clicked()
+                {
+                    picked = Some(how);
+                }
+            }
         });
-        if let Some(i) = clicked {
-            self.arrange(STEPS[i].0, now);
+        if let Some(how) = picked {
+            self.arrange(how, now);
         }
     }
 }

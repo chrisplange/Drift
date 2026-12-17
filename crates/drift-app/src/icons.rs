@@ -57,6 +57,16 @@ pub enum Glyph {
     Lasso,
     Move,
     Rotate,
+    /// A quarter turn clockwise, and anticlockwise: three quarters of a circle and the
+    /// arrow at its end, round one way or the other.
+    TurnCw,
+    TurnCcw,
+    /// Arrange in a layer's stack: an arrow up (forward) or down (backward), to a bar for
+    /// all the way (to front, to back), as Figma has them.
+    ToFront,
+    Forward,
+    Backward,
+    ToBack,
     /// Scale: a small square grown to a big one along its diagonal.
     Scale,
     Array,
@@ -143,6 +153,15 @@ impl Pen<'_> {
             self.s(2.2),
             self.s(1.8),
         ));
+    }
+
+    /// An open arrow head at `tip`, pointing along `dir`: two strokes `size` units back.
+    fn chevron(&self, tip: (f32, f32), dir: Vec2, size: f32) {
+        let d = dir.normalized();
+        let n = d.rot90();
+        let t = vec2(tip.0, tip.1);
+        let (a, b) = (t - d * size + n * size, t - d * size - n * size);
+        self.poly(&[(a.x, a.y), tip, (b.x, b.y)], false);
     }
 
     fn arrow_head(&self, tip: (f32, f32), dir: Vec2) {
@@ -797,6 +816,35 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
                 vec2(end.sin(), -end.cos()),
             );
             p.dot(10.0, 10.0, 1.1);
+        }
+        Glyph::TurnCw | Glyph::TurnCcw => {
+            // Open on the right (left, mirrored), the head at the top pointing on round. (Screen
+            // y runs down: a growing angle goes round clockwise.)
+            let (start, sweep) = if glyph == Glyph::TurnCw {
+                (0.25 * PI, 1.5 * PI)
+            } else {
+                (0.75 * PI, -1.5 * PI)
+            };
+            p.arc(10.0, 10.0, 6.0, start, sweep);
+            let end = start + sweep;
+            let tip = (10.0 + 6.0 * end.cos(), 10.0 + 6.0 * end.sin());
+            p.chevron(tip, vec2(-end.sin(), end.cos()) * sweep.signum(), 3.0);
+        }
+        Glyph::ToFront | Glyph::Forward | Glyph::Backward | Glyph::ToBack => {
+            // Drawn pointing up, mirrored top to bottom for the backward pair.
+            let down = matches!(glyph, Glyph::Backward | Glyph::ToBack);
+            let y = |y: f32| if down { 20.0 - y } else { y };
+            let all_the_way = matches!(glyph, Glyph::ToFront | Glyph::ToBack);
+            let tip = if all_the_way { 6.5 } else { 3.5 };
+            if all_the_way {
+                p.line((4.0, y(3.0)), (16.0, y(3.0)));
+            }
+            p.line((10.0, y(17.0)), (10.0, y(tip)));
+            p.chevron(
+                (10.0, y(tip)),
+                vec2(0.0, if down { 1.0 } else { -1.0 }),
+                4.5,
+            );
         }
         Glyph::Lasso => {
             // A loop leaning a little, nearly closed at its lower left, where the rope's end

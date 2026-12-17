@@ -452,7 +452,7 @@ impl DriftApp {
                 self.pattern_alignment(ui, first);
             }
             theme::section(ui, "Arrange");
-            self.arrange_row(ui);
+            self.arrange_icons(ui);
             if let Some(shape) = shape {
                 let units = self.drawing.editor.doc.units();
                 let r = &shape.region;

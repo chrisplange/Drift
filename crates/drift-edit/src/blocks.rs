@@ -492,19 +492,22 @@ impl Editor {
         Ok(id)
     }
 
-    /// `name`, or `name 2`, `name 3`… if a block already has it.
+    /// `name`, or `name 2`, `name 3`… if a block already has it. The drawing has finitely
+    /// many blocks, so one of the names is free and the loop ends.
     fn free_block_name(&self, name: &str) -> String {
         let name = name.trim();
-        (1..)
-            .map(|n| {
-                if n == 1 {
-                    name.to_owned()
-                } else {
-                    format!("{name} {n}")
-                }
-            })
-            .find(|n| self.doc.block_named(n).is_none())
-            .expect("a free name")
+        let mut n = 1;
+        loop {
+            let candidate = if n == 1 {
+                name.to_owned()
+            } else {
+                format!("{name} {n}")
+            };
+            if self.doc.block_named(&candidate).is_none() {
+                return candidate;
+            }
+            n += 1;
+        }
     }
 
     /// Make a block from a group (one undo step): named after the group, with its base point
@@ -1532,8 +1535,15 @@ impl Editor {
 
     /// A library entry's block in the document: the one of that name, or added now.
     pub fn library_block(&mut self, entry: &crate::library::Entry) -> BlockId {
-        self.add_library_blocks([entry]);
-        self.doc.block_named(&entry.block.name).expect("just added")
+        if let Some(id) = self.doc.block_named(&entry.block.name) {
+            return id;
+        }
+        // (As `add_library_blocks` adds it: in the drawing's units, one step.)
+        let block = crate::library::par::localized(&entry.block, self.doc.units());
+        self.doc.begin();
+        let id = self.doc.add_block(block);
+        self.commit("Add block");
+        id
     }
 
     /// A library entry's block in the document (added now if it isn't there) and the set

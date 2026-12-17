@@ -497,7 +497,11 @@ impl Editor {
         let cutting = against
             .as_deref()
             .is_some_and(|s| s.contains(&self.doc, id));
-        let kind = self.doc.get(id).map(|e| e.kind).expect("checked");
+        let kind = self
+            .doc
+            .get(id)
+            .map(|e| e.kind)
+            .ok_or_else(|| invalid("pick a curve"))?;
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         let before = self.constraint_state();
         self.doc.begin();
@@ -530,6 +534,10 @@ impl Editor {
                         self.doc.copy_figure(id, rest);
                         self.relate(Constraint::Collinear { a: id, b: rest });
                     }
+                    #[expect(
+                        clippy::unreachable,
+                        reason = "no cut on either side is the outer match's first arm"
+                    )]
                     (None, None) => unreachable!(),
                 },
                 (EntityKind::Arc { center, start, end }, lo, hi) => match (lo, hi) {
@@ -579,6 +587,10 @@ impl Editor {
                         self.doc.copy_figure(id, rest);
                         self.relate(Constraint::Equal { a: id, b: rest });
                     }
+                    #[expect(
+                        clippy::unreachable,
+                        reason = "no cut on either side is the outer match's first arm"
+                    )]
                     (None, None) => unreachable!(),
                 },
                 (EntityKind::Circle { center, .. }, Some(l), Some(h)) => {
@@ -668,6 +680,10 @@ impl Editor {
                             self.doc.copy_look(id, rest);
                             self.doc.copy_figure(id, rest);
                         }
+                        #[expect(
+                            clippy::unreachable,
+                            reason = "no cut on either side is the outer match's first arm"
+                        )]
                         (None, None) => unreachable!(),
                     }
                 }
@@ -727,6 +743,10 @@ impl Editor {
                             self.doc.copy_look(id, rest);
                             self.doc.copy_figure(id, rest);
                         }
+                        #[expect(
+                            clippy::unreachable,
+                            reason = "no cut on either side is the outer match's first arm"
+                        )]
                         (None, None) => unreachable!(),
                     }
                 }
@@ -1070,7 +1090,11 @@ impl Editor {
         let shape = self
             .curve_shape(id)
             .ok_or_else(|| invalid("pick a line or arc"))?;
-        let kind = self.doc.get(id).map(|e| e.kind).expect("checked");
+        let kind = self
+            .doc
+            .get(id)
+            .map(|e| e.kind)
+            .ok_or_else(|| invalid("pick a line or arc"))?;
         let (first, last) = match kind {
             EntityKind::Line { a, b } => (a, b),
             EntityKind::Arc { start, end, .. } => (start, end),
@@ -1191,7 +1215,11 @@ impl Editor {
         let shape = self
             .curve_shape(id)
             .ok_or_else(|| invalid("pick a curve"))?;
-        let kind = self.doc.get(id).map(|e| e.kind).expect("checked");
+        let kind = self
+            .doc
+            .get(id)
+            .map(|e| e.kind)
+            .ok_or_else(|| invalid("pick a curve"))?;
         let t = drift_geom::param_of(&shape, at);
         let p = shape.point_at(t);
         let tol = self.tol_for(&shape);
@@ -1207,10 +1235,8 @@ impl Editor {
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         let before = self.constraint_state();
         self.doc.begin();
-        let mut point = None;
+        let m = self.doc.add_point(p);
         let result = (|| -> Result<(), EditError> {
-            let m = self.doc.add_point(p);
-            point = Some(m);
             match kind {
                 EntityKind::Line { a, b } => {
                     self.doc
@@ -1341,11 +1367,12 @@ impl Editor {
                         b: after,
                     });
                 }
-                EntityKind::Point(_) => unreachable!("curve_shape gave a curve"),
+                // (curve_shape gave a curve: the check above.)
+                EntityKind::Point(_) => return Err(invalid("pick a curve")),
             }
             Ok(())
         })();
         self.finish_reshape(result, "Split", &before)?;
-        Ok(point.expect("added"))
+        Ok(m)
     }
 }

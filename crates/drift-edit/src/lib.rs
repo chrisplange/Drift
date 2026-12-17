@@ -3,6 +3,15 @@
 //! [`tools`], which turn gestures into edits. Nothing here depends on egui, eframe or the GPU;
 //! the app (drift-app) draws what the editor holds and feeds the tools its input.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
 pub mod align;
 #[cfg(test)]
 mod areas_props;
@@ -12,6 +21,15 @@ pub mod build;
 pub mod checker;
 pub mod clipboard;
 pub mod curves;
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    reason = "solver-tier files: their sites are fixed in their own solver PR (#442)"
+)]
 #[cfg(test)]
 mod drag_props;
 pub mod editor;
@@ -46,6 +64,10 @@ pub mod sheet_leaders;
 pub mod stack;
 pub mod temp_dims;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test-only fixtures (also built for drift-app's tests): a bad one should fail loudly"
+)]
 pub mod test_sketches;
 pub mod texts;
 mod tips;

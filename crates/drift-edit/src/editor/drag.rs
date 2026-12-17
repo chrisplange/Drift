@@ -648,6 +648,12 @@ impl Editor {
             self.write_whole(&whole, to);
             // (The index carries them by the offset: its tree isn't made again each frame.)
             self.index.update_carried(&self.doc, &whole.scope, to);
+            // (A curve made since the move was found, an arc on its points say, isn't in its
+            // scope, but moves with them: the index is told of the curves on them too, #740.)
+            if self.doc.make_up() != whole.make_up {
+                self.index
+                    .update_moved_with_curves(&self.doc, whole.moved.iter().copied());
+            }
         }
         for part in parts.iter().filter(|p| !p.moves_whole && !known) {
             self.restore_geometry(&part.start);
@@ -923,17 +929,26 @@ impl Editor {
         end.points
             .extend(whole.points.iter().map(|&(id, p)| (id, p + to)));
         end.points.extend_from_slice(&whole.kept);
-        for &i in &whole.read_back {
-            let (id, p) = if i < whole.points.len() {
-                whole.points[i]
-            } else {
-                whole.kept[i - whole.points.len()]
-            };
-            end.points[i].1 = self.doc.point(id).unwrap_or(p);
+        // (With the drawing's make-up changed since the move was found, an arc made on its
+        // points say, its rounds may be others: every point is read back, #740.)
+        let read_all = self.doc.make_up() != whole.make_up;
+        if read_all {
+            for (id, p) in &mut end.points {
+                *p = self.doc.point(*id).unwrap_or(*p);
+            }
+        } else {
+            for &i in &whole.read_back {
+                let (id, p) = if i < whole.points.len() {
+                    whole.points[i]
+                } else {
+                    whole.kept[i - whole.points.len()]
+                };
+                end.points[i].1 = self.doc.point(id).unwrap_or(p);
+            }
         }
         #[cfg(debug_assertions)]
         for (k, &(id, p)) in whole.points.iter().chain(&whole.kept).enumerate() {
-            let at = if whole.rounds.contains(&id) {
+            let at = if read_all || whole.rounds.contains(&id) {
                 self.doc.point(id).unwrap_or(p)
             } else if whole.moved.contains(&id) {
                 p + to

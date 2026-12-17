@@ -251,3 +251,61 @@ fn review_types_on_big_displays() {
         save_png(&format!("drift_ui_types_{}_table.png", size[0]), &mut h);
     }
 }
+
+/// #607 slice 3: Min, Max and Step typed into the table's limit rows; a value outside them
+/// is refused; Check types lists the types outside them and what can't be drawn.
+#[test]
+fn limits_are_typed_in_the_table_and_check_types_lists_problems() {
+    let Some(mut h) = harness() else { return };
+    let queen = library::all()
+        .iter()
+        .find(|e| e.name == "Bed – Queen")
+        .expect("a queen bed");
+    let ed = &mut h.state_mut().drawing.editor;
+    let block = ed.place_library(queen, DVec2::ZERO, 0.0, false);
+    let width = ed
+        .doc
+        .block(block)
+        .and_then(|b| b.sketch.as_ref()?.variable_named("Width"))
+        .expect("a width");
+    h.state_mut().open_types_table(block, None);
+    h.run();
+    h.run();
+    // A most below the king's width, and a least of nothing.
+    type_over(&mut h, "Max of Width", "1700 mm");
+    type_over(&mut h, "Min of Width", "0");
+    let limits = h.state().drawing.editor.value_limits(block)[&width];
+    assert_eq!(limits.max, Some(1700.0));
+    assert_eq!(limits.min, Some(0.0));
+    assert!(
+        h.query_by_label_contains("outside the limits now")
+            .is_some(),
+        "the types outside are said"
+    );
+    // A value typed over the most is refused, naming it.
+    type_over(&mut h, "Width of type Queen", "2000 mm");
+    assert!(h.query_by_label_contains("above its most").is_some());
+    h.get_by_label("Check types").click();
+    h.run();
+    h.run();
+    save_png("drift_ui_check_types.png", &mut h);
+    assert!(h.query_by_label_contains("Check types: Drew").is_some());
+    assert!(
+        h.query_by_label_contains("King  Width 1930.4 mm is above its most")
+            .is_some(),
+        "the king is listed"
+    );
+    assert!(h.query_by_label_contains("Width at its least").is_some());
+    // Emptied, a limit is none.
+    h.get_by_label("Max of Width").click();
+    h.run();
+    h.run();
+    h.key_press(Key::Backspace);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(
+        h.state().drawing.editor.value_limits(block)[&width].max,
+        None
+    );
+}

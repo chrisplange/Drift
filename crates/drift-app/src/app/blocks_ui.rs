@@ -829,6 +829,22 @@ impl DriftApp {
     }
 
     fn copy_values_section(&mut self, ui: &mut egui::Ui) {
+        /// What a value's limits allow, to add to its field's hover ("" for none).
+        fn limits_said(l: &drift_core::ValueLimits, say: impl Fn(f64) -> String) -> String {
+            let range = match (l.min, l.max) {
+                (Some(a), Some(b)) => format!("from {} to {}", say(a), say(b)),
+                (Some(a), None) => format!("at least {}", say(a)),
+                (None, Some(b)) => format!("at most {}", say(b)),
+                (None, None) => String::new(),
+            };
+            let step = l.step.map(|s| format!("in steps of {}", say(s)));
+            match (range.is_empty(), step) {
+                (true, None) => String::new(),
+                (true, Some(s)) => format!(". The block takes it {s}"),
+                (false, None) => format!(". The block takes it {range}"),
+                (false, Some(s)) => format!(". The block takes it {range}, {s}"),
+            }
+        }
         let values = self.drawing.editor.copy_values();
         if values.is_empty() {
             return;
@@ -876,10 +892,11 @@ impl DriftApp {
         let mut set = None;
         let mut scrub = None;
         // A plain length is a number field: dragged, it steps an inch (10 mm in a metric
-        // drawing) for every 6 points; clicked, it is typed in. (Other values, and lengths
-        // given by a formula, are typed.)
+        // drawing), or the block's own step for it, for every 6 points, and keeps within its
+        // least and most; clicked, it is typed in. (Other values, and lengths given by a
+        // formula, are typed.)
         let units = self.drawing.editor.doc.units();
-        let (step, unit) = if self.imperial() {
+        let (unit_step, unit) = if self.imperial() {
             (25.4, "in")
         } else {
             (10.0, "mm")
@@ -895,8 +912,17 @@ impl DriftApp {
                 .map(|r| r.value)
                 .filter(|v| v.is_finite())
         };
-        let snap = move |mm: f64| (mm / step).round() * step;
         for v in &values {
+            let limits = v.limits;
+            let step = limits.step.unwrap_or(unit_step);
+            let snap = move |mm: f64| {
+                let stepped = if limits.step.is_some() {
+                    mm
+                } else {
+                    (mm / step).round() * step
+                };
+                limits.clamp(stepped)
+            };
             let kept = egui::Id::new(("copy_value_typed", v.variable.0));
             let mut typed = ui.data(|d| d.get_temp::<String>(kept)).unwrap_or_else(|| {
                 if v.mixed {
@@ -937,7 +963,15 @@ impl DriftApp {
                             })
                             .custom_parser(parse),
                     )
-                    .on_hover_text(format!("{hover}. Drag it to step by 1 {unit}"));
+                    .on_hover_text(format!(
+                        "{hover}. Drag it to step by {}{}",
+                        if limits.step.is_some() {
+                            units.format_length(step)
+                        } else {
+                            format!("1 {unit}")
+                        },
+                        limits_said(&limits, |x| units.format_length(x))
+                    ));
                     if field.drag_started() {
                         started = true;
                     }
@@ -960,7 +994,10 @@ impl DriftApp {
                             .desired_width(ui.available_width())
                             .hint_text(if v.mixed { "Varies" } else { "" }),
                     )
-                    .on_hover_text(hover);
+                    .on_hover_text(format!(
+                        "{hover}{}",
+                        limits_said(&limits, |x| units.format(v.kind, x))
+                    ));
                     if field.has_focus() {
                         ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
                     } else {

@@ -62,6 +62,8 @@ pub struct CopyValue {
     pub own: bool,
     /// The picked copies don't all have the same.
     pub mixed: bool,
+    /// What the block lets it be.
+    pub limits: drift_core::ValueLimits,
 }
 
 /// Whether an entity is a reference point: a construction point, which a sketch's dimensions
@@ -571,6 +573,7 @@ impl Editor {
                     mixed: values.iter().any(|x| {
                         tidy(x.get(&id).unwrap_or(&v.expr)) != tidy(first.unwrap_or(&v.expr))
                     }),
+                    limits: block.limits.get(&id).copied().unwrap_or_default(),
                 }
             })
             .collect()
@@ -661,6 +664,11 @@ impl Editor {
             } else {
                 own.insert(variable, text.clone());
             }
+            let mut after = base
+                .map(|b| block.sets[&b].values.clone())
+                .unwrap_or_default();
+            after.extend(own.iter().map(|(v, e)| (*v, e.clone())));
+            keep_to_limits(&block, &sketch, &after, &block.values_of(i.set))?;
             let set = self.set_for(&mut block, &sketch, base, own)?;
             changed.push((copy, Instance { set, ..i }));
         }
@@ -754,10 +762,12 @@ impl Editor {
         values: &BTreeMap<VariableId, String>,
     ) -> Result<u32, EditError> {
         let (mut b, sketch) = self.parametric(block)?;
-        let mut all = plain_variables(&sketch);
+        let drawn = plain_variables(&sketch);
+        let mut all = drawn.clone();
         for (v, text) in values {
             all.insert(*v, value_text(&sketch, *v, text)?.1);
         }
+        keep_to_limits(&b, &sketch, &all, &drawn)?;
         let ty = new_type(&mut b, &sketch, name, all)?;
         self.doc.begin();
         self.doc.set_block(block, b);
@@ -842,6 +852,7 @@ impl Editor {
         for (v, text) in values {
             all.insert(*v, value_text(&sketch, *v, text)?.1);
         }
+        keep_to_limits(&b, &sketch, &all, &b.sets[&ty].values)?;
         let failed = retype(&mut b, &sketch, ty, &all)?;
         self.doc.begin();
         self.doc.set_block(block, b);
@@ -1094,8 +1105,11 @@ impl Editor {
     }
 }
 
+mod check;
 mod picker;
 mod table;
+pub(crate) use check::keep_to_limits;
+pub use check::{Limit, TypeCheck, TypeProblem};
 pub use picker::{TypeRow, TypeValue};
 pub use table::{Pasted, TableRow, TypeTable};
 

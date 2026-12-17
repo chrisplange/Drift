@@ -114,6 +114,87 @@ impl ValueSet {
     }
 }
 
+/// The values a parametric block's variable may take (#607 slice 3), in the variable's
+/// stored unit (mm for a length, degrees for an angle, plain for a number). Each is optional.
+/// A value is on the step when it is a whole number of steps from the least (from zero with
+/// no least).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ValueLimits {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+}
+
+/// How a value breaks its [`ValueLimits`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutOfLimits {
+    /// Below the least it may be.
+    Below(f64),
+    /// Above the most it may be.
+    Above(f64),
+    /// Between two steps: the nearest on either side.
+    OffStep(f64, f64),
+}
+
+impl ValueLimits {
+    /// Whether it says nothing.
+    pub fn is_empty(&self) -> bool {
+        self.min.is_none() && self.max.is_none() && self.step.is_none()
+    }
+
+    /// Whether `value` keeps to them, and if not, how it doesn't. (A millionth of a step,
+    /// or of a millimetre or degree, is allowed for: values come from typed text.)
+    pub fn check(&self, value: f64) -> Result<(), OutOfLimits> {
+        const SLACK: f64 = 1e-6;
+        if let Some(min) = self.min
+            && value < min - SLACK
+        {
+            return Err(OutOfLimits::Below(min));
+        }
+        if let Some(max) = self.max
+            && value > max + SLACK
+        {
+            return Err(OutOfLimits::Above(max));
+        }
+        if let Some(step) = self.step.filter(|s| *s > 0.0) {
+            let from = self.min.unwrap_or(0.0);
+            let k = (value - from) / step;
+            if (k - k.round()).abs() > SLACK {
+                return Err(OutOfLimits::OffStep(
+                    from + k.floor() * step,
+                    from + k.ceil() * step,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `value` brought within them: to the nearest step, then into the range (onto a step
+    /// inside it, where there is one).
+    pub fn clamp(&self, value: f64) -> f64 {
+        let mut v = value;
+        let from = self.min.unwrap_or(0.0);
+        let step = self.step.filter(|s| *s > 0.0);
+        if let Some(step) = step {
+            v = from + ((v - from) / step).round() * step;
+        }
+        if let Some(max) = self.max
+            && v > max
+        {
+            v = match step {
+                Some(step) => from + ((max - from) / step).floor() * step,
+                None => max,
+            };
+        }
+        if let Some(min) = self.min
+            && v < min
+        {
+            v = min;
+        }
+        v
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub name: String,
@@ -135,6 +216,9 @@ pub struct Block {
     /// (so a dimension on a copy's curve stays on it, #485). Empty until a curve's place and
     /// its id differ: each curve's id is then its place in `items`.
     pub curve_ids: Vec<u32>,
+    /// What each of its sketch's variables may be (#607 slice 3): none for one that may be
+    /// anything. Only a block with a sketch has any.
+    pub limits: BTreeMap<VariableId, ValueLimits>,
 }
 
 impl Block {

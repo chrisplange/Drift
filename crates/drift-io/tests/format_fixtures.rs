@@ -298,6 +298,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 Some("the sketch can't take these values")
             );
             assert_eq!(table.types().len(), 2, "{}", at("types"));
+            // (50.2) What its width may be: 300 to 1800, in steps of 30.
+            let limits = table.limits.get(&width).copied().unwrap_or_default();
+            let want = if (version, addition) >= (50, 2) {
+                drift_core::ValueLimits {
+                    min: Some(300.0),
+                    max: Some(1800.0),
+                    step: Some(30.0),
+                }
+            } else {
+                drift_core::ValueLimits::default()
+            };
+            assert_eq!(limits, want, "{}", at("value limits"));
             assert_eq!(table.types()[0].1.name, "Narrow", "{}", at("types' order"));
             assert_eq!(wide.values.get(&width).map(String::as_str), Some("900 mm"));
             assert_eq!(wide.items.len(), table.items.len(), "{}", at("set curves"));
@@ -797,6 +809,16 @@ fn parametric_table() -> (drift_core::Block, u32) {
                 },
             ),
         ]
+        .into(),
+        // What its width may be (50.2).
+        limits: [(
+            width,
+            drift_core::ValueLimits {
+                min: Some(300.0),
+                max: Some(1800.0),
+                step: Some(30.0),
+            },
+        )]
         .into(),
         ..Default::default()
     };
@@ -1639,4 +1661,32 @@ fn sheets_from_before_views_open_as_they_were() {
     assert!(saved.contains(r#""viewports":[{"view":"w"#), "{saved}");
     let (again, _) = drift_io::load(&saved).unwrap();
     assert_eq!(again, doc);
+}
+
+/// 50.2: limits an older build may have left broken (rule 3) are read as none: a least above
+/// the most, a step that isn't above zero, a variable the sketch doesn't have.
+#[test]
+fn broken_value_limits_are_passed_over() {
+    let mut doc = Document::new();
+    let (table, _) = parametric_table();
+    doc.insert_block(drift_core::BlockId(1), table);
+    let mut json: serde_json::Value = serde_json::from_str(&save(&doc, &fixture_meta())).unwrap();
+    let block = &mut json["blocks"][0];
+    assert_eq!(block["limits"][0]["variable"], "v1");
+    block["limits"] = serde_json::json!([
+        {"variable": "v1", "min": 900.0, "max": 300.0, "step": -5.0},
+        {"variable": "v9", "min": 1.0},
+    ]);
+    let read = drift_io::load(&json.to_string()).unwrap().0;
+    let table = read.block(drift_core::BlockId(1)).unwrap();
+    assert!(table.limits.is_empty(), "{:?}", table.limits);
+    // Without the field (a file from before it), there are none.
+    json["blocks"][0].as_object_mut().unwrap().remove("limits");
+    let read = drift_io::load(&json.to_string()).unwrap().0;
+    assert!(
+        read.block(drift_core::BlockId(1))
+            .unwrap()
+            .limits
+            .is_empty()
+    );
 }

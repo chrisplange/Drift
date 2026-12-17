@@ -1253,6 +1253,8 @@ impl Editor {
                     &block.fills,
                 );
                 failed = block.sets.values().filter(|s| s.failed.is_some()).count();
+                // (Limits of a variable the block no longer has go with it.)
+                block.limits.retain(|v, _| sketch.variable(*v).is_some());
                 let existed =
                     |v: &drift_core::VariableId| vars.is_some_and(|x| x.existed.contains(v));
                 variables = used
@@ -1273,6 +1275,7 @@ impl Editor {
                     .collect();
                 block.sketch = None;
                 block.sets.clear();
+                block.limits.clear();
             }
         }
         // Each curve the block had keeps its lasting id; the rest are new.
@@ -2702,5 +2705,107 @@ mod tests {
         assert_eq!(ed.doc.group(group).unwrap().name, "Chair – Desk");
         assert!(ed.overlapping().is_empty(), "{:?}", ed.overlapping());
         assert!(ed.overlapping_instances().is_empty());
+    }
+
+    /// #607 slice 3: a value typed for a copy or a type that breaks the block's limits is
+    /// refused, naming the limit; a drag's value is the caller's to keep within them.
+    #[test]
+    fn values_outside_a_blocks_limits_are_refused() {
+        use crate::parametric::Limit;
+        let (mut ed, first, second, width) = two_tables();
+        let block = ed.doc.instance(first).unwrap().block;
+        // (The second copy is 900 wide already: narrowing below it leaves it as it is.)
+        ed.set_value_limit(block, width, Limit::Min, "500").unwrap();
+        ed.set_value_limit(block, width, Limit::Max, "800").unwrap();
+        ed.set_value_limit(block, width, Limit::Step, "100")
+            .unwrap();
+        assert!(near(size(&ed, second), 900.0, 400.0));
+        ed.selected_instances = [first].into();
+        let below = ed.set_copy_value(width, "400").unwrap_err().to_string();
+        assert!(below.contains("below its least"), "{below}");
+        let above = ed.set_copy_value(width, "1000").unwrap_err().to_string();
+        assert!(above.contains("above its most"), "{above}");
+        let between = ed.set_copy_value(width, "650").unwrap_err().to_string();
+        assert!(between.contains("between steps"), "{between}");
+        assert!(near(size(&ed, first), 600.0, 400.0), "nothing changed");
+        ed.set_copy_value(width, "700").unwrap();
+        assert!(near(size(&ed, first), 700.0, 400.0));
+        // A copy out of range already can change its other values; its width may go back
+        // in range but not further out.
+        ed.selected_instances = [second].into();
+        assert!(ed.set_copy_value(width, "1000").is_err());
+        ed.set_copy_value(width, "800").unwrap();
+        // Types keep to them too, typed or pasted.
+        let ty = ed
+            .add_type(block, "Long", &[(width, "800".into())].into())
+            .unwrap();
+        assert!(
+            ed.add_type(block, "Huge", &[(width, "3000".into())].into())
+                .is_err()
+        );
+        assert!(
+            ed.set_type_values(block, ty, &[(width, "850".into())].into())
+                .is_err()
+        );
+        let pasted = ed
+            .paste_types(block, "Type\tWidth\nWide\t2000\n")
+            .unwrap_err();
+        assert!(pasted.to_string().starts_with("Wide: "), "{pasted}");
+        // A least above the most, or a step of nothing, is refused; empty text clears.
+        assert!(ed.set_value_limit(block, width, Limit::Min, "900").is_err());
+        assert!(ed.set_value_limit(block, width, Limit::Step, "0").is_err());
+        assert!(
+            ed.set_value_limit(block, width, Limit::Max, "Width")
+                .is_err()
+        );
+        ed.set_value_limit(block, width, Limit::Max, "").unwrap();
+        ed.set_value_limit(block, width, Limit::Step, "").unwrap();
+        ed.selected_instances = [first].into();
+        ed.set_copy_value(width, "1000").unwrap();
+        // Undo takes a limit back like any change.
+        ed.undo();
+        ed.undo();
+        assert_eq!(ed.value_limits(block)[&width].step, Some(100.0));
+    }
+
+    /// #607 slice 3: Check types draws every type, the copies' own values and each limited
+    /// value at its least and most, and lists what breaks a limit or can't be drawn.
+    #[test]
+    fn check_types_lists_what_breaks_a_limit_or_cant_be_drawn() {
+        use crate::parametric::Limit;
+        let (mut ed, first, _, width) = two_tables();
+        let block = ed.doc.instance(first).unwrap().block;
+        ed.add_type(block, "Small", &[(width, "300".into())].into())
+            .unwrap();
+        let clean = ed.check_types(block).unwrap();
+        assert!(clean.problems.is_empty(), "{:?}", clean.problems);
+        // Limits that leave Small and the 900 copy out, and a least of nothing, which the
+        // table can't be drawn with.
+        ed.set_value_limit(block, width, Limit::Max, "800").unwrap();
+        let outside = ed.set_value_limit(block, width, Limit::Min, "0").unwrap();
+        assert_eq!(outside, 0);
+        let outside = ed.set_value_limit(block, width, Limit::Min, "400").unwrap();
+        assert_eq!(outside, 1, "Small");
+        ed.set_value_limit(block, width, Limit::Min, "0").unwrap();
+        let check = ed.check_types(block).unwrap();
+        let said = |what: &str| {
+            check
+                .problems
+                .iter()
+                .find(|p| p.what.starts_with(what))
+                .map(|p| p.why.clone())
+        };
+        assert!(
+            said("A copy of the block as drawn")
+                .unwrap()
+                .contains("above its most")
+        );
+        let least = said("Width at its least").expect("the least tried");
+        assert!(least.contains("can't be drawn"), "{least}");
+        assert!(said("Width at its most").is_none());
+        assert!(said("Small").is_none());
+        assert!(check.drawn >= 4);
+        // Nothing was changed by checking.
+        assert!(ed.history.undo_label() == Some("Set limits"));
     }
 }

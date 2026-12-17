@@ -85,6 +85,54 @@ pub(crate) struct BlockRecord {
     /// Each curve's lasting id, curve for curve with `items` (none: its place there).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     curve_ids: Vec<u32>,
+    /// What a parametric block's values may be (an addition at 50: fixture v50.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    limits: Vec<LimitRecord>,
+}
+
+/// What one of a parametric block's variables may be, in its stored unit (mm, degrees,
+/// plain).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LimitRecord {
+    variable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<f64>,
+}
+
+/// Limits as read: a variable the sketch doesn't have, a number that isn't finite, a step
+/// that isn't above zero, or a least above the most is passed over (rule 3: an older build
+/// may have left them so).
+fn parse_limits(
+    records: Vec<LimitRecord>,
+    sketch: &drift_core::Document,
+) -> Result<BTreeMap<VariableId, drift_core::ValueLimits>, LoadError> {
+    let mut out = BTreeMap::new();
+    for r in records {
+        let var = VariableId(parse_prefixed(&r.variable, 'v')?);
+        if sketch.variable(var).is_none() {
+            continue;
+        }
+        let finite = |x: Option<f64>| x.filter(|x| x.is_finite());
+        let mut limits = drift_core::ValueLimits {
+            min: finite(r.min),
+            max: finite(r.max),
+            step: finite(r.step).filter(|s| *s > 0.0),
+        };
+        if let (Some(min), Some(max)) = (limits.min, limits.max)
+            && min > max
+        {
+            limits.min = None;
+            limits.max = None;
+        }
+        if !limits.is_empty() {
+            out.insert(var, limits);
+        }
+    }
+    Ok(out)
 }
 
 /// An id dimensions name a block copy's geometry by (see `drift_core::BlockRef`).
@@ -267,6 +315,17 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
             })
             .collect(),
         curve_ids: b.curve_ids.clone(),
+        limits: b
+            .limits
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(var, l)| LimitRecord {
+                variable: var.to_string(),
+                min: l.min,
+                max: l.max,
+                step: l.step,
+            })
+            .collect(),
     }
 }
 
@@ -415,6 +474,11 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
     if curve_ids.len() != items.len() || distinct.len() != items.len() {
         curve_ids.clear();
     }
+    // (Limits are of a sketch's variables: without one there are none.)
+    let limits = match &sketch {
+        Some(sketch) => parse_limits(r.limits, sketch)?,
+        None => BTreeMap::new(),
+    };
     Ok((
         BlockId(parse_prefixed(&r.id, 'b')?),
         Block {
@@ -425,6 +489,7 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
             sketch: sketch.map(Into::into),
             sets,
             curve_ids,
+            limits,
         },
         notes,
     ))

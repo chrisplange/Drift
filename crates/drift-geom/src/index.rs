@@ -110,6 +110,11 @@ struct Carried {
     /// Those in the tree.
     set: IdSet,
     tree: RTree<Entry>,
+    /// The main tree's entries that aren't carried, in a tree of their own, when they are
+    /// fewer than half of it (a drag of most of the drawing, #750): a search looks there
+    /// instead of in the main tree, whose answer would be mostly carried ids to leave out.
+    /// (The main tree doesn't change while a drag carries anything.)
+    rest: Option<RTree<Entry>>,
     /// The offset they were at when the tree was made.
     shift_from: DVec2,
     /// How far they have gone since.
@@ -741,9 +746,19 @@ impl SceneIndex {
             self.moved.remove(&e.id);
         }
         let (makes, points) = self.makes(doc, ids);
+        let set: IdSet = entries.iter().map(|e| e.id).collect();
+        let rest: Vec<Entry> = (self.tree.iter())
+            .filter(|e| !set.contains(&e.id))
+            .map(|e| Entry {
+                id: e.id,
+                envelope: e.envelope,
+            })
+            .collect();
+        let rest = (rest.len() < self.tree.size() / 2).then(|| RTree::bulk_load(rest));
         self.carried = Some(Carried {
             ids: ids.to_vec(),
-            set: entries.iter().map(|e| e.id).collect(),
+            set,
+            rest,
             boxes,
             tree: RTree::bulk_load(entries),
             shift_from: offset,
@@ -922,8 +937,10 @@ impl SceneIndex {
             found.dedup();
             found
         });
-        self.tree
-            .locate_in_envelope_intersecting(envelope)
+        let main = (self.carried.as_ref())
+            .and_then(|c| c.rest.as_ref())
+            .unwrap_or(&self.tree);
+        main.locate_in_envelope_intersecting(envelope)
             .map(|e| e.id)
             .filter(|id| {
                 !self.moved.contains(id)
@@ -1698,6 +1715,11 @@ mod tests {
         for (frame, &to) in offsets.iter().enumerate() {
             go(&mut doc, &mut index, to);
             let c = index.carried.as_ref().expect("carried");
+            // (A quarter isn't carried: searches look in a tree of those, not the main one.)
+            assert!(
+                c.rest.is_some(),
+                "frame {frame}: the rest in a tree of its own"
+            );
             let tree = (&c.tree as *const RTree<Entry>, c.shift_from);
             assert_eq!(
                 *tree_made.get_or_insert(tree),

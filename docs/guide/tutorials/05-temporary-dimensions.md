@@ -14,8 +14,7 @@ Pick one line, circle or arc with the **Select** tool and dashed dimensions appe
   each side.
 - **A circle:** its diameter.
 - **An arc:** its radius.
-- **A wall** (picked whole, by its face or fill, or its centreline while centrelines
-  aren't shown): the segment you clicked. Its length,
+- **A wall segment** (clicked on its face, its fill or its centreline): its length,
   the distance to the nearest other wall on each side (centreline to centreline; if there's
   no wall on a side, to the nearest line there), and the wall's thickness. A curved segment
   shows its radius and thickness.

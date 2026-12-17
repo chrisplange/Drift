@@ -155,8 +155,13 @@ impl Editor {
     /// What Move to layer takes from the selection: the picked curves, fills, copies and
     /// texts. (A fill picked on its own goes alone: its outline stays where it is.)
     pub fn selection_layer_move(&self) -> LayerMove {
+        // (A wall is on one layer: picked by a segment, all of it goes.)
+        let mut entities = self.selection.clone();
+        for w in self.selected_walls() {
+            entities.extend(self.wall_curves(w));
+        }
         LayerMove {
-            entities: self.selection.clone(),
+            entities,
             fills: self.selected_fills.clone(),
             instances: self.selected_instances.clone(),
             texts: self.selected_texts.clone(),

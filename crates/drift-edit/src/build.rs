@@ -6,7 +6,7 @@
 //!
 //! An offset's pieces aren't build objects: they keep their own path (`offsets.rs`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use drift_core::{
@@ -235,6 +235,8 @@ pub(crate) struct Movable {
 pub(crate) struct SegPick {
     wall: WallId,
     seg: u16,
+    /// The click picked more than the segment (its wall is in a closed group).
+    whole: bool,
     chain: CentreChain,
 }
 
@@ -247,21 +249,26 @@ impl Editor {
         Some((path.closed, curves))
     }
 
-    /// Whether a remembered segment still holds: its wall is picked and its centreline hasn't
-    /// gained, lost or joined curves since.
+    /// Whether a remembered segment still holds: it is picked (or, where it can't be, its
+    /// wall is) and its wall's centreline hasn't gained, lost or joined curves since.
     fn seg_holds(&self, pick: &SegPick) -> bool {
-        self.wall_picked(pick.wall) && self.centre_chain(pick.wall).as_ref() == Some(&pick.chain)
+        let curve = self.seg_curve(pick.wall, pick.seg);
+        let picked = if pick.whole {
+            self.wall_picked(pick.wall)
+        } else {
+            curve.is_some_and(|c| self.selection.contains(&c))
+        };
+        picked && self.centre_chain(pick.wall).as_ref() == Some(&pick.chain)
     }
 
-    /// The picked wall's segment clicked last: what its temporary dimensions are about. None
-    /// once its wall isn't picked, or its centreline gains, loses or joins curves otherwise.
+    /// The wall segment clicked last: what temporary dimensions are about. None once it isn't
+    /// picked, or its wall's centreline gains, loses or joins curves otherwise.
     pub fn picked_seg(&self) -> Option<(WallId, u16)> {
         let pick = self.seg_pick.last()?;
         self.seg_holds(pick).then_some((pick.wall, pick.seg))
     }
 
-    /// The segment clicked of each picked wall that was picked by a click (one each, in the
-    /// order clicked): what relations and dimensions on the picks are about.
+    /// The wall segments picked by clicks, in the order clicked.
     pub fn picked_segs(&self) -> Vec<(WallId, u16)> {
         let holds = self.seg_pick.iter().filter(|p| self.seg_holds(p));
         holds.map(|p| (p.wall, p.seg)).collect()
@@ -272,11 +279,15 @@ impl Editor {
         self.wall_curves(w).get(usize::from(seg)).copied()
     }
 
-    /// The picks relations and dimensions are made on: the selection, with a wall picked by
-    /// a click on it standing for the segment clicked (as its temporary dimensions do). A
-    /// wall picked by a box, or with Select All, stays whole.
+    /// The picks relations and dimensions are made on: the selection, with a wall whose
+    /// group was picked by a click on it standing for the segment clicked (as its temporary
+    /// dimensions do). A wall picked by a box, a double-click or Select All stays whole.
     pub fn constraint_picks(&self) -> std::borrow::Cow<'_, BTreeSet<EntityId>> {
-        let segs = self.picked_segs();
+        let whole = self
+            .seg_pick
+            .iter()
+            .filter(|p| p.whole && self.seg_holds(p));
+        let segs: Vec<(WallId, u16)> = whole.map(|p| (p.wall, p.seg)).collect();
         if segs.is_empty() {
             return std::borrow::Cow::Borrowed(&self.selection);
         }
@@ -305,23 +316,132 @@ impl Editor {
         can.peek().is_some() && can.all(|c| self.selection.contains(&c))
     }
 
-    /// Remember the segment of `wall` nearest `p`, clicked in its poché (with `add`, as well
-    /// as the other walls' segments: a Shift or Ctrl click).
-    pub(crate) fn set_picked_seg_near(&mut self, wall: WallId, p: DVec2, add: bool) {
-        let near = self
-            .doc
-            .wall(wall)
-            .and_then(|w| nearest_seg(&self.doc, w, p));
-        let hit = near.map(|(_, seg)| BuildHit::Wall {
-            wall,
-            seg,
-            part: WallPart::Poche,
+    /// What a click on `hit` selects: a wall's segment (its centreline curve), or the whole
+    /// wall where that can't be picked alone (it is in a closed group, or hidden or locked);
+    /// an opening, whole.
+    pub(crate) fn clicked_set(&self, hit: BuildHit) -> BTreeSet<EntityId> {
+        let BuildHit::Wall { wall, seg, .. } = hit else {
+            return self.picked_by(hit);
+        };
+        let alone = self.seg_curve(wall, seg).filter(|c| {
+            let group = self.doc.group_of(*c);
+            (group.is_none() || group == self.open_group) && self.can_stay_picked(*c)
         });
-        if add {
-            self.add_picked_seg(hit);
-        } else {
-            self.set_picked_seg(hit);
+        alone.map_or_else(|| self.picked_by(hit), |c| [c].into())
+    }
+
+    /// What a click on the curve or point `id` selects ([`clicked_set`](Self::clicked_set)
+    /// for a wall's part).
+    pub fn click_set(&self, id: EntityId) -> BTreeSet<EntityId> {
+        let set = self.clicked_whole(id).map(|hit| self.clicked_set(hit));
+        set.filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.pick_set(id))
+    }
+
+    /// Whether all a click selects is picked already (what of it can be).
+    pub(crate) fn set_picked(&self, set: &BTreeSet<EntityId>) -> bool {
+        let mut can = set.iter().filter(|c| self.can_stay_picked(**c)).peekable();
+        can.peek().is_some() && can.all(|c| self.selection.contains(c))
+    }
+
+    /// The walls' segments picked, and the faces, ends and corners they made (what lights up
+    /// with them).
+    pub(crate) fn picked_pieces(&self) -> HashSet<EntityId> {
+        if !self.doc.has_walls() {
+            return HashSet::new();
         }
+        let of = |w| (w, self.segs_among(w, &self.selection));
+        let walls: Vec<_> = self.selected_walls().into_iter().map(of).collect();
+        self.pieces(walls.iter().map(|(w, segs)| (*w, segs)))
+    }
+
+    /// What a click where the pointer is would pick of walls, by what it makes: a segment's
+    /// faces, ends and corners.
+    pub(crate) fn hovered_pieces(&self) -> HashSet<EntityId> {
+        if !self.doc.has_walls() {
+            return HashSet::new();
+        }
+        let at = match self.hovered {
+            Some(h) => self.build_at(h),
+            // (In a poché: its fill is hovered, at a segment.)
+            None => self.hovered_fill.and(self.hovered_seg),
+        };
+        let (wall, segs) = match at {
+            Some(hit @ BuildHit::Wall { wall, seg, .. }) => {
+                let mut segs = self.segs_among(wall, &self.clicked_set(hit));
+                segs.insert(seg);
+                (wall, segs)
+            }
+            // (A door's wall lights up where it is.)
+            Some(BuildHit::Opening { opening, wall, .. }) => {
+                let seg = self.doc.opening(opening).map(|o| o.seg);
+                (wall, seg.into_iter().collect())
+            }
+            None => return HashSet::new(),
+        };
+        self.pieces(std::iter::once((wall, &segs)))
+    }
+
+    /// The segments of wall `w` whose centreline curves are among `ids`.
+    pub(crate) fn segs_among(&self, w: WallId, ids: &BTreeSet<EntityId>) -> BTreeSet<u16> {
+        let curves = self.wall_curves(w).into_iter().zip(0u16..);
+        curves
+            .filter(|(c, _)| ids.contains(c))
+            .map(|(_, seg)| seg)
+            .collect()
+    }
+
+    /// Whether something is made by a segment of `walls` that is among `ids`, or is an
+    /// opening's on one. (All a wall makes, with only points of its centreline among them.)
+    pub(crate) fn made_by_segments(
+        &self,
+        walls: &BTreeSet<WallId>,
+        ids: &[EntityId],
+    ) -> impl Fn(EntityId) -> bool + use<'_> {
+        let ids: BTreeSet<EntityId> = if walls.is_empty() {
+            BTreeSet::new()
+        } else {
+            ids.iter().copied().collect()
+        };
+        let of = |w: &WallId| (*w, self.segs_among(*w, &ids));
+        let segs: HashMap<WallId, BTreeSet<u16>> = walls.iter().map(of).collect();
+        move |id| {
+            let (wall, seg) = match self.build_at(id) {
+                Some(BuildHit::Wall { wall, seg, .. }) => (wall, Some(seg)),
+                Some(BuildHit::Opening { opening, wall, .. }) => {
+                    (wall, self.doc.opening(opening).map(|o| o.seg))
+                }
+                None => return false,
+            };
+            segs.get(&wall)
+                .is_some_and(|s| s.is_empty() || seg.is_some_and(|k| s.contains(&k)))
+        }
+    }
+
+    /// What those segments of walls make: faces, ends and corners (jambs are openings').
+    fn pieces<'a>(
+        &self,
+        walls: impl Iterator<Item = (WallId, &'a BTreeSet<u16>)>,
+    ) -> HashSet<EntityId> {
+        let mut out = HashSet::new();
+        for (id, segs) in walls {
+            let Some(w) = self.doc.wall(id) else {
+                continue;
+            };
+            let curves = w.made.curves.iter();
+            out.extend(
+                curves
+                    .filter(|(k, _)| k.part != Part::Jamb && segs.contains(&k.seg))
+                    .map(|(_, c)| *c),
+            );
+            let points = w.made.points.iter();
+            out.extend(
+                points
+                    .filter(|(k, p)| segs.contains(&corner_seg(&self.doc, id, w, k, **p)))
+                    .map(|(_, p)| *p),
+            );
+        }
+        out
     }
 
     /// Remember only the segment a click on a wall was on (an opening's or None forgets
@@ -331,14 +451,23 @@ impl Editor {
         self.add_picked_seg(hit);
     }
 
-    /// Remember the segment a Shift or Ctrl click on a wall was on, in place of its wall's
-    /// earlier one and with the other walls' (anything else changes nothing).
+    /// Remember the segment a Shift or Ctrl click on a wall was on, with the others picked
+    /// (in place of its wall's earlier one where the click picks the wall whole). Anything
+    /// else changes nothing.
     pub(crate) fn add_picked_seg(&mut self, hit: Option<BuildHit>) {
-        if let Some(BuildHit::Wall { wall, seg, .. }) = hit
+        if let Some(hit @ BuildHit::Wall { wall, seg, .. }) = hit
             && let Some(chain) = self.centre_chain(wall)
         {
-            self.seg_pick.retain(|p| p.wall != wall);
-            self.seg_pick.push(SegPick { wall, seg, chain });
+            let set = self.clicked_set(hit);
+            let whole = self.seg_curve(wall, seg).is_none_or(|c| set != [c].into());
+            self.seg_pick
+                .retain(|p| p.wall != wall || !whole && !p.whole && p.seg != seg);
+            self.seg_pick.push(SegPick {
+                wall,
+                seg,
+                whole,
+                chain,
+            });
         }
     }
 
@@ -350,8 +479,8 @@ impl Editor {
         }
     }
 
-    /// The build object a click on `id` picks whole: its own for a part made by one, and the
-    /// wall for a curve of its centreline, which counts as sketch geometry of its own only
+    /// The build object a click on `id` is on (what of it that picks:
+    /// [`clicked_set`](Self::clicked_set)): its own for a part made by one, and the wall for a curve of its centreline, which counts as sketch geometry of its own only
     /// while centrelines are shown. (A centreline's points are its grips, and one only partly
     /// in a group is picked as the group is.)
     pub(crate) fn clicked_whole(&self, id: EntityId) -> Option<BuildHit> {

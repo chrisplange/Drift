@@ -1072,7 +1072,7 @@ fn a_door_in_an_arc_wall_has_frames_that_meet_its_cut() {
     }
 }
 
-/// A click in a room wall's poché picks the wall, and the segment clicked shows its
+/// A click in a room wall's poché picks the segment there, which shows its
 /// temporary dimensions: its length, and the distance to the opposite wall's centreline
 /// (not to its own faces).
 #[test]
@@ -1093,7 +1093,6 @@ fn a_wall_clicked_shows_temporary_dimensions_for_its_segment() {
     let mut select = ToolKind::Select.create();
     // In the right wall's poché, between its centreline and its outer face.
     click(&mut ed, select.as_mut(), v(4000.0 + T * 0.3, 1500.0));
-    assert_eq!(ed.selection, ed.wall_pick_set(w), "the wall is picked");
     let right = curves
         .iter()
         .copied()
@@ -1104,6 +1103,7 @@ fn a_wall_clicked_shows_temporary_dimensions_for_its_segment() {
             (a.x - 4000.0).abs() < 1e-6 && (b.x - 4000.0).abs() < 1e-6
         })
         .unwrap();
+    assert_eq!(ed.selection, [right].into(), "that side is picked");
     assert_eq!(ed.temp_dims_subject().map(|s| s.curve), Some(right));
     let values: Vec<f64> = ed
         .temp_dims()

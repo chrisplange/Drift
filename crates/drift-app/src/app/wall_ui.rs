@@ -101,7 +101,20 @@ impl DriftApp {
             1 => format!("Wall {}", walls[0]),
             n => format!("{n} walls"),
         };
-        app::panels::title(ui, Some(ToolKind::Wall), &name, &layer);
+        // (With one segment of it picked, which one: what follows is the whole wall's.)
+        let ed = &self.drawing.editor;
+        let run = ed.wall_curves(walls[0]);
+        let mut picked = (1..)
+            .zip(&run)
+            .filter(|(_, c)| ed.selection.contains(c))
+            .map(|(k, _)| k);
+        let detail = match (walls.len(), picked.next(), picked.next()) {
+            (1, Some(k), None) if run.len() > 1 => {
+                format!("Segment {k} of {} · {layer}", run.len())
+            }
+            _ => layer,
+        };
+        app::panels::title(ui, Some(ToolKind::Wall), &name, &detail);
         self.inspector_layer_row(ui);
         let doc = &self.drawing.editor.doc;
         theme::section(ui, "Wall");

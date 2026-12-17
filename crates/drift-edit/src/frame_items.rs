@@ -228,16 +228,7 @@ impl ItemsCache {
         if let Some((_, chain)) = &ed.chain_preview {
             moving.extend(chain.iter().copied());
         }
-        if let (_, Some(wall)) = ed.lit_walls() {
-            let owners = ed.wall_owners();
-            moving.extend(
-                owners
-                    .of
-                    .iter()
-                    .filter(|(_, o)| matches!(o, drift_core::Owner::Wall(w) if *w == wall))
-                    .map(|(id, _)| *id),
-            );
-        }
+        moving.extend(ed.hovered_pieces());
         if let Some(x) = ed.hovered_offset() {
             moving.extend(ed.offset_curves(x));
         }

@@ -115,9 +115,22 @@ impl Editor {
         set
     }
 
-    /// The walls picked: those whose centreline curves are all in the selection.
+    /// The walls picked, whole or by any of their segments: what the Inspector and wall
+    /// commands act on (thickness, justification, fill and joins are the whole wall's).
     pub fn selected_walls(&self) -> BTreeSet<WallId> {
-        self.walls_among(&self.selection)
+        if !self.doc.has_walls() {
+            return BTreeSet::new();
+        }
+        let owners = self.wall_owners();
+        let curve = |id: &EntityId| self.doc.get(*id).is_some_and(|e| !e.kind.is_point());
+        self.selection
+            .iter()
+            .filter(|id| curve(id))
+            .filter_map(|id| match owners.get(*id) {
+                Some(Owner::Centre(w)) => Some(w),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The walls all of whose centreline curves are among `ids`.
@@ -229,15 +242,6 @@ impl Editor {
             .filter(|(_, o)| matches!(o, Owner::Centre(w) if !picked.contains(w)))
             .map(|(id, _)| *id)
             .collect()
-    }
-
-    /// The walls lit up: picked, and the one under the pointer.
-    pub(crate) fn lit_walls(&self) -> (BTreeSet<WallId>, Option<WallId>) {
-        if !self.doc.has_walls() {
-            return (BTreeSet::new(), None);
-        }
-        let hovered = self.hovered.and_then(|h| self.wall_of(h));
-        (self.selected_walls(), hovered)
     }
 
     /// The owner guard: what a modify tool may do to `ids`. Cuts and rounds of a wall's
@@ -1640,7 +1644,8 @@ impl Editor {
     }
 
     /// Copies of walls for copied curves, inside the open transaction: a wall all of whose
-    /// centreline curves were copied (`curves` gives each one's copy) gets a copy along them.
+    /// centreline curves were copied (`curves` gives each one's copy) gets a copy along them,
+    /// and one some of whose segments were, walls of those ([`wall_parts`]).
     /// Tees on walls that were copied too point at the copies; others let go. Fills bounded
     /// by the walls' faces (a room's floor) are copied onto the copies' faces, placed by
     /// `place`. A `mirrored` copy is justified to its other face (a reflection swaps left
@@ -1652,6 +1657,13 @@ impl Editor {
         mirrored: bool,
     ) {
         let walls: Vec<(WallId, Wall)> = self.doc.walls().map(|(id, w)| (id, w.clone())).collect();
+        let mut parts = wall_parts(&self.doc, curves);
+        for part in &mut parts {
+            if mirrored {
+                part.wall.justify = mirrored_justify(part.wall.justify);
+            }
+        }
+        add_wall_parts(&mut self.doc, parts);
         let mut copies: BTreeMap<WallId, WallId> = BTreeMap::new();
         let mut made: Vec<WallId> = Vec::new();
         for (id, w) in &walls {
@@ -1685,11 +1697,7 @@ impl Editor {
             copy.centre = p;
             copy.made = Default::default();
             if mirrored {
-                copy.justify = match copy.justify {
-                    Justify::Left => Justify::Right,
-                    Justify::Right => Justify::Left,
-                    Justify::Centre => Justify::Centre,
-                };
+                copy.justify = mirrored_justify(copy.justify);
             }
             for e in &mut copy.ends {
                 e.against = e.against.and_then(curves);
@@ -2199,6 +2207,116 @@ enum Edge {
     /// A face of a wall copied: the copy wall, and where its face is to be (start, middle
     /// and end).
     Face(WallId, [DVec2; 3]),
+}
+
+/// The same face of a wall, in its mirror image.
+fn mirrored_justify(j: Justify) -> Justify {
+    match j {
+        Justify::Left => Justify::Right,
+        Justify::Right => Justify::Left,
+        Justify::Centre => Justify::Centre,
+    }
+}
+
+/// A copy to make of some of a wall's segments: the wall (its centreline still to add), the
+/// copied curves it runs along, and the openings on them.
+pub(crate) struct WallPart {
+    pub wall: Wall,
+    curves: Vec<EntityId>,
+    pub openings: Vec<drift_core::Opening>,
+}
+
+/// The walls to make of copied segments of walls not copied whole (`curves` gives each
+/// centreline curve's copy): one for each run of segments next to each other, capped where
+/// it was cut out, with the openings on them.
+pub(crate) fn wall_parts(
+    src: &Document,
+    curves: &dyn Fn(EntityId) -> Option<EntityId>,
+) -> Vec<WallPart> {
+    let mut out = Vec::new();
+    for (id, w) in src.walls() {
+        let Some(path) = src.path(w.centre) else {
+            continue;
+        };
+        let copied: Vec<Option<EntityId>> = path.curves.iter().map(|c| curves(*c)).collect();
+        let n = copied.len();
+        if copied.iter().all(Option::is_some) || copied.iter().all(Option::is_none) {
+            continue;
+        }
+        // (A closed run is walked from a segment left out, so none is cut at its seam.)
+        let from = if path.closed {
+            copied.iter().position(Option::is_none).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut runs: Vec<Vec<(usize, EntityId)>> = vec![Vec::new()];
+        for k in (0..n).map(|i| (from + i) % n) {
+            match copied[k] {
+                Some(c) => runs.last_mut().expect("never empty").push((k, c)),
+                None => runs.push(Vec::new()),
+            }
+        }
+        for run in runs {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            let mut wall = w.clone();
+            wall.made = Default::default();
+            let own = [
+                !path.closed && first.0 == 0,
+                !path.closed && last.0 + 1 == n,
+            ];
+            for (end, own) in wall.ends.iter_mut().zip(own) {
+                end.tee = None;
+                if own {
+                    end.against = end.against.and_then(curves);
+                } else {
+                    *end = Default::default();
+                }
+            }
+            let openings = src
+                .openings()
+                .filter(|(_, o)| o.wall == id)
+                .filter_map(|(_, o)| {
+                    let seg = run.iter().position(|(k, _)| *k == usize::from(o.seg))?;
+                    let mut o = o.clone();
+                    o.seg = u16::try_from(seg).ok()?;
+                    o.made = Default::default();
+                    Some(o)
+                })
+                .collect();
+            out.push(WallPart {
+                wall,
+                curves: run.into_iter().map(|(_, c)| c).collect(),
+                openings,
+            });
+        }
+    }
+    out
+}
+
+/// Add those walls and their openings, inside the open transaction.
+pub(crate) fn add_wall_parts(dst: &mut Document, parts: Vec<WallPart>) {
+    for part in parts {
+        let path = Path {
+            curves: part.curves,
+            closed: false,
+        };
+        let Ok(centre) = dst.add_path(path) else {
+            continue;
+        };
+        let wall = Wall {
+            centre,
+            ..part.wall
+        };
+        let Ok(id) = dst.add_wall(wall) else {
+            continue;
+        };
+        for mut o in part.openings {
+            o.wall = id;
+            let _ = dst.add_opening(o);
+        }
+    }
 }
 
 /// The fills of `src` bounded by faces of walls that were copied (`walls`: each one's copy),

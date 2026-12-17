@@ -334,6 +334,15 @@ pub fn copy_into(
         o.layer = o.layer.map(|l| layer(dst, l));
         let _ = dst.add_opening(o);
     }
+    // Walls only some of whose segments were copied: walls of those.
+    let mut parts = crate::walls::wall_parts(src, &|e| map.get(&e).copied());
+    for part in &mut parts {
+        part.wall.layer = layer(dst, part.wall.layer);
+        for o in &mut part.openings {
+            o.layer = o.layer.map(|l| layer(dst, l));
+        }
+    }
+    crate::walls::add_wall_parts(dst, parts);
     // Offsets whose source was copied: offsets of the copies (made when committed).
     let records: Vec<drift_core::Offset> = src
         .offsets()

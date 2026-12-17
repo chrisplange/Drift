@@ -490,8 +490,9 @@ fn frame_of(
         }
     }
     if !walls.is_empty() {
+        let moves = ed.made_by_segments(&walls, ids);
         for id in owners.generated_set() {
-            if owners.wall(id).is_some_and(|w| walls.contains(&w))
+            if moves(id)
                 && let Some(shape) = ed.doc.shape(id)
             {
                 b = b.union(shape.bounds());
@@ -517,7 +518,8 @@ fn outline_of(
     let of_wall = |id: &EntityId| owners.wall(*id).is_some_and(|w| walls.contains(&w));
     let made = (!walls.is_empty()).then(|| owners.generated_set());
     let curves = ids.iter().copied().filter(|id| !of_wall(id));
-    let faces = made.into_iter().flatten().filter(of_wall);
+    let moves = ed.made_by_segments(&walls, ids);
+    let faces = made.into_iter().flatten().filter(|id| moves(*id));
     let copies = instances.iter();
     let copies = copies.flat_map(|(id, _)| ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
     let shapes: Vec<Shape> = curves
@@ -1658,6 +1660,10 @@ impl SelectTool {
         ed.hovered_instance = target.and_then(Pick::copy);
         // Inside a fill (and not on a curve or a copy of a block): the fill.
         ed.hovered_fill = target.and_then(Pick::fill);
+        ed.hovered_seg = match target {
+            Some(Pick::Wall(hit, _)) => Some(hit),
+            _ => None,
+        };
         // An arc's centre stays in reach on the way in from the arc (#259), over
         // empty canvas or a fill (a filled circle is filled all the way in).
         if self.drag.is_none() {
@@ -1724,12 +1730,16 @@ impl SelectTool {
     /// opening), is resized (a lone circle or fillet) or moves with the rest of the
     /// selection.
     fn start_entity_drag(&mut self, id: EntityId, p: &Pointer, mods: Modifiers, ed: &mut Editor) {
-        if !ed.selection.contains(&id) {
+        // (A wall's face is picked when its segment is.)
+        let set = ed.click_set(id);
+        if !ed.selection.contains(&id) && !ed.set_picked(&set) {
+            let whole = ed.clicked_whole(id);
             if is_plain(mods) {
                 clear_for_entity_drag(ed);
+                ed.set_picked_seg(None);
             }
-            let set = ed.pick_set(id);
             ed.selection.extend(set);
+            ed.add_picked_seg(whole);
             ed.set_active(active_pick(ed, id));
         }
         if self.start_own_drag(id, p, ed) {
@@ -2520,8 +2530,12 @@ fn scale_held(ed: &Editor, frame: &crate::transform::TransformBox, scale: DVec2)
 /// The active element a click on `id` makes (#333): `id` itself, unless the click picks a
 /// whole group, wall, opening or offset.
 fn active_pick(ed: &Editor, id: EntityId) -> Option<EntityId> {
-    let set = ed.pick_set(id);
-    (set.len() == 1 && set.contains(&id)).then_some(id)
+    let set = ed.click_set(id);
+    match ed.clicked_whole(id) {
+        // (A wall's segment, by its centreline.)
+        Some(BuildHit::Wall { .. }) if set.len() == 1 => set.first().copied(),
+        _ => (set.len() == 1 && set.contains(&id)).then_some(id),
+    }
 }
 
 /// A click that picked nothing with the Selection filter narrowed: what it would have picked
@@ -2673,11 +2687,15 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     // the shape, its outline with it (so Duplicate, Copy, Move and Delete act on
     // all of it). Inside another closed area, the region.
     let fill = target.and_then(Pick::fill);
-    // Inside a wall's poché: the wall (the nearest, where walls merge).
-    if let Some(Pick::Wall(w, _)) = target
-        && !ed.wall_curves(w).is_empty()
+    // Inside a wall's poché: its segment there (the nearest, where walls merge).
+    if let Some(Pick::Wall(hit, _)) = target
+        && !ed.wall_curves(hit.wall()).is_empty()
     {
-        click_wall_poche(ed, p, mods, w);
+        click_wall(ed, hit, mods);
+        if plain {
+            clear_fills_and_region(ed);
+        }
+        ed.sync_group_fills();
         return;
     }
     // Alt-click inside a shape (not in a closed group): its fill alone, to align
@@ -2717,34 +2735,34 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     ed.sync_group_fills();
 }
 
-/// A click inside the poché of wall `w`: the wall.
-fn click_wall_poche(ed: &mut Editor, p: &Pointer, mods: Modifiers, w: drift_core::WallId) {
-    let set = ed.build_picks(crate::build::BuildObject::Wall(w));
-    if mods.command && ed.wall_picked(w) {
+/// A click on a part of a wall (a face, an end, its poché, its centreline): the segment it
+/// is of, or the whole wall where that can't be picked alone ([`Editor::clicked_set`]).
+/// Shift adds it, Ctrl adds or takes it away.
+fn click_wall(ed: &mut Editor, hit: BuildHit, mods: Modifiers) {
+    let BuildHit::Wall { wall, seg, .. } = hit else {
+        return;
+    };
+    let set = ed.clicked_set(hit);
+    if mods.command && ed.set_picked(&set) {
         ed.selection.retain(|e| !set.contains(e));
-        ed.sync_group_fills();
         return;
     }
-    // (Of that wall, where another's poché is as near.)
-    ed.set_picked_seg_near(w, p.raw, mods.shift || mods.command);
-    if mods.shift || mods.command {
-        ed.selection.extend(set);
-        // Another segment of a wall that was active: that one is now.
-        let active_here = ed.active().is_some_and(|a| ed.wall_curves(w).contains(&a));
-        if active_here {
-            let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
-            let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
-            ed.set_active(curve);
-        }
-    } else {
+    // The segment clicked is the active one, unless it was added with a whole wall.
+    let curve = ed.seg_curve(wall, seg);
+    if is_plain(mods) {
         ed.selection = set;
-        clear_fills_and_region(ed);
-        // The segment clicked is the active one.
-        let seg = ed.picked_seg().map(|(_, seg)| usize::from(seg));
-        let curve = seg.and_then(|k| ed.wall_curves(w).get(k).copied());
+        ed.set_picked_seg(Some(hit));
         ed.set_active(curve);
+    } else {
+        // (Another segment of a wall that was active: that one is now.)
+        let active_here = ed
+            .active()
+            .is_some_and(|a| ed.wall_curves(wall).contains(&a));
+        let alone = set.len() == 1;
+        ed.selection.extend(set);
+        ed.add_picked_seg(Some(hit));
+        ed.set_active(curve.filter(|_| alone || active_here));
     }
-    ed.sync_group_fills();
 }
 
 /// A click inside the fill `f` of a shape in a group (not the open one): it picks the whole
@@ -2795,44 +2813,28 @@ fn click_fill(ed: &mut Editor, f: drift_core::FillId, mods: Modifiers) {
     }
 }
 
-/// A click on the curve or point `id` (`whole`: the wall or opening it picks whole).
+/// A click on the curve or point `id` (`whole`: the wall or opening it is of).
 fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Modifiers) {
-    // (A wall's or an opening's part picks it all, a curve of a wall's centreline
-    // too.)
+    if let Some(hit @ BuildHit::Wall { .. }) = whole {
+        click_wall(ed, hit, mods);
+        return;
+    }
+    // (An opening's part picks it all.)
     let set = match whole.map(|w| ed.picked_by(w)) {
         Some(set) if !set.is_empty() => set,
         _ => ed.pick_set(id),
     };
-    let picked = match whole {
-        Some(BuildHit::Wall { wall, .. }) => ed.wall_picked(wall),
-        _ => ed.selection.contains(&id),
-    };
-    if mods.command && picked {
+    if mods.command && ed.selection.contains(&id) {
         ed.selection.retain(|e| !set.contains(e));
     } else {
-        // (Shift-click of an element already picked makes it the active one; a
-        // wall's segment clicked on its centreline is, as in its poché.)
-        let plain = is_plain(mods);
+        // (Shift-click of an element already picked makes it the active one.)
         let alone = set.len() == 1 && set.contains(&id);
-        let centre = whole.is_some_and(|w| w.centre().is_some());
-        if plain {
+        if is_plain(mods) {
             ed.selection = set;
         } else {
             ed.selection.extend(set);
         }
-        ed.set_active((alone || plain && centre).then_some(id));
-        if let Some(BuildHit::Wall { wall, seg, .. }) = whole {
-            if plain {
-                ed.set_picked_seg(whole);
-                // The segment clicked is the active one, as in the poché.
-                if !centre {
-                    let curve = ed.seg_curve(wall, seg);
-                    ed.set_active(curve);
-                }
-            } else {
-                ed.add_picked_seg(whole);
-            }
-        }
+        ed.set_active(alone.then_some(id));
     }
 }
 
@@ -2853,6 +2855,27 @@ fn click_area(ed: &mut Editor, mods: Modifiers) {
     ed.expand_groups();
 }
 
+/// A double-click on a wall: the whole wall, every segment; or, in a closed group, into the
+/// group, with the segment there picked.
+fn double_click_wall(ed: &mut Editor, hit: BuildHit) {
+    let BuildHit::Wall { wall, seg, .. } = hit else {
+        return;
+    };
+    let group = ed.seg_curve(wall, seg).and_then(|c| ed.doc.group_of(c));
+    if group.is_some() && ed.open_group != group {
+        ed.open_group = group;
+        click_wall(ed, hit, Modifiers::default());
+        return;
+    }
+    let curves: BTreeSet<EntityId> = ed.wall_curves(wall).into_iter().collect();
+    // (A wall of one segment was picked whole by the first click.)
+    if curves.len() > 1 {
+        ed.set_picked_seg(None);
+        ed.selection = curves;
+        ed.set_active(None);
+    }
+}
+
 /// A double-click: into a group or block, or typing into text.
 fn double_click(ed: &mut Editor, p: &Pointer) {
     match target_at(ed, p, Purpose::DoubleClick) {
@@ -2863,6 +2886,14 @@ fn double_click(ed: &mut Editor, p: &Pointer) {
             ed.text_caret_at = Some(p.raw);
         }
         Some(Pick::Copy(c)) => ed.edit_block(c),
+        // A wall, by any part but its centreline's points: all its segments.
+        Some(Pick::Geometry(Target::Entity(id)))
+            if let Some(hit @ BuildHit::Wall { .. }) = ed.build_at(id)
+                && ed.doc.get(id).is_some_and(|e| !e.kind.is_point()) =>
+        {
+            double_click_wall(ed, hit);
+        }
+        Some(Pick::Wall(hit, _)) => double_click_wall(ed, hit),
         Some(Pick::Geometry(Target::Entity(id))) => {
             if let Some(g) = ed.doc.group_of(id)
                 && ed.open_group != Some(g)
@@ -2873,7 +2904,7 @@ fn double_click(ed: &mut Editor, p: &Pointer) {
         }
         // Inside a grouped shape's fill: into the group, with that shape picked. Inside
         // a shape of its own (or of the open group): its fill alone.
-        Some(Pick::Wall(_, f) | Pick::Fill(f)) => {
+        Some(Pick::Fill(f)) => {
             if let Some(outline) = ed.shape_outline(f) {
                 match ed.fill_group(f) {
                     Some(g) => {

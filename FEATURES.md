@@ -85,6 +85,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Walls and openings
 - Wall tool with thickness. `crates/drift-edit/src/tools/wall.rs`
+- Picking: a click on a wall (a face, an end, its fill, its centreline) picks the segment there; Shift adds segments, Ctrl takes them away; a double-click, or Tab then a click, picks the whole wall; a box picks whole walls. Delete, Move, Copy, relations and temporary dimensions act on the segments picked; thickness, justification, fill, layer, joins and Explode are the whole wall's. A segment copied is a wall of its own, with its doors. `crates/drift-edit/src/build.rs`
 - Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness. `crates/drift-edit/src/temp_dims.rs`
 - Wall joins: join / unjoin with corner cleanup. `crates/drift-geom/src/walls/mod.rs`
 - Walls from lines or curves. `crates/drift-edit/src/walls_from_lines.rs`

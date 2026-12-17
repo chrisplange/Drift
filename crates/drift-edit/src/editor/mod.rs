@@ -294,6 +294,8 @@ pub struct Editor {
     region_ids: std::rc::Rc<Vec<EntityId>>,
     pub selected_fills: BTreeSet<drift_core::FillId>,
     pub hovered_fill: Option<drift_core::FillId>,
+    /// The wall segment under the pointer, where `hovered_fill` is a wall's poché.
+    pub hovered_seg: Option<crate::build::BuildHit>,
     /// A fill whose boundary the Fill tool's next click re-picks.
     pub repick_fill: Option<drift_core::FillId>,
     /// The Fill tool's next click picks up a fill's style instead of filling.

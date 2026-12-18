@@ -471,12 +471,12 @@ mod editing {
         // (Within the solver's bar: a billionth of a quarter of the sketch's size.)
         assert!((length(&ed, a, b) - 25.0).abs() < 1e-7);
         assert_eq!(ed.active_variant(), Some(small));
-        // Ghost geometry of the other variant (solved from the 25 mm line, to the same bar).
+        // Ghost geometry of the other variant.
         let ghost = ed.variant_geometry(large).unwrap();
         assert!(ghost.iter().any(|item| matches!(item.shape,
-            Shape::Line { a, b } if (a.distance(b) - 80.0).abs() < 1e-7)));
+            Shape::Line { a, b } if (a.distance(b) - 80.0).abs() < 1e-9)));
         ed.undo();
-        assert!((length(&ed, a, b) - 80.0).abs() < 1e-7);
+        assert!((length(&ed, a, b) - 80.0).abs() < 1e-9);
     }
 
     #[test]

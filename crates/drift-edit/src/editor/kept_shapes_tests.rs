@@ -116,15 +116,16 @@ fn a_typed_size_moves_the_side_across_and_keeps_the_outline_square() {
 }
 
 /// A free 3" by 2.19" rectangle (no relations, its top side's ends one horizontal distance
-/// apart), as a user drew it: its points, sides and the width's id.
+/// apart), as a user drew it, to the last bit saved: its bottom is level only to round-off
+/// (4.7e-9 rad). Its points, and the width's id.
 fn free_rectangle() -> (Editor, Vec<EntityId>, ConstraintId) {
     let mut ed = Editor::default();
     ed.doc.begin();
     let corners = [
-        v(-99.9, 39.5),
-        v(-23.7, 39.5),
-        v(-23.7, -16.2),
-        v(-99.9, -16.2),
+        v(-99.93260320134793, 39.4776748104465),
+        v(-23.73260320188276, 39.477674810446324),
+        v(-23.732603201722476, -16.23789542540797),
+        v(-99.93260320150517, -16.237895781322223),
     ];
     let p: Vec<EntityId> = corners.iter().map(|&c| ed.doc.add_point(c)).collect();
     for k in 0..4 {
@@ -135,15 +136,23 @@ fn free_rectangle() -> (Editor, Vec<EntityId>, ConstraintId) {
         .add_constraint(Constraint::HorizontalDistance {
             a: p[0],
             b: p[1],
-            value: 76.2,
+            value: 76.19999999999999,
         })
         .unwrap();
     assert!(ed.commit("Outline"));
     (ed, p, width)
 }
 
-/// That the rectangle is `value` wide, its sides as they were drawn (`before`).
-fn still_square(ed: &Editor, p: &[EntityId], before: &[DVec2], value: f64, what: &str) {
+/// That the rectangle is `value` wide, its sides as they were drawn (`before`), and as tall
+/// as it was (`height`).
+fn still_square(
+    ed: &Editor,
+    p: &[EntityId],
+    before: &[DVec2],
+    height: f64,
+    value: f64,
+    what: &str,
+) {
     let (a, b) = (ed.doc.point(p[0]).unwrap(), ed.doc.point(p[1]).unwrap());
     assert!(
         ((b.x - a.x) - value).abs() < 1e-6 * value,
@@ -157,6 +166,13 @@ fn still_square(ed: &Editor, p: &[EntityId], before: &[DVec2], value: f64, what:
             before[k]
         );
     }
+    for (a, b) in [(p[1], p[2]), (p[3], p[0])] {
+        let now = length(ed, a, b);
+        assert!(
+            (now - height).abs() < 1e-6 * height,
+            "{what}: a {height} mm side is now {now} mm"
+        );
+    }
 }
 
 fn sides(ed: &Editor, p: &[EntityId]) -> Vec<DVec2> {
@@ -165,26 +181,136 @@ fn sides(ed: &Editor, p: &[EntityId]) -> Vec<DVec2> {
         .collect()
 }
 
-/// A width typed far longer than the drawing is across. Each step was held to the drawing
-/// as it was (some 94 mm across): the 3" typed as 27' took more steps than the solve has to
-/// move the side 8.15 m, ran to its iteration cap, and was refused as a conflict; typed as
-/// 10', the rows landed in 97 of the 100 but the shapes' steps, held so too, left the
-/// rectangle a parallelogram, its ends turned some 80°. Now an edit's step may reach as far
-/// as the length it asks for: it lands, the far side moved across and the outline square,
-/// and so does a second size typed past that one.
+/// A free rectangle's width typed, from a third as wide to 20,000 times: the far side slides
+/// across (`slide_typed_distance`), square and as tall as it was, and a second size typed
+/// past the first does the same. Before, the solve moved the measured corner alone and
+/// turned the side beside it, then met that side's direction again along its gradient,
+/// which grew the height with the width (6" wide came out 4.7" tall, 27' wide 27' 8"
+/// tall); typed 10' it left a parallelogram, its ends turned some 80°; and typed 27' (8.2 m
+/// on a sketch some 94 mm across, each step held to the drawing) it ran out of steps and
+/// was refused as a conflict.
 #[test]
 fn a_size_typed_far_longer_than_the_drawing_lands_square() {
-    for feet in [10.0, 27.0, 40.0] {
+    for feet in [1.0 / 12.0, 0.5, 10.0, 27.0, 200.0, 1000.0, 5000.0] {
         let (mut ed, p, width) = free_rectangle();
-        let before = sides(&ed, &p);
+        let (before, height) = (sides(&ed, &p), length(&ed, p[1], p[2]));
         let value = feet * 12.0 * 25.4;
         ed.set_dimension(width, value)
             .unwrap_or_else(|e| panic!("{feet}': {e:?}"));
-        still_square(&ed, &p, &before, value, &format!("{feet}'"));
-        let value = 60.0 * 12.0 * 25.4;
+        still_square(&ed, &p, &before, height, value, &format!("{feet}'"));
+        let value = 2.0 * value;
         ed.set_dimension(width, value)
-            .unwrap_or_else(|e| panic!("{feet}' then 60': {e:?}"));
-        still_square(&ed, &p, &before, value, &format!("{feet}' then 60'"));
+            .unwrap_or_else(|e| panic!("{feet}' then twice: {e:?}"));
+        still_square(
+            &ed,
+            &p,
+            &before,
+            height,
+            value,
+            &format!("{feet}' then twice"),
+        );
+    }
+}
+
+/// The same with one corner fixed and the width a plain distance (the sketch of
+/// `a_typed_size_moves_the_side_across_and_keeps_the_outline_square`), its 40 mm typed as
+/// 400 mm. Before, it landed with the side across turned 17° and the far side 2°.
+#[test]
+fn a_size_typed_ten_times_longer_beside_a_fixed_corner_lands_square() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let corners = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 25.0), v(0.0, 25.0)];
+    let p: Vec<EntityId> = corners.iter().map(|&c| ed.doc.add_point(c)).collect();
+    for k in 0..4 {
+        ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap();
+    }
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: p[0],
+            at: corners[0],
+        })
+        .unwrap();
+    let width = ed
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: p[0],
+            b: p[1],
+            value: 40.0,
+        })
+        .unwrap();
+    assert!(ed.commit("Outline"));
+    let before = sides(&ed, &p);
+    ed.set_dimension(width, 400.0).unwrap();
+    for k in 0..4 {
+        let now = direction(&ed, p[k], p[(k + 1) % 4]);
+        assert!(
+            now.perp_dot(before[k]).abs() < 1e-6 && now.dot(before[k]) > 0.0,
+            "side {k} turned: {:?} -> {now:?}",
+            before[k]
+        );
+    }
+    assert!((length(&ed, p[1], p[2]) - 25.0).abs() < 1e-6);
+}
+
+/// A wedge (an apex, two 60 mm sides `degrees` apart, closed by a third) with a 10 mm tail
+/// line from the apex, the tail's length dimensioned: the editor, [apex, p1, p2], and the
+/// dimension.
+fn wedge(degrees: f64) -> (Editor, [EntityId; 3], ConstraintId) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let apex = ed.doc.add_point(v(0.0, 0.0));
+    let t = degrees.to_radians();
+    let p1 = ed.doc.add_point(v(60.0, 0.0));
+    let p2 = ed.doc.add_point(v(60.0 * t.cos(), 60.0 * t.sin()));
+    let tail = ed.doc.add_point(v(-10.0, 0.0));
+    ed.doc.add_line(apex, p1).unwrap();
+    ed.doc.add_line(p1, p2).unwrap();
+    ed.doc.add_line(p2, apex).unwrap();
+    ed.doc.add_line(tail, apex).unwrap();
+    let dim = ed
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: tail,
+            b: apex,
+            value: 10.0,
+        })
+        .unwrap();
+    assert!(ed.commit("Wedge"));
+    (ed, [apex, p1, p2], dim)
+}
+
+fn wedge_sides(ed: &Editor, w: [EntityId; 3]) -> [f64; 3] {
+    [
+        length(ed, w[0], w[1]),
+        length(ed, w[1], w[2]),
+        length(ed, w[2], w[0]),
+    ]
+}
+
+/// A part hanging from a typed line goes with its end, whole: the wedge's tail typed 1.5
+/// and 30 times longer. Before, the apex moved and the wedge shrank (60 to 55 mm at 1.5×),
+/// and at 30× its 3 mm closing side was left as it was only by turning the tail some 84°.
+#[test]
+fn a_part_hanging_from_a_typed_line_goes_with_it() {
+    for degrees in [3.0, 60.0] {
+        for factor in [1.5, 30.0] {
+            let (mut ed, w, dim) = wedge(degrees);
+            let before = wedge_sides(&ed, w);
+            let tail = (ed.doc.point(w[0]).unwrap() - v(-10.0, 0.0)).normalize();
+            ed.set_dimension(dim, 10.0 * factor).unwrap();
+            let after = wedge_sides(&ed, w);
+            for k in 0..3 {
+                assert!(
+                    (after[k] - before[k]).abs() < 1e-6 * before[k],
+                    "{degrees}° ×{factor}: sides {before:.3?} -> {after:.3?}"
+                );
+            }
+            let now = (ed.doc.point(w[0]).unwrap() - v(-10.0, 0.0)).normalize();
+            assert!(
+                now.perp_dot(tail).abs() < 1e-9,
+                "{degrees}° ×{factor}: tail turned"
+            );
+        }
     }
 }
 

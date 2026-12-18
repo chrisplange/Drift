@@ -3294,18 +3294,6 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 }
                 length
             };
-            // An edit's step may reach as far as the longest length its rows ask for: a
-            // dimension typed far longer than the drawing is across makes it that large once
-            // solved. Held to the drawing as it was, a 3" side typed as 27' (8.2 m on a sketch
-            // some 94 mm across) took a step of at most 94 mm at a time, ran to the iteration
-            // cap short of it, and was refused as a conflict; typed as 10', its rows landed but
-            // the shapes' steps, held so too, left the rectangle a parallelogram. A drag's
-            // bound stays the drawing's: its targets are where the pointer is.
-            let across = if options.dragged.is_empty() {
-                across.max(asked)
-            } else {
-                across
-            };
             let outcome = newton(
                 sys,
                 comp,

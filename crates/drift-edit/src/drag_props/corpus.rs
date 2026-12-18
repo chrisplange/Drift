@@ -60,6 +60,7 @@ use drift_solver::Definition;
 
 use super::census::env_or;
 use super::*;
+use crate::editor::ways::{Way, way_round};
 
 /// How many times the pointer's move a frame may move a point. On the long paths, whose
 /// frames are a fiftieth of the part's size, that is a point thrown the whole size of its part
@@ -296,74 +297,6 @@ fn pointer_path(k: usize, size: f64, toward: DVec2, share: f64) -> (Vec<DVec2>, 
             leg(to, DVec2::ZERO, &mut out);
             (out, true)
         }
-    }
-}
-
-/// Which way round a relation sits: a side or a sign, or for a pair of lines the turn from
-/// one to the other.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Way {
-    Side(f64),
-    Turn(f64),
-}
-
-impl Way {
-    fn flipped(self, now: Way) -> bool {
-        use std::f64::consts::{FRAC_PI_2, PI, TAU};
-        match (self, now) {
-            (Way::Side(a), Way::Side(b)) => a != b,
-            (Way::Turn(a), Way::Turn(b)) => ((b - a + PI).rem_euclid(TAU) - PI).abs() > FRAC_PI_2,
-            _ => false,
-        }
-    }
-}
-
-/// The way round `c` sits in `doc`, where it has one and it is decided.
-fn way_round(doc: &Document, c: &Constraint) -> Option<Way> {
-    let ends = |line: EntityId| match doc.get(line)?.kind {
-        EntityKind::Line { a, b } => Some((doc.point(a).ok()?, doc.point(b).ok()?)),
-        _ => None,
-    };
-    let dir = |line: EntityId| ends(line).map(|(a, b)| b - a);
-    // (A distance may be to a line's midpoint.)
-    let at = |id: EntityId| match ends(id) {
-        Some((a, b)) => Some((a + b) / 2.0),
-        None => doc.point(id).ok(),
-    };
-    let round = |id: EntityId| match doc.get(id)?.kind {
-        EntityKind::Circle { center, radius } => Some((doc.point(center).ok()?, radius)),
-        EntityKind::Arc { center, start, .. } => {
-            let c = doc.point(center).ok()?;
-            Some((c, c.distance(doc.point(start).ok()?)))
-        }
-        _ => None,
-    };
-    let side = |v: f64| (v != 0.0 && v.is_finite()).then(|| Way::Side(v.signum()));
-    let turn = |a: EntityId, b: EntityId| {
-        let (u, v) = (dir(a)?, dir(b)?);
-        (u.length() > 0.0 && v.length() > 0.0).then(|| Way::Turn(u.perp_dot(v).atan2(u.dot(v))))
-    };
-    match *c {
-        Constraint::Tangent { a, b } => match (ends(a), ends(b), round(a), round(b)) {
-            (Some((p, q)), _, _, Some((c, _))) | (_, Some((p, q)), Some((c, _)), _) => {
-                side((q - p).perp_dot(c - p))
-            }
-            (_, _, Some((c1, r1)), Some((c2, r2))) => {
-                let d = c1.distance(c2);
-                side((d - (r1 - r2).abs()).abs() - (d - (r1 + r2)).abs())
-            }
-            _ => None,
-        },
-        Constraint::HorizontalDistance { a, b, value } if value != 0.0 => side(at(b)?.x - at(a)?.x),
-        Constraint::VerticalDistance { a, b, value } if value != 0.0 => side(at(b)?.y - at(a)?.y),
-        Constraint::PointLineDistance { point, line, value } if value != 0.0 => {
-            let (a, b) = ends(line)?;
-            side((b - a).perp_dot(at(point)? - a))
-        }
-        Constraint::Parallel { a, b }
-        | Constraint::Perpendicular { a, b }
-        | Constraint::Angle { a, b, .. } => turn(a, b),
-        _ => None,
     }
 }
 
@@ -1689,3 +1622,155 @@ const LOCKS: [(&str, &str, &str, crate::tools::ToolKey, DVec2); 4] = [
         DVec2::Y,
     ),
 ];
+
+/// Dimension `dim` of corpus sketch `name` typed at `factor` times its value: the drawing
+/// before, and after where the edit went.
+fn typed_longer(name: &str, dim: &str, factor: f64) -> (Document, Option<Document>) {
+    let sketch = sketches(false)
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap();
+    let doc = opened(&sketch.doc).unwrap();
+    let (id, value) = doc
+        .constraints()
+        .find(|(id, _)| id.to_string() == dim)
+        .map(|(id, c)| (id, c.value().unwrap()))
+        .unwrap();
+    let mut ed = Editor::new(doc.clone());
+    let went = ed.set_dimension(id, value * factor).is_ok();
+    (doc, went.then_some(ed.doc))
+}
+
+/// The lines of `before` that point the other way in `after`.
+fn turned_round(before: &Document, after: &Document) -> Vec<EntityId> {
+    before
+        .iter()
+        .filter_map(|(id, e)| match e.kind {
+            EntityKind::Line { a, b } => {
+                let was = before.point(b).ok()? - before.point(a).ok()?;
+                let now = after.point(b).ok()? - after.point(a).ok()?;
+                (was.dot(now) < 0.0).then_some(id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// plan-two-rooms: a bedroom and a bathroom sharing a wall, a room's depth (4 m) typed as
+/// 40 m: the other walls stay the way round they were. (A solve whose steps may go as far as
+/// the typed length, tried for #768, carried corners held a Distance from a point past it:
+/// the bedroom's depth (c6) mirrored the bathroom below its south wall, the bathroom's (c20)
+/// turned ten lines end for end.)
+#[test]
+fn a_room_typed_longer_leaves_its_neighbour_the_right_way_up() {
+    for dim in ["c6", "c20"] {
+        let (before, after) = typed_longer("plan-two-rooms", dim, 10.0);
+        let Some(after) = after else { continue };
+        let turned = turned_round(&before, &after);
+        assert!(
+            turned.is_empty(),
+            "{dim} x10: lines turned end for end: {turned:?}"
+        );
+    }
+}
+
+/// bracket-lug: its 60 mm base typed as 1.8 m, the head stays the way round it was drawn.
+/// (The wider step bound tried for #768 landed it inside out: a flank tangent on the other
+/// side, the arc swept 305° instead of 154°, the flanks crossing.)
+#[test]
+fn a_base_typed_longer_keeps_the_lug_head_the_right_way_round() {
+    let (before, after) = typed_longer("bracket-lug", "c6", 30.0);
+    let after = after.expect("lands on main and on the PR");
+    for (_, c) in before.constraints() {
+        if let (Some(was), Some(now)) = (way_round(&before, c), way_round(&after, c)) {
+            assert!(!was.flipped(now), "{c:?} changed side: {was:?} -> {now:?}");
+        }
+    }
+}
+
+/// The typed-size sweep (#768): every length dimension of every corpus sketch typed at
+/// each of `FACTORS` times its value, one edit from the drawing as saved. One line per edit:
+/// `T sketch dim factor result turned_round flipped turned stretched`, where `result` is ok
+/// or the refusal, `turned_round` the lines pointing the other way after, `flipped` the
+/// relations met the other way round (`way_round`), `turned` the lines whose direction
+/// changed by over 1e-5 rad, and `stretched` those whose length changed by over 1e-5 of it
+/// (coarser than the solver's bar, so round-off isn't counted). Two builds' runs are
+/// compared line by line.
+#[test]
+#[ignore]
+fn typed_size_sweep() {
+    const FACTORS: [f64; 8] = [0.5, 1.5, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0];
+    let lines_of = |doc: &Document| -> Vec<(EntityId, DVec2)> {
+        doc.iter()
+            .filter_map(|(id, e)| match e.kind {
+                EntityKind::Line { a, b } => Some((id, doc.point(b).ok()? - doc.point(a).ok()?)),
+                _ => None,
+            })
+            .collect()
+    };
+    for sketch in sketches(false) {
+        let Ok(doc) = opened(&sketch.doc) else {
+            continue;
+        };
+        let dims: Vec<(drift_core::ConstraintId, f64)> = doc
+            .constraints()
+            .filter(|(id, c)| {
+                !doc.is_driven(*id)
+                    && matches!(
+                        c,
+                        Constraint::Distance { .. }
+                            | Constraint::HorizontalDistance { .. }
+                            | Constraint::VerticalDistance { .. }
+                            | Constraint::PointLineDistance { .. }
+                    )
+            })
+            .filter_map(|(id, c)| Some((id, c.value()?)))
+            .filter(|(_, v)| *v > 0.0)
+            .collect();
+        let before = lines_of(&doc);
+        for (id, value) in dims {
+            for factor in FACTORS {
+                let mut ed = Editor::new(doc.clone());
+                let result = match ed.set_dimension(id, value * factor) {
+                    Ok(()) => "ok".to_owned(),
+                    Err(e) => format!("{e:?}")
+                        .split(['(', ' '])
+                        .next()
+                        .unwrap_or("err")
+                        .to_owned(),
+                };
+                let after: HashMap<EntityId, DVec2> = lines_of(&ed.doc).into_iter().collect();
+                let (mut round, mut turned, mut stretched) = (0, 0, 0);
+                for (line, was) in &before {
+                    let Some(now) = after.get(line) else {
+                        continue;
+                    };
+                    let (lw, ln) = (was.length(), now.length());
+                    if lw == 0.0 || ln == 0.0 {
+                        continue;
+                    }
+                    if was.dot(*now) < 0.0 {
+                        round += 1;
+                    }
+                    if (was / lw).perp_dot(*now / ln).abs() > 1e-5 {
+                        turned += 1;
+                    }
+                    if (ln - lw).abs() > 1e-5 * lw {
+                        stretched += 1;
+                    }
+                }
+                let flipped = doc
+                    .constraints()
+                    .filter(|(_, c)| {
+                        matches!((way_round(&doc, c), way_round(&ed.doc, c)),
+                            (Some(was), Some(now)) if was.flipped(now))
+                    })
+                    .count();
+                println!(
+                    "T {} {id} {factor} {result} {round} {flipped} {turned} {stretched}",
+                    sketch.name
+                );
+            }
+        }
+    }
+}

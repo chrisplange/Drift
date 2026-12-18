@@ -343,7 +343,10 @@ fn smoke_relations_why_wont_this_move_says_a_point_can_still_slide() {
     h.get_by_label("Why won't this move?").click();
     h.run();
     h.run();
-    assert!(h.query_by_label("Held one way: it can still slide").is_some());
+    assert!(
+        h.query_by_label("Held one way: it can still slide")
+            .is_some()
+    );
     assert_eq!(h.state().why_lit(), &[fix_x][..]);
     let name = h.state().holder_name(fix_x);
     assert!(

@@ -78,9 +78,11 @@ pub fn why_held(
     if points.is_empty() {
         return Hold::Free;
     }
-    // (Never unknowns of the solver: nothing to ask its relations about.)
+    // (Never unknowns of the solver: nothing to ask its relations about. Only when all of it
+    // is: a curve of one's own drawn from a wall's corner shares that corner, pinned, and its
+    // own end answers for it.)
     let generated = doc.generated_entities();
-    if points.iter().any(|p| generated.contains(p)) {
+    if points.iter().all(|p| generated.contains(p)) {
         return Hold::Generated;
     }
     let motions: Vec<DVec2> = match direction.and_then(DVec2::try_normalize) {

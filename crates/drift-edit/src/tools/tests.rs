@@ -10611,4 +10611,21 @@ fn a_linked_offset_piece_is_answered_as_generated() {
             drift_solver::Hold::Generated
         );
     }
+    // A line of one's own drawn from the piece's end isn't made from anything: its free end
+    // moves, so it can.
+    let corner = points[0];
+    ed.doc.begin();
+    let far = ed.doc.add_point(v(-10.0, 20.0));
+    let own = ed.doc.add_line(corner, far).unwrap();
+    ed.commit("Own line");
+    let own_points: Vec<EntityId> = ed.doc.defining_points([own]).into_iter().collect();
+    assert_eq!(
+        drift_solver::why_held(
+            &ed.doc,
+            ed.lowering().as_deref(),
+            &own_points,
+            Some(v(1.0, 0.0))
+        ),
+        drift_solver::Hold::Free
+    );
 }

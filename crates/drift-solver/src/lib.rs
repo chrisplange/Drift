@@ -24,6 +24,7 @@ mod linalg;
 mod lowering;
 mod sparse;
 mod system;
+mod why;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -33,6 +34,7 @@ use drift_core::{Constraint, ConstraintId, DVec2, Document, EntityId, EntityKind
 pub use crate::incremental::{AnalysisCache, analyze_cached};
 pub use crate::lowering::{Lowered, Lowering, Relations, relations};
 pub use crate::system::{TouchingEnds, touching_ends};
+pub use crate::why::{Hold, Holders, why_held};
 
 use crate::ablation::Switch;
 use crate::equations::Equation;
@@ -3560,81 +3562,8 @@ pub fn free_directions_with(
     doc: &Document,
     lowering: Option<&Lowering>,
 ) -> HashMap<EntityId, Freedom> {
-    let options = SolveOptions::default();
     let sys = System::build(doc, &[], lowering);
-    let (comps, _) = components(&sys, &options.tolerances);
-    let values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
-    // Null-space basis vectors, as group → component, indexed by the groups they touch.
-    let mut basis: Vec<BTreeMap<usize, f64>> = Vec::new();
-    let mut skipped: HashSet<usize> = HashSet::new();
-    let in_component: HashSet<usize> = comps
-        .iter()
-        .flat_map(|c| c.unknowns.iter().copied())
-        .collect();
-    for g in 0..sys.groups.len() {
-        if !sys.groups[g].fixed && !in_component.contains(&g) {
-            basis.push(BTreeMap::from([(g, 1.0)]));
-        }
-    }
-    for comp in &comps {
-        let n = comp.unknowns.len();
-        if n > FREEDOM_LIMIT {
-            skipped.extend(&comp.unknowns);
-            continue;
-        }
-        let col_of: HashMap<usize, usize> = comp
-            .unknowns
-            .iter()
-            .enumerate()
-            .map(|(c, g)| (*g, c))
-            .collect();
-        let jac = rank_rows(&sys, &comp.rows, &values, &col_of);
-        // Equilibrate like the rank analysis, keeping the column scales to undo them.
-        let rows: Vec<Vec<(usize, f64)>> = jac
-            .iter()
-            .map(|row| {
-                let max = row.iter().fold(0.0f64, |m, (_, g)| m.max(g.abs()));
-                let kept: Vec<_> = row
-                    .iter()
-                    .copied()
-                    .filter(|(_, g)| g.abs() > 1e-12 * max)
-                    .collect();
-                let norm = kept.iter().map(|(_, g)| g * g).sum::<f64>().sqrt();
-                kept.into_iter().map(|(c, g)| (c, g / norm)).collect()
-            })
-            .collect();
-        let mut col_norm = vec![0.0f64; n];
-        for row in &rows {
-            for &(c, g) in row {
-                col_norm[c] += g * g;
-            }
-        }
-        let col_norm: Vec<f64> = col_norm
-            .iter()
-            .map(|s| if *s > 0.0 { s.sqrt() } else { 1.0 })
-            .collect();
-        let mut m = Matrix::zeros(rows.len(), n);
-        for (i, row) in rows.iter().enumerate() {
-            for &(c, g) in row {
-                *m.at_mut(i, c) += g / col_norm[c];
-            }
-        }
-        let pivots = rref(&mut m, 1e-9);
-        let pivot_row: BTreeMap<usize, usize> =
-            pivots.iter().enumerate().map(|(r, c)| (*c, r)).collect();
-        for free in (0..n).filter(|c| !pivot_row.contains_key(c)) {
-            // x_free = 1, x_pivot = -R[row, free]; undo the column scaling.
-            let mut v = BTreeMap::new();
-            v.insert(comp.unknowns[free], 1.0 / col_norm[free]);
-            for (&pc, &r) in &pivot_row {
-                let x = -m.at(r, free);
-                if x != 0.0 {
-                    v.insert(comp.unknowns[pc], x / col_norm[pc]);
-                }
-            }
-            basis.push(v);
-        }
-    }
+    let (basis, skipped) = null_basis(&sys);
     let mut by_group: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, v) in basis.iter().enumerate() {
         for g in v.keys() {
@@ -3697,6 +3626,87 @@ pub fn free_directions_with(
     out
 }
 
+/// A basis of the null space of `sys`'s constraint Jacobian: the ways its unknowns can move
+/// with every constraint kept, each as group → component (fixed groups never move). Groups of
+/// components larger than [`FREEDOM_LIMIT`] are left out and returned as skipped.
+fn null_basis(sys: &System) -> (Vec<BTreeMap<usize, f64>>, HashSet<usize>) {
+    let options = SolveOptions::default();
+    let (comps, _) = components(sys, &options.tolerances);
+    let values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
+    // Null-space basis vectors, as group → component, indexed by the groups they touch.
+    let mut basis: Vec<BTreeMap<usize, f64>> = Vec::new();
+    let mut skipped: HashSet<usize> = HashSet::new();
+    let in_component: HashSet<usize> = comps
+        .iter()
+        .flat_map(|c| c.unknowns.iter().copied())
+        .collect();
+    for g in 0..sys.groups.len() {
+        if !sys.groups[g].fixed && !in_component.contains(&g) {
+            basis.push(BTreeMap::from([(g, 1.0)]));
+        }
+    }
+    for comp in &comps {
+        let n = comp.unknowns.len();
+        if n > FREEDOM_LIMIT {
+            skipped.extend(&comp.unknowns);
+            continue;
+        }
+        let col_of: HashMap<usize, usize> = comp
+            .unknowns
+            .iter()
+            .enumerate()
+            .map(|(c, g)| (*g, c))
+            .collect();
+        let jac = rank_rows(sys, &comp.rows, &values, &col_of);
+        // Equilibrate like the rank analysis, keeping the column scales to undo them.
+        let rows: Vec<Vec<(usize, f64)>> = jac
+            .iter()
+            .map(|row| {
+                let max = row.iter().fold(0.0f64, |m, (_, g)| m.max(g.abs()));
+                let kept: Vec<_> = row
+                    .iter()
+                    .copied()
+                    .filter(|(_, g)| g.abs() > 1e-12 * max)
+                    .collect();
+                let norm = kept.iter().map(|(_, g)| g * g).sum::<f64>().sqrt();
+                kept.into_iter().map(|(c, g)| (c, g / norm)).collect()
+            })
+            .collect();
+        let mut col_norm = vec![0.0f64; n];
+        for row in &rows {
+            for &(c, g) in row {
+                col_norm[c] += g * g;
+            }
+        }
+        let col_norm: Vec<f64> = col_norm
+            .iter()
+            .map(|s| if *s > 0.0 { s.sqrt() } else { 1.0 })
+            .collect();
+        let mut m = Matrix::zeros(rows.len(), n);
+        for (i, row) in rows.iter().enumerate() {
+            for &(c, g) in row {
+                *m.at_mut(i, c) += g / col_norm[c];
+            }
+        }
+        let pivots = rref(&mut m, 1e-9);
+        let pivot_row: BTreeMap<usize, usize> =
+            pivots.iter().enumerate().map(|(r, c)| (*c, r)).collect();
+        for free in (0..n).filter(|c| !pivot_row.contains_key(c)) {
+            // x_free = 1, x_pivot = -R[row, free]; undo the column scaling.
+            let mut v = BTreeMap::new();
+            v.insert(comp.unknowns[free], 1.0 / col_norm[free]);
+            for (&pc, &r) in &pivot_row {
+                let x = -m.at(r, free);
+                if x != 0.0 {
+                    v.insert(comp.unknowns[pc], x / col_norm[pc]);
+                }
+            }
+            basis.push(v);
+        }
+    }
+    (basis, skipped)
+}
+
 /// Write the solved values into the document, unless any of them isn't finite: then write
 /// nothing and return false.
 fn write_back(doc: &mut Document, sys: &System) -> bool {
@@ -3735,6 +3745,8 @@ mod constant_tests;
 mod locked_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod why_tests;
 
 #[cfg(test)]
 pub(crate) fn dense_rref_for_test(jac: &[Vec<(usize, f64)>], n: usize) -> (Vec<usize>, Matrix) {

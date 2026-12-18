@@ -329,6 +329,22 @@ impl DriftApp {
         self.show_panel(crate::dock::Panel::Inspector);
     }
 
+    /// Whether `pos` (screen) is inside the frame of the activated view `port` of `sheet`.
+    pub(crate) fn in_active_frame(
+        &self,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        port: SheetPort,
+        pos: egui::Pos2,
+    ) -> bool {
+        self.active_placed(rect, sheet, port)
+            .is_some_and(|(view, map)| {
+                let b = view.frame.bounds();
+                let at = map.to_world(pos);
+                at.cmpge(b.min).all() && at.cmple(b.max).all()
+            })
+    }
+
     /// The model's dimension or note picked in the activated view, if one is.
     pub(crate) fn active_view_pick(&self) -> Option<drift_core::AnnotationRef> {
         use drift_core::AnnotationRef;
@@ -454,7 +470,7 @@ impl DriftApp {
         else {
             return;
         };
-        if response.double_clicked_by(PointerButton::Primary) {
+        if self.double_clicked(response) {
             if !inside(pos) {
                 self.end_active_view();
                 return;
@@ -570,11 +586,20 @@ impl DriftApp {
                 egui::StrokeKind::Outside,
             );
         }
-        let text = format!(
-            "{} activated: pick, drag or double-click its dimensions and notes · Esc or a \
-             double-click outside it to finish",
-            view.title()
-        );
+        let text = if self.drawing.editor.view_shows(view.id).is_empty() {
+            format!(
+                "{} activated: it shows none of the model's dimensions and notes (its \
+                 Dimensions and Notes are off, or there are none) · Esc or a click outside \
+                 it to finish",
+                view.title()
+            )
+        } else {
+            format!(
+                "{} activated: pick, drag or double-click its dimensions and notes · Esc or a \
+                 click outside it to finish",
+                view.title()
+            )
+        };
         let n = theme::neutrals(dark);
         let galley =
             painter.layout_no_wrap(text, egui::FontId::proportional(theme::size::BODY), n.text);
@@ -780,7 +805,7 @@ impl DriftApp {
                             .map(|k| (hit, k));
                     self.show_panel(crate::dock::Panel::Inspector);
                     // A double-click on a note: its text, typed on the sheet.
-                    if response.double_clicked_by(PointerButton::Primary)
+                    if self.double_clicked(response)
                         && matches!(
                             self.drawing.editor.doc.sheet_annotation(id, hit),
                             Some(SheetAnnotation::Note { .. })

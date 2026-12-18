@@ -568,6 +568,13 @@ struct CanvasView {
     /// A dimension's label or a note's text of the model's being dragged in the activated
     /// view.
     active_drag: Option<app::sheet_annot_ui::ActiveDrag>,
+    /// The last primary click not yet paired into a double-click: when (egui's time) and
+    /// where. See [`DriftApp::pair_clicks`].
+    last_click: Option<(f64, egui::Pos2)>,
+    /// Whether this frame's primary click is the second of a pair: a double-click, counted
+    /// as Windows does (two quick clicks, then counting starts again), where egui calls a
+    /// third quick click a triple-click and every quick click after it another.
+    paired_double: bool,
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -641,6 +648,8 @@ impl Default for CanvasView {
             sheet_note_placed: None,
             active_port: None,
             active_drag: None,
+            last_click: None,
+            paired_double: false,
             sheet_model_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
@@ -1350,6 +1359,7 @@ impl eframe::App for DriftApp {
             self.tool.kind()
         };
         sync_double_click(&ctx, clicking);
+        self.pair_clicks(&ctx);
         if std::mem::take(&mut self.maximize) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
@@ -1595,6 +1605,45 @@ impl eframe::App for DriftApp {
 }
 
 impl DriftApp {
+    /// Count this frame's primary click into pairs (see `CanvasView::paired_double`): the
+    /// second of two clicks within the double-click time and a few points of each other is
+    /// a double-click, and the next click starts a new pair.
+    fn pair_clicks(&mut self, ctx: &egui::Context) {
+        let (clicked, time, at) = ctx.input(|i| {
+            (
+                i.pointer.button_clicked(PointerButton::Primary),
+                i.time,
+                i.pointer.interact_pos(),
+            )
+        });
+        let (delay, reach) = ctx.options(|o| {
+            (
+                o.input_options.max_double_click_delay,
+                o.input_options.max_click_dist,
+            )
+        });
+        let view = &mut self.drawing.view;
+        view.paired_double = false;
+        if !clicked {
+            return;
+        }
+        let Some(at) = at else {
+            return;
+        };
+        match view.last_click.take() {
+            Some((t, p)) if time - t <= delay && p.distance(at) <= reach.max(6.0) => {
+                view.paired_double = true;
+            }
+            _ => view.last_click = Some((time, at)),
+        }
+    }
+
+    /// Whether `response` was double-clicked this frame, counting clicks in pairs (see
+    /// `CanvasView::paired_double`).
+    pub(crate) fn double_clicked(&self, response: &egui::Response) -> bool {
+        self.drawing.view.paired_double && response.clicked_by(PointerButton::Primary)
+    }
+
     /// Preferences → Interface → Animate solves, as saved with the app's settings.
     fn load_motion_pref(&mut self, storage: &dyn eframe::Storage) {
         if let Some(on) = storage.get_string(KEY_ANIMATE_SOLVES) {

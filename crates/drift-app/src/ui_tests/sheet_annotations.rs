@@ -1869,3 +1869,52 @@ fn in_an_activated_view_the_models_annotations_are_picked_dragged_typed_and_dele
     h.run();
     assert!(h.state().drawing.view.active_port.is_none());
 }
+
+#[test]
+fn two_double_clicks_in_a_row_activate_then_edit() {
+    // Four quick clicks: egui calls the third and fourth triple-clicks; counted in pairs
+    // (#426), the first two activate the view and the last two open the dimension's value.
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    let at = on_paper(&h, V(165.0, 140.0));
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    h.hover_at(at);
+    h.run();
+    for _ in 0..4 {
+        h.step();
+    }
+    for k in 0..4 {
+        button(&h, at, true);
+        h.step();
+        button(&h, at, false);
+        h.step();
+        if k == 1 {
+            assert!(h.state().drawing.view.active_port.is_some(), "activated");
+            assert!(h.state().drawing.dimension_edit.is_none());
+        }
+    }
+    h.run();
+    assert_eq!(
+        h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+        Some(dim),
+        "its value open"
+    );
+}
+
+#[test]
+fn a_click_outside_the_activated_view_ends_it_and_picks_what_it_lands_on() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    activate(&mut h, &p);
+    let outside = on_paper(&h, V(30.0, 250.0));
+    click(&mut h, outside);
+    assert!(h.state().drawing.view.active_port.is_none());
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::Paper);
+}

@@ -2587,9 +2587,21 @@ impl DriftApp {
         );
         self.drawing.view.field_hover = None;
         // A view activated (#426): its model dimensions are edited, nothing else is picked.
-        let active = self.active_view(id, &sheet);
+        let mut active = self.active_view(id, &sheet);
         if active.is_none() {
             self.drawing.view.active_port = None;
+        }
+        // A click outside the activated view ends it, and is a click on the sheet (what it
+        // lands on is picked).
+        if let Some(port) = active
+            && self.drawing.view.active_drag.is_none()
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
+                .or_else(|| response.interact_pointer_pos())
+            && !self.in_active_frame(rect, &sheet, port, pos)
+        {
+            self.end_active_view();
+            active = None;
         }
         if let Some(port) = active {
             self.drawing.view.sheet_anno_hover = None;
@@ -2617,7 +2629,7 @@ impl DriftApp {
         // as the canvas takes it.)
         if active.is_none()
             && !self.sheet_tool()
-            && response.double_clicked_by(egui::PointerButton::Primary)
+            && self.double_clicked(&response)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
         {

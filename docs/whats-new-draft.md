@@ -33,7 +33,7 @@ through 2.0.3 open each other's drawings.
 - **Activate a view to work on the model's annotations from the sheet** (as in Revit and
   SolidWorks): double-click a view, then pick its dimensions and notes for the Inspector,
   drag them, double-click to type a note or a driving dimension's value, Delete to delete;
-  Esc, or a double-click outside, finishes. A sheet dimension brought from a driving one is
+  Esc, or a click outside, finishes. A sheet dimension brought from a driving one is
   set with a double-click without activating. Type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
 

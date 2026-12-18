@@ -1,3 +1,33 @@
+# What's new in Beta 2.0.3
+
+Another quick update (Beta 2.0.2's notes are below). Drawings are still file format 50, so Beta 2.0
+through 2.0.3 open each other's drawings.
+
+## Export PNG
+
+- **File → Export → PNG…** makes a picture of the selection or the whole drawing, cropped tight
+  to what's drawn and drawn as it prints at the drawing scale. Size it **Auto**, by **PPI**, or
+  by an exact **Width** or **Height** in pixels; the dialog shows the size it will make. The
+  background is clear unless you tick **White background**. **Copy** puts the picture on the
+  clipboard instead of writing a file, and it stays clear when pasted into apps that keep
+  transparency.
+- **Edit → Copy as PNG** (Ctrl+Shift+C) copies with the same settings, no dialog: the
+  selection, or everything that prints when nothing is picked.
+
+## Arrange and underlays
+
+- **Icon buttons for arrange.** Bring to front, Forward, Backward and Send to back are one row
+  of icon buttons, in the Inspector's Arrange section and on the underlay card. Each tooltip
+  names the step and its shortcut.
+- **Quarter turns.** An underlay's 0 / 90 / 180 / 270 buttons are now two quarter-turn buttons
+  beside its Angle, turning 90° either way about its middle.
+
+## Faster
+
+- **Dragging everything in a big drawing** spends less time finding what overlaps.
+
+<!-- PRs: #753 #759 (fixes #750, part of #531) -->
+
 # What's new in Beta 2.0.2
 
 Another quick update (Beta 2.0.1's notes are below). Drawings are still file format 50, so Beta 2.0,

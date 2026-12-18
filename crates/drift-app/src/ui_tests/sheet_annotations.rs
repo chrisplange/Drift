@@ -1422,6 +1422,15 @@ fn double_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.run();
 }
 
+/// Double-click the plan's view on the sheet (on its drawing, clear of the annotations):
+/// it is activated.
+fn activate(h: &mut Harness<'_, DriftApp>, p: &Plan) {
+    let at = on_paper(h, V(200.0, 175.0));
+    double_click(h, at);
+    let active = h.state().drawing.view.active_port;
+    assert_eq!(active.map(|(s, _)| s), Some(p.sheet), "the view activated");
+}
+
 /// The plan's line, as long as it is now.
 fn line_length(h: &Harness<'_, DriftApp>, p: &Plan) -> f64 {
     let doc = &h.state().drawing.editor.doc;
@@ -1459,9 +1468,15 @@ fn a_driving_dimension_seen_through_a_view_is_set_from_the_sheet() {
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     h.run();
     h.run();
-    // A double-click on the model's dimension where the view shows it: its value opens on
-    // the sheet.
+    // Through a view not activated, a double-click on the model's dimension activates the
+    // view (as Revit and SolidWorks do); in the activated view, it opens the value.
     let at = on_paper(&h, V(165.0, 140.0));
+    double_click(&mut h, at);
+    assert!(
+        h.state().drawing.view.active_port.is_some(),
+        "activated first"
+    );
+    assert!(h.state().drawing.dimension_edit.is_none());
     double_click(&mut h, at);
     assert_eq!(
         h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
@@ -1623,6 +1638,7 @@ fn a_double_click_on_a_sheet_reaches_as_far_as_on_the_canvas() {
         h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
         h.run();
         h.run();
+        activate(&mut h, &p);
         let at = on_paper(&h, base) + egui::vec2(0.0, off);
         h.ctx
             .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
@@ -1693,4 +1709,51 @@ fn a_double_click_just_off_a_sheet_notes_text_types_in_it() {
         h.state().drawing.note_edit.is_some(),
         "typing into the note"
     );
+}
+
+#[test]
+fn a_view_is_activated_by_a_double_click_and_left_by_esc_or_a_double_click_outside() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    activate(&mut h, &p);
+    save_png("drift_ui_sheet_view_activated.png", &mut h);
+    // Esc ends it.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.view.active_port.is_none());
+    assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+    // Again, and a double-click on the paper outside the view ends it.
+    activate(&mut h, &p);
+    let outside = on_paper(&h, V(30.0, 250.0));
+    double_click(&mut h, outside);
+    assert!(h.state().drawing.view.active_port.is_none());
+    // Showing the model ends it too.
+    activate(&mut h, &p);
+    h.state_mut().show_sheet(None);
+    h.run();
+    assert!(h.state().drawing.view.active_port.is_none());
+}
+
+#[test]
+fn the_sheet_holds_still_when_the_canvas_changes_size() {
+    let Some((mut h, _)) = on_sheet() else {
+        return;
+    };
+    let paper = V(180.0, 150.0);
+    let rect = h.state().drawing.view.canvas_rect;
+    let before = on_paper(&h, paper);
+    // A narrower window (as when a panel opens beside the canvas): the same paper point
+    // stays at the same place on screen, so a click's second half lands where its first did.
+    let size = h.ctx.content_rect().size();
+    h.set_size(size - egui::vec2(200.0, 0.0));
+    h.run();
+    h.run();
+    assert_ne!(
+        h.state().drawing.view.canvas_rect,
+        rect,
+        "the canvas changed"
+    );
+    let after = on_paper(&h, paper);
+    assert!((after - before).length() < 1e-3, "{before:?} -> {after:?}");
 }

@@ -2586,7 +2586,15 @@ impl DriftApp {
             &paper,
         );
         self.drawing.view.field_hover = None;
-        if self.sheet_grab_input(ui, &response, rect, id)
+        // A view activated (#426): its model dimensions are edited, nothing else is picked.
+        let active = self.active_view(id, &sheet);
+        if active.is_none() {
+            self.drawing.view.active_port = None;
+        }
+        if let Some(port) = active {
+            self.drawing.view.sheet_anno_hover = None;
+            self.active_view_input(&response, &painter, rect, &sheet, port, ui);
+        } else if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
                 && self.callout_input(ui, &response, rect, id, &sheet, &views))
@@ -2604,15 +2612,16 @@ impl DriftApp {
         {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
-        // A double-click on a dimension that drives the model: its value, typed on the sheet
-        // (#426).
-        if !self.sheet_tool()
+        // A double-click with no view activated: on a sheet dimension that a model dimension
+        // drives, its value; on a view, the view activated (#426). (Where the button came up,
+        // as the canvas takes it.)
+        if active.is_none()
+            && !self.sheet_tool()
             && response.double_clicked_by(egui::PointerButton::Primary)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
         {
-            // (Where the button came up, as the canvas takes it.)
-            self.edit_driving_dimension_at(&painter, rect, &sheet, &layouts, pos);
+            self.sheet_double_click(rect, id, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);
         self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
@@ -2633,6 +2642,9 @@ impl DriftApp {
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
         self.paint_sheet_tool_hint(&painter, rect);
+        if let Some(port) = self.active_view(id, &sheet) {
+            self.paint_active_view(&painter, rect, &sheet, port);
+        }
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
         self.sheet_field_editor(ui, &response, rect, id);

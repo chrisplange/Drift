@@ -30,8 +30,9 @@ through 2.0.3 open each other's drawings.
   sets a dimension's label where it is in the model, seen through the view, as SolidWorks
   brings model dimensions into a drawing (notes already did); text and arrows keep their
   paper size.
-- **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
-  model, where a view shows it or as a sheet dimension brought from it, and type a new value:
+- **Driving dimensions are set from the sheet.** Double-click a view to activate it (as in Revit
+  and SolidWorks; Esc or a double-click outside finishes), then double-click a dimension that
+  drives the model; or double-click a sheet dimension brought from one. Type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
 
 ## Arrange and underlays

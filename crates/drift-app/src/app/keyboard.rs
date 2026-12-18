@@ -71,6 +71,15 @@ impl DriftApp {
                 return;
             }
         }
+        // An activated view on a sheet: Esc ends it (a value being typed takes Esc first).
+        if self.drawing.view.sheet_preview
+            && self.drawing.view.active_port.is_some()
+            && self.drawing.dimension_edit.is_none()
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.drawing.view.active_port = None;
+            return;
+        }
         // Add view: Esc (before the crop is started) cancels, back to the sheet if it was
         // started there; from the model the canvas stays on the model.
         if let Some(sheet) = self.drawing.add_view_on

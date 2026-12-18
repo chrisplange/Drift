@@ -230,50 +230,170 @@ impl DriftApp {
             });
     }
 
-    /// A double-click at `pos` on the sheet: a dimension that drives the model, under it,
-    /// opens its value to type there (#426). That is the model's own dimension seen through
-    /// a view, or a sheet dimension brought from one (or placed on the same geometry), which
-    /// sets the model's. Returns true if one opened, or a sheet dimension that only measures
-    /// was clicked (and the status bar says so).
-    pub(crate) fn edit_driving_dimension_at(
+    /// A double-click at `pos` on the sheet, no view activated: on a sheet dimension that
+    /// measures what a model dimension drives, that dimension's value, typed there; on a
+    /// view, the view activated (#426, as Revit and SolidWorks do). Returns true if either.
+    pub(crate) fn sheet_double_click(
         &mut self,
-        painter: &egui::Painter,
         rect: egui::Rect,
+        sheet_id: SheetId,
         sheet: &Sheet,
         layouts: &[SheetLayout],
         pos: egui::Pos2,
     ) -> bool {
-        let doc = &self.drawing.editor.doc;
-        let driving = if let Some(hit) = Self::sheet_annotation_at(layouts, pos) {
+        if let Some(hit) = Self::sheet_annotation_at(layouts, pos) {
             let Some(SheetAnnotation::Dimension { measure, .. }) = sheet.annotations.get(&hit)
             else {
+                // (A note's double-click is its text, typed: see the pick above.)
                 return false;
             };
-            match doc.driving_dimension_measuring(measure) {
-                Some(c) => c,
+            match self.drawing.editor.doc.driving_dimension_measuring(measure) {
+                Some(c) => self.open_dimension_edit_at(c, pos),
                 None => {
                     self.status_next = Some(
                         "This sheet dimension only measures: the model has no dimension \
                          driving it, so change the geometry or add one there"
                             .to_owned(),
                     );
-                    return true;
                 }
             }
-        } else {
-            let map = self.paper_map(rect);
-            let Some(drift_core::AnnotationRef::Dimension(c)) =
-                sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
-                    let shown = self.drawing.editor.view_shows(view.id);
-                    sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
-                })
-            else {
-                return false;
-            };
-            c
+            return true;
+        }
+        let map = self.paper_map(rect);
+        let Some((index, _)) =
+            sheet_notes::port_at(&self.drawing.editor.doc, sheet, map.to_world(pos))
+        else {
+            return false;
         };
-        self.open_dimension_edit_at(driving, pos);
+        let Some(port) = SheetPort::of(sheet, index) else {
+            return false;
+        };
+        self.drawing.view.active_port = Some((sheet_id, port));
+        self.drawing.view.sheet_view = index;
         true
+    }
+
+    /// The activated view of `sheet`, if one is and it is still there as it was.
+    pub(crate) fn active_view(&self, sheet_id: SheetId, sheet: &Sheet) -> Option<SheetPort> {
+        self.drawing
+            .view
+            .active_port
+            .filter(|(s, port)| *s == sheet_id && port.index_on(sheet).is_some())
+            .map(|(_, port)| port)
+    }
+
+    /// The pointer on a sheet with view `port` activated: a double-click on a dimension of
+    /// the model's that drives the geometry, inside it, opens its value to type there; a
+    /// double-click outside it ends the activation. Nothing else on the sheet is picked or
+    /// moved meanwhile.
+    pub(crate) fn active_view_input(
+        &mut self,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        port: SheetPort,
+        ui: &egui::Ui,
+    ) {
+        if !response.double_clicked_by(egui::PointerButton::Primary) {
+            return;
+        }
+        let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
+            .or_else(|| response.interact_pointer_pos())
+        else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        let Some(p) = sheet.viewports.get(port.index) else {
+            return;
+        };
+        let Some(view) = doc.view(p.view).map(|v| PlacedView::new(p.view, v, p)) else {
+            return;
+        };
+        let map = self.paper_map(rect);
+        let paper = map.to_world(pos);
+        let frame = view.frame.bounds();
+        if !(paper.cmpge(frame.min).all() && paper.cmple(frame.max).all()) {
+            self.drawing.view.active_port = None;
+            return;
+        }
+        let shown = self.drawing.editor.view_shows(view.id);
+        if let Some(drift_core::AnnotationRef::Dimension(c)) =
+            sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
+        {
+            self.open_dimension_edit_at(c, pos);
+        }
+    }
+
+    /// The sheet with a view activated: the paper round it dimmed and its frame outlined, and
+    /// what to do, at the top of the canvas.
+    pub(crate) fn paint_active_view(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        port: SheetPort,
+    ) {
+        let doc = &self.drawing.editor.doc;
+        let Some(p) = sheet.viewports.get(port.index) else {
+            return;
+        };
+        let Some(v) = doc.view(p.view) else {
+            return;
+        };
+        let view = PlacedView::new(p.view, v, p);
+        let map = self.paper_map(rect);
+        let b = view.frame.bounds();
+        let (a, c) = (map.to_screen(b.min), map.to_screen(b.max));
+        let frame = egui::Rect::from_two_pos(a, c);
+        let dark = painter.ctx().theme() == egui::Theme::Dark;
+        let veil = if dark {
+            egui::Color32::from_black_alpha(110)
+        } else {
+            egui::Color32::from_white_alpha(150)
+        };
+        // Round the frame: above, below, left and right of it.
+        for r in [
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, frame.min.y)),
+            egui::Rect::from_min_max(egui::pos2(rect.min.x, frame.max.y), rect.max),
+            egui::Rect::from_min_max(
+                egui::pos2(rect.min.x, frame.min.y),
+                egui::pos2(frame.min.x, frame.max.y),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(frame.max.x, frame.min.y),
+                egui::pos2(rect.max.x, frame.max.y),
+            ),
+        ] {
+            if r.is_positive() {
+                painter.rect_filled(r.intersect(rect), 0.0, veil);
+            }
+        }
+        let accent = theme::accent(dark);
+        painter.rect_stroke(
+            frame,
+            0.0,
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Outside,
+        );
+        let text = format!(
+            "{} activated: double-click a dimension to change it · Esc or a double-click \
+             outside it to finish",
+            view.title()
+        );
+        let n = theme::neutrals(dark);
+        let galley =
+            painter.layout_no_wrap(text, egui::FontId::proportional(theme::size::BODY), n.text);
+        let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 12.0);
+        let back = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(12.0, 6.0));
+        painter.rect_filled(back, theme::radius::MENU, n.raised);
+        painter.rect_stroke(
+            back,
+            theme::radius::MENU,
+            egui::Stroke::new(1.0, accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(at, galley, n.text);
     }
 
     /// The sheet's right-click menu entries for the model's annotations: the one under the

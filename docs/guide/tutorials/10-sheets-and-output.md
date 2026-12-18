@@ -271,9 +271,13 @@ SVG. DWG and DXF export the model, so they don't have it.
 A sheet dimension is a reference: it reports the size and never holds it, so it can't
 over-define the sketch and never moves anything on its own. When the model has a dimension
 that drives the same size (one it was brought from, say), double-click the sheet's to type
-a new value: that sets the model's, as SolidWorks does with a drawing's model dimensions.
-Double-clicking a driving dimension of the model's where a view shows it does the same. A
-sheet dimension with nothing driving it in the model says so in the status bar. A dimension's two ends and a leader's tip
+a new value: that sets the model's, as SolidWorks does with a drawing's model dimensions. A
+sheet dimension with nothing driving it in the model says so in the status bar.
+
+To change the model's own dimensions where a view shows them, double-click the view to
+**activate** it, as in Revit and SolidWorks: the rest of the sheet dims, the view is
+outlined, and a double-click on a driving dimension in it opens its value. Esc, or a
+double-click outside the view, finishes. A dimension's two ends and a leader's tip
 follow the model: change the geometry, move the view on the sheet, pan its crop or change
 its scale, and they go along. A note's text stays where you put it on the paper.
 

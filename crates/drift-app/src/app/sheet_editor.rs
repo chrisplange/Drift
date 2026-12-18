@@ -242,6 +242,16 @@ impl DriftApp {
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         self.drawing.add_view_on = None;
+        // Another sheet, or the model: the activated view (if any) is let go of.
+        if id.is_none()
+            || self
+                .drawing
+                .view
+                .active_port
+                .is_some_and(|(s, _)| Some(s) != id)
+        {
+            self.drawing.view.active_port = None;
+        }
         self.drawing.view.detail_draft = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview

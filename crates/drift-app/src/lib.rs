@@ -557,6 +557,14 @@ struct CanvasView {
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
     /// The model's note or dimension a right-click on the sheet landed on, and the viewport
     /// it is seen through: what the menu's Move and Copy onto sheet act on.
+    /// The view on a sheet that is activated (a double-click on it, as in Revit and
+    /// SolidWorks): the sheet's viewport, by its place in the sheet's list. While set, the
+    /// model's dimensions in it are edited from the sheet, and the rest of the sheet is
+    /// dimmed and left alone; Esc or a double-click outside it ends it (#426).
+    active_port: Option<(
+        drift_core::SheetId,
+        drift_edit::sheet_annotations::SheetPort,
+    )>,
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -628,6 +636,7 @@ impl Default for CanvasView {
             focus_sheet_note: false,
             sheet_note_typing: None,
             sheet_note_placed: None,
+            active_port: None,
             sheet_model_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
@@ -1329,7 +1338,14 @@ impl eframe::App for DriftApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        sync_double_click(&ctx, self.tool.kind());
+        // On a sheet with no sheet tool in hand, clicks pick: the select tool's double-click
+        // time, whatever tool the model was left with (#426).
+        let clicking = if self.drawing.view.sheet_preview && !self.sheet_tool() {
+            ToolKind::Select
+        } else {
+            self.tool.kind()
+        };
+        sync_double_click(&ctx, clicking);
         if std::mem::take(&mut self.maximize) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }

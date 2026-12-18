@@ -122,7 +122,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Leaders and notes, typed straight onto the canvas or sheet (Ctrl+B / Ctrl+I: whole-note bold, italic). `crates/drift-app/src/app/note_ui.rs`
 - Centre marks. `crates/drift-edit/src/tools/annotate.rs`
 - Section and elevation marks: a flag at each end of a section's cutting line (clear of the line's ends) and one at an elevation mark, each a circle with a wedge pointing the way the mark looks, the wedge's sides tangent to the circle; the label and the sheet stay upright. Three styles for the drawing (Drawing settings › Drafting › Marks): Teardrop ring (a ring and solid wedge, the label over a short rule over the sheet), Solid teardrop (the default: one solid shape, its text cut out in the paper's colour) and Ring with caption (the label alone in the ring, the sheet beside it away from the wedge and the line). Text inside a circle always fits it (a long sheet number is set smaller), the sheet ranking under the label by size as well as weight. The same on the canvas, on sheets and in PDF and SVG; CAD model space (DXF, DWG) has no paper to cut text out of, so a solid teardrop is written there as a teardrop ring. `crates/drift-app/src/flags.rs`, `crates/drift-app/src/notes.rs`
-- Annotation scale with auto-scale. `crates/drift-app/src/app/scale_menu.rs`
+- Annotation scale with auto-scale: the scale the model's dimensions and notes are laid out for (the model itself is full size), in Drawing settings › Drafting and in the status bar while the model is shown (click to change it). `crates/drift-app/src/app/scale_menu.rs`, `crates/drift-app/src/app/panels.rs`
+- Views at the annotation scale show the model's dimensions and notes; a new view at another scale starts with them off and offers Bring onto sheet, and one turned on there says they may crowd (#426). `crates/drift-core/src/sheets.rs`, `crates/drift-app/src/app/sheet_editor.rs`
 - Fonts. `crates/drift-core/src/fonts.rs`
 
 ## Sheets
@@ -136,7 +137,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Sheet notes and dimensions picked together and with views (Shift/Ctrl-click, box, Select all): moved, nudged, deleted, copied, cut, pasted (Ctrl+V to the pointer, Ctrl+Shift+V in place, other sheets too) and duplicated (Shift+D). A note whose leaders all point into moved views goes with them. Nothing is pasted into another drawing. `crates/drift-app/src/app/sheet_select.rs`, `crates/drift-edit/src/sheet_copies.rs`
 - A sheet note's leaders: add (a "+" beside the text, Add leader), re-attach (drag the end, Re-attach) to geometry in any view, a block copy's curves or the paper, shape, and delete one; pasted into another view they point at what is there. A leader on a block copy keeps its spot in the model, not the copy. `crates/drift-app/src/app/sheet_leaders.rs`, `crates/drift-edit/src/sheet_leaders.rs`
 - A sheet dimension whose measured end a view crops away stops at the view's frame with a break mark; angles aren't cut. `crates/drift-app/src/dim_crop.rs`
-- Move or copy the model's notes and dimensions onto a sheet. `crates/drift-edit/src/sheet_annotations.rs`
+- Move or copy the model's notes and dimensions onto a sheet, placed as the canvas shows them at the annotation scale (a note's text and leader bend keep their paper distance at any view scale). `crates/drift-edit/src/sheet_annotations.rs`
+- Driving dimensions set from a sheet: double-click one where a view shows it, or a sheet dimension measuring what a model dimension drives, and type a value; the model follows. `crates/drift-app/src/app/sheet_annot_ui.rs`, `crates/drift-core/src/document/sheets.rs`
 - Page frame. `crates/drift-draft/src/page.rs`
 
 ## Blocks, groups, layers

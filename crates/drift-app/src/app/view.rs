@@ -342,8 +342,8 @@ impl DriftApp {
                             }
                         }
                         if ui
-                            .button("Set drawing scale…")
-                            .on_hover_text("Drawing settings → Drafting → Scale")
+                            .button("Set annotation scale…")
+                            .on_hover_text("Drawing settings → Drafting → Annotation scale")
                             .clicked()
                         {
                             self.show_drawing_settings = true;
@@ -849,6 +849,15 @@ impl DriftApp {
         self.open_dimension_editor(id, true);
     }
 
+    /// Open the in-place value editor of the model's dimension `id` on a sheet, at `at`
+    /// (screen): a dimension that drives the model is set from the sheet too (#426).
+    pub(crate) fn open_dimension_edit_at(&mut self, id: ConstraintId, at: egui::Pos2) {
+        self.open_dimension_editor(id, true);
+        if let Some(edit) = self.drawing.dimension_edit.as_mut() {
+            edit.at = Some(at);
+        }
+    }
+
     /// Open the in-place value editor, with or without the text around the value.
     pub(crate) fn open_dimension_editor(&mut self, id: ConstraintId, extras: bool) {
         if self.drawing.editor.doc.measures_block_copy(id) {
@@ -873,6 +882,7 @@ impl DriftApp {
                 text,
                 focus: true,
                 extras,
+                at: None,
             });
         }
     }
@@ -961,10 +971,23 @@ impl DriftApp {
         let Some(mut edit) = self.drawing.dimension_edit.take() else {
             return;
         };
-        let Some(at) = dims
-            .iter()
-            .find(|d| d.id == Some(edit.id))
-            .map(|d| d.text_rect.center())
+        // One opened on a sheet is closed by leaving it; one opened for the canvas waits for
+        // it while a sheet is shown.
+        match (edit.at.is_some(), self.drawing.view.sheet_preview) {
+            (true, false) => return,
+            (false, true) => {
+                self.drawing.dimension_edit = Some(edit);
+                return;
+            }
+            _ => {}
+        }
+        let Some(at) = edit
+            .at
+            .or_else(|| {
+                dims.iter()
+                    .find(|d| d.id == Some(edit.id))
+                    .map(|d| d.text_rect.center())
+            })
             .or_else(|| {
                 self.drawing
                     .view

@@ -269,6 +269,23 @@ impl Editor {
     /// and In views settings, the layers the view hides) and inside its crop. These are what
     /// [`Self::bring_to_sheet`] can bring onto a sheet through a viewport of the view.
     pub fn view_shows(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
+        self.view_annotations(view, true)
+    }
+
+    /// [`Self::view_shows`] as if the view's Dimensions and Notes switches were on: what a
+    /// view at a scale other than the annotation scale, which leaves them off (#426), would bring
+    /// onto a sheet.
+    pub fn view_could_show(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
+        self.view_annotations(view, false)
+    }
+
+    /// The model's notes and dimensions `view` shows, by its switches (`switches`) or as if
+    /// they were on.
+    fn view_annotations(
+        &self,
+        view: drift_core::ViewId,
+        switches: bool,
+    ) -> Vec<drift_core::AnnotationRef> {
         use drift_core::{Annotation, AnnotationRef};
         let doc = &self.doc;
         let Some(v) = doc.view(view) else {
@@ -278,7 +295,14 @@ impl Editor {
         let inside = |p: DVec2| p.cmpge(crop.min).all() && p.cmple(crop.max).all();
         let mut out: Vec<AnnotationRef> = doc
             .constraints()
-            .filter(|(id, c)| c.is_dimension() && doc.view_draws_dimension(view, *id))
+            .filter(|(id, c)| {
+                c.is_dimension()
+                    && if switches {
+                        doc.view_draws_dimension(view, *id)
+                    } else {
+                        doc.view_could_draw(view, *id)
+                    }
+            })
             .map(|(id, _)| AnnotationRef::Dimension(id))
             .collect();
         for (id, a) in doc.annotations() {
@@ -298,7 +322,12 @@ impl Editor {
                     .iter()
                     .filter_map(|l| doc.anchor_pos(&l.to))
                     .any(inside);
-            if v.notes && doc.shown(r).sheets && doc.in_view(r, view) && !hidden && seen {
+            if (v.notes || !switches)
+                && doc.shown(r).sheets
+                && doc.in_view(r, view)
+                && !hidden
+                && seen
+            {
                 out.push(r);
             }
         }
@@ -306,7 +335,8 @@ impl Editor {
     }
 
     /// The model annotation `r` as the sheet's own, through `view` (placed) and tied by
-    /// `port`: at the same place on the paper, with the same text and settings. `None` for a
+    /// `port`: placed on the paper as the canvas shows it at the annotation scale, with the same
+    /// text and settings. `None` for a
     /// kind a sheet can't hold, or one that isn't there.
     fn as_sheet_annotation(
         &self,
@@ -331,7 +361,7 @@ impl Editor {
             }
             AnnotationRef::Annotation(id) => {
                 let Annotation::Note {
-                    text,
+                    text: words,
                     at,
                     leaders,
                     style,
@@ -339,7 +369,16 @@ impl Editor {
                 else {
                     return None;
                 };
-                let scale = view.scale;
+                // Laid out as the canvas shows it (#426): the model's notes are placed for
+                // the annotation scale, so a leader's bend and the text's offset from what the
+                // first leader points at keep their paper size at any view scale. (A note
+                // with no leader keeps its place in the model.)
+                let scale = doc.draft_style().scale;
+                let text = doc.note_text_pos(*at, leaders_of(doc, id))?;
+                let at = match leaders.iter().find_map(|l| doc.anchor_pos(&l.to)) {
+                    Some(tip) => view.to_paper(tip) + (text - tip) / scale,
+                    None => view.to_paper(text),
+                };
                 let leaders = leaders
                     .iter()
                     .map(|l| SheetLeader {
@@ -355,8 +394,8 @@ impl Editor {
                     })
                     .collect();
                 Some(SheetAnnotation::Note {
-                    text: text.clone(),
-                    at: view.to_paper(doc.note_text_pos(*at, leaders_of(doc, id))?),
+                    text: words.clone(),
+                    at,
                     leaders,
                     style: *style,
                     look,
@@ -367,7 +406,9 @@ impl Editor {
 
     /// Bring the model's notes and dimensions `items` onto `sheet` through its viewport
     /// `port`: each becomes the sheet's own annotation, tied to the same geometry through
-    /// that view and at the same place on the paper. [`ToSheet::Move`] then takes notes and
+    /// that view and laid out on the paper as the canvas shows it (dimension labels and a
+    /// note's text keep their paper distance from what they mark, whatever the view's scale:
+    /// #426). [`ToSheet::Move`] then takes notes and
     /// reference dimensions out of the model; a driving dimension stays there and is taken
     /// off that view's prints instead. One undoable step for all of them. Nothing is made,
     /// and no step, if none of `items` can be brought.
@@ -1146,10 +1187,22 @@ mod tests {
         }
     }
 
+    /// `a`'s annotation scale set to 1 : `n`.
+    fn annotation_scale(a: &mut Annotated, n: f64) {
+        let style = a.p.ed.doc.draft_style();
+        a.p.ed.doc.begin();
+        a.p.ed
+            .doc
+            .set_draft_style(drift_core::DraftStyle { scale: n, ..style });
+        a.p.ed.commit("Drafting style");
+    }
+
     #[test]
     fn a_views_model_annotations_are_copied_onto_the_sheet_as_its_own() {
         use drift_core::{AnnotationRef, LeaderShape};
         let mut a = annotated();
+        // Laid out for the view's own scale, 1:10.
+        annotation_scale(&mut a, 10.0);
         let shows = a.p.ed.view_shows(a.view);
         // The two dimensions and the note; not the ordinate (a sheet can't hold one).
         assert_eq!(
@@ -1231,6 +1284,98 @@ mod tests {
         // One undo takes all three off the sheet (and the viewport's id with them).
         assert!(a.p.ed.undo());
         assert_eq!(a.p.ed.doc, before);
+    }
+
+    #[test]
+    fn notes_brought_from_a_view_at_another_scale_are_placed_as_the_canvas_shows_them() {
+        use drift_core::{AnnotationRef, LeaderShape};
+        let mut a = annotated();
+        // Laid out for 1:20; the view is 1:10 (#426).
+        annotation_scale(&mut a, 20.0);
+        let port = SheetPort::of(a.p.ed.doc.sheet(a.p.sheet).unwrap(), 0).unwrap();
+        a.p.ed
+            .bring_to_sheet(
+                a.p.sheet,
+                port,
+                &[AnnotationRef::Annotation(a.note)],
+                ToSheet::Copy,
+            )
+            .unwrap();
+        let doc = &a.p.ed.doc;
+        let sheet = doc.sheet(a.p.sheet).unwrap();
+        let tied = sheet.viewports[0].id.unwrap();
+        let view = doc.port_view(sheet, tied).unwrap();
+        let made = a.p.annotations();
+        let SheetAnnotation::Note { at, leaders, .. } = &made[0].1 else {
+            panic!("a note: {made:?}");
+        };
+        // The text is 100 right and 150 above the tip in the model: 5 by 7.5 on the canvas
+        // at 1:20, and so on the sheet, not the 10 by 15 a 1:10 view would make of it.
+        let tip = view.to_paper(V(750.0, 500.0));
+        assert!(at.distance(tip + V(5.0, 7.5)) < 1e-9, "{at}");
+        // The bend, 50 by 80 of model, is 2.5 by 4 of paper, as on the canvas.
+        assert_eq!(leaders[0].leader.shape, LeaderShape::Bent(V(2.5, 4.0)));
+        // A dimension's label offset is already kept in paper mm: the same at any scale.
+        let shows = a.p.ed.view_shows(a.view);
+        a.p.ed
+            .bring_to_sheet(a.p.sheet, port, &shows[..1], ToSheet::Copy)
+            .unwrap();
+        let made = a.p.annotations();
+        assert!(made.iter().any(|(_, x)| matches!(
+            x,
+            SheetAnnotation::Dimension { label: Some(l), .. } if *l == V(0.0, -8.0)
+        )));
+    }
+
+    #[test]
+    fn a_sheet_dimension_finds_the_models_driving_dimension_it_measures() {
+        use drift_core::AnnotationRef;
+        let mut a = annotated();
+        let port = SheetPort::of(a.p.ed.doc.sheet(a.p.sheet).unwrap(), 0).unwrap();
+        a.p.ed
+            .bring_to_sheet(
+                a.p.sheet,
+                port,
+                &[
+                    AnnotationRef::Dimension(a.driving),
+                    AnnotationRef::Dimension(a.reference),
+                ],
+                ToSheet::Copy,
+            )
+            .unwrap();
+        let made = a.p.annotations();
+        let measure = |i: usize| match &made[i].1 {
+            SheetAnnotation::Dimension { measure, .. } => *measure,
+            other => panic!("a dimension: {other:?}"),
+        };
+        let doc = &a.p.ed.doc;
+        // The one that drives the model: set from the sheet (#426), whatever value the
+        // sheet's copy was made with.
+        assert_eq!(
+            doc.driving_dimension_measuring(&measure(0).with_value(1.0)),
+            Some(a.driving)
+        );
+        // A reference dimension drives nothing.
+        assert_eq!(doc.driving_dimension_measuring(&measure(1)), None);
+        // Taken out of the model, it leaves the sheet's only measuring.
+        a.p.ed.doc.begin();
+        a.p.ed.doc.remove_constraint(a.driving);
+        a.p.ed.commit("Delete");
+        assert_eq!(a.p.ed.doc.driving_dimension_measuring(&measure(0)), None);
+    }
+
+    #[test]
+    fn a_view_that_leaves_the_models_annotations_off_can_still_bring_them() {
+        let mut a = annotated();
+        let mut v = a.p.ed.doc.view(a.view).unwrap().clone();
+        let shown = a.p.ed.view_shows(a.view);
+        v.dimensions = false;
+        v.notes = false;
+        a.p.ed.doc.begin();
+        a.p.ed.doc.set_view(a.view, v);
+        a.p.ed.commit("View");
+        assert!(a.p.ed.view_shows(a.view).is_empty());
+        assert_eq!(a.p.ed.view_could_show(a.view), shown);
     }
 
     #[test]

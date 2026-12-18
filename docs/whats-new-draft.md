@@ -6,13 +6,30 @@ through 2.0.3 open each other's drawings.
 ## Export PNG
 
 - **File → Export → PNG…** makes a picture of the selection or the whole drawing, cropped tight
-  to what's drawn and drawn as it prints at the drawing scale. Size it **Auto**, by **PPI**, or
+  to what's drawn and drawn as it prints at the annotation scale. Size it **Auto**, by **PPI**, or
   by an exact **Width** or **Height** in pixels; the dialog shows the size it will make. The
   background is clear unless you tick **White background**. **Copy** puts the picture on the
   clipboard instead of writing a file, and it stays clear when pasted into apps that keep
   transparency.
 - **Edit → Copy as PNG** (Ctrl+Shift+C) copies with the same settings, no dialog: the
   selection, or everything that prints when nothing is picked.
+
+## The annotation scale on sheets (#426)
+
+- **Drawing scale is now Annotation scale** (Drawing settings › Drafting). The model is always
+  full size; this is the scale its dimensions and notes are laid out for. The status bar shows
+  it while the model is shown (**Annotations 1:50**); click it to change it.
+- **Views at another scale start without the model's dimensions and notes**, which would crowd
+  or spread there. A new view at the annotation scale shows them as before. Pick a view at
+  another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, placed as
+  the canvas shows them. Turned on anyway, the Inspector says they may crowd. Existing views
+  keep their settings.
+- **Brought onto a sheet, notes keep their spacing.** Move or Copy onto sheet places a note's
+  text and a leader's bend at the paper distance the canvas shows, whatever the view's scale
+  (dimension labels already did).
+- **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
+  model, where a view shows it or as a sheet dimension brought from it, and type a new value:
+  the model follows, as with SolidWorks' model dimensions on a drawing.
 
 ## Arrange and underlays
 

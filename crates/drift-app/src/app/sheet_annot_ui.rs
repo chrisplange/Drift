@@ -147,18 +147,41 @@ impl DriftApp {
     /// How many of the model's notes and dimensions the picked view shows: what **Move** and
     /// **Copy onto sheet** would bring.
     pub(crate) fn view_annotation_count(&self) -> usize {
-        self.picked_port().map_or(0, |(_, port)| {
-            self.drawing.editor.view_shows(port.view).len()
+        self.picked_port()
+            .map_or(0, |(_, port)| self.view_bringable(port.view).len())
+    }
+
+    /// Whether `view` leaves the model's notes and dimensions off because it is at a scale
+    /// other than the annotation scale, which they are laid out for (#426): both its switches off,
+    /// at another scale.
+    pub(crate) fn view_off_scale(&self, view: drift_core::ViewId) -> bool {
+        let doc = &self.drawing.editor.doc;
+        doc.view(view).is_some_and(|v| {
+            !v.dimensions
+                && !v.notes
+                && !drift_core::sheets::same_scale(v.scale, doc.draft_style().scale)
         })
     }
 
-    /// Bring onto the sheet everything of the model's that the picked view shows: each note
-    /// and dimension becomes the sheet's own, where it is on the paper. One undo step.
+    /// What Move and Copy onto sheet bring from `view`: the model's notes and dimensions it
+    /// shows, or, for a view that leaves them off at another scale ([`Self::view_off_scale`]),
+    /// those it would show.
+    fn view_bringable(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
+        if self.view_off_scale(view) {
+            self.drawing.editor.view_could_show(view)
+        } else {
+            self.drawing.editor.view_shows(view)
+        }
+    }
+
+    /// Bring onto the sheet everything of the model's that the picked view shows (or, at
+    /// another scale than the annotation scale, would show): each note and dimension becomes the
+    /// sheet's own, laid out as the canvas shows it. One undo step.
     pub(crate) fn bring_view_annotations(&mut self, how: ToSheet) {
         let Some((sheet, port)) = self.picked_port() else {
             return;
         };
-        let items = self.drawing.editor.view_shows(port.view);
+        let items = self.view_bringable(port.view);
         self.bring_onto_sheet(sheet, port, &items, how);
     }
 
@@ -205,6 +228,52 @@ impl DriftApp {
                 let hit = sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)?;
                 Some((SheetPort::of(sheet, index)?, hit))
             });
+    }
+
+    /// A double-click at `pos` on the sheet: a dimension that drives the model, under it,
+    /// opens its value to type there (#426). That is the model's own dimension seen through
+    /// a view, or a sheet dimension brought from one (or placed on the same geometry), which
+    /// sets the model's. Returns true if one opened, or a sheet dimension that only measures
+    /// was clicked (and the status bar says so).
+    pub(crate) fn edit_driving_dimension_at(
+        &mut self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        layouts: &[SheetLayout],
+        pos: egui::Pos2,
+    ) -> bool {
+        let doc = &self.drawing.editor.doc;
+        let driving = if let Some(hit) = Self::sheet_annotation_at(layouts, pos) {
+            let Some(SheetAnnotation::Dimension { measure, .. }) = sheet.annotations.get(&hit)
+            else {
+                return false;
+            };
+            match doc.driving_dimension_measuring(measure) {
+                Some(c) => c,
+                None => {
+                    self.status_next = Some(
+                        "This sheet dimension only measures: the model has no dimension \
+                         driving it, so change the geometry or add one there"
+                            .to_owned(),
+                    );
+                    return true;
+                }
+            }
+        } else {
+            let map = self.paper_map(rect);
+            let Some(drift_core::AnnotationRef::Dimension(c)) =
+                sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
+                    let shown = self.drawing.editor.view_shows(view.id);
+                    sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
+                })
+            else {
+                return false;
+            };
+            c
+        };
+        self.open_dimension_edit_at(driving, pos);
+        true
     }
 
     /// The sheet's right-click menu entries for the model's annotations: the one under the
@@ -590,7 +659,11 @@ impl DriftApp {
         }
         self.paint_sheet_leaders(painter, rect, layouts, dark);
         self.paint_sheet_grab(painter, rect, dark);
-        self.sheet_note_editor(&painter.ctx().clone(), painter, rect, layouts);
+        let ctx = painter.ctx().clone();
+        self.sheet_note_editor(&ctx, painter, rect, layouts);
+        // A driving dimension's value, opened on the sheet (#426).
+        let now = ctx.input(|i| i.time);
+        self.dimension_editor(&ctx, &[], now);
         if !self.sheet_tool() {
             return;
         }

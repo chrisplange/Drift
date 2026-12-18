@@ -5,10 +5,7 @@
 use drift_core::sheets::{parse_scale, scale_label, scale_list};
 use eframe::egui;
 
-/// Whether two scales (1 : n) are the same one.
-pub(crate) fn same_scale(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1e-9)
-}
+pub(crate) use drift_core::sheets::same_scale;
 
 /// A scale menu for `scale` (n in 1 : n): the standard scales in groups, the drawing's units'
 /// first (`imperial`: architectural and engineering, else metric), then a Custom field that

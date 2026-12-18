@@ -1677,7 +1677,7 @@ fn table() -> Vec<Spec> {
             C::View,
             K::Toggle(ViewFlag::PrintSize),
             "Annotations at print size",
-            "Show dimensions and notes at their printed size for the drawing scale, so they \
+            "Show dimensions and notes at their printed size for the annotation scale, so they \
              zoom with the drawing (off: a fixed size on screen)",
         )
         .aliases(&["ANNOSCALE", "ANNOAUTOSCALE"]),

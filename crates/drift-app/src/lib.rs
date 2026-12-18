@@ -232,6 +232,9 @@ struct DimensionEdit {
     /// opened to edit it, not when it opens just placed (where it would cover the next pick
     /// of a chain).
     extras: bool,
+    /// Where it is opened on a sheet (screen), for a driving dimension edited there (#426);
+    /// `None` on the canvas, where it sits on the dimension's label.
+    at: Option<egui::Pos2>,
 }
 
 /// Numbers being typed into the active drawing tool.

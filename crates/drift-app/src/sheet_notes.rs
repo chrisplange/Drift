@@ -815,6 +815,15 @@ pub(crate) mod tests {
         use drift_edit::sheet_annotations::{SheetPort, ToSheet};
         let mut p = plan();
         let (dim, note) = annotate_model(&mut p);
+        // Laid out for the view's own scale, 1:10, so the page shows them as the canvas does
+        // (#426).
+        let style = p.ed.doc.draft_style();
+        p.ed.doc.begin();
+        p.ed.doc.set_draft_style(drift_core::DraftStyle {
+            scale: 10.0,
+            ..style
+        });
+        p.ed.commit("Drafting style");
         // What the page shows of the model's annotations, by what and where.
         let seen = |d: &Drawing| {
             let mut t = texts(d);

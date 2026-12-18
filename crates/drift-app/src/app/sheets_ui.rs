@@ -702,14 +702,13 @@ impl DriftApp {
     }
 
     /// A view of the whole drawing fitted on `sheet`, at the drawing's own scale if it fits,
-    /// and where it goes there (see [`crate::output::sheet_view`]).
+    /// and where it goes there (see [`crate::output::sheet_view`]). The model's dimensions and
+    /// notes show in it only at that scale, the annotation scale (#426).
     fn fitted_view(&self, sheet: &Sheet) -> (drift_core::View, Viewport) {
-        crate::output::sheet_view(
-            self.fit_bounds(),
-            sheet,
-            self.imperial(),
-            self.drawing.editor.doc.draft_style().scale,
-        )
+        let scale = self.drawing.editor.doc.draft_style().scale;
+        let (view, port) =
+            crate::output::sheet_view(self.fit_bounds(), sheet, self.imperial(), scale);
+        (view.annotated_for(scale), port)
     }
 
     /// Bring the hatch patterns up to date with the drawing's own, before fills are drawn.
@@ -1066,7 +1065,7 @@ impl DriftApp {
                             .speed(1.0)
                             .max_decimals(0),
                     )
-                    .on_hover_text("Pixels per inch of paper, at the drawing scale");
+                    .on_hover_text("Pixels per inch of paper, at the annotation scale");
                     if r.changed() || r.gained_focus() {
                         self.png_mode = PngMode::Ppi;
                     }
@@ -2576,6 +2575,14 @@ impl DriftApp {
             && !self.sheet_field_input(ui, &response, rect, id, &sheet, &views)
         {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
+        }
+        // A double-click on a dimension that drives the model: its value, typed on the sheet
+        // (#426).
+        if !self.sheet_tool()
+            && response.double_clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.edit_driving_dimension_at(&painter, rect, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);
         self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);

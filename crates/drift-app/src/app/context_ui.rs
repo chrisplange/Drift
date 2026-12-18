@@ -652,7 +652,7 @@ impl DriftApp {
                 if crate::theme::text_size(ui, 72.0, &mut paper, unit, 0.1..=100.0, false)
                     .on_hover_text(
                         "Cap height of new text on paper; in the model it is this at the \
-                         drawing scale",
+                         annotation scale",
                     )
                     .changed()
                 {

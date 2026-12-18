@@ -430,6 +430,11 @@ pub fn detail_scale(parent: f64, imperial: bool) -> f64 {
         .clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end())
 }
 
+/// Whether two scales (1 : n) are the same one.
+pub fn same_scale(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1e-9)
+}
+
 /// A view of the model: a named crop rectangle in model space, at a scale. It is drawn on
 /// the canvas and placed on sheets (several, if need be); reframing it changes every sheet
 /// it is on.
@@ -481,6 +486,24 @@ impl View {
         self.detail
             .as_ref()
             .is_some_and(|d| d.shape == DetailShape::Circle)
+    }
+
+    /// With its Dimensions and Notes switches set as a new view's are (#426): on at the
+    /// annotation scale `drawing_scale`, the scale the model's dimensions and notes are laid out
+    /// for (and the canvas previews), off at any other, where they would crowd or spread. A
+    /// view at another scale gets the sheet's own, brought onto it once.
+    #[must_use]
+    pub fn annotated_for(mut self, drawing_scale: f64) -> Self {
+        let on = same_scale(self.scale, drawing_scale);
+        self.dimensions = on;
+        self.notes = on;
+        self
+    }
+
+    /// Whether it shows the model's dimensions or notes at a scale other than the annotation
+    /// scale `drawing_scale`, which they are laid out for (#426).
+    pub fn annotated_off_scale(&self, drawing_scale: f64) -> bool {
+        (self.dimensions || self.notes) && !same_scale(self.scale, drawing_scale)
     }
 
     /// As a document keeps it: a round detail's crop is square.
@@ -1018,6 +1041,31 @@ pub fn parse_scale(text: &str) -> Result<f64, ScaleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_view_shows_the_models_annotations_only_at_the_annotation_scale() {
+        let crop = Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::new(1000.0, 500.0),
+        };
+        // At the scale they are laid out for: on, as they print what the canvas shows.
+        let at = View::new("Plan", crop, 50.0).annotated_for(50.0);
+        assert!(at.dimensions && at.notes);
+        assert!(!at.annotated_off_scale(50.0));
+        // At any other: off, so they don't crowd or spread (#426).
+        let other = View::new("Detail", crop, 20.0).annotated_for(50.0);
+        assert!(!other.dimensions && !other.notes);
+        assert!(!other.annotated_off_scale(50.0));
+        // Turned back on there, it is off its scale.
+        let on = View {
+            notes: true,
+            ..other
+        };
+        assert!(on.annotated_off_scale(50.0));
+        // The same scale, give or take rounding.
+        assert!(same_scale(50.0, 50.0 + 1e-9));
+        assert!(!same_scale(50.0, 48.0));
+    }
 
     #[test]
     fn colour_modes() {

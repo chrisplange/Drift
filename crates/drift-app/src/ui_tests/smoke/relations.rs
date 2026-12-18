@@ -227,3 +227,97 @@ fn smoke_relations_a_redundant_relation_is_marked_in_its_row() {
     );
     save_png("drift_smoke_relations_redundant_marker.png", &mut h);
 }
+
+/// A chain holding C (#513): A fixed, A–B level and 10 long, B–C plumb and 5 long.
+/// (A, B, C, and the fix, level, plumb, long and high relations.)
+fn held_chain(h: &mut Harness<'_, DriftApp>) -> ([EntityId; 3], [ConstraintId; 5]) {
+    let mut doc = drift_core::Document::new();
+    let a = doc.add_point(DVec2::new(0.0, 0.0));
+    let b = doc.add_point(DVec2::new(10.0, 0.0));
+    let c = doc.add_point(DVec2::new(10.0, 5.0));
+    let ab = doc.add_line(a, b).unwrap();
+    let bc = doc.add_line(b, c).unwrap();
+    let relations = [
+        Constraint::Fix {
+            point: a,
+            at: DVec2::new(0.0, 0.0),
+        },
+        Constraint::Horizontal { line: ab },
+        Constraint::Vertical { line: bc },
+        Constraint::Distance { a, b, value: 10.0 },
+        Constraint::Distance {
+            a: b,
+            b: c,
+            value: 5.0,
+        },
+    ]
+    .map(|c| doc.add_constraint(c).unwrap());
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(doc);
+    view(h, DVec2::new(-5.0, -10.0), DVec2::new(30.0, 15.0));
+    ([a, b, c], relations)
+}
+
+/// #513: dragging C sideways goes nowhere. What holds it that way lights up (the plumb
+/// line, A–B's length and the fix, nearest first), the card names the plumb line, and one
+/// click removes it, one undo step: then C drags. Esc ends it.
+#[test]
+fn smoke_relations_why_wont_this_move_names_what_frees_a_held_point() {
+    let Some(mut h) = harness() else { return };
+    let ([_, _, c], [fix, _, plumb, long, _]) = held_chain(&mut h);
+    let from = DVec2::new(10.0, 5.0);
+    let to = DVec2::new(18.0, 5.0);
+    drag(&mut h, from, to, 8);
+    h.run();
+    h.run();
+    assert!(at(&h, c).distance(from) < 1e-6, "held: it didn't move");
+    assert_eq!(h.state().why_lit(), &[plumb, long, fix][..]);
+    save_png("drift_smoke_relations_why_held.png", &mut h);
+    let remove = format!("Remove {}", h.state().holder_name(plumb));
+    h.get_by_label(&remove).click();
+    h.run();
+    h.run();
+    assert!(h.state().drawing.editor.doc.constraint(plumb).is_none());
+    assert!(h.state().why_lit().is_empty(), "the edit ends it");
+    drag(&mut h, from, to, 8);
+    h.run();
+    assert!(
+        at(&h, c).x > from.x + 1.0,
+        "freed, it drags: {:?}",
+        at(&h, c)
+    );
+    // The drag, then the removal, undo one step each.
+    undo(&mut h);
+    undo(&mut h);
+    assert!(h.state().drawing.editor.doc.constraint(plumb).is_some());
+    assert!(at(&h, c).distance(from) < 1e-6);
+    // Asked again, from the canvas menu: every way, so all five; Esc ends it.
+    h.state_mut().drawing.editor.selection = [c].into();
+    h.run();
+    let on_c = screen(&h, from);
+    right_click(&mut h, on_c);
+    h.get_by_label("Why won't this move?").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().why_lit().len(), 5);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().why_lit().is_empty(), "Esc ends it");
+}
+
+/// #513: a fixed point says so in plain words, and its fix is the one to remove.
+#[test]
+fn smoke_relations_why_wont_this_move_says_a_fix_holds_it() {
+    let Some(mut h) = harness() else { return };
+    let ([a, ..], [fix, ..]) = held_chain(&mut h);
+    let from = DVec2::new(0.0, 0.0);
+    drag(&mut h, from, DVec2::new(4.0, 6.0), 8);
+    h.run();
+    h.run();
+    assert!(at(&h, a).distance(from) < 1e-6);
+    assert_eq!(h.state().why_lit(), &[fix][..]);
+    assert!(h.query_by_label("Held by a fix").is_some());
+    // A click elsewhere ends it.
+    let away = screen(&h, DVec2::new(25.0, 12.0));
+    click_with(&mut h, away, EguiModifiers::NONE);
+    assert!(h.state().why_lit().is_empty());
+}

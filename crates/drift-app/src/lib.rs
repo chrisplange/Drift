@@ -343,6 +343,8 @@ struct Drawing {
         std::collections::BTreeSet<drift_core::EntityId>,
     )>,
     hovered_constraint: Option<ConstraintId>,
+    /// "Why won't this move?" (#513): what holds the geometry asked about, while shown.
+    why_held: Option<crate::app::why_ui::WhyHeld>,
     /// A dimension label being dragged, and the grab offset from the label (world units).
     label_drag: Option<(ConstraintId, DVec2)>,
     /// The start of a dimension's extension line being dragged: the dimension and its end.
@@ -1366,6 +1368,7 @@ impl eframe::App for DriftApp {
         if let Some(notice) = self.drawing.editor.out.notice.take() {
             self.set_status(notice, true, now);
         }
+        self.update_why_held();
         // (The notice said what edits did to fills; only the assistant lists them.)
         self.drawing.editor.out.fill_changes.clear();
         // Far-off geometry from an edit (an import lists it in its report instead).

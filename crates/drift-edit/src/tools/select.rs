@@ -827,10 +827,11 @@ impl SelectTool {
             if ed.drag_stopped_in_move() {
                 if grab.applied == DVec2::ZERO {
                     // Back where it began, or stopped from its first frame: nothing moved.
-                    ed.doc.rollback();
                     if offset != DVec2::ZERO {
                         ed.out.notice = Some("That can't move (it's held by its relations)".into());
+                        self.note_stuck(&grab, ed);
                     }
+                    ed.doc.rollback();
                     ed.sync();
                     return;
                 }
@@ -901,6 +902,7 @@ impl SelectTool {
             .and_then(|m| m.point)
             .filter(|_| grab.typed_distance().is_none());
         ed.region_motion = None;
+        self.note_stuck(&grab, ed);
         if point.is_none() && grab.applied == DVec2::ZERO {
             // Not moved after all: nothing to keep (not even a join let go).
             ed.doc.rollback();
@@ -954,6 +956,25 @@ impl SelectTool {
             }
         }
         ed.commit("Move");
+    }
+
+    /// A move that ends with none of what it moves moved, though the pointer went somewhere:
+    /// left for the app to explain what holds it (#513). (Before any rollback: where things
+    /// were when the move began is [`Rest`]'s.)
+    fn note_stuck(&self, grab: &Grab, ed: &mut Editor) {
+        let direction = grab.offset();
+        if grab.ids.is_empty() || grab.points.is_empty() || direction.length() <= 1e-9 {
+            return;
+        }
+        let Some(rest) = &self.rest else { return };
+        if grab.points.iter().any(|p| rest.point_moved(&ed.doc, *p)) {
+            return;
+        }
+        ed.out.stuck = Some(crate::editor::Stuck {
+            ids: grab.ids.clone(),
+            points: grab.points.iter().copied().collect(),
+            direction,
+        });
     }
 
     pub(super) fn cancel_grab(&mut self, ed: &mut Editor) -> bool {

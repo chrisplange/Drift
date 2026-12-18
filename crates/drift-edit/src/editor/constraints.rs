@@ -44,6 +44,17 @@ const HOLD_TRIES: usize = 3;
 const MEASURES_COPY: &str = "a dimension to a block copy only measures: edit the block to change its size, or move \
      the copy";
 
+/// How nearly a line must lie along a typed distance's slide (the sine of the angle between
+/// them) to stretch rather than be carried (see `Editor::slide_typed_distance`): drawn level
+/// is level to round-off, not exactly (a rectangle drawn on the grid, saved and opened again,
+/// had a side 4.7e-9 off), and what is left over the solve meets.
+const ALONG_THE_SLIDE: f64 = 1e-4;
+
+/// How far, relatively, a relation may be off and still count as met when a typed size's
+/// slide is checked for what it broke (as `drift_solver::unmet` takes it; the drag
+/// properties' slack).
+const SLIDE_SLACK: f64 = 1e-8;
+
 impl Editor {
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
     /// or add nothing new.
@@ -1202,7 +1213,23 @@ impl Editor {
         }
         self.settle_fillet(&current.with_value(value));
         let named: HashSet<EntityId> = current.entities().collect();
-        let error = self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
+        // The measured end slid there first, with what it carries (see `slide_typed_distance`):
+        // the solve then starts with the size met. Where that solve is refused, or leaves a
+        // relation the other way round, a line turned end for end or two points a distance
+        // holds apart the other way round along the slide (the slide carries only what
+        // lines join: a partition dimensioned from a slid corner is left where it was, and
+        // the corner can pass it), the slide is taken back and the size solved from where
+        // it was, as before.
+        let ways = self.ways_round(id);
+        let slid = self.slide_typed_distance(id, &current.with_value(value), keep);
+        let mut error =
+            self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
+        if let Some(way) = slid
+            && (error.is_some() || self.turned_round_since(id, &ways, &before, way))
+        {
+            self.restore_geometry(&before);
+            error = self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
+        }
         if let Some(error) = error {
             self.doc.rollback();
             self.sync();
@@ -1210,6 +1237,254 @@ impl Editor {
         }
         self.commit("Change dimension");
         Ok(())
+    }
+
+    /// Which way round each relation but `except` sits now (see [`ways::way_round`]).
+    fn ways_round(&self, except: ConstraintId) -> Vec<(ConstraintId, super::ways::Way)> {
+        self.doc
+            .constraints()
+            .filter(|(id, _)| *id != except)
+            .filter_map(|(id, c)| Some((id, super::ways::way_round(&self.doc, c)?)))
+            .collect()
+    }
+
+    /// Whether, against `ways` and the geometry `before`, a relation now sits the other way
+    /// round, a line points the other way, or two points a distance but `typed` holds apart
+    /// lie the other way round along `way` (a distance is met from either side, so a point
+    /// a slid end passed is held at it from the far side: the slide's check, which
+    /// [`way_round`](super::ways::way_round) doesn't read for every relation).
+    fn turned_round_since(
+        &self,
+        typed: ConstraintId,
+        ways: &[(ConstraintId, super::ways::Way)],
+        before: &Geometry,
+        way: DVec2,
+    ) -> bool {
+        let flipped = ways.iter().any(|(id, was)| {
+            self.doc
+                .constraint(*id)
+                .and_then(|c| super::ways::way_round(&self.doc, c))
+                .is_some_and(|now| was.flipped(now))
+        });
+        let was: HashMap<EntityId, DVec2> = before.points.iter().copied().collect();
+        // (A distance may be to a line's middle.)
+        let at = |id: EntityId, then: bool| -> Option<DVec2> {
+            let point = |p: EntityId| {
+                if then {
+                    was.get(&p).copied()
+                } else {
+                    self.doc.point(p).ok()
+                }
+            };
+            match self.doc.get(id)?.kind {
+                EntityKind::Point(_) => point(id),
+                EntityKind::Line { a, b } => Some((point(a)? + point(b)?) / 2.0),
+                _ => None,
+            }
+        };
+        let crossed = self.doc.constraints().any(|(id, c)| match *c {
+            Constraint::Distance { a, b, .. } if id != typed => {
+                match (at(a, true), at(b, true), at(a, false), at(b, false)) {
+                    (Some(a0), Some(b0), Some(a1), Some(b1)) => {
+                        let (s0, s1) = ((b0 - a0).dot(way), (b1 - a1).dot(way));
+                        let size = a0.distance(b0).max(a1.distance(b1));
+                        s0 * s1 < 0.0 && s0.abs().min(s1.abs()) > 1e-9 * size
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        });
+        flipped
+            || crossed
+            || self.doc.iter().any(|(_, e)| match e.kind {
+                EntityKind::Line { a, b } => match (
+                    was.get(&a),
+                    was.get(&b),
+                    self.doc.point(a),
+                    self.doc.point(b),
+                ) {
+                    (Some(a0), Some(b0), Ok(a1), Ok(b1)) => (*b0 - *a0).dot(b1 - a1) < 0.0,
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    /// A distance typed between two points (a length, or one across or up), its end that
+    /// isn't `keep` slid to where the value puts it, with what is joined to it square to the
+    /// slide: a line square to it carries its far end, and one along it stretches (or goes
+    /// too, hanging free from it). So a
+    /// rectangle's width typed moves its far side across, square and the same height, and a
+    /// room's typed width moves the wall it shares with the next room and leaves that room's
+    /// far wall, as SolidWorks, Onshape and Fusion move as little as they can.
+    ///
+    /// The solve had to find that itself, from the end alone moved: the kept shapes are
+    /// weighed at the lightest of their points (the measured end's), so the side beside it
+    /// turned rather than went across, and its direction was then met again along the
+    /// turned side's gradient, which grew the rectangle's height as much as its width (a 3"
+    /// by 2.19" rectangle typed 6" wide came out 4.7" tall; 27' wide, 27' 8" tall). And each
+    /// of its steps is held to the drawing's size, so a size typed many times that ran out
+    /// of steps and was refused as a conflict. (That is the solver's to fix; until it is,
+    /// this covers what is joined square.)
+    ///
+    /// Nothing is slid (none), and the size is solved as before, where:
+    /// - a line joined to what moves is neither square to the slide nor along it (a sloped
+    ///   roof, a strut: whether it carries its far end is not a slide's to say), or any other
+    ///   curve is (an arched roof, a curved brace, a fillet);
+    /// - the slide would reach the kept end (a triangle, which must turn or scale), or a
+    ///   fixed or locked point, or one walls, openings or offsets generate;
+    /// - a relation that held is unmet with the slide made, or half made (one met again from
+    ///   its far side, as a foot held equidistant from a corner the slide carries past it,
+    ///   is broken half way); or a relation already unmet touches what would move;
+    /// - either end isn't a point.
+    ///
+    /// Returns the slide's direction, if it slid.
+    fn slide_typed_distance(
+        &mut self,
+        id: ConstraintId,
+        c: &Constraint,
+        keep: Option<EntityId>,
+    ) -> Option<DVec2> {
+        let (a, b, value, axis) = match *c {
+            Constraint::Distance { a, b, value } => (a, b, value, None),
+            Constraint::HorizontalDistance { a, b, value } => (a, b, value, Some(DVec2::X)),
+            Constraint::VerticalDistance { a, b, value } => (a, b, value, Some(DVec2::Y)),
+            _ => return None,
+        };
+        let keep = keep?;
+        let kept = self.joined(self.doc.defining_points([keep]));
+        let (from, to) = if kept.contains(&a) {
+            (a, b)
+        } else if kept.contains(&b) {
+            (b, a)
+        } else {
+            return None;
+        };
+        if kept.contains(&to) {
+            return None;
+        }
+        let (Ok(pk), Ok(pm)) = (self.doc.point(from), self.doc.point(to)) else {
+            return None;
+        };
+        let shift = match axis {
+            Some(axis) => {
+                let now = (pm - pk).dot(axis);
+                if now == 0.0 {
+                    return None;
+                }
+                axis * (value * now.signum() - now)
+            }
+            None => {
+                let along = (pm - pk).try_normalize()?;
+                along * (value - pk.distance(pm))
+            }
+        };
+        let way = shift.try_normalize()?;
+        // Every curve through each point, once.
+        let mut through: HashMap<EntityId, Vec<(EntityId, EntityKind)>> = HashMap::new();
+        for (id, e) in self.doc.iter() {
+            if e.kind.is_point() {
+                continue;
+            }
+            for p in e.kind.points() {
+                through.entry(p).or_default().push((id, e.kind));
+            }
+        }
+        // (Held: on a locked layer or read as a constant; and what walls, openings and
+        // offsets generate, which is never solved, only made again from its source.)
+        let mut held = self.doc.held_entities();
+        held.extend(self.doc.generated_entities());
+        let mut moving: HashSet<EntityId> = HashSet::new();
+        let mut todo: Vec<EntityId> = vec![to];
+        while let Some(p) = todo.pop() {
+            for q in self.joined([p]) {
+                if !moving.insert(q) {
+                    continue;
+                }
+                if kept.contains(&q)
+                    || held.contains(&q)
+                    || self.is_locked(q)
+                    || self.doc.constraints_on(q).any(|id| {
+                        self.doc
+                            .constraint(id)
+                            .is_some_and(|c| c.is_point_fix() && c.entities().next() == Some(q))
+                    })
+                {
+                    return None;
+                }
+                for &(curve, kind) in through.get(&q).into_iter().flatten() {
+                    if held.contains(&curve) || self.is_locked(curve) {
+                        return None;
+                    }
+                    match kind {
+                        EntityKind::Line { a, b } => {
+                            let other = if a == q { b } else { a };
+                            let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
+                                return None;
+                            };
+                            // (Along the slide it stretches, carrying nothing, unless it
+                            // hangs free; square to it, it goes; any other way, no slide.)
+                            let u = (pb - pa).try_normalize()?;
+                            let lies_along = u.perp_dot(way).abs() <= ALONG_THE_SLIDE;
+                            let square = u.dot(way).abs() <= ALONG_THE_SLIDE;
+                            let hangs = through.get(&other).is_some_and(|c| c.len() == 1)
+                                && self.doc.constraints_on(other).next().is_none();
+                            if square || (lies_along && hangs) {
+                                todo.push(other);
+                            } else if !lies_along {
+                                return None;
+                            }
+                        }
+                        // (An arc, circle or other curve: whether it carries what it
+                        // joins, or bends, is not a slide's to say.)
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        // Slid only where that breaks nothing else that held: a point the sketch locates some
+        // other way (a distance from a fixed point, a hole dimensioned from a slid corner)
+        // isn't the slide's to move, and the solve takes it from where it was. Checked half
+        // way too: a relation met from either side (a distance, equal distances, a point on
+        // a circle) is met again with a corner carried past its other end, but not half way.
+        // And none where a relation already unmet touches what would move: how far off it
+        // goes isn't read, only whether it holds.
+        let lowering = self.lowering();
+        let unmet_before = drift_solver::unmet_with(&self.doc, SLIDE_SLACK, lowering.as_deref());
+        let touches = |c: &Constraint| {
+            c.entities().any(|e| {
+                moving.contains(&e)
+                    || self
+                        .doc
+                        .defining_points([e])
+                        .iter()
+                        .any(|p| moving.contains(p))
+            })
+        };
+        if unmet_before
+            .iter()
+            .any(|c| *c != id && self.doc.constraint(*c).is_some_and(touches))
+        {
+            return None;
+        }
+        let moved: Vec<(EntityId, DVec2)> = moving
+            .into_iter()
+            .filter_map(|p| Some((p, self.doc.point(p).ok()?)))
+            .collect();
+        for part in [0.5, 1.0] {
+            for &(p, at) in &moved {
+                let _ = self.doc.set_point(p, at + shift * part);
+            }
+            let unmet = drift_solver::unmet_with(&self.doc, SLIDE_SLACK, lowering.as_deref());
+            if unmet.iter().any(|c| *c != id && !unmet_before.contains(c)) {
+                for &(p, at) in &moved {
+                    let _ = self.doc.set_point(p, at);
+                }
+                return None;
+            }
+        }
+        Some(way)
     }
 
     /// [`solve_typed_size`](Self::solve_typed_size), and why the edit is refused, if it is:

@@ -155,9 +155,10 @@ views on it, under its name.
 2. Drag **Detail A** from the **Views** list onto the sheet, and let go where it should go.
    You can also right-click it for **Place on A-101**: Drift puts it beside the views already there.
 
-**Add view** in the rail (or V on a sheet) does both steps from the sheet: the canvas
-shows the model with the **View** tool, you drag the crop, and the new view goes on the
-sheet on free paper, at the largest standard scale that fits there, picked. Esc gives up.
+**Add view** in the rail (or V on a sheet) makes a view from the sheet: the canvas shows
+the model with the **View** tool, you drag the crop, and you're back on the sheet with the
+new view picked in the **Views** list. It goes on no sheet by itself: drag it onto this
+one, or another, when you want it there. Esc gives up.
 
 The view goes on the sheet with its title under it. Its frame is its crop at its scale: a
 50 × 40 crop at 2:1 is 100 × 80 mm on the paper.

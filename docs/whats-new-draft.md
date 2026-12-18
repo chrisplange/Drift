@@ -39,6 +39,11 @@ through 2.0.3 open each other's drawings.
 - **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
   model, where a view shows it or as a sheet dimension brought from it, and type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
+## Views
+
+- **Add view no longer puts the new view on a sheet.** Drag its crop in the model as before;
+  the view joins the Views list, picked, and goes on a sheet when you drag it there (or use
+  Place on). **Add a view of the whole drawing** on an empty sheet still places it.
 
 ## Arrange and underlays
 

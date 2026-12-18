@@ -602,7 +602,15 @@ fn add_view_from_the_model_stays_on_the_model() {
     button(&h, pb, false);
     h.run();
     h.run();
-    assert_eq!(views(&h), before + 1, "the view went on the sheet");
+    assert_eq!(
+        views(&h),
+        before,
+        "the view is in the Views list, not on the sheet"
+    );
+    assert!(
+        h.state().drawing.picked_view.is_some(),
+        "picked in the list"
+    );
     assert!(
         !h.state().drawing.view.sheet_preview,
         "the canvas stays on the model"

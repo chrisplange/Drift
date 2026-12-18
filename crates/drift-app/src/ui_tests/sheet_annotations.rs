@@ -1585,7 +1585,7 @@ fn the_annotation_scale_is_in_the_status_bar_and_the_sheets_inspector() {
 }
 
 #[test]
-fn add_view_from_a_sheet_sets_the_switches_for_the_scale_it_lands_at() {
+fn add_view_from_a_sheet_leaves_the_view_as_drawn_and_off_the_sheet() {
     let Some((mut h, p)) = on_sheet() else {
         return;
     };
@@ -1602,14 +1602,26 @@ fn add_view_from_a_sheet_sets_the_switches_for_the_scale_it_lands_at() {
         .doc
         .add_view(drift_core::View::new("Added", crop, scale).annotated_for(scale));
     ed.commit("View");
-    assert!(h.state().drawing.editor.doc.view(view).unwrap().dimensions);
-    // Asked for from the sheet, it goes on at a scale that fits the free paper, and its
-    // switches follow that scale (#426).
+    let placed = |h: &Harness<'_, DriftApp>| {
+        h.state()
+            .drawing
+            .editor
+            .doc
+            .sheet(p.sheet)
+            .unwrap()
+            .viewports
+            .len()
+    };
+    let before = placed(&h);
+    // Asked for from the sheet, it goes in the Views list, picked: on no sheet, at the scale
+    // it was drawn at, its switches as they were (a view goes on a sheet when dragged there).
     h.state_mut().drawing.add_view_on = Some(p.sheet);
     assert!(h.state_mut().view_drawn(view));
+    assert_eq!(placed(&h), before);
+    assert_eq!(h.state().drawing.picked_view, Some(view));
     let v = h.state().drawing.editor.doc.view(view).unwrap().clone();
-    assert!(v.scale > scale, "made smaller to fit: 1:{}", v.scale);
-    assert!(!v.dimensions && !v.notes);
+    assert_eq!(v.scale, scale);
+    assert!(v.dimensions && v.notes);
 }
 
 #[test]

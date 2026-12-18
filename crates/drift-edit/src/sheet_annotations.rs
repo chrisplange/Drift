@@ -751,6 +751,94 @@ mod tests {
         assert_eq!(p.annotations().len(), 1);
     }
 
+    /// The sheet's dimensions: what each measures and its label (paper mm).
+    fn sheet_dims(p: &Plan) -> Vec<(Constraint, DVec2)> {
+        p.annotations()
+            .into_iter()
+            .filter_map(|(_, a)| match a {
+                SheetAnnotation::Dimension { measure, label, .. } => Some((measure, label?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chain_and_baseline_rows_go_on_as_the_sheets_own_dimensions() {
+        use crate::editor::DimMode;
+        let mut p = plan();
+        // Two more points along the bottom edge, at x = 400 and 700 (paper 190 and 220).
+        p.ed.doc.begin();
+        for x in [400.0, 700.0] {
+            p.ed.doc.add_point(V(x, 0.0));
+        }
+        p.ed.commit("Points");
+        let constraints = p.ed.doc.constraint_count();
+        let depth = p.ed.history.undo_depth();
+        p.ed.prefs.dim_mode = DimMode::Chain;
+        p.ed.prefs.dim_overall = true;
+        let mut tool = DimensionTool::default();
+        // The corner, the first point, and the label below them.
+        p.click(&mut tool, Some(0), V(150.0, 125.0));
+        p.click(&mut tool, Some(0), V(190.0, 125.0));
+        p.click(&mut tool, Some(0), V(170.0, 110.0));
+        assert_eq!(sheet_dims(&p).len(), 1, "{:?}", p.ed.out.notice);
+        // Plain clicks go on along the row, each one step, all on the sheet.
+        p.click(&mut tool, Some(0), V(220.0, 125.0));
+        p.click(&mut tool, Some(0), V(250.0, 125.0));
+        let dims = sheet_dims(&p);
+        let values: Vec<f64> = dims
+            .iter()
+            .map(|(c, _)| drift_solver::measure(&p.ed.doc, c).unwrap())
+            .collect();
+        assert_eq!(values, vec![400.0, 300.0, 300.0]);
+        assert!(
+            dims.iter()
+                .all(|(c, _)| matches!(c, Constraint::HorizontalDistance { .. }))
+        );
+        // On one line: the labels level (paper mm below the edge).
+        for (_, label) in &dims {
+            assert!((label.y - dims[0].1.y).abs() < 1e-9, "{dims:?}");
+        }
+        assert_eq!(p.ed.history.undo_depth(), depth + 3);
+        assert_eq!(p.ed.doc.constraint_count(), constraints);
+        // Each link is its own undo step; the row goes on from the one before.
+        assert!(p.ed.undo());
+        assert_eq!(sheet_dims(&p).len(), 2);
+        p.click(&mut tool, Some(0), V(250.0, 125.0));
+        assert_eq!(sheet_dims(&p).len(), 3);
+        // Esc ends it with the overall, outside the row, also the sheet's.
+        tool.cancel(&mut p.ed);
+        let dims = sheet_dims(&p);
+        assert_eq!(dims.len(), 4);
+        assert_eq!(drift_solver::measure(&p.ed.doc, &dims[3].0), Some(1000.0));
+        assert!(dims[3].1.y < dims[0].1.y, "below the row: {dims:?}");
+        assert_eq!(p.ed.doc.constraint_count(), constraints);
+        assert_eq!(p.ed.doc.annotations().count(), 0);
+
+        // Baseline: each from the corner, a step further out.
+        let mut p = plan();
+        p.ed.doc.begin();
+        for x in [400.0, 700.0] {
+            p.ed.doc.add_point(V(x, 0.0));
+        }
+        p.ed.commit("Points");
+        p.ed.prefs.dim_mode = DimMode::Baseline;
+        let mut tool = DimensionTool::default();
+        p.click(&mut tool, Some(0), V(150.0, 125.0));
+        p.click(&mut tool, Some(0), V(190.0, 125.0));
+        p.click(&mut tool, Some(0), V(170.0, 110.0));
+        p.click(&mut tool, Some(0), V(220.0, 125.0));
+        p.click(&mut tool, Some(0), V(250.0, 125.0));
+        tool.handle(Input::Finish, &mut p.ed);
+        let dims = sheet_dims(&p);
+        let values: Vec<f64> = dims
+            .iter()
+            .map(|(c, _)| drift_solver::measure(&p.ed.doc, c).unwrap())
+            .collect();
+        assert_eq!(values, vec![400.0, 700.0, 1000.0]);
+        assert!(dims[0].1.y > dims[1].1.y && dims[1].1.y > dims[2].1.y);
+    }
+
     #[test]
     fn a_dimension_is_tied_to_the_view_it_was_clicked_in() {
         let mut p = plan();

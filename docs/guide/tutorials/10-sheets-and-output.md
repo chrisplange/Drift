@@ -257,7 +257,11 @@ progress, then puts the tool down.
   point and a line), then click where the dimension goes, inside the view's frame or out
   of it. It measures the model through that view and reads the model's true size whatever
   the view's scale: 4200 at 1:50 and at 1:20 alike. Its text and arrows are their paper
-  size, so a 1:100 plan and a 5:1 detail both read at 3.5 mm.
+  size, so a 1:100 plan and a 5:1 detail both read at 3.5 mm. In the tool's **Chain** or
+  **Baseline** mode a row goes on as it does in the model: after the first dimension, each
+  click on the next point or line adds the next one, through the same view and on one
+  line, until Esc, Enter or a right-click (B switches between chain and baseline). Each
+  one is its own undo step, and with **Overall** on, the row ends with its overall.
 - **Note:** click the paper for a note there. Click geometry inside a view first for a
   leader tied to it, then where the text goes; Shift+click more geometry for more leaders.
   Alt+click inside a view starts a leader at that spot of the model, on geometry or not.
@@ -274,7 +278,11 @@ its scale, and they go along. A note's text stays where you put it on the paper.
 
 With **Select**, click one to pick it. Drag a note's text or a dimension's label to move
 it (Esc during the drag puts it back); double-click a note to type in it; Delete deletes
-it. The Inspector has a note's text,
+it. A dimension's label dragged near another parallel dimension's line snaps level with it,
+and a dashed guide shows which (hold Ctrl to place it freely). Shift+click several parallel
+dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
+dimensions evenly** (three or more, between the outermost two); they line up on the paper,
+from one view or several. The Inspector has a note's text,
 height, alignment, frame, bold and italic, mask and leader end, and a dimension's prefix,
 suffix, the line below, text in place of the value, text height and arrows. Each change is
 one undo step.

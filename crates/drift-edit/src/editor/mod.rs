@@ -48,6 +48,7 @@ mod items;
 mod kept_shapes_tests;
 mod layers;
 mod muted_points;
+pub(crate) mod ways;
 pub use muted_points::MutedKind;
 #[cfg(test)]
 mod locked_tests;

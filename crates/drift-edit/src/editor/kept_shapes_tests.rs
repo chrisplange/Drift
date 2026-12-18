@@ -576,6 +576,75 @@ fn a_box_strutted_out_to_its_frame_leaves_the_frame_alone() {
     assert!((frame - 200.0).abs() < 10.0, "the frame is {frame} wide");
 }
 
+/// The lean-to with an arched roof (an arc from the room's corner to the far wall's top),
+/// and the box braced out to its frame by an arc: no slide through a curve, so the far
+/// wall and the frame stay. (The slide carried a curve whole, and what it joined with it:
+/// the far wall went to 250 and the frame to 230.)
+#[test]
+fn a_neighbour_joined_by_an_arc_stays() {
+    // The lean-to.
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (p, l) = closed_loop(
+        &mut ed,
+        &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)],
+    );
+    for (k, &line) in l.iter().enumerate() {
+        level_or_plumb(&mut ed, line, k % 2 == 0);
+    }
+    let fb = ed.doc.add_point(v(200.0, 0.0));
+    let ft = ed.doc.add_point(v(200.0, 50.0));
+    let floor = ed.doc.add_line(p[1], fb).unwrap();
+    let far = ed.doc.add_line(fb, ft).unwrap();
+    let centre = ed.doc.add_point(v(150.0, 0.0));
+    ed.doc.add_arc(centre, ft, p[2]).unwrap();
+    level_or_plumb(&mut ed, floor, true);
+    level_or_plumb(&mut ed, far, false);
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Rooms"));
+    ed.set_dimension(width, 150.0).unwrap();
+    assert!((point_at(&ed, p[1]).x - 150.0).abs() < 1e-6);
+    let far = point_at(&ed, fb);
+    assert!(
+        (far.x - 200.0).abs() < 5.0,
+        "the lean-to's far wall moved: {far:?}"
+    );
+
+    // The braced box.
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (f, fl) = closed_loop(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(200.0, 0.0),
+            v(200.0, 60.0),
+            v(200.0, 100.0),
+            v(0.0, 100.0),
+        ],
+    );
+    for (k, level) in [true, false, false, true, false].into_iter().enumerate() {
+        level_or_plumb(&mut ed, fl[k], level);
+    }
+    let (b, bl) = closed_loop(
+        &mut ed,
+        &[v(50.0, 25.0), v(100.0, 25.0), v(100.0, 75.0), v(50.0, 75.0)],
+    );
+    for (k, &line) in bl.iter().enumerate() {
+        level_or_plumb(&mut ed, line, k % 2 == 0);
+    }
+    let (s, e) = (v(100.0, 25.0), v(200.0, 60.0));
+    let c = (s + e) / 2.0 - (e - s).perp().normalize() * 80.0;
+    let centre = ed.doc.add_point(c);
+    ed.doc.add_arc(centre, b[1], f[2]).unwrap();
+    let width = distance_as_drawn(&mut ed, b[0], b[1]);
+    assert!(ed.commit("Frame"));
+    ed.set_dimension(width, 80.0).unwrap();
+    assert!((point_at(&ed, b[1]).x - 130.0).abs() < 1e-6);
+    let frame = point_at(&ed, f[1]).x - point_at(&ed, f[0]).x;
+    assert!((frame - 200.0).abs() < 10.0, "the frame is {frame} wide");
+}
+
 /// A room typed 60 wide with a partition foot held at a distance from its right corner
 /// equal to another foot's from its left (an EqualDistance): the foot stays in the room.
 /// (Slid, the corner passed the foot and the equal distance was met again outside, at 80:

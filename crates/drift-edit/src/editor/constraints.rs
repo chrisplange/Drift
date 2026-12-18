@@ -1313,8 +1313,8 @@ impl Editor {
 
     /// A distance typed between two points (a length, or one across or up), its end that
     /// isn't `keep` slid to where the value puts it, with what is joined to it square to the
-    /// slide: a line square to it carries its far end, one along it stretches (or goes too,
-    /// hanging free from it), and any other curve through a carried point goes whole. So a
+    /// slide: a line square to it carries its far end, and one along it stretches (or goes
+    /// too, hanging free from it). So a
     /// rectangle's width typed moves its far side across, square and the same height, and a
     /// room's typed width moves the wall it shares with the next room and leaves that room's
     /// far wall, as SolidWorks, Onshape and Fusion move as little as they can.
@@ -1330,7 +1330,8 @@ impl Editor {
     ///
     /// Nothing is slid (none), and the size is solved as before, where:
     /// - a line joined to what moves is neither square to the slide nor along it (a sloped
-    ///   roof, a strut: whether it carries its far end is not a slide's to say);
+    ///   roof, a strut: whether it carries its far end is not a slide's to say), or any other
+    ///   curve is (an arched roof, a curved brace, a fillet);
     /// - the slide would reach the kept end (a triangle, which must turn or scale), or a
     ///   fixed or locked point, or one walls, openings or offsets generate;
     /// - a relation that held is unmet with the slide made, or half made (one met again from
@@ -1435,7 +1436,9 @@ impl Editor {
                                 return None;
                             }
                         }
-                        _ => todo.extend(kind.points()),
+                        // (An arc, circle or other curve: whether it carries what it
+                        // joins, or bends, is not a slide's to say.)
+                        _ => return None,
                     }
                 }
             }

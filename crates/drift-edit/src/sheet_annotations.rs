@@ -1258,7 +1258,7 @@ mod tests {
         }
     }
 
-    /// `a`'s annotation scale set to 1 : `n`.
+    /// `a`'s annotation scale set to 1 : `n` (labels keep their place in the model).
     fn annotation_scale(a: &mut Annotated, n: f64) {
         let style = a.p.ed.doc.draft_style();
         a.p.ed.doc.begin();
@@ -1272,8 +1272,9 @@ mod tests {
     fn a_views_model_annotations_are_copied_onto_the_sheet_as_its_own() {
         use drift_core::{AnnotationRef, LeaderShape};
         let mut a = annotated();
-        // Laid out for the view's own scale, 1:10.
+        // Laid out for the view's own scale, 1:10 (its label 8 mm of paper off there).
         annotation_scale(&mut a, 10.0);
+        a.p.ed.doc.set_placement(a.driving, V(0.0, -8.0)).unwrap();
         let shows = a.p.ed.view_shows(a.view);
         // The two dimensions and the note; not the ordinate (a sheet can't hold one).
         assert_eq!(
@@ -1385,11 +1386,12 @@ mod tests {
         assert!(at.distance(view.to_paper(V(850.0, 650.0))) < 1e-9, "{at}");
         // ...its bend, 50 by 80 of model, 5 by 8 of paper at 1:10...
         assert_eq!(leaders[0].leader.shape, LeaderShape::Bent(V(5.0, 8.0)));
-        // ...and the driving dimension's label, 8 mm of paper at 1:20 (160 of model), 16 mm
-        // of paper at 1:10. Kept on paper, it would have been 80 of model, twice as close.
+        // ...and the driving dimension's label, placed 8 mm of model off (8 mm of paper at
+        // the 1:1 it was placed at, kept in the model when the annotation scale became 1:20),
+        // 0.8 mm of paper at 1:10.
         assert!(made.iter().any(|(_, x)| matches!(
             x,
-            SheetAnnotation::Dimension { label: Some(l), .. } if l.distance(V(0.0, -16.0)) < 1e-9
+            SheetAnnotation::Dimension { label: Some(l), .. } if l.distance(V(0.0, -0.8)) < 1e-9
         )));
     }
 

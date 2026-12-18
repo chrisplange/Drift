@@ -83,6 +83,11 @@ impl Document {
     /// A new annotation scale sets the Dimensions and Notes switches of the views whose
     /// switches are still as a new view's are ([`crate::View::has_default_switches`]) as a new
     /// view's would be: on at the new annotation scale, off at any other (#426).
+    ///
+    /// The model's dimensions keep their labels where they are in the model, as Revit and
+    /// AutoCAD keep a dimension line when the scale changes: a label's offset is kept in paper
+    /// mm at the annotation scale, so it is scaled by the old scale over the new (only text
+    /// and arrows change size).
     pub fn set_draft_style(&mut self, style: DraftStyle) {
         if self.draft == style {
             return;
@@ -92,6 +97,16 @@ impl Document {
         self.draft = style;
         if crate::sheets::same_scale(was, style.scale) {
             return;
+        }
+        if was > 0.0 && style.scale > 0.0 {
+            let k = was / style.scale;
+            let placed: Vec<(crate::ConstraintId, DVec2)> = self
+                .constraints()
+                .filter_map(|(id, _)| Some((id, self.placement(id)?)))
+                .collect();
+            for (id, at) in placed {
+                let _ = self.set_placement(id, at * k);
+            }
         }
         let follow: Vec<(crate::ViewId, crate::View)> = self
             .views

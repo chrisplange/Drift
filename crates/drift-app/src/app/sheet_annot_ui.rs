@@ -33,16 +33,6 @@ pub(crate) struct AnnoDrag {
     pub views: Vec<(usize, PlacedView)>,
 }
 
-/// A dimension's label or a note's text of the model's, dragged in the activated view: what,
-/// where the press was (screen), and where it was (a label's offset in paper mm, a note's
-/// `at` in model mm).
-#[derive(Clone, Debug)]
-pub(crate) struct ActiveDrag {
-    pub what: drift_core::AnnotationRef,
-    pub from: egui::Pos2,
-    pub was: DVec2,
-}
-
 impl DriftApp {
     /// Whether the tool in hand works on a sheet: the Note tool (Leader is the same tool),
     /// the Dimension tool and the Measure tool. Any other is the Select tool there.
@@ -240,13 +230,14 @@ impl DriftApp {
             });
     }
 
-    /// A double-click at `pos` on the sheet, no view activated: on a sheet dimension that
-    /// measures what a model dimension drives, that dimension's value, typed there; on a
-    /// view, the view activated (#426, as Revit and SolidWorks do). Returns true if either.
+    /// A double-click at `pos` on the sheet: on a sheet dimension that measures what a model
+    /// dimension drives, or on a driving dimension of the model's seen through a view, that
+    /// dimension's value, typed there (#426). Returns true if one opened, or a sheet
+    /// dimension that only measures was double-clicked (and the status bar says so).
     pub(crate) fn sheet_double_click(
         &mut self,
+        painter: &egui::Painter,
         rect: egui::Rect,
-        sheet_id: SheetId,
         sheet: &Sheet,
         layouts: &[SheetLayout],
         pos: egui::Pos2,
@@ -269,350 +260,18 @@ impl DriftApp {
             }
             return true;
         }
+        let doc = &self.drawing.editor.doc;
         let map = self.paper_map(rect);
-        let Some((index, _)) =
-            sheet_notes::port_at(&self.drawing.editor.doc, sheet, map.to_world(pos))
-        else {
-            return false;
-        };
-        let Some(port) = SheetPort::of(sheet, index) else {
-            return false;
-        };
-        self.drawing.view.active_port = Some((sheet_id, port));
-        self.drawing.view.sheet_view = index;
-        true
-    }
-
-    /// The activated view of `sheet`, if one is and it is still there as it was.
-    pub(crate) fn active_view(&self, sheet_id: SheetId, sheet: &Sheet) -> Option<SheetPort> {
-        self.drawing
-            .view
-            .active_port
-            .filter(|(s, port)| *s == sheet_id && port.index_on(sheet).is_some())
-            .map(|(_, port)| port)
-    }
-
-    /// The activated view `port` of `sheet`, placed, and the map of the paper.
-    fn active_placed(
-        &self,
-        rect: egui::Rect,
-        sheet: &Sheet,
-        port: SheetPort,
-    ) -> Option<(PlacedView, crate::overlay::ScreenMap)> {
-        let p = sheet.viewports.get(port.index)?;
-        let v = self.drawing.editor.doc.view(p.view)?;
-        Some((PlacedView::new(p.view, v, p), self.paper_map(rect)))
-    }
-
-    /// Pick the model's `r` in the activated view (or, `None`, nothing in it): the canvas's
-    /// picked dimension or note, shown in the Inspector.
-    pub(crate) fn pick_in_active_view(&mut self, r: Option<drift_core::AnnotationRef>) {
-        use drift_core::AnnotationRef;
-        self.drawing.editor.annotation_picks.clear();
-        match r {
-            Some(AnnotationRef::Dimension(c)) => {
-                self.drawing.selected_constraint = Some(c);
-                self.drawing.editor.selected_annotation = None;
-                self.drawing.view.sheet_pick = SheetPick::Model;
-            }
-            Some(AnnotationRef::Annotation(n)) => {
-                self.drawing.selected_constraint = None;
-                self.drawing.editor.selected_annotation = Some(n);
-                self.drawing.view.sheet_pick = SheetPick::Model;
-            }
-            None => {
-                self.drawing.selected_constraint = None;
-                self.drawing.editor.selected_annotation = None;
-                self.drawing.view.sheet_pick = SheetPick::View;
-            }
-        }
-        self.show_panel(crate::dock::Panel::Inspector);
-    }
-
-    /// Whether `pos` (screen) is inside the frame of the activated view `port` of `sheet`.
-    pub(crate) fn in_active_frame(
-        &self,
-        rect: egui::Rect,
-        sheet: &Sheet,
-        port: SheetPort,
-        pos: egui::Pos2,
-    ) -> bool {
-        self.active_placed(rect, sheet, port)
-            .is_some_and(|(view, map)| {
-                let b = view.frame.bounds();
-                let at = map.to_world(pos);
-                at.cmpge(b.min).all() && at.cmple(b.max).all()
+        let Some(drift_core::AnnotationRef::Dimension(c)) =
+            sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
+                let shown = self.drawing.editor.view_shows(view.id);
+                sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
             })
-    }
-
-    /// The model's dimension or note picked in the activated view, if one is.
-    pub(crate) fn active_view_pick(&self) -> Option<drift_core::AnnotationRef> {
-        use drift_core::AnnotationRef;
-        if self.drawing.view.sheet_pick != SheetPick::Model {
-            return None;
-        }
-        self.drawing
-            .editor
-            .selected_annotation
-            .map(AnnotationRef::Annotation)
-            .or(self
-                .drawing
-                .selected_constraint
-                .map(AnnotationRef::Dimension))
-    }
-
-    /// The pointer on a sheet with view `port` activated, as in Revit and SolidWorks: in it,
-    /// the model's dimensions and notes are picked (shown in the Inspector), dragged (a
-    /// dimension's label, a note's text) and double-clicked to type a dimension's value or a
-    /// note's words; a double-click outside it ends the activation. Nothing else on the sheet
-    /// is picked or moved meanwhile.
-    pub(crate) fn active_view_input(
-        &mut self,
-        response: &egui::Response,
-        painter: &egui::Painter,
-        rect: egui::Rect,
-        sheet: &Sheet,
-        port: SheetPort,
-        ui: &egui::Ui,
-    ) {
-        use drift_core::AnnotationRef;
-        let Some((view, map)) = self.active_placed(rect, sheet, port) else {
-            return;
-        };
-        let zoom = f64::from(self.drawing.view.preview.zoom.max(1e-6));
-        // A drag under way: the label or the text follows the pointer; let go of, it is one
-        // undo step.
-        if let Some(drag) = self.drawing.view.active_drag.clone() {
-            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                let d = p - drag.from;
-                let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
-                let doc = &mut self.drawing.editor.doc;
-                match drag.what {
-                    AnnotationRef::Dimension(c) => {
-                        let _ = doc.set_placement(c, drag.was + by);
-                    }
-                    AnnotationRef::Annotation(n) => {
-                        if let Some(drift_core::Annotation::Note {
-                            text,
-                            leaders,
-                            style,
-                            ..
-                        }) = doc.annotation(n).cloned()
-                        {
-                            let _ = doc.set_annotation(
-                                n,
-                                drift_core::Annotation::Note {
-                                    text,
-                                    at: drag.was + by * view.scale,
-                                    leaders,
-                                    style,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            if !response.dragged_by(PointerButton::Primary) {
-                self.drawing.view.active_drag = None;
-                let label = match drag.what {
-                    AnnotationRef::Dimension(_) => "Move dimension label",
-                    AnnotationRef::Annotation(_) => "Move note",
-                };
-                self.drawing.editor.commit(label);
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            return;
-        }
-        let frame = view.frame.bounds();
-        let inside = |p: egui::Pos2| {
-            let at = map.to_world(p);
-            at.cmpge(frame.min).all() && at.cmple(frame.max).all()
-        };
-        let doc = &self.drawing.editor.doc;
-        let shown = self.drawing.editor.view_shows(view.id);
-        let hit_at = |p: egui::Pos2| {
-            inside(p)
-                .then(|| sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, p))
-                .flatten()
-        };
-        // A press on one starts dragging it (picked).
-        if response.drag_started_by(PointerButton::Primary)
-            && let Some(from) = ui.input(|i| i.pointer.press_origin())
-            && let Some(hit) = hit_at(from)
-        {
-            let was = match hit {
-                AnnotationRef::Dimension(c) => {
-                    let space = sheet_notes::port_space(&map, &view);
-                    doc.placement(c).or_else(|| {
-                        let world = doc.constraint(c).map(|k| space.default_offset(doc, k))?;
-                        let per = space.label_world(DVec2::ONE).x;
-                        (per > 0.0).then(|| world / per)
-                    })
-                }
-                AnnotationRef::Annotation(n) => match doc.annotation(n) {
-                    Some(drift_core::Annotation::Note { at, .. }) => Some(*at),
-                    _ => None,
-                },
-            };
-            if let Some(was) = was {
-                self.pick_in_active_view(Some(hit));
-                self.drawing.editor.doc.begin();
-                self.drawing.view.active_drag = Some(ActiveDrag {
-                    what: hit,
-                    from,
-                    was,
-                });
-            }
-            return;
-        }
-        let Some(pos) = crate::release_pos(ui, PointerButton::Primary)
-            .or_else(|| response.interact_pointer_pos())
         else {
-            return;
-        };
-        if self.double_clicked(response) {
-            if !inside(pos) {
-                self.end_active_view();
-                return;
-            }
-            match hit_at(pos) {
-                Some(AnnotationRef::Dimension(c)) => self.open_dimension_edit_at(c, pos),
-                Some(AnnotationRef::Annotation(n))
-                    if matches!(
-                        self.drawing.editor.doc.annotation(n),
-                        Some(drift_core::Annotation::Note { .. })
-                    ) =>
-                {
-                    self.pick_in_active_view(Some(AnnotationRef::Annotation(n)));
-                    self.start_note_edit(NoteTarget::Model(n), false, Some(pos));
-                }
-                _ => {}
-            }
-            return;
-        }
-        if response.clicked_by(PointerButton::Primary) && inside(pos) {
-            let hit = hit_at(pos);
-            self.pick_in_active_view(hit);
-        }
-    }
-
-    /// End the activated view: what was picked in it is let go of.
-    pub(crate) fn end_active_view(&mut self) {
-        if self.drawing.view.active_drag.take().is_some() {
-            self.drawing.editor.doc.rollback();
-            self.drawing.editor.sync();
-        }
-        if matches!(
-            self.drawing.note_edit.as_ref().map(|e| e.target),
-            Some(NoteTarget::Model(_))
-        ) {
-            self.finish_note_edit();
-        }
-        if self.drawing.view.sheet_pick == SheetPick::Model {
-            self.pick_in_active_view(None);
-        }
-        self.drawing.view.active_port = None;
-    }
-
-    /// Delete the model's dimension or note picked in the activated view: one undo step.
-    /// False if none is.
-    pub(crate) fn delete_active_view_pick(&mut self) -> bool {
-        use drift_core::AnnotationRef;
-        let Some(r) = self.active_view_pick() else {
             return false;
         };
-        let ed = &mut self.drawing.editor;
-        ed.doc.begin();
-        let label = match r {
-            AnnotationRef::Dimension(c) => {
-                ed.doc.remove_constraint(c);
-                "Delete dimension"
-            }
-            AnnotationRef::Annotation(n) => {
-                ed.doc.remove_annotation(n);
-                "Delete note"
-            }
-        };
-        ed.commit(label);
-        self.pick_in_active_view(None);
+        self.open_dimension_edit_at(c, pos);
         true
-    }
-
-    /// The sheet with a view activated: its frame outlined, what is picked in it marked, and
-    /// what to do, at the top of the canvas.
-    pub(crate) fn paint_active_view(
-        &self,
-        painter: &egui::Painter,
-        rect: egui::Rect,
-        sheet: &Sheet,
-        port: SheetPort,
-    ) {
-        use drift_core::AnnotationRef;
-        let Some((view, map)) = self.active_placed(rect, sheet, port) else {
-            return;
-        };
-        let b = view.frame.bounds();
-        let frame = egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
-        let dark = painter.ctx().theme() == egui::Theme::Dark;
-        let accent = theme::accent(dark);
-        painter.rect_stroke(
-            frame,
-            0.0,
-            egui::Stroke::new(2.0, accent),
-            egui::StrokeKind::Outside,
-        );
-        // What is picked in it.
-        let doc = &self.drawing.editor.doc;
-        let space = sheet_notes::port_space(&map, &view);
-        let picked = match self.active_view_pick() {
-            Some(AnnotationRef::Dimension(c)) => doc
-                .constraint(c)
-                .and_then(|k| {
-                    space.layout_dimension(painter, doc, Some(c), k, space.placement(doc, c))
-                })
-                .map(|d| d.text_rect),
-            Some(AnnotationRef::Annotation(n)) => space
-                .layout_annotations(painter, doc)
-                .into_iter()
-                .find(|l| l.id == n)
-                .and_then(|l| l.text.map(|t| t.rect)),
-            None => None,
-        };
-        if let Some(r) = picked {
-            painter.rect_stroke(
-                r.expand(3.0),
-                2.0,
-                egui::Stroke::new(1.5, accent),
-                egui::StrokeKind::Outside,
-            );
-        }
-        let text = if self.drawing.editor.view_shows(view.id).is_empty() {
-            format!(
-                "{} activated: it shows none of the model's dimensions and notes (its \
-                 Dimensions and Notes are off, or there are none) · Esc or a click outside \
-                 it to finish",
-                view.title()
-            )
-        } else {
-            format!(
-                "{} activated: pick, drag or double-click its dimensions and notes · Esc or a \
-                 click outside it to finish",
-                view.title()
-            )
-        };
-        let n = theme::neutrals(dark);
-        let galley =
-            painter.layout_no_wrap(text, egui::FontId::proportional(theme::size::BODY), n.text);
-        let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 12.0);
-        let back = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(12.0, 6.0));
-        painter.rect_filled(back, theme::radius::MENU, n.raised);
-        painter.rect_stroke(
-            back,
-            theme::radius::MENU,
-            egui::Stroke::new(1.0, accent),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(at, galley, n.text);
     }
 
     /// The sheet's right-click menu entries for the model's annotations: the one under the
@@ -683,7 +342,10 @@ impl DriftApp {
     }
 
     /// The annotation of `layouts` under `pos`: the topmost (drawn last).
-    fn sheet_annotation_at(layouts: &[SheetLayout], pos: egui::Pos2) -> Option<SheetAnnotationId> {
+    pub(crate) fn sheet_annotation_at(
+        layouts: &[SheetLayout],
+        pos: egui::Pos2,
+    ) -> Option<SheetAnnotationId> {
         layouts.iter().rev().find(|l| l.hit(pos)).map(|l| l.id)
     }
 

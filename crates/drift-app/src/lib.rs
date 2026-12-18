@@ -557,17 +557,6 @@ struct CanvasView {
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
     /// The model's note or dimension a right-click on the sheet landed on, and the viewport
     /// it is seen through: what the menu's Move and Copy onto sheet act on.
-    /// The view on a sheet that is activated (a double-click on it, as in Revit and
-    /// SolidWorks): the sheet's viewport, by its place in the sheet's list. While set, the
-    /// model's dimensions in it are edited from the sheet, and the rest of the sheet is
-    /// dimmed and left alone; Esc or a double-click outside it ends it (#426).
-    active_port: Option<(
-        drift_core::SheetId,
-        drift_edit::sheet_annotations::SheetPort,
-    )>,
-    /// A dimension's label or a note's text of the model's being dragged in the activated
-    /// view.
-    active_drag: Option<app::sheet_annot_ui::ActiveDrag>,
     /// The last primary click not yet paired into a double-click: when (egui's time) and
     /// where. See [`DriftApp::pair_clicks`].
     last_click: Option<(f64, egui::Pos2)>,
@@ -646,8 +635,6 @@ impl Default for CanvasView {
             focus_sheet_note: false,
             sheet_note_typing: None,
             sheet_note_placed: None,
-            active_port: None,
-            active_drag: None,
             last_click: None,
             paired_double: false,
             sheet_model_hit: None,

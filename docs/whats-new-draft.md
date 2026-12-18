@@ -26,15 +26,18 @@ through 2.0.3 open each other's drawings.
   are in the model. A view's switches follow when its scale or the annotation scale
   changes, until you set them by hand. Turned on anyway, the Inspector says they may crowd.
   Existing views keep their settings.
+- **A new annotation scale leaves dimensions where they are.** Changing it no longer moves
+  every label further from or closer to what it measures: labels keep their place in the
+  model, and only text and arrows change size, as in Revit and AutoCAD.
+- **Double-clicks on sheets register every time.** Two quick double-clicks in a row both
+  count (a third quick click no longer turns into a triple-click), and they, and picks,
+  reach as far from a dimension or note as on the canvas.
 - **Brought onto a sheet, dimensions keep their place in the model.** Move or Copy onto sheet
   sets a dimension's label where it is in the model, seen through the view, as SolidWorks
   brings model dimensions into a drawing (notes already did); text and arrows keep their
   paper size.
-- **Activate a view to work on the model's annotations from the sheet** (as in Revit and
-  SolidWorks): double-click a view, then pick its dimensions and notes for the Inspector,
-  drag them, double-click to type a note or a driving dimension's value, Delete to delete;
-  Esc, or a click outside, finishes. A sheet dimension brought from a driving one is
-  set with a double-click without activating. Type a new value:
+- **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
+  model, where a view shows it or as a sheet dimension brought from it, and type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
 
 ## Arrange and underlays

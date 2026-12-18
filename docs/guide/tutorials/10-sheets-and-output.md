@@ -274,13 +274,9 @@ that drives the same size (one it was brought from, say), double-click the sheet
 a new value: that sets the model's, as SolidWorks does with a drawing's model dimensions. A
 sheet dimension with nothing driving it in the model says so in the status bar.
 
-The model's own dimensions and notes, where a view shows them, are worked on in the view:
-double-click it to **activate** it, as in Revit and SolidWorks (it is outlined). In it,
-click one to pick it and change it in the Inspector, drag a dimension's label or a note's
-text to move it, double-click a dimension that drives the geometry to type its value or a
-note to type in it, and Delete deletes what is picked. Outside an activated view they can't
-be picked; the sheet's own notes and dimensions can whenever no view is activated. Esc lets
-go of what is picked, Esc again (or a click outside the view) finishes. A dimension's two ends and a leader's tip
+Double-clicking a driving dimension of the model's where a view shows it does the same.
+
+A dimension's two ends and a leader's tip
 follow the model: change the geometry, move the view on the sheet, pan its crop or change
 its scale, and they go along. A note's text stays where you put it on the paper.
 
@@ -316,7 +312,7 @@ sheet gets its own, placed for its scale.
   the sheet** (or **dimension**), or **Copy**. It becomes the sheet's own, tied to the same
   geometry through that view, where it is in the model, with its text, leaders, style,
   prefix, suffix and tolerance.
-- For everything a view shows at once, pick the view and use **Move onto sheet** or **Copy
+- For everything a view shows at once, pick the view and use **Move onto sheet** or **Bring
   onto sheet** under **Model annotations** in the Inspector (or in the view's right-click
   menu). The number beside them is how many notes and dimensions the view shows.
 

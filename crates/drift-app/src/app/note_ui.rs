@@ -902,34 +902,6 @@ impl DriftApp {
         layouts: &[crate::sheet_notes::SheetLayout],
     ) {
         let target = self.drawing.note_edit.as_ref().map(|e| e.target);
-        // A model note typed in the activated view (#426): laid out through that view.
-        if let Some(NoteTarget::Model(n)) = target
-            && self.drawing.view.sheet_preview
-        {
-            let Some(sheet_id) = self.current_sheet() else {
-                return;
-            };
-            let found = self.drawing.editor.doc.sheet(sheet_id).and_then(|s| {
-                let port = self.active_view(sheet_id, s)?;
-                let p = s.viewports.get(port.index)?;
-                let v = self.drawing.editor.doc.view(p.view)?;
-                let view = drift_core::PlacedView::new(p.view, v, p);
-                let paper = self.paper_map(rect);
-                let space = crate::sheet_notes::port_space(&paper, &view);
-                let text = space
-                    .layout_annotations(painter, &self.drawing.editor.doc)
-                    .into_iter()
-                    .find(|l| l.id == n)?
-                    .text?;
-                Some((crate::sheet_notes::port_map(&paper, &view), text))
-            });
-            let Some((map, text)) = found else {
-                self.finish_note_edit();
-                return;
-            };
-            self.live_note(ctx, &painter.with_clip_rect(rect), &map, &text, rect, true);
-            return;
-        }
         let Some(NoteTarget::Sheet(sheet, id)) = target else {
             return;
         };

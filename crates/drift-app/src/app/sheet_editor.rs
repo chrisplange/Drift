@@ -18,9 +18,6 @@ pub(crate) enum SheetPick {
     View,
     /// The annotation in `sheet_annotation`.
     Annotation,
-    /// A dimension or note of the model's, picked in the activated view (#426): the canvas's
-    /// picked dimension (`selected_constraint`) or note (`selected_annotation`).
-    Model,
 }
 
 /// A sheet as it is listed and named on its tab: "A-101  Ground floor", or just the name
@@ -245,16 +242,6 @@ impl DriftApp {
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         self.drawing.add_view_on = None;
-        // Another sheet, or the model: the activated view (if any) is let go of.
-        if id.is_none()
-            || self
-                .drawing
-                .view
-                .active_port
-                .is_some_and(|(s, _)| Some(s) != id)
-        {
-            self.drawing.view.active_port = None;
-        }
         self.drawing.view.detail_draft = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview
@@ -945,14 +932,6 @@ impl DriftApp {
         let Some(id) = self.current_sheet() else {
             return;
         };
-        // A dimension or note of the model's, picked in the activated view: its own
-        // Inspector, as on the canvas.
-        if self.drawing.view.sheet_pick == SheetPick::Model {
-            if self.annotation_inspector(ui) || self.dimension_inspector(ui) {
-                return;
-            }
-            self.drawing.view.sheet_pick = SheetPick::View;
-        }
         let Some(original) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
@@ -1023,7 +1002,7 @@ impl DriftApp {
                     self.drawing.confirm_delete_set = true;
                 }
             }
-            SheetPick::View | SheetPick::Model => {
+            SheetPick::View => {
                 let index = self.current_view(&sheet).min(placed.len() - 1);
                 let v = &placed[index];
                 // Where it is: this sheet, and the others that show it too.
@@ -1138,7 +1117,7 @@ impl DriftApp {
                                 bring = Some(ToSheet::Move);
                             }
                             if ui
-                                .button("Copy onto sheet")
+                                .button("Bring onto sheet")
                                 .on_hover_text(
                                     "Each gets a copy that is this sheet's own; the model \
                                      keeps its own, which still prints in this view",

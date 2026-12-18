@@ -1189,6 +1189,15 @@ impl DriftApp {
                 }
             }
             self.command_item(ui, Command::Construction);
+            if self.can_ask_why()
+                && ui
+                    .button("Why won't this move?")
+                    .on_hover_text("Show the relations and dimensions holding it")
+                    .clicked()
+            {
+                self.why_picked();
+                ui.close();
+            }
             if ui
                 .add(egui::Button::new("Select chain").shortcut_text("Tab"))
                 .clicked()

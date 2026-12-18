@@ -507,7 +507,9 @@ impl DriftApp {
         eased: Option<&drift_core::Document>,
         map: &ScreenMap,
     ) -> Vec<annotations::GlyphLayout> {
-        if self.show_relations == ShowRelations::Off {
+        // (What "Why won't this move?" lights up shows whatever the setting.)
+        let lit = self.why_lit();
+        if self.show_relations == ShowRelations::Off && lit.is_empty() {
             return Vec::new();
         }
         let ed = &self.drawing.editor;
@@ -544,7 +546,10 @@ impl DriftApp {
         if self.show_relations == ShowRelations::Picked {
             let mut shown = ed.selection_constraints().0;
             shown.extend(self.drawing.selected_constraint);
+            shown.extend(lit.iter().copied());
             glyphs.retain(|g| shown.contains(&g.id));
+        } else if self.show_relations == ShowRelations::Off {
+            glyphs.retain(|g| lit.contains(&g.id));
         }
         glyphs
     }
@@ -1531,6 +1536,7 @@ impl DriftApp {
         self.paint_note_grips(&painter, &notes, dark);
         self.paint_groups(&painter, &map, dark);
         self.paint_free_directions(&painter, &map);
+        self.why_held_card(ui.ctx(), &map);
         // The quick-constrain bar, and a message clear of it.
         // (It keeps off the dimensions' labels, the temporary dimensions and the relations'
         // symbols, which are read and clicked.)
@@ -1918,6 +1924,12 @@ impl DriftApp {
                 }
             }
         }
+        // A click or drag on the canvas ends "Why won't this move?" (the card is above it).
+        if response.clicked_by(PointerButton::Primary)
+            || response.drag_started_by(PointerButton::Primary)
+        {
+            self.drawing.why_held = None;
+        }
         if menu_tool || response.context_menu_opened() {
             response.context_menu(|ui| self.canvas_menu(ui));
         }
@@ -1983,6 +1995,11 @@ impl DriftApp {
         }
         // Tool events may have changed the document (and the pointer's snap targets).
         self.drawing.editor.sync();
+        // A move that went nowhere: explained at once, shown next frame (#513).
+        if self.drawing.editor.out.stuck.is_some() {
+            self.update_why_held();
+            ui.ctx().request_repaint();
+        }
         // Just placed: only its value (the next pick of a chain may be under the rest).
         if let Some(id) = self.drawing.editor.out.pending_edit.take() {
             self.open_dimension_editor(id, false);
@@ -2005,13 +2022,26 @@ impl DriftApp {
         self.keep_guide_sources(ui);
         // Show what a hovered or picked relation/dimension applies to.
         if self.tool.kind() != ToolKind::Dimension {
-            self.drawing.editor.highlight = self
+            self.drawing.editor.highlight = match self
                 .drawing
                 .hovered_constraint
                 .or(self.drawing.selected_constraint)
-                .and_then(|id| self.drawing.editor.doc.constraint(id))
-                .map(|c| c.entities().collect())
-                .unwrap_or_default();
+            {
+                Some(id) => self
+                    .drawing
+                    .editor
+                    .doc
+                    .constraint(id)
+                    .map(|c| c.entities().collect())
+                    .unwrap_or_default(),
+                // What holds the geometry asked about (#513).
+                None => self
+                    .why_lit()
+                    .iter()
+                    .filter_map(|id| self.drawing.editor.doc.constraint(*id))
+                    .flat_map(|c| c.entities())
+                    .collect(),
+            };
             // A picked fill shows the curves that move with it.
             if self.drawing.editor.selection.is_empty()
                 && !self.drawing.editor.selected_fills.is_empty()
@@ -2553,9 +2583,11 @@ impl DriftApp {
             }
         };
         let conflicts = &self.drawing.editor.analysis().conflicts;
+        let lit = self.why_lit();
         let state = |id: ConstraintId| {
             if self.annotation_picked(drift_core::AnnotationRef::Dimension(id))
                 || self.drawing.label_drag.is_some_and(|d| d.0 == id)
+                || lit.contains(&id)
             {
                 AnnotationState::Selected
             } else if self.drawing.hovered_constraint == Some(id) {

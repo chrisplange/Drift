@@ -47,6 +47,20 @@ pub struct Outbox {
     pub filtered_out: Option<FilteredOut>,
     /// What Walls from lines did last.
     pub from_lines: Option<crate::walls_from_lines::FromLinesReport>,
+    /// A move of picked geometry that ended where it began, though the pointer went
+    /// somewhere: the app explains what holds it (#513).
+    pub stuck: Option<Stuck>,
+}
+
+/// A move that didn't move what it was moving (see [`Outbox::stuck`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stuck {
+    /// What was moved: points and curves.
+    pub ids: Vec<EntityId>,
+    /// Their defining points, which move as one.
+    pub points: Vec<EntityId>,
+    /// The way the pointer went.
+    pub direction: DVec2,
 }
 
 /// What a select click or box would have picked but for the Selection filter (see

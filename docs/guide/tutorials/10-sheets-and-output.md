@@ -307,8 +307,8 @@ sheet gets its own, placed for its scale.
 
 - Right-click a note or dimension where a view shows it and choose **Move this note onto
   the sheet** (or **dimension**), or **Copy**. It becomes the sheet's own, tied to the same
-  geometry through that view, placed as the canvas shows it at the annotation scale, with
-  its text, leaders, style, prefix, suffix and tolerance.
+  geometry through that view, where it is in the model, with its text, leaders, style,
+  prefix, suffix and tolerance.
 - For everything a view shows at once, pick the view and use **Move onto sheet** or **Copy
   onto sheet** under **Model annotations** in the Inspector (or in the view's right-click
   menu). The number beside them is how many notes and dimensions the view shows.
@@ -320,10 +320,10 @@ dimension out of the model. A dimension that drives the geometry is not taken ou
 that would let the geometry change: it stays in the model, still holding its size and still
 on the canvas, and stops printing in that view. The status bar says how many stayed.
 
-A dimension's label and a note's text keep the paper distance from what they mark that they
-have on the canvas, whatever the view's scale, so a view at another scale gets them as
-neatly spaced as the canvas shows them (a note with no leader stays at its place in the
-model). In a view at the annotation scale the page looks the same after a move. Each move or copy, of one or of a whole view's, is one
+A dimension's label and a note's text keep their place in the model, seen through the view,
+as SolidWorks brings a model's dimensions into a drawing; their text and arrows keep their
+paper size. In a view at the annotation scale the page looks the same after a move; at
+another scale, tidy them for that view. Each move or copy, of one or of a whole view's, is one
 undo step. Marks, callouts, ordinates and a wall's thickness dimension stay in the model.
 A dimension's extension-line starts set by hand don't come along, a dimension linked to an
 expression loses its Σ, and a reference dimension loses its brackets (on a sheet every
@@ -332,8 +332,9 @@ dimension is a reference).
 ### The annotation scale on sheets
 
 The model is always full size. Its dimensions and notes are laid out for one scale, the
-**annotation scale** (**Drawing settings → Drafting → Annotation scale**, and in the status
-bar while the model is shown: **Annotations 1:50**, say; click it to change it). The canvas
+**annotation scale** (**Drawing settings → Drafting → Annotation scale**, a sheet's
+Inspector, under its paper, and the status bar: **Annotations 1:50**, say; click it to
+change it). The canvas
 shows them at the size they print at that scale.
 
 - **A view at the annotation scale** shows the model's dimensions and notes, as the canvas
@@ -341,7 +342,7 @@ shows them at the size they print at that scale.
 - **A view at another scale** starts with its **Dimensions** and **Notes** off, since what
   is laid out for 1:50 crowds at 1:100 and spreads at 1:20. Pick it on a sheet and the
   Inspector's **Model annotations** offers **Bring onto sheet**: each becomes the sheet's
-  own copy, placed as the canvas shows it, to tidy for that sheet. The model keeps its own.
+  own copy, where it is in the model, to tidy for that sheet. The model keeps its own.
 - Turn a view's **Dimensions** or **Notes** on at another scale and they show, laid out for
   the annotation scale; the Inspector says they may crowd or spread there.
 

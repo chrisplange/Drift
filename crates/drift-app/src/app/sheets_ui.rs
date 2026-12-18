@@ -2346,6 +2346,34 @@ impl DriftApp {
         if let Some(c) = theme::segmented(ui, sheet.colours, &colours) {
             sheet.colours = c;
         }
+        // The drawing's annotation scale, here too (#426): what the views at it show of the
+        // model's dimensions and notes. One undo step.
+        let style = self.drawing.editor.doc.draft_style();
+        let mut scale = style.scale;
+        let imperial = self.imperial();
+        let mut changed = false;
+        theme::row(ui, "Annotation scale", |ui| {
+            changed = crate::app::scale_menu::scale_menu(
+                ui,
+                "sheet_annotation_scale",
+                &mut scale,
+                imperial,
+                ui.available_width(),
+            );
+        })
+        .response
+        .on_hover_text(
+            "The scale the model's dimensions and notes are laid out for: views at it show \
+             them; views at other scales get the sheet's own. The same as Drawing settings › \
+             Drafting",
+        );
+        if changed {
+            let ed = &mut self.drawing.editor;
+            ed.doc.begin();
+            ed.doc
+                .set_draft_style(drift_core::DraftStyle { scale, ..style });
+            ed.commit("Annotation scale");
+        }
         theme::section(ui, "Title block");
         egui::ComboBox::from_id_salt("title_block")
             .icon(crate::theme::combo_icon)

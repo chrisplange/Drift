@@ -1051,7 +1051,7 @@ impl DriftApp {
                 typing |= self.views_section(ui, &sheet, &mut view);
                 // The model's notes and dimensions this view shows, onto the sheet. They
                 // are laid out for the annotation scale (#426): a view at another scale leaves
-                // them off and offers to bring them on, placed as the canvas shows them.
+                // them off and offers to bring them on, where they are in the model.
                 let count = self.view_annotation_count();
                 let drawing_scale = self.drawing.editor.doc.draft_style().scale;
                 let imperial = self.imperial();
@@ -1073,14 +1073,14 @@ impl DriftApp {
                             "The model's notes and dimensions are laid out for the \
                              annotation scale, {laid_out}; this view is {here}, so it leaves \
                              its {count} off. Bring them onto the sheet to make them its own, \
-                             placed as the canvas shows them."
+                             where they are in the model, to tidy for this view."
                         )
                     } else if crowds {
                         format!(
                             "This view shows {count} of the model's notes and dimensions, \
                              laid out for the annotation scale, {laid_out}. At {here} they may \
-                             crowd or spread: on the sheet they become its own, placed as \
-                             the canvas shows them, and off the other views."
+                             crowd or spread: on the sheet they become its own, where they are \
+                             in the model, to tidy for this view, and off the other views."
                         )
                     } else {
                         format!(
@@ -1094,9 +1094,9 @@ impl DriftApp {
                         if ui
                             .button("Bring onto sheet")
                             .on_hover_text(
-                                "Each gets a copy that is this sheet's own, its text and \
-                                 labels as far from what they mark on paper as on the \
-                                 canvas; the model keeps its own",
+                                "Each gets a copy that is this sheet's own, where it is in \
+                                 the model (text and arrows at their paper size); the model \
+                                 keeps its own",
                             )
                             .clicked()
                         {
@@ -1107,8 +1107,8 @@ impl DriftApp {
                             if ui
                                 .button("Move onto sheet")
                                 .on_hover_text(
-                                    "Each becomes this sheet's own, placed as the canvas shows \
-                                     it, and leaves the model. A dimension that drives the \
+                                    "Each becomes this sheet's own, where it is in the model, \
+                                     and leaves the model. A dimension that drives the \
                                      geometry stays in the model and stops printing in this \
                                      view. Right-click one in the view to move it alone",
                                 )

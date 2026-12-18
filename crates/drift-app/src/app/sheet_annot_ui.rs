@@ -176,7 +176,7 @@ impl DriftApp {
 
     /// Bring onto the sheet everything of the model's that the picked view shows (or, at
     /// another scale than the annotation scale, would show): each note and dimension becomes the
-    /// sheet's own, laid out as the canvas shows it. One undo step.
+    /// sheet's own, where it is in the model. One undo step.
     pub(crate) fn bring_view_annotations(&mut self, how: ToSheet) {
         let Some((sheet, port)) = self.picked_port() else {
             return;

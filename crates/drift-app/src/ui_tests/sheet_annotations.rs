@@ -856,6 +856,14 @@ fn a_models_dimension_is_moved_onto_the_sheet_from_its_right_click_menu() {
         return;
     };
     let (dim, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    // Laid out for the view's own scale, 1:10 (#426).
+    let style = p.ed.doc.draft_style();
+    p.ed.doc.begin();
+    p.ed.doc.set_draft_style(drift_core::DraftStyle {
+        scale: 10.0,
+        ..style
+    });
+    p.ed.commit("Annotation scale");
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     h.run();
     h.run();
@@ -1550,14 +1558,23 @@ fn a_view_at_another_scale_offers_to_bring_the_models_annotations_onto_the_sheet
 }
 
 #[test]
-fn the_status_bar_shows_the_annotation_scale_on_the_model() {
+fn the_annotation_scale_is_in_the_status_bar_and_the_sheets_inspector() {
     let Some((mut h, _)) = on_sheet() else {
         return;
     };
+    // On a sheet: the status bar and the sheet's own settings both have it.
+    h.state_mut().drawing.view.sheet_pick = SheetPick::Paper;
+    h.run();
+    h.run();
     assert!(
-        h.query_by_label("Annotations 1:1").is_none(),
-        "not on a sheet"
+        h.query_by_label("Annotations 1:1").is_some(),
+        "the status bar"
     );
+    assert!(
+        h.query_by_label("Annotation scale").is_some(),
+        "the Inspector"
+    );
+    // On the model too; a click opens Drawing settings.
     h.state_mut().show_sheet(None);
     h.run();
     h.run();

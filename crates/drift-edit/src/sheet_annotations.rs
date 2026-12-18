@@ -335,8 +335,8 @@ impl Editor {
     }
 
     /// The model annotation `r` as the sheet's own, through `view` (placed) and tied by
-    /// `port`: placed on the paper as the canvas shows it at the annotation scale, with the same
-    /// text and settings. `None` for a
+    /// `port`: where it is in the model, seen through the view, with the same text and
+    /// settings. `None` for a
     /// kind a sheet can't hold, or one that isn't there.
     fn as_sheet_annotation(
         &self,
@@ -353,8 +353,13 @@ impl Editor {
                 Some(SheetAnnotation::Dimension {
                     port,
                     measure: *c,
-                    // (A model dimension's label offset is kept in paper mm too.)
-                    label: doc.placement(id),
+                    // Where it is in the model, seen through the view (#426), as
+                    // SolidWorks brings a model's dimensions into a drawing: the label
+                    // offset is kept in paper mm at the annotation scale, so at another
+                    // scale it is that much model, in the view's paper mm.
+                    label: doc
+                        .placement(id)
+                        .map(|l| l * (doc.draft_style().scale / view.scale)),
                     note: doc.dim_note(id).cloned().unwrap_or_default(),
                     look,
                 })
@@ -369,16 +374,10 @@ impl Editor {
                 else {
                     return None;
                 };
-                // Laid out as the canvas shows it (#426): the model's notes are placed for
-                // the annotation scale, so a leader's bend and the text's offset from what the
-                // first leader points at keep their paper size at any view scale. (A note
-                // with no leader keeps its place in the model.)
-                let scale = doc.draft_style().scale;
-                let text = doc.note_text_pos(*at, leaders_of(doc, id))?;
-                let at = match leaders.iter().find_map(|l| doc.anchor_pos(&l.to)) {
-                    Some(tip) => view.to_paper(tip) + (text - tip) / scale,
-                    None => view.to_paper(text),
-                };
+                // Where it is in the model, seen through the view (#426): its text at its
+                // model point, a leader's bend that much model.
+                let scale = view.scale;
+                let at = view.to_paper(doc.note_text_pos(*at, leaders_of(doc, id))?);
                 let leaders = leaders
                     .iter()
                     .map(|l| SheetLeader {
@@ -406,9 +405,9 @@ impl Editor {
 
     /// Bring the model's notes and dimensions `items` onto `sheet` through its viewport
     /// `port`: each becomes the sheet's own annotation, tied to the same geometry through
-    /// that view and laid out on the paper as the canvas shows it (dimension labels and a
-    /// note's text keep their paper distance from what they mark, whatever the view's scale:
-    /// #426). [`ToSheet::Move`] then takes notes and
+    /// that view and where it is in the model, seen through the view (as SolidWorks brings a
+    /// model's dimensions into a drawing: #426; the same place on the paper as the model's
+    /// own in a view at the annotation scale). [`ToSheet::Move`] then takes notes and
     /// reference dimensions out of the model; a driving dimension stays there and is taken
     /// off that view's prints instead. One undoable step for all of them. Nothing is made,
     /// and no step, if none of `items` can be brought.
@@ -1287,43 +1286,38 @@ mod tests {
     }
 
     #[test]
-    fn notes_brought_from_a_view_at_another_scale_are_placed_as_the_canvas_shows_them() {
-        use drift_core::{AnnotationRef, LeaderShape};
+    fn annotations_brought_from_a_view_at_another_scale_keep_their_place_in_the_model() {
+        use drift_core::LeaderShape;
         let mut a = annotated();
         // Laid out for 1:20; the view is 1:10 (#426).
         annotation_scale(&mut a, 20.0);
         let port = SheetPort::of(a.p.ed.doc.sheet(a.p.sheet).unwrap(), 0).unwrap();
+        let shows = a.p.ed.view_could_show(a.view);
         a.p.ed
-            .bring_to_sheet(
-                a.p.sheet,
-                port,
-                &[AnnotationRef::Annotation(a.note)],
-                ToSheet::Copy,
-            )
+            .bring_to_sheet(a.p.sheet, port, &shows, ToSheet::Copy)
             .unwrap();
         let doc = &a.p.ed.doc;
         let sheet = doc.sheet(a.p.sheet).unwrap();
         let tied = sheet.viewports[0].id.unwrap();
         let view = doc.port_view(sheet, tied).unwrap();
         let made = a.p.annotations();
-        let SheetAnnotation::Note { at, leaders, .. } = &made[0].1 else {
+        // As SolidWorks brings a model's dimensions into a drawing: where they are in the
+        // model, through the view. The note's text at its model point, (850, 650)...
+        let Some(SheetAnnotation::Note { at, leaders, .. }) = made
+            .iter()
+            .map(|(_, x)| x)
+            .find(|x| matches!(x, SheetAnnotation::Note { .. }))
+        else {
             panic!("a note: {made:?}");
         };
-        // The text is 100 right and 150 above the tip in the model: 5 by 7.5 on the canvas
-        // at 1:20, and so on the sheet, not the 10 by 15 a 1:10 view would make of it.
-        let tip = view.to_paper(V(750.0, 500.0));
-        assert!(at.distance(tip + V(5.0, 7.5)) < 1e-9, "{at}");
-        // The bend, 50 by 80 of model, is 2.5 by 4 of paper, as on the canvas.
-        assert_eq!(leaders[0].leader.shape, LeaderShape::Bent(V(2.5, 4.0)));
-        // A dimension's label offset is already kept in paper mm: the same at any scale.
-        let shows = a.p.ed.view_shows(a.view);
-        a.p.ed
-            .bring_to_sheet(a.p.sheet, port, &shows[..1], ToSheet::Copy)
-            .unwrap();
-        let made = a.p.annotations();
+        assert!(at.distance(view.to_paper(V(850.0, 650.0))) < 1e-9, "{at}");
+        // ...its bend, 50 by 80 of model, 5 by 8 of paper at 1:10...
+        assert_eq!(leaders[0].leader.shape, LeaderShape::Bent(V(5.0, 8.0)));
+        // ...and the driving dimension's label, 8 mm of paper at 1:20 (160 of model), 16 mm
+        // of paper at 1:10. Kept on paper, it would have been 80 of model, twice as close.
         assert!(made.iter().any(|(_, x)| matches!(
             x,
-            SheetAnnotation::Dimension { label: Some(l), .. } if *l == V(0.0, -8.0)
+            SheetAnnotation::Dimension { label: Some(l), .. } if l.distance(V(0.0, -16.0)) < 1e-9
         )));
     }
 

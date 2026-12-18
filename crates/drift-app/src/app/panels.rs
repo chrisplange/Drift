@@ -2156,13 +2156,10 @@ impl DriftApp {
         theme::bar_divider(ui);
     }
 
-    /// On the model, the annotation scale (#426): the canvas shows dimensions and notes at
+    /// The annotation scale (#426), on the model and on sheets: the canvas shows dimensions and notes at
     /// their printed size for it, and views at it show them on sheets. A click opens Drawing
     /// settings, where it is set.
     fn annotation_scale_readout(&mut self, ui: &mut egui::Ui) {
-        if self.drawing.view.sheet_preview {
-            return;
-        }
         let scale = self.drawing.editor.doc.draft_style().scale;
         let text = format!(
             "Annotations {}",

@@ -18,16 +18,18 @@ through 2.0.3 open each other's drawings.
 
 - **Drawing scale is now Annotation scale** (Drawing settings › Drafting). The model is always
   full size; this is the scale its dimensions and notes are laid out for. The status bar shows
-  it while the model is shown (**Annotations 1:50**); click it to change it.
+  it (**Annotations 1:50**; click it to change it), and a sheet's Inspector has it under the
+  paper.
 - **Views at another scale start without the model's dimensions and notes**, which would crowd
   or spread there. A new view at the annotation scale shows them as before. Pick a view at
-  another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, placed as
-  the canvas shows them. A view's switches follow when its scale or the annotation scale
+  another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, where they
+  are in the model. A view's switches follow when its scale or the annotation scale
   changes, until you set them by hand. Turned on anyway, the Inspector says they may crowd.
   Existing views keep their settings.
-- **Brought onto a sheet, notes keep their spacing.** Move or Copy onto sheet places a note's
-  text and a leader's bend at the paper distance the canvas shows, whatever the view's scale
-  (dimension labels already did).
+- **Brought onto a sheet, dimensions keep their place in the model.** Move or Copy onto sheet
+  sets a dimension's label where it is in the model, seen through the view, as SolidWorks
+  brings model dimensions into a drawing (notes already did); text and arrows keep their
+  paper size.
 - **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
   model, where a view shows it or as a sheet dimension brought from it, and type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.

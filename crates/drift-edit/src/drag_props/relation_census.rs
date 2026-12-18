@@ -371,6 +371,38 @@ fn nudged_edits_agree(cases_wanted: &[usize]) {
     );
 }
 
+/// The review of #760: relations added with the active element that can't stay are solved
+/// once, as on main, not again from where the first solve landed (that retry is a typed
+/// radius's alone, #690). Solved twice, case 242 (a Perpendicular) ended stalled, moving a
+/// point 19 mm and another arc's radius 15 mm, and case 3886 (a Parallel) folded a line back
+/// onto its neighbour; both are refused as conflicting, as on main.
+#[test]
+fn relations_with_the_active_element_are_solved_once() {
+    const CASES: [usize; 2] = [242, 3886];
+    let mut next = cases();
+    for case in 0..=CASES[1] {
+        let (plan, add, seed, active) = next();
+        if !CASES.contains(&case) {
+            continue;
+        }
+        assert!(
+            active && matches!(add, Add::Perpendicular | Add::Parallel),
+            "case {case}: {add:?}, active {active}"
+        );
+        let sketch = plan.sketch().expect("the case builds");
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).expect("the case builds");
+        let (c, picks) = constraint(&built, add, seed).expect("the case picks");
+        let ed = &mut built.ed;
+        ed.selection = picks.iter().copied().collect();
+        ed.set_active(picks.last().copied());
+        let result = apply(ed, add, c, &picks);
+        assert!(
+            matches!(result, Err(EditError::Conflict)),
+            "case {case}: {result:?}"
+        );
+    }
+}
+
 /// Edits the census found adding a relation or a typed size by shrinking a curve nearly to
 /// nothing (a 30 mm line, arcs of radius 8 and 20, a line beside a typed size, a corner
 /// made square), each refused or solved as before on main: no line or radius ends under a

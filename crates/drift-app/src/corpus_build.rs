@@ -130,13 +130,8 @@ fn raw_constraint(
 
 /// Script lines the build skips as already implied that aren't (#592's check): a script
 /// starting with this text, the line, and why. Each must still be skipped, so one fixed is
-/// taken off.
-const KNOWN_SKIPS: [(&str, u64, &str); 1] = [(
-    "# A scissor lift stage",
-    11,
-    "`fix bara.start` pins the stage's slide along the floor, but the analysis reads the pin's \
-     x as dependent once the point is on the fixed floor line (dof stays 2): #688",
-)];
+/// taken off. (None now: #688's scissor pin was the last.)
+const KNOWN_SKIPS: [(&str, u64, &str); 0] = [];
 
 /// Build one sketch from its script: the drawing, as saved.
 fn build(script: &str) -> Result<(String, Session), String> {

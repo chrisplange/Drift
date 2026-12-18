@@ -251,7 +251,6 @@ linkage-piston e12c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e13c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e14c ok ok ok ok ok ok ok ok ok ok
 linkage-piston e15c ok ok ok ok ok ok ok ok ok ok
-linkage-scissor e4p ok ok ok ok ok ok ok ok ok ok
 linkage-scissor e5p ok ok ok ok ok ok ok ok ok ok
 linkage-scissor e6c ok ok ok ok ok ok ok ok ok ok
 linkage-scissor e7p ok ok ok ok ok ok ok ok ok ok

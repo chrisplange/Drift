@@ -2763,6 +2763,18 @@ impl DriftApp {
                 ui.set_min_width(170.0);
                 self.sheet_note_menu(ui);
             });
+        } else if !self.sheet_tool() && self.can_align_dimensions().0 {
+            // Several parallel dimensions picked: line them up, or space them evenly.
+            response.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                self.command_items(
+                    ui,
+                    &[
+                        Some(crate::commands::Command::AlignDimensions),
+                        Some(crate::commands::Command::SpaceDimensions),
+                    ],
+                );
+            });
         }
     }
 

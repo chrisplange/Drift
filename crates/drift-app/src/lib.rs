@@ -529,6 +529,9 @@ struct CanvasView {
     field_edit: Option<app::sheet_fields::FieldEdit>,
     /// A sheet annotation being dragged.
     sheet_anno_drag: Option<app::sheet_annot_ui::AnnoDrag>,
+    /// A sheet dimension's dragged label snapped level with another's: a guide between
+    /// them (paper mm).
+    sheet_dim_guide: Option<[DVec2; 2]>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -624,6 +627,7 @@ impl Default for CanvasView {
             field_hover: None,
             field_edit: None,
             sheet_anno_drag: None,
+            sheet_dim_guide: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,

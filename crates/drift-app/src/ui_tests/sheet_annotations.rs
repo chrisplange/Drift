@@ -1802,3 +1802,206 @@ fn a_views_sheet_dimensions_are_picked_moved_and_set() {
     type_value(&mut h, "1100");
     assert!((line_length(&h, &p) - 1100.0).abs() < 1e-6);
 }
+
+/// Two more points on the plan's line, at x = 400 and 700 in the model (190 and 220 on the
+/// paper): with its ends, four along the row.
+fn row_points(h: &mut Harness<'_, DriftApp>) -> [drift_core::EntityId; 2] {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ids = [400.0, 700.0].map(|x| ed.doc.add_point(V(x, 0.0)));
+    ed.commit("Points");
+    h.run();
+    ids
+}
+
+/// The sheet's dimensions in the order made: what each measures now and its label (paper
+/// mm from its anchor).
+fn sheet_dims(h: &Harness<'_, DriftApp>, sheet: SheetId) -> Vec<(SheetAnnotationId, f64, DVec2)> {
+    let doc = &h.state().drawing.editor.doc;
+    annotations(h, sheet)
+        .into_iter()
+        .filter_map(|(id, a)| match a {
+            SheetAnnotation::Dimension { measure, label, .. } => {
+                Some((id, drift_solver::measure(doc, &measure)?, label?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn chain_dimensions_run_along_a_row_on_a_sheet() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    row_points(&mut h);
+    h.state_mut().set_tool(ToolKind::Dimension);
+    h.run();
+    // The tool's Chain mode, as in the model.
+    h.get_by_label("Chain").click();
+    h.run();
+    assert_eq!(
+        h.state().drawing.editor.prefs.dim_mode,
+        drift_edit::editor::DimMode::Chain
+    );
+    h.state_mut().drawing.editor.prefs.dim_overall = false;
+    let before = depth(&h);
+    // The line's end, the first point, and the label under them.
+    click_paper(&mut h, V(150.0, 150.0));
+    click_paper(&mut h, V(190.0, 150.0));
+    click_paper(&mut h, V(170.0, 135.0));
+    assert_eq!(sheet_dims(&h, p.sheet).len(), 1);
+    // Each click adds the next, from the one before, through the same view.
+    assert!(!h.state().tool.is_busy());
+    click_paper(&mut h, V(220.0, 150.0));
+    click_paper(&mut h, V(250.0, 150.0));
+    let dims = sheet_dims(&h, p.sheet);
+    assert_eq!(
+        dims.iter().map(|d| d.1).collect::<Vec<_>>(),
+        vec![400.0, 300.0, 300.0]
+    );
+    for d in &dims {
+        assert!((d.2.y - dims[0].2.y).abs() < 1e-6, "one line: {dims:?}");
+    }
+    assert_eq!(depth(&h), before + 3, "one undo step each");
+    assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 0);
+    // B: baseline from here on (from the row's base, a step further out); B again: chain.
+    h.key_press(Key::B);
+    h.run();
+    assert!(
+        h.state().tool.hint().contains("baseline"),
+        "{}",
+        h.state().tool.hint()
+    );
+    h.key_press(Key::B);
+    h.run();
+    // A click on the paper off the row is let go; Esc ends the row and keeps the tool.
+    click_paper(&mut h, V(60.0, 40.0));
+    assert_eq!(sheet_dims(&h, p.sheet).len(), 3);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Dimension);
+    assert!(!h.state().tool.holds_viewport());
+    // The next click starts afresh; a row ended by Enter has its overall (Overall on).
+    h.state_mut().drawing.editor.prefs.dim_overall = true;
+    click_paper(&mut h, V(150.0, 150.0));
+    assert!(h.state().tool.is_busy());
+    click_paper(&mut h, V(190.0, 150.0));
+    click_paper(&mut h, V(170.0, 110.0));
+    click_paper(&mut h, V(220.0, 150.0));
+    assert_eq!(sheet_dims(&h, p.sheet).len(), 5);
+    h.key_press(Key::Enter);
+    h.run();
+    let dims = sheet_dims(&h, p.sheet);
+    assert_eq!(dims.len(), 6, "{dims:?}");
+    assert_eq!(dims[5].1, 700.0, "the overall");
+    assert!(!h.state().tool.holds_viewport());
+    assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+}
+
+/// Three horizontal sheet dimensions along the row, their labels 10, 13 and 30 mm under it.
+fn stacked(h: &mut Harness<'_, DriftApp>, p: &Plan) -> Vec<SheetAnnotationId> {
+    let [m, n] = row_points(h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ids = [(p.a, m, 10.0), (m, n, 13.0), (n, p.b, 30.0)]
+        .map(|(a, b, below)| {
+            let c = drift_core::Constraint::HorizontalDistance { a, b, value: 0.0 };
+            ed.doc
+                .add_sheet_annotation(
+                    p.sheet,
+                    SheetAnnotation::dimension(p.port, c, Some(V(0.0, -below))),
+                )
+                .unwrap()
+        })
+        .to_vec();
+    ed.commit("Dimensions");
+    h.run();
+    ids
+}
+
+#[test]
+fn picked_sheet_dimensions_align_and_space_evenly() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let ids = stacked(&mut h, &p);
+    let ctx = h.ctx.clone();
+    // One picked: nothing to line up.
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.run();
+    assert_eq!(h.state().can_align_dimensions(), (false, false));
+    h.state_mut()
+        .pick_sheet_annotations(ids.iter().copied().collect());
+    h.run();
+    assert_eq!(h.state().can_align_dimensions(), (true, true));
+    let before = depth(&h);
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::AlignDimensions);
+    h.run();
+    let ys: Vec<f64> = sheet_dims(&h, p.sheet).iter().map(|d| d.2.y).collect();
+    assert_eq!(ys, vec![-10.0, -10.0, -10.0], "on the first one's line");
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    h.state_mut().undo();
+    h.run();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::SpaceDimensions);
+    h.run();
+    let ys: Vec<f64> = sheet_dims(&h, p.sheet).iter().map(|d| d.2.y).collect();
+    assert!(
+        (ys[0] + 10.0).abs() < 1e-9 && (ys[1] + 20.0).abs() < 1e-9 && (ys[2] + 30.0).abs() < 1e-9,
+        "evenly between the outermost: {ys:?}"
+    );
+    // The model's dimensions are untouched by it: there are none, and none were made.
+    assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+    // Right-click on the sheet offers both.
+    let at = text_of(&h, p.sheet, ids[0]);
+    secondary_click(&mut h, at);
+    assert!(h.query_by_label("Align dimensions").is_some());
+    assert!(h.query_by_label("Space dimensions evenly").is_some());
+}
+
+#[test]
+fn a_dragged_sheet_dimension_snaps_level_with_another() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let ids = stacked(&mut h, &p);
+    // The third one's label dragged up 19.8 mm: 0.2 mm short of the first's line.
+    let from = text_of(&h, p.sheet, ids[2]);
+    let zoom = h.state().drawing.view.preview.zoom;
+    assert!(0.2 * zoom <= 6.0, "within the snap at this zoom: {zoom}");
+    let to = from + egui::vec2(0.0, -19.8 * zoom);
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    assert!(
+        h.state().drawing.view.sheet_dim_guide.is_some(),
+        "a guide shows what it snapped to"
+    );
+    save_png("drift_ui_sheet_dimension_snap.png", &mut h);
+    button(&h, to, false);
+    h.run();
+    let ys: Vec<f64> = sheet_dims(&h, p.sheet).iter().map(|d| d.2.y).collect();
+    assert!((ys[2] + 10.0).abs() < 1e-9, "level with the first: {ys:?}");
+    assert!(h.state().drawing.view.sheet_dim_guide.is_none());
+    // Ctrl places freely.
+    h.state_mut().undo();
+    h.run();
+    h.hover_at(from);
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::COMMAND));
+    button(&h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    assert!(h.state().drawing.view.sheet_dim_guide.is_none());
+    button(&h, to, false);
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    let ys: Vec<f64> = sheet_dims(&h, p.sheet).iter().map(|d| d.2.y).collect();
+    assert!((ys[2] + 10.2).abs() < 0.05, "where it was put: {ys:?}");
+}

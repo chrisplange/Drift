@@ -1610,3 +1610,87 @@ fn add_view_from_a_sheet_sets_the_switches_for_the_scale_it_lands_at() {
     assert!(v.scale > scale, "made smaller to fit: 1:{}", v.scale);
     assert!(!v.dimensions && !v.notes);
 }
+
+#[test]
+fn a_double_click_on_a_sheet_reaches_as_far_as_on_the_canvas() {
+    // Near the dimension's line and its text, as near as the canvas picks (#426), with the
+    // second click a few pixels from the first.
+    for (base, off) in [(V(165.0, 140.0), 7.0), (V(200.0, 141.5), 8.0)] {
+        let Some((mut h, mut p)) = on_sheet() else {
+            return;
+        };
+        let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+        h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+        h.run();
+        h.run();
+        let at = on_paper(&h, base) + egui::vec2(0.0, off);
+        h.ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+        h.hover_at(at);
+        h.run();
+        for _ in 0..4 {
+            h.step();
+        }
+        for k in 0..2 {
+            let q = at + egui::vec2(3.0 * k as f32, 0.0);
+            button(&h, q, true);
+            h.step();
+            button(&h, q, false);
+            h.step();
+        }
+        h.run();
+        assert_eq!(
+            h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+            Some(dim),
+            "{off} px off"
+        );
+    }
+}
+
+#[test]
+fn a_double_click_just_off_a_sheet_notes_text_types_in_it() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (_, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    let port =
+        drift_edit::sheet_annotations::SheetPort::of(p.ed.doc.sheet(p.sheet).unwrap(), 0).unwrap();
+    p.ed.bring_to_sheet(
+        p.sheet,
+        port,
+        &[drift_core::AnnotationRef::Annotation(note)],
+        drift_edit::sheet_annotations::ToSheet::Move,
+    )
+    .unwrap();
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    let made = annotations(&h, p.sheet);
+    // Its text's middle, then 5 px under the text's foot (the text is under 20 px high).
+    let rect = {
+        let app = h.state();
+        let painter = egui::Painter::new(
+            h.ctx.clone(),
+            egui::LayerId::background(),
+            app.drawing.view.canvas_rect,
+        );
+        let doc = &app.drawing.editor.doc;
+        let map = app.paper_map(app.drawing.view.canvas_rect);
+        crate::sheet_notes::layout_sheet_annotations(
+            &painter,
+            doc,
+            doc.sheet(p.sheet).unwrap(),
+            &map,
+        )
+        .into_iter()
+        .find(|l| l.id == made[0].0)
+        .and_then(|l| l.text_rect())
+        .expect("its text")
+    };
+    let at = egui::pos2(rect.center().x, rect.bottom() + 5.0);
+    double_click(&mut h, at);
+    assert!(
+        h.state().drawing.note_edit.is_some(),
+        "typing into the note"
+    );
+}

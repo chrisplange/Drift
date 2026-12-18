@@ -252,12 +252,14 @@ pub struct NoteLayout {
 }
 
 impl NoteLayout {
-    /// Whether `p` picks this annotation.
+    /// Whether `p` picks this annotation: as near as the canvas picks a dimension (its text
+    /// within the text's reach, a line as near as a curve picks), so a click, or a
+    /// double-click to type in it, needn't land on the letters (#426).
     pub fn hit(&self, p: Pos2) -> bool {
         if self
             .text
             .as_ref()
-            .is_some_and(|t| t.rect.expand(2.0).contains(p))
+            .is_some_and(|t| t.rect.expand(crate::annotations::TEXT_REACH).contains(p))
         {
             return true;
         }
@@ -268,7 +270,7 @@ impl NoteLayout {
             } else {
                 0.0
             };
-            (a + ab * t - p).length() <= 4.0
+            (a + ab * t - p).length() <= crate::PICK_RADIUS as f32
         };
         // A flag picks anywhere on its teardrop (or a caption beside it), not just its edge.
         let on_mark = |m: &Mark| match m {
@@ -280,7 +282,9 @@ impl NoteLayout {
                         .zip(points.iter().cycle().skip(1))
                         .any(|(a, b)| near(*a, *b))
             }
-            Mark::Text(t, _) | Mark::PaperText(t, _) => t.rect.expand(2.0).contains(p),
+            Mark::Text(t, _) | Mark::PaperText(t, _) => {
+                t.rect.expand(crate::annotations::TEXT_REACH).contains(p)
+            }
         };
         self.segments.iter().any(|[a, b]| near(*a, *b))
             || self.leader_at(p).is_some()
@@ -296,7 +300,7 @@ impl NoteLayout {
             } else {
                 0.0
             };
-            (a + ab * t - p).length() <= 4.0
+            (a + ab * t - p).length() <= crate::PICK_RADIUS as f32
         };
         self.leaders
             .iter()

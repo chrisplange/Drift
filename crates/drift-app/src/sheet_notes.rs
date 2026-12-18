@@ -64,7 +64,11 @@ impl SheetLayout {
 
 /// Whether `p` picks a dimension laid out on screen: its text, or one of its lines.
 pub fn dimension_hit(d: &DimLayout, p: Pos2) -> bool {
-    d.text_rect.expand(3.0).contains(p)
+    // As near as the model's canvas picks one: its text within the text's reach, a line as
+    // near as a curve picks (#426: double-clicks on a sheet missed what they did there).
+    d.text_rect
+        .expand(crate::annotations::TEXT_REACH)
+        .contains(p)
         || dimension_segments(d).iter().any(|[a, b]| {
             let ab = *b - *a;
             let t = if ab.length_sq() > 0.0 {
@@ -72,7 +76,7 @@ pub fn dimension_hit(d: &DimLayout, p: Pos2) -> bool {
             } else {
                 0.0
             };
-            (*a + ab * t - p).length() <= 4.0
+            (*a + ab * t - p).length() <= crate::PICK_RADIUS as f32
         })
 }
 

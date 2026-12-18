@@ -2608,8 +2608,10 @@ impl DriftApp {
         // (#426).
         if !self.sheet_tool()
             && response.double_clicked_by(egui::PointerButton::Primary)
-            && let Some(pos) = response.interact_pointer_pos()
+            && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
+                .or_else(|| response.interact_pointer_pos())
         {
+            // (Where the button came up, as the canvas takes it.)
             self.edit_driving_dimension_at(&painter, rect, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);

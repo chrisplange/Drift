@@ -252,68 +252,6 @@ fn a_size_typed_ten_times_longer_beside_a_fixed_corner_lands_square() {
     assert!((length(&ed, p[1], p[2]) - 25.0).abs() < 1e-6);
 }
 
-/// A wedge (an apex, two 60 mm sides `degrees` apart, closed by a third) with a 10 mm tail
-/// line from the apex, the tail's length dimensioned: the editor, [apex, p1, p2], and the
-/// dimension.
-fn wedge(degrees: f64) -> (Editor, [EntityId; 3], ConstraintId) {
-    let mut ed = Editor::default();
-    ed.doc.begin();
-    let apex = ed.doc.add_point(v(0.0, 0.0));
-    let t = degrees.to_radians();
-    let p1 = ed.doc.add_point(v(60.0, 0.0));
-    let p2 = ed.doc.add_point(v(60.0 * t.cos(), 60.0 * t.sin()));
-    let tail = ed.doc.add_point(v(-10.0, 0.0));
-    ed.doc.add_line(apex, p1).unwrap();
-    ed.doc.add_line(p1, p2).unwrap();
-    ed.doc.add_line(p2, apex).unwrap();
-    ed.doc.add_line(tail, apex).unwrap();
-    let dim = ed
-        .doc
-        .add_constraint(Constraint::Distance {
-            a: tail,
-            b: apex,
-            value: 10.0,
-        })
-        .unwrap();
-    assert!(ed.commit("Wedge"));
-    (ed, [apex, p1, p2], dim)
-}
-
-fn wedge_sides(ed: &Editor, w: [EntityId; 3]) -> [f64; 3] {
-    [
-        length(ed, w[0], w[1]),
-        length(ed, w[1], w[2]),
-        length(ed, w[2], w[0]),
-    ]
-}
-
-/// A part hanging from a typed line goes with its end, whole: the wedge's tail typed 1.5
-/// and 30 times longer. Before, the apex moved and the wedge shrank (60 to 55 mm at 1.5×),
-/// and at 30× its 3 mm closing side was left as it was only by turning the tail some 84°.
-#[test]
-fn a_part_hanging_from_a_typed_line_goes_with_it() {
-    for degrees in [3.0, 60.0] {
-        for factor in [1.5, 30.0] {
-            let (mut ed, w, dim) = wedge(degrees);
-            let before = wedge_sides(&ed, w);
-            let tail = (ed.doc.point(w[0]).unwrap() - v(-10.0, 0.0)).normalize();
-            ed.set_dimension(dim, 10.0 * factor).unwrap();
-            let after = wedge_sides(&ed, w);
-            for k in 0..3 {
-                assert!(
-                    (after[k] - before[k]).abs() < 1e-6 * before[k],
-                    "{degrees}° ×{factor}: sides {before:.3?} -> {after:.3?}"
-                );
-            }
-            let now = (ed.doc.point(w[0]).unwrap() - v(-10.0, 0.0)).normalize();
-            assert!(
-                now.perp_dot(tail).abs() < 1e-9,
-                "{degrees}° ×{factor}: tail turned"
-            );
-        }
-    }
-}
-
 /// A `w` by `h` rectangle from the origin, counter-clockwise from its bottom-left corner,
 /// in an open transaction; with `related`, its sides Horizontal and Vertical. The editor,
 /// its corners and its sides (bottom, right, top, left).
@@ -511,6 +449,244 @@ fn a_width_typed_beside_a_located_side_moves_the_other_side() {
         .unwrap();
     let width = distance_as_drawn(&mut ed, p[0], p[1]);
     assert!(ed.commit("Outline"));
+    ed.set_dimension(width, 3000.0).unwrap();
+    let bottom = (point_at(&ed, p[1]) - point_at(&ed, p[0])).normalize();
+    assert!(
+        bottom.y.abs() < 0.1,
+        "the bottom turned {:.1} degrees",
+        bottom.y.atan2(bottom.x).to_degrees()
+    );
+}
+
+/// Lines `pts` in a closed loop: its points and its sides, in order.
+fn closed_loop(ed: &mut Editor, pts: &[DVec2]) -> (Vec<EntityId>, Vec<EntityId>) {
+    let p: Vec<EntityId> = pts.iter().map(|&c| ed.doc.add_point(c)).collect();
+    let n = p.len();
+    let l = (0..n)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % n]).unwrap())
+        .collect();
+    (p, l)
+}
+
+fn level_or_plumb(ed: &mut Editor, line: EntityId, level: bool) {
+    let c = if level {
+        Constraint::Horizontal { line }
+    } else {
+        Constraint::Vertical { line }
+    };
+    ed.doc.add_constraint(c).unwrap();
+}
+
+/// The two rooms, the neighbour's top not held level and drawn level, then 0.2 mm out of
+/// level, its typed width 100 to 150: the far wall stays (to the solve's few millimetres
+/// where the top isn't held). A line joined to what moves that is neither square to the
+/// slide nor along it stops the slide. (It carried the neighbour across: the far wall went
+/// to 250 for a top 0.11° off level.)
+#[test]
+fn a_neighbour_drawn_a_hair_out_of_level_keeps_its_far_wall() {
+    for rise in [0.0, 0.2] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (p, l) = closed_loop(
+            &mut ed,
+            &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)],
+        );
+        for (k, &line) in l.iter().enumerate() {
+            level_or_plumb(&mut ed, line, k % 2 == 0);
+        }
+        let fb = ed.doc.add_point(v(200.0, 0.0));
+        let ft = ed.doc.add_point(v(200.0, 50.0 + rise));
+        let bottom = ed.doc.add_line(p[1], fb).unwrap();
+        let far = ed.doc.add_line(fb, ft).unwrap();
+        ed.doc.add_line(ft, p[2]).unwrap();
+        level_or_plumb(&mut ed, bottom, true);
+        level_or_plumb(&mut ed, far, false);
+        let width = distance_as_drawn(&mut ed, p[0], p[1]);
+        assert!(ed.commit("Rooms"));
+        ed.set_dimension(width, 150.0).unwrap();
+        let far = point_at(&ed, fb);
+        assert!(
+            (far.x - 200.0).abs() < 5.0,
+            "rise {rise}: the far wall moved: {far:?}"
+        );
+    }
+}
+
+/// A room and a lean-to (its floor level, its far wall upright, its roof sloping down from
+/// the room's corner), the room typed 100 to 150: the lean-to's far wall stays. (Slid, the
+/// sloped roof carried it to 250.)
+#[test]
+fn a_room_typed_wider_leaves_its_lean_tos_far_wall() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (p, l) = closed_loop(
+        &mut ed,
+        &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)],
+    );
+    for (k, &line) in l.iter().enumerate() {
+        level_or_plumb(&mut ed, line, k % 2 == 0);
+    }
+    let fb = ed.doc.add_point(v(200.0, 0.0));
+    let ft = ed.doc.add_point(v(200.0, 30.0));
+    let floor = ed.doc.add_line(p[1], fb).unwrap();
+    let far = ed.doc.add_line(fb, ft).unwrap();
+    ed.doc.add_line(ft, p[2]).unwrap();
+    level_or_plumb(&mut ed, floor, true);
+    level_or_plumb(&mut ed, far, false);
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Rooms"));
+    ed.set_dimension(width, 150.0).unwrap();
+    assert!((point_at(&ed, p[1]).x - 150.0).abs() < 1e-6);
+    let far = point_at(&ed, fb);
+    assert!((far.x - 200.0).abs() < 5.0, "the far wall moved: {far:?}");
+}
+
+/// The box in its frame, tied by a slanted strut rather than a level line, typed 50 to 80:
+/// the frame stays near 200 wide. (Slid, the strut carried the frame to 230.)
+#[test]
+fn a_box_strutted_out_to_its_frame_leaves_the_frame_alone() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (f, fl) = closed_loop(
+        &mut ed,
+        &[
+            v(0.0, 0.0),
+            v(200.0, 0.0),
+            v(200.0, 60.0),
+            v(200.0, 100.0),
+            v(0.0, 100.0),
+        ],
+    );
+    for (k, level) in [true, false, false, true, false].into_iter().enumerate() {
+        level_or_plumb(&mut ed, fl[k], level);
+    }
+    let (b, bl) = closed_loop(
+        &mut ed,
+        &[v(50.0, 25.0), v(100.0, 25.0), v(100.0, 75.0), v(50.0, 75.0)],
+    );
+    for (k, &line) in bl.iter().enumerate() {
+        level_or_plumb(&mut ed, line, k % 2 == 0);
+    }
+    ed.doc.add_line(b[1], f[2]).unwrap();
+    let width = distance_as_drawn(&mut ed, b[0], b[1]);
+    assert!(ed.commit("Frame"));
+    ed.set_dimension(width, 80.0).unwrap();
+    assert!((point_at(&ed, b[1]).x - 130.0).abs() < 1e-6);
+    let frame = point_at(&ed, f[1]).x - point_at(&ed, f[0]).x;
+    assert!((frame - 200.0).abs() < 10.0, "the frame is {frame} wide");
+}
+
+/// A room typed 60 wide with a partition foot held at a distance from its right corner
+/// equal to another foot's from its left (an EqualDistance): the foot stays in the room.
+/// (Slid, the corner passed the foot and the equal distance was met again outside, at 80:
+/// the half-way check catches it.)
+#[test]
+fn a_foot_held_equal_distance_from_a_slid_corner_stays_in_the_room() {
+    let (mut ed, p, l) = rect_from_origin(100.0, 50.0, true);
+    let foot0 = ed.doc.add_point(v(20.0, 0.0));
+    let foot = ed.doc.add_point(v(80.0, 0.0));
+    for c in [
+        Constraint::PointOnCurve {
+            point: foot0,
+            curve: l[0],
+        },
+        Constraint::PointOnCurve {
+            point: foot,
+            curve: l[0],
+        },
+        Constraint::HorizontalDistance {
+            a: p[0],
+            b: foot0,
+            value: 20.0,
+        },
+        Constraint::EqualDistance {
+            a: p[1],
+            b: foot,
+            c: p[0],
+            d: foot0,
+        },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Room"));
+    ed.set_dimension(width, 60.0).unwrap();
+    let (corner, foot) = (point_at(&ed, p[1]), point_at(&ed, foot));
+    assert!((corner.x - 60.0).abs() < 1e-6, "{corner:?}");
+    assert!(
+        foot.x < corner.x,
+        "the foot is outside the room: {foot:?}, corner {corner:?}"
+    );
+}
+
+/// A plate's corner on a free circle, and on a free arc, centred 20 in from it, the plate
+/// typed 60 wide: the round comes with the corner, inside the plate. (Slid, the corner
+/// landed on the round's far side, met, and the round stayed outside.)
+#[test]
+fn a_round_through_a_slid_corner_comes_with_it() {
+    for arc in [false, true] {
+        let (mut ed, p, _) = rect_from_origin(100.0, 50.0, true);
+        let centre = ed.doc.add_point(v(80.0, 0.0));
+        let round = if arc {
+            let s = ed.doc.add_point(v(80.0, 20.0));
+            let e = ed.doc.add_point(v(80.0, -20.0));
+            ed.doc.add_arc(centre, e, s).unwrap()
+        } else {
+            ed.doc.add_circle(centre, 20.0).unwrap()
+        };
+        ed.doc
+            .add_constraint(Constraint::PointOnCurve {
+                point: p[1],
+                curve: round,
+            })
+            .unwrap();
+        let width = distance_as_drawn(&mut ed, p[0], p[1]);
+        assert!(ed.commit("Plate"));
+        ed.set_dimension(width, 60.0).unwrap();
+        let (corner, c) = (point_at(&ed, p[1]), point_at(&ed, centre));
+        assert!(
+            c.x < corner.x,
+            "arc {arc}: the round is outside: centre {c:?}, corner {corner:?}"
+        );
+    }
+}
+
+/// The located side again, but its distance already 0.5 off before the edit (a drawing
+/// opened with a relation unmet): still no slide, and the other side goes. (A check of
+/// what is newly unmet passed it, and the bottom turned 88°.)
+#[test]
+fn a_located_end_already_unmet_is_still_not_slid() {
+    let (mut ed, p, _) = rect_from_origin(100.0, 50.0, false);
+    let origin = ed.doc.add_point(v(0.0, -20.0));
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: origin,
+            at: v(0.0, -20.0),
+        })
+        .unwrap();
+    let located = ed
+        .doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a: origin,
+            b: p[1],
+            value: 100.0,
+        })
+        .unwrap();
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Outline"));
+    ed.doc.begin();
+    ed.doc
+        .set_constraint(
+            located,
+            Constraint::HorizontalDistance {
+                a: origin,
+                b: p[1],
+                value: 100.5,
+            },
+        )
+        .unwrap();
+    ed.doc.commit("Unsolved");
+    assert!(drift_solver::unmet_with(&ed.doc, 1e-8, None).contains(&located));
     ed.set_dimension(width, 3000.0).unwrap();
     let bottom = (point_at(&ed, p[1]) - point_at(&ed, p[0])).normalize();
     assert!(

@@ -1312,11 +1312,12 @@ impl Editor {
     }
 
     /// A distance typed between two points (a length, or one across or up), its end that
-    /// isn't `keep` slid to where the value puts it, and with it what it carries: every point
-    /// joined to it by a line that doesn't lie along the slide (one that does stretches,
-    /// unless it hangs free from it), and the whole of any other curve through one of them. So a rectangle's width typed moves
-    /// its far side across, square and the same height, as SolidWorks, Onshape and Fusion
-    /// move it; and a part hanging from a typed line goes with its end.
+    /// isn't `keep` slid to where the value puts it, with what is joined to it square to the
+    /// slide: a line square to it carries its far end, one along it stretches (or goes too,
+    /// hanging free from it), and any other curve through a carried point goes whole. So a
+    /// rectangle's width typed moves its far side across, square and the same height, and a
+    /// room's typed width moves the wall it shares with the next room and leaves that room's
+    /// far wall, as SolidWorks, Onshape and Fusion move as little as they can.
     ///
     /// The solve had to find that itself, from the end alone moved: the kept shapes are
     /// weighed at the lightest of their points (the measured end's), so the side beside it
@@ -1324,11 +1325,20 @@ impl Editor {
     /// turned side's gradient, which grew the rectangle's height as much as its width (a 3"
     /// by 2.19" rectangle typed 6" wide came out 4.7" tall; 27' wide, 27' 8" tall). And each
     /// of its steps is held to the drawing's size, so a size typed many times that ran out
-    /// of steps and was refused as a conflict.
+    /// of steps and was refused as a conflict. (That is the solver's to fix; until it is,
+    /// this covers what is joined square.)
     ///
-    /// Nothing is slid (false) where the slide would reach the kept end (a triangle, say,
-    /// which must turn or scale), move a fixed, locked or generated point, or where either
-    /// end isn't a point. Returns whether it slid.
+    /// Nothing is slid (none), and the size is solved as before, where:
+    /// - a line joined to what moves is neither square to the slide nor along it (a sloped
+    ///   roof, a strut: whether it carries its far end is not a slide's to say);
+    /// - the slide would reach the kept end (a triangle, which must turn or scale), or a
+    ///   fixed or locked point, or one walls, openings or offsets generate;
+    /// - a relation that held is unmet with the slide made, or half made (one met again from
+    ///   its far side, as a foot held equidistant from a corner the slide carries past it,
+    ///   is broken half way); or a relation already unmet touches what would move;
+    /// - either end isn't a point.
+    ///
+    /// Returns the slide's direction, if it slid.
     fn slide_typed_distance(
         &mut self,
         id: ConstraintId,
@@ -1412,16 +1422,17 @@ impl Editor {
                             let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
                                 return None;
                             };
-                            // (A line along the slide stretches: it carries nothing, so
-                            // what lies beyond the slid end stays, as SolidWorks, Onshape
-                            // and Fusion leave it. One hanging free from it goes with it.)
-                            let lies_along = (pb - pa)
-                                .try_normalize()
-                                .is_some_and(|u| u.perp_dot(way).abs() <= ALONG_THE_SLIDE);
+                            // (Along the slide it stretches, carrying nothing, unless it
+                            // hangs free; square to it, it goes; any other way, no slide.)
+                            let u = (pb - pa).try_normalize()?;
+                            let lies_along = u.perp_dot(way).abs() <= ALONG_THE_SLIDE;
+                            let square = u.dot(way).abs() <= ALONG_THE_SLIDE;
                             let hangs = through.get(&other).is_some_and(|c| c.len() == 1)
                                 && self.doc.constraints_on(other).next().is_none();
-                            if !lies_along || hangs {
+                            if square || (lies_along && hangs) {
                                 todo.push(other);
+                            } else if !lies_along {
+                                return None;
                             }
                         }
                         _ => todo.extend(kind.points()),
@@ -1431,25 +1442,44 @@ impl Editor {
         }
         // Slid only where that breaks nothing else that held: a point the sketch locates some
         // other way (a distance from a fixed point, a hole dimensioned from a slid corner)
-        // isn't the slide's to move, and the solve takes it from where it was.
+        // isn't the slide's to move, and the solve takes it from where it was. Checked half
+        // way too: a relation met from either side (a distance, equal distances, a point on
+        // a circle) is met again with a corner carried past its other end, but not half way.
+        // And none where a relation already unmet touches what would move: how far off it
+        // goes isn't read, only whether it holds.
         let lowering = self.lowering();
         let unmet_before = drift_solver::unmet_with(&self.doc, SLIDE_SLACK, lowering.as_deref());
+        let touches = |c: &Constraint| {
+            c.entities().any(|e| {
+                moving.contains(&e)
+                    || self
+                        .doc
+                        .defining_points([e])
+                        .iter()
+                        .any(|p| moving.contains(p))
+            })
+        };
+        if unmet_before
+            .iter()
+            .any(|c| *c != id && self.doc.constraint(*c).is_some_and(touches))
+        {
+            return None;
+        }
         let moved: Vec<(EntityId, DVec2)> = moving
             .into_iter()
             .filter_map(|p| Some((p, self.doc.point(p).ok()?)))
             .collect();
-        for &(p, at) in &moved {
-            let _ = self.doc.set_point(p, at + shift);
-        }
-        let unmet_after = drift_solver::unmet_with(&self.doc, SLIDE_SLACK, lowering.as_deref());
-        if unmet_after
-            .iter()
-            .any(|c| *c != id && !unmet_before.contains(c))
-        {
+        for part in [0.5, 1.0] {
             for &(p, at) in &moved {
-                let _ = self.doc.set_point(p, at);
+                let _ = self.doc.set_point(p, at + shift * part);
             }
-            return None;
+            let unmet = drift_solver::unmet_with(&self.doc, SLIDE_SLACK, lowering.as_deref());
+            if unmet.iter().any(|c| *c != id && !unmet_before.contains(c)) {
+                for &(p, at) in &moved {
+                    let _ = self.doc.set_point(p, at);
+                }
+                return None;
+            }
         }
         Some(way)
     }

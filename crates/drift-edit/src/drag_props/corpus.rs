@@ -1690,13 +1690,14 @@ fn a_base_typed_longer_keeps_the_lug_head_the_right_way_round() {
 
 /// The typed-size sweep (#768): every length dimension of every corpus sketch typed at
 /// each of `FACTORS` times its value, one edit from the drawing as saved. One line per edit:
-/// `T sketch dim factor result turned_round flipped turned stretched swapped`, where `result` is ok
+/// `T sketch dim factor result turned_round flipped turned stretched swapped moved travel`,
+/// where `result` is ok
 /// or the refusal, `turned_round` the lines pointing the other way after, `flipped` the
 /// relations met the other way round (`way_round`), `turned` the lines whose direction
 /// changed by over 1e-5 rad, and `stretched` those whose length changed by over 1e-5 of it
 /// (coarser than the solver's bar, so round-off isn't counted), and `swapped` the
-/// distances between points that now point the other way. Two builds' runs are compared
-/// line by line.
+/// distances between points that now point the other way, `moved` and `travel` how many
+/// points moved and how far in all. Two builds' runs are compared line by line.
 #[test]
 #[ignore]
 fn typed_size_sweep() {
@@ -1783,8 +1784,21 @@ fn typed_size_sweep() {
                         _ => false,
                     })
                     .count();
+                // (How many points moved, and how far in all: a neighbour pushed whole
+                // reshapes nothing, but moves.)
+                let (mut moved, mut travel) = (0, 0.0);
+                for (p, e) in doc.iter() {
+                    if let (EntityKind::Point(was), Ok(now)) = (e.kind, ed.doc.point(p)) {
+                        let d = was.distance(now);
+                        if d > 1e-6 * (1.0 + was.length()) {
+                            moved += 1;
+                            travel += d;
+                        }
+                    }
+                }
                 println!(
-                    "T {} {id} {factor} {result} {round} {flipped} {turned} {stretched} {swapped}",
+                    "T {} {id} {factor} {result} {round} {flipped} {turned} {stretched} {swapped} \
+                     {moved} {travel:.3}",
                     sketch.name
                 );
             }

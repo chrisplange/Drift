@@ -4353,6 +4353,33 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
 }
 
 #[test]
+fn ctrl_shift_c_copies_as_png_not_as_entities() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("Rectangle").click();
+    h.run();
+    click_world(&mut h, DVec2::new(-40.0, -20.0));
+    click_world(&mut h, DVec2::new(40.0, 30.0));
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    h.state_mut().drawing.editor.select_all();
+    h.run();
+    // egui-winit sends Ctrl+Shift+C as a Copy with the modifiers held, not as the key.
+    h.event_modifiers(Event::Copy, EguiModifiers::COMMAND | EguiModifiers::SHIFT);
+    h.run();
+    h.run();
+    assert!(h.state().clipboard.is_none(), "copied the entities");
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    let status = status.unwrap_or_default();
+    assert!(status.starts_with("Copied a "), "{status}");
+    // A plain Copy still copies the entities.
+    h.event(Event::Copy);
+    h.run();
+    assert!(h.state().clipboard.is_some());
+}
+
+#[test]
 fn the_model_exports_as_svg_and_pdf_from_the_file_menu() {
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();

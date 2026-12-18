@@ -23,6 +23,9 @@ enum Phase {
 
 impl DriftApp {
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if !(ctx.text_edit_focused() || self.text_was_focused) {
+            shift_copy_as_key(ctx);
+        }
         // Ctrl/⌘ shortcuts (the command palette stops the rest).
         if self.key_commands(ctx, Phase::Global) {
             return;
@@ -811,4 +814,27 @@ fn digit_pressed(i: &egui::InputState, key: Key) -> bool {
         } => *k == key || *physical_key == Some(key),
         _ => false,
     })
+}
+
+/// egui-winit turns Ctrl+C into a Copy event whatever else is held, and the key itself never
+/// arrives: so Ctrl+Shift+C was a plain Copy, and its own command (Copy as PNG) never ran.
+/// Outside a text field, a Copy with Shift held goes back to being that key.
+fn shift_copy_as_key(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        let m = i.modifiers;
+        if !(m.shift && m.command) {
+            return;
+        }
+        for e in &mut i.events {
+            if matches!(e, egui::Event::Copy) {
+                *e = egui::Event::Key {
+                    key: Key::C,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: m,
+                };
+            }
+        }
+    });
 }

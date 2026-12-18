@@ -565,6 +565,9 @@ struct CanvasView {
         drift_core::SheetId,
         drift_edit::sheet_annotations::SheetPort,
     )>,
+    /// A dimension's label or a note's text of the model's being dragged in the activated
+    /// view.
+    active_drag: Option<app::sheet_annot_ui::ActiveDrag>,
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -637,6 +640,7 @@ impl Default for CanvasView {
             sheet_note_typing: None,
             sheet_note_placed: None,
             active_port: None,
+            active_drag: None,
             sheet_model_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),

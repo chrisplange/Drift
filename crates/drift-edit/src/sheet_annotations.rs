@@ -231,12 +231,22 @@ pub struct Brought {
     /// What a sheet can't hold (centre marks, callouts, ordinates, section and elevation
     /// marks) or that wasn't there: left where it was.
     pub left: usize,
+    /// What the sheet already had through that viewport (a dimension measuring the same, a
+    /// note with the same text pointing at the same): not brought again.
+    pub skipped: usize,
 }
 
 impl Brought {
     /// What happened, in words for the status line.
     pub fn summary(&self, how: ToSheet) -> String {
         let n = self.made.len();
+        if n == 0 && self.skipped > 0 {
+            return format!(
+                "Already on the sheet: {} annotation{} not brought again",
+                self.skipped,
+                if self.skipped == 1 { "" } else { "s" }
+            );
+        }
         let mut text = format!(
             "{} {n} annotation{} onto the sheet",
             match how {
@@ -257,6 +267,12 @@ impl Brought {
             text.push_str(&format!(
                 " · {} left in the model (marks, callouts and ordinates stay there)",
                 self.left
+            ));
+        }
+        if self.skipped > 0 {
+            text.push_str(&format!(
+                " · {} already on the sheet, not brought again",
+                self.skipped
             ));
         }
         text
@@ -441,7 +457,16 @@ impl Editor {
                     brought.left += 1;
                     continue;
                 };
-                brought.made.push(self.doc.add_sheet_annotation(sheet, a)?);
+                // The sheet has it already through this viewport: not again (#426).
+                let had = self
+                    .doc
+                    .sheet(sheet)
+                    .is_some_and(|s| s.annotations.values().any(|x| same_on_sheet(x, &a)));
+                if had {
+                    brought.skipped += 1;
+                } else {
+                    brought.made.push(self.doc.add_sheet_annotation(sheet, a)?);
+                }
                 if how == ToSheet::Copy {
                     continue;
                 }
@@ -476,7 +501,8 @@ impl Editor {
             self.sync();
             return Err(EditError::Invalid(e.to_string()));
         }
-        if brought.made.is_empty() {
+        // (A move of what the sheet had already still takes it off the model's prints.)
+        if brought.made.is_empty() && (how == ToSheet::Copy || brought.skipped == 0) {
             self.doc.rollback();
             self.sync();
             return Ok(brought);
@@ -493,6 +519,52 @@ impl Editor {
         self.annotation_picks
             .retain(|r| doc.annotation_ref_exists(*r));
         Ok(brought)
+    }
+}
+
+/// Whether sheet annotations `a` and `b` are the same thing: dimensions measuring the same
+/// (whatever value each was made with) through the same viewport, or notes with the same text
+/// whose leaders point at the same, through the same viewports (or, with none, at the same
+/// place on the paper).
+fn same_on_sheet(a: &SheetAnnotation, b: &SheetAnnotation) -> bool {
+    match (a, b) {
+        (
+            SheetAnnotation::Dimension {
+                port: pa,
+                measure: ma,
+                ..
+            },
+            SheetAnnotation::Dimension {
+                port: pb,
+                measure: mb,
+                ..
+            },
+        ) => pa == pb && ma.with_value(0.0) == mb.with_value(0.0),
+        (
+            SheetAnnotation::Note {
+                text: ta,
+                at: aa,
+                leaders: la,
+                ..
+            },
+            SheetAnnotation::Note {
+                text: tb,
+                at: ab,
+                leaders: lb,
+                ..
+            },
+        ) => {
+            ta.trim() == tb.trim()
+                && la.len() == lb.len()
+                && if la.is_empty() {
+                    aa.distance(*ab) < 0.5
+                } else {
+                    la.iter()
+                        .zip(lb)
+                        .all(|(x, y)| x.port == y.port && x.leader.to == y.leader.to)
+                }
+        }
+        _ => false,
     }
 }
 
@@ -1319,6 +1391,52 @@ mod tests {
             x,
             SheetAnnotation::Dimension { label: Some(l), .. } if l.distance(V(0.0, -16.0)) < 1e-9
         )));
+    }
+
+    #[test]
+    fn bringing_twice_brings_nothing_the_sheet_already_has() {
+        let mut a = annotated();
+        let port = SheetPort::of(a.p.ed.doc.sheet(a.p.sheet).unwrap(), 0).unwrap();
+        let shows = a.p.ed.view_shows(a.view);
+        let first =
+            a.p.ed
+                .bring_to_sheet(a.p.sheet, port, &shows, ToSheet::Copy)
+                .unwrap();
+        assert_eq!(first.made.len(), 3);
+        let depth = a.p.ed.history.undo_depth();
+        // Again: the two dimensions and the note are there already (#426).
+        let again =
+            a.p.ed
+                .bring_to_sheet(a.p.sheet, port, &shows, ToSheet::Copy)
+                .unwrap();
+        assert_eq!((again.made.len(), again.skipped), (0, 3));
+        assert_eq!(a.p.annotations().len(), 3, "no doubles");
+        assert_eq!(a.p.ed.history.undo_depth(), depth, "and no undo step");
+        assert_eq!(
+            again.summary(ToSheet::Copy),
+            "Already on the sheet: 3 annotations not brought again"
+        );
+        // A sheet dimension placed by hand on the same geometry counts too.
+        let mut b = annotated();
+        let port = SheetPort::of(b.p.ed.doc.sheet(b.p.sheet).unwrap(), 0).unwrap();
+        b.p.ed
+            .add_sheet_dimension(
+                b.p.sheet,
+                port,
+                Constraint::Distance {
+                    a: b.p.points[0],
+                    b: b.p.points[1],
+                    value: 0.0,
+                },
+                None,
+            )
+            .unwrap();
+        let shows = b.p.ed.view_shows(b.view);
+        let brought =
+            b.p.ed
+                .bring_to_sheet(b.p.sheet, port, &shows, ToSheet::Copy)
+                .unwrap();
+        assert_eq!((brought.made.len(), brought.skipped), (2, 1));
     }
 
     #[test]

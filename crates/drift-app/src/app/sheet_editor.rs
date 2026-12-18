@@ -18,6 +18,9 @@ pub(crate) enum SheetPick {
     View,
     /// The annotation in `sheet_annotation`.
     Annotation,
+    /// A dimension or note of the model's, picked in the activated view (#426): the canvas's
+    /// picked dimension (`selected_constraint`) or note (`selected_annotation`).
+    Model,
 }
 
 /// A sheet as it is listed and named on its tab: "A-101  Ground floor", or just the name
@@ -942,6 +945,14 @@ impl DriftApp {
         let Some(id) = self.current_sheet() else {
             return;
         };
+        // A dimension or note of the model's, picked in the activated view: its own
+        // Inspector, as on the canvas.
+        if self.drawing.view.sheet_pick == SheetPick::Model {
+            if self.annotation_inspector(ui) || self.dimension_inspector(ui) {
+                return;
+            }
+            self.drawing.view.sheet_pick = SheetPick::View;
+        }
         let Some(original) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
@@ -1012,7 +1023,7 @@ impl DriftApp {
                     self.drawing.confirm_delete_set = true;
                 }
             }
-            SheetPick::View => {
+            SheetPick::View | SheetPick::Model => {
                 let index = self.current_view(&sheet).min(placed.len() - 1);
                 let v = &placed[index];
                 // Where it is: this sheet, and the others that show it too.

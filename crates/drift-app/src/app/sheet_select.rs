@@ -202,6 +202,10 @@ impl DriftApp {
     /// Delete the picked annotations, and take the views picked with them off the sheet: one
     /// step. False if no annotation is picked.
     pub(crate) fn delete_picked_on_sheet(&mut self) -> bool {
+        // The model's dimension or note picked in the activated view.
+        if self.delete_active_view_pick() {
+            return true;
+        }
         let ids = self.picked_sheet_annotations();
         let Some(id) = self.current_sheet().filter(|_| !ids.is_empty()) else {
             return false;

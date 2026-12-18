@@ -274,10 +274,13 @@ that drives the same size (one it was brought from, say), double-click the sheet
 a new value: that sets the model's, as SolidWorks does with a drawing's model dimensions. A
 sheet dimension with nothing driving it in the model says so in the status bar.
 
-To change the model's own dimensions where a view shows them, double-click the view to
-**activate** it, as in Revit and SolidWorks: the rest of the sheet dims, the view is
-outlined, and a double-click on a driving dimension in it opens its value. Esc, or a
-double-click outside the view, finishes. A dimension's two ends and a leader's tip
+The model's own dimensions and notes, where a view shows them, are worked on in the view:
+double-click it to **activate** it, as in Revit and SolidWorks (it is outlined). In it,
+click one to pick it and change it in the Inspector, drag a dimension's label or a note's
+text to move it, double-click a dimension that drives the geometry to type its value or a
+note to type in it, and Delete deletes what is picked. Outside an activated view they can't
+be picked; the sheet's own notes and dimensions can whenever no view is activated. Esc lets
+go of what is picked, Esc again (or a double-click outside the view) finishes. A dimension's two ends and a leader's tip
 follow the model: change the geometry, move the view on the sheet, pan its crop or change
 its scale, and they go along. A note's text stays where you put it on the paper.
 

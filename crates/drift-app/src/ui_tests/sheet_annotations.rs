@@ -1757,3 +1757,115 @@ fn the_sheet_holds_still_when_the_canvas_changes_size() {
     let after = on_paper(&h, paper);
     assert!((after - before).length() < 1e-3, "{before:?} -> {after:?}");
 }
+
+/// Where the model's note `n` has its text on screen, through the plan's view.
+fn model_note_at(h: &Harness<'_, DriftApp>, p: &Plan, n: drift_core::AnnotationId) -> Pos2 {
+    let app = h.state();
+    let painter = egui::Painter::new(
+        h.ctx.clone(),
+        egui::LayerId::background(),
+        app.drawing.view.canvas_rect,
+    );
+    let doc = &app.drawing.editor.doc;
+    let sheet = doc.sheet(p.sheet).unwrap();
+    let view = doc.placed_views(sheet).remove(0);
+    let map = app.paper_map(app.drawing.view.canvas_rect);
+    crate::sheet_notes::port_space(&map, &view)
+        .layout_annotations(&painter, doc)
+        .into_iter()
+        .find(|l| l.id == n)
+        .and_then(|l| l.text.map(|t| t.rect.center()))
+        .expect("the note's text")
+}
+
+#[test]
+fn in_an_activated_view_the_models_annotations_are_picked_dragged_typed_and_deleted() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    let on_dim = on_paper(&h, V(165.0, 140.0));
+    // Not activated: a click picks the view, not the model's dimension.
+    click(&mut h, on_dim);
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert_eq!(h.state().active_view_pick(), None);
+
+    activate(&mut h, &p);
+    // A click picks the dimension, shown in its own Inspector.
+    click(&mut h, on_dim);
+    assert_eq!(
+        h.state().active_view_pick(),
+        Some(drift_core::AnnotationRef::Dimension(dim))
+    );
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::Model);
+    save_png("drift_ui_sheet_active_pick.png", &mut h);
+
+    // Its label dragged 6 mm of paper down: its offset follows, one undo step.
+    let before = depth(&h);
+    let was = h.state().drawing.editor.doc.placement(dim).unwrap();
+    let zoom = h.state().drawing.view.preview.zoom;
+    drag(&mut h, on_dim, on_dim + egui::vec2(0.0, 6.0 * zoom));
+    let now = h.state().drawing.editor.doc.placement(dim).unwrap();
+    assert!(
+        (now - (was + V(0.0, -6.0))).length() < 0.05,
+        "{was} -> {now}"
+    );
+    assert_eq!(depth(&h), before + 1);
+
+    // The note's text dragged 5 mm of paper right: 50 mm of model at 1:10.
+    let at = match h.state().drawing.editor.doc.annotation(note) {
+        Some(drift_core::Annotation::Note { at, .. }) => *at,
+        _ => panic!("a note"),
+    };
+    let text = model_note_at(&h, &p, note);
+    drag(&mut h, text, text + egui::vec2(5.0 * zoom, 0.0));
+    let moved = match h.state().drawing.editor.doc.annotation(note) {
+        Some(drift_core::Annotation::Note { at, .. }) => *at,
+        _ => panic!("a note"),
+    };
+    assert!(
+        (moved - (at + V(50.0, 0.0))).length() < 0.5,
+        "{at} -> {moved}"
+    );
+    assert_eq!(
+        h.state().active_view_pick(),
+        Some(drift_core::AnnotationRef::Annotation(note))
+    );
+
+    // A double-click on its text types into it.
+    let text = model_note_at(&h, &p, note);
+    double_click(&mut h, text);
+    assert!(
+        matches!(
+            h.state().drawing.note_edit.as_ref().map(|e| e.target),
+            Some(crate::app::note_ui::NoteTarget::Model(n)) if n == note
+        ),
+        "typing into the model's note"
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.note_edit.is_none());
+
+    // Delete deletes what is picked: one undo step.
+    let before = depth(&h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.annotation(note).is_none());
+    assert_eq!(depth(&h), before + 1);
+    assert_eq!(h.state().active_view_pick(), None);
+
+    // Esc: first what is picked goes, then the activation. (The dimension is where its
+    // label was dragged to.)
+    click(&mut h, on_dim + egui::vec2(0.0, 6.0 * zoom));
+    assert!(h.state().active_view_pick().is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().active_view_pick(), None);
+    assert!(h.state().drawing.view.active_port.is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.view.active_port.is_none());
+}

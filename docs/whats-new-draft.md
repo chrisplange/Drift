@@ -30,9 +30,11 @@ through 2.0.3 open each other's drawings.
   sets a dimension's label where it is in the model, seen through the view, as SolidWorks
   brings model dimensions into a drawing (notes already did); text and arrows keep their
   paper size.
-- **Driving dimensions are set from the sheet.** Double-click a view to activate it (as in Revit
-  and SolidWorks; Esc or a double-click outside finishes), then double-click a dimension that
-  drives the model; or double-click a sheet dimension brought from one. Type a new value:
+- **Activate a view to work on the model's annotations from the sheet** (as in Revit and
+  SolidWorks): double-click a view, then pick its dimensions and notes for the Inspector,
+  drag them, double-click to type a note or a driving dimension's value, Delete to delete;
+  Esc, or a double-click outside, finishes. A sheet dimension brought from a driving one is
+  set with a double-click without activating. Type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
 
 ## Arrange and underlays

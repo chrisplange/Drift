@@ -71,13 +71,22 @@ impl DriftApp {
                 return;
             }
         }
-        // An activated view on a sheet: Esc ends it (a value being typed takes Esc first).
+        // An activated view on a sheet: Esc puts back a drag, then lets go of what is picked
+        // in it, then ends it (a value or a note being typed takes Esc first).
         if self.drawing.view.sheet_preview
             && self.drawing.view.active_port.is_some()
             && self.drawing.dimension_edit.is_none()
+            && self.drawing.note_edit.is_none()
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
-            self.drawing.view.active_port = None;
+            if self.drawing.view.active_drag.take().is_some() {
+                self.drawing.editor.doc.rollback();
+                self.drawing.editor.sync();
+            } else if self.active_view_pick().is_some() {
+                self.pick_in_active_view(None);
+            } else {
+                self.end_active_view();
+            }
             return;
         }
         // Add view: Esc (before the crop is started) cancels, back to the sheet if it was

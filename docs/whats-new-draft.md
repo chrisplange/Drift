@@ -26,7 +26,14 @@ through 2.0.3 open each other's drawings.
 
 - **Dragging everything in a big drawing** spends less time finding what overlaps.
 
-<!-- PRs: #753 #759 (fixes #750, part of #531) -->
+## Fixed
+
+- **Typing one end of a slot's radius** moves the slot by about the change. Before, typing a
+  new radius on one rounded end of an unequal slot could slide the whole slot about 100 mm.
+- **Fix on a sliding point.** A Fix on a point that slides along a fixed line is no longer
+  refused as already implied.
+
+<!-- PRs: #753 #759 (fixes #750, part of #531) #760 (fixes #688, #690) -->
 
 # What's new in Beta 2.0.2
 

@@ -851,8 +851,14 @@ impl DriftApp {
 
     /// Open the in-place value editor of the model's dimension `id` on a sheet, at `at`
     /// (screen): a dimension that drives the model is set from the sheet too (#426).
-    pub(crate) fn open_dimension_edit_at(&mut self, id: ConstraintId, at: egui::Pos2) {
-        self.open_dimension_editor(id, true);
+    /// `extras`: with the text round the value (the model's own, seen through a view).
+    pub(crate) fn open_dimension_edit_at(
+        &mut self,
+        id: ConstraintId,
+        at: egui::Pos2,
+        extras: bool,
+    ) {
+        self.open_dimension_editor(id, extras);
         if let Some(edit) = self.drawing.dimension_edit.as_mut() {
             edit.at = Some(at);
         }

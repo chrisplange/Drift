@@ -555,8 +555,6 @@ struct CanvasView {
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
-    /// The model's note or dimension a right-click on the sheet landed on, and the viewport
-    /// it is seen through: what the menu's Move and Copy onto sheet act on.
     /// The last primary click not yet paired into a double-click: when (egui's time) and
     /// where. See [`DriftApp::pair_clicks`].
     last_click: Option<(f64, egui::Pos2)>,
@@ -564,6 +562,8 @@ struct CanvasView {
     /// as Windows does (two quick clicks, then counting starts again), where egui calls a
     /// third quick click a triple-click and every quick click after it another.
     paired_double: bool,
+    /// The model's note or dimension a right-click on the sheet landed on, and the viewport
+    /// it is seen through: what the menu's Move and Bring onto sheet act on.
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,

@@ -24,8 +24,8 @@ through 2.0.3 open each other's drawings.
   or spread there. A new view at the annotation scale shows them as before. Pick a view at
   another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, where they
   are in the model. A view's switches follow when its scale or the annotation scale
-  changes, until you set them by hand. Turned on anyway, the Inspector says they may crowd.
-  Existing views keep their settings.
+  changes, while they are as a new view's would be; set by hand otherwise, they stay. Turned
+  on anyway, the Inspector says they may crowd. Opening a drawing leaves them as saved.
 - **A new annotation scale leaves dimensions where they are.** Changing it no longer moves
   every label further from or closer to what it measures: labels keep their place in the
   model, and only text and arrows change size, as in Revit and AutoCAD.

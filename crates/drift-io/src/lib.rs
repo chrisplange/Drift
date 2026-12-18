@@ -1834,7 +1834,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     let sheets_as_read = read_sheets(&mut doc, &mut said, file.sheets)?;
     unpoint_marks(&mut doc)?;
     if let Some(d) = file.drafting {
-        doc.set_draft_style(drafting::parse_draft(d)?);
+        // As saved: the views' switches and the labels are read as they were (#426).
+        doc.restore_draft_style(drafting::parse_draft(d)?);
     }
     // Label offsets, now the drawing scale, views and sheets are known.
     for (id, label, paper) in aside.labels {

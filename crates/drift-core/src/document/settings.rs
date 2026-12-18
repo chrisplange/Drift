@@ -89,12 +89,28 @@ impl Document {
     /// mm at the annotation scale, so it is scaled by the old scale over the new (only text
     /// and arrows change size).
     pub fn set_draft_style(&mut self, style: DraftStyle) {
+        let was = self.draft.scale;
         if self.draft == style {
             return;
         }
-        let was = self.draft.scale;
-        self.touch_key(Key::Draft);
-        self.draft = style;
+        self.restore_draft_style(style);
+        self.follow_annotation_scale(was);
+    }
+
+    /// The drafting style set as it is, with nothing following it: what a file reader sets,
+    /// where the views' switches and the labels' offsets are read as they were saved.
+    pub fn restore_draft_style(&mut self, style: DraftStyle) {
+        if self.draft != style {
+            self.touch_key(Key::Draft);
+            self.draft = style;
+        }
+    }
+
+    /// What a change of the annotation scale from `was` brings along (see
+    /// [`Self::set_draft_style`]): labels kept in place in the model, and the views whose
+    /// switches are still as a new view's set as a new view's at the new scale.
+    fn follow_annotation_scale(&mut self, was: f64) {
+        let style = self.draft;
         if crate::sheets::same_scale(was, style.scale) {
             return;
         }

@@ -241,11 +241,21 @@ impl Brought {
     pub fn summary(&self, how: ToSheet) -> String {
         let n = self.made.len();
         if n == 0 && self.skipped > 0 {
-            return format!(
-                "Already on the sheet: {} annotation{} not brought again",
-                self.skipped,
-                if self.skipped == 1 { "" } else { "s" }
-            );
+            let s = if self.skipped == 1 { "" } else { "s" };
+            return match how {
+                ToSheet::Copy => {
+                    format!(
+                        "Already on the sheet: {} annotation{s} not brought again",
+                        self.skipped
+                    )
+                }
+                // A move still takes the model's off this view: say so.
+                ToSheet::Move => format!(
+                    "Already on the sheet: {} annotation{s} not brought again; the model's \
+                     are off this view now",
+                    self.skipped
+                ),
+            };
         }
         let mut text = format!(
             "{} {n} annotation{} onto the sheet",
@@ -1417,6 +1427,22 @@ mod tests {
         assert_eq!(
             again.summary(ToSheet::Copy),
             "Already on the sheet: 3 annotations not brought again"
+        );
+        // A move of what the sheet has already still takes the model's off this view, and
+        // says so.
+        let moved =
+            a.p.ed
+                .bring_to_sheet(a.p.sheet, port, &shows, ToSheet::Move)
+                .unwrap();
+        assert!(moved.made.is_empty());
+        assert!(
+            moved.summary(ToSheet::Move).contains("off this view"),
+            "{}",
+            moved.summary(ToSheet::Move)
+        );
+        assert!(
+            a.p.ed.doc.annotation(a.note).is_none(),
+            "the model's note went"
         );
         // A sheet dimension placed by hand on the same geometry counts too.
         let mut b = annotated();

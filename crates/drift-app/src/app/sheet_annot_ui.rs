@@ -249,7 +249,9 @@ impl DriftApp {
                 return false;
             };
             match self.drawing.editor.doc.driving_dimension_measuring(measure) {
-                Some(c) => self.open_dimension_edit_at(c, pos),
+                // (Its value only: the text round it is the sheet dimension's own, in the
+                // Inspector, not the model's.)
+                Some(c) => self.open_dimension_edit_at(c, pos, false),
                 None => {
                     self.status_next = Some(
                         "This sheet dimension only measures: the model has no dimension \
@@ -270,7 +272,7 @@ impl DriftApp {
         else {
             return false;
         };
-        self.open_dimension_edit_at(c, pos);
+        self.open_dimension_edit_at(c, pos, true);
         true
     }
 
@@ -283,7 +285,7 @@ impl DriftApp {
                 drift_core::AnnotationRef::Dimension(_) => "dimension",
                 drift_core::AnnotationRef::Annotation(_) => "note",
             };
-            for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Copy")] {
+            for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Bring")] {
                 if ui
                     .button(format!("{verb} this {what} onto the sheet"))
                     .clicked()
@@ -294,7 +296,17 @@ impl DriftApp {
             ui.separator();
         }
         let count = self.view_annotation_count();
-        for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Copy")] {
+        // A view that leaves the model's annotations off at another scale only brings copies:
+        // a move would take them off the views that do show them (#426).
+        let off_scale = self
+            .picked_port()
+            .is_some_and(|(_, port)| self.view_off_scale(port.view));
+        let ways: &[(ToSheet, &str)] = if off_scale {
+            &[(ToSheet::Copy, "Bring")]
+        } else {
+            &[(ToSheet::Move, "Move"), (ToSheet::Copy, "Bring")]
+        };
+        for &(how, verb) in ways {
             if ui
                 .add_enabled(
                     count > 0,

@@ -37,7 +37,7 @@ impl SheetLayout {
     /// Whether `p` (on the map it was laid out for) picks it.
     pub fn hit(&self, p: Pos2) -> bool {
         match &self.shape {
-            SheetShape::Note(n) => n.hit(p),
+            SheetShape::Note(n) => n.hit_on_sheet(p),
             SheetShape::Dimension(d) => dimension_hit(d, p),
         }
     }
@@ -98,7 +98,7 @@ pub fn model_annotation_at(
         .layout_annotations(painter, doc)
         .into_iter()
         .rev()
-        .find(|l| shown.contains(&AnnotationRef::Annotation(l.id)) && l.hit(p))
+        .find(|l| shown.contains(&AnnotationRef::Annotation(l.id)) && l.hit_on_sheet(p))
         .map(|l| AnnotationRef::Annotation(l.id));
     note.or_else(|| {
         shown.iter().rev().copied().find(|r| {

@@ -252,14 +252,25 @@ pub struct NoteLayout {
 }
 
 impl NoteLayout {
-    /// Whether `p` picks this annotation: as near as the canvas picks a dimension (its text
-    /// within the text's reach, a line as near as a curve picks), so a click, or a
-    /// double-click to type in it, needn't land on the letters (#426).
+    /// Whether `p` picks this annotation on the canvas: on or just by its text, lines and
+    /// leaders (close, so a click on geometry where a leader meets it picks the geometry).
     pub fn hit(&self, p: Pos2) -> bool {
+        self.hit_within(p, 2.0, 4.0)
+    }
+
+    /// Whether `p` picks this annotation on a sheet: as near as the canvas picks a dimension
+    /// (its text within the text's reach, a line as near as a curve picks), so a click, or a
+    /// double-click to type in it, needn't land on the letters (#426).
+    pub fn hit_on_sheet(&self, p: Pos2) -> bool {
+        self.hit_within(p, crate::annotations::TEXT_REACH, crate::PICK_RADIUS as f32)
+    }
+
+    /// Whether `p` is within `text` of its text or `line` of its lines and leaders.
+    fn hit_within(&self, p: Pos2, text: f32, line: f32) -> bool {
         if self
             .text
             .as_ref()
-            .is_some_and(|t| t.rect.expand(crate::annotations::TEXT_REACH).contains(p))
+            .is_some_and(|t| t.rect.expand(text).contains(p))
         {
             return true;
         }
@@ -270,7 +281,7 @@ impl NoteLayout {
             } else {
                 0.0
             };
-            (a + ab * t - p).length() <= crate::PICK_RADIUS as f32
+            (a + ab * t - p).length() <= line
         };
         // A flag picks anywhere on its teardrop (or a caption beside it), not just its edge.
         let on_mark = |m: &Mark| match m {
@@ -282,17 +293,20 @@ impl NoteLayout {
                         .zip(points.iter().cycle().skip(1))
                         .any(|(a, b)| near(*a, *b))
             }
-            Mark::Text(t, _) | Mark::PaperText(t, _) => {
-                t.rect.expand(crate::annotations::TEXT_REACH).contains(p)
-            }
+            Mark::Text(t, _) | Mark::PaperText(t, _) => t.rect.expand(text).contains(p),
         };
         self.segments.iter().any(|[a, b]| near(*a, *b))
-            || self.leader_at(p).is_some()
+            || self.leader_within(p, line).is_some()
             || self.marks.iter().any(on_mark)
     }
 
     /// The leader under `p` (its index), if any.
     pub fn leader_at(&self, p: Pos2) -> Option<usize> {
+        self.leader_within(p, 4.0)
+    }
+
+    /// The leader within `reach` of `p` (its index), if any.
+    fn leader_within(&self, p: Pos2, reach: f32) -> Option<usize> {
         let near = |a: Pos2, b: Pos2| {
             let ab = b - a;
             let t = if ab.length_sq() > 0.0 {
@@ -300,7 +314,7 @@ impl NoteLayout {
             } else {
                 0.0
             };
-            (a + ab * t - p).length() <= crate::PICK_RADIUS as f32
+            (a + ab * t - p).length() <= reach
         };
         self.leaders
             .iter()

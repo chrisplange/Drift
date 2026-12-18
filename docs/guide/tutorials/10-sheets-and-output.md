@@ -309,14 +309,15 @@ A drawing annotated in the model can hand those notes and dimensions to a sheet,
 sheet gets its own, placed for its scale.
 
 - Right-click a note or dimension where a view shows it and choose **Move this note onto
-  the sheet** (or **dimension**), or **Copy**. It becomes the sheet's own, tied to the same
+  the sheet** (or **dimension**), or **Bring**. It becomes the sheet's own, tied to the same
   geometry through that view, where it is in the model, with its text, leaders, style,
   prefix, suffix and tolerance.
 - For everything a view shows at once, pick the view and use **Move onto sheet** or **Bring
   onto sheet** under **Model annotations** in the Inspector (or in the view's right-click
-  menu). The number beside them is how many notes and dimensions the view shows.
+  menu). The number beside them is how many notes and dimensions the view shows. A view at
+  a scale other than the annotation scale, which leaves them off, offers only **Bring**.
 
-**Copy** leaves the model as it is, so the view still prints the model's own beside the
+**Bring** leaves the model as it is, so the view still prints the model's own beside the
 sheet's copy: use it when the model's annotation should stay on other sheets, then hide the
 model's in this view with its **In views** setting. **Move** takes a note or a reference
 dimension out of the model. A dimension that drives the geometry is not taken out, since
@@ -351,9 +352,10 @@ shows them at the size they print at that scale.
 
 Change a view's scale (in the Inspector, with **Fit scale to frame**, or by Add view
 fitting it to the paper), or change the annotation scale, and its **Dimensions** and
-**Notes** follow: on at the annotation scale, off at any other. Once you set either by hand,
-both stay as you set them. Detail views start with them off too. Views made before this keep
-their switches as they were.
+**Notes** follow: on at the annotation scale, off at any other, while they are as a new view's
+would be (on at the annotation scale, off elsewhere). Once you set either otherwise by hand,
+both stay as you set them. Detail views start with them off too. Opening a drawing leaves
+every view's switches as they were saved.
 
 ### Drawings from before views
 

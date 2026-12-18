@@ -6,7 +6,7 @@ through 2.0.3 open each other's drawings.
 ## Export PNG
 
 - **File → Export → PNG…** makes a picture of the selection or the whole drawing, cropped tight
-  to what's drawn and drawn as it prints at the drawing scale. Size it **Auto**, by **PPI**, or
+  to what's drawn and drawn as it prints at the annotation scale. Size it **Auto**, by **PPI**, or
   by an exact **Width** or **Height** in pixels; the dialog shows the size it will make. The
   background is clear unless you tick **White background**. **Copy** puts the picture on the
   clipboard instead of writing a file, and it stays clear when pasted into apps that keep
@@ -14,6 +14,31 @@ through 2.0.3 open each other's drawings.
 - **Edit → Copy as PNG** (Ctrl+Shift+C) copies with the same settings, no dialog: the
   selection, or everything that prints when nothing is picked.
 
+## The annotation scale on sheets (#426)
+
+- **Drawing scale is now Annotation scale** (Drawing settings › Drafting). The model is always
+  full size; this is the scale its dimensions and notes are laid out for. The status bar shows
+  it (**Annotations 1:50**; click it to change it), and a sheet's Inspector has it under the
+  paper.
+- **Views at another scale start without the model's dimensions and notes**, which would crowd
+  or spread there. A new view at the annotation scale shows them as before. Pick a view at
+  another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, where they
+  are in the model. A view's switches follow when its scale or the annotation scale
+  changes, while they are as a new view's would be; set by hand otherwise, they stay. Turned
+  on anyway, the Inspector says they may crowd. Opening a drawing leaves them as saved.
+- **A new annotation scale leaves dimensions where they are.** Changing it no longer moves
+  every label further from or closer to what it measures: labels keep their place in the
+  model, and only text and arrows change size, as in Revit and AutoCAD.
+- **Double-clicks on sheets register every time.** Two quick double-clicks in a row both
+  count (a third quick click no longer turns into a triple-click), and they, and picks,
+  reach as far from a dimension or note as on the canvas.
+- **Brought onto a sheet, dimensions keep their place in the model.** Move or Copy onto sheet
+  sets a dimension's label where it is in the model, seen through the view, as SolidWorks
+  brings model dimensions into a drawing (notes already did); text and arrows keep their
+  paper size.
+- **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
+  model, where a view shows it or as a sheet dimension brought from it, and type a new value:
+  the model follows, as with SolidWorks' model dimensions on a drawing.
 ## Views
 
 - **Add view no longer puts the new view on a sheet.** Drag its crop in the model as before;

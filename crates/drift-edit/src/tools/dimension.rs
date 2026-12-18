@@ -35,6 +35,16 @@ pub(super) enum Way {
     Square { dir: DVec2, at: DVec2 },
 }
 
+/// A dimension of a row: the model's own, or (on a sheet) the sheet's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RowDim {
+    Model(ConstraintId),
+    Sheet(drift_core::SheetId, drift_core::SheetAnnotationId),
+}
+
+/// Where a row's dimensions go: the model, or a sheet through one of its viewports.
+type RowOn = Option<(drift_core::SheetId, crate::sheet_annotations::SheetPort)>;
+
 /// A row of dimensions continuing from the last one placed: chained end to end, each from
 /// the entity picked before (as SolidWorks' chain dimensions), or all from the same base
 /// (baseline), each a step further out.
@@ -43,9 +53,11 @@ pub(super) struct Run {
     base: Link,
     /// What each dimension of the row went to, and the dimension. Each is its own undo
     /// step: one undone drops off the end, and the row goes on from the one before.
-    links: Vec<(Link, ConstraintId)>,
+    links: Vec<(Link, RowDim)>,
     way: Way,
     baseline: bool,
+    /// On a sheet: the sheet and viewport the whole row is measured through.
+    on: RowOn,
 }
 
 impl Run {
@@ -237,19 +249,67 @@ impl DimensionTool {
         on: crate::sheet_annotations::OnSheet,
         c: Constraint,
         offset: Option<DVec2>,
-    ) -> bool {
+    ) -> Option<RowDim> {
         let added = match on.viewport {
-            Some(viewport) => ed.add_sheet_dimension(on.sheet, viewport, c, offset),
+            Some(viewport) => ed
+                .add_sheet_dimension(on.sheet, viewport, c, offset)
+                .map(|id| RowDim::Sheet(on.sheet, id)),
             None => Err(crate::editor::EditError::Invalid(
                 "click inside a view to dimension it".into(),
             )),
         };
         match added {
-            Ok(_) => true,
+            Ok(d) => Some(d),
             Err(e) => {
                 ed.out.notice = Some(format!("{}: {e}", c.type_name()));
-                false
+                None
             }
+        }
+    }
+
+    /// Add the next dimension of a row: the model's (one that would over-define the
+    /// sketch, or `driven`, goes in as a reference), or, with the row on a sheet, the
+    /// sheet's through the row's viewport. Says why if it can't.
+    fn add_row_dimension(
+        ed: &mut Editor,
+        on: RowOn,
+        c: Constraint,
+        offset: Option<DVec2>,
+        driven: bool,
+    ) -> Option<RowDim> {
+        if let Some((sheet, port)) = on {
+            let on = crate::sheet_annotations::OnSheet {
+                sheet,
+                viewport: Some(port),
+                paper: DVec2::ZERO,
+            };
+            return Self::add_to_sheet(ed, on, c, offset);
+        }
+        let added = if driven {
+            ed.add_driven_dimension(c, offset)
+        } else {
+            ed.add_dimension(c, offset)
+        };
+        match added {
+            Ok(id) => Some(RowDim::Model(id)),
+            Err(crate::editor::EditError::Redundant | crate::editor::EditError::Conflict)
+                if !driven =>
+            {
+                ed.out.pending_driven = None;
+                ed.add_driven_dimension(c, offset).ok().map(RowDim::Model)
+            }
+            Err(e) => {
+                ed.out.notice = Some(format!("{}: {e}", c.type_name()));
+                None
+            }
+        }
+    }
+
+    /// Whether a row's dimension is still there (not undone or deleted).
+    fn row_dim_exists(ed: &Editor, d: RowDim) -> bool {
+        match d {
+            RowDim::Model(id) => ed.doc.constraint(id).is_some(),
+            RowDim::Sheet(sheet, id) => ed.doc.sheet_annotation(sheet, id).is_some(),
         }
     }
 
@@ -261,24 +321,32 @@ impl DimensionTool {
         let Some(c) = Self::dimension(ed, base, at) else {
             return;
         };
-        // On a sheet: the sheet's own dimension, a reference by nature (no value to type,
-        // no row to go on with).
-        if let Some(on) = ed.on_sheet {
-            let offset = crate::labels::dimension_anchor(&ed.doc, &c)
-                .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
-            Self::add_to_sheet(ed, on, c, offset);
-            return;
-        }
-        // Across one wall, face to face: its thickness dimension.
-        if ed.thickness_dimension_across(&c, at) {
-            return;
-        }
         let offset = crate::labels::dimension_anchor(&ed.doc, &c)
             .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
-        match ed.add_dimension(c, offset) {
+        // On a sheet: the sheet's own dimension, a reference by nature (no value to type),
+        // measured through the viewport clicked in; a row goes on through the same one.
+        let (added, on) = if let Some(on) = ed.on_sheet {
+            (
+                Self::add_to_sheet(ed, on, c, offset).ok_or(None),
+                on.viewport.map(|port| (on.sheet, port)),
+            )
+        } else {
+            // Across one wall, face to face: its thickness dimension.
+            if ed.thickness_dimension_across(&c, at) {
+                return;
+            }
+            (
+                ed.add_dimension(c, offset).map(RowDim::Model).map_err(Some),
+                None,
+            )
+        };
+        match added {
             Ok(id) => {
                 // (One on a block copy has no value to type.)
-                if ask_value && !ed.doc.measures_block_copy(id) {
+                if let RowDim::Model(id) = id
+                    && ask_value
+                    && !ed.doc.measures_block_copy(id)
+                {
                     ed.out.pending_edit = Some(id);
                 }
                 // Horizontal and vertical dimensions, and those square to a line (between
@@ -289,6 +357,7 @@ impl DimensionTool {
                     links: vec![(last, id)],
                     way,
                     baseline,
+                    on,
                 };
                 self.run = match c {
                     Constraint::HorizontalDistance { a, b, .. } => Some(run(
@@ -340,7 +409,9 @@ impl DimensionTool {
                     }
                 }
             }
-            Err(e) => ed.out.notice = Some(format!("{}: {e}", c.type_name())),
+            // (On a sheet, the reason was said already.)
+            Err(Some(e)) => ed.out.notice = Some(format!("{}: {e}", c.type_name())),
+            Err(None) => {}
         }
     }
 
@@ -450,17 +521,7 @@ impl DimensionTool {
         };
         let offset = crate::labels::dimension_anchor(&ed.doc, &c)
             .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
-        let added = match ed.add_dimension(c, offset) {
-            Ok(id) => Some(id),
-            Err(crate::editor::EditError::Redundant | crate::editor::EditError::Conflict) => {
-                ed.out.pending_driven = None;
-                ed.add_driven_dimension(c, offset).ok()
-            }
-            Err(e) => {
-                ed.out.notice = Some(format!("{}: {e}", c.type_name()));
-                None
-            }
-        };
+        let added = Self::add_row_dimension(ed, run.on, c, offset, false);
         let Some(id) = added else {
             if let (Some(run), Some(was)) = (&mut self.run, moved) {
                 run.way = was;
@@ -520,9 +581,23 @@ impl DimensionTool {
         let Way::Axis { horizontal, line } = run.way else {
             return;
         };
+        // (A sheet's labels are kept in paper mm, through the row's view.)
+        let sheet_scale = run
+            .on
+            .and_then(|(_, port)| ed.doc.view(port.view))
+            .map(|v| v.scale)
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .unwrap_or(1.0);
         ed.doc.begin();
-        for (_, id) in &run.links {
-            let Some(c) = ed.doc.constraint(*id).copied() else {
+        for (_, d) in &run.links {
+            let c = match *d {
+                RowDim::Model(id) => ed.doc.constraint(id).copied(),
+                RowDim::Sheet(sheet, id) => match ed.doc.sheet_annotation(sheet, id) {
+                    Some(drift_core::SheetAnnotation::Dimension { measure, .. }) => Some(*measure),
+                    _ => None,
+                },
+            };
+            let Some(c) = c else {
                 continue;
             };
             let Some(anchor) = crate::labels::dimension_anchor(&ed.doc, &c) else {
@@ -534,7 +609,19 @@ impl DimensionTool {
                 DVec2::new(line, anchor.y)
             };
             let offset = crate::labels::centred_offset(&ed.doc, &c, at - anchor);
-            let _ = ed.doc.set_placement(*id, ed.paper_offset(offset));
+            match *d {
+                RowDim::Model(id) => {
+                    let _ = ed.doc.set_placement(id, ed.paper_offset(offset));
+                }
+                RowDim::Sheet(sheet, id) => {
+                    if let Some(mut a) = ed.doc.sheet_annotation(sheet, id).cloned() {
+                        if let drift_core::SheetAnnotation::Dimension { label, .. } = &mut a {
+                            *label = Some(offset / sheet_scale);
+                        }
+                        let _ = ed.doc.set_sheet_annotation(sheet, id, a);
+                    }
+                }
+            }
         }
         let tx = ed.doc.commit("Chain dimension");
         ed.history.merge_into_last(tx);
@@ -548,7 +635,7 @@ impl DimensionTool {
         while run
             .links
             .last()
-            .is_some_and(|(_, id)| ed.doc.constraint(*id).is_none())
+            .is_some_and(|(_, d)| !Self::row_dim_exists(ed, *d))
         {
             run.links.pop();
         }
@@ -601,6 +688,12 @@ impl DimensionTool {
         let Some(run) = self.run.take() else {
             return;
         };
+        // (Not through a viewport that has gone or changed since.)
+        if let Some((sheet, port)) = run.on
+            && ed.doc.sheet(sheet).and_then(|s| port.index_on(s)).is_none()
+        {
+            return;
+        }
         if !ed.prefs.dim_overall
             || ed.prefs.dim_mode != crate::editor::DimMode::Chain
             || run.baseline
@@ -613,9 +706,8 @@ impl DimensionTool {
         };
         let offset = crate::labels::dimension_anchor(&ed.doc, &c)
             .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
-        if let Err(e) = ed.add_driven_dimension(c, offset) {
-            ed.out.notice = Some(format!("Overall: {e}"));
-        }
+        // (A sheet's is a reference like the rest of them.)
+        Self::add_row_dimension(ed, run.on, c, offset, true);
     }
 
     /// What a pick adds to a row: for a row between points, a point or midpoint, or a line's
@@ -683,6 +775,12 @@ impl Tool for DimensionTool {
         self.first.is_some() || self.base.is_some()
     }
 
+    fn holds_viewport(&self) -> bool {
+        // (In Single mode a row goes on only by Shift+click: the next plain click may be in
+        // another view, so the view isn't held for it.)
+        self.is_busy() || (self.continuous && self.run.is_some())
+    }
+
     fn hint(&self) -> String {
         if let Some(run) = &self.run
             && self.first.is_none()
@@ -743,6 +841,10 @@ impl Tool for DimensionTool {
                 // On a sheet, picks belong to the sheet and viewport they were made through.
                 if let Some(on) = ed.on_sheet {
                     let here = (on.sheet, on.viewport);
+                    // A row on a sheet is let go (ended) when the sheet or its view changes.
+                    if self.run.is_some() && self.picked_on.is_some_and(|was| was != here) {
+                        self.end_run(ed, self.step);
+                    }
                     if self.is_busy() && self.picked_on.is_some_and(|was| was != here) {
                         self.reset(ed);
                         ed.out.notice = Some(
@@ -752,6 +854,10 @@ impl Tool for DimensionTool {
                     }
                     self.picked_on = Some(here);
                 } else {
+                    // (A row made on a sheet doesn't go on in the model.)
+                    if self.run.as_ref().is_some_and(|r| r.on.is_some()) {
+                        self.run = None;
+                    }
                     self.picked_on = None;
                 }
                 let picked = pick_target_or_copy(ed, &p);

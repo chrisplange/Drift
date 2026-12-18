@@ -652,7 +652,7 @@ impl DriftApp {
                 if crate::theme::text_size(ui, 72.0, &mut paper, unit, 0.1..=100.0, false)
                     .on_hover_text(
                         "Cap height of new text on paper; in the model it is this at the \
-                         drawing scale",
+                         annotation scale",
                     )
                     .changed()
                 {
@@ -1189,6 +1189,15 @@ impl DriftApp {
                 }
             }
             self.command_item(ui, Command::Construction);
+            if self.can_ask_why()
+                && ui
+                    .button("Why won't this move?")
+                    .on_hover_text("Show the relations and dimensions holding it")
+                    .clicked()
+            {
+                self.why_picked();
+                ui.close();
+            }
             if ui
                 .add(egui::Button::new("Select chain").shortcut_text("Tab"))
                 .clicked()

@@ -702,14 +702,13 @@ impl DriftApp {
     }
 
     /// A view of the whole drawing fitted on `sheet`, at the drawing's own scale if it fits,
-    /// and where it goes there (see [`crate::output::sheet_view`]).
+    /// and where it goes there (see [`crate::output::sheet_view`]). The model's dimensions and
+    /// notes show in it only at that scale, the annotation scale (#426).
     fn fitted_view(&self, sheet: &Sheet) -> (drift_core::View, Viewport) {
-        crate::output::sheet_view(
-            self.fit_bounds(),
-            sheet,
-            self.imperial(),
-            self.drawing.editor.doc.draft_style().scale,
-        )
+        let scale = self.drawing.editor.doc.draft_style().scale;
+        let (view, port) =
+            crate::output::sheet_view(self.fit_bounds(), sheet, self.imperial(), scale);
+        (view.annotated_for(scale), port)
     }
 
     /// Bring the hatch patterns up to date with the drawing's own, before fills are drawn.
@@ -1066,7 +1065,7 @@ impl DriftApp {
                             .speed(1.0)
                             .max_decimals(0),
                     )
-                    .on_hover_text("Pixels per inch of paper, at the drawing scale");
+                    .on_hover_text("Pixels per inch of paper, at the annotation scale");
                     if r.changed() || r.gained_focus() {
                         self.png_mode = PngMode::Ppi;
                     }
@@ -2347,6 +2346,34 @@ impl DriftApp {
         if let Some(c) = theme::segmented(ui, sheet.colours, &colours) {
             sheet.colours = c;
         }
+        // The drawing's annotation scale, here too (#426): what the views at it show of the
+        // model's dimensions and notes. One undo step.
+        let style = self.drawing.editor.doc.draft_style();
+        let mut scale = style.scale;
+        let imperial = self.imperial();
+        let mut changed = false;
+        theme::row(ui, "Annotation scale", |ui| {
+            changed = crate::app::scale_menu::scale_menu(
+                ui,
+                "sheet_annotation_scale",
+                &mut scale,
+                imperial,
+                ui.available_width(),
+            );
+        })
+        .response
+        .on_hover_text(
+            "The scale the model's dimensions and notes are laid out for: views at it show \
+             them; views at other scales get the sheet's own. The same as Drawing settings › \
+             Drafting",
+        );
+        if changed {
+            let ed = &mut self.drawing.editor;
+            ed.doc.begin();
+            ed.doc
+                .set_draft_style(drift_core::DraftStyle { scale, ..style });
+            ed.commit("Annotation scale");
+        }
         theme::section(ui, "Title block");
         egui::ComboBox::from_id_salt("title_block")
             .icon(crate::theme::combo_icon)
@@ -2577,6 +2604,16 @@ impl DriftApp {
         {
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
+        // A double-click on a dimension that drives the model, seen through a view or as a
+        // sheet dimension measuring what one drives: its value, typed on the sheet (#426).
+        // (Where the button came up, as the canvas takes it.)
+        if !self.sheet_tool()
+            && self.double_clicked(&response)
+            && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
+                .or_else(|| response.interact_pointer_pos())
+        {
+            self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
+        }
         self.view_drop(ui, &response, rect, id);
         self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
 
@@ -2725,6 +2762,18 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(170.0);
                 self.sheet_note_menu(ui);
+            });
+        } else if !self.sheet_tool() && self.can_align_dimensions().0 {
+            // Several parallel dimensions picked: line them up, or space them evenly.
+            response.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                self.command_items(
+                    ui,
+                    &[
+                        Some(crate::commands::Command::AlignDimensions),
+                        Some(crate::commands::Command::SpaceDimensions),
+                    ],
+                );
             });
         }
     }

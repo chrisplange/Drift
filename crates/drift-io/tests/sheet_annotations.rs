@@ -841,3 +841,43 @@ proptest! {
         }
     }
 }
+
+/// Opening a drawing leaves its views' Dimensions and Notes switches and its labels as they
+/// were saved: reading its annotation scale is not a change of it (#426).
+#[test]
+fn opening_a_drawing_keeps_its_views_switches_and_labels() {
+    let mut doc = Document::new();
+    let a = doc.add_point(V(0.0, 0.0));
+    let b = doc.add_point(V(1000.0, 0.0));
+    let dim = doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a,
+            b,
+            value: 1000.0,
+        })
+        .unwrap();
+    doc.set_placement(dim, V(0.0, -8.0)).unwrap();
+    let mut style = doc.draft_style();
+    style.scale = 50.0;
+    doc.set_draft_style(style);
+    doc.set_placement(dim, V(0.0, -8.0)).unwrap();
+    let crop = Bounds {
+        min: V(-100.0, -100.0),
+        max: V(1100.0, 100.0),
+    };
+    // At the annotation scale, switched off by hand; at 1:1, left on (as views made before
+    // the switches followed the scale are).
+    let mut off = View::new("Plan", crop, 50.0);
+    off.dimensions = false;
+    off.notes = false;
+    let off = doc.add_view(off);
+    let on = doc.add_view(View::new("Full size", crop, 1.0));
+    let switches = |d: &Document, v| {
+        let x = d.view(v).unwrap();
+        (x.dimensions, x.notes)
+    };
+    let (back, _) = load(&save(&doc, &Metadata::default())).unwrap();
+    assert_eq!(switches(&back, off), (false, false));
+    assert_eq!(switches(&back, on), (true, true));
+    assert_eq!(back.placement(dim), Some(V(0.0, -8.0)));
+}

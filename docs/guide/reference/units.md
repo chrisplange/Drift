@@ -68,7 +68,7 @@ language.
 
 ## Sheet scales
 
-The drawing scale (**File → Drawing settings… → Drafting → Scale**), sheet views and
+The annotation scale (**File → Drawing settings… → Drafting → Annotation scale**), sheet views and
 underlays share one scale menu, with the drawing's own system listed first:
 
 | Group | Scales |
@@ -96,7 +96,7 @@ second unit, in brackets. Text heights are cap heights: 3.5 mm text has capitals
 high on paper.
 
 New text (the **Text** tool, a paste, the AI link and scripts) is the drafting text height
-at the drawing scale: 3.5 mm at 1:50 makes text 175 mm high in the model, which prints
+at the annotation scale: 3.5 mm at 1:50 makes text 175 mm high in the model, which prints
 3.5 mm high on a 1:50 sheet. The **Text** tool's **Height** is that paper height; change it
 there for the next texts, or click **Default** to follow the drawing again.
 

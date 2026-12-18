@@ -1006,45 +1006,85 @@ impl DriftApp {
                 );
                 view_action = chose.map(|a| (v.id, a));
                 typing |= self.views_section(ui, &sheet, &mut view);
-                // The model's notes and dimensions this view shows, onto the sheet.
+                // The model's notes and dimensions this view shows, onto the sheet. They
+                // are laid out for the annotation scale (#426): a view at another scale leaves
+                // them off and offers to bring them on, where they are in the model.
                 let count = self.view_annotation_count();
+                let drawing_scale = self.drawing.editor.doc.draft_style().scale;
+                let imperial = self.imperial();
+                let laid_out = drift_core::sheets::scale_label(drawing_scale, imperial);
+                let here = drift_core::sheets::scale_label(v.scale, imperial);
+                let off_scale = self.view_off_scale(v.id);
+                let crowds = self
+                    .drawing
+                    .editor
+                    .doc
+                    .view(v.id)
+                    .is_some_and(|view| view.annotated_off_scale(drawing_scale));
                 if count > 0 {
                     use drift_edit::sheet_annotations::ToSheet;
                     ui.add_space(12.0);
                     theme::caps_header(ui, "Model annotations");
-                    ui.label(
-                        egui::RichText::new(format!(
+                    let text = if off_scale {
+                        format!(
+                            "The model's notes and dimensions are laid out for the \
+                             annotation scale, {laid_out}; this view is {here}, so it leaves \
+                             its {count} off. Bring them onto the sheet to make them its own, \
+                             where they are in the model, to tidy for this view."
+                        )
+                    } else if crowds {
+                        format!(
+                            "This view shows {count} of the model's notes and dimensions, \
+                             laid out for the annotation scale, {laid_out}. At {here} they may \
+                             crowd or spread: on the sheet they become its own, where they are \
+                             in the model, to tidy for this view, and off the other views."
+                        )
+                    } else {
+                        format!(
                             "This view shows {count} of the model's notes and dimensions. On \
                              the sheet they become its own: placed for this sheet, and off \
                              the other views."
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                    ui.horizontal(|ui| {
+                        )
+                    };
+                    ui.label(egui::RichText::new(text).small().weak());
+                    if off_scale {
                         if ui
-                            .button("Move onto sheet")
+                            .button("Bring onto sheet")
                             .on_hover_text(
-                                "Each becomes this sheet's own, where it is on the paper, and \
-                                 leaves the model. A dimension that drives the geometry stays \
-                                 in the model and stops printing in this view. Right-click one \
-                                 in the view to move it alone",
-                            )
-                            .clicked()
-                        {
-                            bring = Some(ToSheet::Move);
-                        }
-                        if ui
-                            .button("Copy onto sheet")
-                            .on_hover_text(
-                                "Each gets a copy that is this sheet's own; the model keeps \
-                                 its own, which still prints in this view",
+                                "Each gets a copy that is this sheet's own, where it is in \
+                                 the model (text and arrows at their paper size); the model \
+                                 keeps its own",
                             )
                             .clicked()
                         {
                             bring = Some(ToSheet::Copy);
                         }
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Move onto sheet")
+                                .on_hover_text(
+                                    "Each becomes this sheet's own, where it is in the model, \
+                                     and leaves the model. A dimension that drives the \
+                                     geometry stays in the model and stops printing in this \
+                                     view. Right-click one in the view to move it alone",
+                                )
+                                .clicked()
+                            {
+                                bring = Some(ToSheet::Move);
+                            }
+                            if ui
+                                .button("Bring onto sheet")
+                                .on_hover_text(
+                                    "Each gets a copy that is this sheet's own; the model \
+                                     keeps its own, which still prints in this view",
+                                )
+                                .clicked()
+                            {
+                                bring = Some(ToSheet::Copy);
+                            }
+                        });
+                    }
                 }
             }
             SheetPick::Paper | SheetPick::Annotation => {

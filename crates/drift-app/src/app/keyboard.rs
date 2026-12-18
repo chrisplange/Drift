@@ -222,7 +222,8 @@ impl DriftApp {
         if pressed(Key::Escape) {
             // Esc starts click again to pick the next afresh.
             self.drawing.editor.pick_cycle.reset();
-            if self.drawing.adding_leader.take().is_some()
+            if self.drawing.why_held.take().is_some()
+                || self.drawing.adding_leader.take().is_some()
                 || self.drawing.align_edge.take().is_some()
                 || self.drawing.selected_leader.take().is_some()
                 || self.drawing.selected_constraint.take().is_some()
@@ -284,6 +285,19 @@ impl DriftApp {
             self.start_add_view(id);
             return;
         }
+        // A chain or baseline row of sheet dimensions: Enter ends it, B switches between
+        // chain and baseline, as in the model.
+        if self.tool.kind() == ToolKind::Dimension && self.tool.holds_viewport() {
+            if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter)) {
+                self.tool_input(Input::Finish);
+                return;
+            }
+            if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::B))
+                && self.tool_modal_key(drift_edit::tools::ToolKey::B)
+            {
+                return;
+            }
+        }
         // S, N and D: the tools that work on paper, by the keys they have in the model.
         for (id, tool) in [
             ("edit.select", ToolKind::Select),
@@ -302,7 +316,8 @@ impl DriftApp {
             if self.cancel_sheet_annotation_drag() {
                 // (A note or label being dragged went back to where it was.)
             } else if self.sheet_tool() {
-                if self.tool.is_busy() {
+                // (A Dimension tool's chain or baseline row is ended, and the tool kept.)
+                if self.tool.holds_viewport() {
                     self.tool_cancel();
                 } else {
                     self.set_tool(ToolKind::Select);

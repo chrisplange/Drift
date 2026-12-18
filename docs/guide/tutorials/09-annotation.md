@@ -159,7 +159,8 @@ in. See
 ## Annotations at print size
 
 On the canvas, dimensions, notes, leaders and section and elevation marks show at the size
-they print at for the drawing's scale (**File → Drawing settings… → Drafting → Scale**). They
+they print at for the annotation scale (**File → Drawing settings… → Drafting → Annotation
+scale**). They
 zoom with the drawing, so the canvas shows what a sheet view at that scale prints: at 1:50,
 3.5 mm text stands 175 mm high in the model. Dashed, hidden, centre and phantom lines show
 their printed dash lengths too (never shorter than the usual dashes on screen).
@@ -176,9 +177,9 @@ neither the drawing nor what prints.
 
 ![The same view with Annotations at print size off: the dimensions one size on screen](../images/annotation-fixed-size.png)
 
-Set the drawing's scale to the scale you'll print it at. When it doesn't suit the drawing (a
+Set the annotation scale to the scale you'll print at. When it doesn't suit the drawing (a
 building plan left at 1:1, say), its annotations are too small to read with the whole
-drawing in view, and a hint at the foot of the canvas offers **Set drawing scale…**.
+drawing in view, and a hint at the foot of the canvas offers **Set annotation scale…**.
 
 ## The drafting style
 
@@ -205,7 +206,7 @@ sheet's scale. A label you place keeps its distance from what it measures on pap
 10 mm off its line sits 10 mm off it on a 1:20 detail, a 1:100 plan and a 2:1 enlargement
 alike.
 
-**Scale** is the drawing's scale, picked from the same list as a view's (see
+**Annotation scale** is the scale the model's dimensions and notes are laid out for, picked from the same list as a view's (see
 [Sheet scales](../reference/units.md#sheet-scales)) or typed under **Custom**. The canvas shows
 annotations at print size for it, new text and drafting hatches are sized by it, and a new
 sheet's view starts at it when the drawing fits.

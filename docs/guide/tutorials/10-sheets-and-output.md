@@ -27,8 +27,8 @@ only one). What you see in the sheet preview is exactly what prints.
 
 Drift makes sheet **A-101**, A3 landscape, with the **Modern** title block, empty: the
 sheet is shown, with its settings in the **Inspector**. **Add a view of the whole drawing**
-makes a view, **View 1**, and places it to fill the drawing area, at the drawing's scale
-(**Drawing settings → Drafting → Scale**) if the drawing, dimensions included, clears the
+makes a view, **View 1**, and places it to fill the drawing area, at the annotation scale
+(**Drawing settings → Drafting → Annotation scale**) if the drawing, dimensions included, clears the
 title block at it, and otherwise at the largest standard scale at which it does. (Views also go on
 from the **Views** list, or with **V**: see below.) The next sheet you make is **A-102**,
 and so on.
@@ -201,7 +201,7 @@ from sheet** and **Delete view…**. Below are two sections.
 - **Name:** its name, as the canvas and the marks show it.
 - **Scale:** choose from the menu, or type one under **Custom** at its foot (`1:75`,
   `5" = 1'-0"`, `2:1`) and press Enter. The crop stays as it is in the model, so the frame
-  grows or shrinks on every sheet the view is on. The menu is the one the drawing scale
+  grows or shrinks on every sheet the view is on. The menu is the one the annotation scale
   uses: metric scales from 10:1 to 1:10000, architectural scales from 2" = 1" and full size
   (1" = 1") through 6" = 1'-0" down to 1/32" = 1'-0", and engineering scales (1" = 10' to
   1" = 200'), with your drawing's units first. See
@@ -248,8 +248,9 @@ stays in the drawing, in the **Views** list, to place again. A sheet can be empt
 
 ### Notes and dimensions on the sheet
 
-Notes and dimensions drawn in the model show in every view of it, at the model's one size.
-For a sheet that needs its own, at its own scale, put them on the sheet itself, as in
+Notes and dimensions drawn in the model are laid out for the annotation scale (see
+[The annotation scale on sheets](#the-annotation-scale-on-sheets)). For a sheet that needs
+its own, at its own scale, put them on the sheet itself, as in
 AutoCAD's paper space or a Vectorworks viewport's annotations. With a sheet's tab open, the
 rail has **Note** (N) and **Dimension** (D) beside **Select** (S). Esc gives up a pick in
 progress, then puts the tool down.
@@ -258,7 +259,11 @@ progress, then puts the tool down.
   point and a line), then click where the dimension goes, inside the view's frame or out
   of it. It measures the model through that view and reads the model's true size whatever
   the view's scale: 4200 at 1:50 and at 1:20 alike. Its text and arrows are their paper
-  size, so a 1:100 plan and a 5:1 detail both read at 3.5 mm.
+  size, so a 1:100 plan and a 5:1 detail both read at 3.5 mm. In the tool's **Chain** or
+  **Baseline** mode a row goes on as it does in the model: after the first dimension, each
+  click on the next point or line adds the next one, through the same view and on one
+  line, until Esc, Enter or a right-click (B switches between chain and baseline). Each
+  one is its own undo step, and with **Overall** on, the row ends with its overall.
 - **Note:** click the paper for a note there. Click geometry inside a view first for a
   leader tied to it, then where the text goes; Shift+click more geometry for more leaders.
   Alt+click inside a view starts a leader at that spot of the model, on geometry or not.
@@ -269,13 +274,24 @@ on another sheet that shows the same view. It prints with the sheet and is in it
 SVG. DWG and DXF export the model, so they don't have it.
 
 A sheet dimension is a reference: it reports the size and never holds it, so it can't
-over-define the sketch and never moves anything. A dimension's two ends and a leader's tip
+over-define the sketch and never moves anything on its own. When the model has a dimension
+that drives the same size (one it was brought from, say), double-click the sheet's to type
+a new value: that sets the model's, as SolidWorks does with a drawing's model dimensions. A
+sheet dimension with nothing driving it in the model says so in the status bar.
+
+Double-clicking a driving dimension of the model's where a view shows it does the same.
+
+A dimension's two ends and a leader's tip
 follow the model: change the geometry, move the view on the sheet, pan its crop or change
 its scale, and they go along. A note's text stays where you put it on the paper.
 
 With **Select**, click one to pick it. Drag a note's text or a dimension's label to move
 it (Esc during the drag puts it back); double-click a note to type in it; Delete deletes
-it. The Inspector has a note's text,
+it. A dimension's label dragged near another parallel dimension's line snaps level with it,
+and a dashed guide shows which (hold Ctrl to place it freely). Shift+click several parallel
+dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
+dimensions evenly** (three or more, between the outermost two); they line up on the paper,
+from one view or several. The Inspector has a note's text,
 height, alignment, frame, bold and italic, mask and leader end, and a dimension's prefix,
 suffix, the line below, text in place of the value, text height and arrows. Each change is
 one undo step.
@@ -302,25 +318,53 @@ A drawing annotated in the model can hand those notes and dimensions to a sheet,
 sheet gets its own, placed for its scale.
 
 - Right-click a note or dimension where a view shows it and choose **Move this note onto
-  the sheet** (or **dimension**), or **Copy**. It becomes the sheet's own, tied to the same
-  geometry through that view, in the same place on the paper, with its text, leaders, style,
+  the sheet** (or **dimension**), or **Bring**. It becomes the sheet's own, tied to the same
+  geometry through that view, where it is in the model, with its text, leaders, style,
   prefix, suffix and tolerance.
-- For everything a view shows at once, pick the view and use **Move onto sheet** or **Copy
+- For everything a view shows at once, pick the view and use **Move onto sheet** or **Bring
   onto sheet** under **Model annotations** in the Inspector (or in the view's right-click
-  menu). The number beside them is how many notes and dimensions the view shows.
+  menu). The number beside them is how many notes and dimensions the view shows. A view at
+  a scale other than the annotation scale, which leaves them off, offers only **Bring**.
 
-**Copy** leaves the model as it is, so the view still prints the model's own beside the
+**Bring** leaves the model as it is, so the view still prints the model's own beside the
 sheet's copy: use it when the model's annotation should stay on other sheets, then hide the
 model's in this view with its **In views** setting. **Move** takes a note or a reference
 dimension out of the model. A dimension that drives the geometry is not taken out, since
 that would let the geometry change: it stays in the model, still holding its size and still
 on the canvas, and stops printing in that view. The status bar says how many stayed.
 
-The page looks the same after a move. Each move or copy, of one or of a whole view's, is one
+A dimension's label and a note's text keep their place in the model, seen through the view,
+as SolidWorks brings a model's dimensions into a drawing; their text and arrows keep their
+paper size. In a view at the annotation scale the page looks the same after a move; at
+another scale, tidy them for that view. Each move or copy, of one or of a whole view's, is one
 undo step. Marks, callouts, ordinates and a wall's thickness dimension stay in the model.
 A dimension's extension-line starts set by hand don't come along, a dimension linked to an
 expression loses its Σ, and a reference dimension loses its brackets (on a sheet every
 dimension is a reference).
+
+### The annotation scale on sheets
+
+The model is always full size. Its dimensions and notes are laid out for one scale, the
+**annotation scale** (**Drawing settings → Drafting → Annotation scale**, a sheet's
+Inspector, under its paper, and the status bar: **Annotations 1:50**, say; click it to
+change it). The canvas
+shows them at the size they print at that scale.
+
+- **A view at the annotation scale** shows the model's dimensions and notes, as the canvas
+  does: they print where you put them.
+- **A view at another scale** starts with its **Dimensions** and **Notes** off, since what
+  is laid out for 1:50 crowds at 1:100 and spreads at 1:20. Pick it on a sheet and the
+  Inspector's **Model annotations** offers **Bring onto sheet**: each becomes the sheet's
+  own copy, where it is in the model, to tidy for that sheet. The model keeps its own.
+- Turn a view's **Dimensions** or **Notes** on at another scale and they show, laid out for
+  the annotation scale; the Inspector says they may crowd or spread there.
+
+Change a view's scale (in the Inspector, with **Fit scale to frame**, or by Add view
+fitting it to the paper), or change the annotation scale, and its **Dimensions** and
+**Notes** follow: on at the annotation scale, off at any other, while they are as a new view's
+would be (on at the annotation scale, off elsewhere). Once you set either otherwise by hand,
+both stay as you set them. Detail views start with them off too. Opening a drawing leaves
+every view's switches as they were saved.
 
 ### Drawings from before views
 
@@ -357,7 +401,7 @@ palette (**Export model as SVG…**).
 - **Left out**, as on a sheet: points, construction geometry, and hidden layers and layers
   that don't print.
 - **Dimensions and notes**, ticked to start with, includes them. They're sized for the
-  drawing scale, as in DXF. Clear it for clean outlines.
+  annotation scale, as in DXF. Clear it for clean outlines.
 - Fills and hatches go out as filled paths and hatch lines.
 - The page's bottom-left corner is the drawing's bottom-left, less the 5 mm margin, so
   exports of different shapes don't share an origin.

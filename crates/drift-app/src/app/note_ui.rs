@@ -901,8 +901,8 @@ impl DriftApp {
         rect: egui::Rect,
         layouts: &[crate::sheet_notes::SheetLayout],
     ) {
-        let Some(NoteTarget::Sheet(sheet, id)) = self.drawing.note_edit.as_ref().map(|e| e.target)
-        else {
+        let target = self.drawing.note_edit.as_ref().map(|e| e.target);
+        let Some(NoteTarget::Sheet(sheet, id)) = target else {
             return;
         };
         let text = layouts

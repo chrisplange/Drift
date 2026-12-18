@@ -52,7 +52,7 @@ impl DriftApp {
         }
         ui.add_space(4.0);
         let imperial = self.imperial();
-        theme::row(ui, "Scale", |ui| {
+        theme::row(ui, "Annotation scale", |ui| {
             crate::app::scale_menu::scale_menu(
                 ui,
                 "drawing_scale",
@@ -63,8 +63,10 @@ impl DriftApp {
         })
         .response
         .on_hover_text(
-            "The drawing scale: dimensions and notes show at their printed size for it, and \
-             new text, drafting hatches and new views follow it",
+            "The annotation scale: the model is always full size, and its dimensions and notes \
+             are laid out for this scale. They show at their printed size for it, views at it \
+             show them on sheets (views at other scales get the sheet's own), and new text, \
+             drafting hatches and new views follow it",
         );
         let unit = self.drawing.editor.doc.units().text_size_unit();
         theme::row(ui, "Text height", |ui| {

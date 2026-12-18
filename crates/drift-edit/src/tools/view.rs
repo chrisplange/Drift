@@ -36,7 +36,8 @@ impl ViewTool {
         if crop.size().min_element() <= 0.0 {
             return;
         }
-        let view = View::new(next_view_name(&ed.doc), crop, new_view_scale(&ed.doc));
+        let view = View::new(next_view_name(&ed.doc), crop, new_view_scale(&ed.doc))
+            .annotated_for(ed.doc.draft_style().scale);
         ed.doc.begin();
         let id = ed.doc.add_view(view);
         ed.commit("View");

@@ -1038,7 +1038,7 @@ impl DriftApp {
             ),
             (
                 self.print_annotations,
-                "Annotations at print size for the drawing scale",
+                "Annotations at print size for the annotation scale",
                 "Annotations at a fixed size on screen",
             ),
             (

@@ -824,13 +824,22 @@ impl SelectTool {
         if !grab.ids.is_empty() && !grab.typed_offset() {
             grab.apply(offset, ed);
             ed.region_motion = None;
+            // Held where it began by its relations (a solve that met them with nothing moved,
+            // no frame refused): nothing to keep, and the app says what holds it (#513).
+            if !ed.drag_stopped_in_move() && self.note_stuck(&grab, ed) {
+                ed.out.notice = Some("That can't move (it's held by its relations)".into());
+                ed.doc.rollback();
+                ed.sync();
+                return;
+            }
             if ed.drag_stopped_in_move() {
                 if grab.applied == DVec2::ZERO {
                     // Back where it began, or stopped from its first frame: nothing moved.
-                    ed.doc.rollback();
                     if offset != DVec2::ZERO {
                         ed.out.notice = Some("That can't move (it's held by its relations)".into());
+                        self.note_stuck(&grab, ed);
                     }
+                    ed.doc.rollback();
                     ed.sync();
                     return;
                 }
@@ -901,6 +910,18 @@ impl SelectTool {
             .and_then(|m| m.point)
             .filter(|_| grab.typed_distance().is_none());
         ed.region_motion = None;
+        // Dropped where it began, held there by its relations, and joining nothing: nothing to
+        // keep, and the app says what holds it (#513). (A drop that joins another point, or
+        // keeps to a midpoint or a curve, is an edit of its own.)
+        let joins = point.is_some()
+            && (p.merge_point().is_some_and(|into| Some(into) != point)
+                || p.midpoint_of().is_some()
+                || p.on_curve().is_some());
+        if !joins && self.note_stuck(&grab, ed) {
+            ed.doc.rollback();
+            ed.sync();
+            return;
+        }
         if point.is_none() && grab.applied == DVec2::ZERO {
             // Not moved after all: nothing to keep (not even a join let go).
             ed.doc.rollback();
@@ -954,6 +975,36 @@ impl SelectTool {
             }
         }
         ed.commit("Move");
+    }
+
+    /// A move that ends with none of what it moves moved, though the pointer went somewhere,
+    /// and nothing riding along with it (copies, openings, text, notes): left for the app to
+    /// explain what holds it (#513), and true, so the move is let go of rather than kept as an
+    /// undo step that changes nothing. (Before any rollback: where things were when the move
+    /// began is [`Rest`]'s.)
+    fn note_stuck(&self, grab: &Grab, ed: &mut Editor) -> bool {
+        let direction = grab.offset();
+        if grab.ids.is_empty()
+            || grab.points.is_empty()
+            || direction.length() <= 1e-9
+            || !grab.instances.is_empty()
+            || !grab.slides.is_empty()
+            || !grab.riders.is_empty()
+        {
+            return false;
+        }
+        let Some(rest) = &self.rest else {
+            return false;
+        };
+        if grab.points.iter().any(|p| rest.point_moved(&ed.doc, *p)) {
+            return false;
+        }
+        ed.out.stuck = Some(crate::editor::Stuck {
+            ids: grab.ids.clone(),
+            points: grab.points.iter().copied().collect(),
+            direction,
+        });
+        true
     }
 
     pub(super) fn cancel_grab(&mut self, ed: &mut Editor) -> bool {

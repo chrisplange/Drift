@@ -232,6 +232,9 @@ struct DimensionEdit {
     /// opened to edit it, not when it opens just placed (where it would cover the next pick
     /// of a chain).
     extras: bool,
+    /// Where it is opened on a sheet (screen), for a driving dimension edited there (#426);
+    /// `None` on the canvas, where it sits on the dimension's label.
+    at: Option<egui::Pos2>,
 }
 
 /// Numbers being typed into the active drawing tool.
@@ -343,6 +346,8 @@ struct Drawing {
         std::collections::BTreeSet<drift_core::EntityId>,
     )>,
     hovered_constraint: Option<ConstraintId>,
+    /// "Why won't this move?" (#513): what holds the geometry asked about, while shown.
+    why_held: Option<crate::app::why_ui::WhyHeld>,
     /// A dimension label being dragged, and the grab offset from the label (world units).
     label_drag: Option<(ConstraintId, DVec2)>,
     /// The start of a dimension's extension line being dragged: the dimension and its end.
@@ -524,6 +529,9 @@ struct CanvasView {
     field_edit: Option<app::sheet_fields::FieldEdit>,
     /// A sheet annotation being dragged.
     sheet_anno_drag: Option<app::sheet_annot_ui::AnnoDrag>,
+    /// A sheet dimension's dragged label snapped level with another's: a guide between
+    /// them (paper mm).
+    sheet_dim_guide: Option<[DVec2; 2]>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -552,8 +560,15 @@ struct CanvasView {
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
+    /// The last primary click not yet paired into a double-click: when (egui's time) and
+    /// where. See [`DriftApp::pair_clicks`].
+    last_click: Option<(f64, egui::Pos2)>,
+    /// Whether this frame's primary click is the second of a pair: a double-click, counted
+    /// as Windows does (two quick clicks, then counting starts again), where egui calls a
+    /// third quick click a triple-click and every quick click after it another.
+    paired_double: bool,
     /// The model's note or dimension a right-click on the sheet landed on, and the viewport
-    /// it is seen through: what the menu's Move and Copy onto sheet act on.
+    /// it is seen through: what the menu's Move and Bring onto sheet act on.
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -612,6 +627,7 @@ impl Default for CanvasView {
             field_hover: None,
             field_edit: None,
             sheet_anno_drag: None,
+            sheet_dim_guide: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,
@@ -625,6 +641,8 @@ impl Default for CanvasView {
             focus_sheet_note: false,
             sheet_note_typing: None,
             sheet_note_placed: None,
+            last_click: None,
+            paired_double: false,
             sheet_model_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
@@ -1326,7 +1344,15 @@ impl eframe::App for DriftApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        sync_double_click(&ctx, self.tool.kind());
+        // On a sheet with no sheet tool in hand, clicks pick: the select tool's double-click
+        // time, whatever tool the model was left with (#426).
+        let clicking = if self.drawing.view.sheet_preview && !self.sheet_tool() {
+            ToolKind::Select
+        } else {
+            self.tool.kind()
+        };
+        sync_double_click(&ctx, clicking);
+        self.pair_clicks(&ctx);
         if std::mem::take(&mut self.maximize) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
@@ -1366,6 +1392,7 @@ impl eframe::App for DriftApp {
         if let Some(notice) = self.drawing.editor.out.notice.take() {
             self.set_status(notice, true, now);
         }
+        self.update_why_held();
         // (The notice said what edits did to fills; only the assistant lists them.)
         self.drawing.editor.out.fill_changes.clear();
         // Far-off geometry from an edit (an import lists it in its report instead).
@@ -1572,6 +1599,45 @@ impl eframe::App for DriftApp {
 }
 
 impl DriftApp {
+    /// Count this frame's primary click into pairs (see `CanvasView::paired_double`): the
+    /// second of two clicks within the double-click time and a few points of each other is
+    /// a double-click, and the next click starts a new pair.
+    fn pair_clicks(&mut self, ctx: &egui::Context) {
+        let (clicked, time, at) = ctx.input(|i| {
+            (
+                i.pointer.button_clicked(PointerButton::Primary),
+                i.time,
+                i.pointer.interact_pos(),
+            )
+        });
+        let (delay, reach) = ctx.options(|o| {
+            (
+                o.input_options.max_double_click_delay,
+                o.input_options.max_click_dist,
+            )
+        });
+        let view = &mut self.drawing.view;
+        view.paired_double = false;
+        if !clicked {
+            return;
+        }
+        let Some(at) = at else {
+            return;
+        };
+        match view.last_click.take() {
+            Some((t, p)) if time - t <= delay && p.distance(at) <= reach.max(6.0) => {
+                view.paired_double = true;
+            }
+            _ => view.last_click = Some((time, at)),
+        }
+    }
+
+    /// Whether `response` was double-clicked this frame, counting clicks in pairs (see
+    /// `CanvasView::paired_double`).
+    pub(crate) fn double_clicked(&self, response: &egui::Response) -> bool {
+        self.drawing.view.paired_double && response.clicked_by(PointerButton::Primary)
+    }
+
     /// Preferences → Interface → Animate solves, as saved with the app's settings.
     fn load_motion_pref(&mut self, storage: &dyn eframe::Storage) {
         if let Some(on) = storage.get_string(KEY_ANIMATE_SOLVES) {

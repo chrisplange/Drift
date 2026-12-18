@@ -90,19 +90,16 @@ impl DriftApp {
         let fallback = self.fit_bounds().size().max_element().max(1.0);
         let crop = mark_crop(&a, self.drawing.editor.bounds(), fallback)?;
         // At the drawing scale when it fits, so the view prints what the canvas shows.
-        let scale = drift_core::sheets::new_view_scale(
-            crop.size(),
-            ROOM,
-            self.imperial(),
-            self.drawing.editor.doc.draft_style().scale,
-        );
+        let drawing_scale = self.drawing.editor.doc.draft_style().scale;
+        let scale =
+            drift_core::sheets::new_view_scale(crop.size(), ROOM, self.imperial(), drawing_scale);
         let mut linked = a.clone();
         self.drawing.editor.doc.begin();
         let view = self
             .drawing
             .editor
             .doc
-            .add_view(View::new(mark_view_name(&a), crop, scale));
+            .add_view(View::new(mark_view_name(&a), crop, scale).annotated_for(drawing_scale));
         linked.set_view(Some(view));
         let _ = self.drawing.editor.doc.set_annotation(id, linked);
         self.drawing.editor.commit("Make view");

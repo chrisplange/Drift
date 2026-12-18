@@ -2156,6 +2156,31 @@ impl DriftApp {
         theme::bar_divider(ui);
     }
 
+    /// The annotation scale (#426), on the model and on sheets: the canvas shows dimensions and notes at
+    /// their printed size for it, and views at it show them on sheets. A click opens Drawing
+    /// settings, where it is set.
+    fn annotation_scale_readout(&mut self, ui: &mut egui::Ui) {
+        let scale = self.drawing.editor.doc.draft_style().scale;
+        let text = format!(
+            "Annotations {}",
+            drift_core::sheets::scale_label(scale, self.imperial())
+        );
+        theme::bar_divider(ui);
+        if theme::bar_caption(ui, &text)
+            .interact(egui::Sense::click())
+            .on_hover_text(
+                "The annotation scale: the model is full size, and its dimensions and notes \
+                 are laid out for this scale, shown at the size they print at it. Views at \
+                 this scale show them on sheets; views at other scales get the sheet's own. \
+                 Click to change it (Drawing settings › Drafting)",
+            )
+            .clicked()
+        {
+            self.show_drawing_settings = true;
+        }
+        theme::bar_divider(ui);
+    }
+
     /// The status bar's zoom: out, the percentage (which opens the zoom menu) and in. Laid
     /// out from the right.
     fn zoom_control(&mut self, ui: &mut egui::Ui) {
@@ -2274,6 +2299,7 @@ impl DriftApp {
                     ui.spacing_mut().interact_size.y = 22.0;
                     self.zoom_control(ui);
                     self.sheet_readout(ui);
+                    self.annotation_scale_readout(ui);
                     #[cfg(not(target_arch = "wasm32"))]
                     self.link_pill(ui);
                     if !self.drawing.editor.doc.is_empty() {

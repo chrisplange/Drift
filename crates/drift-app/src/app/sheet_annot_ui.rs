@@ -147,18 +147,41 @@ impl DriftApp {
     /// How many of the model's notes and dimensions the picked view shows: what **Move** and
     /// **Copy onto sheet** would bring.
     pub(crate) fn view_annotation_count(&self) -> usize {
-        self.picked_port().map_or(0, |(_, port)| {
-            self.drawing.editor.view_shows(port.view).len()
+        self.picked_port()
+            .map_or(0, |(_, port)| self.view_bringable(port.view).len())
+    }
+
+    /// Whether `view` leaves the model's notes and dimensions off because it is at a scale
+    /// other than the annotation scale, which they are laid out for (#426): both its switches off,
+    /// at another scale.
+    pub(crate) fn view_off_scale(&self, view: drift_core::ViewId) -> bool {
+        let doc = &self.drawing.editor.doc;
+        doc.view(view).is_some_and(|v| {
+            !v.dimensions
+                && !v.notes
+                && !drift_core::sheets::same_scale(v.scale, doc.draft_style().scale)
         })
     }
 
-    /// Bring onto the sheet everything of the model's that the picked view shows: each note
-    /// and dimension becomes the sheet's own, where it is on the paper. One undo step.
+    /// What Move and Copy onto sheet bring from `view`: the model's notes and dimensions it
+    /// shows, or, for a view that leaves them off at another scale ([`Self::view_off_scale`]),
+    /// those it would show.
+    fn view_bringable(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
+        if self.view_off_scale(view) {
+            self.drawing.editor.view_could_show(view)
+        } else {
+            self.drawing.editor.view_shows(view)
+        }
+    }
+
+    /// Bring onto the sheet everything of the model's that the picked view shows (or, at
+    /// another scale than the annotation scale, would show): each note and dimension becomes the
+    /// sheet's own, where it is in the model. One undo step.
     pub(crate) fn bring_view_annotations(&mut self, how: ToSheet) {
         let Some((sheet, port)) = self.picked_port() else {
             return;
         };
-        let items = self.drawing.editor.view_shows(port.view);
+        let items = self.view_bringable(port.view);
         self.bring_onto_sheet(sheet, port, &items, how);
     }
 
@@ -207,6 +230,52 @@ impl DriftApp {
             });
     }
 
+    /// A double-click at `pos` on the sheet: on a sheet dimension that measures what a model
+    /// dimension drives, or on a driving dimension of the model's seen through a view, that
+    /// dimension's value, typed there (#426). Returns true if one opened, or a sheet
+    /// dimension that only measures was double-clicked (and the status bar says so).
+    pub(crate) fn sheet_double_click(
+        &mut self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        layouts: &[SheetLayout],
+        pos: egui::Pos2,
+    ) -> bool {
+        if let Some(hit) = Self::sheet_annotation_at(layouts, pos) {
+            let Some(SheetAnnotation::Dimension { measure, .. }) = sheet.annotations.get(&hit)
+            else {
+                // (A note's double-click is its text, typed: see the pick above.)
+                return false;
+            };
+            match self.drawing.editor.doc.driving_dimension_measuring(measure) {
+                // (Its value only: the text round it is the sheet dimension's own, in the
+                // Inspector, not the model's.)
+                Some(c) => self.open_dimension_edit_at(c, pos, false),
+                None => {
+                    self.status_next = Some(
+                        "This sheet dimension only measures: the model has no dimension \
+                         driving it, so change the geometry or add one there"
+                            .to_owned(),
+                    );
+                }
+            }
+            return true;
+        }
+        let doc = &self.drawing.editor.doc;
+        let map = self.paper_map(rect);
+        let Some(drift_core::AnnotationRef::Dimension(c)) =
+            sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
+                let shown = self.drawing.editor.view_shows(view.id);
+                sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
+            })
+        else {
+            return false;
+        };
+        self.open_dimension_edit_at(c, pos, true);
+        true
+    }
+
     /// The sheet's right-click menu entries for the model's annotations: the one under the
     /// pointer, and the picked view's.
     pub(crate) fn bring_menu(&mut self, ui: &mut egui::Ui) {
@@ -216,7 +285,7 @@ impl DriftApp {
                 drift_core::AnnotationRef::Dimension(_) => "dimension",
                 drift_core::AnnotationRef::Annotation(_) => "note",
             };
-            for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Copy")] {
+            for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Bring")] {
                 if ui
                     .button(format!("{verb} this {what} onto the sheet"))
                     .clicked()
@@ -227,7 +296,17 @@ impl DriftApp {
             ui.separator();
         }
         let count = self.view_annotation_count();
-        for (how, verb) in [(ToSheet::Move, "Move"), (ToSheet::Copy, "Copy")] {
+        // A view that leaves the model's annotations off at another scale only brings copies:
+        // a move would take them off the views that do show them (#426).
+        let off_scale = self
+            .picked_port()
+            .is_some_and(|(_, port)| self.view_off_scale(port.view));
+        let ways: &[(ToSheet, &str)] = if off_scale {
+            &[(ToSheet::Copy, "Bring")]
+        } else {
+            &[(ToSheet::Move, "Move"), (ToSheet::Copy, "Bring")]
+        };
+        for &(how, verb) in ways {
             if ui
                 .add_enabled(
                     count > 0,
@@ -275,7 +354,10 @@ impl DriftApp {
     }
 
     /// The annotation of `layouts` under `pos`: the topmost (drawn last).
-    fn sheet_annotation_at(layouts: &[SheetLayout], pos: egui::Pos2) -> Option<SheetAnnotationId> {
+    pub(crate) fn sheet_annotation_at(
+        layouts: &[SheetLayout],
+        pos: egui::Pos2,
+    ) -> Option<SheetAnnotationId> {
         layouts.iter().rev().find(|l| l.hit(pos)).map(|l| l.id)
     }
 
@@ -416,7 +498,7 @@ impl DriftApp {
                             .map(|k| (hit, k));
                     self.show_panel(crate::dock::Panel::Inspector);
                     // A double-click on a note: its text, typed on the sheet.
-                    if response.double_clicked_by(PointerButton::Primary)
+                    if self.double_clicked(response)
                         && matches!(
                             self.drawing.editor.doc.sheet_annotation(id, hit),
                             Some(SheetAnnotation::Note { .. })
@@ -622,7 +704,11 @@ impl DriftApp {
         }
         self.paint_sheet_leaders(painter, rect, layouts, dark);
         self.paint_sheet_grab(painter, rect, dark);
-        self.sheet_note_editor(&painter.ctx().clone(), painter, rect, layouts);
+        let ctx = painter.ctx().clone();
+        self.sheet_note_editor(&ctx, painter, rect, layouts);
+        // A driving dimension's value, opened on the sheet (#426).
+        let now = ctx.input(|i| i.time);
+        self.dimension_editor(&ctx, &[], now);
         if !self.sheet_tool() {
             return;
         }

@@ -856,6 +856,15 @@ fn a_models_dimension_is_moved_onto_the_sheet_from_its_right_click_menu() {
         return;
     };
     let (dim, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    // Laid out for the view's own scale, 1:10 (#426), its label 10 mm of paper off there.
+    let style = p.ed.doc.draft_style();
+    p.ed.doc.begin();
+    p.ed.doc.set_draft_style(drift_core::DraftStyle {
+        scale: 10.0,
+        ..style
+    });
+    p.ed.doc.set_placement(dim, V(0.0, -10.0)).unwrap();
+    p.ed.commit("Annotation scale");
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     h.run();
     h.run();
@@ -1390,6 +1399,408 @@ fn a_sheet_dimension_stops_at_its_views_border_with_a_break_mark() {
     assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, dim)));
     click_paper(&mut h, V(60.0, 40.0));
     save_png("drift_ui_sheet_dim_cut.png", &mut h);
+}
+
+// ----- The annotation scale on sheets (#426) ---------------------------------------------
+
+fn double_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+    // (The two clicks land three of the harness's quarter-second frames apart here.)
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    h.hover_at(at);
+    h.run();
+    // (The harness's frames are a quarter of a second apart: leave longer than that since
+    // any click before.)
+    for _ in 0..4 {
+        h.step();
+    }
+    for _ in 0..2 {
+        button(h, at, true);
+        h.step();
+        button(h, at, false);
+        h.step();
+    }
+    h.run();
+}
+
+/// The plan's line, as long as it is now.
+fn line_length(h: &Harness<'_, DriftApp>, p: &Plan) -> f64 {
+    let doc = &h.state().drawing.editor.doc;
+    doc.point(p.a).unwrap().distance(doc.point(p.b).unwrap())
+}
+
+/// The plan's view with its Dimensions and Notes switches set to `on`.
+fn view_switches(h: &mut Harness<'_, DriftApp>, p: &Plan, on: bool) {
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut v = ed.doc.view(p.view).unwrap().clone();
+    v.dimensions = on;
+    v.notes = on;
+    ed.doc.begin();
+    ed.doc.set_view(p.view, v);
+    ed.commit("View");
+    h.run();
+    h.run();
+}
+
+/// Type `value` over a dimension's open value and press Enter.
+fn type_value(h: &mut Harness<'_, DriftApp>, value: &str) {
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    type_text(h, value);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+}
+
+#[test]
+fn a_driving_dimension_seen_through_a_view_is_set_from_the_sheet() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    // A double-click on the model's dimension where the view shows it: its value opens on
+    // the sheet.
+    let at = on_paper(&h, V(165.0, 140.0));
+    double_click(&mut h, at);
+    assert_eq!(
+        h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+        Some(dim),
+        "its value to type"
+    );
+    let before = depth(&h);
+    type_value(&mut h, "1200");
+    assert!(
+        (line_length(&h, &p) - 1200.0).abs() < 1e-6,
+        "it drives the model"
+    );
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    assert!(h.state().drawing.dimension_edit.is_none());
+    save_png("drift_ui_sheet_driving_dim.png", &mut h);
+}
+
+#[test]
+fn a_sheet_dimension_brought_from_a_driving_one_sets_the_model() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    // Copied onto the sheet, and the view's own switched off: only the sheet's shows.
+    let port = drift_edit::sheet_annotations::SheetPort::of(
+        h.state().drawing.editor.doc.sheet(p.sheet).unwrap(),
+        0,
+    )
+    .unwrap();
+    h.state_mut()
+        .drawing
+        .editor
+        .bring_to_sheet(
+            p.sheet,
+            port,
+            &[drift_core::AnnotationRef::Dimension(dim)],
+            drift_edit::sheet_annotations::ToSheet::Copy,
+        )
+        .unwrap();
+    view_switches(&mut h, &p, false);
+    let made = annotations(&h, p.sheet);
+    assert_eq!(made.len(), 1);
+    let at = text_of(&h, p.sheet, made[0].0);
+    double_click(&mut h, at);
+    assert_eq!(
+        h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+        Some(dim),
+        "the model's dimension it measures"
+    );
+    type_value(&mut h, "800");
+    assert!((line_length(&h, &p) - 800.0).abs() < 1e-6);
+    // With the model's dimension gone, the sheet's only measures: the status bar says so.
+    h.state_mut().undo();
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_constraint(dim);
+    ed.commit("Delete");
+    h.run();
+    h.run();
+    double_click(&mut h, at);
+    assert!(h.state().drawing.dimension_edit.is_none());
+    assert!((line_length(&h, &p) - 1000.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_view_at_another_scale_offers_to_bring_the_models_annotations_onto_the_sheet() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (_, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    // The view is 1:10 and the annotation scale 1:1: a new view there leaves them off.
+    view_switches(&mut h, &p, false);
+    h.state_mut().drawing.view.sheet_pick = SheetPick::View;
+    h.run();
+    h.run();
+    assert_eq!(
+        h.state().view_annotation_count(),
+        2,
+        "the dimension and the note"
+    );
+    assert!(h.query_by_label("Move onto sheet").is_none());
+    let before = depth(&h);
+    h.get_by_label("Bring onto sheet").click();
+    h.run();
+    h.run();
+    assert_eq!(annotations(&h, p.sheet).len(), 2);
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    // A copy: the model keeps its own.
+    assert!(h.state().drawing.editor.doc.annotation(note).is_some());
+    save_png("drift_ui_sheet_bring_off_scale.png", &mut h);
+}
+
+#[test]
+fn the_annotation_scale_is_in_the_status_bar_and_the_sheets_inspector() {
+    let Some((mut h, _)) = on_sheet() else {
+        return;
+    };
+    // On a sheet: the status bar and the sheet's own settings both have it.
+    h.state_mut().drawing.view.sheet_pick = SheetPick::Paper;
+    h.run();
+    h.run();
+    assert!(
+        h.query_by_label("Annotations 1:1").is_some(),
+        "the status bar"
+    );
+    assert!(
+        h.query_by_label("Annotation scale").is_some(),
+        "the Inspector"
+    );
+    // On the model too; a click opens Drawing settings.
+    h.state_mut().show_sheet(None);
+    h.run();
+    h.run();
+    h.get_by_label("Annotations 1:1").click();
+    h.run();
+    assert!(h.state().show_drawing_settings);
+}
+
+#[test]
+fn add_view_from_a_sheet_sets_the_switches_for_the_scale_it_lands_at() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    // Drawn with the View tool at the annotation scale, 1:1: it shows the model's
+    // annotations, as a view at that scale does.
+    let crop = drift_core::Bounds {
+        min: V(-100.0, -100.0),
+        max: V(1100.0, 600.0),
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    let scale = ed.doc.draft_style().scale;
+    ed.doc.begin();
+    let view = ed
+        .doc
+        .add_view(drift_core::View::new("Added", crop, scale).annotated_for(scale));
+    ed.commit("View");
+    assert!(h.state().drawing.editor.doc.view(view).unwrap().dimensions);
+    // Asked for from the sheet, it goes on at a scale that fits the free paper, and its
+    // switches follow that scale (#426).
+    h.state_mut().drawing.add_view_on = Some(p.sheet);
+    assert!(h.state_mut().view_drawn(view));
+    let v = h.state().drawing.editor.doc.view(view).unwrap().clone();
+    assert!(v.scale > scale, "made smaller to fit: 1:{}", v.scale);
+    assert!(!v.dimensions && !v.notes);
+}
+
+#[test]
+fn a_double_click_on_a_sheet_reaches_as_far_as_on_the_canvas() {
+    // Near the dimension's line and its text, as near as the canvas picks (#426), with the
+    // second click a few pixels from the first.
+    for (base, off) in [(V(165.0, 140.0), 7.0), (V(200.0, 141.5), 8.0)] {
+        let Some((mut h, mut p)) = on_sheet() else {
+            return;
+        };
+        let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+        h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+        h.run();
+        h.run();
+        let at = on_paper(&h, base) + egui::vec2(0.0, off);
+        h.ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+        h.hover_at(at);
+        h.run();
+        for _ in 0..4 {
+            h.step();
+        }
+        for k in 0..2 {
+            let q = at + egui::vec2(3.0 * k as f32, 0.0);
+            button(&h, q, true);
+            h.step();
+            button(&h, q, false);
+            h.step();
+        }
+        h.run();
+        assert_eq!(
+            h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+            Some(dim),
+            "{off} px off"
+        );
+    }
+}
+
+#[test]
+fn a_double_click_just_off_a_sheet_notes_text_types_in_it() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (_, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    let port =
+        drift_edit::sheet_annotations::SheetPort::of(p.ed.doc.sheet(p.sheet).unwrap(), 0).unwrap();
+    p.ed.bring_to_sheet(
+        p.sheet,
+        port,
+        &[drift_core::AnnotationRef::Annotation(note)],
+        drift_edit::sheet_annotations::ToSheet::Move,
+    )
+    .unwrap();
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    let made = annotations(&h, p.sheet);
+    // Its text's middle, then 5 px under the text's foot (the text is under 20 px high).
+    let rect = {
+        let app = h.state();
+        let painter = egui::Painter::new(
+            h.ctx.clone(),
+            egui::LayerId::background(),
+            app.drawing.view.canvas_rect,
+        );
+        let doc = &app.drawing.editor.doc;
+        let map = app.paper_map(app.drawing.view.canvas_rect);
+        crate::sheet_notes::layout_sheet_annotations(
+            &painter,
+            doc,
+            doc.sheet(p.sheet).unwrap(),
+            &map,
+        )
+        .into_iter()
+        .find(|l| l.id == made[0].0)
+        .and_then(|l| l.text_rect())
+        .expect("its text")
+    };
+    let at = egui::pos2(rect.center().x, rect.bottom() + 5.0);
+    double_click(&mut h, at);
+    assert!(
+        h.state().drawing.note_edit.is_some(),
+        "typing into the note"
+    );
+}
+
+#[test]
+fn the_sheet_holds_still_when_the_canvas_changes_size() {
+    let Some((mut h, _)) = on_sheet() else {
+        return;
+    };
+    let paper = V(180.0, 150.0);
+    let rect = h.state().drawing.view.canvas_rect;
+    let before = on_paper(&h, paper);
+    // A narrower window (as when a panel opens beside the canvas): the same paper point
+    // stays at the same place on screen, so a click's second half lands where its first did.
+    let size = h.ctx.content_rect().size();
+    h.set_size(size - egui::vec2(200.0, 0.0));
+    h.run();
+    h.run();
+    assert_ne!(
+        h.state().drawing.view.canvas_rect,
+        rect,
+        "the canvas changed"
+    );
+    let after = on_paper(&h, paper);
+    assert!((after - before).length() < 1e-3, "{before:?} -> {after:?}");
+}
+
+#[test]
+fn two_double_clicks_in_a_row_both_open_the_value() {
+    // Four quick clicks: egui calls the third and fourth triple-clicks; counted in pairs
+    // (#426), the first two open the dimension's value and, once it is put away, the last
+    // two open it again.
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    let at = on_paper(&h, V(165.0, 140.0));
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    h.hover_at(at);
+    h.run();
+    for _ in 0..4 {
+        h.step();
+    }
+    for k in 0..4 {
+        button(&h, at, true);
+        h.step();
+        button(&h, at, false);
+        h.step();
+        if k == 1 {
+            assert_eq!(
+                h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+                Some(dim),
+                "open after the first pair"
+            );
+            h.state_mut().drawing.dimension_edit = None;
+        }
+    }
+    h.run();
+    assert_eq!(
+        h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+        Some(dim),
+        "open again after the second pair"
+    );
+}
+
+#[test]
+fn a_views_sheet_dimensions_are_picked_moved_and_set() {
+    // A view at another scale, its model dimensions off, with a dimension brought onto the
+    // sheet through it: that dimension is what it shows, and it is worked on.
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let (dim, _) = crate::sheet_notes::tests::annotate_model(&mut p);
+    let port =
+        drift_edit::sheet_annotations::SheetPort::of(p.ed.doc.sheet(p.sheet).unwrap(), 0).unwrap();
+    p.ed.bring_to_sheet(
+        p.sheet,
+        port,
+        &[drift_core::AnnotationRef::Dimension(dim)],
+        drift_edit::sheet_annotations::ToSheet::Copy,
+    )
+    .unwrap();
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    view_switches(&mut h, &p, false);
+    let made = annotations(&h, p.sheet);
+    let at = text_of(&h, p.sheet, made[0].0);
+    // A click picks it.
+    click(&mut h, at);
+    assert_eq!(
+        h.state().picked_sheet_annotation(),
+        Some((p.sheet, made[0].0))
+    );
+    // A drag moves its label, one undo step.
+    let before = depth(&h);
+    drag(&mut h, at, at + egui::vec2(0.0, 20.0));
+    assert_eq!(depth(&h), before + 1);
+    let at = text_of(&h, p.sheet, made[0].0);
+    // A double-click opens the value of the model's dimension it measures.
+    double_click(&mut h, at);
+    assert_eq!(
+        h.state().drawing.dimension_edit.as_ref().map(|e| e.id),
+        Some(dim)
+    );
+    type_value(&mut h, "1100");
+    assert!((line_length(&h, &p) - 1100.0).abs() < 1e-6);
 }
 
 /// Two more points on the plan's line, at x = 400 and 700 in the model (190 and 220 on the

@@ -189,14 +189,17 @@ fn smoke_annotation_scale_hint_when_the_scale_leaves_them_unreadable() {
         DVec2::new(21_000.0, 5000.0),
     );
     h.run();
-    assert!(h.query_by_label("Set drawing scale…").is_some(), "the hint");
+    assert!(
+        h.query_by_label("Set annotation scale…").is_some(),
+        "the hint"
+    );
     // Its button opens Drawing settings, and it stays closed for this drawing.
-    h.get_by_label("Set drawing scale…").click();
+    h.get_by_label("Set annotation scale…").click();
     h.run();
     assert!(h.state().show_drawing_settings);
     h.state_mut().show_drawing_settings = false;
     h.run();
-    assert!(h.query_by_label("Set drawing scale…").is_none());
+    assert!(h.query_by_label("Set annotation scale…").is_none());
     // At 1:100 it reads (3.5 mm is 350 mm in the model): no hint.
     let app_scale = |h: &mut Harness<'_, DriftApp>, n: f64| {
         let app = h.state_mut();
@@ -210,9 +213,9 @@ fn smoke_annotation_scale_hint_when_the_scale_leaves_them_unreadable() {
         h.run();
     };
     app_scale(&mut h, 100.0);
-    assert!(h.query_by_label("Set drawing scale…").is_none());
+    assert!(h.query_by_label("Set annotation scale…").is_none());
     app_scale(&mut h, 1.0);
-    assert!(h.query_by_label("Set drawing scale…").is_some());
+    assert!(h.query_by_label("Set annotation scale…").is_some());
 }
 
 /// The height of the text made last (model mm).
@@ -470,7 +473,10 @@ fn plan_with_sheet_views(h: &mut Harness<'_, DriftApp>, scales: &[f64]) {
     );
     h.run();
     h.run();
-    assert!(h.query_by_label("Set drawing scale…").is_some(), "the hint");
+    assert!(
+        h.query_by_label("Set annotation scale…").is_some(),
+        "the hint"
+    );
 }
 
 #[test]
@@ -485,7 +491,7 @@ fn smoke_annotation_scale_hint_offers_the_scale_the_sheets_share() {
         h.run();
         assert_eq!(h.state().drawing.editor.doc.draft_style().scale, 50.0);
         assert!(h.query_by_label(OFFER).is_none());
-        assert!(h.query_by_label("Set drawing scale…").is_none());
+        assert!(h.query_by_label("Set annotation scale…").is_none());
         undo(&mut h);
         assert_eq!(h.state().drawing.editor.doc.draft_style().scale, 1.0);
     }

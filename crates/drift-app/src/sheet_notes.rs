@@ -37,7 +37,7 @@ impl SheetLayout {
     /// Whether `p` (on the map it was laid out for) picks it.
     pub fn hit(&self, p: Pos2) -> bool {
         match &self.shape {
-            SheetShape::Note(n) => n.hit(p),
+            SheetShape::Note(n) => n.hit_on_sheet(p),
             SheetShape::Dimension(d) => dimension_hit(d, p),
         }
     }
@@ -64,7 +64,11 @@ impl SheetLayout {
 
 /// Whether `p` picks a dimension laid out on screen: its text, or one of its lines.
 pub fn dimension_hit(d: &DimLayout, p: Pos2) -> bool {
-    d.text_rect.expand(3.0).contains(p)
+    // As near as the model's canvas picks one: its text within the text's reach, a line as
+    // near as a curve picks (#426: double-clicks on a sheet missed what they did there).
+    d.text_rect
+        .expand(crate::annotations::TEXT_REACH)
+        .contains(p)
         || dimension_segments(d).iter().any(|[a, b]| {
             let ab = *b - *a;
             let t = if ab.length_sq() > 0.0 {
@@ -72,7 +76,7 @@ pub fn dimension_hit(d: &DimLayout, p: Pos2) -> bool {
             } else {
                 0.0
             };
-            (*a + ab * t - p).length() <= 4.0
+            (*a + ab * t - p).length() <= crate::PICK_RADIUS as f32
         })
 }
 
@@ -94,7 +98,7 @@ pub fn model_annotation_at(
         .layout_annotations(painter, doc)
         .into_iter()
         .rev()
-        .find(|l| shown.contains(&AnnotationRef::Annotation(l.id)) && l.hit(p))
+        .find(|l| shown.contains(&AnnotationRef::Annotation(l.id)) && l.hit_on_sheet(p))
         .map(|l| AnnotationRef::Annotation(l.id));
     note.or_else(|| {
         shown.iter().rev().copied().find(|r| {
@@ -815,6 +819,15 @@ pub(crate) mod tests {
         use drift_edit::sheet_annotations::{SheetPort, ToSheet};
         let mut p = plan();
         let (dim, note) = annotate_model(&mut p);
+        // Laid out for the view's own scale, 1:10, so the page shows them as the canvas does
+        // (#426).
+        let style = p.ed.doc.draft_style();
+        p.ed.doc.begin();
+        p.ed.doc.set_draft_style(drift_core::DraftStyle {
+            scale: 10.0,
+            ..style
+        });
+        p.ed.commit("Drafting style");
         // What the page shows of the model's annotations, by what and where.
         let seen = |d: &Drawing| {
             let mut t = texts(d);

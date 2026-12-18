@@ -331,8 +331,22 @@ impl Document {
         self.views.insert(id, view.settled());
     }
 
+    ///
+    /// A change of scale that leaves the Dimensions and Notes switches as they were, while
+    /// they are still as a new view's are ([`View::has_default_switches`]), sets them as a
+    /// new view's at the new scale: on at the annotation scale, off at any other (#426).
+    /// Switches set by hand stay.
     pub fn set_view(&mut self, id: ViewId, view: View) {
-        let view = view.settled();
+        let mut view = view.settled();
+        if let Some(was) = self.views.get(&id) {
+            let annotation = self.draft_style().scale;
+            if !crate::sheets::same_scale(was.scale, view.scale)
+                && was.has_default_switches(annotation)
+                && (view.dimensions, view.notes) == (was.dimensions, was.notes)
+            {
+                view = view.annotated_for(annotation);
+            }
+        }
         if self.views.get(&id).is_some_and(|v| *v != view) {
             self.touch_key(Key::View(id));
             self.views.insert(id, view);
@@ -499,6 +513,26 @@ impl Document {
     /// dimension is shown on sheets and in that view, and not every curve it is on is on a
     /// layer the view hides.
     pub fn view_prints_dimension(&self, view: ViewId, id: crate::ConstraintId) -> bool {
+        self.views.get(&view).is_some_and(|v| v.dimensions) && self.view_could_print(view, id)
+    }
+
+    /// The model's driving dimension that measures what `measure` does (the same kind, on
+    /// the same entities, whatever its value): what a sheet dimension brought from it, or
+    /// placed on the same geometry, sets when its value is edited on the sheet (#426).
+    /// `None` if the model has none, or only a driven (reference) one.
+    pub fn driving_dimension_measuring(
+        &self,
+        measure: &crate::Constraint,
+    ) -> Option<crate::ConstraintId> {
+        let key = measure.with_value(0.0);
+        self.constraints()
+            .find(|(id, c)| c.is_dimension() && !self.is_driven(*id) && c.with_value(0.0) == key)
+            .map(|(id, _)| id)
+    }
+
+    /// [`Self::view_prints_dimension`] as if the view's Dimensions switch were on: what it
+    /// would print once turned on, or brought onto a sheet from it.
+    fn view_could_print(&self, view: ViewId, id: crate::ConstraintId) -> bool {
         let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
             return false;
         };
@@ -510,17 +544,22 @@ impl Document {
                 self.get(*e)
                     .is_some_and(|x| v.hidden_layers.contains(&x.layer))
             });
-        v.dimensions && self.shown(r).sheets && self.in_view(r, view) && !hidden
+        self.shown(r).sheets && self.in_view(r, view) && !hidden
     }
 
     /// [`Self::view_prints_dimension`], and one of the points it measures is inside the view's
     /// crop, so it is seen there rather than clipped away.
     pub fn view_draws_dimension(&self, view: ViewId, id: crate::ConstraintId) -> bool {
+        self.views.get(&view).is_some_and(|v| v.dimensions) && self.view_could_draw(view, id)
+    }
+
+    /// [`Self::view_draws_dimension`] as if the view's Dimensions switch were on.
+    pub fn view_could_draw(&self, view: ViewId, id: crate::ConstraintId) -> bool {
         let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
             return false;
         };
         let crop = v.crop();
-        self.view_prints_dimension(view, id)
+        self.view_could_print(view, id)
             && c.entities()
                 .filter_map(|e| self.ref_point(e))
                 .any(|p| p.cmpge(crop.min).all() && p.cmple(crop.max).all())

@@ -115,6 +115,79 @@ fn a_typed_size_moves_the_side_across_and_keeps_the_outline_square() {
     }
 }
 
+/// A free 3" by 2.19" rectangle (no relations, its top side's ends one horizontal distance
+/// apart), as a user drew it: its points, sides and the width's id.
+fn free_rectangle() -> (Editor, Vec<EntityId>, ConstraintId) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let corners = [
+        v(-99.9, 39.5),
+        v(-23.7, 39.5),
+        v(-23.7, -16.2),
+        v(-99.9, -16.2),
+    ];
+    let p: Vec<EntityId> = corners.iter().map(|&c| ed.doc.add_point(c)).collect();
+    for k in 0..4 {
+        ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap();
+    }
+    let width = ed
+        .doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a: p[0],
+            b: p[1],
+            value: 76.2,
+        })
+        .unwrap();
+    assert!(ed.commit("Outline"));
+    (ed, p, width)
+}
+
+/// That the rectangle is `value` wide, its sides as they were drawn (`before`).
+fn still_square(ed: &Editor, p: &[EntityId], before: &[DVec2], value: f64, what: &str) {
+    let (a, b) = (ed.doc.point(p[0]).unwrap(), ed.doc.point(p[1]).unwrap());
+    assert!(
+        ((b.x - a.x) - value).abs() < 1e-6 * value,
+        "{what}: {a:?} {b:?}"
+    );
+    for k in 0..4 {
+        let now = direction(ed, p[k], p[(k + 1) % 4]);
+        assert!(
+            now.perp_dot(before[k]).abs() < 1e-6 && now.dot(before[k]) > 0.0,
+            "{what}: side {k} turned: {:?} -> {now:?}",
+            before[k]
+        );
+    }
+}
+
+fn sides(ed: &Editor, p: &[EntityId]) -> Vec<DVec2> {
+    (0..4)
+        .map(|k| direction(ed, p[k], p[(k + 1) % 4]))
+        .collect()
+}
+
+/// A width typed far longer than the drawing is across. Each step was held to the drawing
+/// as it was (some 94 mm across): the 3" typed as 27' took more steps than the solve has to
+/// move the side 8.15 m, ran to its iteration cap, and was refused as a conflict; typed as
+/// 10', the rows landed in 97 of the 100 but the shapes' steps, held so too, left the
+/// rectangle a parallelogram, its ends turned some 80°. Now an edit's step may reach as far
+/// as the length it asks for: it lands, the far side moved across and the outline square,
+/// and so does a second size typed past that one.
+#[test]
+fn a_size_typed_far_longer_than_the_drawing_lands_square() {
+    for feet in [10.0, 27.0, 40.0] {
+        let (mut ed, p, width) = free_rectangle();
+        let before = sides(&ed, &p);
+        let value = feet * 12.0 * 25.4;
+        ed.set_dimension(width, value)
+            .unwrap_or_else(|e| panic!("{feet}': {e:?}"));
+        still_square(&ed, &p, &before, value, &format!("{feet}'"));
+        let value = 60.0 * 12.0 * 25.4;
+        ed.set_dimension(width, value)
+            .unwrap_or_else(|e| panic!("{feet}' then 60': {e:?}"));
+        still_square(&ed, &p, &before, value, &format!("{feet}' then 60'"));
+    }
+}
+
 fn circle_radius(ed: &Editor, circle: EntityId) -> f64 {
     match ed.doc.get(circle).unwrap().kind {
         EntityKind::Circle { radius, .. } => radius,

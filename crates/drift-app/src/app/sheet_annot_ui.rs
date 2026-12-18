@@ -341,7 +341,25 @@ impl DriftApp {
                 let d = pos - drag.from;
                 let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
                 if drag.annos.is_empty() && drag.views.is_empty() {
-                    let to = moved(&drag.was, by, drag.label);
+                    let mut to = moved(&drag.was, by, drag.label);
+                    // A dimension's label snaps level with another's (Ctrl: freely).
+                    let free = ui.input(|i| i.modifiers.command);
+                    self.drawing.view.sheet_dim_guide = None;
+                    if let SheetAnnotation::Dimension { label: Some(l), .. } = &mut to
+                        && !free
+                        && let Some(sheet) = self.drawing.editor.doc.sheet(drag.sheet)
+                    {
+                        let paper = self.paper_map(response.rect);
+                        let (snapped, guide) = crate::app::dim_align::snap_sheet_label(
+                            &self.drawing.editor.doc,
+                            sheet,
+                            drag.id,
+                            *l,
+                            &paper,
+                        );
+                        *l = snapped;
+                        self.drawing.view.sheet_dim_guide = guide;
+                    }
                     // (Refused only if it isn't there any more: then it stays as it was.)
                     let _ = self
                         .drawing
@@ -360,6 +378,7 @@ impl DriftApp {
             }
             if !response.dragged_by(PointerButton::Primary) {
                 self.drawing.view.sheet_anno_drag = None;
+                self.drawing.view.sheet_dim_guide = None;
                 let label = match drag.was {
                     _ if !drag.views.is_empty() => "Move on sheet",
                     _ if drag.annos.len() > 1 => "Move sheet annotations",
@@ -436,7 +455,7 @@ impl DriftApp {
             .drawing
             .view
             .sheet_tool_port
-            .filter(|_| self.tool.is_busy() && self.tool.kind() == ToolKind::Dimension);
+            .filter(|_| self.tool.holds_viewport() && self.tool.kind() == ToolKind::Dimension);
         // The viewport a pick was made through is gone, moved or shows another view (an
         // undo, the Inspector): the pick is let go rather than finished through another.
         if held.is_some_and(|port| port.index_on(sheet).is_none()) {
@@ -456,7 +475,7 @@ impl DriftApp {
             .drawing
             .view
             .sheet_tool_port
-            .filter(|_| self.tool.is_busy() && self.tool.kind() == ToolKind::Dimension)
+            .filter(|_| self.tool.holds_viewport() && self.tool.kind() == ToolKind::Dimension)
             .and_then(|port| placed(port.index_on(sheet)?));
         let found =
             locked.or_else(|| sheet_notes::port_at(doc, sheet, paper).and_then(|(i, _)| placed(i)));
@@ -587,6 +606,19 @@ impl DriftApp {
                 self.paint_tied_geometry(painter, rect, sheet, a, dark);
             }
             l.paint(painter, state, &colors);
+        }
+        // A dragged dimension snapped level with another: a guide between them.
+        if let Some([a, b]) = self.drawing.view.sheet_dim_guide {
+            let map = self.paper_map(rect);
+            let (a, b) = (map.to_screen(a), map.to_screen(b));
+            let along = (b - a).normalized() * 16.0;
+            crate::overlay::dashed(
+                painter,
+                &[a - along, b + along],
+                egui::Stroke::new(1.0, crate::overlay::OverlayColors::new(dark).snap),
+                4.0,
+                3.0,
+            );
         }
         self.paint_sheet_leaders(painter, rect, layouts, dark);
         self.paint_sheet_grab(painter, rect, dark);
@@ -728,6 +760,11 @@ impl DriftApp {
             }
             ToolKind::Dimension if busy => {
                 "Click where the dimension goes, or another point or line · Esc cancels"
+            }
+            // A chain or baseline row going on.
+            ToolKind::Dimension if self.tool.holds_viewport() => {
+                hint = self.tool.hint();
+                &hint
             }
             ToolKind::Dimension => {
                 "Sheet dimension: click a line, circle or arc inside a view, or two points · \

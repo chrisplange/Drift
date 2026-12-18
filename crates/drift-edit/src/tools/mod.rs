@@ -572,6 +572,13 @@ pub trait Tool {
     /// True while an operation is in progress (a drag, or a shape with points already placed).
     fn is_busy(&self) -> bool;
 
+    /// On a sheet: whether the tool's picks so far tie it to the viewport they were made
+    /// through (the pointer keeps seeing the model through it): while it is busy, and for
+    /// the Dimension tool while a chain or baseline row goes on.
+    fn holds_viewport(&self) -> bool {
+        self.is_busy()
+    }
+
     /// Geometry to draw for the operation in progress.
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
         Vec::new()

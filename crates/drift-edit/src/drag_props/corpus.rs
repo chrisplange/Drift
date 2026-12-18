@@ -1690,16 +1690,19 @@ fn a_base_typed_longer_keeps_the_lug_head_the_right_way_round() {
 
 /// The typed-size sweep (#768): every length dimension of every corpus sketch typed at
 /// each of `FACTORS` times its value, one edit from the drawing as saved. One line per edit:
-/// `T sketch dim factor result turned_round flipped turned stretched`, where `result` is ok
+/// `T sketch dim factor result turned_round flipped turned stretched swapped`, where `result` is ok
 /// or the refusal, `turned_round` the lines pointing the other way after, `flipped` the
 /// relations met the other way round (`way_round`), `turned` the lines whose direction
 /// changed by over 1e-5 rad, and `stretched` those whose length changed by over 1e-5 of it
-/// (coarser than the solver's bar, so round-off isn't counted). Two builds' runs are
-/// compared line by line.
+/// (coarser than the solver's bar, so round-off isn't counted), and `swapped` the
+/// distances between points that now point the other way. Two builds' runs are compared
+/// line by line.
 #[test]
 #[ignore]
 fn typed_size_sweep() {
-    const FACTORS: [f64; 8] = [0.5, 1.5, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0];
+    const FACTORS: [f64; 11] = [
+        0.2, 0.5, 0.8, 1.2, 1.5, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0,
+    ];
     let lines_of = |doc: &Document| -> Vec<(EntityId, DVec2)> {
         doc.iter()
             .filter_map(|(id, e)| match e.kind {
@@ -1766,8 +1769,22 @@ fn typed_size_sweep() {
                             (Some(was), Some(now)) if was.flipped(now))
                     })
                     .count();
+                // (A distance between points is met from either side: its points swapped.)
+                let ends = |d: &Document, a: EntityId, b: EntityId| -> Option<DVec2> {
+                    Some(d.ref_point(b)? - d.ref_point(a)?)
+                };
+                let swapped = doc
+                    .constraints()
+                    .filter(|(other, c)| match **c {
+                        Constraint::Distance { a, b, .. } if *other != id => {
+                            matches!((ends(&doc, a, b), ends(&ed.doc, a, b)),
+                                (Some(was), Some(now)) if was.dot(now) < 0.0)
+                        }
+                        _ => false,
+                    })
+                    .count();
                 println!(
-                    "T {} {id} {factor} {result} {round} {flipped} {turned} {stretched}",
+                    "T {} {id} {factor} {result} {round} {flipped} {turned} {stretched} {swapped}",
                     sketch.name
                 );
             }

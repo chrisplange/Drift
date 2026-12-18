@@ -314,6 +314,212 @@ fn a_part_hanging_from_a_typed_line_goes_with_it() {
     }
 }
 
+/// A `w` by `h` rectangle from the origin, counter-clockwise from its bottom-left corner,
+/// in an open transaction; with `related`, its sides Horizontal and Vertical. The editor,
+/// its corners and its sides (bottom, right, top, left).
+fn rect_from_origin(w: f64, h: f64, related: bool) -> (Editor, Vec<EntityId>, Vec<EntityId>) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let corners = [v(0.0, 0.0), v(w, 0.0), v(w, h), v(0.0, h)];
+    let p: Vec<EntityId> = corners.iter().map(|&c| ed.doc.add_point(c)).collect();
+    let l: Vec<EntityId> = (0..4)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    if related {
+        for (k, &line) in l.iter().enumerate() {
+            let c = if k % 2 == 0 {
+                Constraint::Horizontal { line }
+            } else {
+                Constraint::Vertical { line }
+            };
+            ed.doc.add_constraint(c).unwrap();
+        }
+    }
+    (ed, p, l)
+}
+
+/// A Distance between `a` and `b` at what it measures now.
+fn distance_as_drawn(ed: &mut Editor, a: EntityId, b: EntityId) -> ConstraintId {
+    let value = ed.doc.point(a).unwrap().distance(ed.doc.point(b).unwrap());
+    ed.doc
+        .add_constraint(Constraint::Distance { a, b, value })
+        .unwrap()
+}
+
+fn point_at(ed: &Editor, p: EntityId) -> DVec2 {
+    ed.doc.point(p).unwrap()
+}
+
+/// Two rooms side by side, sharing a wall, every side level or upright, only the left
+/// room's width dimensioned, typed 100 to 150: the shared wall moves and the far wall
+/// stays at 200, the right room narrowing, as SolidWorks, Onshape and Fusion move as
+/// little as they can. (The slide once carried what lay beyond the slid end along it: the
+/// far wall went to 250.)
+#[test]
+fn a_room_typed_wider_leaves_its_neighbours_far_wall() {
+    let (mut ed, p, _) = rect_from_origin(100.0, 50.0, true);
+    let far_bottom = ed.doc.add_point(v(200.0, 0.0));
+    let far_top = ed.doc.add_point(v(200.0, 50.0));
+    let bottom = ed.doc.add_line(p[1], far_bottom).unwrap();
+    let far = ed.doc.add_line(far_bottom, far_top).unwrap();
+    let top = ed.doc.add_line(far_top, p[2]).unwrap();
+    for c in [
+        Constraint::Horizontal { line: bottom },
+        Constraint::Vertical { line: far },
+        Constraint::Horizontal { line: top },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Rooms"));
+    ed.set_dimension(width, 150.0).unwrap();
+    assert!((point_at(&ed, p[1]).x - 150.0).abs() < 1e-6);
+    let far = point_at(&ed, far_bottom);
+    assert!((far.x - 200.0).abs() < 1e-6, "the far wall moved: {far:?}");
+}
+
+/// A 50 mm box inside a 200 mm frame, tied across to it by one level line, the box typed
+/// 50 to 80 wide: the frame stays 200 wide and the tie gives. (The slide once carried the
+/// tie, and the frame with it, to 230.)
+#[test]
+fn a_box_tied_out_to_its_frame_leaves_the_frame_alone() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let f: Vec<EntityId> = [
+        v(0.0, 0.0),
+        v(200.0, 0.0),
+        v(200.0, 25.0),
+        v(200.0, 100.0),
+        v(0.0, 100.0),
+    ]
+    .iter()
+    .map(|&c| ed.doc.add_point(c))
+    .collect();
+    for k in 0..5 {
+        ed.doc.add_line(f[k], f[(k + 1) % 5]).unwrap();
+    }
+    let b: Vec<EntityId> = [v(50.0, 25.0), v(100.0, 25.0), v(100.0, 75.0), v(50.0, 75.0)]
+        .iter()
+        .map(|&c| ed.doc.add_point(c))
+        .collect();
+    for k in 0..4 {
+        ed.doc.add_line(b[k], b[(k + 1) % 4]).unwrap();
+    }
+    ed.doc.add_line(b[1], f[2]).unwrap();
+    let width = ed
+        .doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a: b[0],
+            b: b[1],
+            value: 50.0,
+        })
+        .unwrap();
+    assert!(ed.commit("Frame and box"));
+    ed.set_dimension(width, 80.0).unwrap();
+    let frame = point_at(&ed, f[1]).x - point_at(&ed, f[0]).x;
+    assert!(
+        (frame - 200.0).abs() < 1e-6,
+        "the frame is now {frame} wide"
+    );
+}
+
+/// A 100 by 50 room, its sides level and upright, a partition 20 in from its right corner
+/// (its foot on the bottom wall, a Distance of 20 from the corner), the room typed 60 wide:
+/// the partition comes with the corner, to x = 40. A slide alone carries the corner past
+/// the foot, which a relation ties to it, not a line, and the distance is met again from
+/// the far side, outside the room: the slide is taken back for it.
+#[test]
+fn a_partition_dimensioned_from_a_corner_stays_in_the_room() {
+    let (mut ed, p, l) = rect_from_origin(100.0, 50.0, true);
+    let foot = ed.doc.add_point(v(80.0, 0.0));
+    let head = ed.doc.add_point(v(80.0, 50.0));
+    let partition = ed.doc.add_line(foot, head).unwrap();
+    for c in [
+        Constraint::Vertical { line: partition },
+        Constraint::PointOnCurve {
+            point: foot,
+            curve: l[0],
+        },
+        Constraint::PointOnCurve {
+            point: head,
+            curve: l[2],
+        },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    distance_as_drawn(&mut ed, p[1], foot);
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Room"));
+    ed.set_dimension(width, 60.0).unwrap();
+    let (corner, foot) = (point_at(&ed, p[1]), point_at(&ed, foot));
+    assert!((corner.x - 60.0).abs() < 1e-6, "{corner:?}");
+    assert!(
+        foot.x < corner.x,
+        "the partition is outside the room: foot {foot:?}, corner {corner:?}"
+    );
+}
+
+/// A plate with a hole 25 up from its bottom and a Distance from its bottom-right corner,
+/// typed 75 and then 60 wide: the hole stays inside, 20 in from the edge. (A slide that
+/// breaks the hole's distance isn't made; one that leaves it met from the far side is
+/// taken back.)
+#[test]
+fn a_hole_dimensioned_from_a_corner_stays_on_the_plate() {
+    for typed in [75.0, 60.0] {
+        let (mut ed, p, _) = rect_from_origin(100.0, 50.0, true);
+        let hole = ed.doc.add_point(v(80.0, 25.0));
+        ed.doc.add_circle(hole, 5.0).unwrap();
+        distance_as_drawn(&mut ed, p[1], hole);
+        ed.doc
+            .add_constraint(Constraint::VerticalDistance {
+                a: p[0],
+                b: hole,
+                value: 25.0,
+            })
+            .unwrap();
+        let width = distance_as_drawn(&mut ed, p[0], p[1]);
+        assert!(ed.commit("Plate"));
+        ed.set_dimension(width, typed).unwrap();
+        let (corner, hole) = (point_at(&ed, p[1]), point_at(&ed, hole));
+        assert!(
+            hole.x < corner.x,
+            "{typed} wide: the hole is off the plate: {hole:?}, corner {corner:?}"
+        );
+    }
+}
+
+/// A free rectangle whose right side is also 100 across from a fixed point, its width
+/// typed 3000: the end the sketch locates stays, and the other end goes (the bottom within
+/// a degree of level). A slide of the located end would break that distance, so none is
+/// made. (Slid, the solve brought the end back by turning the bottom 88°.)
+#[test]
+fn a_width_typed_beside_a_located_side_moves_the_other_side() {
+    let (mut ed, p, _) = rect_from_origin(100.0, 50.0, false);
+    let origin = ed.doc.add_point(v(0.0, -20.0));
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: origin,
+            at: v(0.0, -20.0),
+        })
+        .unwrap();
+    ed.doc
+        .add_constraint(Constraint::HorizontalDistance {
+            a: origin,
+            b: p[1],
+            value: 100.0,
+        })
+        .unwrap();
+    let width = distance_as_drawn(&mut ed, p[0], p[1]);
+    assert!(ed.commit("Outline"));
+    ed.set_dimension(width, 3000.0).unwrap();
+    let bottom = (point_at(&ed, p[1]) - point_at(&ed, p[0])).normalize();
+    assert!(
+        bottom.y.abs() < 0.1,
+        "the bottom turned {:.1} degrees",
+        bottom.y.atan2(bottom.x).to_degrees()
+    );
+}
+
 fn circle_radius(ed: &Editor, circle: EntityId) -> f64 {
     match ed.doc.get(circle).unwrap().kind {
         EntityKind::Circle { radius, .. } => radius,

@@ -10488,3 +10488,127 @@ fn several_block_copies_move_by_their_centroid() {
     assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
     assert_eq!(tool.grab.as_ref().unwrap().base, centre);
 }
+
+// ---- #513: a move that goes nowhere is reported, and leaves no undo step ----
+
+/// A held chain (A fixed, A–B level and 10 long, B–C plumb and 5 long) and a free point D
+/// off to the side: (editor, C, D).
+fn held_chain() -> (Editor, EntityId, EntityId) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 0.0));
+    let b = ed.doc.add_point(v(10.0, 0.0));
+    let c = ed.doc.add_point(v(10.0, 5.0));
+    let ab = ed.doc.add_line(a, b).unwrap();
+    let bc = ed.doc.add_line(b, c).unwrap();
+    for relation in [
+        Constraint::Fix {
+            point: a,
+            at: v(0.0, 0.0),
+        },
+        Constraint::Horizontal { line: ab },
+        Constraint::Vertical { line: bc },
+        Constraint::Distance { a, b, value: 10.0 },
+        Constraint::Distance {
+            a: b,
+            b: c,
+            value: 5.0,
+        },
+    ] {
+        ed.doc.add_constraint(relation).unwrap();
+    }
+    let d = ed.doc.add_point(v(30.0, 12.0));
+    let e = ed.doc.add_point(v(40.0, 12.0));
+    ed.doc.add_line(d, e).unwrap();
+    ed.commit("Setup");
+    (ed, c, d)
+}
+
+/// A mouse drag that ends where it began: `stuck` says what and which way, and the drag
+/// leaves no undo step behind.
+#[test]
+fn a_held_mouse_drag_is_reported_stuck_and_kept_off_the_undo_list() {
+    let (mut ed, c, _) = held_chain();
+    let depth = ed.history.undo_depth();
+    let mut tool = SelectTool::default();
+    drag_from(&mut ed, &mut tool, v(10.0, 5.0));
+    drag_to(&mut ed, &mut tool, v(14.0, 5.0));
+    drag_to(&mut ed, &mut tool, v(18.0, 5.0));
+    let end = ptr(&ed, &tool, v(18.0, 5.0));
+    tool.handle(Input::DragEnd(end, Modifiers::default()), &mut ed);
+    let stuck = ed.out.stuck.take().expect("reported stuck");
+    assert_eq!(stuck.points, vec![c]);
+    assert!(stuck.direction.x > 0.0, "{:?}", stuck.direction);
+    assert_eq!(ed.history.undo_depth(), depth, "no empty Move step");
+    assert_eq!(ed.doc.point(c).unwrap(), v(10.0, 5.0));
+}
+
+/// A G move of held geometry, confirmed: reported too (no drag frame is refused: the solve
+/// meets the relations with nothing moved), with a notice, and no undo step.
+#[test]
+fn a_held_g_move_is_reported_stuck_and_kept_off_the_undo_list() {
+    let (mut ed, c, _) = held_chain();
+    let depth = ed.history.undo_depth();
+    ed.selection = [c].into();
+    let mut tool = SelectTool::default();
+    grab(&mut ed, &mut tool, v(10.0, 5.0));
+    hover(&mut ed, &mut tool, v(18.0, 5.0));
+    click(&mut ed, &mut tool, v(18.0, 5.0));
+    assert!(!tool.is_modal());
+    let stuck = ed.out.stuck.take().expect("reported stuck");
+    assert_eq!(stuck.points, vec![c]);
+    assert!(ed.out.notice.take().is_some());
+    assert_eq!(ed.history.undo_depth(), depth);
+}
+
+/// A free point dragged is a move, not stuck; a held point dropped onto another point joins
+/// it (an edit of its own), and isn't reported stuck either.
+#[test]
+fn a_move_that_moves_or_joins_is_not_stuck() {
+    let (mut ed, _, d) = held_chain();
+    let mut tool = SelectTool::default();
+    drag_from(&mut ed, &mut tool, v(30.0, 12.0));
+    drag_to(&mut ed, &mut tool, v(33.0, 14.0));
+    let end = ptr(&ed, &tool, v(33.0, 14.0));
+    tool.handle(Input::DragEnd(end, Modifiers::default()), &mut ed);
+    assert!(ed.out.stuck.is_none());
+    assert_ne!(ed.doc.point(d).unwrap(), v(30.0, 12.0));
+    // C onto D: the join is made.
+    let depth = ed.history.undo_depth();
+    let at = ed.doc.point(d).unwrap();
+    let mut tool = SelectTool::default();
+    drag_from(&mut ed, &mut tool, v(10.0, 5.0));
+    drag_to(&mut ed, &mut tool, (v(10.0, 5.0) + at) / 2.0);
+    drag_to(&mut ed, &mut tool, at);
+    let end = ptr(&ed, &tool, at);
+    tool.handle(Input::DragEnd(end, Modifiers::default()), &mut ed);
+    assert!(ed.out.stuck.is_none(), "a join isn't stuck");
+    assert_eq!(ed.history.undo_depth(), depth + 1, "the join is one step");
+}
+
+/// #513: a linked offset's piece is made from its source, never moved by itself: asked why it
+/// won't move, the answer says so (not "too large to explain").
+#[test]
+fn a_linked_offset_piece_is_answered_as_generated() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = ed.doc.add_point(v(0.0, 0.0));
+    let b = ed.doc.add_point(v(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Setup");
+    ed.offset(line, 2.0, v(5.0, 5.0)).unwrap();
+    let generated = ed.doc.generated_entities();
+    let piece = ed
+        .doc
+        .iter()
+        .find(|(id, e)| generated.contains(id) && !e.kind.is_point())
+        .map(|(id, _)| id)
+        .expect("an offset piece");
+    let points: Vec<EntityId> = ed.doc.defining_points([piece]).into_iter().collect();
+    for direction in [None, Some(v(1.0, 0.0))] {
+        assert_eq!(
+            drift_solver::why_held(&ed.doc, ed.lowering().as_deref(), &points, direction),
+            drift_solver::Hold::Generated
+        );
+    }
+}

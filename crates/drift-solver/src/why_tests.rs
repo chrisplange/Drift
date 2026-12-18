@@ -116,6 +116,40 @@ fn a_point_on_a_locked_layer_is_held_by_the_lock() {
     assert_eq!(h.locked, vec![a]);
 }
 
+/// Asked with no direction, a point held only by a Fix X is held one way but slides the
+/// other: it says so, rather than calling it held.
+#[test]
+fn a_point_that_can_still_slide_says_so() {
+    let mut doc = Document::new();
+    let p = doc.add_point(v(3.0, 4.0));
+    let fix_x = add(&mut doc, Constraint::FixX { point: p, x: 3.0 });
+    let h = held(why_held(&doc, None, &[p], None));
+    assert!(h.slides);
+    assert_eq!(h.holders, vec![fix_x]);
+    // Tried along the way it is held, nothing slides.
+    let h = held(why_held(&doc, None, &[p], Some(DVec2::X)));
+    assert!(!h.slides);
+}
+
+/// A point kept on a guide (a constant) is held by the join and the guide, which is named as
+/// a guide, not as a locked layer.
+#[test]
+fn a_point_on_a_guide_names_the_guide() {
+    let mut doc = Document::new();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(10.0, 0.0));
+    let guide = doc.add_line(a, b).unwrap();
+    doc.set_constants([guide]);
+    let p = doc.add_point(v(0.0, 0.0));
+    let q = doc.add_point(v(0.0, 8.0));
+    doc.add_line(p, q).unwrap();
+    let join = add(&mut doc, Constraint::Coincident { a: p, b: a });
+    let h = held(why_held(&doc, None, &[p], Some(DVec2::Y)));
+    assert_eq!(h.holders, vec![join]);
+    assert_eq!(h.constants, vec![a]);
+    assert!(h.locked.is_empty());
+}
+
 /// Held up and down twice over (its own Fix Y, and level with a fixed point): either one holds
 /// it, so no single removal frees it, and only one of them is named as holding it.
 #[test]

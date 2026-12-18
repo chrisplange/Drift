@@ -26,20 +26,28 @@ pub enum Hold {
     /// Its part of the sketch is too large to analyse (the dense analysis cap of
     /// [`crate::free_directions_with`]), or has too many relations to try taking each away.
     TooLarge,
+    /// It is made from other geometry (a wall's faces, an offset's pieces): never moved by
+    /// itself, it follows what it is made from.
+    Generated,
 }
 
 /// The relations, dimensions and fixes holding an item.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Holders {
-    /// A smallest set of relations and dimensions that hold it on their own (with what is
-    /// locked), nearest the item first: each takes part, none can be left out of it.
+    /// Relations and dimensions that hold it on their own (with what is locked), none of
+    /// which can be left out: not always the fewest that would, but the nearest the item are
+    /// kept over farther ones. Nearest the item first.
     pub holders: Vec<ConstraintId>,
     /// Those of `holders` whose removal alone would let it move that way, nearest first.
     /// Empty when no single removal would.
     pub releases: Vec<ConstraintId>,
-    /// Held geometry (on a locked layer, or a constant) that holds it: the item's own points,
-    /// or geometry the holders tie it to.
+    /// Geometry on a locked layer that holds it: the item's own, or geometry the holders tie
+    /// it to.
     pub locked: Vec<EntityId>,
+    /// Constants (guides) that hold it, the same way.
+    pub constants: Vec<EntityId>,
+    /// Asked with no direction: it is held some ways but can still move one way (slide).
+    pub slides: bool,
 }
 
 /// Relations of one part more than this aren't each tried: the answer would take too long.
@@ -70,6 +78,11 @@ pub fn why_held(
     if points.is_empty() {
         return Hold::Free;
     }
+    // (Never unknowns of the solver: nothing to ask its relations about.)
+    let generated = doc.generated_entities();
+    if points.iter().any(|p| generated.contains(p)) {
+        return Hold::Generated;
+    }
     let motions: Vec<DVec2> = match direction.and_then(DVec2::try_normalize) {
         Some(d) => vec![d],
         None => vec![DVec2::X, DVec2::Y],
@@ -85,6 +98,7 @@ pub fn why_held(
         scope: &scope,
         points: &points,
         motions: &motions,
+        work: std::cell::Cell::new(0.0),
     };
     let Some((base, unknowns)) = query.rank(&all) else {
         return Hold::TooLarge;
@@ -96,7 +110,8 @@ pub fn why_held(
     let mut candidates: Vec<ConstraintId> = all.iter().filter_map(|(id, _)| *id).collect();
     candidates.sort_unstable();
     candidates.dedup();
-    // (At most each taken away once, then each holder alone.)
+    // (At most each taken away once, then each holder alone. Taking away merges can make
+    // later tries larger: `rank` counts what each really costs too.)
     let tries = 2.0 * candidates.len() as f64;
     if candidates.len() > CANDIDATE_LIMIT || tries * (unknowns as f64).powi(3) > WORK_LIMIT {
         return Hold::TooLarge;
@@ -139,6 +154,7 @@ pub fn why_held(
     }
     // Held geometry among the item and what its holders relate.
     let held = doc.held_entities_in(&scope);
+    let constant = doc.constants_in(&scope);
     let mut tied: HashSet<EntityId> = points.iter().copied().collect();
     for (id, l) in &all {
         if id.is_some_and(|id| holders.contains(&id)) {
@@ -150,12 +166,15 @@ pub fn why_held(
             }
         }
     }
-    let mut locked: Vec<EntityId> = tied.into_iter().filter(|e| held.contains(e)).collect();
-    locked.sort_unstable();
+    let mut tied: Vec<EntityId> = tied.into_iter().filter(|e| held.contains(e)).collect();
+    tied.sort_unstable();
+    let (constants, locked) = tied.into_iter().partition(|e| constant.contains(e));
     Hold::Held(Holders {
         holders,
         releases,
         locked,
+        constants,
+        slides: base > 0,
     })
 }
 
@@ -166,11 +185,14 @@ struct Query<'a> {
     scope: &'a HashSet<EntityId>,
     points: &'a [EntityId],
     motions: &'a [DVec2],
+    /// The work done so far, as unknowns³ summed over the tries (see [`WORK_LIMIT`]).
+    work: std::cell::Cell<f64>,
 }
 
 impl Query<'_> {
     /// How many of the motions (independently) the item can make with `relations` alone, and
-    /// how many unknowns the part has; None when it is too large to analyse.
+    /// how many unknowns the part has; None when it is too large to analyse, or the question
+    /// has taken all the work it may.
     fn rank(&self, relations: &[(Option<ConstraintId>, Lowered)]) -> Option<(usize, usize)> {
         let sys = System::build_in(
             self.doc,
@@ -193,7 +215,9 @@ impl Query<'_> {
                     if c == 0.0 {
                         continue;
                     }
-                    let g = group(param)?;
+                    // (A coordinate the system doesn't have is pinned: a generated corner
+                    // some curve was drawn from.)
+                    let Some(g) = group(param) else { continue };
                     if skipped.contains(&g) {
                         return None;
                     }
@@ -235,6 +259,10 @@ impl Query<'_> {
             }
         }
         let unknowns = sys.groups.iter().filter(|g| !g.fixed).count();
+        self.work.set(self.work.get() + (unknowns as f64).powi(3));
+        if self.work.get() > WORK_LIMIT {
+            return None;
+        }
         let rank = match k {
             1 => usize::from(gram[0][0] > FREE),
             _ => {

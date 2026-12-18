@@ -145,22 +145,38 @@ impl DriftApp {
                 lines.push("Nothing holds it every way: drag it.".into());
                 "It can move".to_owned()
             }
+            Hold::Generated => {
+                lines.push(
+                    "It's made from other geometry (a wall or an offset): change what it's made \
+                     from to move it."
+                        .into(),
+                );
+                "It follows what it's made from".to_owned()
+            }
             Hold::Held(h) => {
                 let locked_layer = why.ids.iter().any(|id| ed.is_locked(*id))
                     || own_points.iter().any(|p| ed.is_locked(*p));
+                let guide = h.constants.iter().any(|p| own_points.contains(p));
+                // (A fix in both directions on its own point: Fix X or Y is named as it is.)
                 let fixed = h.holders.iter().any(|id| {
                     matches!(
                         ed.doc.constraint(*id),
-                        Some(
-                            Constraint::Fix { point, .. }
-                                | Constraint::FixX { point, .. }
-                                | Constraint::FixY { point, .. }
-                        ) if own_points.contains(point)
+                        Some(Constraint::Fix { point, .. }) if own_points.contains(point)
                     )
                 });
+                // A curve "moves that way" when some of it can: a fix at each end of a line
+                // lets it turn about the other once one goes.
+                let curve = why
+                    .ids
+                    .iter()
+                    .any(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()));
                 let n = h.holders.len();
                 let title = if locked_layer {
                     "It's on a locked layer".to_owned()
+                } else if guide {
+                    "It's a guide".to_owned()
+                } else if h.slides {
+                    "Held one way: it can still slide".to_owned()
                 } else if h.holders.is_empty() {
                     "It's held where it is".to_owned()
                 } else if fixed && n == 1 {
@@ -175,8 +191,15 @@ impl DriftApp {
                 };
                 if locked_layer {
                     lines.push("Unlock its layer to move it.".into());
-                } else if !h.locked.is_empty() {
-                    lines.push("It's tied to geometry on a locked layer.".into());
+                } else if guide {
+                    lines.push("Guides stay where they are.".into());
+                } else {
+                    if !h.locked.is_empty() {
+                        lines.push("It's tied to geometry on a locked layer.".into());
+                    }
+                    if !h.constants.is_empty() {
+                        lines.push("It's tied to a guide.".into());
+                    }
                 }
                 let names: Vec<String> = why.lit().iter().map(|id| self.holder_name(*id)).collect();
                 if !names.is_empty() {
@@ -187,16 +210,22 @@ impl DriftApp {
                     }
                     lines.push(list);
                 }
-                if !h.holders.is_empty() && !locked_layer {
+                if !h.holders.is_empty() && !locked_layer && !guide {
+                    // (Asked with no direction: what frees it every way.)
+                    let effect = match (why.direction.is_some(), h.slides, curve) {
+                        (true, _, false) => format!("let it move{way}"),
+                        (true, _, true) => format!("let some of it move{way}"),
+                        (false, true, _) => "let it move every way".to_owned(),
+                        (false, false, false) => "free it".to_owned(),
+                        (false, false, true) => "let some of it move".to_owned(),
+                    };
                     match h.releases.first() {
                         Some(&id) => {
-                            lines.push(format!(
-                                "Removing {} would let it move{way}.",
-                                self.holder_name(id)
-                            ));
+                            lines
+                                .push(format!("Removing {} would {effect}.", self.holder_name(id)));
                             release = Some(id);
                         }
-                        None => lines.push(format!("No single removal would let it move{way}.")),
+                        None => lines.push(format!("No single removal would {effect}.")),
                     }
                 }
                 title

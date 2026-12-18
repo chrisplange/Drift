@@ -321,3 +321,33 @@ fn smoke_relations_why_wont_this_move_says_a_fix_holds_it() {
     click_with(&mut h, away, EguiModifiers::NONE);
     assert!(h.state().why_lit().is_empty());
 }
+
+/// #513: asked from the menu, a point held only by a Fix X isn't called held: it can still
+/// slide, and removing the Fix X lets it move every way.
+#[test]
+fn smoke_relations_why_wont_this_move_says_a_point_can_still_slide() {
+    let Some(mut h) = harness() else { return };
+    let mut doc = drift_core::Document::new();
+    let p = doc.add_point(DVec2::new(5.0, 5.0));
+    let q = doc.add_point(DVec2::new(15.0, 5.0));
+    doc.add_line(p, q).unwrap();
+    let fix_x = doc
+        .add_constraint(Constraint::FixX { point: p, x: 5.0 })
+        .unwrap();
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(doc);
+    view(&mut h, DVec2::new(-5.0, -10.0), DVec2::new(30.0, 15.0));
+    h.state_mut().drawing.editor.selection = [p].into();
+    h.run();
+    let on_p = screen(&h, DVec2::new(5.0, 5.0));
+    right_click(&mut h, on_p);
+    h.get_by_label("Why won't this move?").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Held one way: it can still slide").is_some());
+    assert_eq!(h.state().why_lit(), &[fix_x][..]);
+    let name = h.state().holder_name(fix_x);
+    assert!(
+        h.query_by_label(&format!("Removing {name} would let it move every way."))
+            .is_some()
+    );
+}

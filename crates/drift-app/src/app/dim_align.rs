@@ -5,8 +5,16 @@
 //! A linear dimension's line runs through its label point (anchor + placement), square to
 //! what it measures. Dimensions measuring along the same direction line up when their label
 //! points are level across that direction.
+//!
+//! A sheet's own dimensions do the same on the paper (#432): each one's anchor is seen
+//! through its viewport and its label is kept in paper mm, so those of different views line
+//! up with each other as they print.
 
-use drift_core::{Constraint, ConstraintId, DVec2, Document};
+use std::collections::BTreeSet;
+
+use drift_core::{
+    Constraint, ConstraintId, DVec2, Document, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
+};
 
 use crate::annotations::AnnoSpace;
 use crate::*;
@@ -59,28 +67,29 @@ fn level(label: DVec2, u: DVec2) -> f64 {
     label.dot(u.perp())
 }
 
-/// Snap a dragged dimension's label offset (world mm) so its line is level with the nearest
-/// parallel dimension's within [`SNAP_PT`] on screen: the offset to use, and a guide from its
-/// label to the other's (world).
-pub(crate) fn snap_label(
-    doc: &Document,
-    id: ConstraintId,
-    c: &Constraint,
+/// A linear dimension's line as placed, in one space (the model's world mm, or the paper's):
+/// its label point, its measuring direction and its anchor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DimLine<K> {
+    pub key: K,
+    pub label: DVec2,
+    pub u: DVec2,
+    pub anchor: DVec2,
+}
+
+/// Snap a label offset `offset` from `anchor` (a dimension measuring along `u`) so its line
+/// is level with the nearest of `others` (label point, direction) parallel to it within
+/// [`SNAP_PT`] on screen, at `scale` points per unit: the offset to use, and a guide from
+/// its label to the other's.
+pub(crate) fn snap_offset(
+    anchor: DVec2,
     offset: DVec2,
-    space: &AnnoSpace,
+    u: DVec2,
+    others: impl Iterator<Item = (DVec2, DVec2)>,
+    scale: f64,
 ) -> (DVec2, Option<[DVec2; 2]>) {
-    let scale = space.screen_scale();
-    let (Some(u), Some(anchor)) = (
-        measure_dir(doc, c),
-        drift_edit::labels::dimension_anchor(doc, c),
-    ) else {
-        return (offset, None);
-    };
     let ours = level(anchor + offset, u);
-    let best = doc
-        .constraints()
-        .filter(|(other, d)| *other != id && d.is_dimension())
-        .filter_map(|(other, d)| label_and_dir(doc, other, d, space))
+    let best = others
         .filter(|(_, v)| parallel(u, *v))
         .map(|(label, _)| (label, level(label, u) - ours))
         .filter(|(_, shift)| shift.abs() * scale <= SNAP_PT)
@@ -94,6 +103,85 @@ pub(crate) fn snap_label(
     }
 }
 
+/// Snap a dragged dimension's label offset (world mm) so its line is level with the nearest
+/// parallel dimension's within [`SNAP_PT`] on screen: the offset to use, and a guide from its
+/// label to the other's (world).
+pub(crate) fn snap_label(
+    doc: &Document,
+    id: ConstraintId,
+    c: &Constraint,
+    offset: DVec2,
+    space: &AnnoSpace,
+) -> (DVec2, Option<[DVec2; 2]>) {
+    let (Some(u), Some(anchor)) = (
+        measure_dir(doc, c),
+        drift_edit::labels::dimension_anchor(doc, c),
+    ) else {
+        return (offset, None);
+    };
+    let others = doc
+        .constraints()
+        .filter(|(other, d)| *other != id && d.is_dimension())
+        .filter_map(|(other, d)| label_and_dir(doc, other, d, space));
+    snap_offset(anchor, offset, u, others, space.screen_scale())
+}
+
+/// `lines` parallel to the first (the rest are left out).
+fn parallel_to_first<K>(lines: impl IntoIterator<Item = DimLine<K>>) -> Vec<DimLine<K>> {
+    let mut out: Vec<DimLine<K>> = Vec::new();
+    for l in lines {
+        if out.first().is_none_or(|f| parallel(f.u, l.u)) {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// The new label offsets that put `lines` (parallel) level with the first.
+pub(crate) fn align_lines<K: Copy>(lines: &[DimLine<K>]) -> Vec<(K, DVec2)> {
+    let Some(first) = lines.first() else {
+        return Vec::new();
+    };
+    let (target, u) = (level(first.label, first.u), first.u);
+    lines
+        .iter()
+        .skip(1)
+        .map(|l| {
+            (
+                l.key,
+                l.label + u.perp() * (target - level(l.label, u)) - l.anchor,
+            )
+        })
+        .collect()
+}
+
+/// The new label offsets that space `lines` (parallel) evenly across their direction,
+/// keeping the two outermost where they are and the order they're in.
+pub(crate) fn space_lines<K: Copy>(lines: &[DimLine<K>]) -> Vec<(K, DVec2)> {
+    if lines.len() < 3 {
+        return Vec::new();
+    }
+    let u = lines[0].u;
+    let mut lines = lines.to_vec();
+    lines.sort_by(|a, b| level(a.label, u).total_cmp(&level(b.label, u)));
+    let (lo, hi) = (
+        level(lines[0].label, u),
+        level(lines[lines.len() - 1].label, u),
+    );
+    let step = (hi - lo) / (lines.len() - 1) as f64;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(k, l)| {
+            let target = lo + step * k as f64;
+            (
+                l.key,
+                l.label + u.perp() * (target - level(l.label, u)) - l.anchor,
+            )
+        })
+        .collect()
+}
+
 /// The new label offsets that put `ids` level with the first (those not parallel to it are
 /// left alone).
 pub(crate) fn aligned(
@@ -101,16 +189,7 @@ pub(crate) fn aligned(
     ids: &[ConstraintId],
     space: &AnnoSpace,
 ) -> Vec<(ConstraintId, DVec2)> {
-    let placed = placed_parallel(doc, ids, space);
-    let Some((_, first, u, _)) = placed.first().copied() else {
-        return Vec::new();
-    };
-    let target = level(first, u);
-    placed
-        .iter()
-        .skip(1)
-        .map(|&(id, label, _, anchor)| (id, label + u.perp() * (target - level(label, u)) - anchor))
-        .collect()
+    align_lines(&placed_parallel(doc, ids, space))
 }
 
 /// The new label offsets that space `ids` evenly across their direction, keeping the two
@@ -120,48 +199,99 @@ pub(crate) fn spaced(
     ids: &[ConstraintId],
     space: &AnnoSpace,
 ) -> Vec<(ConstraintId, DVec2)> {
-    let mut placed = placed_parallel(doc, ids, space);
-    let Some((_, _, u, _)) = placed.first().copied() else {
-        return Vec::new();
-    };
-    if placed.len() < 3 {
-        return Vec::new();
-    }
-    placed.sort_by(|a, b| level(a.1, u).total_cmp(&level(b.1, u)));
-    let (lo, hi) = (level(placed[0].1, u), level(placed[placed.len() - 1].1, u));
-    let step = (hi - lo) / (placed.len() - 1) as f64;
-    placed
-        .iter()
-        .enumerate()
-        .map(|(k, &(id, label, _, anchor))| {
-            let target = lo + step * k as f64;
-            (id, label + u.perp() * (target - level(label, u)) - anchor)
-        })
-        .collect()
+    space_lines(&placed_parallel(doc, ids, space))
 }
 
-/// The picked linear dimensions parallel to the first: (id, label point, direction, anchor).
+/// The picked linear dimensions parallel to the first.
 fn placed_parallel(
     doc: &Document,
     ids: &[ConstraintId],
     space: &AnnoSpace,
-) -> Vec<(ConstraintId, DVec2, DVec2, DVec2)> {
-    let mut out: Vec<(ConstraintId, DVec2, DVec2, DVec2)> = Vec::new();
-    for &id in ids {
-        let Some(c) = doc.constraint(id) else {
-            continue;
-        };
-        let (Some((label, u)), Some(anchor)) = (
-            label_and_dir(doc, id, c, space),
-            drift_edit::labels::dimension_anchor(doc, c),
-        ) else {
-            continue;
-        };
-        if out.first().is_none_or(|f| parallel(f.2, u)) {
-            out.push((id, label, u, anchor));
+) -> Vec<DimLine<ConstraintId>> {
+    parallel_to_first(ids.iter().filter_map(|&id| {
+        let c = doc.constraint(id)?;
+        let (label, u) = label_and_dir(doc, id, c, space)?;
+        let anchor = drift_edit::labels::dimension_anchor(doc, c)?;
+        Some(DimLine {
+            key: id,
+            label,
+            u,
+            anchor,
+        })
+    }))
+}
+
+/// A sheet dimension's line on the paper (paper mm): its anchor seen through its viewport,
+/// its label point (where an unplaced one goes, if it isn't placed), and its direction.
+/// `paper` is the sheet as shown (for where an unplaced label goes).
+pub(crate) fn sheet_dim_line(
+    doc: &Document,
+    sheet: &Sheet,
+    id: SheetAnnotationId,
+    label: Option<DVec2>,
+    paper: &crate::overlay::ScreenMap,
+) -> Option<DimLine<SheetAnnotationId>> {
+    let SheetAnnotation::Dimension {
+        port,
+        measure,
+        label: placed,
+        ..
+    } = sheet.annotations.get(&id)?
+    else {
+        return None;
+    };
+    let view = doc.port_view(sheet, *port)?;
+    let u = measure_dir(doc, measure)?;
+    let anchor = view.to_paper(drift_edit::labels::dimension_anchor(doc, measure)?);
+    let offset = match label.or(*placed) {
+        Some(l) => l,
+        None => {
+            let space = crate::sheet_notes::port_space(paper, &view);
+            let c = crate::sheet_notes::measured(doc, measure)?;
+            space.default_offset(doc, &c) / space.world_per_paper
         }
-    }
-    out
+    };
+    Some(DimLine {
+        key: id,
+        label: anchor + offset,
+        u,
+        anchor,
+    })
+}
+
+/// Snap a sheet dimension's label `offset` (paper mm from its anchor) while it is dragged:
+/// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen. The
+/// offset to use, and a guide (paper) from its label to the other's.
+pub(crate) fn snap_sheet_label(
+    doc: &Document,
+    sheet: &Sheet,
+    id: SheetAnnotationId,
+    offset: DVec2,
+    paper: &crate::overlay::ScreenMap,
+) -> (DVec2, Option<[DVec2; 2]>) {
+    let Some(ours) = sheet_dim_line(doc, sheet, id, Some(offset), paper) else {
+        return (offset, None);
+    };
+    let others = sheet
+        .annotations
+        .keys()
+        .filter(|other| **other != id)
+        .filter_map(|other| sheet_dim_line(doc, sheet, *other, None, paper))
+        .map(|l| (l.label, l.u));
+    snap_offset(ours.anchor, offset, ours.u, others, paper.camera.scale)
+}
+
+/// The sheet dimensions of `ids` parallel to the first of them.
+fn sheet_parallel(
+    doc: &Document,
+    sheet: &Sheet,
+    ids: &[SheetAnnotationId],
+    paper: &crate::overlay::ScreenMap,
+) -> Vec<DimLine<SheetAnnotationId>> {
+    parallel_to_first(
+        ids.iter()
+            .filter_map(|id| sheet_dim_line(doc, sheet, *id, None, paper)),
+    )
 }
 
 impl DriftApp {
@@ -176,9 +306,78 @@ impl DriftApp {
             .collect()
     }
 
+    /// On a sheet: the sheet and its picked dimensions, the primary first.
+    fn picked_sheet_dimensions(&self) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
+        if !self.drawing.view.sheet_preview {
+            return None;
+        }
+        let id = self.current_sheet()?;
+        let sheet = self.drawing.editor.doc.sheet(id)?;
+        let primary = self.picked_sheet_annotation().map(|(_, a)| a);
+        let picked: BTreeSet<_> = self.picked_sheet_annotations();
+        let ids = primary
+            .into_iter()
+            .chain(picked.into_iter().filter(|a| Some(*a) != primary))
+            .filter(|a| {
+                matches!(
+                    sheet.annotations.get(a),
+                    Some(SheetAnnotation::Dimension { .. })
+                )
+            })
+            .collect();
+        Some((id, ids))
+    }
+
+    /// The sheet as shown, as a map (for where unplaced labels go).
+    fn sheet_paper_map(&self) -> crate::overlay::ScreenMap {
+        self.paper_map(self.drawing.view.canvas_rect)
+    }
+
+    /// On a sheet: align or space its picked dimensions, as for the model's. One undo step.
+    /// Returns (how many moved, how many picked), or `None` off a sheet.
+    fn align_sheet_dimensions(&mut self, spread: bool) -> Option<(usize, usize)> {
+        let (sheet_id, ids) = self.picked_sheet_dimensions()?;
+        let paper = self.sheet_paper_map();
+        let doc = &self.drawing.editor.doc;
+        let sheet = doc.sheet(sheet_id)?;
+        let lines = sheet_parallel(doc, sheet, &ids, &paper);
+        let moves: Vec<(SheetAnnotationId, SheetAnnotation)> = if spread {
+            space_lines(&lines)
+        } else {
+            align_lines(&lines)
+        }
+        .into_iter()
+        .filter_map(|(id, offset)| {
+            let mut a = sheet.annotations.get(&id)?.clone();
+            if let SheetAnnotation::Dimension { label, .. } = &mut a {
+                *label = Some(offset);
+            }
+            Some((id, a))
+        })
+        .collect();
+        if moves.is_empty() {
+            return Some((0, ids.len()));
+        }
+        let doc = &mut self.drawing.editor.doc;
+        doc.begin();
+        for (id, a) in &moves {
+            let _ = doc.set_sheet_annotation(sheet_id, *id, a.clone());
+        }
+        self.drawing.editor.commit(if spread {
+            "Space sheet dimensions"
+        } else {
+            "Align sheet dimensions"
+        });
+        Some((moves.len(), ids.len()))
+    }
+
     /// Align the picked dimensions on the first one's line, or (`spread`) space them evenly.
-    /// One undo step; says what happened.
+    /// One undo step; says what happened. On a sheet, its own picked dimensions.
     pub(crate) fn align_picked_dimensions(&mut self, spread: bool, now: f64) {
+        if let Some((moved, picked)) = self.align_sheet_dimensions(spread) {
+            self.say_aligned(spread, moved, picked, now);
+            return;
+        }
         let ids = self.picked_dimensions();
         let space = self.anno_space(&self.canvas_map());
         let moves = if spread {
@@ -187,12 +386,7 @@ impl DriftApp {
             aligned(&self.drawing.editor.doc, &ids, &space)
         };
         if moves.is_empty() {
-            let why = if spread {
-                "Pick three or more parallel dimensions (Shift+click) to space them evenly"
-            } else {
-                "Pick two or more parallel dimensions (Shift+click) to align them"
-            };
-            self.set_status(why.into(), true, now);
+            self.say_aligned(spread, 0, ids.len(), now);
             return;
         }
         self.drawing.editor.doc.begin();
@@ -205,8 +399,22 @@ impl DriftApp {
             "Align dimensions"
         };
         self.drawing.editor.commit(label);
-        let done = moves.len() + usize::from(!spread);
-        let left_out = ids.len() - done;
+        self.say_aligned(spread, moves.len(), ids.len(), now);
+    }
+
+    /// What aligning or spacing did, on the status line: `moved` of `picked` dimensions.
+    fn say_aligned(&mut self, spread: bool, moved: usize, picked: usize, now: f64) {
+        if moved == 0 {
+            let why = if spread {
+                "Pick three or more parallel dimensions (Shift+click) to space them evenly"
+            } else {
+                "Pick two or more parallel dimensions (Shift+click) to align them"
+            };
+            self.set_status(why.into(), true, now);
+            return;
+        }
+        let done = moved + usize::from(!spread);
+        let left_out = picked.saturating_sub(done);
         let mut text = format!(
             "{} {done} dimensions",
             if spread { "Spaced" } else { "Aligned" }
@@ -219,6 +427,14 @@ impl DriftApp {
 
     /// Whether Align / Space evenly apply: two (or three) or more parallel dimensions picked.
     pub(crate) fn can_align_dimensions(&self) -> (bool, bool) {
+        if let Some((sheet, ids)) = self.picked_sheet_dimensions() {
+            let paper = self.sheet_paper_map();
+            let doc = &self.drawing.editor.doc;
+            let n = doc
+                .sheet(sheet)
+                .map_or(0, |sheet| sheet_parallel(doc, sheet, &ids, &paper).len());
+            return (n >= 2, n >= 3);
+        }
         let ids = self.picked_dimensions();
         let space = self.anno_space(&self.canvas_map());
         let n = placed_parallel(&self.drawing.editor.doc, &ids, &space).len();

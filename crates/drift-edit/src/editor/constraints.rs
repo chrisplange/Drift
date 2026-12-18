@@ -25,6 +25,10 @@ enum Shapes {
     /// directions to let them (see [`Editor::kept_shapes_turned`]). Only for a typed size,
     /// tried after the first solve (see [`Editor::solve_typed_size`]).
     Turned,
+    /// As [`Kept`](Self::Kept), but the lines tangent to a round a typed radius or diameter
+    /// sizes turn: they give up their directions, so the round grows about its centre with
+    /// them turning to stay tangent (see [`Editor::keep_centre_turning_tangents`]).
+    TangentsTurn,
 }
 
 /// How many times its length a line may grow (or shrink) in a typed size's solve turning
@@ -408,8 +412,20 @@ impl Editor {
     ) -> Option<EditError> {
         // The active element stays exactly where it is when the relations can be met that
         // way; otherwise they are solved exactly as without it, from the geometry as it was.
-        let kept = keep
+        let mut kept = keep
             .is_some_and(|k| self.keep_in_place(ids, named, k, degenerate_before, start, shapes));
+        // (A typed radius or diameter only, as `solve_typed_size_keeping` has it: any other
+        // relation is solved once, as it always was. Solved again from where the first
+        // landed, a Perpendicular or Parallel with the active element could land where it
+        // was refused: a stalled solve, a line folded back onto its neighbour.)
+        if !kept
+            && matches!(shapes, Shapes::Kept)
+            && !self.sized_rounds(ids).is_empty()
+            && let Some(k) = keep
+        {
+            self.solve_new_constraints(ids, named.clone(), None, shapes);
+            kept = self.keep_centre_turning_tangents(ids, named, k, degenerate_before, start);
+        }
         // Where it was kept, this is the same solve again from where that one landed, and
         // expected to take no step at all: the relations are met, and every preference is
         // measured from where the geometry already is. Its analysis is what the checks below
@@ -519,6 +535,93 @@ impl Editor {
         })
     }
 
+    /// After a typed radius or diameter among `ids` went past the change with its round's
+    /// centre `keep` kept ([`went_past_the_change`](Self::went_past_the_change)), and the
+    /// solve without it (in the document now) went past it too: the centre kept again, with
+    /// the lines tangent to the round turning to stay so ([`Shapes::TangentsTurn`]). Kept
+    /// lines keep their directions, so a round between two (a slot's end, its other end not
+    /// Equal) could grow about its centre only with the other end slid far along them, and
+    /// without the centre the solve slid the round itself: 108 mm for a change of 0.1 to 10
+    /// (#690). Taken where it lands with nothing past the change; else the solve without it
+    /// stands, as it is (a line flung along itself where the centre moving by the change
+    /// meets the size: the review of #687, which this leaves alone). True if taken.
+    fn keep_centre_turning_tangents(
+        &mut self,
+        ids: &[ConstraintId],
+        named: &HashSet<EntityId>,
+        keep: EntityId,
+        degenerate_before: &[EntityId],
+        saved: &Geometry,
+    ) -> bool {
+        if !self.went_past_the_change(ids, saved) || self.tangent_to_sized_rounds(ids).is_empty() {
+            return false;
+        }
+        let without = self.points_and_circles();
+        self.restore_geometry(saved);
+        let kept = self.keep_in_place(
+            ids,
+            named,
+            keep,
+            degenerate_before,
+            saved,
+            Shapes::TangentsTurn,
+        );
+        if !kept {
+            self.restore_geometry(&without);
+        }
+        kept
+    }
+
+    /// The rounds whose radius or diameter is among `ids`.
+    fn sized_rounds(&self, ids: &[ConstraintId]) -> HashSet<EntityId> {
+        ids.iter()
+            .filter_map(|id| match self.doc.constraint(*id)? {
+                Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } => {
+                    Some(*curve)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The rounds Tangent to `curve`.
+    fn tangent_rounds_of(&self, curve: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+        self.doc
+            .constraints_on(curve)
+            .filter_map(move |c| match *self.doc.constraint(c)? {
+                Constraint::Tangent { a, b } if a == curve => Some(b),
+                Constraint::Tangent { a, b } if b == curve => Some(a),
+                _ => None,
+            })
+    }
+
+    /// The lines Tangent to a round whose radius or diameter is among `ids`.
+    fn tangent_to_sized_rounds(&self, ids: &[ConstraintId]) -> HashSet<EntityId> {
+        let is_line = |id: EntityId| {
+            matches!(
+                self.doc.get(id).map(|e| e.kind),
+                Some(EntityKind::Line { .. })
+            )
+        };
+        self.sized_rounds(ids)
+            .into_iter()
+            .flat_map(|round| self.tangent_rounds_of(round))
+            .filter(|&id| is_line(id))
+            .collect()
+    }
+
+    /// The centres of the other rounds the lines tangent to a round sized among `ids` are
+    /// tangent to (a slot's other end).
+    fn centres_beyond_tangents(&self, ids: &[ConstraintId]) -> HashSet<EntityId> {
+        let sized = self.sized_rounds(ids);
+        self.tangent_to_sized_rounds(ids)
+            .into_iter()
+            .flat_map(|line| self.tangent_rounds_of(line).collect::<Vec<_>>())
+            .filter(|round| !sized.contains(round))
+            .filter_map(|round| self.centre_of(round))
+            .collect()
+    }
+
     /// What stays put when a size is typed for constraint `c` (#348, as for a relation
     /// since #333): a round's centre for its radius or diameter (#678: the round grows or
     /// shrinks about it, and what is tangent to it moves by the change alone, as in
@@ -582,6 +685,12 @@ impl Editor {
             Shapes::Kept => self.kept_shapes(&named),
             Shapes::AsBefore => self.kept_shapes_as_before(&named),
             Shapes::Turned => self.kept_shapes_turned(&named, keep),
+            Shapes::TangentsTurn => {
+                let mut kept = self.kept_shapes(&named);
+                let turning = self.tangent_to_sized_rounds(ids);
+                kept.directions.retain(|id, _| !turning.contains(id));
+                kept
+            }
         };
         // (Relations on walls' faces take up the change on the centrelines they lower to.)
         let lowering = self.lowering();
@@ -598,7 +707,17 @@ impl Editor {
             }
         }
         let focus = self.params_of(named);
-        let carried = keep.map_or_else(Vec::new, |k| self.params_of([k].into()));
+        let mut carried: HashSet<EntityId> = keep.into_iter().collect();
+        if matches!(shapes, Shapes::TangentsTurn) {
+            // (The rounds the turning lines are tangent to beyond the sized one keep their
+            // centres too: the lines turn between them.)
+            carried.extend(self.centres_beyond_tangents(ids));
+        }
+        let carried = if carried.is_empty() {
+            Vec::new()
+        } else {
+            self.params_of(carried)
+        };
         drift_solver::solve(
             &mut self.doc,
             &SolveOptions {
@@ -1715,9 +1834,12 @@ impl Editor {
             }
             Shapes::Kept if !kept && sizes_a_round => {
                 self.solve_new_constraints(&[id], named.clone(), None, Shapes::Kept);
+                if let Some(k) = keep {
+                    self.keep_centre_turning_tangents(&[id], named, k, degenerate_before, start);
+                }
                 self.solve_commit()
             }
-            Shapes::Kept | Shapes::Turned => self.solve_commit(),
+            Shapes::Kept | Shapes::Turned | Shapes::TangentsTurn => self.solve_commit(),
             Shapes::AsBefore => self.solve(&[]),
         }
     }

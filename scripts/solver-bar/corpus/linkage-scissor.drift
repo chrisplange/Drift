@@ -1,7 +1,7 @@
 {
   "format": "drift",
-  "version": 46,
-  "reader": 46,
+  "version": 50,
+  "reader": 50,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -27,7 +27,8 @@
     {"type":"midpoint","id":"c9","line":"e6","point":"e10"},
     {"type":"midpoint","id":"c10","line":"e9","point":"e10"},
     {"type":"point_on_curve","id":"c11","point":"e4","curve":"e3"},
-    {"type":"point_on_curve","id":"c12","point":"e7","curve":"e3"}
+    {"type":"point_on_curve","id":"c12","point":"e7","curve":"e3"},
+    {"type":"fix_x","id":"c15","point":"e4","value":0.002734403401995798}
   ],
   "figures": [
     {"id":"d1","curves":["e3"]},

@@ -345,8 +345,11 @@ shows them at the size they print at that scale.
 - Turn a view's **Dimensions** or **Notes** on at another scale and they show, laid out for
   the annotation scale; the Inspector says they may crowd or spread there.
 
-Detail views start with them off too. Views made before this keep their switches as they
-were.
+Change a view's scale (in the Inspector, with **Fit scale to frame**, or by Add view
+fitting it to the paper), or change the annotation scale, and its **Dimensions** and
+**Notes** follow: on at the annotation scale, off at any other. Once you set either by hand,
+both stay as you set them. Detail views start with them off too. Views made before this keep
+their switches as they were.
 
 ### Drawings from before views
 

@@ -1365,6 +1365,53 @@ mod tests {
     }
 
     #[test]
+    fn a_views_switches_follow_its_scale_until_set_by_hand() {
+        let mut a = annotated();
+        // A new view at the annotation scale, 1:10, shows them.
+        annotation_scale(&mut a, 10.0);
+        let ed = &mut a.p.ed;
+        let crop = drift_core::Bounds {
+            min: V(0.0, 0.0),
+            max: V(1000.0, 500.0),
+        };
+        ed.doc.begin();
+        let v = ed
+            .doc
+            .add_view(View::new("New", crop, 10.0).annotated_for(10.0));
+        ed.commit("View");
+        let switches = |ed: &Editor| {
+            let x = ed.doc.view(v).unwrap();
+            (x.dimensions, x.notes)
+        };
+        let rescale = |ed: &mut Editor, n: f64| {
+            let x = ed.doc.view(v).unwrap().clone();
+            ed.doc.begin();
+            ed.doc.set_view(v, View { scale: n, ..x });
+            ed.commit("View scale");
+        };
+        // Rescaled to 1:48, they go off; back at 1:10, on again (#426).
+        rescale(ed, 48.0);
+        assert_eq!(switches(ed), (false, false));
+        rescale(ed, 10.0);
+        assert_eq!(switches(ed), (true, true));
+        // A new annotation scale: off at 1:10, and on for a view at the new one.
+        annotation_scale(&mut a, 48.0);
+        assert_eq!(switches(&a.p.ed), (false, false));
+        let ed = &mut a.p.ed;
+        rescale(ed, 48.0);
+        assert_eq!(switches(ed), (true, true));
+        // Set by hand (Notes off at its own scale), they stay as set from then on.
+        let x = ed.doc.view(v).unwrap().clone();
+        ed.doc.begin();
+        ed.doc.set_view(v, View { notes: false, ..x });
+        ed.commit("View");
+        rescale(ed, 20.0);
+        assert_eq!(switches(ed), (true, false));
+        annotation_scale(&mut a, 20.0);
+        assert_eq!(switches(&a.p.ed), (true, false));
+    }
+
+    #[test]
     fn a_view_that_leaves_the_models_annotations_off_can_still_bring_them() {
         let mut a = annotated();
         let mut v = a.p.ed.doc.view(a.view).unwrap().clone();

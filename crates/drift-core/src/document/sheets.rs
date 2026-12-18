@@ -331,8 +331,22 @@ impl Document {
         self.views.insert(id, view.settled());
     }
 
+    ///
+    /// A change of scale that leaves the Dimensions and Notes switches as they were, while
+    /// they are still as a new view's are ([`View::has_default_switches`]), sets them as a
+    /// new view's at the new scale: on at the annotation scale, off at any other (#426).
+    /// Switches set by hand stay.
     pub fn set_view(&mut self, id: ViewId, view: View) {
-        let view = view.settled();
+        let mut view = view.settled();
+        if let Some(was) = self.views.get(&id) {
+            let annotation = self.draft_style().scale;
+            if !crate::sheets::same_scale(was.scale, view.scale)
+                && was.has_default_switches(annotation)
+                && (view.dimensions, view.notes) == (was.dimensions, was.notes)
+            {
+                view = view.annotated_for(annotation);
+            }
+        }
         if self.views.get(&id).is_some_and(|v| *v != view) {
             self.touch_key(Key::View(id));
             self.views.insert(id, view);

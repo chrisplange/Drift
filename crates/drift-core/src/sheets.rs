@@ -500,6 +500,13 @@ impl View {
         self
     }
 
+    /// Whether its Dimensions and Notes switches are as [`Self::annotated_for`] sets them for
+    /// `drawing_scale`: not set by hand since, so they may follow its scale (#426).
+    pub fn has_default_switches(&self, drawing_scale: f64) -> bool {
+        let on = same_scale(self.scale, drawing_scale);
+        self.dimensions == on && self.notes == on
+    }
+
     /// Whether it shows the model's dimensions or notes at a scale other than the annotation
     /// scale `drawing_scale`, which they are laid out for (#426).
     pub fn annotated_off_scale(&self, drawing_scale: f64) -> bool {

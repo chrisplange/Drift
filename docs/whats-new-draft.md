@@ -22,8 +22,9 @@ through 2.0.3 open each other's drawings.
 - **Views at another scale start without the model's dimensions and notes**, which would crowd
   or spread there. A new view at the annotation scale shows them as before. Pick a view at
   another scale on a sheet and **Bring onto sheet** gives the sheet its own copies, placed as
-  the canvas shows them. Turned on anyway, the Inspector says they may crowd. Existing views
-  keep their settings.
+  the canvas shows them. A view's switches follow when its scale or the annotation scale
+  changes, until you set them by hand. Turned on anyway, the Inspector says they may crowd.
+  Existing views keep their settings.
 - **Brought onto a sheet, notes keep their spacing.** Move or Copy onto sheet places a note's
   text and a leader's bend at the paper distance the canvas shows, whatever the view's scale
   (dimension labels already did).

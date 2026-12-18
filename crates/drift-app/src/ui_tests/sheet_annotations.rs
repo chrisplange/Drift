@@ -1565,3 +1565,31 @@ fn the_status_bar_shows_the_annotation_scale_on_the_model() {
     h.run();
     assert!(h.state().show_drawing_settings);
 }
+
+#[test]
+fn add_view_from_a_sheet_sets_the_switches_for_the_scale_it_lands_at() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    // Drawn with the View tool at the annotation scale, 1:1: it shows the model's
+    // annotations, as a view at that scale does.
+    let crop = drift_core::Bounds {
+        min: V(-100.0, -100.0),
+        max: V(1100.0, 600.0),
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    let scale = ed.doc.draft_style().scale;
+    ed.doc.begin();
+    let view = ed
+        .doc
+        .add_view(drift_core::View::new("Added", crop, scale).annotated_for(scale));
+    ed.commit("View");
+    assert!(h.state().drawing.editor.doc.view(view).unwrap().dimensions);
+    // Asked for from the sheet, it goes on at a scale that fits the free paper, and its
+    // switches follow that scale (#426).
+    h.state_mut().drawing.add_view_on = Some(p.sheet);
+    assert!(h.state_mut().view_drawn(view));
+    let v = h.state().drawing.editor.doc.view(view).unwrap().clone();
+    assert!(v.scale > scale, "made smaller to fit: 1:{}", v.scale);
+    assert!(!v.dimensions && !v.notes);
+}

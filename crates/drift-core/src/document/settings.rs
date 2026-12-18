@@ -79,10 +79,30 @@ impl Document {
         self.draft
     }
 
+    ///
+    /// A new annotation scale sets the Dimensions and Notes switches of the views whose
+    /// switches are still as a new view's are ([`crate::View::has_default_switches`]) as a new
+    /// view's would be: on at the new annotation scale, off at any other (#426).
     pub fn set_draft_style(&mut self, style: DraftStyle) {
-        if self.draft != style {
-            self.touch_key(Key::Draft);
-            self.draft = style;
+        if self.draft == style {
+            return;
+        }
+        let was = self.draft.scale;
+        self.touch_key(Key::Draft);
+        self.draft = style;
+        if crate::sheets::same_scale(was, style.scale) {
+            return;
+        }
+        let follow: Vec<(crate::ViewId, crate::View)> = self
+            .views
+            .iter()
+            .filter(|(_, v)| v.has_default_switches(was))
+            .map(|(id, v)| (*id, v.clone().annotated_for(style.scale)))
+            .filter(|(id, v)| self.views.get(id) != Some(v))
+            .collect();
+        for (id, v) in follow {
+            self.touch_key(Key::View(id));
+            self.views.insert(id, v);
         }
     }
 }

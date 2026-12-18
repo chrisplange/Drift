@@ -257,8 +257,8 @@ fn layers_docked(h: &mut Harness<'_, DriftApp>) -> f32 {
 }
 
 /// An underlay with a long name and file name, its pictures on a layer with a long name: the
-/// picked card ends each of them in "…" (the whole in a tooltip) and its rows of buttons wrap,
-/// so the docked Layers panel doesn't grow for it and nothing runs past its edge (#531).
+/// picked card ends each of them in "…" (the whole in a tooltip), with the Arrange steps as
+/// icon buttons and the quarter turns beside the angle, so the docked Layers panel doesn't grow for it and nothing runs past its edge (#531).
 #[test]
 fn smoke_a_long_named_underlay_fits_the_layers_panel() {
     let Some(mut h) = harness() else { return };
@@ -292,8 +292,10 @@ fn smoke_a_long_named_underlay_fits_the_layers_panel() {
         "the dock grew for the card: its edge moved from {edge} to {now}"
     );
     assert!(
-        h.query_by_label("To back").is_some() && h.query_by_label("270").is_some(),
-        "the last order button and angle preset are there"
+        h.query_by_label("Send to back").is_some()
+            && h.query_by_label("Turn 90° clockwise").is_some()
+            && h.query_by_label("Turn 90° anticlockwise").is_some(),
+        "the last Arrange button and both turn buttons are there"
     );
 }
 

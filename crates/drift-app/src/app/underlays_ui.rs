@@ -233,7 +233,9 @@ impl DriftApp {
                     ));
             });
             if u.layer.is_some() {
-                self.arrange_row(ui);
+                theme::row(ui, "Order", |ui| {
+                    self.arrange_icons(ui);
+                });
             }
         }
         ui.add_enabled_ui(!u.locked, |ui| {
@@ -276,15 +278,39 @@ impl DriftApp {
                     }
                 });
             }
+            // The angle, and a quarter turn either way beside it (#531).
+            let mut quarter = None;
             theme::row(ui, "Angle", |ui| {
-                let mut a = u.angle;
-                if theme::drag(ui, egui::DragValue::new(&mut a).suffix("°").speed(0.5)).changed() {
-                    edited.angle = a.rem_euclid(360.0);
-                }
+                let size = ui.spacing().interact_size.y;
+                let gap = ui.spacing().item_spacing.x;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (turn, glyph, tip) in [
+                        (-90.0, Glyph::TurnCw, "Turn 90° clockwise"),
+                        (90.0, Glyph::TurnCcw, "Turn 90° anticlockwise"),
+                    ] {
+                        if crate::icons::button(ui, size, false, tip, |p, r, c| {
+                            crate::icons::glyph(p, r, glyph, c)
+                        })
+                        .on_hover_text(tip)
+                        .clicked()
+                        {
+                            quarter = Some(turn);
+                        }
+                    }
+                    ui.add_space(gap);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let mut a = u.angle;
+                        if theme::drag(ui, egui::DragValue::new(&mut a).suffix("°").speed(0.5))
+                            .changed()
+                        {
+                            edited.angle = a.rem_euclid(360.0);
+                        }
+                    });
+                });
             });
-            if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
+            if let Some(turn) = quarter {
                 // Turn about the underlay's middle, so it stays in view.
-                let q = 90.0 * k as f64;
+                let q = (u.angle + turn).rem_euclid(360.0);
                 let middle = u.bounds().center();
                 let mut turned = u.clone();
                 turned.angle = q;

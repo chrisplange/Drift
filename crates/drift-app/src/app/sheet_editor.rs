@@ -216,28 +216,6 @@ pub(crate) fn free_spot_on_sheet(
     free_spot(area, size, &occupied(sheet, placed, model), 6.0)
 }
 
-/// The scale and the place on `sheet` for a view whose crop is `crop` (world mm): the
-/// largest standard scale at which its frame finds free paper, and the spot.
-fn fit_on_sheet(
-    crop: DVec2,
-    sheet: &Sheet,
-    placed: &[PlacedView],
-    model: Bounds,
-    imperial: bool,
-) -> Option<(f64, DVec2)> {
-    let area = drift_draft::sheet::view_area(sheet);
-    let taken = occupied(sheet, placed, model);
-    drift_core::sheets::standard_scales(imperial)
-        .into_iter()
-        .find_map(|scale| {
-            let size = crop / scale;
-            (size.x <= area.size().x * 0.9 && size.y <= area.size().y * 0.9)
-                .then(|| free_spot(area, size, &taken, 6.0))
-                .flatten()
-                .map(|at| (scale, at))
-        })
-}
-
 impl DriftApp {
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
@@ -801,7 +779,8 @@ impl DriftApp {
             false,
             "Add view",
             "V",
-            "Drag a rectangle round what the view shows, in the model; it goes on this sheet",
+            "Drag a rectangle round what the view shows, in the model; it goes in the Views \
+             list, to drag onto a sheet",
             Ok(Glyph::AddView),
         ) && let Some(id) = self.current_sheet()
         {
@@ -839,9 +818,10 @@ impl DriftApp {
         }
     }
 
-    /// Add view, for sheet `id`: the canvas shows the model with the View tool, to drag the
-    /// view's crop; the view then goes on the sheet (see [`Self::view_drawn`]). The canvas
-    /// ends where it started: on that sheet if it was showing, else on the model.
+    /// Add view, from sheet `id`: the canvas shows the model with the View tool, to drag the
+    /// view's crop; the view then goes in the Views list, picked, to drag onto a sheet (see
+    /// [`Self::view_drawn`]). The canvas ends where it started: on that sheet if it was
+    /// showing, else on the model.
     pub(crate) fn start_add_view(&mut self, id: SheetId) {
         self.drawing.add_view_back_to_sheet =
             self.drawing.view.sheet_preview && self.drawing.view.active_sheet == Some(id);
@@ -850,48 +830,29 @@ impl DriftApp {
         self.drawing.add_view_on = Some(id);
     }
 
-    /// A view was just drawn with the View tool. Asked for from a sheet, it goes on that
-    /// sheet where there is room, picked. The canvas switches to the sheet only if Add view
-    /// was started there; from the model it stays on the model. Returns true if so.
+    /// A view was just drawn with the View tool, for Add view: it is in the Views list,
+    /// picked, and on no sheet; a view goes on a sheet only when dragged there from the list.
+    /// The canvas goes back to the sheet if Add view was started there; from the model it
+    /// stays on the model. Returns true if it was for Add view.
     pub(crate) fn view_drawn(&mut self, view: ViewId) -> bool {
         let Some(sheet) = self.drawing.add_view_on.take() else {
             return false;
         };
         self.set_tool(ToolKind::Select);
-        // At the largest standard scale that finds free paper there, and in that spot (the
-        // crop stays as drawn); else where there is room at the scale it has.
-        let at = match (
-            self.drawing.editor.doc.view(view).cloned(),
-            self.drawing.editor.doc.sheet(sheet),
-        ) {
-            (Some(v), Some(s)) => {
-                let placed = self.drawing.editor.doc.placed_views(s);
-                let fit = fit_on_sheet(v.size, s, &placed, self.fit_bounds(), self.imperial());
-                fit.map(|(scale, at)| {
-                    if scale != v.scale {
-                        self.drawing.editor.doc.begin();
-                        self.drawing
-                            .editor
-                            .doc
-                            .set_view(view, drift_core::View { scale, ..v });
-                        self.drawing.editor.commit("View scale");
-                    }
-                    at
-                })
-            }
-            _ => None,
-        };
-        if self.place_view(sheet, view, at).is_none() {
-            return false;
-        }
-        let index = self.drawing.view.sheet_view;
         self.drawing.picked_view = Some(view);
+        let name = self
+            .drawing
+            .editor
+            .doc
+            .view(view)
+            .map_or_else(|| "The view".to_owned(), |v| v.title().to_owned());
+        self.status_next = Some(format!(
+            "{name} is in the Views list: drag it onto a sheet to place it"
+        ));
         if std::mem::take(&mut self.drawing.add_view_back_to_sheet) {
             self.show_sheet(Some(sheet));
-            self.drawing.view.sheet_view = index;
             self.drawing.picked_view = Some(view);
-            self.drawing.view.sheet_pick = SheetPick::View;
-            self.show_panel(crate::dock::Panel::Inspector);
+            self.show_panel(crate::dock::Panel::Sheets);
         }
         true
     }
@@ -903,14 +864,10 @@ impl DriftApp {
         };
         let dark = painter.ctx().theme() == egui::Theme::Dark;
         let accent = theme::accent(dark);
-        let sheet = self
-            .drawing
-            .editor
-            .doc
-            .sheet(id)
-            .map_or(String::new(), sheet_label);
-        let text =
-            format!("New view on {sheet}: drag a rectangle round what it shows · Esc cancels");
+        if self.drawing.editor.doc.sheet(id).is_none() {
+            return;
+        }
+        let text = "New view: drag a rectangle round what it shows · Esc cancels".to_owned();
         let n = theme::neutrals(dark);
         let galley =
             painter.layout_no_wrap(text, egui::FontId::proportional(theme::size::BODY), n.text);

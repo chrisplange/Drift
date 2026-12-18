@@ -14,6 +14,12 @@ through 2.0.3 open each other's drawings.
 - **Edit → Copy as PNG** (Ctrl+Shift+C) copies with the same settings, no dialog: the
   selection, or everything that prints when nothing is picked.
 
+## Views
+
+- **Add view no longer puts the new view on a sheet.** Drag its crop in the model as before;
+  the view joins the Views list, picked, and goes on a sheet when you drag it there (or use
+  Place on). **Add a view of the whole drawing** on an empty sheet still places it.
+
 ## Arrange and underlays
 
 - **Icon buttons for arrange.** Bring to front, Forward, Backward and Send to back are one row

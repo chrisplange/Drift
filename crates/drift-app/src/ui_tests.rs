@@ -6257,10 +6257,20 @@ fn a_sheet_holds_several_views() {
     );
 
     // Add view: its crop is dragged out in the model (round the bore) with the View tool; it
-    // goes on the sheet in a frame of its own where there is room, titled, and picked.
+    // goes in the Views list, picked, and not on the sheet.
     add_view_by_region(&mut h, DVec2::new(55.0, 25.0), DVec2::new(100.0, 58.0));
     assert!(h.state().drawing.view.sheet_preview, "back on the sheet");
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert_eq!(placed(&h, id).len(), 1, "not on the sheet by itself");
+    let new = h.state().drawing.picked_view.expect("the new view, picked");
+    assert_eq!(
+        h.state().drawing.editor.doc.view(new).unwrap().name,
+        "View 2"
+    );
+    // Placed from the list (as a drag from it does): in a frame of its own where there is
+    // room, titled, and picked.
+    h.state_mut().place_view(id, new, None);
+    h.run();
     let s = sheet(&h);
     let views = placed(&h, id);
     assert_eq!(views.len(), 2);
@@ -9301,10 +9311,14 @@ fn sheets_are_tabs_with_their_own_tools_and_inspector() {
     h.run();
     assert_eq!(placed(&h, first)[0].center, before);
 
-    // A view drawn for this sheet: it lands on free paper, picked, and stays inside the
-    // border when dragged far out.
+    // A view drawn from this sheet joins the Views list; placed from it, it lands on free
+    // paper, picked, and stays inside the border when dragged far out.
     add_view_by_region(&mut h, DVec2::new(55.0, 25.0), DVec2::new(100.0, 58.0));
-    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert_eq!(placed(&h, first).len(), 1, "not on the sheet by itself");
+    let new = h.state().drawing.picked_view.expect("the new view, picked");
+    h.state_mut().place_view(first, new, None);
+    h.state_mut().drawing.view.sheet_pick = SheetPick::View;
+    h.run();
     let s = doc_sheet(&h, first);
     let area = drift_draft::sheet::drawing_area(&s);
     let frame = placed(&h, first)[1].frame;
@@ -9439,7 +9453,10 @@ fn place_on_sheet_finds_free_paper() {
     // A view drawn for the sheet, then placed again from the Views list: the second copy
     // goes on free paper at the view's scale, clear of what is drawn there already.
     add_view_by_region(&mut h, DVec2::new(55.0, 25.0), DVec2::new(100.0, 58.0));
-    let id = placed(&h, sheet)[1].id;
+    let id = h.state().drawing.picked_view.expect("the new view, picked");
+    h.state_mut().place_view(sheet, id, None);
+    h.run();
+    assert_eq!(placed(&h, sheet)[1].id, id);
     let scale = h.state().drawing.editor.doc.view(id).unwrap().scale;
     h.state_mut().drawing.picked_view = Some(id);
     h.state_mut().show_panel(Panel::Sheets);

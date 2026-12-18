@@ -154,8 +154,8 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
   another sheet, drag it onto that sheet's row, or right-click it for **Move to sheet**; it
   keeps its spot on the paper. Dragging a view from the **Views** list onto a sheet's row
   places it there.
-- **Views:** every view in the drawing and the sheets it's on, and **Add view** for the
-  sheet shown. Drag one onto the sheet, or use **Place on** (it names the open sheet),
+- **Views:** every view in the drawing and the sheets it's on, and **Add view** (drag its crop in
+  the model; it joins this list, to drag onto a sheet). Drag one onto the sheet, or use **Place on** (it names the open sheet),
   **Zoom to view** or **Delete view** on its right-click menu; double-click one to zoom to
   it. A view on no sheet yet has
   **Name** and **Scale** here; once it's placed, its settings are in the **Inspector** (pick

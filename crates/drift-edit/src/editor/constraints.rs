@@ -414,8 +414,13 @@ impl Editor {
         // way; otherwise they are solved exactly as without it, from the geometry as it was.
         let mut kept = keep
             .is_some_and(|k| self.keep_in_place(ids, named, k, degenerate_before, start, shapes));
+        // (A typed radius or diameter only, as `solve_typed_size_keeping` has it: any other
+        // relation is solved once, as it always was. Solved again from where the first
+        // landed, a Perpendicular or Parallel with the active element could land where it
+        // was refused: a stalled solve, a line folded back onto its neighbour.)
         if !kept
             && matches!(shapes, Shapes::Kept)
+            && !self.sized_rounds(ids).is_empty()
             && let Some(k) = keep
         {
             self.solve_new_constraints(ids, named.clone(), None, shapes);

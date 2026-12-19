@@ -221,11 +221,12 @@ impl Grab {
         }
     }
 
-    /// The line the pointer rested on last is the one X and Y follow. (Not while an offset is
-    /// typed, which would change under the typing; and Alt only hides it.)
-    fn follow_line(&mut self, p: &Pointer) {
+    /// The line the pointer rested on last is the one X and Y follow, when `on` (the
+    /// preference). (Not while an offset is typed, which would change under the typing; and Alt
+    /// only hides it.)
+    fn follow_line(&mut self, p: &Pointer, on: bool) {
         if !p.alt && !any_typed(self.typed) {
-            let last = p.lines.iter().flatten().last();
+            let last = p.lines.iter().flatten().last().filter(|_| on);
             self.line_axes = last.and_then(local_axes::along_line).or(self.base_axes);
         }
     }
@@ -560,6 +561,8 @@ pub struct SelectTool {
     frame: Option<Bounds>,
     /// The directions X and Y follow in the moves to come, unless a line is rested on.
     base_axes: Option<[DVec2; 2]>,
+    /// A line rested on during a move doesn't set its X and Y (the preference is off).
+    ignore_lines: bool,
     /// What moves, turns or scales, as drawn when that began.
     outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
@@ -1091,6 +1094,10 @@ impl Tool for SelectTool {
 
     fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {
         self.base_axes = axes;
+    }
+
+    fn set_follow_lines(&mut self, on: bool) {
+        self.ignore_lines = !on;
     }
 
     fn local_axes(&self) -> Option<DVec2> {
@@ -1634,10 +1641,11 @@ impl SelectTool {
     /// Input to a drag of the selection with the mouse: it follows the pointer until the
     /// button is let go.
     fn mouse_move_input(&mut self, input: Input, ed: &mut Editor) {
+        let on = !self.ignore_lines;
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
-                grab.follow_line(&p);
+                grab.follow_line(&p, on);
                 grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                 grab.heading(&p);
                 let offset = grab.offset();
@@ -1658,10 +1666,11 @@ impl SelectTool {
 
     /// Input to a modal move (G): it follows the pointer until a click or Enter confirms it.
     fn modal_move_input(&mut self, input: Input, ed: &mut Editor) {
+        let on = !self.ignore_lines;
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
-                grab.follow_line(&p);
+                grab.follow_line(&p, on);
                 if !grab.picking_base {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     let offset = grab.offset();
@@ -2065,7 +2074,7 @@ impl SelectTool {
             (ToolKey::X | ToolKey::Y, Some(grab)) if !grab.picking_base => {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
                 if let Some(p) = pointer {
-                    grab.follow_line(p);
+                    grab.follow_line(p, !self.ignore_lines);
                 }
                 grab.lock = Lock::next(grab.lock, axis, grab.line_axes);
                 let to = grab.offset();

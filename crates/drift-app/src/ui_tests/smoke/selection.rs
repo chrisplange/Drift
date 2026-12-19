@@ -647,6 +647,8 @@ fn smoke_selection_a_dragged_end_keeps_the_lines_direction() {
 fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     let Some(mut h) = harness() else { return };
     let v = DVec2::new;
+    assert!(!h.state().follow_lines, "off by default (#774)");
+    h.state_mut().follow_lines = true;
     let hover_world = |h: &mut Harness<'_, DriftApp>, p: DVec2| {
         h.hover_at(screen(h, p));
         h.run();
@@ -701,10 +703,49 @@ fn smoke_selection_a_move_goes_along_a_line_rested_on() {
     );
 }
 
+/// With Moves follow a line passed over off (the default, #774), a line rested on while moving
+/// still lights up as a guide, but X and Y stay global: X, a distance and Enter go along global X.
+#[test]
+fn smoke_selection_a_line_passed_over_leaves_x_global_unless_asked() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    line(&mut h, v(20.0, 20.0), v(60.0, 50.0));
+    let moved = line(&mut h, v(0.0, 0.0), v(10.0, 0.0));
+    let ends = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        let Some(drift_core::Shape::Line { a, b }) = ed.doc.shape(moved) else {
+            panic!("a line")
+        };
+        (a, b)
+    };
+    h.state_mut().drawing.editor.selection = [moved].into();
+    h.run();
+    h.hover_at(screen(&h, v(0.0, 0.0)));
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    h.hover_at(screen(&h, v(36.0, 32.0)));
+    h.run_steps(8);
+    assert_eq!(h.state().drawing.guide_sources.lines().count(), 1, "lit");
+    assert!(h.state().tool.local_axes().is_none(), "no axes of its own");
+    assert_eq!(h.state().tool.axis_dirs(), [DVec2::X, DVec2::Y]);
+    h.key_press(Key::X);
+    h.run();
+    assert!(h.state().tool.local_axes().is_none(), "locked global");
+    type_text(&mut h, "25");
+    h.key_press(Key::Enter);
+    h.run();
+    let (a, b) = ends(&h);
+    assert!(a.distance(v(25.0, 0.0)) < 1e-9, "{a:?}");
+    assert!(b.distance(v(35.0, 0.0)) < 1e-9, "{b:?}");
+}
+
 /// Resting on a line's middle while moving gives its direction, and lights the line.
 #[test]
 fn smoke_selection_a_lines_middle_gives_a_move_its_direction() {
     let Some(mut h) = harness() else { return };
+    h.state_mut().follow_lines = true;
     let v = DVec2::new;
     view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
     line(&mut h, v(20.0, 20.0), v(60.0, 50.0));

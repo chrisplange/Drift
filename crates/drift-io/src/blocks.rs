@@ -293,8 +293,7 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
         fills: fill_records(&b.fills),
         profile: b.profile,
         sketch: b.sketch.as_ref().map(|sketch| {
-            serde_json::to_value(crate::file_out(sketch, &crate::Metadata::default()))
-                .expect("a sketch serializes")
+            crate::layout::record_value(&crate::file_out(sketch, &crate::Metadata::default()))
         }),
         sets: b
             .sets

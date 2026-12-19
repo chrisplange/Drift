@@ -40,6 +40,15 @@
 //! table a newer Drift added) is passed over when reading and written back when saving, where
 //! the record that held it still exists (`carry.rs`).
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
 use std::collections::BTreeMap;
 
 use drift_core::{
@@ -1543,8 +1552,7 @@ fn file_out_as_read<'a>(
             };
             if let Some(sketch) = &v.sketch {
                 let sections = sections.get_or_insert_with(|| shareable_sections(doc));
-                let mut value = serde_json::to_value(file_out(sketch, &Metadata::default()))
-                    .expect("a sketch serializes");
+                let mut value = layout::record_value(&file_out(sketch, &Metadata::default()));
                 if let Some(map) = value.as_object_mut() {
                     for key in SHAREABLE {
                         if map.get(key).is_some_and(|v| sections.get(key) == Some(v)) {
@@ -1686,23 +1694,18 @@ fn shareable_sections(doc: &Document) -> serde_json::Map<String, serde_json::Val
         map.insert("logo".into(), doc.logo().into());
     }
     if let Some(record) = fonts::fonts_record(doc.fonts(), &doc.fonts_in_use()) {
-        map.insert(
-            "fonts".into(),
-            serde_json::to_value(record).expect("fonts serialize"),
-        );
+        map.insert("fonts".into(), layout::record_value(&record));
     }
     let blocks: Vec<_> = doc
         .blocks()
-        .map(|(id, b)| serde_json::to_value(blocks::block_record(id, b)).expect("block serializes"))
+        .map(|(id, b)| layout::record_value(&blocks::block_record(id, b)))
         .collect();
     if !blocks.is_empty() {
         map.insert("blocks".into(), blocks.into());
     }
     let underlays: Vec<_> = doc
         .underlays()
-        .map(|(id, u)| {
-            serde_json::to_value(underlays::underlay_record(id, u)).expect("underlay serializes")
-        })
+        .map(|(id, u)| layout::record_value(&underlays::underlay_record(id, u)))
         .collect();
     if !underlays.is_empty() {
         map.insert("underlays".into(), underlays.into());

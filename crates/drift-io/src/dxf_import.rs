@@ -4952,7 +4952,7 @@ mod tests {
         assert_eq!(hatch.seed, DVec2::new(5.0, 5.0));
         assert_eq!(doc.layer(hatch.layer).unwrap().name, "HATCH");
         let FillKind::Hatch(pattern) = &hatch.kind else {
-            unreachable!()
+            panic!("the fill found is a hatch")
         };
         assert_eq!(pattern.pattern, "ANSI31");
         assert!((pattern.scale - 2.0).abs() < 1e-9 && (pattern.angle - 45.0).abs() < 1e-9);
@@ -5130,7 +5130,7 @@ mod tests {
             ..
         } = stretched[0].shape
         else {
-            unreachable!()
+            panic!("the stretched copy is an ellipse")
         };
         assert!(
             close(center, DVec2::new(200.0, 0.0))

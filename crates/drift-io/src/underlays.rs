@@ -64,6 +64,11 @@ pub(crate) struct ImageRecord {
 }
 
 /// A picture as a PNG.
+#[expect(
+    clippy::expect_used,
+    reason = "every picture is made with a non-zero size and width x height x 4 bytes: the PDF \
+              reader (pdf_image::decode) and the file reader (decode_png) check both"
+)]
 fn encode_png(image: &UnderlayImage) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, image.width, image.height);

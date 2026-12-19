@@ -114,7 +114,7 @@ pub fn write<'a>(
 
 /// A profiles file as text: one knot to a line, so it diffs cleanly.
 pub fn to_json(file: &ProfileFile) -> String {
-    let s = |v: &str| serde_json::to_string(v).expect("a string serializes");
+    let s = |v: &str| crate::layout::record_text(v);
     let mut out = String::from("{\n");
     out.push_str(&format!("  \"format\": {},\n", s(&file.format)));
     out.push_str(&format!("  \"version\": {},\n", file.version));
@@ -135,7 +135,7 @@ pub fn to_json(file: &ProfileFile) -> String {
             ));
             for (k, knot) in l.knots.iter().enumerate() {
                 out.push_str("          ");
-                out.push_str(&serde_json::to_string(knot).expect("a knot serializes"));
+                out.push_str(&crate::layout::record_text(knot));
                 out.push_str(if k + 1 < l.knots.len() { ",\n" } else { "\n" });
             }
             out.push_str("        ]}");

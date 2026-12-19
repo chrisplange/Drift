@@ -2188,6 +2188,55 @@ pub fn arrow_half_width(len: f32) -> f32 {
     len * (ARROW_INCLUDED_DEG.to_radians() / 2.0).tan()
 }
 
+/// `points` with an end that sits at `tip` pulled back into the closed arrowhead there, when
+/// the line runs back from the tip through the head (`direction` is the way the arrow
+/// points). A closed head is narrower than the line close to its tip, so a line drawn right
+/// to the tip shows past it. The line stops a pixel short of the head's base instead (and no
+/// further back than its middle), where the filled head covers the join.
+fn into_head(
+    mut points: Vec<Pos2>,
+    tip: Pos2,
+    direction: Vec2,
+    cut: bool,
+    style: &DimStyle,
+) -> Vec<Pos2> {
+    if cut || style.arrow != ArrowStyle::Closed {
+        return points;
+    }
+    let inset = (style.arrow_len - 1.0).max(style.arrow_len * 0.5);
+    for reversed in [false, true] {
+        if reversed {
+            points.reverse();
+        }
+        if points.len() >= 2
+            && points[0].distance(tip) < 1e-3
+            && (points[1] - points[0]).dot(direction) < 0.0
+        {
+            points = pull_back(&points, inset);
+        }
+        if reversed {
+            points.reverse();
+        }
+    }
+    points
+}
+
+/// `points` with the first `by` of its length taken off (nothing, if it is no longer).
+fn pull_back(points: &[Pos2], by: f32) -> Vec<Pos2> {
+    let mut left = by;
+    for k in 0..points.len().saturating_sub(1) {
+        let step = points[k + 1] - points[k];
+        let len = step.length();
+        if len > left {
+            let mut out = vec![points[k] + step * (left / len)];
+            out.extend_from_slice(&points[k + 1..]);
+            return out;
+        }
+        left -= len;
+    }
+    Vec::new()
+}
+
 /// An arrowhead (or tick / dot) at `tip`, pointing along `direction`.
 fn arrow(pen: &dyn Pen, tip: Pos2, direction: Vec2, color: Color32, style: &DimStyle) {
     let d = if direction.length() > 1e-6 {
@@ -2232,6 +2281,11 @@ pub fn paint_dimension(
     };
     let style = &dim.style;
     let stroke = Stroke::new(1.0, color);
+    let shaft = |points: Vec<Pos2>| {
+        if points.len() >= 2 {
+            pen.line(&points, stroke);
+        }
+    };
     match &dim.shape {
         DimShape::Linear { d, .. } => {
             for i in 0..2 {
@@ -2239,29 +2293,36 @@ pub fn paint_dimension(
                     pen.line(&[from, to + dir(from, to) * style.overshoot], stroke);
                 }
             }
-            pen.line(&[d[0], d[1]], stroke);
             let u = dir(d[0], d[1]);
             let len = (d[1] - d[0]).length();
+            // Too tight: arrows point inward from outside.
+            let roomy = len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
+            let out = if roomy { u } else { -u };
+            let heads = |points: Vec<Pos2>| {
+                let points = into_head(points, d[0], -out, dim.cut[0], style);
+                into_head(points, d[1], out, dim.cut[1], style)
+            };
+            shaft(heads(vec![d[0], d[1]]));
             // Where the label sits along the line (for aligned text, its foot on the line).
             let foot = d[0] + u * (dim.text_pos - d[0]).dot(u);
             let along = (foot - d[0]).dot(u);
             // Extend the dimension line to a label placed outside it.
             if along < 0.0 {
-                pen.line(&[d[0], foot], stroke);
+                shaft(heads(vec![d[0], foot]));
             } else if along > len {
-                pen.line(&[d[1], foot], stroke);
+                shaft(heads(vec![d[1], foot]));
             }
-            // Too tight: arrows point inward from outside.
-            let roomy = len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
-            let out = if roomy { u } else { -u };
             end_mark(pen, dim.cut[0], d[0], -out, color, style);
             end_mark(pen, dim.cut[1], d[1], out, color, style);
         }
-        DimShape::Radius { center, tip, from } => {
-            pen.line(&[*from, *tip], stroke);
-            if from == center {
-                pen.line(&[*center, *tip], stroke);
-            }
+        DimShape::Radius { tip, from, .. } => {
+            shaft(into_head(
+                vec![*from, *tip],
+                *tip,
+                *tip - *from,
+                dim.cut[1],
+                style,
+            ));
             // The arrow points along the leader: inward from an outside label, outward from
             // the centre when the label is inside.
             end_mark(pen, dim.cut[1], *tip, *tip - *from, color, style);
@@ -2270,14 +2331,18 @@ pub fn paint_dimension(
             }
         }
         DimShape::Diameter { ends } => {
-            pen.line(&[ends[0], ends[1]], stroke);
             let u = dir(ends[0], ends[1]);
+            let heads = |points: Vec<Pos2>| {
+                let points = into_head(points, ends[0], -u, dim.cut[0], style);
+                into_head(points, ends[1], u, dim.cut[1], style)
+            };
+            shaft(heads(vec![ends[0], ends[1]]));
             let along = (dim.text_pos - ends[0]).dot(u);
             let len = (ends[1] - ends[0]).length();
             if along < 0.0 {
-                pen.line(&[ends[0], dim.text_pos], stroke);
+                shaft(heads(vec![ends[0], dim.text_pos]));
             } else if along > len {
-                pen.line(&[ends[1], dim.text_pos], stroke);
+                shaft(heads(vec![ends[1], dim.text_pos]));
             }
             end_mark(pen, dim.cut[0], ends[0], -u, color, style);
             end_mark(pen, dim.cut[1], ends[1], u, color, style);
@@ -2299,11 +2364,17 @@ pub fn paint_dimension(
                     *center + vec2(a.cos(), a.sin()) * *radius
                 })
                 .collect();
-            pen.line(&points, stroke);
-            if let (Some(first), Some(last)) = (points.first(), points.last()) {
-                let tangent = |a: f32| vec2(-a.sin(), a.cos()) * sweep.signum();
-                arrow(pen, *first, -tangent(*start), color, style);
-                arrow(pen, *last, tangent(start + sweep), color, style);
+            let tangent = |a: f32| vec2(-a.sin(), a.cos()) * sweep.signum();
+            let ends = (points.first().copied(), points.last().copied());
+            let mut arc = points;
+            if let (Some(first), Some(last)) = ends {
+                arc = into_head(arc, first, -tangent(*start), false, style);
+                arc = into_head(arc, last, tangent(start + sweep), false, style);
+            }
+            shaft(arc);
+            if let (Some(first), Some(last)) = ends {
+                arrow(pen, first, -tangent(*start), color, style);
+                arrow(pen, last, tangent(start + sweep), color, style);
             }
         }
     }
@@ -3761,6 +3832,38 @@ mod tests {
         // A circle points wherever the label is.
         let (tip, _, _) = radius_leader(c, pos2(-20.0, 20.0), 10.0, None);
         assert!(near(tip, pos2(-h, h)));
+    }
+
+    #[test]
+    fn dimension_lines_stop_inside_closed_arrowheads() {
+        let style = DimStyle {
+            arrow: ArrowStyle::Closed,
+            arrow_len: 10.0,
+            ..DimStyle::default()
+        };
+        let (a, b) = (pos2(0.0, 0.0), pos2(100.0, 0.0));
+        let u = vec2(1.0, 0.0);
+        // Arrows inside the line, pointing out: both ends stop a pixel short of the bases.
+        let line = into_head(vec![a, b], a, -u, false, &style);
+        let line = into_head(line, b, u, false, &style);
+        assert_eq!(line, vec![pos2(9.0, 0.0), pos2(91.0, 0.0)]);
+        // A line running away from the head (to a label outside) keeps its end.
+        assert_eq!(into_head(vec![a, b], a, u, false, &style), vec![a, b]);
+        // A cut end, and other arrow styles, keep the line to the end.
+        assert_eq!(into_head(vec![a, b], a, -u, true, &style), vec![a, b]);
+        let open = DimStyle {
+            arrow: ArrowStyle::Open,
+            ..style
+        };
+        assert_eq!(into_head(vec![a, b], a, -u, false, &open), vec![a, b]);
+        // An arc's polyline is pulled back along its length, past its first short steps.
+        let arc = vec![a, pos2(4.0, 0.0), pos2(8.0, 0.0), pos2(12.0, 0.0)];
+        assert_eq!(
+            into_head(arc, a, -u, false, &style),
+            vec![pos2(9.0, 0.0), pos2(12.0, 0.0)]
+        );
+        // A line shorter than the pull-back is left out.
+        assert!(into_head(vec![a, pos2(5.0, 0.0)], a, -u, false, &style).is_empty());
     }
 
     #[test]

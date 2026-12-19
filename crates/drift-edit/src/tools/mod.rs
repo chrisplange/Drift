@@ -727,6 +727,10 @@ pub trait Tool {
     /// coordinate base's); none: the global ones.
     fn set_base_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
 
+    /// Whether a line rested on during a move sets the move's X and Y (Preferences → Editing →
+    /// Moves follow a line passed over). Off: X and Y stay the coordinate base's, or global.
+    fn set_follow_lines(&mut self, _on: bool) {}
+
     /// Where the axes of a line rested on are drawn, while X and Y follow it, locked or not: at
     /// the base point, where it has been moved to. (The coordinate base's stay on it.)
     fn local_axes(&self) -> Option<DVec2> {

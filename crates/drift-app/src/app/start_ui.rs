@@ -919,6 +919,16 @@ impl DriftApp {
         .on_hover_text(
             "A faint outline of the picked geometry stays where it started until you place it",
         );
+        crate::theme::checkbox(
+            ui,
+            &mut self.follow_lines,
+            "Moves follow a line passed over",
+        )
+        .on_hover_text(
+            "On: during a move, the last line you pass over sets X and Y: X along it, Y \
+                 square to it. Off: X and Y stay global, or follow the coordinate base \
+                 (Shift+B, Shift+right-click)",
+        );
         theme::section(ui, "Selection");
         crate::theme::checkbox(
             ui,

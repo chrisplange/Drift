@@ -711,8 +711,9 @@ impl DimensionTool {
         Self::pick_row(ed, &run, overall);
     }
 
-    /// A finished row of two or more in the model is left picked, the overall too, so it can
-    /// be moved at once (#782): dragging one's line moves them all.
+    /// A finished row of two or more is left picked, the overall too, so it can be moved at
+    /// once (#782): in the model, dragging one's line moves them all; on a sheet the UI
+    /// picks them (see [`crate::editor::Outbox::sheet_row`]), and they move together.
     fn pick_row(ed: &mut Editor, run: &Run, overall: Option<RowDim>) {
         if run.links.len() < 2 {
             return;
@@ -731,6 +732,25 @@ impl DimensionTool {
             .collect();
         if row.len() >= 2 {
             ed.annotation_picks = row;
+        }
+        if let Some((sheet, _)) = run.on {
+            let on_sheet: Vec<drift_core::SheetAnnotationId> = run
+                .links
+                .iter()
+                .map(|(_, d)| *d)
+                .chain(overall)
+                .filter_map(|d| match d {
+                    RowDim::Sheet(s, id)
+                        if s == sheet && ed.doc.sheet_annotation(s, id).is_some() =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if on_sheet.len() >= 2 {
+                ed.out.sheet_row = Some((sheet, on_sheet));
+            }
         }
     }
 

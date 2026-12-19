@@ -109,8 +109,9 @@ pub(crate) fn crop(mut l: DimLayout, frame: Rect) -> Option<DimLayout> {
         DimShape::Radius { tip, from, .. } => [*from, *tip] = inset([*from, *tip]),
         DimShape::Angular { .. } => {}
     }
-    // A label past a cut end comes back to the middle of what is left.
-    if let Some([a, b]) = label_on {
+    // A label past a cut end comes back to the middle of what is left (not one dragged off
+    // its line, which stays where it was put: #780).
+    if let Some([a, b]) = label_on.filter(|_| l.off_line.is_none()) {
         let len = (b - a).length();
         let u = if len > 1e-3 {
             (b - a) / len

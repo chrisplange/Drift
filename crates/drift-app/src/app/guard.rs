@@ -37,6 +37,8 @@ impl DriftApp {
             _ => None,
         };
         self.with_tool(|tool, ed| tool.handle(input, ed));
+        // (A row of sheet dimensions it just finished is picked: #782.)
+        self.pick_sheet_row();
         if let Some(snap) = clicked
             && self.tool.is_busy()
         {
@@ -47,7 +49,9 @@ impl DriftApp {
     /// Abandon what the tool in hand is doing, guarded. False if there was nothing to cancel.
     /// (If cancelling failed, the tool is put down: there was something.)
     pub(crate) fn tool_cancel(&mut self) -> bool {
-        self.with_tool(|tool, ed| tool.cancel(ed)).unwrap_or(true)
+        let had = self.with_tool(|tool, ed| tool.cancel(ed)).unwrap_or(true);
+        self.pick_sheet_row();
+        had
     }
 
     /// Hand a modal key to the tool in hand, guarded, with the pointer where it is now (if

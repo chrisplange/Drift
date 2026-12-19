@@ -2615,6 +2615,18 @@ impl DriftApp {
                 && self.callout_input(ui, &response, rect, id, &sheet, &views))
         {
             self.drawing.view.sheet_anno_hover = None;
+        } else if self.tool.kind() == ToolKind::Dimension
+            && !self.tool.is_busy()
+            && (self.drawing.view.sheet_anno_drag.is_some()
+                || (response.drag_started_by(egui::PointerButton::Primary)
+                    && ui
+                        .input(|i| i.pointer.press_origin())
+                        .and_then(|p| Self::sheet_annotation_at(&layouts, p))
+                        .is_some()))
+        {
+            // Between dimensions, the Dimension tool drags the sheet's own, so a row just
+            // placed can be moved (#782).
+            self.sheet_annotation_input(ui, &response, id, &layouts);
         } else if self.sheet_tool() {
             self.drawing.view.sheet_anno_hover = None;
             self.drawing.view.sheet_leader_aim = None;

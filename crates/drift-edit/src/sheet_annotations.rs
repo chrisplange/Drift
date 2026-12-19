@@ -386,6 +386,11 @@ impl Editor {
                     label: doc
                         .placement(id)
                         .map(|l| l * (doc.draft_style().scale / view.scale)),
+                    // A label off its line too, at the same distance in the model (#780).
+                    spot: doc.label_spot(id).map(|s| drift_core::LabelSpot {
+                        at: s.at * (doc.draft_style().scale / view.scale),
+                        ..s
+                    }),
                     note: doc.dim_note(id).cloned().unwrap_or_default(),
                     look,
                 })
@@ -1411,6 +1416,7 @@ mod tests {
             label,
             note,
             look,
+            ..
         } = &made[0].1
         else {
             panic!("a dimension: {made:?}");

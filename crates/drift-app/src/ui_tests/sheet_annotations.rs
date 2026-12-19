@@ -170,7 +170,9 @@ fn the_dimension_tool_works_on_a_sheet_and_what_it_makes_is_picked_moved_and_del
     assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::Annotation);
     let before = depth(&h);
     let zoom = h.state().drawing.view.preview.zoom;
-    drag(&mut h, at, at + egui::vec2(0.0, 10.0 * zoom));
+    // By its line: the label alone would come off it (#780).
+    let on = beside_label(&sheet_dim_layout(&h, p.sheet, id));
+    drag(&mut h, on, on + egui::vec2(0.0, 10.0 * zoom));
     let SheetAnnotation::Dimension { label: moved, .. } = &annotations(&h, p.sheet)[0].1 else {
         panic!("a dimension");
     };
@@ -1974,8 +1976,8 @@ fn picked_sheet_dimensions_align_and_space_evenly() {
 fn a_dragged_sheet_dimension_snaps_level_with_another() {
     let Some((mut h, p)) = on_sheet() else { return };
     let ids = stacked(&mut h, &p);
-    // The third one's label dragged up 19.8 mm: 0.2 mm short of the first's line.
-    let from = text_of(&h, p.sheet, ids[2]);
+    // The third one dragged up 19.8 mm by its line (#780): 0.2 mm short of the first's.
+    let from = beside_label(&sheet_dim_layout(&h, p.sheet, ids[2]));
     let zoom = h.state().drawing.view.preview.zoom;
     assert!(0.2 * zoom <= 6.0, "within the snap at this zoom: {zoom}");
     let to = from + egui::vec2(0.0, -19.8 * zoom);
@@ -2016,4 +2018,157 @@ fn a_dragged_sheet_dimension_snaps_level_with_another() {
     h.run();
     let ys: Vec<f64> = sheet_dims(&h, p.sheet).iter().map(|d| d.2.y).collect();
     assert!((ys[2] + 10.2).abs() < 0.05, "where it was put: {ys:?}");
+}
+
+/// Sheet dimension `id` as laid out on screen in the sheet editor.
+fn sheet_dim_layout(
+    h: &Harness<'_, DriftApp>,
+    sheet: SheetId,
+    id: SheetAnnotationId,
+) -> crate::annotations::DimLayout {
+    let app = h.state();
+    let painter = egui::Painter::new(
+        h.ctx.clone(),
+        egui::LayerId::background(),
+        app.drawing.view.canvas_rect,
+    );
+    let doc = &app.drawing.editor.doc;
+    let map = app.paper_map(app.drawing.view.canvas_rect);
+    let layouts = crate::sheet_notes::layout_sheet_annotations(
+        &painter,
+        doc,
+        doc.sheet(sheet).unwrap(),
+        &map,
+    );
+    match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
+        crate::sheet_notes::SheetShape::Dimension(d) => d.clone(),
+        _ => panic!("a dimension"),
+    }
+}
+
+/// Its dimension line on screen.
+fn dim_line(d: &crate::annotations::DimLayout) -> [Pos2; 2] {
+    match &d.shape {
+        crate::annotations::DimShape::Linear { d, .. } => *d,
+        _ => panic!("a linear dimension"),
+    }
+}
+
+/// A point on its dimension line beside its label.
+fn beside_label(d: &crate::annotations::DimLayout) -> Pos2 {
+    let line = dim_line(d);
+    let clear = d.text_rect.expand(crate::annotations::TEXT_REACH);
+    (0..=20)
+        .map(|k| line[0] + (line[1] - line[0]) * (0.05 + 0.045 * k as f32))
+        .find(|p| !clear.contains(*p))
+        .expect("line beside the label")
+}
+
+fn spot_of(
+    h: &Harness<'_, DriftApp>,
+    p: &Plan,
+    id: SheetAnnotationId,
+) -> Option<drift_core::LabelSpot> {
+    match h.state().drawing.editor.doc.sheet_annotation(p.sheet, id) {
+        Some(SheetAnnotation::Dimension { spot, .. }) => *spot,
+        _ => panic!("a sheet dimension"),
+    }
+}
+
+/// A sheet dimension's value dragged off its line (#780): it stays where dropped with a
+/// leader, its line where it was; its line drags the line, the label along; near its line
+/// it goes back on.
+#[test]
+fn a_sheet_dimensions_label_is_dragged_off_its_line_and_back() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = add_dimension(&mut h, &p);
+    let dim = sheet_dim_layout(&h, p.sheet, id);
+    let y = dim_line(&dim)[0].y;
+    let from = dim.text_rect.center();
+    let to = from + egui::vec2(50.0, 70.0);
+    drag(&mut h, from, to);
+    let spot = spot_of(&h, &p, id).expect("off its line");
+    assert!(spot.leader);
+    let moved = sheet_dim_layout(&h, p.sheet, id);
+    assert!((dim_line(&moved)[0].y - y).abs() < 0.5, "the line stayed");
+    assert!(
+        moved.text_rect.center().distance(to) < 3.0,
+        "{:?} {to:?}",
+        moved.text_rect
+    );
+    assert_eq!(moved.off_line, Some(true));
+    save_png("drift_ui_sheet_label_off_line.png", &mut h);
+    // One undo step.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(spot_of(&h, &p, id).is_none());
+    h.key_press_modifiers(EguiModifiers::COMMAND | EguiModifiers::SHIFT, Key::Z);
+    h.run();
+    assert!(spot_of(&h, &p, id).is_some());
+    // Its line moves the line, and the label with it.
+    let dim = sheet_dim_layout(&h, p.sheet, id);
+    let (on, label) = (beside_label(&dim), dim.text_rect.center());
+    drag(&mut h, on, on + egui::vec2(0.0, -25.0));
+    let after = sheet_dim_layout(&h, p.sheet, id);
+    assert!(
+        (dim_line(&after)[0].y - (y - 25.0)).abs() < 2.0,
+        "the line moved"
+    );
+    assert!(
+        (after.text_rect.center().y - (label.y - 25.0)).abs() < 2.0,
+        "the label followed"
+    );
+    // Dropped close to its line, it goes back on.
+    let near = egui::pos2(after.text_rect.center().x, dim_line(&after)[0].y + 3.0);
+    drag(&mut h, after.text_rect.center(), near);
+    assert!(spot_of(&h, &p, id).is_none());
+}
+
+/// A row of dimensions placed on a sheet stays picked once ended, and dragging one moves
+/// them all, in one undo step (#782).
+#[test]
+fn a_row_placed_on_a_sheet_stays_picked_and_moves_together() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    row_points(&mut h);
+    h.state_mut().set_tool(ToolKind::Dimension);
+    h.run();
+    h.get_by_label("Chain").click();
+    h.run();
+    h.state_mut().drawing.editor.prefs.dim_overall = false;
+    click_paper(&mut h, V(150.0, 150.0));
+    click_paper(&mut h, V(190.0, 150.0));
+    click_paper(&mut h, V(170.0, 135.0));
+    click_paper(&mut h, V(220.0, 150.0));
+    click_paper(&mut h, V(250.0, 150.0));
+    h.key_press(Key::Escape);
+    h.run();
+    let row: Vec<SheetAnnotationId> = annotations(&h, p.sheet)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(row.len(), 3);
+    let picked = h.state().picked_sheet_annotations();
+    for id in &row {
+        assert!(
+            picked.contains(id),
+            "{id:?} picked with its row: {picked:?}"
+        );
+    }
+    // Still in the Dimension tool: drag the middle one by its line, up 20 px.
+    assert_eq!(h.state().tool.kind(), ToolKind::Dimension);
+    let before: Vec<f32> = row
+        .iter()
+        .map(|id| dim_line(&sheet_dim_layout(&h, p.sheet, *id))[0].y)
+        .collect();
+    let on = beside_label(&sheet_dim_layout(&h, p.sheet, row[1]));
+    let undo_before = depth(&h);
+    drag(&mut h, on, on + egui::vec2(0.0, -20.0));
+    for (id, b) in row.iter().zip(&before) {
+        let y = dim_line(&sheet_dim_layout(&h, p.sheet, *id))[0].y;
+        assert!(
+            (y - (b - 20.0)).abs() < 2.0,
+            "{id:?} moved with the row: {b} -> {y}"
+        );
+    }
+    assert_eq!(depth(&h), undo_before + 1, "one undo step");
 }

@@ -177,6 +177,18 @@ fn every_kind_of_sheet_annotation_round_trips() {
             port: d.ports[i % 3],
             measure,
             label: (i != 3).then(|| V(1.5 * i as f64, -8.25)),
+            // (One off its line without a leader, one with: #780.)
+            spot: match i {
+                1 => Some(drift_core::LabelSpot {
+                    at: V(4.0, 7.5),
+                    leader: false,
+                }),
+                2 => Some(drift_core::LabelSpot {
+                    at: V(-2.0, -9.0),
+                    leader: true,
+                }),
+                _ => None,
+            },
             note,
             look,
         });
@@ -747,6 +759,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             port: d.ports[*port],
             measure: d.measures()[*measure],
             label: *label,
+            spot: None,
             note: DimNote {
                 prefix: prefix.clone(),
                 ..DimNote::default()

@@ -354,6 +354,9 @@ struct Drawing {
     /// A dimension being dragged by its label or (`true`) its dimension line, and the grab
     /// offset from the label or the line's place (world units).
     label_drag: Option<(ConstraintId, DVec2, bool)>,
+    /// Dimensions moved with the one dragged by its line (#782): it first, then the others
+    /// picked with it, each with its label offset (world mm) when the drag began.
+    row_drag: Vec<(ConstraintId, DVec2)>,
     /// The start of a dimension's extension line being dragged: the dimension and its end.
     ext_drag: Option<(ConstraintId, usize)>,
     /// While a label is dragged: the dimension it snapped level with (a guide, world).

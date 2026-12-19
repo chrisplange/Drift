@@ -80,6 +80,84 @@ fn right_click(h: &mut Harness<'_, DriftApp>, p: DVec2) {
     }
 }
 
+/// A finished row stays picked, and dragging any one's line moves them all at once, in one
+/// undo step (#782).
+#[test]
+fn a_finished_row_stays_picked_and_moves_together() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-10.0, -30.0), DVec2::new(70.0, 30.0));
+    let at = [
+        DVec2::new(0.0, 0.0),
+        DVec2::new(15.0, 0.0),
+        DVec2::new(30.0, 0.0),
+        DVec2::new(45.0, 0.0),
+    ];
+    points(&mut h, &at);
+    chain_mode(&mut h);
+    for q in at {
+        click_world(&mut h, q);
+    }
+    h.key_press(Key::Escape);
+    h.run();
+    let row: Vec<ConstraintId> = dims(&h).into_iter().map(|(id, _)| id).collect();
+    assert!(row.len() >= 3, "{row:?}");
+    for id in &row {
+        assert!(
+            h.state()
+                .annotation_picked(drift_core::AnnotationRef::Dimension(*id)),
+            "{id:?} picked with its row"
+        );
+    }
+    let before = handles(&h);
+    // Still in the Dimension tool: drag the second one's line, beside its label, up 30 px.
+    assert_eq!(h.state().tool.kind(), ToolKind::Dimension);
+    let app = h.state();
+    let painter = egui::Painter::new(
+        h.ctx.clone(),
+        egui::LayerId::background(),
+        app.drawing.view.canvas_rect,
+    );
+    let second = app
+        .layout_dimensions(&painter, &screen_map(&h))
+        .into_iter()
+        .nth(1)
+        .unwrap();
+    let from = match &second.shape {
+        crate::annotations::DimShape::Linear { d, .. } => {
+            let clear = second.text_rect.expand(crate::annotations::TEXT_REACH);
+            (0..=20)
+                .map(|k| d[0] + (d[1] - d[0]) * (0.05 + 0.045 * k as f32))
+                .find(|p| !clear.contains(*p))
+                .expect("line beside the label")
+        }
+        _ => panic!("not linear"),
+    };
+    let to = from + egui::vec2(0.0, -30.0);
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=4 {
+        h.hover_at(from + (to - from) * (k as f32 / 4.0));
+        h.run();
+    }
+    button(&h, to, false);
+    h.run();
+    let after = handles(&h);
+    for (b, a) in before.iter().zip(&after) {
+        assert!(
+            (a.y - (b.y - 30.0)).abs() < 2.0,
+            "moved together: {b:?} -> {a:?}"
+        );
+    }
+    // One undo puts them all back.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run();
+    for (b, a) in before.iter().zip(handles(&h)) {
+        assert!((a.y - b.y).abs() < 0.5, "back: {b:?} -> {a:?}");
+    }
+}
+
 #[test]
 fn clicking_points_in_a_row_chains_dimensions_on_one_line_until_esc() {
     let Some(mut h) = harness() else { return };

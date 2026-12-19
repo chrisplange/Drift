@@ -460,11 +460,30 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The dimension line: the horizontal line of the annotation layer `len` mm long.
+    /// The dimension line: a horizontal line of the annotation layer `len` mm long from
+    /// arrow tip to arrow tip (the line itself stops inside the arrowheads, whose tips are
+    /// the points of the annotation layer's fills on its axis).
     fn dimension_line(d: &Drawing, len: f64) -> Option<(DVec2, DVec2)> {
-        lines(d)
-            .into_iter()
-            .find(|(a, b)| (a.y - b.y).abs() < 1e-6 && ((a.x - b.x).abs() - len).abs() < 0.05)
+        let tips: Vec<DVec2> = d
+            .items
+            .iter()
+            .filter(|i| i.layer == "ANNOTATIONS")
+            .filter_map(|i| match &i.prim {
+                Prim::Fill { rings, .. } => Some(rings.concat()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        lines(d).into_iter().find_map(|(a, b)| {
+            if (a.y - b.y).abs() >= 1e-6 {
+                return None;
+            }
+            let on_axis = tips.iter().filter(|t| (t.y - a.y).abs() < 1e-6);
+            let left = on_axis.clone().map(|t| t.x).fold(a.x.min(b.x), f64::min);
+            let right = on_axis.map(|t| t.x).fold(a.x.max(b.x), f64::max);
+            ((right - left - len).abs() < 0.05)
+                .then(|| (DVec2::new(left, a.y), DVec2::new(right, a.y)))
+        })
     }
 
     #[test]

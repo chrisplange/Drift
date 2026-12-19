@@ -702,8 +702,9 @@ impl DriftApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
-        // Dragging a dimension label.
-        if idle
+        // Dragging a dimension label or line: with the Dimension tool too, between
+        // dimensions, so a row just placed can be moved (#782).
+        if annotating
             && self.drawing.label_drag.is_none()
             && response.drag_started_by(PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -712,16 +713,42 @@ impl DriftApp {
                 .or_else(|| line_at(origin).map(|d| (d, true)))
             && let Some(id) = dim.id
         {
+            // Where each dimension's label offset is now (world mm from its anchor).
+            let space = self.anno_space(map);
+            let offset_of = |id: ConstraintId| {
+                let doc = &self.drawing.editor.doc;
+                let c = doc.constraint(id)?;
+                Some(
+                    space
+                        .placement(doc, id)
+                        .unwrap_or_else(|| space.default_offset(doc, c)),
+                )
+            };
+            // By its line, a picked dimension moves the others picked with it: a row just
+            // placed, or any picked together (#782).
+            self.drawing.row_drag = Vec::new();
+            if on_line && self.annotation_picked(drift_core::AnnotationRef::Dimension(id)) {
+                let others: Vec<(ConstraintId, DVec2)> = self
+                    .picked_annotations()
+                    .into_iter()
+                    .filter_map(|r| match r {
+                        drift_core::AnnotationRef::Dimension(o) if o != id => {
+                            Some((o, offset_of(o)?))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !others.is_empty()
+                    && let Some(start) = offset_of(id)
+                {
+                    self.drawing.row_drag = std::iter::once((id, start)).chain(others).collect();
+                }
+            }
             let grab = if on_line {
                 // The line moves with the pointer, from where the label's place is now.
                 let doc = &self.drawing.editor.doc;
-                let space = self.anno_space(map);
                 let place = doc.constraint(id).and_then(|c| {
-                    let anchor = drift_edit::labels::dimension_anchor(doc, c)?;
-                    let offset = space
-                        .placement(doc, id)
-                        .unwrap_or_else(|| space.default_offset(doc, c));
-                    Some(anchor + offset)
+                    Some(drift_edit::labels::dimension_anchor(doc, c)? + offset_of(id)?)
                 });
                 place.map_or(DVec2::ZERO, |p| map.to_world(origin) - p)
             } else if matches!(dim.shape, annotations::DimShape::Linear { .. }) {
@@ -812,6 +839,13 @@ impl DriftApp {
                     };
                     app.drawing.dim_guide = guide;
                     app.drawing.editor.place_dimension(id, offset);
+                    // The rest of the row (or of what is picked) by as much.
+                    if let Some(&(_, start)) = app.drawing.row_drag.first() {
+                        let by = offset - start;
+                        for &(o, was) in &app.drawing.row_drag.clone()[1..] {
+                            app.drawing.editor.place_dimension(o, was + by);
+                        }
+                    }
                     #[cfg(test)]
                     if crate::app::guard::PANIC_IN_DIMENSION_DRAG.get() {
                         panic!("a dimension drag's bug (injected)");
@@ -824,6 +858,7 @@ impl DriftApp {
             if done || ok.is_none() {
                 self.drawing.label_drag = None;
                 self.drawing.dim_guide = None;
+                self.drawing.row_drag = Vec::new();
             }
             return true;
         }

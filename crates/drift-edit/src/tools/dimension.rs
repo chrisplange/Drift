@@ -694,20 +694,44 @@ impl DimensionTool {
         {
             return;
         }
-        if !ed.prefs.dim_overall
+        let overall = if !ed.prefs.dim_overall
             || ed.prefs.dim_mode != crate::editor::DimMode::Chain
             || run.baseline
             || run.links.len() < 2
         {
+            None
+        } else {
+            Self::link_dimension(ed, &run, run.base, run.last(), step).and_then(|(c, at)| {
+                let offset = crate::labels::dimension_anchor(&ed.doc, &c)
+                    .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
+                // (A sheet's is a reference like the rest of them.)
+                Self::add_row_dimension(ed, run.on, c, offset, true)
+            })
+        };
+        Self::pick_row(ed, &run, overall);
+    }
+
+    /// A finished row of two or more in the model is left picked, the overall too, so it can
+    /// be moved at once (#782): dragging one's line moves them all.
+    fn pick_row(ed: &mut Editor, run: &Run, overall: Option<RowDim>) {
+        if run.links.len() < 2 {
             return;
         }
-        let Some((c, at)) = Self::link_dimension(ed, &run, run.base, run.last(), step) else {
-            return;
-        };
-        let offset = crate::labels::dimension_anchor(&ed.doc, &c)
-            .map(|anchor| crate::labels::centred_offset(&ed.doc, &c, at - anchor));
-        // (A sheet's is a reference like the rest of them.)
-        Self::add_row_dimension(ed, run.on, c, offset, true);
+        let row: Vec<drift_core::AnnotationRef> = run
+            .links
+            .iter()
+            .map(|(_, d)| *d)
+            .chain(overall)
+            .filter_map(|d| match d {
+                RowDim::Model(id) if ed.doc.constraint(id).is_some() => {
+                    Some(drift_core::AnnotationRef::Dimension(id))
+                }
+                _ => None,
+            })
+            .collect();
+        if row.len() >= 2 {
+            ed.annotation_picks = row;
+        }
     }
 
     /// What a pick adds to a row: for a row between points, a point or midpoint, or a line's

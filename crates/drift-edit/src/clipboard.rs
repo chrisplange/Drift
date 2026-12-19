@@ -252,6 +252,7 @@ pub fn copy_into(
         for (end, start) in src.extension_starts(id).into_iter().enumerate() {
             let _ = dst.set_extension_start(copy, end, start);
         }
+        let _ = dst.set_label_spot(copy, src.label_spot(id));
         if let Some(note) = src.dim_note(id) {
             dst.set_dim_note(copy, Some(note.clone()));
         }

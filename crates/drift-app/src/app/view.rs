@@ -419,6 +419,15 @@ impl DriftApp {
                 }));
             }
         }
+        // Dimensions on one line drawn as one chain (#781), among those drawn alike.
+        crate::dim_merge::merge_lined_up(&mut out, |_, l| {
+            let r = l.id.map(drift_core::AnnotationRef::Dimension);
+            (
+                l.driven,
+                r.and_then(|r| doc.style_override(r).color),
+                r.is_none_or(|r| doc.shown(r).canvas),
+            )
+        });
         out
     }
 
@@ -606,8 +615,16 @@ impl DriftApp {
         // A note or mark under the pointer comes first too (it was looked for before this).
         let note_under = self.drawing.editor.hovered_annotation.is_some();
         let point_under = |p: egui::Pos2| note_under || points_under.contains(&p);
+        // On a linear dimension's line (its text aside): dragging there moves the line (#780).
+        let line_at = |p: egui::Pos2| {
+            dims.iter()
+                .filter(|_| !point_under(p))
+                .rev()
+                .filter(|_| dims_ok)
+                .find(|d| d.line_hit(p, reach))
+        };
         let dim_or_extension_at = |p: egui::Pos2| {
-            dim_at(p).or_else(|| {
+            dim_at(p).or_else(|| line_at(p)).or_else(|| {
                 dims.iter()
                     .filter(|_| !point_under(p))
                     .rev()
@@ -690,21 +707,90 @@ impl DriftApp {
             && self.drawing.label_drag.is_none()
             && response.drag_started_by(PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some(dim) = dim_at(origin)
+            && let Some((dim, on_line)) = dim_at(origin)
+                .map(|d| (d, false))
+                .or_else(|| line_at(origin).map(|d| (d, true)))
             && let Some(id) = dim.id
         {
-            // From where the number is drawn (it may have been centred, or moved outside a
-            // tight dimension), so it doesn't jump as the drag begins.
-            let label = map.to_world(dim.handle);
-            self.drawing.label_drag = Some((id, map.to_world(origin) - label));
+            let grab = if on_line {
+                // The line moves with the pointer, from where the label's place is now.
+                let doc = &self.drawing.editor.doc;
+                let space = self.anno_space(map);
+                let place = doc.constraint(id).and_then(|c| {
+                    let anchor = drift_edit::labels::dimension_anchor(doc, c)?;
+                    let offset = space
+                        .placement(doc, id)
+                        .unwrap_or_else(|| space.default_offset(doc, c));
+                    Some(anchor + offset)
+                });
+                place.map_or(DVec2::ZERO, |p| map.to_world(origin) - p)
+            } else if matches!(dim.shape, annotations::DimShape::Linear { .. }) {
+                // A linear dimension's label moves alone, by its text's middle (#780).
+                map.to_world(origin) - map.to_world(dim.text_rect.center())
+            } else {
+                // From where the number is drawn (it may have been centred, or moved outside
+                // a tight dimension), so it doesn't jump as the drag begins.
+                map.to_world(origin) - map.to_world(dim.handle)
+            };
+            self.drawing.label_drag = Some((id, grab, on_line));
             self.drawing.selected_constraint = Some(id);
             self.drawing.editor.doc.begin();
         }
-        if let Some((id, grab)) = self.drawing.label_drag {
+        if let Some((id, grab, on_line)) = self.drawing.label_drag {
             let at = response.interact_pointer_pos().map(|p| map.to_world(p));
             // Ctrl places freely.
             let free = ui.input(|i| i.modifiers.command);
             let done = !response.dragged_by(PointerButton::Primary);
+            // A linear dimension's label moves alone (#780): off its line where it is pulled
+            // clear, else along it.
+            let line = dims
+                .iter()
+                .find(|d| d.id == Some(id))
+                .and_then(|d| match &d.shape {
+                    annotations::DimShape::Linear { d: line, .. } => Some((*line, d.style.text)),
+                    _ => None,
+                })
+                .filter(|_| !on_line);
+            if let (Some((line, text)), Some(at)) = (line, at) {
+                let space = self.anno_space(map);
+                let ok = self.guarded("while moving the dimension's label", |app| {
+                    let label = map.to_screen(at - grab);
+                    let u = (line[1] - line[0]).normalized();
+                    let across = (label - line[0]).dot(u.rot90());
+                    let doc = &mut app.drawing.editor.doc;
+                    if across.abs() <= annotations::label_snap_band(text) {
+                        // On the line: slid along it, the line where it is.
+                        let foot = line[0] + u * (label - line[0]).dot(u);
+                        if let Some(c) = doc.constraint(id).copied()
+                            && let Some(anchor) = drift_edit::labels::dimension_anchor(doc, &c)
+                        {
+                            let _ = doc.set_label_spot(id, None);
+                            app.drawing
+                                .editor
+                                .place_dimension(id, map.to_world(foot) - anchor);
+                        }
+                    } else {
+                        let leader = doc.label_spot(id).is_none_or(|s| s.leader);
+                        let spot = drift_core::LabelSpot {
+                            at: annotations::spot_of(map, line, label) / space.world_per_paper,
+                            leader,
+                        };
+                        let _ = doc.set_label_spot(id, Some(spot));
+                    }
+                    #[cfg(test)]
+                    if crate::app::guard::PANIC_IN_DIMENSION_DRAG.get() {
+                        panic!("a dimension drag's bug (injected)");
+                    }
+                    if done {
+                        app.drawing.editor.commit("Move dimension label");
+                    }
+                });
+                if done || ok.is_none() {
+                    self.drawing.label_drag = None;
+                    self.drawing.dim_guide = None;
+                }
+                return true;
+            }
             let ok = self.guarded("while moving the dimension", |app| {
                 if let (Some(at), Some(c)) = (at, app.drawing.editor.doc.constraint(id).copied())
                     && let Some(anchor) =
@@ -2604,7 +2690,11 @@ impl DriftApp {
                 AnnotationState::Normal
             }
         };
-        for dim in dims {
+        // Those drawn in a state of their own last, whole, over a chain they are in (#781).
+        let (rest, lit_dims): (Vec<&DimLayout>, Vec<&DimLayout>) = dims
+            .iter()
+            .partition(|d| d.id.is_none_or(|id| state(id) == AnnotationState::Normal));
+        for dim in rest.into_iter().chain(lit_dims) {
             if let Some(id) = dim.id
                 && self
                     .drawing

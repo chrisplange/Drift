@@ -149,7 +149,12 @@ fn smoke_annotation_scale_a_label_dragged_at_1_50_is_kept_on_paper() {
     let before = h.state().drawing.editor.doc.placement(id).unwrap();
     assert_eq!(before, DVec2::new(0.0, 10.0));
     let dim = first_dimension(&h);
-    let from = screen_map(&h).to_world(dim.handle);
+    // By its dimension line, beside the label (the label alone moves off it, #780).
+    let on_line = match &dim.shape {
+        crate::annotations::DimShape::Linear { d, .. } => d[0] + (d[1] - d[0]) * 0.15,
+        _ => panic!("not linear"),
+    };
+    let from = screen_map(&h).to_world(on_line);
     // Up by 250 mm in the model: 5 mm more on paper.
     drag(&mut h, from, from + DVec2::new(0.0, 250.0), 6);
     let after = h.state().drawing.editor.doc.placement(id).unwrap();
@@ -162,6 +167,36 @@ fn smoke_annotation_scale_a_label_dragged_at_1_50_is_kept_on_paper() {
     h.key_press_modifiers(EguiModifiers::COMMAND | EguiModifiers::SHIFT, Key::Z);
     h.run();
     assert_eq!(h.state().drawing.editor.doc.placement(id), Some(after));
+
+    // Its label dragged off the line, 500 mm below it in the model: 10 mm on paper.
+    let dim = first_dimension(&h);
+    let from = screen_map(&h).to_world(dim.text_rect.center());
+    drag(&mut h, from, from + DVec2::new(0.0, -500.0), 6);
+    let spot = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .label_spot(id)
+        .expect("off its line");
+    // Kept from the line's middle in paper mm: where the label's middle is, at 1:50.
+    let map = screen_map(&h);
+    let dim = first_dimension(&h);
+    let middle = match &dim.shape {
+        crate::annotations::DimShape::Linear { d, .. } => map.to_world(d[0] + (d[1] - d[0]) * 0.5),
+        _ => panic!("not linear"),
+    };
+    let label = map.to_world(dim.text_rect.center());
+    assert!(
+        (label.y - (from.y - 500.0)).abs() < 15.0,
+        "where it was dropped: {label}"
+    );
+    assert!(
+        ((label - middle) / 50.0 - spot.at).length() < 0.3,
+        "kept on paper: {:?} for {:?}",
+        spot.at,
+        (label - middle) / 50.0
+    );
 }
 
 #[test]

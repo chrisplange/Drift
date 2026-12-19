@@ -622,6 +622,17 @@ impl Tolerance {
     }
 }
 
+/// Where a linear dimension's label sits once dragged off its line (#780): `at` is paper mm
+/// from the middle of the dimension line, along it (toward its second end) and across it (a
+/// quarter turn counter-clockwise from along, in the model), so the label follows the
+/// dimension as its geometry and line move. `leader` draws a line from the label back to the
+/// dimension line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelSpot {
+    pub at: glam::DVec2,
+    pub leader: bool,
+}
+
 /// Text around a dimension's value: a prefix (`4×`), a suffix (`THRU`), a tolerance, a line
 /// of text under the dimension line (`TO FACE OF STUD`), and text shown instead of the value
 /// (`EQ`; the dimension still holds its value).

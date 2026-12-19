@@ -113,6 +113,50 @@ mod editing {
         assert_eq!(doc.view(plan).unwrap().size, v(1000.0, 500.0));
     }
 
+    /// A label dragged off its line (#780) is one undo step, and goes with its dimension.
+    #[test]
+    fn a_label_spot_undoes_and_goes_with_its_dimension() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        doc.begin();
+        let (p, _) = square(&mut doc);
+        let id = doc
+            .add_constraint(Constraint::Distance {
+                a: p[0],
+                b: p[1],
+                value: 1.0,
+            })
+            .unwrap();
+        history.push(doc.commit("Dimension"));
+        let on_line = doc.clone();
+        let spot = LabelSpot {
+            at: v(3.0, -7.0),
+            leader: true,
+        };
+        doc.begin();
+        doc.set_label_spot(id, Some(spot)).unwrap();
+        history.push(doc.commit("Move label"));
+        assert_eq!(doc.label_spot(id), Some(spot));
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc, on_line);
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.label_spot(id), Some(spot));
+        assert!(
+            doc.set_label_spot(
+                id,
+                Some(LabelSpot {
+                    at: v(f64::NAN, 0.0),
+                    leader: true
+                })
+            )
+            .is_err()
+        );
+        doc.begin();
+        doc.remove_constraint(id);
+        history.push(doc.commit("Delete"));
+        assert_eq!(doc.label_spot(id), None);
+    }
+
     #[test]
     fn undo_redo_round_trip() {
         let mut doc = Document::new();

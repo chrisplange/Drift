@@ -149,6 +149,9 @@ impl Document {
                     let _ = self.set_extension_start(new, end, start);
                 }
             }
+            if let Some(spot) = src.label_spot(*id) {
+                let _ = self.set_label_spot(new, Some(spot));
+            }
             if let Some(note) = src.dim_note(*id) {
                 self.set_dim_note(new, Some(note.clone()));
             }

@@ -31,9 +31,61 @@ pub(crate) struct AnnoDrag {
     /// (itself among them) and the views. Both empty: it moves alone.
     pub annos: Vec<AnnoMove>,
     pub views: Vec<(usize, PlacedView)>,
+    /// A linear dimension's label taken alone by its text (#780): its dimension line and
+    /// its text's middle on screen when the drag began, and its text size.
+    pub alone: Option<([egui::Pos2; 2], egui::Pos2, f32)>,
 }
 
 impl DriftApp {
+    /// A row of the sheet's dimensions just finished by the Dimension tool, picked together
+    /// so a drag of one moves them all (#782).
+    pub(crate) fn pick_sheet_row(&mut self) {
+        let Some((sheet, row)) = self.drawing.editor.out.sheet_row.take() else {
+            return;
+        };
+        if self.current_sheet() == Some(sheet) {
+            self.pick_sheet_annotations(row.into_iter().collect());
+        }
+    }
+
+    /// A sheet dimension whose label is dragged alone by its text to `pos` (#780): near its
+    /// line (`line`, on screen) it goes on, slid along it; clear of it, it is off the line
+    /// where it is dropped.
+    fn label_alone(
+        &self,
+        drag: &AnnoDrag,
+        line: [egui::Pos2; 2],
+        text_at: egui::Pos2,
+        text: f32,
+        pos: egui::Pos2,
+        rect: egui::Rect,
+    ) -> SheetAnnotation {
+        let zoom = f64::from(self.drawing.view.preview.zoom);
+        let label = text_at + (pos - drag.from);
+        let u = (line[1] - line[0]).normalized();
+        let across = (label - line[0]).dot(u.rot90());
+        let mut to = drag.was.clone();
+        let SheetAnnotation::Dimension { spot, .. } = &mut to else {
+            return to;
+        };
+        if across.abs() <= crate::annotations::label_snap_band(text) {
+            // On the line, slid along it as far as the pointer went along it.
+            let d = u * (pos - drag.from).dot(u);
+            let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
+            let mut on = moved(&drag.was, by, drag.label);
+            if let SheetAnnotation::Dimension { spot, .. } = &mut on {
+                *spot = None;
+            }
+            return on;
+        }
+        let paper = self.paper_map(rect);
+        *spot = Some(drift_core::LabelSpot {
+            at: crate::annotations::spot_of(&paper, line, label),
+            leader: spot.is_none_or(|s| s.leader),
+        });
+        to
+    }
+
     /// Whether the tool in hand works on a sheet: the Note tool (Leader is the same tool),
     /// the Dimension tool and the Measure tool. Any other is the Select tool there.
     pub(crate) fn sheet_tool(&self) -> bool {
@@ -407,6 +459,27 @@ impl DriftApp {
             if annos.is_empty() && views.is_empty() {
                 self.pick_sheet_annotation(Some(hit));
             }
+            // By its text, a linear dimension's label moves alone (#780); by its line, the
+            // dimension moves.
+            let alone = layouts
+                .iter()
+                .find(|l| l.id == hit)
+                .and_then(|l| match &l.shape {
+                    crate::sheet_notes::SheetShape::Dimension(d) => Some(d),
+                    _ => None,
+                })
+                .filter(|d| {
+                    d.text_rect
+                        .expand(crate::annotations::TEXT_REACH)
+                        .contains(from)
+                })
+                .and_then(|d| match &d.shape {
+                    crate::annotations::DimShape::Linear { d: line, .. } => {
+                        Some((*line, d.text_rect.center(), d.style.text))
+                    }
+                    _ => None,
+                })
+                .filter(|_| annos.is_empty() && views.is_empty());
             self.drawing.view.sheet_anno_drag = Some(AnnoDrag {
                 sheet: id,
                 id: hit,
@@ -415,6 +488,7 @@ impl DriftApp {
                 label,
                 annos,
                 views,
+                alone,
             });
             self.drawing.editor.doc.begin();
         }
@@ -422,7 +496,15 @@ impl DriftApp {
             if let Some(pos) = response.interact_pointer_pos() {
                 let d = pos - drag.from;
                 let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
-                if drag.annos.is_empty() && drag.views.is_empty() {
+                if let Some((line, text_at, text)) = drag.alone {
+                    let to = self.label_alone(&drag, line, text_at, text, pos, response.rect);
+                    self.drawing.view.sheet_dim_guide = None;
+                    let _ = self
+                        .drawing
+                        .editor
+                        .doc
+                        .set_sheet_annotation(drag.sheet, drag.id, to);
+                } else if drag.annos.is_empty() && drag.views.is_empty() {
                     let mut to = moved(&drag.was, by, drag.label);
                     // A dimension's label snaps level with another's (Ctrl: freely).
                     let free = ui.input(|i| i.modifiers.command);
@@ -651,6 +733,7 @@ impl DriftApp {
             self.pick_sheet_annotation(Some(made));
             self.show_panel(crate::dock::Panel::Inspector);
         }
+        self.pick_sheet_row();
         if let Some(note) = self.drawing.editor.out.pending_sheet_note_edit.take() {
             self.drawing.view.sheet_note_placed = Some(note);
             self.start_note_edit(NoteTarget::Sheet(id, note), true, None);
@@ -757,6 +840,7 @@ impl DriftApp {
                 let own = DimOwn {
                     style: doc.draft_style(),
                     note: Default::default(),
+                    spot: None,
                 };
                 let n = if v.scale.is_finite() && v.scale > 0.0 {
                     v.scale
@@ -1091,7 +1175,22 @@ impl DriftApp {
                     .weak(),
                 );
             }
-            SheetAnnotation::Dimension { note, look, .. } => {
+            SheetAnnotation::Dimension {
+                note, look, spot, ..
+            } => {
+                // Its label dragged off its line (#780).
+                if let Some(s) = spot {
+                    crate::theme::checkbox(ui, &mut s.leader, "Leader")
+                        .on_hover_text("A line from the moved label back to its dimension line");
+                    if ui
+                        .button("Reset Label Position")
+                        .on_hover_text("Put the label back on its dimension line")
+                        .clicked()
+                    {
+                        *spot = None;
+                    }
+                    ui.add_space(6.0);
+                }
                 if let Some(through) = &through {
                     ui.label(egui::RichText::new(format!("Measures through {through}")).weak());
                 }

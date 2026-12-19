@@ -95,11 +95,13 @@ pub enum SheetAnnotation {
     /// dimension [`Constraint`] used only to say what is measured (its value is never read:
     /// the label shows the geometry's current measurement); it is not among the drawing's
     /// constraints. `label` is the label's offset from the dimension's anchor in paper mm
-    /// (`None`: where a new dimension's goes).
+    /// (`None`: where a new dimension's goes). `spot`: a linear one's label dragged off its
+    /// line (#780), as a model dimension's (see [`crate::LabelSpot`]).
     Dimension {
         port: PortId,
         measure: Constraint,
         label: Option<DVec2>,
+        spot: Option<crate::LabelSpot>,
         note: DimNote,
         look: StyleOverride,
     },
@@ -123,6 +125,7 @@ impl SheetAnnotation {
             port,
             measure,
             label,
+            spot: None,
             note: DimNote::default(),
             look: StyleOverride::default(),
         }
@@ -222,9 +225,15 @@ impl SheetAnnotation {
             SheetAnnotation::Dimension {
                 measure,
                 label,
+                spot,
                 look,
                 ..
-            } => measure.is_dimension() && label.is_none_or(paper) && look_ok(look),
+            } => {
+                measure.is_dimension()
+                    && label.is_none_or(paper)
+                    && spot.is_none_or(|s| s.at.is_finite())
+                    && look_ok(look)
+            }
         }
     }
 

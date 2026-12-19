@@ -301,11 +301,39 @@ pub fn layout_sheet_annotations(
     sheet: &Sheet,
     paper: &ScreenMap,
 ) -> Vec<SheetLayout> {
-    sheet
+    let mut out: Vec<SheetLayout> = sheet
         .annotations
         .iter()
         .filter_map(|(id, a)| layout_sheet_annotation(painter, doc, sheet, paper, *id, a))
-        .collect()
+        .collect();
+    merge_sheet_chains(&mut out);
+    out
+}
+
+/// The sheet's dimensions on one line drawn as one chain (#781), among those in one colour.
+fn merge_sheet_chains(out: &mut [SheetLayout]) {
+    let mut dims: Vec<DimLayout> = out
+        .iter()
+        .filter_map(|l| match &l.shape {
+            SheetShape::Dimension(d) => Some(d.clone()),
+            SheetShape::Note(_) => None,
+        })
+        .collect();
+    // The colour each is drawn in (its layout has none of its own).
+    let colours: Vec<_> = out
+        .iter()
+        .filter(|l| matches!(l.shape, SheetShape::Dimension(_)))
+        .map(|l| l.style.color)
+        .collect();
+    crate::dim_merge::merge_lined_up(&mut dims, |i, _| colours[i]);
+    let mut it = dims.into_iter();
+    for l in out.iter_mut() {
+        if let SheetShape::Dimension(d) = &mut l.shape
+            && let Some(m) = it.next()
+        {
+            d.chain = m.chain;
+        }
+    }
 }
 
 pub use drift_edit::sheet_leaders::port_at;

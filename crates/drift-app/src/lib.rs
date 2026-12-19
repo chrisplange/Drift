@@ -26,6 +26,7 @@ pub mod control;
 #[cfg(test)]
 mod corpus_build;
 mod dim_crop;
+mod dim_merge;
 mod dock;
 #[cfg(test)]
 mod edit_session_tests;
@@ -350,8 +351,12 @@ struct Drawing {
     hovered_constraint: Option<ConstraintId>,
     /// "Why won't this move?" (#513): what holds the geometry asked about, while shown.
     why_held: Option<crate::app::why_ui::WhyHeld>,
-    /// A dimension label being dragged, and the grab offset from the label (world units).
-    label_drag: Option<(ConstraintId, DVec2)>,
+    /// A dimension being dragged by its label or (`true`) its dimension line, and the grab
+    /// offset from the label or the line's place (world units).
+    label_drag: Option<(ConstraintId, DVec2, bool)>,
+    /// Dimensions moved with the one dragged by its line (#782): it first, then the others
+    /// picked with it, each with its label offset (world mm) when the drag began.
+    row_drag: Vec<(ConstraintId, DVec2)>,
     /// The start of a dimension's extension line being dragged: the dimension and its end.
     ext_drag: Option<(ConstraintId, usize)>,
     /// While a label is dragged: the dimension it snapped level with (a guide, world).

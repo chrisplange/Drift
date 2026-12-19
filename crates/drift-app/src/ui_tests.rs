@@ -43,6 +43,8 @@ mod import;
 mod inspector_layer;
 /// Assignable keys and presets (#499).
 mod keymap;
+/// A dimension's value dragged off its line (#780).
+mod label_off_line;
 /// The selection lasso: Alt+drag, Shift and Ctrl.
 mod lasso;
 /// Picking an object shows its layer, or makes it current (drift-releases#19).
@@ -1318,9 +1320,20 @@ fn a_dragged_dimension_snaps_level_with_another() {
     };
     let dims = horizontal(&h);
     assert!(dims.len() >= 2, "the plate's stacked horizontal dimensions");
-    // Drag the lower one's label up to 3 px short of the one above's line.
+    // Drag the lower one's dimension line (beside its label: the label moves alone, #780)
+    // up to 3 px short of the one above's line.
     let (above, below) = (&dims[dims.len() - 2], &dims[dims.len() - 1]);
-    let (id, from) = (below.id.unwrap(), below.handle);
+    let from = match &below.shape {
+        crate::annotations::DimShape::Linear { d, .. } => {
+            let clear = below.text_rect.expand(crate::annotations::TEXT_REACH);
+            (0..=20)
+                .map(|k| d[0] + (d[1] - d[0]) * (0.05 + 0.045 * k as f32))
+                .find(|p| !clear.contains(*p))
+                .expect("line beside the label")
+        }
+        _ => panic!("not linear"),
+    };
+    let id = below.id.unwrap();
     let to = egui::pos2(from.x + 10.0, above.handle.y + 3.0);
     h.hover_at(from);
     h.run();
@@ -2995,7 +3008,8 @@ fn clicking_inside_closed_geometry_selects_its_region() {
     h.state_mut().drawing.editor.prefs.pick_filter = drift_edit::editor::PickFilter::ALL;
     // By default an area is picked only where it is filled: the plate is empty.
     assert!(h.state().drawing.editor.regions_need_fill());
-    click_world(&mut h, DVec2::new(100.0, 10.0));
+    // (Clear of the 68 mm dimension's line at y 10, which picks that dimension: #780.)
+    click_world(&mut h, DVec2::new(100.0, 18.0));
     assert!(
         h.state_mut().drawing.editor.region().is_none(),
         "an empty outline picks nothing"
@@ -3006,7 +3020,7 @@ fn clicking_inside_closed_geometry_selects_its_region() {
         .drawing
         .editor
         .change_rules(|r| r.regions_need_fill = false);
-    click_world(&mut h, DVec2::new(100.0, 10.0));
+    click_world(&mut h, DVec2::new(100.0, 18.0));
     let region = h
         .state_mut()
         .drawing

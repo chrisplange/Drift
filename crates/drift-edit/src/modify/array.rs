@@ -121,6 +121,7 @@ impl Editor {
                         for (end, s) in self.doc.extension_starts(cid).into_iter().enumerate() {
                             let _ = self.doc.set_extension_start(new, end, s);
                         }
+                        let _ = self.doc.set_label_spot(new, self.doc.label_spot(cid));
                         if let Some(e) = self.doc.expression(cid) {
                             self.doc.set_expression(new, Some(e.to_owned()));
                         }

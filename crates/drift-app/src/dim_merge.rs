@@ -1,0 +1,600 @@
+//! Linear dimensions that end up on one line, drawn as one chain (#781). Laid out alone, each
+//! dimension draws its own extension lines, arrowheads and dimension line, so where two meet
+//! the parts are drawn twice: a narrow one's flipped arrow on its neighbour's, two extension
+//! lines at one point, a label's stub along the next dimension's line. This goes by what is
+//! drawn, not by what the dimensions are attached to, so dimensions that only happen to line
+//! up are merged too.
+//!
+//! Lined up: parallel dimension lines at the same offset (within [`TOL`], on the map they are
+//! laid out on), in the same style, and alike by the caller's key (colour, driven, shown).
+//! Among them:
+//! - one extension line where two meet, as long as all of them together;
+//! - one arrowhead per side at a point (back-to-back arrows both stay);
+//! - each stretch of dimension line drawn once, and a gap shorter than an arrow closed.
+//!
+//! Which dimension draws a shared part depends only on the layout and the order given, never
+//! on what is picked or hovered: a dimension drawn in a state of its own is drawn whole (see
+//! [`crate::annotations::paint_dimension`]), on top.
+
+use eframe::egui::{Pos2, Vec2};
+
+use crate::annotations::{DimLayout, DimShape, DimStyle};
+use drift_core::ArrowStyle;
+
+/// How near (points on the layout's map) two parts are to count as one.
+pub const TOL: f32 = 0.75;
+
+/// What a linear dimension in a chain draws itself: the rest its neighbours draw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChainPlan {
+    /// The end marks it leaves to a neighbour that draws the same one.
+    pub skip_arrow: [bool; 2],
+    /// Its extension lines, overshoot and all (`None`: drawn by a neighbour, or none).
+    pub ext: [Option<[Pos2; 2]>; 2],
+    /// The stretches of dimension line it draws, already stopped short inside closed heads.
+    pub line: Vec<[Pos2; 2]>,
+}
+
+impl ChainPlan {
+    /// Taken through `f` (onto the screen, or back onto paper).
+    pub fn mapped(&self, f: impl Fn(Pos2) -> Pos2) -> Self {
+        Self {
+            skip_arrow: self.skip_arrow,
+            ext: self.ext.map(|e| e.map(|e| e.map(&f))),
+            line: self.line.iter().map(|s| s.map(&f)).collect(),
+        }
+    }
+}
+
+/// One linear dimension's line, seen along a canonical direction.
+struct Line {
+    index: usize,
+    /// The canonical direction (x ≥ 0) and the side square to it.
+    u: Vec2,
+    n: Vec2,
+    angle: f32,
+    offset: f32,
+}
+
+fn canonical(u: Vec2) -> Vec2 {
+    if u.x < -1e-6 || (u.x.abs() <= 1e-6 && u.y < 0.0) {
+        -u
+    } else {
+        u
+    }
+}
+
+fn dir(a: Pos2, b: Pos2) -> Vec2 {
+    let v = b - a;
+    if v.length() > 1e-6 {
+        v / v.length()
+    } else {
+        Vec2::X
+    }
+}
+
+/// Whether a dimension of `len` between its extension lines has its arrows inside (as
+/// [`crate::annotations::paint_dimension`] draws them).
+fn roomy(len: f32, style: &DimStyle) -> bool {
+    len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick
+}
+
+/// Give every linear dimension in `dims` that lines up with another a [`ChainPlan`] (and
+/// clear any other's). `key` tells apart dimensions that must not share parts though their
+/// style is the same (their colour, whether driven, whether shown); it is given each one's
+/// index in `dims`.
+pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, &DimLayout) -> K) {
+    for d in dims.iter_mut() {
+        d.chain = None;
+    }
+    let mut lines: Vec<Line> = dims
+        .iter()
+        .enumerate()
+        .filter_map(|(index, l)| {
+            let DimShape::Linear { d, .. } = &l.shape else {
+                return None;
+            };
+            if (d[1] - d[0]).length() < 1e-3 {
+                return None;
+            }
+            let u = canonical(dir(d[0], d[1]));
+            let n = u.rot90();
+            Some(Line {
+                index,
+                u,
+                n,
+                angle: u.y.atan2(u.x),
+                offset: d[0].to_vec2().dot(n),
+            })
+        })
+        .collect();
+    if lines.len() < 2 {
+        return;
+    }
+    lines.sort_by(|a, b| {
+        a.angle
+            .total_cmp(&b.angle)
+            .then(a.offset.total_cmp(&b.offset))
+    });
+    // Runs of lines on one line (direction and offset alike, each to the one before).
+    let mut runs: Vec<Vec<&Line>> = Vec::new();
+    for l in &lines {
+        match runs
+            .last_mut()
+            .and_then(|r| r.last().copied().map(|p| (r, p)))
+        {
+            Some((run, prev))
+                if (l.angle - prev.angle).abs() < 1e-3
+                    && (l.offset - run[0].offset).abs() < TOL =>
+            {
+                run.push(l);
+            }
+            _ => runs.push(vec![l]),
+        }
+    }
+    for run in runs.into_iter().filter(|r| r.len() > 1) {
+        // Within a run, the ones alike in style and key.
+        let mut left: Vec<&Line> = run;
+        left.sort_by_key(|l| l.index);
+        while let Some(first) = left.first().copied() {
+            let (group, rest): (Vec<&Line>, Vec<&Line>) = left.into_iter().partition(|l| {
+                dims[l.index].style == dims[first.index].style
+                    && key(l.index, &dims[l.index]) == key(first.index, &dims[first.index])
+            });
+            left = rest;
+            if group.len() > 1 {
+                let members: Vec<usize> = group.iter().map(|l| l.index).collect();
+                let plans = plan_group(dims, &members, first.u, first.n);
+                for (i, plan) in members.into_iter().zip(plans) {
+                    dims[i].chain = Some(Box::new(plan));
+                }
+            }
+        }
+    }
+}
+
+/// A drawn end mark along the chain's line: where it is, and which way it points (+1 along
+/// `u`).
+struct Mark {
+    t: f32,
+    sign: f32,
+}
+
+/// The plans for `members` (indices into `dims`, in drawing order) on one line along `u`.
+fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<ChainPlan> {
+    let style = dims[members[0]].style;
+    let along = |p: Pos2| p.to_vec2().dot(u);
+    let across = |p: Pos2| p.to_vec2().dot(n);
+    let headless = matches!(style.arrow, ArrowStyle::Tick | ArrowStyle::Dot);
+    let mut plans = vec![ChainPlan::default(); members.len()];
+
+    // End marks: one per point and side.
+    let mut kept: Vec<Mark> = Vec::new();
+    for (m, &i) in members.iter().enumerate() {
+        let dim = &dims[i];
+        let DimShape::Linear { d, .. } = &dim.shape else {
+            continue;
+        };
+        let ud = dir(d[0], d[1]);
+        let out = if roomy((d[1] - d[0]).length(), &style) {
+            ud
+        } else {
+            -ud
+        };
+        for (end, direction) in [(0, -out), (1, out)] {
+            if dim.cut[end] {
+                continue;
+            }
+            let mark = Mark {
+                t: along(d[end]),
+                sign: direction.dot(u).signum(),
+            };
+            let same = kept
+                .iter()
+                .any(|k| (k.t - mark.t).abs() < TOL && (headless || k.sign == mark.sign));
+            if same {
+                plans[m].skip_arrow[end] = true;
+            } else {
+                kept.push(mark);
+            }
+        }
+    }
+
+    // Extension lines: one where several meet, over all of their length.
+    struct Ext {
+        member: usize,
+        end: usize,
+        t: f32,
+        lo: f32,
+        hi: f32,
+        at: Pos2,
+    }
+    let mut exts: Vec<Ext> = Vec::new();
+    for (m, &i) in members.iter().enumerate() {
+        let dim = &dims[i];
+        for end in 0..2 {
+            let Some([from, to]) = dim.shape.extension_line(end) else {
+                continue;
+            };
+            let tip = to + dir(from, to) * style.overshoot;
+            let (a, b) = (across(from), across(tip));
+            let t = along(to);
+            match exts.iter_mut().find(|e| (e.t - t).abs() < TOL) {
+                Some(e) => {
+                    e.lo = e.lo.min(a.min(b));
+                    e.hi = e.hi.max(a.max(b));
+                }
+                None => exts.push(Ext {
+                    member: m,
+                    end,
+                    t,
+                    lo: a.min(b),
+                    hi: a.max(b),
+                    at: to,
+                }),
+            }
+        }
+    }
+    for e in &exts {
+        let base = e.at - n * across(e.at);
+        plans[e.member].ext[e.end] = Some([base + n * e.lo, base + n * e.hi]);
+    }
+
+    // Dimension lines: each stretch once, in drawing order.
+    let mut covered: Vec<(f32, f32)> = Vec::new();
+    let mut pieces: Vec<Vec<(f32, f32)>> = vec![Vec::new(); members.len()];
+    let mut origin: Vec<Pos2> = Vec::with_capacity(members.len());
+    for (m, &i) in members.iter().enumerate() {
+        let dim = &dims[i];
+        let DimShape::Linear { d, .. } = &dim.shape else {
+            origin.push(Pos2::ZERO);
+            continue;
+        };
+        origin.push(d[0] - u * along(d[0]));
+        let (t0, t1) = (along(d[0]), along(d[1]));
+        let mut own = vec![(t0.min(t1), t0.max(t1))];
+        // The stub out to a label placed beyond an end.
+        let ud = dir(d[0], d[1]);
+        let len = (d[1] - d[0]).length();
+        let foot = (dim.text_pos - d[0]).dot(ud);
+        let tf = along(d[0] + ud * foot);
+        if dim.off_line.is_some() {
+            // Off its line: a leader, no stub.
+        } else if foot < 0.0 {
+            own.push((tf.min(t0), tf.max(t0)));
+        } else if foot > len {
+            own.push((tf.min(t1), tf.max(t1)));
+        }
+        for (a, b) in own {
+            for piece in subtract((a, b), &covered) {
+                pieces[m].push(piece);
+            }
+            covered.push((a, b));
+        }
+    }
+    // A gap shorter than an arrow, between stretches, closes: the stretch before it reaches
+    // across.
+    let mut all: Vec<(f32, f32, usize)> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(m, p)| p.iter().map(move |&(a, b)| (a, b, m)))
+        .collect();
+    all.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut reach = f32::NEG_INFINITY;
+    let mut reach_by: Option<usize> = None;
+    for &(a, b, m) in &all {
+        if let Some(by) = reach_by
+            && a > reach + 1e-3
+            && a - reach < style.arrow_len
+        {
+            pieces[by].push((reach, a));
+        }
+        if b > reach {
+            reach = b;
+            reach_by = Some(m);
+        }
+    }
+    // Into the closed heads at their ends, as a lone dimension's line is.
+    let inset = (style.arrow_len - 1.0).max(style.arrow_len * 0.5);
+    for (m, p) in pieces.into_iter().enumerate() {
+        for (mut a, mut b) in p {
+            if style.arrow == ArrowStyle::Closed {
+                let head = |t: f32, sign: f32| {
+                    kept.iter().any(|k| (k.t - t).abs() < TOL && k.sign == sign)
+                };
+                if head(a, -1.0) {
+                    a += inset;
+                }
+                if head(b, 1.0) {
+                    b -= inset;
+                }
+            }
+            if b - a > 1e-3 {
+                let o = origin[m];
+                plans[m].line.push([o + u * a, o + u * b]);
+            }
+        }
+    }
+    plans
+}
+
+/// The parts of `(a, b)` that none of `covered` covers.
+fn subtract((a, b): (f32, f32), covered: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out = vec![(a, b)];
+    for &(c, d) in covered {
+        out = out
+            .into_iter()
+            .flat_map(|(x, y)| {
+                let mut keep = Vec::new();
+                if c > x + 1e-3 {
+                    keep.push((x, y.min(c)));
+                }
+                if d < y - 1e-3 {
+                    keep.push((x.max(d), y));
+                }
+                if c >= y || d <= x {
+                    return vec![(x, y)];
+                }
+                keep
+            })
+            .filter(|(x, y)| y - x > 1e-3)
+            .collect();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::annotations::{AnnotationColors, AnnotationState, Recorded, Recorder};
+    use drift_core::{Constraint, EntityId};
+    use eframe::egui::{Rect, pos2, vec2};
+
+    fn painter() -> eframe::egui::Painter {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(eframe::egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        eframe::egui::Painter::new(
+            ctx,
+            eframe::egui::LayerId::background(),
+            Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+        )
+    }
+
+    /// A horizontal dimension between x `a` and `b`, its line at y 0 and its label at `label`
+    /// along it, measured from points at y 40.
+    fn dim(a: f32, b: f32, label: f32) -> DimLayout {
+        let style = DimStyle::default();
+        DimLayout {
+            id: None,
+            property: None,
+            constraint: Constraint::Distance {
+                a: EntityId(0),
+                b: EntityId(0),
+                value: f64::from(b - a),
+            },
+            label: Default::default(),
+            text_pos: pos2(label, 0.0),
+            handle: pos2(label, 0.0),
+            text_rect: Rect::from_center_size(pos2(label, 0.0), vec2(10.0, 8.0)),
+            angle: 0.0,
+            shape: DimShape::Linear {
+                p: [pos2(a, 40.0), pos2(b, 40.0)],
+                d: [pos2(a, 0.0), pos2(b, 0.0)],
+                start: [style.gap; 2],
+                ends: [None; 2],
+            },
+            driven: false,
+            cut: [false; 2],
+            style,
+            chain: None,
+            off_line: None,
+        }
+    }
+
+    fn paint(dims: &[DimLayout]) -> Vec<Recorded> {
+        let painter = painter();
+        let rec = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        for d in dims {
+            crate::annotations::paint_dimension(&rec, d, AnnotationState::Normal, &colors);
+        }
+        rec.take()
+    }
+
+    fn heads(rec: &[Recorded]) -> Vec<Vec<Pos2>> {
+        rec.iter()
+            .filter_map(|r| match r {
+                Recorded::Polygon(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lines(rec: &[Recorded]) -> Vec<Vec<Pos2>> {
+        rec.iter()
+            .filter_map(|r| match r {
+                Recorded::Line(p, _) => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Vertical lines (extension lines) through x.
+    fn verticals_at(rec: &[Recorded], x: f32) -> usize {
+        lines(rec)
+            .iter()
+            .filter(|l| l.len() == 2 && (l[0].x - x).abs() < 0.1 && (l[1].x - x).abs() < 0.1)
+            .count()
+    }
+
+    fn same_head(a: &[Pos2], b: &[Pos2]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) < 0.1)
+    }
+
+    fn duplicated(hs: &[Vec<Pos2>]) -> usize {
+        let mut n = 0;
+        for i in 0..hs.len() {
+            for j in i + 1..hs.len() {
+                if same_head(&hs[i], &hs[j]) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Total length drawn along y = 0, and the longest stretch drawn twice.
+    fn along_line(rec: &[Recorded]) -> (f32, f32) {
+        let segs: Vec<(f32, f32)> = lines(rec)
+            .iter()
+            .filter(|l| l.iter().all(|p| p.y.abs() < 0.1))
+            .flat_map(|l| {
+                l.windows(2)
+                    .map(|w| (w[0].x.min(w[1].x), w[0].x.max(w[1].x)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let total = segs.iter().map(|(a, b)| b - a).sum();
+        let mut twice: f32 = 0.0;
+        for i in 0..segs.len() {
+            for j in i + 1..segs.len() {
+                let o = segs[i].1.min(segs[j].1) - segs[i].0.max(segs[j].0);
+                twice = twice.max(o);
+            }
+        }
+        (total, twice)
+    }
+
+    #[test]
+    fn a_chain_draws_each_shared_part_once() {
+        // 2" narrow with its label out to the left over the dimension before, then a wide
+        // one, then another narrow one: as in #781's picture.
+        let mut dims = vec![
+            dim(0.0, 200.0, 100.0),
+            dim(200.0, 206.0, 170.0),
+            dim(206.0, 400.0, 300.0),
+            dim(400.0, 408.0, 440.0),
+        ];
+        let before = paint(&dims);
+        assert!(
+            duplicated(&heads(&before)) > 0,
+            "the case draws heads twice unmerged"
+        );
+        assert!(verticals_at(&before, 200.0) > 1);
+        merge_lined_up(&mut dims, |_, _| ());
+        let after = paint(&dims);
+        assert_eq!(duplicated(&heads(&after)), 0);
+        for x in [0.0, 200.0, 206.0, 400.0, 408.0] {
+            assert_eq!(verticals_at(&after, x), 1, "one extension line at {x}");
+        }
+        let (_, twice) = along_line(&after);
+        assert!(twice < 0.5, "dimension line drawn twice over {twice}");
+        // Back-to-back arrows at a point two wide dimensions share both stay.
+        let mut two = vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        merge_lined_up(&mut two, |_, _| ());
+        assert_eq!(heads(&paint(&two)).len(), 4);
+    }
+
+    #[test]
+    fn a_lone_dimension_or_one_off_the_line_is_drawn_as_before() {
+        let alone = vec![dim(0.0, 100.0, 50.0)];
+        let mut merged = alone.clone();
+        merge_lined_up(&mut merged, |_, _| ());
+        assert!(merged[0].chain.is_none());
+        let mut off = vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        if let DimShape::Linear { d, .. } = &mut off[1].shape {
+            d[0].y = 5.0;
+            d[1].y = 5.0;
+        }
+        merge_lined_up(&mut off, |_, _| ());
+        assert!(off.iter().all(|d| d.chain.is_none()));
+    }
+
+    #[test]
+    fn a_different_style_or_key_is_not_merged() {
+        let mut dims = vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        dims[1].style.arrow_len += 2.0;
+        merge_lined_up(&mut dims, |_, _| ());
+        assert!(dims.iter().all(|d| d.chain.is_none()));
+        let mut dims = vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        merge_lined_up(&mut dims, |_, d| d.text_pos.x < 100.0);
+        assert!(dims.iter().all(|d| d.chain.is_none()));
+    }
+
+    #[test]
+    fn a_gap_shorter_than_an_arrow_closes() {
+        let mut dims = vec![dim(0.0, 100.0, 50.0), dim(102.0, 200.0, 150.0)];
+        merge_lined_up(&mut dims, |_, _| ());
+        let rec = paint(&dims);
+        let segs: Vec<Vec<Pos2>> = lines(&rec)
+            .into_iter()
+            .filter(|l| l.iter().all(|p| p.y.abs() < 0.1))
+            .collect();
+        assert!(
+            segs.iter()
+                .any(|l| l.iter().any(|p| (p.x - 100.0).abs() < 0.1)
+                    && l.iter().any(|p| (p.x - 102.0).abs() < 0.1)),
+            "the 2-point gap is closed: {segs:?}"
+        );
+        // A real gap stays open.
+        let mut far = vec![dim(0.0, 100.0, 50.0), dim(140.0, 200.0, 170.0)];
+        merge_lined_up(&mut far, |_, _| ());
+        let (total, _) = along_line(&paint(&far));
+        assert!(total < 100.0 + 60.0 + 1.0);
+    }
+
+    #[test]
+    fn a_label_off_its_line_has_a_leader_and_no_stub_in_a_chain() {
+        // The narrow one's label moved off its line, out to the left over its neighbour.
+        let mut dims = vec![dim(0.0, 200.0, 100.0), dim(200.0, 206.0, 170.0)];
+        dims[1].off_line = Some(true);
+        dims[1].text_pos = pos2(170.0, -40.0);
+        dims[1].text_rect = Rect::from_center_size(dims[1].text_pos, vec2(10.0, 8.0));
+        merge_lined_up(&mut dims, |_, _| ());
+        let rec = paint(&dims);
+        let (total, twice) = along_line(&rec);
+        assert!(twice < 0.5);
+        assert!(total <= 206.0 + 0.5, "no stub out to the label: {total}");
+        let leaders = lines(&rec)
+            .into_iter()
+            .filter(|l| l.iter().any(|p| (p.y + 36.0).abs() < 0.1))
+            .count();
+        assert_eq!(leaders, 1, "a leader from the label's edge");
+    }
+
+    #[test]
+    fn a_picked_dimension_is_drawn_whole() {
+        let mut dims = vec![dim(0.0, 200.0, 100.0), dim(200.0, 206.0, 170.0)];
+        merge_lined_up(&mut dims, |_, _| ());
+        let painter = painter();
+        let colors = AnnotationColors::new(false);
+        let whole = Recorder::new(&painter);
+        let mut alone = dims[1].clone();
+        alone.chain = None;
+        crate::annotations::paint_dimension(&whole, &alone, AnnotationState::Selected, &colors);
+        let picked = Recorder::new(&painter);
+        crate::annotations::paint_dimension(&picked, &dims[1], AnnotationState::Selected, &colors);
+        assert_eq!(whole.take(), picked.take());
+    }
+
+    #[test]
+    fn extension_lines_meeting_reach_as_far_as_both() {
+        let mut dims = vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        // The second measures from lower down.
+        if let DimShape::Linear { p, .. } = &mut dims[1].shape {
+            p[0].y = 80.0;
+        }
+        merge_lined_up(&mut dims, |_, _| ());
+        let rec = paint(&dims);
+        let at: Vec<Vec<Pos2>> = lines(&rec)
+            .into_iter()
+            .filter(|l| l.len() == 2 && l.iter().all(|p| (p.x - 100.0).abs() < 0.1))
+            .collect();
+        assert_eq!(at.len(), 1);
+        let low = at[0].iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(low > 75.0, "reaches down toward the lower point: {at:?}");
+    }
+}

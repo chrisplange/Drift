@@ -310,6 +310,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 drift_core::ValueLimits::default()
             };
             assert_eq!(limits, want, "{}", at("value limits"));
+            // (50.3) The depth's label off its line, without a leader.
+            let depth = doc
+                .constraints()
+                .map(|(id, _)| id)
+                .find(|id| doc.expression(*id) == Some("d"));
+            if let Some(depth) = depth {
+                let want = ((version, addition) >= (50, 3)).then_some(drift_core::LabelSpot {
+                    at: DVec2::new(5.0, 12.0),
+                    leader: false,
+                });
+                assert_eq!(doc.label_spot(depth), want, "{}", at("label off its line"));
+            }
             assert_eq!(table.types()[0].1.name, "Narrow", "{}", at("types' order"));
             assert_eq!(wide.values.get(&width).map(String::as_str), Some("900 mm"));
             assert_eq!(wide.items.len(), table.items.len(), "{}", at("set curves"));
@@ -370,9 +382,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             drift_core::MarkStyle::Solid
         };
         assert_eq!(doc.draft_style().mark, mark, "{}", at("mark style"));
-        // (50.3) The sheet drawn with a title block template (#445); before, the modern strip.
+        // (50.4) The sheet drawn with a title block template (#445); before, the modern strip.
         let sheet = doc.sheets().next().unwrap().1;
-        if (version, addition) >= (50, 3) {
+        if (version, addition) >= (50, 4) {
             assert_eq!(
                 sheet.template().map(|t| t.name.as_str()),
                 Some("Fixture block"),
@@ -921,6 +933,15 @@ fn fixture_drawing() -> Document {
         })
         .unwrap();
     doc.set_expression(depth, Some("d".into()));
+    // (50.3) Its label dragged off its line, with no leader (#780).
+    doc.set_label_spot(
+        depth,
+        Some(drift_core::LabelSpot {
+            at: DVec2::new(5.0, 12.0),
+            leader: false,
+        }),
+    )
+    .unwrap();
     let room = doc
         .add_path(drift_core::Path {
             curves: sides.clone(),
@@ -1289,14 +1310,14 @@ fn fixture_drawing() -> Document {
         })
         .unwrap();
     }
-    // (50.3, last again) The sheet drawn with a title block template of its own (#445).
+    // (50.4, last again) The sheet drawn with a title block template of its own (#445).
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.set_template(Some(std::sync::Arc::new(fixture_template())));
     doc.set_sheet(id, sheet);
     doc
 }
 
-/// A small title block template (50.3): a strip with a rule across it, the title stretching
+/// A small title block template (50.4): a strip with a rule across it, the title stretching
 /// with it, and a cell for the number at the right, shown on paper wide enough.
 fn fixture_template() -> drift_core::TitleBlockTemplate {
     use drift_core::{
@@ -1349,7 +1370,7 @@ fn fixture_template() -> drift_core::TitleBlockTemplate {
     }
 }
 
-/// 50.3: a template whose fallback an older build changed (rule 3: that build chose another
+/// 50.4: a template whose fallback an older build changed (rule 3: that build chose another
 /// title block) is let go, and the sheet keeps the title block chosen.
 #[test]
 fn a_template_an_older_build_replaced_is_let_go() {

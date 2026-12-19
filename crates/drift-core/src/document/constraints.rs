@@ -229,6 +229,10 @@ impl Document {
             self.touch_key(Key::ExtensionStarts(id));
             self.extension_starts.remove(&id);
         }
+        if self.label_spots.contains_key(&id) {
+            self.touch_key(Key::LabelSpot(id));
+            self.label_spots.remove(&id);
+        }
         if self.driven.contains(&id) {
             self.touch_key(Key::Driven(id));
             self.driven.remove(&id);
@@ -318,6 +322,38 @@ impl Document {
                 self.extension_starts.remove(&id);
             } else {
                 self.extension_starts.insert(id, starts);
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a linear dimension's label was dragged off its line (#780), or `None` when it is
+    /// on the line.
+    pub fn label_spot(&self, id: ConstraintId) -> Option<LabelSpot> {
+        self.label_spots.get(&id).copied()
+    }
+
+    /// Put a linear dimension's label off its line at `spot`, or back on it (`None`).
+    pub fn set_label_spot(
+        &mut self,
+        id: ConstraintId,
+        spot: Option<LabelSpot>,
+    ) -> Result<(), DocumentError> {
+        if !self.constraints.contains_key(&id) {
+            return Err(DocumentError::MissingConstraint(id));
+        }
+        if spot.is_some_and(|s| !s.at.is_finite()) {
+            return Err(DocumentError::InvalidValue);
+        }
+        if self.label_spot(id) != spot {
+            self.touch_key(Key::LabelSpot(id));
+            match spot {
+                Some(s) => {
+                    self.label_spots.insert(id, s);
+                }
+                None => {
+                    self.label_spots.remove(&id);
+                }
             }
         }
         Ok(())

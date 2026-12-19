@@ -236,6 +236,7 @@ pub(crate) struct CopyDim {
     ends: Vec<(EntityId, Option<OnCopy>)>,
     placement: Option<DVec2>,
     ext: [Option<f64>; 2],
+    spot: Option<drift_core::LabelSpot>,
     note: Option<drift_core::DimNote>,
     shown: drift_core::Shown,
     style: drift_core::StyleOverride,
@@ -271,6 +272,7 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
                 .collect(),
             placement: doc.placement(id),
             ext: doc.extension_starts(id),
+            spot: doc.label_spot(id),
             note: doc.dim_note(id).cloned(),
             shown: doc.shown(AnnotationRef::Dimension(id)),
             style: doc.style_override(AnnotationRef::Dimension(id)),
@@ -349,6 +351,9 @@ pub(crate) fn add_dimensions(
             if labels && start.is_some() {
                 let _ = doc.set_extension_start(new, end, start);
             }
+        }
+        if labels && d.spot.is_some() {
+            let _ = doc.set_label_spot(new, d.spot);
         }
         if d.note.is_some() {
             doc.set_dim_note(new, d.note.clone());

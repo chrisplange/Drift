@@ -483,6 +483,13 @@ struct ConstraintRecord {
     /// point toward the dimension line; `null` for an end left automatic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ext: Option<[Option<f64>; 2]>,
+    /// Where a linear dimension's label was dragged off its line (#780): paper mm from the
+    /// dimension line's middle, along it and across it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label_at: Option<[f64; 2]>,
+    /// `false` when a label off its line has no leader back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label_leader: Option<bool>,
     /// The expression the dimension's value comes from (the value is its last result).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expr: Option<String>,
@@ -1516,6 +1523,10 @@ fn file_out_as_read<'a>(
             r.expr = doc.expression(id).map(str::to_owned);
             let ext = doc.extension_starts(id);
             r.ext = (ext != [None, None]).then_some(ext);
+            if let Some(spot) = doc.label_spot(id) {
+                r.label_at = Some(spot.at.to_array());
+                r.label_leader = (!spot.leader).then_some(false);
+            }
             if let Some(n) = doc.dim_note(id) {
                 r.prefix = (!n.prefix.is_empty()).then(|| n.prefix.clone());
                 r.suffix = (!n.suffix.is_empty()).then(|| n.suffix.clone());
@@ -2088,6 +2099,7 @@ struct Aside {
     exprs: Vec<(ConstraintId, String)>,
     notes: Vec<(ConstraintId, drift_core::DimNote)>,
     exts: Vec<(ConstraintId, [Option<f64>; 2])>,
+    spots: Vec<(ConstraintId, drift_core::LabelSpot)>,
 }
 
 /// The file's constraints, each checked on its own, and what their records hold beside them.
@@ -2100,6 +2112,8 @@ fn read_constraints(
     for mut rec in records {
         let expr = rec.expr.take();
         let ext = rec.ext.take();
+        let label_at = rec.label_at.take().map(DVec2::from);
+        let label_leader = rec.label_leader.take();
         let paper_label = rec.paper_label.take().map(DVec2::from);
         if paper_label.is_some_and(|l| !l.is_finite()) {
             return Err(LoadError::NonFinite(rec.id.clone()));
@@ -2126,6 +2140,16 @@ fn read_constraints(
                 return Err(LoadError::NonFinite(id.to_string()));
             }
             aside.exts.push((id, ext));
+        }
+        // A spot that isn't a number is read as none: the label goes back on its line.
+        if let Some(at) = label_at.filter(|a| a.is_finite()) {
+            aside.spots.push((
+                id,
+                drift_core::LabelSpot {
+                    at,
+                    leader: label_leader.unwrap_or(true),
+                },
+            ));
         }
         if !seen.insert(id) {
             return Err(LoadError::DuplicateId(id.to_string()));
@@ -2265,6 +2289,7 @@ fn finish_constraints(
     aside.labels.retain(|(id, ..)| !gone(id));
     aside.driven.retain(|id| !gone(id));
     aside.exts.retain(|(id, _)| !gone(id));
+    aside.spots.retain(|(id, _)| !gone(id));
     aside.notes.retain(|(id, _)| !gone(id));
     // `aside.exprs` is deliberately not pruned: an expression is only set on a dimension
     // the drawing holds, which is checked where the expressions are set (after the
@@ -2277,6 +2302,10 @@ fn finish_constraints(
             doc.set_extension_start(id, end, start)
                 .map_err(LoadError::Document)?;
         }
+    }
+    for (id, spot) in aside.spots.drain(..) {
+        doc.set_label_spot(id, Some(spot))
+            .map_err(LoadError::Document)?;
     }
     for (id, n) in aside.notes.drain(..) {
         doc.set_dim_note(id, Some(n));
@@ -3037,6 +3066,11 @@ mod tests {
             .unwrap();
         // One end set by hand, the other left automatic; both ends set; none.
         doc.set_extension_start(h, 1, Some(12.5)).unwrap();
+        let spot = drift_core::LabelSpot {
+            at: DVec2::new(-4.0, 9.5),
+            leader: true,
+        };
+        doc.set_label_spot(h, Some(spot)).unwrap();
         doc.set_extension_start(both, 0, Some(-2.0)).unwrap();
         doc.set_extension_start(both, 1, Some(3.25)).unwrap();
         let text = save(&doc, &Metadata::default());
@@ -3045,6 +3079,12 @@ mod tests {
         let (loaded, _) = load(&text).unwrap();
         assert_eq!(loaded, doc);
         assert_eq!(loaded.extension_starts(h), [None, Some(12.5)]);
+        assert_eq!(
+            loaded.label_spot(h),
+            Some(spot),
+            "a label off its line (#780)"
+        );
+        assert_eq!(loaded.label_spot(both), None);
         assert_eq!(loaded.extension_starts(both), [Some(-2.0), Some(3.25)]);
         assert_eq!(loaded.extension_starts(auto), [None, None]);
         // Back to automatic: nothing written.

@@ -870,6 +870,8 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     space.knockout = !s.inserts;
     let recorder = Recorder::new(painter);
     let colors = print_colors();
+    // Laid out first, so dimensions on one line are drawn as one chain (#781).
+    let mut dims: Vec<annotations::DimLayout> = Vec::new();
     for (id, c) in doc.constraints() {
         // In a view of the drawing's on a sheet, by the rule the drawing has for it (as label
         // offsets from older files are read by); elsewhere (a model export, or the page a
@@ -894,7 +896,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             space.placement(doc, id),
             &space,
         ) {
-            annotations::paint_dimension(&recorder, &layout, AnnotationState::Normal, &colors);
+            dims.push(layout);
         }
     }
     // Walls' thickness dimensions and offsets' distances, as on screen.
@@ -918,9 +920,19 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
         } else {
             None
         };
-        if let Some(layout) = layout {
-            annotations::paint_dimension(&recorder, &layout, AnnotationState::Normal, &colors);
-        }
+        dims.extend(layout);
+    }
+    crate::dim_merge::merge_lined_up(&mut dims, |_, l| {
+        (
+            l.driven,
+            l.id.and_then(|id| {
+                doc.style_override(drift_core::AnnotationRef::Dimension(id))
+                    .color
+            }),
+        )
+    });
+    for layout in &dims {
+        annotations::paint_dimension(&recorder, layout, AnnotationState::Normal, &colors);
     }
     for layout in notes::layout_annotations(painter, doc, &space) {
         let style =

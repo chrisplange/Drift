@@ -1170,6 +1170,12 @@ pub struct DimLayout {
     /// there, and no arrow or extension line. A radius's are its leader's start and tip.
     pub cut: [bool; 2],
     pub style: DimStyle,
+    /// What it draws of a chain of dimensions on one line (see [`crate::dim_merge`]): `None`
+    /// for one drawn whole.
+    pub chain: Option<Box<crate::dim_merge::ChainPlan>>,
+    /// A linear dimension's label dragged off its line (#780): `Some(leader)`, whether a
+    /// leader runs from it back to the line's middle. `None`: on its line.
+    pub off_line: Option<bool>,
 }
 
 impl DimShape {
@@ -1224,7 +1230,27 @@ impl DimStyle {
     }
 }
 
+/// How far (points) a dragged label may be from its dimension line and still go on it (#780):
+/// a little more than its text is high.
+pub fn label_snap_band(text: f32) -> f32 {
+    (text * 1.2).max(10.0)
+}
+
 impl DimLayout {
+    /// Whether `p` (on screen) is within `reach` of a linear dimension's line, between its
+    /// ends: a press there drags the line (#780).
+    pub fn line_hit(&self, p: Pos2, reach: f32) -> bool {
+        let DimShape::Linear { d, .. } = &self.shape else {
+            return false;
+        };
+        let ab = d[1] - d[0];
+        if ab.length_sq() <= 0.0 {
+            return false;
+        }
+        let t = ((p - d[0]).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+        (d[0] + ab * t - p).length() <= reach
+    }
+
     /// Whether `p` (on screen) is within `reach` of one of its extension lines, overshoot
     /// and all: a click there picks the dimension, as a click near a curve picks it (#533).
     pub fn extension_hit(&self, p: Pos2, reach: f32) -> bool {
@@ -1255,6 +1281,7 @@ impl DimLayout {
             text_rect: z.rect(self.text_rect),
             shape: self.shape.mapped(z),
             style: self.style.mapped(z),
+            chain: self.chain.map(|c| Box::new(c.mapped(|p| z.p(p)))),
             ..self
         }
     }
@@ -1988,7 +2015,17 @@ pub fn layout_dimension_own(
         _ => return None,
     };
     Some(finish_layout(
-        painter, doc, id, c, shape, text_pos, measured, map, style, own,
+        painter,
+        doc,
+        id,
+        c,
+        shape,
+        text_pos,
+        measured,
+        map,
+        style,
+        own,
+        space.world_per_paper,
     ))
 }
 
@@ -2049,7 +2086,17 @@ pub fn layout_gap(
     );
     let measured = Some(([gap.from, gap.to], (gap.to - gap.from).perp()));
     Some(finish_layout(
-        painter, doc, None, &c, shape, text_pos, measured, map, style, None,
+        painter,
+        doc,
+        None,
+        &c,
+        shape,
+        text_pos,
+        measured,
+        map,
+        style,
+        None,
+        space.world_per_paper,
     ))
 }
 
@@ -2067,6 +2114,7 @@ fn finish_layout(
     map: &ScreenMap,
     style: DimStyle,
     own: Option<&DimOwn>,
+    world_per_paper: f64,
 ) -> DimLayout {
     let s = |p: DVec2| map.to_screen(p);
     let mut shape = shape;
@@ -2108,8 +2156,15 @@ fn finish_layout(
     let text = dimension_label_own(doc, id, c, own);
     let straddles = matches!(shape, DimShape::Linear { .. }) && style.aligned;
     let galleys = label_galleys(painter, &text, style.text, Color32::WHITE, straddles);
-    let text_pos = match &shape {
-        DimShape::Linear { d, .. } => {
+    // A label dragged off its line sits where it was put, from the line's middle.
+    let spot = id
+        .and_then(|id| doc.label_spot(id))
+        .filter(|_| matches!(shape, DimShape::Linear { .. }));
+    let text_pos = match (&shape, spot) {
+        (DimShape::Linear { d, .. }, Some(spot)) => {
+            off_line_spot(map, *d, spot.at * world_per_paper)
+        }
+        (DimShape::Linear { d, .. }, None) => {
             let u = dir(d[0], d[1]);
             let half = if style.aligned {
                 galleys.size.x / 2.0
@@ -2129,6 +2184,10 @@ fn finish_layout(
     let handle = text_pos;
     // ISO: linear dimension text above the line and parallel to it.
     let (text_pos, angle) = match &shape {
+        // Off its line it is centred where it was put, still parallel to the line.
+        DimShape::Linear { d, .. } if style.aligned && spot.is_some() => {
+            (text_pos, reading_angle(dir(d[0], d[1])))
+        }
         DimShape::Linear { d, .. } if style.aligned => {
             let angle = reading_angle(dir(d[0], d[1]));
             let up = egui::emath::Rot2::from_angle(angle) * vec2(0.0, -1.0);
@@ -2154,7 +2213,37 @@ fn finish_layout(
         driven,
         cut: [false; 2],
         style,
+        chain: None,
+        off_line: spot.map(|s| s.leader),
     }
+}
+
+/// Where a label off its line goes on `map`: `at` (world mm, along and across the line in
+/// the model) from the middle of the dimension line `d`.
+pub fn off_line_spot(map: &ScreenMap, d: [Pos2; 2], at: DVec2) -> Pos2 {
+    let (a, b) = (map.to_world(d[0]), map.to_world(d[1]));
+    let u = (b - a).try_normalize().unwrap_or(DVec2::X);
+    map.to_screen((a + b) * 0.5 + u * at.x + u.perp() * at.y)
+}
+
+/// The spot (world mm, along and across the line in the model, from its middle) a label at
+/// `p` on `map` is at, for a dimension line `d`: the inverse of [`off_line_spot`].
+pub fn spot_of(map: &ScreenMap, d: [Pos2; 2], p: Pos2) -> DVec2 {
+    let (a, b) = (map.to_world(d[0]), map.to_world(d[1]));
+    let u = (b - a).try_normalize().unwrap_or(DVec2::X);
+    let v = map.to_world(p) - (a + b) * 0.5;
+    DVec2::new(v.dot(u), v.dot(u.perp()))
+}
+
+/// A leader from a label off its line (bounds `rect`) to the middle of the line `d`: from
+/// the label's edge nearest the middle. `None` when the label sits on it.
+pub fn label_leader(rect: Rect, d: [Pos2; 2]) -> Option<[Pos2; 2]> {
+    let mid = d[0] + (d[1] - d[0]) * 0.5;
+    let from = pos2(
+        mid.x.clamp(rect.left(), rect.right()),
+        mid.y.clamp(rect.top(), rect.bottom()),
+    );
+    (from.distance(mid) > 2.0).then_some([from, mid])
 }
 
 /// A dimension line's end: its arrow, or a break mark where a view's frame cuts it off.
@@ -2286,7 +2375,34 @@ pub fn paint_dimension(
             pen.line(&points, stroke);
         }
     };
+    // In a chain, only its own share; picked, hovered or in conflict, drawn whole on top.
+    let chain = dim
+        .chain
+        .as_ref()
+        .filter(|_| state == AnnotationState::Normal);
     match &dim.shape {
+        DimShape::Linear { d, .. } if let Some(plan) = chain => {
+            for e in plan.ext.iter().flatten() {
+                pen.line(e, stroke);
+            }
+            for s in &plan.line {
+                shaft(s.to_vec());
+            }
+            let u = dir(d[0], d[1]);
+            let roomy =
+                (d[1] - d[0]).length() > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
+            let out = if roomy { u } else { -u };
+            for (i, direction) in [(0, -out), (1, out)] {
+                if dim.cut[i] || !plan.skip_arrow[i] {
+                    end_mark(pen, dim.cut[i], d[i], direction, color, style);
+                }
+            }
+            if dim.off_line == Some(true)
+                && let Some(l) = label_leader(dim.text_rect, *d)
+            {
+                pen.line(&l, stroke);
+            }
+        }
         DimShape::Linear { d, .. } => {
             for i in 0..2 {
                 if let Some([from, to]) = dim.shape.extension_line(i) {
@@ -2306,11 +2422,17 @@ pub fn paint_dimension(
             // Where the label sits along the line (for aligned text, its foot on the line).
             let foot = d[0] + u * (dim.text_pos - d[0]).dot(u);
             let along = (foot - d[0]).dot(u);
-            // Extend the dimension line to a label placed outside it.
-            if along < 0.0 {
-                shaft(heads(vec![d[0], foot]));
-            } else if along > len {
-                shaft(heads(vec![d[1], foot]));
+            // Extend the dimension line to a label placed outside it; a label off the line
+            // has a leader instead, if any.
+            match dim.off_line {
+                Some(leader) => {
+                    if leader && let Some(l) = label_leader(dim.text_rect, *d) {
+                        pen.line(&l, stroke);
+                    }
+                }
+                None if along < 0.0 => shaft(heads(vec![d[0], foot])),
+                None if along > len => shaft(heads(vec![d[1], foot])),
+                None => {}
             }
             end_mark(pen, dim.cut[0], d[0], -out, color, style);
             end_mark(pen, dim.cut[1], d[1], out, color, style);

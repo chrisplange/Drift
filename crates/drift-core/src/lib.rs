@@ -74,7 +74,9 @@ pub use sheets::{
     SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
-pub use title_template::{TemplateBorder, TemplateItem, TitleBlockTemplate};
+pub use title_template::{
+    Pin, RevisionTable, TemplateBorder, TemplateDraw, TemplateItem, TextLook, TitleBlockTemplate,
+};
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};
 pub use units::{Kind, LengthFormat, Quantity, TextSizeUnit, Units};
 pub use walls::{

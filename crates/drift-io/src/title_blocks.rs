@@ -8,24 +8,36 @@
 //!   "format": "drift-title-block",
 //!   "version": 1,
 //!   "name": "Studio",
-//!   "border": {"left": 20.0, "margin": 10.0, "marks": true},
-//!   "size": [180.0, 36.0],
+//!   "border": {"left": 10.0, "margin": 10.0, "pen": 0.25, "color": "#111114"},
+//!   "size": [400.0, 24.0],
+//!   "stretch": true,
 //!   "items": [
-//!     {"type": "rect", "min": [0.0, 0.0], "max": [180.0, 36.0], "pen": 0.35},
-//!     {"type": "cell", "min": [60.0, 0.0], "max": [180.0, 14.0],
-//!      "label": "Drawing number", "value": "{number}", "size": 3.0},
-//!     {"type": "text", "at": [4.0, 28.0], "height": 5.0, "bold": true, "text": "{title}"},
-//!     {"type": "logo", "min": [4.0, 4.0], "max": [50.0, 20.0]}
+//!     {"type": "line", "a": [0.0, 24.0], "b": [400.0, 24.0], "pen": 0.6, "pin": "stretch"},
+//!     {"type": "fill", "min": [376.0, 0.0], "max": [400.0, 24.0], "color": "#111114",
+//!      "pin": "right"},
+//!     {"type": "text", "at": [5.0, 8.6], "height": 5.4, "bold": true, "width": 300.0,
+//!      "text": "{title}", "pin": "stretch"},
+//!     {"type": "field", "at": [320.0, 3.6], "label": "Drawn", "value": "{author}",
+//!      "size": 2.5, "width": 32.0, "pin": "right", "min_width": 260.0},
+//!     {"type": "logo", "min": [5.0, 4.0], "max": [49.0, 20.0], "left": true}
 //!   ],
+//!   "revisions": "hairline",
 //!   "logo": "<svg ...>"
 //! }
 //! ```
 //!
-//! Places are mm from the block's bottom-left corner; the block sits in the border's
-//! bottom-right corner. `logo` (a `.drifttb` file only) is the logo saved with the template.
-//! An item of a `type` this build doesn't know is passed over.
+//! Places are mm from the block's bottom-left corner. A block without `stretch` keeps its
+//! `size` in the border's bottom-right corner; with it, it spans the border and `size.x` is
+//! the width it was laid out at, each item keeping to its `pin` (`left`, `right`, `stretch`,
+//! `scale`). An item is drawn only where the block is at least `min_width` wide and narrower
+//! than `max_width`, and, with `logo`, only when the drawing has a logo (`true`) or hasn't.
+//! Colours are `#rrggbb`. `logo` at the top (a `.drifttb` file only) is the logo saved with
+//! the template. An item of a `type` this build doesn't know is passed over.
 
-use drift_core::{DVec2, TemplateBorder, TemplateItem, TextAlign, TitleBlockTemplate};
+use drift_core::{
+    DVec2, Pin, RevisionTable, Rgb, TemplateBorder, TemplateDraw, TemplateItem, TextAlign,
+    TextLook, TitleBlockTemplate,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
@@ -40,13 +52,25 @@ pub const TITLE_BLOCK_EXTENSION: &str = "drifttb";
 /// How far from the block's corner (mm) a place may be: 10 m, well past any paper.
 const FAR: f64 = 10_000.0;
 
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct BorderRecord {
     left: f64,
     margin: f64,
     #[serde(default, skip_serializing_if = "is_false")]
     marks: bool,
+    /// Left out for 0.7 mm, the built-in borders' pen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
 }
+
+/// The built-in borders' pen width (mm).
+const BORDER_PEN: f64 = 0.7;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct TemplateRecord {
@@ -55,10 +79,39 @@ pub(crate) struct TemplateRecord {
     border: Option<BorderRecord>,
     #[serde(default)]
     size: [f64; 2],
+    #[serde(default, skip_serializing_if = "is_false")]
+    stretch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     items: Vec<serde_json::Value>,
+    /// `caps` or `hairline`; left out for `boxed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revisions: Option<String>,
+}
+
+/// What every item may have besides what it draws.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PlaceRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    min_width: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    max_width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logo: Option<bool>,
+}
+
+/// How a text is set, written beside its other fields.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct LookRecord {
     #[serde(default, skip_serializing_if = "is_false")]
-    revision_caps: bool,
+    bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    caps: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tracking: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,20 +121,44 @@ enum ItemRecord {
         a: [f64; 2],
         b: [f64; 2],
         pen: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
     },
     Rect {
         min: [f64; 2],
         max: [f64; 2],
         pen: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    Fill {
+        min: [f64; 2],
+        max: [f64; 2],
+        color: String,
     },
     Text {
         at: [f64; 2],
         height: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         align: Option<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
-        bold: bool,
+        #[serde(flatten)]
+        look: LookRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f64>,
         text: String,
+    },
+    Field {
+        at: [f64; 2],
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+        size: f64,
+        width: f64,
+        #[serde(flatten)]
+        look: LookRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label_color: Option<String>,
     },
     Cell {
         min: [f64; 2],
@@ -102,84 +179,147 @@ enum ItemRecord {
     Logo {
         min: [f64; 2],
         max: [f64; 2],
+        #[serde(default, skip_serializing_if = "is_false")]
+        left: bool,
     },
 }
 
 /// The item types this build reads.
-const ITEM_TYPES: [&str; 6] = ["line", "rect", "text", "cell", "spot", "logo"];
+const ITEM_TYPES: [&str; 8] = [
+    "line", "rect", "fill", "text", "field", "cell", "spot", "logo",
+];
+
+fn hex(c: Option<Rgb>) -> Option<String> {
+    c.map(Rgb::hex)
+}
+
+fn look_record(l: &TextLook) -> LookRecord {
+    LookRecord {
+        bold: l.bold,
+        caps: l.caps,
+        tracking: l.tracking,
+        color: hex(l.color),
+    }
+}
+
+fn item_record(item: &TemplateItem) -> Option<serde_json::Value> {
+    let p = |v: DVec2| v.to_array();
+    let draw = match &item.draw {
+        TemplateDraw::Line { a, b, pen, color } => ItemRecord::Line {
+            a: p(*a),
+            b: p(*b),
+            pen: *pen,
+            color: hex(*color),
+        },
+        TemplateDraw::Rect {
+            min,
+            max,
+            pen,
+            color,
+        } => ItemRecord::Rect {
+            min: p(*min),
+            max: p(*max),
+            pen: *pen,
+            color: hex(*color),
+        },
+        TemplateDraw::Fill { min, max, color } => ItemRecord::Fill {
+            min: p(*min),
+            max: p(*max),
+            color: color.hex(),
+        },
+        TemplateDraw::Text {
+            at,
+            height,
+            align,
+            look,
+            width,
+            text,
+        } => ItemRecord::Text {
+            at: p(*at),
+            height: *height,
+            align: (*align != TextAlign::Left).then(|| align.name().to_owned()),
+            look: look_record(look),
+            width: *width,
+            text: text.clone(),
+        },
+        TemplateDraw::Field {
+            at,
+            label,
+            value,
+            size,
+            width,
+            look,
+            label_color,
+        } => ItemRecord::Field {
+            at: p(*at),
+            label: label.clone(),
+            value: value.clone(),
+            size: *size,
+            width: *width,
+            look: look_record(look),
+            label_color: hex(*label_color),
+        },
+        TemplateDraw::Cell {
+            min,
+            max,
+            label,
+            value,
+            size,
+        } => ItemRecord::Cell {
+            min: p(*min),
+            max: p(*max),
+            label: label.clone(),
+            value: value.clone(),
+            size: *size,
+        },
+        TemplateDraw::Spot {
+            field,
+            min,
+            max,
+            at,
+            height,
+        } => ItemRecord::Spot {
+            field: field.clone(),
+            min: p(*min),
+            max: p(*max),
+            at: p(*at),
+            height: *height,
+        },
+        TemplateDraw::Logo { min, max, left } => ItemRecord::Logo {
+            min: p(*min),
+            max: p(*max),
+            left: *left,
+        },
+    };
+    let mut value = serde_json::to_value(draw).ok()?;
+    let place = PlaceRecord {
+        pin: (item.pin != Pin::Left).then(|| item.pin.key().to_owned()),
+        min_width: item.min_width,
+        max_width: item.max_width,
+        logo: item.logo,
+    };
+    if let (Some(obj), Ok(serde_json::Value::Object(extra))) =
+        (value.as_object_mut(), serde_json::to_value(place))
+    {
+        obj.extend(extra);
+    }
+    Some(value)
+}
 
 pub(crate) fn template_record(t: &TitleBlockTemplate) -> TemplateRecord {
-    let p = |v: DVec2| v.to_array();
-    let items = t
-        .items
-        .iter()
-        .map(|item| match item {
-            TemplateItem::Line { a, b, pen } => ItemRecord::Line {
-                a: p(*a),
-                b: p(*b),
-                pen: *pen,
-            },
-            TemplateItem::Rect { min, max, pen } => ItemRecord::Rect {
-                min: p(*min),
-                max: p(*max),
-                pen: *pen,
-            },
-            TemplateItem::Text {
-                at,
-                height,
-                align,
-                bold,
-                text,
-            } => ItemRecord::Text {
-                at: p(*at),
-                height: *height,
-                align: (*align != TextAlign::Left).then(|| align.name().to_owned()),
-                bold: *bold,
-                text: text.clone(),
-            },
-            TemplateItem::Cell {
-                min,
-                max,
-                label,
-                value,
-                size,
-            } => ItemRecord::Cell {
-                min: p(*min),
-                max: p(*max),
-                label: label.clone(),
-                value: value.clone(),
-                size: *size,
-            },
-            TemplateItem::Spot {
-                field,
-                min,
-                max,
-                at,
-                height,
-            } => ItemRecord::Spot {
-                field: field.clone(),
-                min: p(*min),
-                max: p(*max),
-                at: p(*at),
-                height: *height,
-            },
-            TemplateItem::Logo { min, max } => ItemRecord::Logo {
-                min: p(*min),
-                max: p(*max),
-            },
-        })
-        .filter_map(|r| serde_json::to_value(r).ok())
-        .collect();
     TemplateRecord {
         name: t.name.clone(),
         border: t.border.map(|b| BorderRecord {
             left: b.left,
             margin: b.margin,
             marks: b.marks,
+            pen: (b.pen != BORDER_PEN).then_some(b.pen),
+            color: hex(b.color),
         }),
-        size: p(t.size),
-        items,
-        revision_caps: t.revision_caps,
+        size: t.size.to_array(),
+        stretch: t.stretch,
+        items: t.items.iter().filter_map(item_record).collect(),
+        revisions: (t.revisions != RevisionTable::Boxed).then(|| t.revisions.key().to_owned()),
     }
 }
 
@@ -204,12 +344,34 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
             Err(invalid(field))
         }
     };
+    let width = |v: f64, field| {
+        if v.is_finite() && (0.0..=FAR).contains(&v) {
+            Ok(v)
+        } else {
+            Err(invalid(field))
+        }
+    };
     let pen = |v: f64| {
         if v.is_finite() && (0.0..=10.0).contains(&v) {
             Ok(v)
         } else {
             Err(invalid("pen"))
         }
+    };
+    let color = |c: Option<String>| match c {
+        None => Ok(None),
+        Some(c) => Rgb::parse(&c).map(Some).ok_or_else(|| invalid("color")),
+    };
+    let look = |l: LookRecord| -> Result<TextLook, LoadError> {
+        if !l.tracking.is_finite() || !(-1.0..=2.0).contains(&l.tracking) {
+            return Err(invalid("tracking"));
+        }
+        Ok(TextLook {
+            bold: l.bold,
+            caps: l.caps,
+            tracking: l.tracking,
+            color: color(l.color)?,
+        })
     };
     let border = match r.border {
         None => None,
@@ -225,6 +387,8 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
                 left: margin(b.left)?,
                 margin: margin(b.margin)?,
                 marks: b.marks,
+                pen: pen(b.pen.unwrap_or(BORDER_PEN))?,
+                color: color(b.color)?,
             })
         }
     };
@@ -232,6 +396,10 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
     if size.min_element() < 0.0 {
         return Err(invalid("size"));
     }
+    let revisions = match r.revisions.as_deref() {
+        None => RevisionTable::Boxed,
+        Some(k) => RevisionTable::parse(k).ok_or_else(|| invalid("revisions"))?,
+    };
     let mut items = Vec::with_capacity(r.items.len());
     for value in r.items {
         let known = value
@@ -242,25 +410,45 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
             // A newer Drift's: passed over.
             continue;
         }
+        let at: PlaceRecord =
+            serde_json::from_value(value.clone()).map_err(|_| invalid("items"))?;
         let item: ItemRecord = serde_json::from_value(value).map_err(|_| invalid("items"))?;
-        items.push(match item {
-            ItemRecord::Line { a, b, pen: w } => TemplateItem::Line {
+        let draw = match item {
+            ItemRecord::Line {
+                a,
+                b,
+                pen: w,
+                color: c,
+            } => TemplateDraw::Line {
                 a: place(a, "items")?,
                 b: place(b, "items")?,
                 pen: pen(w)?,
+                color: color(c)?,
             },
-            ItemRecord::Rect { min, max, pen: w } => TemplateItem::Rect {
+            ItemRecord::Rect {
+                min,
+                max,
+                pen: w,
+                color: c,
+            } => TemplateDraw::Rect {
                 min: place(min, "items")?,
                 max: place(max, "items")?,
                 pen: pen(w)?,
+                color: color(c)?,
+            },
+            ItemRecord::Fill { min, max, color: c } => TemplateDraw::Fill {
+                min: place(min, "items")?,
+                max: place(max, "items")?,
+                color: Rgb::parse(&c).ok_or_else(|| invalid("color"))?,
             },
             ItemRecord::Text {
                 at,
                 height,
                 align,
-                bold,
+                look: l,
+                width: w,
                 text,
-            } => TemplateItem::Text {
+            } => TemplateDraw::Text {
                 at: place(at, "items")?,
                 height: positive(height, "height")?,
                 align: match align.as_deref() {
@@ -270,8 +458,26 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
                         .find(|t| t.name() == a)
                         .ok_or_else(|| invalid("align"))?,
                 },
-                bold,
+                look: look(l)?,
+                width: w.map(|w| width(w, "width")).transpose()?,
                 text,
+            },
+            ItemRecord::Field {
+                at,
+                label,
+                value,
+                size,
+                width: w,
+                look: l,
+                label_color,
+            } => TemplateDraw::Field {
+                at: place(at, "items")?,
+                label,
+                value,
+                size: positive(size, "size")?,
+                width: width(w, "width")?,
+                look: look(l)?,
+                label_color: color(label_color)?,
             },
             ItemRecord::Cell {
                 min,
@@ -279,7 +485,7 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
                 label,
                 value,
                 size,
-            } => TemplateItem::Cell {
+            } => TemplateDraw::Cell {
                 min: place(min, "items")?,
                 max: place(max, "items")?,
                 label,
@@ -292,25 +498,37 @@ pub(crate) fn parse_template(r: TemplateRecord, id: &str) -> Result<TitleBlockTe
                 max,
                 at,
                 height,
-            } => TemplateItem::Spot {
+            } => TemplateDraw::Spot {
                 field,
                 min: place(min, "items")?,
                 max: place(max, "items")?,
                 at: place(at, "items")?,
                 height: positive(height, "height")?,
             },
-            ItemRecord::Logo { min, max } => TemplateItem::Logo {
+            ItemRecord::Logo { min, max, left } => TemplateDraw::Logo {
                 min: place(min, "items")?,
                 max: place(max, "items")?,
+                left,
             },
+        };
+        items.push(TemplateItem {
+            draw,
+            pin: match at.pin.as_deref() {
+                None => Pin::Left,
+                Some(p) => Pin::parse(p).ok_or_else(|| invalid("pin"))?,
+            },
+            min_width: width(at.min_width, "min_width")?,
+            max_width: width(at.max_width, "max_width")?,
+            logo: at.logo,
         });
     }
     Ok(TitleBlockTemplate {
         name: r.name,
         border,
         size,
+        stretch: r.stretch,
         items,
-        revision_caps: r.revision_caps,
+        revisions,
     })
 }
 
@@ -365,52 +583,94 @@ mod tests {
     use super::*;
 
     fn studio() -> TitleBlockTemplate {
+        let ink = Rgb([0x11, 0x11, 0x14]);
         TitleBlockTemplate {
             name: "Studio".into(),
             border: Some(TemplateBorder {
-                left: 20.0,
+                left: 10.0,
                 margin: 10.0,
-                marks: true,
+                marks: false,
+                pen: 0.25,
+                color: Some(ink),
             }),
-            size: DVec2::new(180.0, 36.0),
+            size: DVec2::new(400.0, 24.0),
+            stretch: true,
             items: vec![
-                TemplateItem::Rect {
+                TemplateItem::new(TemplateDraw::Line {
+                    a: DVec2::new(0.0, 24.0),
+                    b: DVec2::new(400.0, 24.0),
+                    pen: 0.6,
+                    color: Some(ink),
+                })
+                .pinned(Pin::Stretch),
+                TemplateItem::new(TemplateDraw::Rect {
                     min: DVec2::ZERO,
-                    max: DVec2::new(180.0, 36.0),
-                    pen: 0.35,
-                },
-                TemplateItem::Line {
-                    a: DVec2::new(60.0, 0.0),
-                    b: DVec2::new(60.0, 36.0),
+                    max: DVec2::new(30.0, 9.0),
                     pen: 0.18,
-                },
-                TemplateItem::Text {
-                    at: DVec2::new(170.0, 28.0),
-                    height: 5.0,
-                    align: TextAlign::Right,
-                    bold: true,
+                    color: None,
+                }),
+                TemplateItem::new(TemplateDraw::Fill {
+                    min: DVec2::new(376.0, 0.0),
+                    max: DVec2::new(400.0, 24.0),
+                    color: ink,
+                })
+                .pinned(Pin::Right),
+                TemplateItem::new(TemplateDraw::Text {
+                    at: DVec2::new(5.0, 8.6),
+                    height: 5.4,
+                    align: TextAlign::Left,
+                    look: TextLook {
+                        bold: true,
+                        caps: false,
+                        tracking: 0.0,
+                        color: Some(ink),
+                    },
+                    width: Some(300.0),
                     text: "{title}".into(),
-                },
-                TemplateItem::Cell {
+                })
+                .pinned(Pin::Stretch)
+                .with_logo(false)
+                .from_width(100.0)
+                .until_width(300.0),
+                TemplateItem::new(TemplateDraw::Field {
+                    at: DVec2::new(320.0, 3.6),
+                    label: "Drawn".into(),
+                    value: "{author}".into(),
+                    size: 2.5,
+                    width: 32.0,
+                    look: TextLook {
+                        bold: false,
+                        caps: true,
+                        tracking: 0.16,
+                        color: None,
+                    },
+                    label_color: Some(Rgb([0x6e, 0x6e, 0x76])),
+                })
+                .pinned(Pin::Right)
+                .from_width(260.0),
+                TemplateItem::new(TemplateDraw::Cell {
                     min: DVec2::new(60.0, 0.0),
                     max: DVec2::new(180.0, 14.0),
                     label: "Drawing number".into(),
                     value: "{number}".into(),
                     size: 3.0,
-                },
-                TemplateItem::Spot {
+                })
+                .pinned(Pin::Scale),
+                TemplateItem::new(TemplateDraw::Spot {
                     field: "date".into(),
                     min: DVec2::ZERO,
                     max: DVec2::new(30.0, 9.0),
                     at: DVec2::new(1.0, 5.0),
                     height: 1.8,
-                },
-                TemplateItem::Logo {
-                    min: DVec2::new(4.0, 20.0),
-                    max: DVec2::new(56.0, 34.0),
-                },
+                }),
+                TemplateItem::new(TemplateDraw::Logo {
+                    min: DVec2::new(5.0, 4.0),
+                    max: DVec2::new(49.0, 20.0),
+                    left: true,
+                })
+                .with_logo(true),
             ],
-            revision_caps: true,
+            revisions: RevisionTable::Hairline,
         }
     }
 
@@ -419,6 +679,7 @@ mod tests {
         let logo = "<svg viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>";
         let text = save_title_block(&studio(), Some(logo));
         assert!(text.contains("\"format\": \"drift-title-block\""), "{text}");
+        assert!(text.contains("\"pin\": \"stretch\""), "{text}");
         let (t, l) = load_title_block(&text).unwrap();
         assert_eq!(t, studio());
         assert_eq!(l.as_deref(), Some(logo));
@@ -439,10 +700,20 @@ mod tests {
             load_title_block(&not),
             Err(LoadError::NotADriftFile)
         ));
-        let far = text.replace("\"size\": 3.0", "\"size\": -3.0");
-        assert!(load_title_block(&far).is_err());
-        let align = text.replace("\"right\"", "\"sideways\"");
-        assert!(load_title_block(&align).is_err());
+        for (from, to) in [
+            ("\"size\": 3.0", "\"size\": -3.0"),
+            ("\"pin\": \"scale\"", "\"pin\": \"float\""),
+            ("\"revisions\": \"hairline\"", "\"revisions\": \"dotted\""),
+            ("\"tracking\": 0.16", "\"tracking\": 9.0"),
+            ("\"color\": \"#111114\"", "\"color\": \"ink\""),
+            ("\"min_width\": 260.0", "\"min_width\": -1.0"),
+        ] {
+            assert!(text.contains(from), "{from} in {text}");
+            assert!(
+                load_title_block(&text.replacen(from, to, 1)).is_err(),
+                "{to}"
+            );
+        }
         assert!(load_title_block("not json").is_err());
     }
 

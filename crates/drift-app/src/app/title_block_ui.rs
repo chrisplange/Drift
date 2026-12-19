@@ -39,10 +39,6 @@ impl DriftApp {
                     "Save this sheet's title block as a template file (.drifttb), with the \
                      drawing's logo",
                 )
-                .on_disabled_hover_text(
-                    "The modern strip stretches across the sheet, so it can't be a \
-                     template: pick ISO 7200 or ASME Y14.1 to start one from",
-                )
                 .clicked();
             every = others_differ
                 && ui

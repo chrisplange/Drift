@@ -1296,39 +1296,56 @@ fn fixture_drawing() -> Document {
     doc
 }
 
-/// A small title block template (50.3): a box, the title in it and a cell for the number.
+/// A small title block template (50.3): a strip with a rule across it, the title stretching
+/// with it, and a cell for the number at the right, shown on paper wide enough.
 fn fixture_template() -> drift_core::TitleBlockTemplate {
-    use drift_core::{TemplateBorder, TemplateItem, TextAlign};
+    use drift_core::{
+        Pin, RevisionTable, Rgb, TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook,
+    };
     drift_core::TitleBlockTemplate {
         name: "Fixture block".into(),
         border: Some(TemplateBorder {
             left: 15.0,
             margin: 10.0,
             marks: false,
+            pen: 0.25,
+            color: Some(Rgb([0x11, 0x11, 0x14])),
         }),
-        size: DVec2::new(120.0, 30.0),
+        size: DVec2::new(390.0, 24.0),
+        stretch: true,
         items: vec![
-            TemplateItem::Rect {
-                min: DVec2::ZERO,
-                max: DVec2::new(120.0, 30.0),
-                pen: 0.35,
-            },
-            TemplateItem::Text {
-                at: DVec2::new(4.0, 20.0),
+            TemplateItem::new(TemplateDraw::Line {
+                a: DVec2::new(0.0, 24.0),
+                b: DVec2::new(390.0, 24.0),
+                pen: 0.6,
+                color: None,
+            })
+            .pinned(Pin::Stretch),
+            TemplateItem::new(TemplateDraw::Text {
+                at: DVec2::new(4.0, 9.0),
                 height: 5.0,
                 align: TextAlign::Left,
-                bold: true,
-                text: "{title}".into(),
-            },
-            TemplateItem::Cell {
-                min: DVec2::new(60.0, 0.0),
-                max: DVec2::new(120.0, 12.0),
+                look: TextLook {
+                    bold: true,
+                    caps: false,
+                    tracking: 0.0,
+                    color: None,
+                },
+                width: Some(300.0),
+                text: "{company|Untitled} {title}".into(),
+            })
+            .pinned(Pin::Stretch),
+            TemplateItem::new(TemplateDraw::Cell {
+                min: DVec2::new(330.0, 0.0),
+                max: DVec2::new(390.0, 12.0),
                 label: "Drawing number".into(),
                 value: "{number}".into(),
                 size: 3.0,
-            },
+            })
+            .pinned(Pin::Right)
+            .from_width(200.0),
         ],
-        revision_caps: false,
+        revisions: RevisionTable::Hairline,
     }
 }
 

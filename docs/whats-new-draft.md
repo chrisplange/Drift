@@ -1,7 +1,7 @@
-# What's new in Beta 2.0.3
+# What's new in Beta 2.0.4
 
-Another quick update (Beta 2.0.2's notes are below). Drawings are still file format 50, so Beta 2.0
-through 2.0.3 open each other's drawings.
+Another quick update (Beta 2.0.2's notes are below; a 2.0.3 was never released, and this covers it). Drawings are still file format 50, so Beta 2.0
+through 2.0.4 open each other's drawings.
 
 ## Export PNG
 
@@ -39,6 +39,21 @@ through 2.0.3 open each other's drawings.
 - **Driving dimensions are set from the sheet.** Double-click a dimension that drives the
   model, where a view shows it or as a sheet dimension brought from it, and type a new value:
   the model follows, as with SolidWorks' model dimensions on a drawing.
+## Why won't this move?
+
+- **Ask what holds a point.** When a drag of picked geometry ends with nothing moved, or from
+  **Why won't this move?** in the canvas menu on a picked point or curve, a card says what holds
+  it (a fix, a locked layer, a relation, or several) and draws the nearest holders picked. When
+  one relation or dimension is all that stops it, the card offers **Remove …** (one undo step).
+  Nothing is removed on its own.
+
+## Sheet dimensions
+
+- **Chain and Baseline rows on sheets**, as on the canvas: each click adds the next dimension
+  through the same view, **B** switches chain and baseline, and Esc or Enter ends the row.
+- **Align and Space evenly** work on picked sheet dimensions, and a dragged label snaps level
+  with a parallel one (Ctrl places it freely).
+
 ## Views
 
 - **Add view no longer puts the new view on a sheet.** Drag its crop in the model as before;
@@ -61,10 +76,11 @@ through 2.0.3 open each other's drawings.
 
 - **Typing one end of a slot's radius** moves the slot by about the change. Before, typing a
   new radius on one rounded end of an unequal slot could slide the whole slot about 100 mm.
+- **Ctrl+Shift+C** runs Copy as PNG; before, it copied the selection as drawing data.
 - **Fix on a sliding point.** A Fix on a point that slides along a fixed line is no longer
   refused as already implied.
 
-<!-- PRs: #753 #759 (fixes #750, part of #531) #760 (fixes #688, #690) -->
+<!-- PRs: #753 #759 (fixes #750, part of #531) #760 (fixes #688, #690) #764 (#513) #765 #767 #768 #769 #772 -->
 
 # What's new in Beta 2.0.2
 

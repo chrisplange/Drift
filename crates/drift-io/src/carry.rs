@@ -103,10 +103,12 @@ impl Kept {
         match (node(&self.original), node(&self.baseline), node(now)) {
             (Node::Object(o), Node::Object(b), Node::Object(n)) => {
                 let (entries, lost) = merge_entries(&o, &b, &n);
-                (
-                    layout(&entries),
-                    lost || self.records.iter().any(|id| !holds(id)),
-                )
+                match layout(&entries) {
+                    Some(text) => (text, lost || self.records.iter().any(|id| !holds(id))),
+                    // Not expected (every merged value is put together from JSON), but if it
+                    // happens, write what this build knows and say what it didn't is lost.
+                    None => (now.to_owned(), true),
+                }
             }
             _ => (now.to_owned(), true),
         }
@@ -450,8 +452,8 @@ fn merge_items(o: &[&RawValue], b: &[&RawValue], n: &[&RawValue]) -> (Vec<String
 }
 
 /// The file's entries laid out as `save` lays them out (`layout.rs`): one per line, and lists
-/// with one item per line, each item as it was.
-fn layout(entries: &[(String, String)]) -> String {
+/// with one item per line, each item as it was. `None` if an entry isn't JSON.
+fn layout(entries: &[(String, String)]) -> Option<String> {
     /// One entry's value: a list item by item, anything else as it was.
     enum Entry<'a> {
         List(Vec<&'a RawValue>),
@@ -477,15 +479,13 @@ fn layout(entries: &[(String, String)]) -> String {
             .map(|(k, v)| {
                 let entry = match node(v) {
                     Node::Array(items) => Entry::List(items),
-                    _ => Entry::Value(
-                        serde_json::from_str(v.trim()).expect("a merged value is JSON"),
-                    ),
+                    _ => Entry::Value(serde_json::from_str(v.trim()).ok()?),
                 };
-                (k.as_str(), entry)
+                Some((k.as_str(), entry))
             })
-            .collect(),
+            .collect::<Option<_>>()?,
     );
-    crate::layout::to_file(&file)
+    Some(crate::layout::to_file(&file))
 }
 
 #[cfg(test)]
@@ -502,7 +502,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.clone(), v.get().to_owned()))
             .collect();
-        assert_eq!(layout(&entries), text);
+        assert_eq!(layout(&entries).as_deref(), Some(text.as_str()));
     }
 
     #[test]

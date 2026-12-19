@@ -125,11 +125,14 @@ pub fn write(d: &Drawing) -> String {
         for item in items {
             let w = window_of(item);
             let piece = pieces(&item.prim);
-            if run_pen.is_some_and(|p| p != item.pen || w != window || piece.is_none()) {
+            if let Some(pen) = run_pen
+                && (pen != item.pen || w != window || piece.is_none())
+            {
+                run_pen = None;
                 write_chains(
                     &mut out,
                     &std::mem::take(&mut run),
-                    &run_pen.take().expect("pen"),
+                    &pen,
                     h,
                     d.line_type_scale,
                 );
@@ -260,7 +263,7 @@ fn pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
 fn reversed(start: DVec2, run: &[Piece]) -> (DVec2, Vec<Piece>) {
     let mut froms = vec![start];
     froms.extend(run.iter().map(Piece::end));
-    let end = *froms.last().expect("start");
+    let end = run.last().map_or(start, Piece::end);
     let back = run
         .iter()
         .enumerate()

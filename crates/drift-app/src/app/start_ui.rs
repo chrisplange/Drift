@@ -834,6 +834,50 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        // The title block template new sheets start with (#445): the last one loaded.
+        let shown = self
+            .current_sheet()
+            .and_then(|id| self.drawing.editor.doc.sheet(id))
+            .and_then(|s| s.template.clone().filter(|_| s.template().is_some()));
+        let default = self.new_drawing.title_block.clone();
+        let same = shown.as_deref() == default.as_deref();
+        let (mut take, mut clear) = (false, false);
+        theme::row(ui, "Title block", |ui| {
+            let name = match default.as_deref() {
+                None => "Modern (built in)".to_owned(),
+                Some(t) if t.name.trim().is_empty() => "A template".to_owned(),
+                Some(t) => t.name.clone(),
+            };
+            ui.label(egui::RichText::new(name).weak());
+            take = ui
+                .add_enabled(
+                    shown.is_some() && !same,
+                    egui::Button::new("Use this sheet's"),
+                )
+                .on_hover_text("Start new sheets with the title block template of the sheet shown")
+                .clicked();
+            clear = default.is_some()
+                && ui
+                    .button("Clear")
+                    .on_hover_text(
+                        "Start new sheets with the built-in modern title block (sheets that \
+                         have a template keep it)",
+                    )
+                    .clicked();
+        });
+        if take {
+            self.new_drawing.title_block = shown;
+        } else if clear {
+            self.new_drawing.title_block = None;
+        }
+        ui.label(
+            egui::RichText::new(
+                "A title block template loaded onto a sheet is kept for new sheets, in any \
+                 drawing.",
+            )
+            .small()
+            .weak(),
+        );
     }
 
     /// Preferences → Editing → Selection: what picking an object does to the layers

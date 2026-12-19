@@ -67,6 +67,8 @@ pub(crate) enum Picking {
     Font,
     /// Hatch patterns (Parameters → Hatch patterns → Import .pat…).
     Patterns,
+    /// A title block template for the sheet shown (Sheet → Title block → Load…).
+    TitleBlock,
 }
 
 impl Picking {
@@ -75,6 +77,7 @@ impl Picking {
             Picking::Logo => crate::app::sheets_ui::SVG_FILE,
             Picking::Font => crate::FONT_FILE,
             Picking::Patterns => crate::PAT_FILE,
+            Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
         }
     }
 }
@@ -807,6 +810,7 @@ impl DriftApp {
             Picking::Patterns => self
                 .import_patterns(&String::from_utf8_lossy(&contents))
                 .map(|n| format!("Imported {n} hatch pattern(s) from {name}")),
+            Picking::TitleBlock => self.load_title_block(&String::from_utf8_lossy(&contents)),
         };
         match done {
             Ok(said) => self.set_status(said, false, now),

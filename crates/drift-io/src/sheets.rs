@@ -573,6 +573,10 @@ pub(crate) struct SheetRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     viewports: Vec<ViewportRecord>,
     title_block: String,
+    /// A title block template drawn instead of `title_block` (#445), while `title_block` is
+    /// its fallback (`none` with a border, `blank` without).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<crate::title_blocks::TemplateRecord>,
     #[serde(default)]
     fields: FieldsRecord,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -613,6 +617,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             })
             .collect(),
         title_block: s.title_block.key().into(),
+        template: s.template().map(crate::title_blocks::template_record),
         fields: FieldsRecord {
             title: f.title.clone(),
             number: f.number.clone(),
@@ -786,6 +791,14 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         }
     };
     let title_block = TitleBlock::parse(&r.title_block).ok_or_else(|| bad("title_block"))?;
+    // A template whose fallback an older Drift changed is let go: that Drift chose another
+    // title block.
+    let template = match r.template {
+        Some(t) => Some(crate::title_blocks::parse_template(t, &r.id)?)
+            .filter(|t| t.fallback() == title_block)
+            .map(std::sync::Arc::new),
+        None => None,
+    };
     let colours = match &r.colours {
         Some(key) => SheetColours::parse(key).ok_or_else(|| bad("colours"))?,
         None => SheetColours::Colour,
@@ -797,6 +810,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         portrait: r.portrait,
         viewports,
         title_block,
+        template,
         fields: TitleFields {
             title: f.title,
             number: f.number,

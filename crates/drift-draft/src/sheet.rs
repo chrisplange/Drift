@@ -3,7 +3,10 @@
 
 use drift_core::PlacedView;
 use drift_core::sheets::scale_label;
-use drift_core::{Bounds, DVec2, DetailShape, FieldSet, Project, Rgb, Sheet, TitleBlock};
+use drift_core::{
+    Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, TemplateBorder,
+    TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock, TitleBlockTemplate, TitleFields,
+};
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
 
@@ -45,7 +48,10 @@ pub const PRINT_MARGIN: f64 = 5.0;
 /// print margin.
 pub fn border(sheet: &Sheet) -> Bounds {
     let size = sheet.size();
-    let (left, other) = if sheet.title_block == TitleBlock::None {
+    let (left, other) = if let Some(t) = sheet.template() {
+        t.border
+            .map_or((PRINT_MARGIN, PRINT_MARGIN), |b| (b.left, b.margin))
+    } else if sheet.title_block == TitleBlock::None {
         (PRINT_MARGIN, PRINT_MARGIN)
     } else if sheet.title_block == TitleBlock::Modern {
         // Even all round.
@@ -64,8 +70,11 @@ pub fn border(sheet: &Sheet) -> Bounds {
 /// Where the view of the sketch goes: the area inside the border (above the modern strip).
 pub fn drawing_area(sheet: &Sheet) -> Bounds {
     let mut b = border(sheet);
-    if sheet.title_block == TitleBlock::Modern {
-        b.min.y += STRIP;
+    match sheet.template() {
+        Some(t) if t.stretch && t.has_block() => b.min.y += t.size.y,
+        Some(_) => {}
+        None if sheet.title_block == TitleBlock::Modern => b.min.y += STRIP,
+        None => {}
     }
     b
 }
@@ -73,9 +82,11 @@ pub fn drawing_area(sheet: &Sheet) -> Bounds {
 /// The part of the drawing area a view should be centred in: clear of a corner title block.
 pub fn view_area(sheet: &Sheet) -> Bounds {
     let mut area = drawing_area(sheet);
-    if let (TitleBlock::Iso | TitleBlock::Ansi, Some(tb)) =
-        (sheet.title_block, title_block_bounds(sheet))
-    {
+    let corner = match sheet.template() {
+        Some(t) => !t.stretch,
+        None => matches!(sheet.title_block, TitleBlock::Iso | TitleBlock::Ansi),
+    };
+    if let (true, Some(tb)) = (corner, title_block_bounds(sheet)) {
         area.min.y = tb.max.y;
     }
     area
@@ -361,6 +372,18 @@ pub fn round_mask(frame: Bounds) -> Prim {
 /// The title block's outline, if the sheet has one.
 pub fn title_block_bounds(sheet: &Sheet) -> Option<Bounds> {
     let b = border(sheet);
+    if let Some(t) = sheet.template() {
+        // A corner block keeps its size; a strip spans the border.
+        let w = if t.stretch {
+            b.max.x - b.min.x
+        } else {
+            t.size.x
+        };
+        return t.has_block().then(|| Bounds {
+            min: DVec2::new(b.max.x - w, b.min.y),
+            max: DVec2::new(b.max.x, b.min.y + t.size.y),
+        });
+    }
     let (w, h): (f64, f64) = match sheet.title_block {
         TitleBlock::Modern => (b.max.x - b.min.x, STRIP),
         TitleBlock::Iso => (180.0, 36.0),
@@ -438,6 +461,10 @@ fn frame_and_spots(
     d: &mut Drawing,
     spots: &mut Vec<FieldSpot>,
 ) {
+    if let Some(t) = sheet.template() {
+        draw_template(t, sheet, project, scale, sheet_no, logo, d, spots);
+        return;
+    }
     match sheet.title_block {
         // Blank paper.
         TitleBlock::None => return,
@@ -449,34 +476,7 @@ fn frame_and_spots(
     }
     let b = border(sheet);
     d.rect(FRAME_LAYER, Pen::new(BORDER_PEN), b.min, b.max);
-    // Centring marks at the middle of each side, ISO style.
-    let size = sheet.size();
-    let mid = size / 2.0;
-    let mark = Pen::new(BORDER_PEN);
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(mid.x, 0.0),
-        DVec2::new(mid.x, b.min.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(mid.x, b.max.y),
-        DVec2::new(mid.x, size.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(0.0, mid.y),
-        DVec2::new(b.min.x, mid.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(b.max.x, mid.y),
-        DVec2::new(size.x, mid.y),
-    );
+    centring_marks(sheet, b, d);
 
     let f = &sheet.fields_with(project);
     let arch = project.fields == FieldSet::Architectural;
@@ -626,6 +626,780 @@ fn frame_and_spots(
     }
     if !sheet.revisions.is_empty() {
         revision_table(sheet, d, spots);
+    }
+}
+
+/// Centring marks at the middle of each side of border `b`, ISO style.
+fn centring_marks(sheet: &Sheet, b: Bounds, d: &mut Drawing) {
+    let size = sheet.size();
+    let mid = size / 2.0;
+    let mark = Pen::new(BORDER_PEN);
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(mid.x, 0.0),
+        DVec2::new(mid.x, b.min.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(mid.x, b.max.y),
+        DVec2::new(mid.x, size.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(0.0, mid.y),
+        DVec2::new(b.min.x, mid.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(b.max.x, mid.y),
+        DVec2::new(size.x, mid.y),
+    );
+}
+
+// --- Title block templates (#445) -----------------------------------------------------------
+
+/// What field `token` reads on `sheet`, or `None` for a token Drift doesn't know.
+fn template_value(
+    token: &str,
+    sheet: &Sheet,
+    f: &TitleFields,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+) -> Option<String> {
+    Some(match token {
+        "title" if f.title.is_empty() => sheet.name.clone(),
+        "title" => f.title.clone(),
+        "name" => sheet.name.clone(),
+        "number" => f.number.clone(),
+        "company" => f.company.clone(),
+        "author" => f.author.clone(),
+        "checked" => f.checked.clone(),
+        "date" => f.date.clone(),
+        "material" => f.material.clone(),
+        "status" => f.status.clone(),
+        "project" => project.name.clone(),
+        "project_number" => project.number.clone(),
+        "client" => project.client.clone(),
+        "address" => project.address.clone(),
+        "rev" => sheet.revision().unwrap_or("-").to_owned(),
+        "scale" => scale.to_owned(),
+        "sheet" => format!("{} / {}", sheet_no.0, sheet_no.1),
+        "sheet_no" => format!("{:02}", sheet_no.0),
+        "sheets" => format!("{:02}", sheet_no.1),
+        "size" => ansi_letter(sheet),
+        "paper" => sheet.paper.label(),
+        _ => return None,
+    })
+}
+
+/// The field typing token `token` in place sets, if it can be typed.
+fn template_field(token: &str) -> Option<SheetField> {
+    use SheetField as F;
+    Some(match token {
+        "title" => F::Title,
+        "name" => F::SheetName,
+        "number" => F::Number,
+        "company" => F::Company,
+        "author" => F::Author,
+        "checked" => F::Checked,
+        "date" => F::Date,
+        "material" => F::Material,
+        "status" => F::Status,
+        "project_number" => F::ProjectNumber,
+        "client" => F::Client,
+        "address" => F::Address,
+        "rev" => F::Rev,
+        "scale" => F::Scale,
+        "size" | "paper" => F::Paper,
+        _ => return None,
+    })
+}
+
+fn page_align(a: TextAlign) -> Align {
+    match a {
+        TextAlign::Left => Align::Left,
+        TextAlign::Center => Align::Center,
+        TextAlign::Right => Align::Right,
+    }
+}
+
+/// The pen colour `c` gives, black for none.
+fn ink_of(c: Option<Rgb>) -> Rgb {
+    c.unwrap_or(Rgb([0, 0, 0]))
+}
+
+/// The text style a template's look sets.
+fn style_of(look: &TextLook) -> TextStyle {
+    let style = if look.bold {
+        TextStyle::BOLD
+    } else {
+        TextStyle::REGULAR
+    };
+    style.tracked(look.tracking)
+}
+
+/// Draw a sheet with title block template `t`: its border, then its block along the
+/// border's bottom (in the corner, or across it), then the revision table.
+#[allow(clippy::too_many_arguments)]
+fn draw_template(
+    t: &TitleBlockTemplate,
+    sheet: &Sheet,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+    logo: Option<&crate::logo::Logo>,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
+    let Some(frame) = t.border else {
+        // Blank paper, but for a block.
+        draw_template_block(t, sheet, project, scale, sheet_no, logo, d, spots);
+        return;
+    };
+    let b = border(sheet);
+    d.rect(
+        FRAME_LAYER,
+        Pen::new(frame.pen).with_color(ink_of(frame.color)),
+        b.min,
+        b.max,
+    );
+    if frame.marks {
+        centring_marks(sheet, b, d);
+    }
+    draw_template_block(t, sheet, project, scale, sheet_no, logo, d, spots);
+    if !sheet.revisions.is_empty() {
+        if t.revisions == RevisionTable::Hairline {
+            modern_revisions(sheet, d, spots);
+        } else {
+            revision_table(sheet, d, spots);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_template_block(
+    t: &TitleBlockTemplate,
+    sheet: &Sheet,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+    logo: Option<&crate::logo::Logo>,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
+    use drift_core::title_template::{fill_tokens, sole_token};
+    let Some(tb) = title_block_bounds(sheet) else {
+        return;
+    };
+    let f = &sheet.fields_with(project);
+    let fill = |text: &str| {
+        fill_tokens(text, |k| {
+            template_value(k, sheet, f, project, scale, sheet_no)
+        })
+    };
+    let o = tb.min;
+    let width = tb.max.x - tb.min.x;
+    blank(d, tb.min, tb.max);
+    for item in &t.items {
+        if !item.shown(width, logo.is_some()) {
+            continue;
+        }
+        match item.placed(t.size.x, width) {
+            TemplateDraw::Line { a, b, pen, color } => {
+                d.line(
+                    FRAME_LAYER,
+                    Pen::new(pen).with_color(ink_of(color)),
+                    o + a,
+                    o + b,
+                );
+            }
+            TemplateDraw::Rect {
+                min,
+                max,
+                pen,
+                color,
+            } => {
+                d.rect(
+                    FRAME_LAYER,
+                    Pen::new(pen).with_color(ink_of(color)),
+                    o + min,
+                    o + max,
+                );
+            }
+            TemplateDraw::Fill { min, max, color } => {
+                d.filled_rect(
+                    FRAME_LAYER,
+                    Pen::new(0.0).with_color(color),
+                    o + min,
+                    o + max,
+                );
+            }
+            TemplateDraw::Text {
+                at,
+                height,
+                align,
+                look,
+                width: room,
+                text,
+            } => {
+                let style = style_of(&look);
+                let mut value = fill(&text);
+                if look.caps {
+                    value = value.to_uppercase();
+                }
+                let (value, height) = match room {
+                    Some(room) => fitted(&value, height, style, room),
+                    None => (value, height),
+                };
+                let at = o + at;
+                if let Some(field) = sole_token(&text).and_then(template_field) {
+                    let w = room
+                        .unwrap_or_else(|| styled_width(&value, height, style).max(height * 4.0));
+                    let x = match align {
+                        TextAlign::Left => at.x,
+                        TextAlign::Center => at.x - w / 2.0,
+                        TextAlign::Right => at.x - w,
+                    };
+                    spots.push(FieldSpot {
+                        field,
+                        area: Bounds {
+                            min: DVec2::new(x - 1.0, at.y - 1.2),
+                            max: DVec2::new(x + w + 1.0, at.y + height + 1.2),
+                        },
+                        at: DVec2::new(x, at.y),
+                        height,
+                        bold: look.bold,
+                    });
+                }
+                d.styled_text(
+                    FRAME_LAYER,
+                    Pen::new(TEXT_PEN).with_color(ink_of(look.color)),
+                    at,
+                    height,
+                    page_align(align),
+                    style,
+                    value,
+                );
+            }
+            TemplateDraw::Field {
+                at,
+                label: name,
+                value,
+                size,
+                width: room,
+                look,
+                label_color,
+            } => {
+                let at = o + at;
+                let caption = fill(&name);
+                if !caption.trim().is_empty() {
+                    label(
+                        d,
+                        DVec2::new(at.x, at.y + size + 2.5),
+                        &caption,
+                        label_color.unwrap_or(MUTED),
+                    );
+                }
+                if let Some(field) = sole_token(&value).and_then(template_field) {
+                    spots.push(FieldSpot {
+                        field,
+                        area: Bounds {
+                            min: DVec2::new(at.x - 1.0, at.y - 1.2),
+                            max: DVec2::new(at.x + room + 1.0, at.y + size + 2.5 + LABEL + 0.6),
+                        },
+                        at,
+                        height: size,
+                        bold: look.bold,
+                    });
+                }
+                let style = style_of(&look);
+                let mut text = fill(&value);
+                if look.caps {
+                    text = text.to_uppercase();
+                }
+                let (text, height) = fitted(&text, size, style, room);
+                d.styled_text(
+                    FRAME_LAYER,
+                    Pen::new(TEXT_PEN).with_color(look.color.unwrap_or(INK)),
+                    at,
+                    height,
+                    Align::Left,
+                    style,
+                    text,
+                );
+            }
+            TemplateDraw::Cell {
+                min,
+                max,
+                label,
+                value,
+                size,
+            } => {
+                let field = sole_token(&value).and_then(template_field);
+                cell(
+                    d,
+                    spots,
+                    field,
+                    o + min,
+                    o + max,
+                    fill(&label).trim_end(),
+                    &fill(&value),
+                    size,
+                );
+            }
+            TemplateDraw::Spot {
+                field,
+                min,
+                max,
+                at,
+                height,
+            } => {
+                if let Some(field) = template_field(&field) {
+                    spots.push(FieldSpot {
+                        field,
+                        area: Bounds {
+                            min: o + min,
+                            max: o + max,
+                        },
+                        at: o + at,
+                        height,
+                        bold: false,
+                    });
+                }
+            }
+            TemplateDraw::Logo { min, max, left } => {
+                if let Some(logo) = logo {
+                    let (min, max) = (o + min, o + max);
+                    let room = max - min;
+                    let k = (room.x / logo.size.x).min(room.y / logo.size.y);
+                    let w = logo.size.x * k;
+                    let area = if left {
+                        Bounds {
+                            min,
+                            max: DVec2::new(min.x + w, max.y),
+                        }
+                    } else {
+                        Bounds {
+                            min: DVec2::new(max.x - w, min.y),
+                            max,
+                        }
+                    };
+                    logo.draw(d, FRAME_LAYER, area);
+                }
+            }
+        }
+    }
+}
+
+/// A built-in title block as a template, laid out as it is on `sheet` (the fields it carries
+/// are `project`'s): a start for one's own. ISO 7200, ASME Y14.1, border only and blank paper
+/// draw exactly as they do built in; the modern strip becomes a stretching strip in its
+/// manner (see [`modern_template`]).
+pub fn builtin_template(sheet: &Sheet, project: &Project) -> Option<TitleBlockTemplate> {
+    if let Some(t) = sheet.template() {
+        return Some(t.clone());
+    }
+    let arch = project.fields == FieldSet::Architectural;
+    if sheet.title_block == TitleBlock::Modern {
+        return Some(modern_template(arch));
+    }
+    let mut probe = sheet.clone();
+    probe.template = None;
+    let sheet = &probe;
+    let b = border(sheet);
+    let marks = TemplateBorder {
+        left: b.min.x,
+        margin: b.min.y,
+        marks: true,
+        pen: BORDER_PEN,
+        color: None,
+    };
+    let (border, name) = match sheet.title_block {
+        TitleBlock::Modern | TitleBlock::None => (None, "Blank"),
+        TitleBlock::Border => (Some(marks), "Border only"),
+        TitleBlock::Iso => (Some(marks), "ISO 7200"),
+        TitleBlock::Ansi => (Some(marks), "ASME Y14.1"),
+    };
+    let ansi = sheet.title_block == TitleBlock::Ansi;
+    let mut t = TitleBlockTemplate {
+        name: name.into(),
+        border,
+        size: DVec2::ZERO,
+        stretch: false,
+        items: Vec::new(),
+        revisions: if ansi {
+            RevisionTable::BoxedCaps
+        } else {
+            RevisionTable::Boxed
+        },
+    };
+    let Some(tb) = title_block_bounds(sheet) else {
+        return Some(t);
+    };
+    // As the ISO and ASME blocks are drawn (see `frame_and_spots`), relative to the block.
+    let size = tb.max - tb.min;
+    t.size = size;
+    let (x0, y0, x1, y1) = (0.0, 0.0, size.x, size.y);
+    let left_w = 60.0_f64.min((x1 - x0) / 3.0);
+    let xl = x0 + left_w;
+    let row = (y1 - y0) / 4.0;
+    let items = &mut t.items;
+    let mut push = |draw| items.push(TemplateItem::new(draw));
+    push(TemplateDraw::Rect {
+        min: DVec2::ZERO,
+        max: size,
+        pen: RULE_PEN,
+        color: None,
+    });
+    push(TemplateDraw::Logo {
+        min: DVec2::new(xl - 1.2 - left_w * 0.45, y1 - row + 1.0),
+        max: DVec2::new(xl - 1.2, y1 - 1.0),
+        left: false,
+    });
+    let labels = match (ansi, arch) {
+        (true, false) => ["CONTRACTOR", "DRAWN", "CHECKED", "MATERIAL"],
+        (true, true) => ["CLIENT", "DRAWN", "CHECKED", "STATUS"],
+        (false, false) => ["Company", "Drawn by", "Checked by", "Material"],
+        (false, true) => ["Client", "Drawn by", "Checked by", "Status"],
+    };
+    let values = if arch {
+        ["{client}", "{author}", "{checked}", "{status}"]
+    } else {
+        ["{company}", "{author}", "{checked}", "{material}"]
+    };
+    let cell = |min: DVec2, max: DVec2, label: String, value: &str, size: f64| TemplateDraw::Cell {
+        min,
+        max,
+        label,
+        value: value.into(),
+        size,
+    };
+    for (k, (label, value)) in labels.iter().zip(values).enumerate() {
+        let top = y1 - row * k as f64;
+        let label = if k == 1 {
+            format!("{label}  {{date}}")
+        } else {
+            (*label).to_owned()
+        };
+        push(cell(
+            DVec2::new(x0, top - row),
+            DVec2::new(xl, top),
+            label,
+            value,
+            VALUE_HEIGHT,
+        ));
+        if k == 1 {
+            let w = xl - x0;
+            push(TemplateDraw::Spot {
+                field: "date".into(),
+                min: DVec2::new(x0 + w * 0.5, top - row),
+                max: DVec2::new(xl, top),
+                at: DVec2::new(x0 + w * 0.5, top - 1.2 - LABEL_HEIGHT),
+                height: LABEL_HEIGHT,
+            });
+        }
+    }
+    let split = y0 + row * 1.6;
+    push(cell(
+        DVec2::new(xl, split),
+        DVec2::new(x1, y1),
+        if ansi { "TITLE" } else { "Title" }.into(),
+        "{title}",
+        TITLE_HEIGHT,
+    ));
+    let w = x1 - xl;
+    let cols: Vec<(&str, &str, f64)> = match (ansi, arch) {
+        (true, true) => vec![
+            ("PROJECT NO", "{project_number}", 0.2),
+            ("DWG NO", "{number}", 0.35),
+            ("REV", "{rev}", 0.12),
+            ("SCALE", "{scale}", 0.16),
+            ("SHEET", "{sheet}", 0.17),
+        ],
+        (false, true) => vec![
+            ("Project no.", "{project_number}", 0.2),
+            ("Drawing number", "{number}", 0.27),
+            ("Rev", "{rev}", 0.13),
+            ("Scale", "{scale}", 0.2),
+            ("Sheet", "{sheet}", 0.2),
+        ],
+        (true, false) => vec![
+            ("SIZE", "{size}", 0.12),
+            ("DWG NO", "{number}", 0.43),
+            ("REV", "{rev}", 0.12),
+            ("SCALE", "{scale}", 0.16),
+            ("SHEET", "{sheet}", 0.17),
+        ],
+        (false, false) => vec![
+            ("Drawing number", "{number}", 0.47),
+            ("Rev", "{rev}", 0.13),
+            ("Scale", "{scale}", 0.2),
+            ("Sheet", "{sheet}", 0.2),
+        ],
+    };
+    let mut x = xl;
+    for (label, value, frac) in cols {
+        let next = x + w * frac;
+        push(cell(
+            DVec2::new(x, y0),
+            DVec2::new(next, split),
+            label.into(),
+            value,
+            VALUE_HEIGHT,
+        ));
+        x = next;
+    }
+    Some(t)
+}
+
+/// The modern strip as a template: the same hairline frame, strong rule, tracked small-capital
+/// labels over plain values and the sheet number reversed out of a black square, laid out at
+/// A3's width (400 mm inside the border) and stretching to any other. The title takes up the
+/// room the groups at the right leave; on narrow paper the who-and-when group (under 260 mm)
+/// and the project group (under 300 mm, `arch` only) are left out, and with a logo the title
+/// moves over beside it.
+pub fn modern_template(arch: bool) -> TitleBlockTemplate {
+    use drift_core::Pin;
+    const W: f64 = 400.0;
+    let (top, bottom) = (STRIP - 9.6, 3.6);
+    let pad = 4.0;
+    let (num_w, cell_w) = (60.0, 40.0);
+    let bx = W - STRIP;
+    let nx = bx - num_w;
+    let half = (num_w - pad) / 2.0;
+    let mx = nx - 2.0 * cell_w;
+    let px = mx - 2.0 * cell_w;
+    let room = cell_w - pad - 4.0;
+    let mut items: Vec<TemplateItem> = Vec::new();
+    let tracked = TextLook {
+        bold: true,
+        caps: true,
+        tracking: TRACK,
+        color: None,
+    };
+    let plain = TextLook::default();
+    let bold = TextLook {
+        bold: true,
+        ..TextLook::default()
+    };
+    let field = |at: DVec2, label: &str, value: &str, size: f64, width: f64, look: TextLook| {
+        TemplateItem::new(TemplateDraw::Field {
+            at,
+            label: label.into(),
+            value: value.into(),
+            size,
+            width,
+            look,
+            label_color: None,
+        })
+        .pinned(Pin::Right)
+    };
+    let rule = |x: f64| {
+        TemplateItem::new(TemplateDraw::Line {
+            a: DVec2::new(x, 3.0),
+            b: DVec2::new(x, STRIP - 3.0),
+            pen: THIN_PEN,
+            color: Some(FAINT),
+        })
+        .pinned(Pin::Right)
+    };
+    // The rule the strip hangs from.
+    items.push(
+        TemplateItem::new(TemplateDraw::Line {
+            a: DVec2::new(0.0, STRIP),
+            b: DVec2::new(W, STRIP),
+            pen: 0.6,
+            color: Some(INK),
+        })
+        .pinned(Pin::Stretch),
+    );
+    // The sheet number, reversed out of a black square.
+    items.push(
+        TemplateItem::new(TemplateDraw::Fill {
+            min: DVec2::new(bx, 0.0),
+            max: DVec2::new(W, STRIP),
+            color: INK,
+        })
+        .pinned(Pin::Right),
+    );
+    let white = |look: TextLook| TextLook {
+        color: Some(WHITE),
+        ..look
+    };
+    let text = |at: DVec2, height: f64, align: TextAlign, look: TextLook, s: &str| {
+        TemplateItem::new(TemplateDraw::Text {
+            at,
+            height,
+            align,
+            look,
+            width: None,
+            text: s.into(),
+        })
+        .pinned(Pin::Right)
+    };
+    items.push(text(
+        DVec2::new(bx + 3.2, STRIP - 4.6),
+        LABEL,
+        TextAlign::Left,
+        white(tracked),
+        "Sheet",
+    ));
+    items.push(text(
+        DVec2::new(bx + 3.0, bottom),
+        8.4,
+        TextAlign::Left,
+        white(bold),
+        "{sheet_no}",
+    ));
+    items.push(text(
+        DVec2::new(W - 3.4, bottom),
+        1.9,
+        TextAlign::Right,
+        white(plain),
+        "/ {sheets}",
+    ));
+    // Drawing number, revision and scale.
+    items.push(field(
+        DVec2::new(nx + pad, top - 0.6),
+        "Drawing no.",
+        "{number}",
+        3.1,
+        num_w - 2.0 * pad,
+        bold,
+    ));
+    items.push(field(
+        DVec2::new(nx + pad, bottom),
+        "Rev",
+        "{rev}",
+        VALUE,
+        half - pad,
+        bold,
+    ));
+    items.push(field(
+        DVec2::new(nx + pad + half, bottom),
+        "Scale",
+        "{scale}",
+        VALUE,
+        half - pad,
+        plain,
+    ));
+    items.push(rule(nx));
+    // Who and when, and what it's made of (or for).
+    let (last, last_value) = if arch {
+        ("Status", "{status}")
+    } else {
+        ("Material", "{material}")
+    };
+    for (at, label, value) in [
+        (DVec2::new(mx + pad, top), "Drawn", "{author}"),
+        (DVec2::new(mx + pad + cell_w, top), "Checked", "{checked}"),
+        (DVec2::new(mx + pad, bottom), "Date", "{date}"),
+        (DVec2::new(mx + pad + cell_w, bottom), last, last_value),
+    ] {
+        items.push(field(at, label, value, VALUE, room, plain).from_width(260.0));
+    }
+    items.push(rule(mx).from_width(260.0));
+    let mut hero_end = mx;
+    if arch {
+        for (at, label, value, width) in [
+            (DVec2::new(px + pad, top), "Client", "{client}", room),
+            (
+                DVec2::new(px + pad + cell_w, top),
+                "Project no.",
+                "{project_number}",
+                room,
+            ),
+            (
+                DVec2::new(px + pad, bottom),
+                "Address",
+                "{address}",
+                2.0 * cell_w - pad - 4.0,
+            ),
+        ] {
+            items.push(field(at, label, value, VALUE, width, plain).from_width(300.0));
+        }
+        items.push(rule(px).from_width(300.0));
+        hero_end = px;
+    }
+    // The logo leads the strip; the title sits beside it, or at the start without one.
+    items.push(TemplateItem::new(TemplateDraw::Logo {
+        min: DVec2::new(5.0, 4.0),
+        max: DVec2::new(49.0, STRIP - 4.0),
+        left: true,
+    }));
+    items.push(
+        TemplateItem::new(TemplateDraw::Line {
+            a: DVec2::new(53.6, 3.0),
+            b: DVec2::new(53.6, STRIP - 3.0),
+            pen: THIN_PEN,
+            color: Some(FAINT),
+        })
+        .with_logo(true),
+    );
+    // The title runs up to the first group shown: one for each band of widths.
+    let bands: Vec<(f64, f64, f64)> = if arch {
+        vec![(0.0, 260.0, nx), (260.0, 300.0, mx), (300.0, 0.0, hero_end)]
+    } else {
+        vec![(0.0, 260.0, nx), (260.0, 0.0, hero_end)]
+    };
+    for ((hx, with_logo), (from, until, end)) in [(58.0, true), (5.0, false)]
+        .into_iter()
+        .flat_map(|h| bands.iter().map(move |b| (h, *b)))
+    {
+        let room = end - hx - 6.0;
+        items.push(
+            TemplateItem::new(TemplateDraw::Text {
+                at: DVec2::new(hx, STRIP - 4.6),
+                height: LABEL,
+                align: TextAlign::Left,
+                look: TextLook {
+                    color: Some(MUTED),
+                    ..tracked
+                },
+                width: Some(room),
+                text: "{company|Title}".into(),
+            })
+            .pinned(Pin::Stretch)
+            .with_logo(with_logo)
+            .from_width(from)
+            .until_width(until),
+        );
+        items.push(
+            TemplateItem::new(TemplateDraw::Text {
+                at: DVec2::new(hx, 8.6),
+                height: 5.4,
+                align: TextAlign::Left,
+                look: TextLook {
+                    color: Some(INK),
+                    ..bold
+                },
+                width: Some(room),
+                text: "{title}".into(),
+            })
+            .pinned(Pin::Stretch)
+            .with_logo(with_logo)
+            .from_width(from)
+            .until_width(until),
+        );
+    }
+    TitleBlockTemplate {
+        name: "Modern".into(),
+        border: Some(TemplateBorder {
+            left: 10.0,
+            margin: 10.0,
+            marks: false,
+            pen: 0.25,
+            color: Some(INK),
+        }),
+        size: DVec2::new(W, STRIP),
+        stretch: true,
+        items,
+        revisions: RevisionTable::Hairline,
     }
 }
 
@@ -1153,9 +1927,14 @@ fn revision_table(sheet: &Sheet, d: &mut Drawing, spots: &mut Vec<FieldSpot>) {
     let widths = [12.0, 70.0, 24.0, 14.0];
     let total: f64 = widths.iter().sum();
     let x0 = b.max.x - total.min(b.max.x - b.min.x);
-    let header = match sheet.title_block {
-        TitleBlock::Ansi => ["REV", "DESCRIPTION", "DATE", "BY"],
-        _ => ["Rev", "Description", "Date", "By"],
+    let caps = match sheet.template() {
+        Some(t) => t.revisions == drift_core::RevisionTable::BoxedCaps,
+        None => sheet.title_block == TitleBlock::Ansi,
+    };
+    let header = if caps {
+        ["REV", "DESCRIPTION", "DATE", "BY"]
+    } else {
+        ["Rev", "Description", "Date", "By"]
     };
     let text = Pen::new(TEXT_PEN);
     blank(
@@ -1364,6 +2143,290 @@ mod tests {
                 "{t:?}"
             );
             assert!(t.iter().any(|x| x == "NORTHLIGHT WORKS"));
+        }
+    }
+
+    /// `text` with every decimal number cut to 6 places, so drawings that differ only by
+    /// rounding (a place moved into a block and back) compare equal.
+    fn rounded(text: &str) -> String {
+        let mut out = String::new();
+        let mut num = String::new();
+        let flush = |num: &mut String, out: &mut String| {
+            if num.contains('.') {
+                match num.parse::<f64>() {
+                    Ok(v) => {
+                        let v = format!("{v:.6}");
+                        out.push_str(if v == "-0.000000" { "0.000000" } else { &v });
+                    }
+                    Err(_) => out.push_str(num),
+                }
+            } else {
+                out.push_str(num);
+            }
+            num.clear();
+        };
+        for c in text.chars() {
+            let starts = c == '-' && num.is_empty();
+            if c.is_ascii_digit() || c == '.' || starts || (c == 'e' && !num.is_empty()) {
+                num.push(c);
+            } else {
+                flush(&mut num, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut num, &mut out);
+        out
+    }
+
+    fn drawn(sheet: &Sheet, project: &Project, logo: Option<&crate::logo::Logo>) -> String {
+        let mut d = Drawing::new(sheet.size());
+        let mut spots = Vec::new();
+        frame_and_spots(sheet, project, "1:2", (2, 3), logo, &mut d, &mut spots);
+        rounded(&format!("{:?}\n{spots:?}", d.items))
+    }
+
+    #[test]
+    fn a_built_in_title_block_as_a_template_draws_the_same() {
+        use std::sync::Arc;
+        let logo = crate::logo::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 20"><rect width="60" height="20"/></svg>"#,
+        )
+        .unwrap();
+        let mut checked = 0;
+        for block in [
+            TitleBlock::Iso,
+            TitleBlock::Ansi,
+            TitleBlock::Border,
+            TitleBlock::None,
+        ] {
+            for paper in [drift_core::PaperSize::A3, drift_core::PaperSize::AnsiB] {
+                for fields in FieldSet::ALL {
+                    for portrait in [false, true] {
+                        let mut sheet = Sheet::new("Plate");
+                        sheet.title_block = block;
+                        sheet.paper = paper;
+                        sheet.portrait = portrait;
+                        sheet.fields.number = "DR-001".into();
+                        sheet.fields.author = "CP".into();
+                        sheet.fields.date = "2026-12-19".into();
+                        sheet.revisions.push(Revision {
+                            rev: "B".into(),
+                            date: "2026-12-19".into(),
+                            description: "Issued".into(),
+                            by: "CP".into(),
+                        });
+                        let project = Project {
+                            name: "Mill".into(),
+                            number: "P-7".into(),
+                            client: "Ada".into(),
+                            fields,
+                            ..Project::default()
+                        };
+                        let t = builtin_template(&sheet, &project).unwrap();
+                        let mut as_template = sheet.clone();
+                        as_template.set_template(Some(Arc::new(t)));
+                        assert!(as_template.template().is_some());
+                        for logo in [None, Some(&logo)] {
+                            assert_eq!(
+                                drawn(&as_template, &project, logo),
+                                drawn(&sheet, &project, logo),
+                                "{block:?} on {paper:?}, {fields:?}, portrait {portrait}"
+                            );
+                        }
+                        assert_eq!(border(&as_template), border(&sheet));
+                        assert_eq!(view_area(&as_template), view_area(&sheet));
+                        assert_eq!(title_block_bounds(&as_template), title_block_bounds(&sheet));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 32);
+    }
+
+    #[test]
+    fn a_template_fills_its_tokens_and_sets_its_fields() {
+        use drift_core::{TemplateBorder, TemplateDraw, TemplateItem, TextLook};
+        use std::sync::Arc;
+        let t = TitleBlockTemplate {
+            name: "Studio".into(),
+            border: Some(TemplateBorder {
+                left: 15.0,
+                margin: 8.0,
+                marks: false,
+                pen: 0.5,
+                color: None,
+            }),
+            size: DVec2::new(120.0, 30.0),
+            stretch: false,
+            items: vec![
+                TemplateItem::new(TemplateDraw::Text {
+                    at: DVec2::new(5.0, 20.0),
+                    height: 4.0,
+                    align: TextAlign::Left,
+                    look: TextLook {
+                        bold: true,
+                        ..TextLook::default()
+                    },
+                    width: None,
+                    text: "{title}".into(),
+                }),
+                TemplateItem::new(TemplateDraw::Text {
+                    at: DVec2::new(115.0, 5.0),
+                    height: 2.5,
+                    align: TextAlign::Right,
+                    look: TextLook::default(),
+                    width: None,
+                    text: "Sheet {sheet}, {job}".into(),
+                }),
+                TemplateItem::new(TemplateDraw::Cell {
+                    min: DVec2::new(60.0, 10.0),
+                    max: DVec2::new(120.0, 30.0),
+                    label: "Drawing no.".into(),
+                    value: "{number}".into(),
+                    size: 3.0,
+                }),
+            ],
+            revisions: RevisionTable::Boxed,
+        };
+        let mut sheet = Sheet::new("Plate");
+        sheet.fields.number = "DR-9".into();
+        sheet.set_template(Some(Arc::new(t)));
+        assert_eq!(sheet.title_block, TitleBlock::Border);
+        let mut d = Drawing::new(sheet.size());
+        let mut spots = Vec::new();
+        frame_and_spots(
+            &sheet,
+            &Project::default(),
+            "1:1",
+            (2, 4),
+            None,
+            &mut d,
+            &mut spots,
+        );
+        let t = texts(&d);
+        for want in ["Plate", "Sheet 2 / 4, {job}", "Drawing no.", "DR-9"] {
+            assert!(t.iter().any(|x| x == want), "{want} in {t:?}");
+        }
+        let fields: Vec<SheetField> = spots.iter().map(|s| s.field).collect();
+        assert_eq!(fields, [SheetField::Title, SheetField::Number]);
+        // The block sits in the corner of the template's own border.
+        let b = border(&sheet);
+        assert_eq!((b.min, b.max), (DVec2::new(15.0, 8.0), sheet.size() - 8.0));
+        let tb = title_block_bounds(&sheet).unwrap();
+        assert_eq!(
+            (tb.min, tb.max),
+            (DVec2::new(292.0, 8.0), DVec2::new(412.0, 38.0))
+        );
+        assert_eq!(view_area(&sheet).min.y, 38.0);
+        // An older Drift that changed the built-in title block let the template go.
+        sheet.title_block = TitleBlock::Iso;
+        assert!(sheet.template().is_none());
+        assert!(title_block_bounds(&sheet).unwrap().max.y < 50.0);
+    }
+
+    /// Where the drawn text `text` starts (its anchor).
+    fn text_at(d: &Drawing, text: &str) -> Option<DVec2> {
+        d.items.iter().find_map(|i| match &i.prim {
+            Prim::Text { text: t, at, .. } if t == text => Some(*at),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_modern_strip_as_a_template_stretches_across_any_paper() {
+        use drift_core::PaperSize;
+        use std::sync::Arc;
+        let logo = crate::logo::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 20"><rect width="60" height="20"/></svg>"#,
+        )
+        .unwrap();
+        for arch in [false, true] {
+            let project = Project {
+                name: "Mill house".into(),
+                client: "Ada".into(),
+                fields: if arch {
+                    FieldSet::Architectural
+                } else {
+                    FieldSet::Mechanical
+                },
+                ..Project::default()
+            };
+            let t = Arc::new(builtin_template(&Sheet::new("A-101"), &project).unwrap());
+            assert!(t.stretch && t.name == "Modern");
+            for (paper, portrait) in [
+                (PaperSize::A3, false),
+                (PaperSize::A1, false),
+                (PaperSize::A4, true),
+                (PaperSize::AnsiD, false),
+            ] {
+                let mut sheet = Sheet::new("A-101");
+                sheet.paper = paper;
+                sheet.portrait = portrait;
+                sheet.fields.number = "A-101".into();
+                sheet.fields.author = "CP".into();
+                let mut modern = sheet.clone();
+                sheet.set_template(Some(t.clone()));
+                // The same strip, frame and drawing area as the built-in one.
+                assert_eq!(border(&sheet), border(&modern));
+                assert_eq!(drawing_area(&sheet), drawing_area(&modern));
+                assert_eq!(view_area(&sheet), view_area(&modern));
+                assert_eq!(title_block_bounds(&sheet), title_block_bounds(&modern));
+                let width = border(&sheet).max.x - border(&sheet).min.x;
+                for logo in [None, Some(&logo)] {
+                    let draw = |s: &Sheet| {
+                        let mut d = Drawing::new(s.size());
+                        let mut spots = Vec::new();
+                        frame_and_spots(s, &project, "1:50", (3, 12), logo, &mut d, &mut spots);
+                        (d, spots)
+                    };
+                    let (d, spots) = draw(&sheet);
+                    let (m, _) = draw(&modern);
+                    // All of it on the paper (texts by their anchors: bounds pad a text
+                    // both ways, whatever its alignment).
+                    let paper = sheet.size();
+                    for it in &d.items {
+                        let mut one = Drawing::new(paper);
+                        let b = match &it.prim {
+                            Prim::Text { at, .. } => Bounds { min: *at, max: *at },
+                            _ => {
+                                one.items.push(it.clone());
+                                one.bounds()
+                            }
+                        };
+                        assert!(b.min.min_element() >= -1e-9, "{paper:?} {:?}", it.prim);
+                        assert!(b.max.x <= paper.x + 1e-9 && b.max.y <= paper.y + 1e-9);
+                    }
+                    // The sheet number reversed out of the square at the right, where the
+                    // built-in strip sets it (which narrows its groups on narrow paper).
+                    for t in ["03", "/ 12", "A-101"] {
+                        let (a, b) = (text_at(&d, t).unwrap(), text_at(&m, t).unwrap());
+                        assert!(
+                            width < 260.0 || (a - b).abs().max_element() < 1e-9,
+                            "{t}: {a:?} {b:?}"
+                        );
+                        assert!(
+                            (a.x - border(&sheet).max.x).abs() < 90.0,
+                            "{t} at the right"
+                        );
+                    }
+                    // The title is there, and typed where it is.
+                    assert!(texts(&d).iter().any(|t| t == "Mill house"));
+                    assert!(spots.iter().any(|s| s.field == SheetField::Title));
+                    assert!(spots.iter().any(|s| s.field == SheetField::Number));
+                    // Who and when only where there's room, as built in.
+                    let drawn = texts(&d).iter().any(|t| t == "CP");
+                    assert_eq!(drawn, width >= 260.0, "{paper:?} {width}");
+                    if width >= 300.0 {
+                        assert_eq!(texts(&d).iter().any(|t| t == "Ada"), arch);
+                    }
+                    // With a logo the title moves over beside it.
+                    let title = text_at(&d, "Mill house").unwrap();
+                    let hx = border(&sheet).min.x + if logo.is_some() { 58.0 } else { 5.0 };
+                    assert!((title.x - hx).abs() < 1e-9);
+                }
+                modern.title_block = TitleBlock::Modern;
+            }
         }
     }
 }

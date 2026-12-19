@@ -26,6 +26,7 @@ pub mod control;
 #[cfg(test)]
 mod corpus_build;
 mod dim_crop;
+mod dim_merge;
 mod dock;
 #[cfg(test)]
 mod edit_session_tests;

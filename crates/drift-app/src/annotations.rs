@@ -1170,6 +1170,9 @@ pub struct DimLayout {
     /// there, and no arrow or extension line. A radius's are its leader's start and tip.
     pub cut: [bool; 2],
     pub style: DimStyle,
+    /// What it draws of a chain of dimensions on one line (see [`crate::dim_merge`]): `None`
+    /// for one drawn whole.
+    pub chain: Option<Box<crate::dim_merge::ChainPlan>>,
 }
 
 impl DimShape {
@@ -1255,6 +1258,7 @@ impl DimLayout {
             text_rect: z.rect(self.text_rect),
             shape: self.shape.mapped(z),
             style: self.style.mapped(z),
+            chain: self.chain.map(|c| Box::new(c.mapped(|p| z.p(p)))),
             ..self
         }
     }
@@ -2154,6 +2158,7 @@ fn finish_layout(
         driven,
         cut: [false; 2],
         style,
+        chain: None,
     }
 }
 
@@ -2286,7 +2291,29 @@ pub fn paint_dimension(
             pen.line(&points, stroke);
         }
     };
+    // In a chain, only its own share; picked, hovered or in conflict, drawn whole on top.
+    let chain = dim
+        .chain
+        .as_ref()
+        .filter(|_| state == AnnotationState::Normal);
     match &dim.shape {
+        DimShape::Linear { d, .. } if let Some(plan) = chain => {
+            for e in plan.ext.iter().flatten() {
+                pen.line(e, stroke);
+            }
+            for s in &plan.line {
+                shaft(s.to_vec());
+            }
+            let u = dir(d[0], d[1]);
+            let roomy =
+                (d[1] - d[0]).length() > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
+            let out = if roomy { u } else { -u };
+            for (i, direction) in [(0, -out), (1, out)] {
+                if dim.cut[i] || !plan.skip_arrow[i] {
+                    end_mark(pen, dim.cut[i], d[i], direction, color, style);
+                }
+            }
+        }
         DimShape::Linear { d, .. } => {
             for i in 0..2 {
                 if let Some([from, to]) = dim.shape.extension_line(i) {

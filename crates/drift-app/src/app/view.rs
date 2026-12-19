@@ -419,6 +419,15 @@ impl DriftApp {
                 }));
             }
         }
+        // Dimensions on one line drawn as one chain (#781), among those drawn alike.
+        crate::dim_merge::merge_lined_up(&mut out, |_, l| {
+            let r = l.id.map(drift_core::AnnotationRef::Dimension);
+            (
+                l.driven,
+                r.and_then(|r| doc.style_override(r).color),
+                r.is_none_or(|r| doc.shown(r).canvas),
+            )
+        });
         out
     }
 
@@ -2604,7 +2613,11 @@ impl DriftApp {
                 AnnotationState::Normal
             }
         };
-        for dim in dims {
+        // Those drawn in a state of their own last, whole, over a chain they are in (#781).
+        let (rest, lit_dims): (Vec<&DimLayout>, Vec<&DimLayout>) = dims
+            .iter()
+            .partition(|d| d.id.is_none_or(|id| state(id) == AnnotationState::Normal));
+        for dim in rest.into_iter().chain(lit_dims) {
             if let Some(id) = dim.id
                 && self
                     .drawing

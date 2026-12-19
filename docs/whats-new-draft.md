@@ -1,3 +1,34 @@
+# What's new in Beta 2.0.5
+
+Another quick update (Beta 2.0.4's notes are below). Drawings are still file format 50, so Beta 2.0
+through 2.0.5 open each other's drawings.
+
+## Dimensions
+
+- **Drag a dimension's value off its line.** Pull a linear dimension's label clear of its line
+  and it stays where you drop it, with a thin leader to the line; within about a text height of
+  the line it goes back on and slides along it. The place is kept in paper units, so it follows
+  the dimension at any drawing scale. **Leader** and **Reset Label Position** are in the
+  Inspector and the right-click menu. This works for sheet dimensions too, and a dimension
+  moved onto a sheet brings a moved label with it.
+- **The dimension line is its own drag target.** Dragging the line moves the dimension (still
+  snapping level with the others), and a moved label rides along.
+- **Chain and baseline rows stay picked** when you finish them, and dragging the line of any
+  picked dimension moves them all together, keeping their spacing, in one undo step. Dimensions
+  can be dragged while the Dimension tool is active, so a row can be moved straight after it is
+  placed. On sheets too.
+- **Dimensions on one line** draw their shared arrowheads and extension lines once.
+
+## Sheets
+
+- **Title block templates.** Sheet Inspector › Title block › **Template** loads a `.drifttb`
+  file onto a sheet (with its logo, if the file has one) and saves the sheet's title block as
+  one. A template can be a block in the border's corner or a strip that stretches across the
+  sheet, and new sheets start with the one you loaded. ISO 7200, ASME Y14.1 and Modern save as
+  they are laid out.
+
+<!-- PRs: #783 #784 #785 #786 #787 (#445, #780, #781, #782) -->
+
 # What's new in Beta 2.0.4
 
 Another quick update (Beta 2.0.2's notes are below; a 2.0.3 was never released, and this covers it). Drawings are still file format 50, so Beta 2.0

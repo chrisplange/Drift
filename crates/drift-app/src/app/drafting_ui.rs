@@ -231,6 +231,7 @@ impl DriftApp {
             }
             self.drawing.editor.commit("Reset extension lines");
         }
+        self.label_spot_items(ui, &[drift_core::AnnotationRef::Dimension(id)]);
         let mut note = self
             .drawing
             .editor
@@ -711,6 +712,55 @@ impl DriftApp {
         if open_settings {
             self.show_drawing_settings = true;
         }
+    }
+}
+
+impl DriftApp {
+    /// Leader and Reset Label Position, for those of `refs` whose label was dragged off its
+    /// line (#780). Whether one was used.
+    pub(crate) fn label_spot_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        refs: &[drift_core::AnnotationRef],
+    ) -> bool {
+        let doc = &self.drawing.editor.doc;
+        let off: Vec<(drift_core::ConstraintId, drift_core::LabelSpot)> = refs
+            .iter()
+            .filter_map(|r| match *r {
+                drift_core::AnnotationRef::Dimension(id) => Some((id, doc.label_spot(id)?)),
+                _ => None,
+            })
+            .collect();
+        if off.is_empty() {
+            return false;
+        }
+        let mut used = false;
+        let mut leader = off.iter().all(|(_, s)| s.leader);
+        if crate::theme::checkbox(ui, &mut leader, "Leader")
+            .on_hover_text("A line from the moved label back to its dimension line")
+            .changed()
+        {
+            self.drawing.editor.doc.begin();
+            for (id, spot) in &off {
+                let spot = drift_core::LabelSpot { leader, ..*spot };
+                let _ = self.drawing.editor.doc.set_label_spot(*id, Some(spot));
+            }
+            self.drawing.editor.commit("Dimension leader");
+            used = true;
+        }
+        if ui
+            .button("Reset Label Position")
+            .on_hover_text("Put the label back on its dimension line")
+            .clicked()
+        {
+            self.drawing.editor.doc.begin();
+            for (id, _) in &off {
+                let _ = self.drawing.editor.doc.set_label_spot(*id, None);
+            }
+            self.drawing.editor.commit("Reset label position");
+            used = true;
+        }
+        used
     }
 }
 

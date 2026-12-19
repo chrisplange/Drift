@@ -13,7 +13,7 @@ use glam::DVec2;
 use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
-    Anchor, Annotation, AnnotationId, DimNote, DraftStyle, Fill, FillId, Leader,
+    Anchor, Annotation, AnnotationId, DimNote, DraftStyle, Fill, FillId, LabelSpot, Leader,
 };
 use crate::groups::{Group, GroupId};
 use crate::layers::{Appearance, Layer, LayerId};
@@ -66,6 +66,9 @@ pub struct Document {
     /// from the measured point along the extension line toward the dimension line. A missing
     /// entry, or `None` for an end, means "automatic".
     extension_starts: Shared<BTreeMap<ConstraintId, [Option<f64>; 2]>>,
+    /// Linear dimensions whose label was dragged off its line (#780): where it is, from the
+    /// dimension line's middle. Missing means on the line.
+    label_spots: Shared<BTreeMap<ConstraintId, LabelSpot>>,
     /// Driven (reference) dimensions: they show a measurement but don't constrain.
     driven: Shared<BTreeSet<ConstraintId>>,
     variables: Shared<BTreeMap<VariableId, Variable>>,
@@ -317,6 +320,7 @@ impl PartialEq for Document {
             && self.constraints == other.constraints
             && self.placements == other.placements
             && self.extension_starts == other.extension_starts
+            && self.label_spots == other.label_spots
             && self.driven == other.driven
             && self.variables == other.variables
             && self.expressions == other.expressions
@@ -357,6 +361,7 @@ impl Default for Document {
             constraints: BTreeMap::new().into(),
             placements: BTreeMap::new().into(),
             extension_starts: BTreeMap::new().into(),
+            label_spots: BTreeMap::new().into(),
             driven: BTreeSet::new().into(),
             variables: BTreeMap::new().into(),
             expressions: BTreeMap::new().into(),

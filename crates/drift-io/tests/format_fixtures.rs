@@ -310,6 +310,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 drift_core::ValueLimits::default()
             };
             assert_eq!(limits, want, "{}", at("value limits"));
+            // (50.3) The depth's label off its line, without a leader.
+            let depth = doc
+                .constraints()
+                .map(|(id, _)| id)
+                .find(|id| doc.expression(*id) == Some("d"));
+            if let Some(depth) = depth {
+                let want = ((version, addition) >= (50, 3)).then_some(drift_core::LabelSpot {
+                    at: DVec2::new(5.0, 12.0),
+                    leader: false,
+                });
+                assert_eq!(doc.label_spot(depth), want, "{}", at("label off its line"));
+            }
             assert_eq!(table.types()[0].1.name, "Narrow", "{}", at("types' order"));
             assert_eq!(wide.values.get(&width).map(String::as_str), Some("900 mm"));
             assert_eq!(wide.items.len(), table.items.len(), "{}", at("set curves"));
@@ -908,6 +920,15 @@ fn fixture_drawing() -> Document {
         })
         .unwrap();
     doc.set_expression(depth, Some("d".into()));
+    // (50.3) Its label dragged off its line, with no leader (#780).
+    doc.set_label_spot(
+        depth,
+        Some(drift_core::LabelSpot {
+            at: DVec2::new(5.0, 12.0),
+            leader: false,
+        }),
+    )
+    .unwrap();
     let room = doc
         .add_path(drift_core::Path {
             curves: sides.clone(),

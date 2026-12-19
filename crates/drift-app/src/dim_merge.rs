@@ -258,7 +258,9 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
         let len = (d[1] - d[0]).length();
         let foot = (dim.text_pos - d[0]).dot(ud);
         let tf = along(d[0] + ud * foot);
-        if foot < 0.0 {
+        if dim.off_line.is_some() {
+            // Off its line: a leader, no stub.
+        } else if foot < 0.0 {
             own.push((tf.min(t0), tf.max(t0)));
         } else if foot > len {
             own.push((tf.min(t1), tf.max(t1)));
@@ -388,6 +390,7 @@ mod tests {
             cut: [false; 2],
             style,
             chain: None,
+            off_line: None,
         }
     }
 
@@ -541,6 +544,25 @@ mod tests {
         merge_lined_up(&mut far, |_, _| ());
         let (total, _) = along_line(&paint(&far));
         assert!(total < 100.0 + 60.0 + 1.0);
+    }
+
+    #[test]
+    fn a_label_off_its_line_has_a_leader_and_no_stub_in_a_chain() {
+        // The narrow one's label moved off its line, out to the left over its neighbour.
+        let mut dims = vec![dim(0.0, 200.0, 100.0), dim(200.0, 206.0, 170.0)];
+        dims[1].off_line = Some(true);
+        dims[1].text_pos = pos2(170.0, -40.0);
+        dims[1].text_rect = Rect::from_center_size(dims[1].text_pos, vec2(10.0, 8.0));
+        merge_lined_up(&mut dims, |_, _| ());
+        let rec = paint(&dims);
+        let (total, twice) = along_line(&rec);
+        assert!(twice < 0.5);
+        assert!(total <= 206.0 + 0.5, "no stub out to the label: {total}");
+        let leaders = lines(&rec)
+            .into_iter()
+            .filter(|l| l.iter().any(|p| (p.y + 36.0).abs() < 0.1))
+            .count();
+        assert_eq!(leaders, 1, "a leader from the label's edge");
     }
 
     #[test]

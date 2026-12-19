@@ -10,6 +10,7 @@ pub(super) enum Key {
     Constraint(ConstraintId),
     Placement(ConstraintId),
     ExtensionStarts(ConstraintId),
+    LabelSpot(ConstraintId),
     /// Present (with `Record::Driven`) when the dimension is driven.
     Driven(ConstraintId),
     Variable(VariableId),
@@ -52,6 +53,7 @@ pub(super) enum Record {
     Constraint(Constraint),
     Placement(DVec2),
     ExtensionStarts([Option<f64>; 2]),
+    LabelSpot(LabelSpot),
     Driven,
     Variable(Variable),
     Expression(String),
@@ -743,6 +745,7 @@ impl Document {
                 .get(&id)
                 .copied()
                 .map(Record::ExtensionStarts),
+            Key::LabelSpot(id) => self.label_spots.get(&id).copied().map(Record::LabelSpot),
             Key::Driven(id) => self.driven.contains(&id).then_some(Record::Driven),
             Key::Variable(id) => self.variables.get(&id).cloned().map(Record::Variable),
             Key::Expression(id) => self.expressions.get(&id).cloned().map(Record::Expression),
@@ -911,6 +914,12 @@ impl Document {
             }
             (Key::ExtensionStarts(id), _) => {
                 self.extension_starts.remove(&id);
+            }
+            (Key::LabelSpot(id), Some(Record::LabelSpot(s))) => {
+                self.label_spots.insert(id, s);
+            }
+            (Key::LabelSpot(id), _) => {
+                self.label_spots.remove(&id);
             }
             (Key::Driven(id), Some(_)) => {
                 self.driven.insert(id);
@@ -1108,6 +1117,7 @@ impl Document {
                 .keys()
                 .map(|id| Key::ExtensionStarts(*id)),
         );
+        keys.extend(self.label_spots.keys().map(|id| Key::LabelSpot(*id)));
         keys.extend(self.driven.iter().map(|id| Key::Driven(*id)));
         keys.extend(self.variables.keys().map(|id| Key::Variable(*id)));
         keys.extend(self.expressions.keys().map(|id| Key::Expression(*id)));

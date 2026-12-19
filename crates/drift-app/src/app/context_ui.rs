@@ -999,6 +999,10 @@ impl DriftApp {
                 self.set_annotations_shown(&refs, None, Some(!sheets), now);
                 ui.close();
             }
+            // Labels dragged off their lines (#780).
+            if self.label_spot_items(ui, &refs) {
+                ui.close();
+            }
             // A section or elevation mark: a view of what it looks at.
             if let [drift_core::AnnotationRef::Annotation(id)] = refs[..]
                 && self.drawing.editor.doc.annotation(id).is_some_and(|a| {

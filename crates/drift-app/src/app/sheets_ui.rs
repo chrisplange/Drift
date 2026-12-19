@@ -17,6 +17,11 @@ pub(crate) const PDF_FILE: FileType = FileType {
     name: "PDF",
     extensions: &["pdf"],
 };
+/// A title block template (#445).
+pub(crate) const TITLE_BLOCK_FILE: FileType = FileType {
+    name: "Drift title block",
+    extensions: &[drift_io::title_blocks::TITLE_BLOCK_EXTENSION],
+};
 pub(crate) const SVG_FILE: FileType = FileType {
     name: "SVG",
     extensions: &["svg"],
@@ -698,6 +703,10 @@ impl DriftApp {
             sheet.fields.title = self.file_stem();
         }
         sheet.fields.date = today();
+        // The title block template new sheets start with (#445), if one is set.
+        if let Some(t) = &self.new_drawing.title_block {
+            sheet.set_template(Some(t.clone()));
+        }
         sheet
     }
 
@@ -2375,15 +2384,29 @@ impl DriftApp {
             ed.commit("Annotation scale");
         }
         theme::section(ui, "Title block");
+        // A template (#445) shows by its name; picking a built-in one lets it go.
+        let template = sheet.template().map(|t| t.name.clone());
+        let shown = match &template {
+            Some(name) if name.trim().is_empty() => "Template".to_owned(),
+            Some(name) => name.clone(),
+            None => sheet.title_block.label().to_owned(),
+        };
         egui::ComboBox::from_id_salt("title_block")
             .icon(crate::theme::combo_icon)
-            .selected_text(sheet.title_block.label())
+            .selected_text(shown.clone())
             .width(ui.available_width())
             .show_ui(ui, |ui| {
+                if template.is_some() {
+                    let _ = ui.selectable_label(true, &shown);
+                }
                 for t in TitleBlock::ALL {
-                    ui.selectable_value(&mut sheet.title_block, t, t.label());
+                    let on = template.is_none() && sheet.title_block == t;
+                    if ui.selectable_label(on, t.label()).clicked() && !on {
+                        sheet.set_title_block(t);
+                    }
                 }
             });
+        self.title_block_template_row(ui, sheet);
         theme::row(ui, "Logo", |ui| {
             let has = !self.drawing.editor.doc.logo().is_empty();
             if ui

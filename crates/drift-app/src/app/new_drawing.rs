@@ -1,13 +1,17 @@
 //! What a new drawing starts with on this computer, beyond its rules: its units (Preferences →
-//! New drawings use, #495) and its title block logo (#429). Kept in eframe's storage with the
-//! app's other settings.
+//! New drawings use, #495), its title block logo (#429) and the title block template new
+//! sheets get (#445). Kept in eframe's storage with the app's other settings.
 
-use drift_core::{Document, Units};
+use std::sync::Arc;
+
+use drift_core::{Document, TitleBlockTemplate, Units};
 
 /// Which units new drawings start in ("metric" or "imperial").
 const KEY_UNITS: &str = "drift.new_units";
 /// The title block logo new drawings start with, as SVG text ("" for none).
 const KEY_LOGO: &str = "drift.default_logo";
+/// The title block template new sheets start with, as a `.drifttb` file ("" for none).
+const KEY_TITLE_BLOCK: &str = "drift.default_title_block";
 
 /// The units a new drawing starts in: millimetres, or architectural feet and inches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +181,9 @@ pub(crate) struct NewDrawing {
     /// The title block logo, as SVG text ("" for none): the last one chosen for a drawing.
     /// Removing a drawing's logo leaves it; Preferences clears or replaces it.
     pub(crate) logo: String,
+    /// The title block template new sheets start with: the last one loaded into a drawing,
+    /// or picked in Preferences. `None`: the built-in modern strip.
+    pub(crate) title_block: Option<Arc<TitleBlockTemplate>>,
     /// The logos chosen for drawings, newest last, and those whose choice was undone: undo
     /// and redo of the choice take the default back and forth with it.
     chosen: Vec<LogoChoice>,
@@ -202,9 +209,14 @@ impl NewDrawing {
             .get_string(KEY_LOGO)
             .filter(|svg| !svg.is_empty() && drift_draft::logo::parse(svg).is_ok())
             .unwrap_or_default();
+        let title_block = storage
+            .get_string(KEY_TITLE_BLOCK)
+            .and_then(|text| drift_io::title_blocks::load_title_block(&text).ok())
+            .map(|(t, _)| Arc::new(t));
         Self {
             units,
             logo,
+            title_block,
             ..Self::default()
         }
     }
@@ -252,6 +264,12 @@ impl NewDrawing {
     pub(crate) fn save(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string(KEY_UNITS, self.units.key().into());
         storage.set_string(KEY_LOGO, self.logo.clone());
+        let title_block = self
+            .title_block
+            .as_deref()
+            .map(|t| drift_io::title_blocks::save_title_block(t, None))
+            .unwrap_or_default();
+        storage.set_string(KEY_TITLE_BLOCK, title_block);
     }
 
     /// Give `doc`, a new drawing, what new drawings start with.

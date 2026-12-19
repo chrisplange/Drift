@@ -2,10 +2,12 @@
 //! revision table.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::DVec2;
 
 use crate::sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId};
+use crate::title_template::TitleBlockTemplate;
 use crate::{Bounds, LayerId, Rgb};
 
 /// Stable identifier of a sheet.
@@ -679,6 +681,10 @@ pub struct Sheet {
     /// The views placed on the sheet, in drawing order.
     pub viewports: Vec<Viewport>,
     pub title_block: TitleBlock,
+    /// A title block template (#445), drawn instead of the built-in `title_block` while that
+    /// is the template's [`fallback`](TitleBlockTemplate::fallback): see [`Self::template`].
+    /// Shared, as many sheets carry the same one.
+    pub template: Option<Arc<TitleBlockTemplate>>,
     pub fields: TitleFields,
     pub revisions: Vec<Revision>,
     /// The colours it prints and exports in (and shows in the sheet preview).
@@ -697,6 +703,7 @@ impl Sheet {
             portrait: false,
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
+            template: None,
             fields: TitleFields::default(),
             revisions: Vec::new(),
             colours: SheetColours::Colour,
@@ -752,6 +759,30 @@ impl Sheet {
             }
         }
         changed
+    }
+
+    /// The title block template it is drawn with, if any: the one it carries, while its
+    /// built-in title block is still that template's fallback. (A Drift that doesn't know
+    /// templates keeps the template but shows and changes only the built-in one; a change
+    /// there lets the template go.)
+    pub fn template(&self) -> Option<&TitleBlockTemplate> {
+        self.template
+            .as_deref()
+            .filter(|t| t.fallback() == self.title_block)
+    }
+
+    /// Draw it with `template`, or with its built-in title block again (`None`).
+    pub fn set_template(&mut self, template: Option<Arc<TitleBlockTemplate>>) {
+        if let Some(t) = &template {
+            self.title_block = t.fallback();
+        }
+        self.template = template;
+    }
+
+    /// Draw it with the built-in `title_block`, letting any template go.
+    pub fn set_title_block(&mut self, title_block: TitleBlock) {
+        self.title_block = title_block;
+        self.template = None;
     }
 
     /// Its title block fields with the project's filled in where its own are empty.

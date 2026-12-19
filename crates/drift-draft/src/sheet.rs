@@ -3,7 +3,10 @@
 
 use drift_core::PlacedView;
 use drift_core::sheets::scale_label;
-use drift_core::{Bounds, DVec2, DetailShape, FieldSet, Project, Rgb, Sheet, TitleBlock};
+use drift_core::{
+    Bounds, DVec2, DetailShape, FieldSet, Project, Rgb, Sheet, TemplateBorder, TemplateItem,
+    TextAlign, TitleBlock, TitleBlockTemplate, TitleFields,
+};
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
 
@@ -45,7 +48,10 @@ pub const PRINT_MARGIN: f64 = 5.0;
 /// print margin.
 pub fn border(sheet: &Sheet) -> Bounds {
     let size = sheet.size();
-    let (left, other) = if sheet.title_block == TitleBlock::None {
+    let (left, other) = if let Some(t) = sheet.template() {
+        t.border
+            .map_or((PRINT_MARGIN, PRINT_MARGIN), |b| (b.left, b.margin))
+    } else if sheet.title_block == TitleBlock::None {
         (PRINT_MARGIN, PRINT_MARGIN)
     } else if sheet.title_block == TitleBlock::Modern {
         // Even all round.
@@ -73,9 +79,9 @@ pub fn drawing_area(sheet: &Sheet) -> Bounds {
 /// The part of the drawing area a view should be centred in: clear of a corner title block.
 pub fn view_area(sheet: &Sheet) -> Bounds {
     let mut area = drawing_area(sheet);
-    if let (TitleBlock::Iso | TitleBlock::Ansi, Some(tb)) =
-        (sheet.title_block, title_block_bounds(sheet))
-    {
+    let corner = sheet.template().is_some()
+        || matches!(sheet.title_block, TitleBlock::Iso | TitleBlock::Ansi);
+    if let (true, Some(tb)) = (corner, title_block_bounds(sheet)) {
         area.min.y = tb.max.y;
     }
     area
@@ -361,6 +367,13 @@ pub fn round_mask(frame: Bounds) -> Prim {
 /// The title block's outline, if the sheet has one.
 pub fn title_block_bounds(sheet: &Sheet) -> Option<Bounds> {
     let b = border(sheet);
+    if let Some(t) = sheet.template() {
+        // A template's block keeps its size: its items are placed in it.
+        return t.has_block().then(|| Bounds {
+            min: DVec2::new(b.max.x - t.size.x, b.min.y),
+            max: DVec2::new(b.max.x, b.min.y + t.size.y),
+        });
+    }
     let (w, h): (f64, f64) = match sheet.title_block {
         TitleBlock::Modern => (b.max.x - b.min.x, STRIP),
         TitleBlock::Iso => (180.0, 36.0),
@@ -438,6 +451,10 @@ fn frame_and_spots(
     d: &mut Drawing,
     spots: &mut Vec<FieldSpot>,
 ) {
+    if let Some(t) = sheet.template() {
+        draw_template(t, sheet, project, scale, sheet_no, logo, d, spots);
+        return;
+    }
     match sheet.title_block {
         // Blank paper.
         TitleBlock::None => return,
@@ -449,34 +466,7 @@ fn frame_and_spots(
     }
     let b = border(sheet);
     d.rect(FRAME_LAYER, Pen::new(BORDER_PEN), b.min, b.max);
-    // Centring marks at the middle of each side, ISO style.
-    let size = sheet.size();
-    let mid = size / 2.0;
-    let mark = Pen::new(BORDER_PEN);
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(mid.x, 0.0),
-        DVec2::new(mid.x, b.min.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(mid.x, b.max.y),
-        DVec2::new(mid.x, size.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(0.0, mid.y),
-        DVec2::new(b.min.x, mid.y),
-    );
-    d.line(
-        FRAME_LAYER,
-        mark,
-        DVec2::new(b.max.x, mid.y),
-        DVec2::new(size.x, mid.y),
-    );
+    centring_marks(sheet, b, d);
 
     let f = &sheet.fields_with(project);
     let arch = project.fields == FieldSet::Architectural;
@@ -627,6 +617,409 @@ fn frame_and_spots(
     if !sheet.revisions.is_empty() {
         revision_table(sheet, d, spots);
     }
+}
+
+/// Centring marks at the middle of each side of border `b`, ISO style.
+fn centring_marks(sheet: &Sheet, b: Bounds, d: &mut Drawing) {
+    let size = sheet.size();
+    let mid = size / 2.0;
+    let mark = Pen::new(BORDER_PEN);
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(mid.x, 0.0),
+        DVec2::new(mid.x, b.min.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(mid.x, b.max.y),
+        DVec2::new(mid.x, size.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(0.0, mid.y),
+        DVec2::new(b.min.x, mid.y),
+    );
+    d.line(
+        FRAME_LAYER,
+        mark,
+        DVec2::new(b.max.x, mid.y),
+        DVec2::new(size.x, mid.y),
+    );
+}
+
+// --- Title block templates (#445) -----------------------------------------------------------
+
+/// What field `token` reads on `sheet`, or `None` for a token Drift doesn't know.
+fn template_value(
+    token: &str,
+    sheet: &Sheet,
+    f: &TitleFields,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+) -> Option<String> {
+    Some(match token {
+        "title" if f.title.is_empty() => sheet.name.clone(),
+        "title" => f.title.clone(),
+        "name" => sheet.name.clone(),
+        "number" => f.number.clone(),
+        "company" => f.company.clone(),
+        "author" => f.author.clone(),
+        "checked" => f.checked.clone(),
+        "date" => f.date.clone(),
+        "material" => f.material.clone(),
+        "status" => f.status.clone(),
+        "project" => project.name.clone(),
+        "project_number" => project.number.clone(),
+        "client" => project.client.clone(),
+        "address" => project.address.clone(),
+        "rev" => sheet.revision().unwrap_or("-").to_owned(),
+        "scale" => scale.to_owned(),
+        "sheet" => format!("{} / {}", sheet_no.0, sheet_no.1),
+        "size" => ansi_letter(sheet),
+        "paper" => sheet.paper.label(),
+        _ => return None,
+    })
+}
+
+/// The field typing token `token` in place sets, if it can be typed.
+fn template_field(token: &str) -> Option<SheetField> {
+    use SheetField as F;
+    Some(match token {
+        "title" => F::Title,
+        "name" => F::SheetName,
+        "number" => F::Number,
+        "company" => F::Company,
+        "author" => F::Author,
+        "checked" => F::Checked,
+        "date" => F::Date,
+        "material" => F::Material,
+        "status" => F::Status,
+        "project_number" => F::ProjectNumber,
+        "client" => F::Client,
+        "address" => F::Address,
+        "rev" => F::Rev,
+        "scale" => F::Scale,
+        "size" | "paper" => F::Paper,
+        _ => return None,
+    })
+}
+
+fn page_align(a: TextAlign) -> Align {
+    match a {
+        TextAlign::Left => Align::Left,
+        TextAlign::Center => Align::Center,
+        TextAlign::Right => Align::Right,
+    }
+}
+
+/// Draw a sheet with title block template `t`: its border, then its block in the border's
+/// bottom-right corner, then the revision table.
+#[allow(clippy::too_many_arguments)]
+fn draw_template(
+    t: &TitleBlockTemplate,
+    sheet: &Sheet,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+    logo: Option<&crate::logo::Logo>,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
+    let Some(frame) = t.border else {
+        // Blank paper, but for a block.
+        draw_template_block(t, sheet, project, scale, sheet_no, logo, d, spots);
+        return;
+    };
+    let b = border(sheet);
+    d.rect(FRAME_LAYER, Pen::new(BORDER_PEN), b.min, b.max);
+    if frame.marks {
+        centring_marks(sheet, b, d);
+    }
+    draw_template_block(t, sheet, project, scale, sheet_no, logo, d, spots);
+    if !sheet.revisions.is_empty() {
+        revision_table(sheet, d, spots);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_template_block(
+    t: &TitleBlockTemplate,
+    sheet: &Sheet,
+    project: &Project,
+    scale: &str,
+    sheet_no: (usize, usize),
+    logo: Option<&crate::logo::Logo>,
+    d: &mut Drawing,
+    spots: &mut Vec<FieldSpot>,
+) {
+    use drift_core::title_template::{fill_tokens, sole_token};
+    let Some(tb) = title_block_bounds(sheet) else {
+        return;
+    };
+    let f = &sheet.fields_with(project);
+    let fill = |text: &str| {
+        fill_tokens(text, |k| {
+            template_value(k, sheet, f, project, scale, sheet_no)
+        })
+    };
+    let o = tb.min;
+    blank(d, tb.min, tb.max);
+    for item in &t.items {
+        match item {
+            TemplateItem::Line { a, b, pen } => {
+                d.line(FRAME_LAYER, Pen::new(*pen), o + *a, o + *b);
+            }
+            TemplateItem::Rect { min, max, pen } => {
+                d.rect(FRAME_LAYER, Pen::new(*pen), o + *min, o + *max);
+            }
+            TemplateItem::Text {
+                at,
+                height,
+                align,
+                bold,
+                text,
+            } => {
+                let style = if *bold {
+                    TextStyle::BOLD
+                } else {
+                    TextStyle::REGULAR
+                };
+                let value = fill(text);
+                let at = o + *at;
+                if let Some(field) = sole_token(text).and_then(template_field) {
+                    let w = styled_width(&value, *height, style).max(*height * 4.0);
+                    let x = match align {
+                        TextAlign::Left => at.x,
+                        TextAlign::Center => at.x - w / 2.0,
+                        TextAlign::Right => at.x - w,
+                    };
+                    spots.push(FieldSpot {
+                        field,
+                        area: Bounds {
+                            min: DVec2::new(x - 1.0, at.y - 1.2),
+                            max: DVec2::new(x + w + 1.0, at.y + height + 1.0),
+                        },
+                        at: DVec2::new(x, at.y),
+                        height: *height,
+                        bold: *bold,
+                    });
+                }
+                d.styled_text(
+                    FRAME_LAYER,
+                    Pen::new(TEXT_PEN),
+                    at,
+                    *height,
+                    page_align(*align),
+                    style,
+                    value,
+                );
+            }
+            TemplateItem::Cell {
+                min,
+                max,
+                label,
+                value,
+                size,
+            } => {
+                let field = sole_token(value).and_then(template_field);
+                cell(
+                    d,
+                    spots,
+                    field,
+                    o + *min,
+                    o + *max,
+                    fill(label).trim_end(),
+                    &fill(value),
+                    *size,
+                );
+            }
+            TemplateItem::Spot {
+                field,
+                min,
+                max,
+                at,
+                height,
+            } => {
+                if let Some(field) = template_field(field) {
+                    spots.push(FieldSpot {
+                        field,
+                        area: Bounds {
+                            min: o + *min,
+                            max: o + *max,
+                        },
+                        at: o + *at,
+                        height: *height,
+                        bold: false,
+                    });
+                }
+            }
+            TemplateItem::Logo { min, max } => {
+                if let Some(logo) = logo {
+                    let (min, max) = (o + *min, o + *max);
+                    let room = max - min;
+                    let k = (room.x / logo.size.x).min(room.y / logo.size.y);
+                    let w = logo.size.x * k;
+                    let area = Bounds {
+                        min: DVec2::new(max.x - w, min.y),
+                        max,
+                    };
+                    logo.draw(d, FRAME_LAYER, area);
+                }
+            }
+        }
+    }
+}
+
+/// A built-in title block as a template, laid out as it is on `sheet` (the fields it carries
+/// are `project`'s): a start for one's own. `None` for the modern strip, which stretches
+/// across the sheet and so can't be a template's fixed block.
+pub fn builtin_template(sheet: &Sheet, project: &Project) -> Option<TitleBlockTemplate> {
+    if let Some(t) = sheet.template() {
+        return Some(t.clone());
+    }
+    let mut probe = sheet.clone();
+    probe.template = None;
+    let sheet = &probe;
+    let b = border(sheet);
+    let marks = TemplateBorder {
+        left: b.min.x,
+        margin: b.min.y,
+        marks: true,
+    };
+    let (border, name) = match sheet.title_block {
+        TitleBlock::Modern => return None,
+        TitleBlock::None => (None, "Blank"),
+        TitleBlock::Border => (Some(marks), "Border only"),
+        TitleBlock::Iso => (Some(marks), "ISO 7200"),
+        TitleBlock::Ansi => (Some(marks), "ASME Y14.1"),
+    };
+    let mut t = TitleBlockTemplate {
+        name: name.into(),
+        border,
+        size: DVec2::ZERO,
+        items: Vec::new(),
+        revision_caps: sheet.title_block == TitleBlock::Ansi,
+    };
+    let Some(tb) = title_block_bounds(sheet) else {
+        return Some(t);
+    };
+    // As the ISO and ASME blocks are drawn (see `frame_and_spots`), relative to the block.
+    let arch = project.fields == FieldSet::Architectural;
+    let size = tb.max - tb.min;
+    t.size = size;
+    let (x0, y0, x1, y1) = (0.0, 0.0, size.x, size.y);
+    let left_w = 60.0_f64.min((x1 - x0) / 3.0);
+    let xl = x0 + left_w;
+    let row = (y1 - y0) / 4.0;
+    let items = &mut t.items;
+    items.push(TemplateItem::Rect {
+        min: DVec2::ZERO,
+        max: size,
+        pen: RULE_PEN,
+    });
+    items.push(TemplateItem::Logo {
+        min: DVec2::new(xl - 1.2 - left_w * 0.45, y1 - row + 1.0),
+        max: DVec2::new(xl - 1.2, y1 - 1.0),
+    });
+    let ansi = sheet.title_block == TitleBlock::Ansi;
+    let labels = match (ansi, arch) {
+        (true, false) => ["CONTRACTOR", "DRAWN", "CHECKED", "MATERIAL"],
+        (true, true) => ["CLIENT", "DRAWN", "CHECKED", "STATUS"],
+        (false, false) => ["Company", "Drawn by", "Checked by", "Material"],
+        (false, true) => ["Client", "Drawn by", "Checked by", "Status"],
+    };
+    let values = if arch {
+        ["{client}", "{author}", "{checked}", "{status}"]
+    } else {
+        ["{company}", "{author}", "{checked}", "{material}"]
+    };
+    let cell = |min: DVec2, max: DVec2, label: String, value: &str, size: f64| TemplateItem::Cell {
+        min,
+        max,
+        label,
+        value: value.into(),
+        size,
+    };
+    for (k, (label, value)) in labels.iter().zip(values).enumerate() {
+        let top = y1 - row * k as f64;
+        let label = if k == 1 {
+            format!("{label}  {{date}}")
+        } else {
+            (*label).to_owned()
+        };
+        items.push(cell(
+            DVec2::new(x0, top - row),
+            DVec2::new(xl, top),
+            label,
+            value,
+            VALUE_HEIGHT,
+        ));
+        if k == 1 {
+            let w = xl - x0;
+            items.push(TemplateItem::Spot {
+                field: "date".into(),
+                min: DVec2::new(x0 + w * 0.5, top - row),
+                max: DVec2::new(xl, top),
+                at: DVec2::new(x0 + w * 0.5, top - 1.2 - LABEL_HEIGHT),
+                height: LABEL_HEIGHT,
+            });
+        }
+    }
+    let split = y0 + row * 1.6;
+    items.push(cell(
+        DVec2::new(xl, split),
+        DVec2::new(x1, y1),
+        if ansi { "TITLE" } else { "Title" }.into(),
+        "{title}",
+        TITLE_HEIGHT,
+    ));
+    let w = x1 - xl;
+    let cols: Vec<(&str, &str, f64)> = match (ansi, arch) {
+        (true, true) => vec![
+            ("PROJECT NO", "{project_number}", 0.2),
+            ("DWG NO", "{number}", 0.35),
+            ("REV", "{rev}", 0.12),
+            ("SCALE", "{scale}", 0.16),
+            ("SHEET", "{sheet}", 0.17),
+        ],
+        (false, true) => vec![
+            ("Project no.", "{project_number}", 0.2),
+            ("Drawing number", "{number}", 0.27),
+            ("Rev", "{rev}", 0.13),
+            ("Scale", "{scale}", 0.2),
+            ("Sheet", "{sheet}", 0.2),
+        ],
+        (true, false) => vec![
+            ("SIZE", "{size}", 0.12),
+            ("DWG NO", "{number}", 0.43),
+            ("REV", "{rev}", 0.12),
+            ("SCALE", "{scale}", 0.16),
+            ("SHEET", "{sheet}", 0.17),
+        ],
+        (false, false) => vec![
+            ("Drawing number", "{number}", 0.47),
+            ("Rev", "{rev}", 0.13),
+            ("Scale", "{scale}", 0.2),
+            ("Sheet", "{sheet}", 0.2),
+        ],
+    };
+    let mut x = xl;
+    for (label, value, frac) in cols {
+        let next = x + w * frac;
+        items.push(cell(
+            DVec2::new(x, y0),
+            DVec2::new(next, split),
+            label.into(),
+            value,
+            VALUE_HEIGHT,
+        ));
+        x = next;
+    }
+    Some(t)
 }
 
 // --- The modern sheet -----------------------------------------------------------------------
@@ -1153,9 +1546,14 @@ fn revision_table(sheet: &Sheet, d: &mut Drawing, spots: &mut Vec<FieldSpot>) {
     let widths = [12.0, 70.0, 24.0, 14.0];
     let total: f64 = widths.iter().sum();
     let x0 = b.max.x - total.min(b.max.x - b.min.x);
-    let header = match sheet.title_block {
-        TitleBlock::Ansi => ["REV", "DESCRIPTION", "DATE", "BY"],
-        _ => ["Rev", "Description", "Date", "By"],
+    let caps = match sheet.template() {
+        Some(t) => t.revision_caps,
+        None => sheet.title_block == TitleBlock::Ansi,
+    };
+    let header = if caps {
+        ["REV", "DESCRIPTION", "DATE", "BY"]
+    } else {
+        ["Rev", "Description", "Date", "By"]
     };
     let text = Pen::new(TEXT_PEN);
     blank(
@@ -1365,5 +1763,178 @@ mod tests {
             );
             assert!(t.iter().any(|x| x == "NORTHLIGHT WORKS"));
         }
+    }
+
+    /// `text` with every decimal number cut to 6 places, so drawings that differ only by
+    /// rounding (a place moved into a block and back) compare equal.
+    fn rounded(text: &str) -> String {
+        let mut out = String::new();
+        let mut num = String::new();
+        let flush = |num: &mut String, out: &mut String| {
+            if num.contains('.') {
+                match num.parse::<f64>() {
+                    Ok(v) => {
+                        let v = format!("{v:.6}");
+                        out.push_str(if v == "-0.000000" { "0.000000" } else { &v });
+                    }
+                    Err(_) => out.push_str(num),
+                }
+            } else {
+                out.push_str(num);
+            }
+            num.clear();
+        };
+        for c in text.chars() {
+            let starts = c == '-' && num.is_empty();
+            if c.is_ascii_digit() || c == '.' || starts || (c == 'e' && !num.is_empty()) {
+                num.push(c);
+            } else {
+                flush(&mut num, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut num, &mut out);
+        out
+    }
+
+    fn drawn(sheet: &Sheet, project: &Project, logo: Option<&crate::logo::Logo>) -> String {
+        let mut d = Drawing::new(sheet.size());
+        let mut spots = Vec::new();
+        frame_and_spots(sheet, project, "1:2", (2, 3), logo, &mut d, &mut spots);
+        rounded(&format!("{:?}\n{spots:?}", d.items))
+    }
+
+    #[test]
+    fn a_built_in_title_block_as_a_template_draws_the_same() {
+        use std::sync::Arc;
+        let logo = crate::logo::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 20"><rect width="60" height="20"/></svg>"#,
+        )
+        .unwrap();
+        let mut checked = 0;
+        for block in [
+            TitleBlock::Iso,
+            TitleBlock::Ansi,
+            TitleBlock::Border,
+            TitleBlock::None,
+        ] {
+            for paper in [drift_core::PaperSize::A3, drift_core::PaperSize::AnsiB] {
+                for fields in FieldSet::ALL {
+                    for portrait in [false, true] {
+                        let mut sheet = Sheet::new("Plate");
+                        sheet.title_block = block;
+                        sheet.paper = paper;
+                        sheet.portrait = portrait;
+                        sheet.fields.number = "DR-001".into();
+                        sheet.fields.author = "CP".into();
+                        sheet.fields.date = "2026-12-19".into();
+                        sheet.revisions.push(Revision {
+                            rev: "B".into(),
+                            date: "2026-12-19".into(),
+                            description: "Issued".into(),
+                            by: "CP".into(),
+                        });
+                        let project = Project {
+                            name: "Mill".into(),
+                            number: "P-7".into(),
+                            client: "Ada".into(),
+                            fields,
+                            ..Project::default()
+                        };
+                        let t = builtin_template(&sheet, &project).unwrap();
+                        let mut as_template = sheet.clone();
+                        as_template.set_template(Some(Arc::new(t)));
+                        assert!(as_template.template().is_some());
+                        for logo in [None, Some(&logo)] {
+                            assert_eq!(
+                                drawn(&as_template, &project, logo),
+                                drawn(&sheet, &project, logo),
+                                "{block:?} on {paper:?}, {fields:?}, portrait {portrait}"
+                            );
+                        }
+                        assert_eq!(border(&as_template), border(&sheet));
+                        assert_eq!(view_area(&as_template), view_area(&sheet));
+                        assert_eq!(title_block_bounds(&as_template), title_block_bounds(&sheet));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 32);
+        // The modern strip stretches across the sheet: no fixed block to give.
+        assert!(builtin_template(&Sheet::new("M"), &Project::default()).is_none());
+    }
+
+    #[test]
+    fn a_template_fills_its_tokens_and_sets_its_fields() {
+        use drift_core::{TemplateBorder, TemplateItem};
+        use std::sync::Arc;
+        let t = TitleBlockTemplate {
+            name: "Studio".into(),
+            border: Some(TemplateBorder {
+                left: 15.0,
+                margin: 8.0,
+                marks: false,
+            }),
+            size: DVec2::new(120.0, 30.0),
+            items: vec![
+                TemplateItem::Text {
+                    at: DVec2::new(5.0, 20.0),
+                    height: 4.0,
+                    align: TextAlign::Left,
+                    bold: true,
+                    text: "{title}".into(),
+                },
+                TemplateItem::Text {
+                    at: DVec2::new(115.0, 5.0),
+                    height: 2.5,
+                    align: TextAlign::Right,
+                    bold: false,
+                    text: "Sheet {sheet}, {job}".into(),
+                },
+                TemplateItem::Cell {
+                    min: DVec2::new(60.0, 10.0),
+                    max: DVec2::new(120.0, 30.0),
+                    label: "Drawing no.".into(),
+                    value: "{number}".into(),
+                    size: 3.0,
+                },
+            ],
+            revision_caps: false,
+        };
+        let mut sheet = Sheet::new("Plate");
+        sheet.fields.number = "DR-9".into();
+        sheet.set_template(Some(Arc::new(t)));
+        assert_eq!(sheet.title_block, TitleBlock::Border);
+        let mut d = Drawing::new(sheet.size());
+        let mut spots = Vec::new();
+        frame_and_spots(
+            &sheet,
+            &Project::default(),
+            "1:1",
+            (2, 4),
+            None,
+            &mut d,
+            &mut spots,
+        );
+        let t = texts(&d);
+        for want in ["Plate", "Sheet 2 / 4, {job}", "Drawing no.", "DR-9"] {
+            assert!(t.iter().any(|x| x == want), "{want} in {t:?}");
+        }
+        let fields: Vec<SheetField> = spots.iter().map(|s| s.field).collect();
+        assert_eq!(fields, [SheetField::Title, SheetField::Number]);
+        // The block sits in the corner of the template's own border.
+        let b = border(&sheet);
+        assert_eq!((b.min, b.max), (DVec2::new(15.0, 8.0), sheet.size() - 8.0));
+        let tb = title_block_bounds(&sheet).unwrap();
+        assert_eq!(
+            (tb.min, tb.max),
+            (DVec2::new(292.0, 8.0), DVec2::new(412.0, 38.0))
+        );
+        assert_eq!(view_area(&sheet).min.y, 38.0);
+        // An older Drift that changed the built-in title block let the template go.
+        sheet.title_block = TitleBlock::Iso;
+        assert!(sheet.template().is_none());
+        assert!(title_block_bounds(&sheet).unwrap().max.y < 50.0);
     }
 }

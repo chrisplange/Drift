@@ -370,6 +370,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             drift_core::MarkStyle::Solid
         };
         assert_eq!(doc.draft_style().mark, mark, "{}", at("mark style"));
+        // (50.3) The sheet drawn with a title block template (#445); before, the modern strip.
+        let sheet = doc.sheets().next().unwrap().1;
+        if (version, addition) >= (50, 3) {
+            assert_eq!(
+                sheet.template().map(|t| t.name.as_str()),
+                Some("Fixture block"),
+                "{}",
+                at("title block template")
+            );
+            assert_eq!(sheet.template().unwrap().items.len(), 3);
+        } else {
+            assert!(sheet.template.is_none(), "{}", at("title block template"));
+        }
         assert_eq!(doc.sheets().count(), SHEETS, "{}", at("sheets"));
         // (49.1) A boxed detail view called out from the plan, on the same sheet.
         let has_detail = (version, addition) >= (49, 1);
@@ -1276,7 +1289,65 @@ fn fixture_drawing() -> Document {
         })
         .unwrap();
     }
+    // (50.3, last again) The sheet drawn with a title block template of its own (#445).
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet.set_template(Some(std::sync::Arc::new(fixture_template())));
+    doc.set_sheet(id, sheet);
     doc
+}
+
+/// A small title block template (50.3): a box, the title in it and a cell for the number.
+fn fixture_template() -> drift_core::TitleBlockTemplate {
+    use drift_core::{TemplateBorder, TemplateItem, TextAlign};
+    drift_core::TitleBlockTemplate {
+        name: "Fixture block".into(),
+        border: Some(TemplateBorder {
+            left: 15.0,
+            margin: 10.0,
+            marks: false,
+        }),
+        size: DVec2::new(120.0, 30.0),
+        items: vec![
+            TemplateItem::Rect {
+                min: DVec2::ZERO,
+                max: DVec2::new(120.0, 30.0),
+                pen: 0.35,
+            },
+            TemplateItem::Text {
+                at: DVec2::new(4.0, 20.0),
+                height: 5.0,
+                align: TextAlign::Left,
+                bold: true,
+                text: "{title}".into(),
+            },
+            TemplateItem::Cell {
+                min: DVec2::new(60.0, 0.0),
+                max: DVec2::new(120.0, 12.0),
+                label: "Drawing number".into(),
+                value: "{number}".into(),
+                size: 3.0,
+            },
+        ],
+        revision_caps: false,
+    }
+}
+
+/// 50.3: a template whose fallback an older build changed (rule 3: that build chose another
+/// title block) is let go, and the sheet keeps the title block chosen.
+#[test]
+fn a_template_an_older_build_replaced_is_let_go() {
+    let text = save(&fixture_drawing(), &fixture_meta());
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["sheets"][0]["title_block"], "none");
+    assert_eq!(json["sheets"][0]["template"]["name"], "Fixture block");
+    let (doc, _) = drift_io::load(&json.to_string()).unwrap();
+    assert!(doc.sheets().next().unwrap().1.template().is_some());
+    json["sheets"][0]["title_block"] = "iso".into();
+    let (doc, _) = drift_io::load(&json.to_string()).unwrap();
+    let sheet = doc.sheets().next().unwrap().1;
+    assert_eq!(sheet.title_block, drift_core::TitleBlock::Iso);
+    assert!(sheet.template.is_none());
+    assert!(!save(&doc, &fixture_meta()).contains("Fixture block"));
 }
 
 /// A counter top 600 by 400 filled with paper, and a stool's round seat under it, filled

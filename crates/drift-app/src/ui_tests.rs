@@ -4418,6 +4418,94 @@ fn the_model_exports_as_svg_and_pdf_from_the_file_menu() {
 }
 
 #[test]
+fn a_title_block_template_is_loaded_kept_for_new_sheets_and_undone() {
+    let Some(mut h) = harness() else { return };
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Open example").click();
+    h.run();
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.get_by_label("New sheet").click();
+    h.run();
+    h.state_mut().show_newest_sheet();
+    h.run();
+    h.run();
+    let id = h.state().current_sheet().expect("a sheet");
+    // A template made from the ISO block, renamed and with a line of its own.
+    let mut iso = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    iso.title_block = drift_core::TitleBlock::Iso;
+    let project = h.state().drawing.editor.doc.project().clone();
+    let mut t = drift_draft::sheet::builtin_template(&iso, &project).unwrap();
+    t.name = "Northlight".into();
+    t.items.push(drift_core::TemplateItem::Text {
+        at: drift_core::DVec2::new(2.0, 40.0),
+        height: 3.0,
+        align: drift_core::TextAlign::Left,
+        bold: true,
+        text: "NORTHLIGHT {project_number} {phase}".into(),
+    });
+    let text = drift_io::title_blocks::save_title_block(&t, None);
+    // A file that isn't one is refused, and nothing changes.
+    assert!(h.state_mut().load_title_block("{}").is_err());
+    let said = h.state_mut().load_title_block(&text).unwrap();
+    assert!(
+        said.contains("Northlight") && said.contains("{phase}"),
+        "{said}"
+    );
+    h.run();
+    h.run();
+    let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    assert_eq!(
+        sheet.template().map(|t| t.name.as_str()),
+        Some("Northlight")
+    );
+    // The menu shows it by name, with the row to load, save and spread it.
+    assert!(h.query_by_value("Northlight").is_some());
+    assert!(h.query_by_label("Load…").is_some());
+    save_png("drift_ui_title_block_template.png", &mut h);
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let svg = h.state_mut().svg_text(&painter);
+    assert!(
+        svg.contains("NORTHLIGHT"),
+        "the template's own text is drawn"
+    );
+    // New sheets start with it.
+    assert_eq!(
+        h.state()
+            .new_drawing
+            .title_block
+            .as_deref()
+            .map(|t| t.name.as_str()),
+        Some("Northlight")
+    );
+    let other = h.state_mut().add_sheet();
+    let new = h.state().drawing.editor.doc.sheet(other).unwrap().clone();
+    assert_eq!(new.template().map(|t| t.name.as_str()), Some("Northlight"));
+    // Picking a built-in block lets the template go.
+    h.state_mut().show_sheet(Some(id));
+    h.run();
+    h.run();
+    h.get_by_value("Northlight").click();
+    h.run();
+    h.get_by_label("ASME Y14.1").click();
+    h.run();
+    h.run();
+    let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    assert_eq!(sheet.title_block, drift_core::TitleBlock::Ansi);
+    assert!(sheet.template.is_none());
+    // Undo brings it back; one more undo takes off the new sheet, another the template.
+    h.state_mut().step_history(true);
+    let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    assert!(sheet.template().is_some());
+    h.state_mut().step_history(true);
+    h.state_mut().step_history(true);
+    let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    assert!(sheet.template.is_none());
+    assert_eq!(sheet.title_block, drift_core::TitleBlock::Modern);
+}
+
+#[test]
 fn a_sheets_title_block_can_be_border_only_or_none() {
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();

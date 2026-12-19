@@ -34,6 +34,7 @@ pub mod shared;
 pub mod sheet_annotations;
 pub mod sheets;
 pub mod texts;
+pub mod title_template;
 pub mod tolerance;
 pub mod underlays;
 pub mod units;
@@ -73,6 +74,7 @@ pub use sheets::{
     SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
+pub use title_template::{TemplateBorder, TemplateItem, TitleBlockTemplate};
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};
 pub use units::{Kind, LengthFormat, Quantity, TextSizeUnit, Units};
 pub use walls::{

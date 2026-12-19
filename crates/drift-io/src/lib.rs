@@ -87,6 +87,7 @@ mod style;
 pub mod svg;
 pub mod svg_import;
 mod texts;
+pub mod title_blocks;
 mod underlays;
 pub mod vector;
 mod walls;

@@ -54,6 +54,12 @@ through 2.0.4 open each other's drawings.
 - **Align and Space evenly** work on picked sheet dimensions, and a dragged label snaps level
   with a parallel one (Ctrl places it freely).
 
+## Moves
+
+- **Moves follow a line passed over** is now a preference (**Preferences → Editing → Move**),
+  off by default. Off, a line you rest on still lights up as a guide, but X and Y stay global
+  (or follow the coordinate base). On, X goes along the line as in 2.0.1.
+
 ## Views
 
 - **Add view no longer puts the new view on a sheet.** Drag its crop in the model as before;
@@ -76,11 +82,14 @@ through 2.0.4 open each other's drawings.
 
 - **Typing one end of a slot's radius** moves the slot by about the change. Before, typing a
   new radius on one rounded end of an unequal slot could slide the whole slot about 100 mm.
+- **Sheet logos** no longer grow spikes or break at sharp corners, whatever the zoom.
+- **Dimension lines** stop inside a closed arrowhead instead of poking out past its tip, on the
+  canvas, on sheets and in PDFs.
 - **Ctrl+Shift+C** runs Copy as PNG; before, it copied the selection as drawing data.
 - **Fix on a sliding point.** A Fix on a point that slides along a fixed line is no longer
   refused as already implied.
 
-<!-- PRs: #753 #759 (fixes #750, part of #531) #760 (fixes #688, #690) #764 (#513) #765 #767 #768 #769 #772 -->
+<!-- PRs: #753 #759 (fixes #750, part of #531) #760 (fixes #688, #690) #764 (#513) #765 #767 #768 #769 #772 #776 (fixes #427) #778 (part of #774) -->
 
 # What's new in Beta 2.0.2
 

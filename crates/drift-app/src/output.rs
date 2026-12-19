@@ -1675,7 +1675,7 @@ pub fn paint_drawing(
                 crate::overlay::dashed_from(p, &pts, stroke, dashes[0], dashes[1], phase);
             } else {
                 round(&pts, corners);
-                p.add(egui::Shape::line(pts, stroke));
+                stroke_path(p, &pts, false, stroke);
             }
         };
         // Chords within a tenth of a pixel of the curve.
@@ -1902,13 +1902,80 @@ pub(crate) fn smooth_edges(p: &egui::Painter, rings: Vec<(Vec<Pos2>, bool)>, col
             && bounds.width().max(bounds.height()) >= pixel
             && bounds.intersects(clip)
         {
-            p.add(if closed {
-                egui::Shape::closed_line(ring, stroke)
-            } else {
-                egui::Shape::line(ring, stroke)
-            });
+            stroke_path(p, &ring, closed, stroke);
         }
     }
+}
+
+/// Stroke `points` (a ring when `closed`) with egui, split where egui's joins go wrong
+/// (#427). egui mitres every corner of a ring however sharp, the mitre growing without end
+/// as the corner closes up, and cuts a sharp corner of an open line off with a notch; and two
+/// points that zooming out has brought within a hair of each other give a corner pointing
+/// any way at all. So near-duplicate points are dropped, and the path is drawn as runs that
+/// meet at its sharp corners (turning more than a right angle), each run ending square
+/// there: only the gentle corners inside a run are joined. (A stroke wide enough to show
+/// it gets a dot at its corners from the caller, as before.)
+pub(crate) fn stroke_path(p: &egui::Painter, points: &[Pos2], closed: bool, stroke: egui::Stroke) {
+    for (run, closed) in join_safe_runs(points, closed) {
+        p.add(if closed {
+            egui::Shape::closed_line(run, stroke)
+        } else {
+            egui::Shape::line(run, stroke)
+        });
+    }
+}
+
+/// `points` (a ring when `closed`) as the runs [`stroke_path`] draws: each a path and
+/// whether it is still a whole ring (one with no sharp corner).
+pub(crate) fn join_safe_runs(points: &[Pos2], closed: bool) -> Vec<(Vec<Pos2>, bool)> {
+    // Points closer than this (screen points) are one.
+    const SAME: f32 = 0.01;
+    let mut pts: Vec<Pos2> = Vec::with_capacity(points.len());
+    for q in points {
+        if pts.last().is_none_or(|l| l.distance(*q) > SAME) {
+            pts.push(*q);
+        }
+    }
+    if closed {
+        while pts.len() > 1 && pts[0].distance(pts[pts.len() - 1]) <= SAME {
+            pts.pop();
+        }
+    }
+    let n = pts.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let sharp = |i: usize| -> bool {
+        let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        (b - a).dot(c - b) < 0.0
+    };
+    if !closed {
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for i in 1..n - 1 {
+            if sharp(i) {
+                runs.push((pts[start..=i].to_vec(), false));
+                start = i;
+            }
+        }
+        runs.push((pts[start..].to_vec(), false));
+        return runs;
+    }
+    if n < 3 {
+        return vec![(pts, false)];
+    }
+    let corners: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
+    let Some(&first) = corners.first() else {
+        return vec![(pts, true)];
+    };
+    // Open runs from each sharp corner to the next, round the ring.
+    let mut runs = Vec::with_capacity(corners.len());
+    for (k, &from) in corners.iter().enumerate() {
+        let to = corners.get(k + 1).copied().unwrap_or(first + n);
+        let run: Vec<Pos2> = (from..=to).map(|i| pts[i % n]).collect();
+        runs.push((run, false));
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -1916,6 +1983,93 @@ mod tests {
     use drift_core::{Appearance, Document, Fill, Layer, SheetColours, SketchText, View, Viewport};
 
     use super::*;
+
+    #[test]
+    fn strokes_split_at_sharp_corners_and_drop_near_duplicate_points() {
+        let p = |x: f32, y: f32| Pos2::new(x, y);
+        // A square ring: right-angle corners, which egui joins well, stay one ring.
+        let square = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)];
+        assert_eq!(join_safe_runs(&square, true), vec![(square.to_vec(), true)]);
+        // A thin spike (a logo's sharp mitred corner, #427): the ring becomes open runs
+        // meeting at its sharp corners (the spike's tip, and its base, which turns just
+        // past a right angle), so egui mitres none of them.
+        let spike = [p(0.0, 0.0), p(100.0, 1.0), p(0.0, 2.0)];
+        let runs = join_safe_runs(&spike, true);
+        assert!(runs.iter().all(|(_, closed)| !closed));
+        assert_eq!(
+            runs,
+            vec![
+                (vec![p(0.0, 0.0), p(100.0, 1.0)], false),
+                (vec![p(100.0, 1.0), p(0.0, 2.0)], false),
+                (vec![p(0.0, 2.0), p(0.0, 0.0)], false),
+            ]
+        );
+        // An open line turning back on itself is two runs, meeting at the turn.
+        let hairpin = [p(0.0, 0.0), p(10.0, 0.0), p(0.0, 0.5)];
+        assert_eq!(
+            join_safe_runs(&hairpin, false),
+            vec![
+                (vec![p(0.0, 0.0), p(10.0, 0.0)], false),
+                (vec![p(10.0, 0.0), p(0.0, 0.5)], false),
+            ]
+        );
+        // Zoomed out, points a hair apart are one point, not a corner pointing anywhere;
+        // nor is a ring's last point back on its first.
+        let crowded = [
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(10.001, 0.001),
+            p(10.0, 10.0),
+            p(0.0, 10.0),
+            p(0.0, 0.0),
+        ];
+        assert_eq!(
+            join_safe_runs(&crowded, true),
+            vec![(square.to_vec(), true)]
+        );
+        // A path all in one spot has nothing to stroke.
+        assert!(join_safe_runs(&[p(1.0, 1.0), p(1.0, 1.0)], false).is_empty());
+    }
+
+    /// How far past `ring`'s bounds egui's mesh for `shapes` reaches (points).
+    fn overreach(shapes: Vec<egui::Shape>, ring: &[Pos2]) -> f32 {
+        use egui::epaint::{Mesh, TessellationOptions, Tessellator};
+        let mut t = Tessellator::new(1.0, TessellationOptions::default(), [1, 1], Vec::new());
+        let mut mesh = Mesh::default();
+        for shape in shapes {
+            t.tessellate_shape(shape, &mut mesh);
+        }
+        let bounds = egui::Rect::from_points(ring);
+        mesh.vertices
+            .iter()
+            .map(|v| (bounds.min - v.pos).max(v.pos - bounds.max).max_elem())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_sharp_logo_corner_has_no_mitre_spike() {
+        let p = |x: f32, y: f32| Pos2::new(x, y);
+        let stroke = egui::Stroke::new(1.0, Color32::BLACK);
+        // A serif-like sliver: a corner of a few degrees, as logo lettering has.
+        let ring = [p(0.0, 0.0), p(60.0, 0.5), p(0.0, 1.0)];
+        // egui's own ring mitres the tip far out past the shape (#427)...
+        let mitred = overreach(vec![egui::Shape::closed_line(ring.to_vec(), stroke)], &ring);
+        assert!(mitred > 20.0, "{mitred}");
+        // ...the split runs stay within a stroke and its feather of it.
+        let runs = join_safe_runs(&ring, true);
+        let shapes = runs
+            .into_iter()
+            .map(|(run, closed)| {
+                if closed {
+                    egui::Shape::closed_line(run, stroke)
+                } else {
+                    egui::Shape::line(run, stroke)
+                }
+            })
+            .collect();
+        let split = overreach(shapes, &ring);
+        assert!(split <= 1.5, "{split}");
+    }
 
     /// Two tables with their chairs tucked in, as the drawing's rules stack them or not.
     /// Two tables with their chairs tucked in, and the number of one's chair curves, of

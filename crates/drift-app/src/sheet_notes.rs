@@ -226,6 +226,7 @@ pub fn layout_sheet_annotation(
             port,
             measure,
             label,
+            spot,
             note,
             ..
         } => {
@@ -243,6 +244,7 @@ pub fn layout_sheet_annotation(
             let own = DimOwn {
                 style,
                 note: note.clone(),
+                spot: *spot,
             };
             let (layout, space) =
                 layout_sheet_dimension(painter, doc, paper, &view, measure, *label, &own)?;

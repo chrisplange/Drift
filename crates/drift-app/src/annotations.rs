@@ -1324,6 +1324,8 @@ pub fn dimension_style(doc: &Document, id: Option<ConstraintId>) -> DraftStyle {
 pub struct DimOwn {
     pub style: DraftStyle,
     pub note: drift_core::DimNote,
+    /// Its label dragged off its line (#780), if it was.
+    pub spot: Option<drift_core::LabelSpot>,
 }
 
 /// The full label of a dimension: value (measured, in parentheses, if driven; marked Σ if
@@ -2159,6 +2161,7 @@ fn finish_layout(
     // A label dragged off its line sits where it was put, from the line's middle.
     let spot = id
         .and_then(|id| doc.label_spot(id))
+        .or_else(|| own.and_then(|o| o.spot))
         .filter(|_| matches!(shape, DimShape::Linear { .. }));
     let text_pos = match (&shape, spot) {
         (DimShape::Linear { d, .. }, Some(spot)) => {

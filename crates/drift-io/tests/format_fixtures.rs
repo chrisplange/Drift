@@ -427,6 +427,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("sheet annotations")
         );
+        // (50.4) The sheet's dimension has its label off its line.
+        let spot = doc
+            .sheets()
+            .flat_map(|(_, s)| s.annotations.values())
+            .find_map(|a| match a {
+                drift_core::SheetAnnotation::Dimension { spot, .. } => Some(*spot),
+                _ => None,
+            })
+            .flatten();
+        let want = ((version, addition) >= (50, 4)).then_some(drift_core::LabelSpot {
+            at: DVec2::new(-6.0, -4.5),
+            leader: true,
+        });
+        assert_eq!(spot, want, "{}", at("sheet dimension's label off its line"));
         let named = doc
             .sheets()
             .flat_map(|(_, s)| s.viewports.iter())
@@ -1357,6 +1371,11 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
             port,
             measure: Constraint::HorizontalDistance { a, b, value: 0.0 },
             label: Some(DVec2::new(0.0, -8.0)),
+            // (50.4) Its label off its line (#780).
+            spot: Some(drift_core::LabelSpot {
+                at: DVec2::new(-6.0, -4.5),
+                leader: true,
+            }),
             note: DimNote {
                 suffix: "CLEAR".into(),
                 ..DimNote::default()

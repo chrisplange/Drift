@@ -33,6 +33,8 @@ pub struct Outbox {
     pub pending_sheet_note_edit: Option<drift_core::SheetAnnotationId>,
     /// A sheet annotation just made by a tool, for the UI to pick.
     pub new_sheet_annotation: Option<drift_core::SheetAnnotationId>,
+    /// A row of a sheet's dimensions just finished (#782), for the UI to pick together.
+    pub sheet_row: Option<(drift_core::SheetId, Vec<drift_core::SheetAnnotationId>)>,
     /// A view just drawn with the View tool, for the UI to pick.
     pub new_view: Option<drift_core::ViewId>,
     /// The tool in hand is done (Base point has its one pick, Align was ended): the app goes

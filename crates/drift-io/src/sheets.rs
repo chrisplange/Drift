@@ -310,6 +310,13 @@ enum SheetAnnotationRecord {
         /// where a new dimension's does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<[f64; 2]>,
+        /// A linear one's label dragged off its line (#780): paper mm from the middle of
+        /// its dimension line, along it and across it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label_at: Option<[f64; 2]>,
+        /// `false` when a label off its line has no leader back to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label_leader: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prefix: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +367,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             port,
             measure,
             label,
+            spot,
             note,
             look: own,
         } => {
@@ -377,6 +385,8 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                     curve: r.curve,
                 },
                 label: label.map(|l| l.to_array()),
+                label_at: spot.map(|s| s.at.to_array()),
+                label_leader: spot.and_then(|s| (!s.leader).then_some(false)),
                 prefix: some(&note.prefix),
                 suffix: some(&note.suffix),
                 tol: crate::drafting::tolerance_record(&note.tolerance),
@@ -456,6 +466,8 @@ fn parse_sheet_annotation(
             port: p,
             measure,
             label,
+            label_at,
+            label_leader,
             prefix,
             suffix,
             tol,
@@ -490,6 +502,14 @@ fn parse_sheet_annotation(
                 port: port(&p)?,
                 measure: c,
                 label: label.map(|l| finite(&id, l)).transpose()?,
+                // A spot that isn't a number is read as none: the label goes on its line.
+                spot: label_at
+                    .map(DVec2::from)
+                    .filter(|a| a.is_finite())
+                    .map(|at| drift_core::LabelSpot {
+                        at,
+                        leader: label_leader.unwrap_or(true),
+                    }),
                 note: crate::drafting::dim_note(prefix, suffix, tol, below, text)
                     .unwrap_or_default(),
                 look: look(&id, style)?,

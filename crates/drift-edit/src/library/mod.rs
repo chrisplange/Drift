@@ -222,6 +222,19 @@ pub fn all() -> &'static [Entry] {
     })
 }
 
+/// The blocks of each dining table that takes chairs at its ends, by [`end_index`]. The one
+/// with none is in the library; the others are what a copy of it becomes when its end chairs
+/// are ticked, and aren't listed.
+pub fn end_chairs() -> &'static [[Block; 4]] {
+    static TABLES: OnceLock<Vec<[Block; 4]>> = OnceLock::new();
+    TABLES.get_or_init(furniture::end_chairs)
+}
+
+/// Which of a table's [`end_chairs`] blocks has a chair at its left and right `ends`.
+pub fn end_index(ends: [bool; 2]) -> usize {
+    usize::from(ends[0]) + 2 * usize::from(ends[1])
+}
+
 /// The library entry of a name ("Family – Type").
 pub fn entry(name: &str) -> Option<&'static Entry> {
     all().iter().find(|e| e.name == name)

@@ -6,7 +6,10 @@
 //! and a copy takes any width, depth or length. A copy's values move and size curves; they
 //! don't add or remove any, so a family whose sizes differ in what is drawn (a sofa's
 //! seats, a table's chairs, a bed's pillows and nightstands) is one block for each count.
+//! A table's end chairs are ticked on a copy, which goes from one such block to another
+//! ([`end_chairs`]).
 
+use drift_core::Block;
 use drift_core::blocks::AS_DRAWN;
 
 use super::par::{self, Lin, Par, Value, pt, value};
@@ -314,9 +317,10 @@ fn task_chair_entry() -> Entry {
 }
 
 /// A rectangular dining table Width × Depth, centred, with `per_side` chairs along each
-/// long side and one at each end if `ends`, each tucked Overhang under the top, which hides
-/// what is beneath it.
-fn dining_table(per_side: usize, ends: bool) -> Par {
+/// long side and one at each of its left and right `ends` asked for, each tucked Overhang
+/// under the top, which hides what is beneath it. (The end chairs are drawn last, the left
+/// one first: see [`end_chairs`].)
+fn dining_table(per_side: usize, ends: [bool; 2]) -> Par {
     let (width, depth, overhang) = (value(0), value(1), value(2));
     let mut s = Par::new();
     s.rect(-width / 2.0, -depth / 2.0, width / 2.0, depth / 2.0);
@@ -330,8 +334,10 @@ fn dining_table(per_side: usize, ends: bool) -> Par {
         s.place_under(&chair, pt(x, depth / 2.0 + out), 0.0);
         s.place_under(&chair, pt(x, -depth / 2.0 - out), 180.0);
     }
-    if ends {
+    if ends[0] {
         s.place_under(&chair, pt(-width / 2.0 - out, 0.0), 90.0);
+    }
+    if ends[1] {
         s.place_under(&chair, pt(width / 2.0 + out, 0.0), -90.0);
     }
     s
@@ -483,20 +489,7 @@ pub(super) fn family(
     names: &[&'static str],
     sizes: Vec<Size>,
 ) {
-    let values: Vec<Value> = names
-        .iter()
-        .zip(&sizes[0].values)
-        .map(|(name, drawn)| Value {
-            name,
-            drawn: *drawn,
-        })
-        .collect();
-    let types: Vec<(String, Vec<f64>)> = sizes
-        .iter()
-        .filter(|s| !s.type_name.is_empty())
-        .map(|s| (s.type_name.clone(), s.values.clone()))
-        .collect();
-    let master = par::master(block.to_owned(), par, &values, &types);
+    let master = family_block(block, par, names, &sizes);
     // (A family with metric sizes: each of its sizes is for metric or for US drawings.)
     let both = sizes.iter().any(|s| s.metric);
     for size in sizes {
@@ -515,6 +508,82 @@ pub(super) fn family(
             both.then_some(size.metric),
         ));
     }
+}
+
+/// The parametric block called `block`: `names` its values and `sizes` its types (the first
+/// is the block as drawn).
+fn family_block(block: &str, par: &Par, names: &[&'static str], sizes: &[Size]) -> Block {
+    let values: Vec<Value> = names
+        .iter()
+        .zip(&sizes[0].values)
+        .map(|(name, drawn)| Value {
+            name,
+            drawn: *drawn,
+        })
+        .collect();
+    let types: Vec<(String, Vec<f64>)> = sizes
+        .iter()
+        .filter(|s| !s.type_name.is_empty())
+        .map(|s| (s.type_name.clone(), s.values.clone()))
+        .collect();
+    par::master(block.to_owned(), par, &values, &types)
+}
+
+/// A restaurant table that comes with chairs along its long sides only: its block's name
+/// after the family's, its seats, its chairs a side, and its sizes.
+type LongTable = (&'static str, usize, usize, &'static [(f64, f64)]);
+const LONG_TABLES: [LongTable; 4] = [
+    ("2 Top", 2, 1, &[(24.0, 30.0), (30.0, 30.0)]),
+    ("4 Top", 4, 2, &[(48.0, 30.0), (60.0, 30.0)]),
+    ("6 Top", 6, 3, &[(72.0, 30.0)]),
+    ("8 Top", 8, 4, &[(96.0, 30.0)]),
+];
+const TABLE_VALUES: [&str; 3] = ["Width", "Depth", "Overhang"];
+
+/// A restaurant table's sizes, its chairs flush with the edge.
+fn table_sizes(seats: usize, sizes: &[(f64, f64)]) -> Vec<Size> {
+    sizes
+        .iter()
+        .map(|&(w, d)| {
+            let by = format!("{} × {}", inches(w), inches(d));
+            Size::new(format!("{seats} Seats {by}"), by, &[w, d, 0.0], (w, d))
+        })
+        .collect()
+}
+
+/// The blocks of each table that takes chairs at its ends: with none (the library's own),
+/// one at the left, one at the right, and both (by [`end_index`](super::end_index)). A curve
+/// has the same lasting id in all four, so a dimension on one stays on it when a copy goes
+/// from one to another.
+pub(super) fn end_chairs() -> Vec<[Block; 4]> {
+    let chair = table_chair().items(&[]).len() as u32;
+    LONG_TABLES
+        .iter()
+        .map(|&(block, seats, per_side, sizes)| {
+            [
+                ([false, false], ""),
+                ([true, false], ", Left End"),
+                ([false, true], ", Right End"),
+                ([true, true], ", Both Ends"),
+            ]
+            .map(|(ends, suffix)| {
+                let mut b = family_block(
+                    &format!("Dining Table – {block}{suffix}"),
+                    &dining_table(per_side, ends),
+                    &TABLE_VALUES,
+                    &table_sizes(seats, sizes),
+                );
+                if ends == [false, true] {
+                    // (The right chair's ids come after the left one's, which isn't here.)
+                    let n = b.items.len() as u32;
+                    b.curve_ids = (0..n)
+                        .map(|k| if k < n - chair { k } else { k + chair })
+                        .collect();
+                }
+                b
+            })
+        })
+        .collect()
 }
 
 pub fn entries() -> Vec<Entry> {
@@ -642,37 +711,24 @@ pub fn entries() -> Vec<Entry> {
         vec![Size::new("Desk", inches(24.0), &[24.0], (20.0, 22.0))],
     );
     // Restaurant tables, in US sizes: 30″ deep, the squares and rounds their own.
-    for (block, seats, per_side, ends, sizes) in [
-        ("2 Top", 2, 1, false, &[(24.0, 30.0), (30.0, 30.0)][..]),
-        ("4 Top", 4, 2, false, &[(48.0, 30.0), (60.0, 30.0)][..]),
-        (
-            "Square 4 Top",
-            4,
-            1,
-            true,
-            &[(36.0, 36.0), (42.0, 42.0)][..],
-        ),
-        ("6 Top", 6, 3, false, &[(72.0, 30.0)][..]),
-        ("8 Top", 8, 4, false, &[(96.0, 30.0)][..]),
+    let square: LongTable = ("Square 4 Top", 4, 1, &[(36.0, 36.0), (42.0, 42.0)]);
+    let [two, four, six, eight] = LONG_TABLES;
+    for (table, ends) in [
+        (two, false),
+        (four, false),
+        (square, true),
+        (six, false),
+        (eight, false),
     ] {
+        let (block, seats, per_side, sizes) = table;
         family(
             &mut v,
             c,
             "Dining Table",
             &format!("Dining Table – {block}"),
-            &dining_table(per_side, ends),
-            &["Width", "Depth", "Overhang"],
-            sizes
-                .iter()
-                .map(|&(w, d)| {
-                    Size::new(
-                        format!("{seats} Seats {}", by(w, d)),
-                        by(w, d),
-                        &[w, d, 0.0],
-                        (w, d),
-                    )
-                })
-                .collect(),
+            &dining_table(per_side, [ends; 2]),
+            &TABLE_VALUES,
+            table_sizes(seats, sizes),
         );
     }
     for (seats, diameters) in [

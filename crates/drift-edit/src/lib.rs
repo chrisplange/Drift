@@ -22,6 +22,7 @@ pub mod build;
 pub mod checker;
 pub mod clipboard;
 pub mod curves;
+pub mod distribute;
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -258,6 +258,24 @@ lining up with. Esc lets go of it, and Esc again leaves the tool.
 With things already picked, and a line picked last, **Flush** and **Parallel** after **Once** on
 the quick bar do the same in one click: the last one stays.
 
+## Space things evenly with Distribute
+
+Pick three or more objects: curves, closed shapes, groups, block copies, texts or walls. Then
+choose **Distribute** on the quick bar, in the right-click menu or in the **Object** menu:
+
+| Choose | To |
+|---|---|
+| **Horizontal centers**, **Vertical centers** | Space the objects' centers evenly between the outermost two. |
+| **Horizontal gaps**, **Vertical gaps** | Make the gaps between the objects equal, between the outermost two. A wall is measured to its faces. |
+| **Set gap…** | Type the gap. The leftmost or topmost object stays, and the others follow it. A negative gap overlaps them. |
+
+It is one undo step, and adds no relation. Curves that are joined, or that a relation or
+dimension keeps from sliding apart in that direction, move as one object. One side of a closed
+shape stands for the whole shape.
+
+If one of the objects can't get to its place, because a relation holds it or its layer is
+locked, nothing moves and Drift says why.
+
 ## Scale with the transform handles
 
 Pick two or more curves, one closed curve (a circle, an ellipse or a closed pen curve), or a picked area with

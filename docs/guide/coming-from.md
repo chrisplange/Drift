@@ -79,7 +79,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Stroke weight and colour | The top bar's **Stroke** colour, weight and line type; **Fill** colour. A filled shape is one object in the **Inspector**, with a **Stroke** (or none) and a **Fill**. |
 | Arrange (bring to front, send backward) | **Object → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
 | Artboards | Sheets, at real paper sizes and true scale. |
-| Align and distribute | Not yet. Use relations (horizontal, vertical, symmetric, equal) instead; they keep things aligned as you edit. |
+| Align and distribute | **Align** (Shift+A) puts edges flush or parallel, and **Object → Distribute** spaces three or more objects evenly, by centers, by equal gaps or by a set gap. Relations (horizontal, vertical, symmetric, equal) keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |
 | Smart guides | Smart guides: rest on a point to mark it, then line up with it. |
 | Space to pan | Middle drag, or two fingers on a trackpad. |

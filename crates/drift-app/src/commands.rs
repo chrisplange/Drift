@@ -121,6 +121,8 @@ pub(crate) enum Command {
     CoordinateBase,
     /// The picked area fill's corners that touch but aren't one point, joined (#202).
     JoinCorners,
+    /// The picked closed shapes added, subtracted, intersected or divided (#754).
+    Combine(drift_edit::combine::Op),
     /// The picked points made one, at the active point or at their centre.
     Weld(drift_edit::weld::WeldAt),
     /// The picked shape's fill picked on its own, as a double-click inside it does (#223).
@@ -376,6 +378,9 @@ pub(crate) enum When {
     JoinableCorners,
     /// One straight line or block copy picked, or one set as the coordinate base.
     CoordinateBase,
+    /// Two or more closed shapes picked. (Or things that can't be combined with them: it says
+    /// why when it is run.)
+    ClosedShapes,
     /// Two or more points picked, the one to weld to picked last.
     WeldToActive,
     /// Two or more points picked.
@@ -448,6 +453,7 @@ impl When {
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
             When::CoordinateBase => app.base_to_set().is_some() || app.base_axes().is_some(),
+            When::ClosedShapes => app.can_combine() != Err(drift_edit::combine::NoCombine::Few),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
             When::FilledShape => app.drawing.editor.picked_shape_fill().is_some(),
@@ -485,6 +491,7 @@ impl When {
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
             When::CoordinateBase => "Pick one straight line or block copy",
+            When::ClosedShapes => "Pick two or more closed shapes",
             When::WeldToActive => "Pick two or more points, the one to weld to last",
             When::WeldPoints => "Pick two or more points",
             When::FilledShape => "Pick a shape that has a fill",
@@ -2030,6 +2037,49 @@ fn table() -> Vec<Spec> {
             .keys(const { &[plain(Key::F)] })
             .aliases(&["FILLET", "F"]),
         tool("modify.chamfer", C::Modify, ToolKind::Chamfer).aliases(&["CHAMFER", "CHA"]),
+        Spec::new(
+            "modify.union",
+            C::Modify,
+            K::Combine(drift_edit::combine::Op::Add),
+            "Add shapes",
+            "Make the picked closed shapes one, on the bottom shape's layer and with its look",
+        )
+        .menu("Add")
+        .when(When::ClosedShapes)
+        .aliases(&["UNION", "UNI"])
+        .words("combine unite merge boolean pathfinder region"),
+        Spec::new(
+            "modify.subtract",
+            C::Modify,
+            K::Combine(drift_edit::combine::Op::Subtract),
+            "Subtract shapes",
+            "Cut the picked closed shapes out of the bottom one (the one drawn beneath)",
+        )
+        .menu("Subtract")
+        .when(When::ClosedShapes)
+        .aliases(&["SUBTRACT", "SU"])
+        .words("combine cut minus difference boolean pathfinder region hole"),
+        Spec::new(
+            "modify.intersect",
+            C::Modify,
+            K::Combine(drift_edit::combine::Op::Intersect),
+            "Intersect shapes",
+            "Keep only what is in every picked closed shape",
+        )
+        .menu("Intersect")
+        .when(When::ClosedShapes)
+        .aliases(&["INTERSECT", "IN"])
+        .words("combine common overlap boolean pathfinder region"),
+        Spec::new(
+            "modify.divide",
+            C::Modify,
+            K::Combine(drift_edit::combine::Op::Divide),
+            "Divide shapes",
+            "Part the picked closed shapes where their outlines cross: each part is a shape",
+        )
+        .menu("Divide")
+        .when(When::ClosedShapes)
+        .words("combine split parts boolean pathfinder region"),
         Spec::new(
             "modify.join_corners",
             C::Modify,

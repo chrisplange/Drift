@@ -310,6 +310,32 @@ These work on lines, arcs, circles, ellipses and pen curves. With **Auto relatio
 the pieces stay related (a split line's parts stay collinear; trimmed ends stay on the
 cutting curve).
 
+## Combine shapes
+
+With two or more closed shapes picked, the quick bar under them has four **Combine** buttons;
+the same commands are in **Modify → Combine** and the command palette (UNION, SUBTRACT and
+INTERSECT find them too):
+
+- **Add** makes the shapes one.
+- **Subtract** cuts the others out of the bottom one, the one drawn beneath. To cut the other
+  way, send the shape to keep to the back first (**Arrange → Send to back**).
+- **Intersect** keeps only what is in all of them.
+- **Divide** parts them wherever their outlines cross; each part is a closed shape of its own.
+
+A closed shape is a rectangle, a circle, an ellipse, a closed run of lines, arcs or pen curves,
+or a closed area of the sketch (picked by its fill, or by a click inside it). The result is
+ordinary curves on the bottom shape's layer, with its look and its fill: arcs stay arcs, and
+pen curves stay pen curves. Each command is one undo step.
+
+A side the result keeps whole keeps its relations and dimensions. Those on curves that were cut
+or removed go, and the status bar says how many.
+
+A result with a hole is a group, so a click picks the outline and the hole together, and the two
+count as one shape when you combine them with something else. Ungroup it to work on them apart.
+
+Block copies, walls and offsets can't be combined, as their curves follow something else.
+Explode the copy or the wall, or detach the offset, first.
+
 ## Fillet and chamfer
 
 1. Draw a rectangle (R and two clicks).

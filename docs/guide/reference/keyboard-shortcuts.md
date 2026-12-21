@@ -127,7 +127,7 @@ With no key (use the Build menu or the command palette): **Walls from curves**, 
 | 1 | **Weld to active point** | Make the picked points one point, where the point picked last is: the curves ending at the others now end there |
 | Shift+1 | **Weld at centre** | Make the picked points one point, at the middle of where they are |
 
-With no key (use the Modify menu or the command palette): **Linear array**, **Circular array**, **Detach offset**, **Split**, **Join corners**.
+With no key (use the Modify menu or the command palette): **Linear array**, **Circular array**, **Detach offset**, **Split**, **Add shapes**, **Subtract shapes**, **Intersect shapes**, **Divide shapes**, **Join corners**.
 
 ## Annotate
 

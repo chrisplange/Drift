@@ -40,6 +40,7 @@ What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, door
 | MOVE, ROTATE with base point | G and R with the selection, B to pick the base point or pivot; type values. Or drag the selection and type a distance: it moves that far towards the pointer. |
 | COPY | Shift+D, or Ctrl+C / Ctrl+V. |
 | PEDIT join / OVERKILL | **Inspect → Check sketch…** joins gaps; the status bar finds overlapping curves. |
+| REGION with UNION / SUBTRACT / INTERSECT | Pick the closed shapes, then **Modify → Combine** or the quick bar (UNION, SUBTRACT and INTERSECT in the command palette). No region is made: the result is plain curves. |
 | DWG | **File → Import…** reads DWG (the AutoCAD 2000 to 2018 formats) as DXF is read; **File → Open…** opens one as a new drawing. **File → Export → DWG / DXF…** writes DWG or DXF for AutoCAD 2018 and later (or DXF R12). |
 
 What's different: geometry in Drift can carry constraints. With **Auto relations** on, a

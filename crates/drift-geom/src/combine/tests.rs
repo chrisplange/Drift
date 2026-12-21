@@ -1,0 +1,700 @@
+use proptest::prelude::*;
+
+use super::*;
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+fn polygon(p: &[DVec2]) -> Vec<Shape> {
+    (0..p.len())
+        .map(|i| Shape::Line {
+            a: p[i],
+            b: p[(i + 1) % p.len()],
+        })
+        .collect()
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<Shape> {
+    polygon(&[v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)])
+}
+
+fn circle(x: f64, y: f64, radius: f64) -> Vec<Shape> {
+    vec![Shape::Circle {
+        center: v(x, y),
+        radius,
+    }]
+}
+
+fn ellipse(center: DVec2, major: DVec2, minor: f64) -> Vec<Shape> {
+    vec![Shape::Ellipse {
+        center,
+        major,
+        minor,
+        start: 0.0,
+        sweep: TAU,
+    }]
+}
+
+/// A round blob of four Béziers, drawn to `r` along x and y and pulled about by `k`.
+fn blob(at: DVec2, r: f64, k: [f64; 4]) -> Vec<Shape> {
+    let p = [v(r, 0.0), v(0.0, r), v(-r, 0.0), v(0.0, -r)];
+    (0..4)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % 4]);
+            Shape::Bezier {
+                p: [
+                    at + a,
+                    at + a + a.perp() * k[i],
+                    at + b - b.perp() * k[(i + 1) % 4],
+                    at + b,
+                ],
+            }
+        })
+        .collect()
+}
+
+/// Every piece runs between its points, end to end round each ring, no ring meets itself,
+/// none is a sliver, and the areas say what their curves enclose.
+fn check(c: &Combined) {
+    let size = c
+        .points
+        .iter()
+        .fold(1.0f64, |m, p| m.max(p.abs().max_element()));
+    let near = 1e-7 * size;
+    for a in &c.areas {
+        for (ring, sign) in
+            std::iter::once((&a.outer, 1.0)).chain(a.holes.iter().map(|h| (h, -1.0)))
+        {
+            let n = ring.pieces.len();
+            assert!(n > 0);
+            let mut seen = std::collections::HashSet::new();
+            for (i, p) in ring.pieces.iter().enumerate() {
+                assert_eq!(p.to, ring.pieces[(i + 1) % n].from, "{ring:?}");
+                assert!(seen.insert(p.from), "a ring meets itself: {ring:?}");
+                let end = end_of(&p.shape);
+                let (s, e) = (p.shape.point_at(0.0), p.shape.point_at(end));
+                let (s, e) = if p.reversed { (e, s) } else { (s, e) };
+                if p.shape.is_closed() {
+                    // (A whole circle: its point is anywhere on it.)
+                    assert!(p.from == p.to && n == 1);
+                    assert!(distance(&p.shape, c.points[p.from]) <= near);
+                } else {
+                    assert!(p.from != p.to || p.whole, "{p:?}");
+                    assert!(s.distance(c.points[p.from]) <= near, "{p:?}");
+                    assert!(e.distance(c.points[p.to]) <= near, "{p:?}");
+                }
+                assert!(p.shape.length() > 0.0);
+            }
+            assert!(ring.area > 0.0);
+            // Its area, from chords.
+            let mut poly = Vec::new();
+            for p in &ring.pieces {
+                let mut pts = p.shape.flatten(1e-5 * size.min(100.0));
+                if p.reversed {
+                    pts.reverse();
+                }
+                pts.pop();
+                poly.extend(pts);
+            }
+            let signed = drift_core::polygon::area(&poly) * sign;
+            assert!(
+                (signed - ring.area).abs() <= 1e-3 * size * size.min(100.0),
+                "{signed} {}",
+                ring.area
+            );
+        }
+        let holes: f64 = a.holes.iter().map(|h| h.area).sum();
+        assert!((a.outer.area - holes - a.area).abs() <= 1e-9 * size * size);
+        // (Not of a strip finer than the polygons this tells by.)
+        let round: f64 = a.outer.pieces.iter().map(|p| p.shape.length()).sum();
+        if a.area > 1e-2 * round {
+            assert!(within(a, a.inside), "{:?} isn't inside", a.inside);
+        }
+    }
+}
+
+fn within(a: &Area, p: DVec2) -> bool {
+    let inside = |r: &Ring| {
+        let mut poly = Vec::new();
+        for q in &r.pieces {
+            let mut pts = q.shape.flatten(1e-4);
+            if q.reversed {
+                pts.reverse();
+            }
+            pts.pop();
+            poly.extend(pts);
+        }
+        drift_core::polygon::winding(&poly, p) != 0
+    };
+    inside(&a.outer) && !a.holes.iter().any(inside)
+}
+
+fn total(c: &Result<Combined, Refusal>) -> f64 {
+    c.as_ref()
+        .map_or(0.0, |c| c.areas.iter().map(|a| a.area).sum())
+}
+
+fn done(shapes: &[Vec<Shape>], op: Op) -> Combined {
+    let c = combine(shapes, op).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+    check(&c);
+    c
+}
+
+/// How many lines, arcs, circles, ellipses and Béziers, in all.
+fn kinds(c: &Combined) -> [usize; 5] {
+    let mut n = [0; 5];
+    for p in c
+        .areas
+        .iter()
+        .flat_map(|a| std::iter::once(&a.outer).chain(&a.holes))
+        .flat_map(|r| &r.pieces)
+    {
+        n[match p.shape {
+            Shape::Line { .. } => 0,
+            Shape::Arc { .. } => 1,
+            Shape::Circle { .. } => 2,
+            Shape::Ellipse { .. } => 3,
+            Shape::Bezier { .. } => 4,
+            Shape::Point(_) => panic!("a point"),
+        }] += 1;
+    }
+    n
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+#[test]
+fn a_rectangle_and_a_circle_on_its_corner() {
+    let shapes = [rect(0.0, 0.0, 40.0, 20.0), circle(40.0, 20.0, 10.0)];
+    let quarter = PI * 100.0 / 4.0;
+    let add = done(&shapes, Op::Add);
+    assert_eq!(add.areas.len(), 1);
+    assert_eq!(kinds(&add), [4, 1, 0, 0, 0]);
+    assert!(close(add.areas[0].area, 800.0 + 3.0 * quarter));
+    // The two sides the circle doesn't reach are the rectangle's own.
+    let whole = add.areas[0].outer.pieces.iter().filter(|p| p.whole).count();
+    assert_eq!(whole, 2);
+    let cut = done(&shapes, Op::Subtract);
+    assert_eq!(kinds(&cut), [4, 1, 0, 0, 0]);
+    assert!(close(cut.areas[0].area, 800.0 - quarter));
+    let both = done(&shapes, Op::Intersect);
+    assert_eq!(kinds(&both), [2, 1, 0, 0, 0]);
+    assert!(close(both.areas[0].area, quarter));
+    let parts = done(&shapes, Op::Divide);
+    assert_eq!(parts.areas.len(), 3);
+    assert!(close(
+        parts.areas.iter().map(|a| a.area).sum(),
+        800.0 + 3.0 * quarter
+    ));
+    // The arcs are of the circle itself.
+    for p in &add.areas[0].outer.pieces {
+        if let Shape::Arc { center, radius, .. } = p.shape {
+            assert_eq!((center, radius), (v(40.0, 20.0), 10.0));
+            assert_eq!((p.source, p.whole), (Some((1, 0)), false));
+        }
+    }
+}
+
+#[test]
+fn a_circle_across_a_side_makes_two_pieces_or_one() {
+    // A bar right across: subtracting parts the rectangle in two.
+    let shapes = [rect(0.0, 0.0, 40.0, 20.0), rect(15.0, -5.0, 10.0, 30.0)];
+    let cut = done(&shapes, Op::Subtract);
+    assert_eq!(cut.areas.len(), 2);
+    assert_eq!(kinds(&cut), [8, 0, 0, 0, 0]);
+    assert_eq!(done(&shapes, Op::Add).areas[0].outer.pieces.len(), 12);
+    assert_eq!(done(&shapes, Op::Divide).areas.len(), 5);
+}
+
+#[test]
+fn one_inside_another() {
+    let shapes = [rect(0.0, 0.0, 40.0, 20.0), circle(20.0, 10.0, 5.0)];
+    let add = done(&shapes, Op::Add);
+    assert_eq!(kinds(&add), [4, 0, 0, 0, 0]);
+    let cut = done(&shapes, Op::Subtract);
+    assert_eq!((cut.areas.len(), cut.areas[0].holes.len()), (1, 1));
+    assert_eq!(kinds(&cut), [4, 0, 1, 0, 0]);
+    assert!(close(cut.areas[0].area, 800.0 - PI * 25.0));
+    assert_eq!(kinds(&done(&shapes, Op::Intersect)), [0, 0, 1, 0, 0]);
+    let parts = done(&shapes, Op::Divide);
+    assert_eq!(parts.areas.len(), 2);
+    // The other way round there is nothing left.
+    let [r, c] = shapes;
+    assert_eq!(combine(&[c, r], Op::Subtract), Err(Refusal::Empty));
+}
+
+#[test]
+fn shapes_with_holes() {
+    let mut ring = rect(0.0, 0.0, 40.0, 40.0);
+    ring.extend(circle(20.0, 20.0, 10.0));
+    let bar = rect(18.0, -10.0, 4.0, 60.0);
+    let shapes = [ring.clone(), bar];
+    let area = 1600.0 - PI * 100.0;
+    let both = done(&shapes, Op::Intersect);
+    assert_eq!(both.areas.len(), 2, "the bar above and below the hole");
+    let cut = done(&shapes, Op::Subtract);
+    assert_eq!(cut.areas.len(), 2);
+    assert!(cut.areas.iter().all(|a| a.holes.is_empty()));
+    assert!(close(total(&Ok(cut)) + total(&Ok(both)), area));
+    let add = done(&shapes, Op::Add);
+    assert_eq!((add.areas.len(), add.areas[0].holes.len()), (1, 2));
+    // A disc that just fills the hole: no hole, and no line where it was.
+    let filled = done(&[ring.clone(), circle(20.0, 20.0, 10.0)], Op::Add);
+    assert_eq!(kinds(&filled), [4, 0, 0, 0, 0]);
+    assert_eq!(
+        combine(&[ring.clone(), circle(20.0, 20.0, 5.0)], Op::Intersect),
+        Err(Refusal::Apart),
+        "a disc in the hole touches nothing"
+    );
+    let inside = done(
+        &[ring, circle(20.0, 20.0, 5.0), rect(-5.0, 0.0, 10.0, 5.0)],
+        Op::Add,
+    );
+    assert_eq!(inside.areas.len(), 2, "an island in the hole");
+}
+
+#[test]
+fn shared_edges_run_on_as_one() {
+    // Side by side, the same height: one rectangle.
+    let shapes = [rect(0.0, 0.0, 10.0, 10.0), rect(10.0, 0.0, 10.0, 10.0)];
+    let add = done(&shapes, Op::Add);
+    assert_eq!(kinds(&add), [4, 0, 0, 0, 0]);
+    assert_eq!(combine(&shapes, Op::Subtract), Err(Refusal::Apart));
+    assert_eq!(combine(&shapes, Op::Intersect), Err(Refusal::Apart));
+    assert_eq!(combine(&shapes, Op::Divide), Err(Refusal::Apart));
+    // Partly along each other, and overlapping along two sides.
+    let step = done(
+        &[rect(0.0, 0.0, 10.0, 10.0), rect(10.0, 4.0, 5.0, 20.0)],
+        Op::Add,
+    );
+    assert_eq!(kinds(&step), [8, 0, 0, 0, 0]);
+    let inset = [rect(0.0, 0.0, 10.0, 10.0), rect(0.0, 0.0, 4.0, 6.0)];
+    assert_eq!(kinds(&done(&inset, Op::Subtract)), [6, 0, 0, 0, 0]);
+    assert_eq!(kinds(&done(&inset, Op::Intersect)), [4, 0, 0, 0, 0]);
+    assert_eq!(kinds(&done(&inset, Op::Add)), [4, 0, 0, 0, 0]);
+    // Halves of one disc: a circle again.
+    let half = |start: f64| {
+        let arc = Shape::Arc {
+            center: v(3.0, 4.0),
+            radius: 5.0,
+            start,
+            sweep: PI,
+        };
+        vec![
+            arc,
+            Shape::Line {
+                a: arc.point_at(PI),
+                b: arc.point_at(0.0),
+            },
+        ]
+    };
+    let disc = done(&[half(0.0), half(PI)], Op::Add);
+    assert_eq!(kinds(&disc), [0, 0, 1, 0, 0]);
+}
+
+#[test]
+fn a_corner_drawn_on_a_straight_side_stays() {
+    // The bottom's lower side is two lines: they stay two.
+    let p = [
+        v(0.0, 0.0),
+        v(5.0, 0.0),
+        v(10.0, 0.0),
+        v(10.0, 10.0),
+        v(0.0, 10.0),
+    ];
+    let add = done(&[polygon(&p), rect(8.0, 5.0, 10.0, 2.0)], Op::Add);
+    assert_eq!(kinds(&add), [9, 0, 0, 0, 0]);
+}
+
+#[test]
+fn touching_shapes() {
+    // At a corner: nothing to add.
+    let corner = [rect(0.0, 0.0, 10.0, 10.0), rect(10.0, 10.0, 5.0, 5.0)];
+    for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
+        assert_eq!(combine(&corner, op), Err(Refusal::Apart), "{op:?}");
+    }
+    // A circle outside, touching a side.
+    let side = [rect(0.0, 0.0, 10.0, 10.0), circle(15.0, 5.0, 5.0)];
+    assert_eq!(combine(&side, Op::Add), Err(Refusal::Apart));
+    // The circle inscribed in a square: its corners are left, four areas.
+    let inscribed = [rect(0.0, 0.0, 10.0, 10.0), circle(5.0, 5.0, 5.0)];
+    let corners = done(&inscribed, Op::Subtract);
+    assert_eq!(corners.areas.len(), 4);
+    assert_eq!(kinds(&corners), [8, 4, 0, 0, 0]);
+    assert!(close(total(&Ok(corners)), 100.0 - 25.0 * PI));
+    assert_eq!(kinds(&done(&inscribed, Op::Intersect)), [0, 0, 1, 0, 0]);
+    assert_eq!(kinds(&done(&inscribed, Op::Add)), [4, 0, 0, 0, 0]);
+    // A circle touching one side from inside: one hole that touches the outline.
+    let one = done(
+        &[rect(0.0, 0.0, 20.0, 10.0), circle(5.0, 4.0, 4.0)],
+        Op::Subtract,
+    );
+    assert_eq!((one.areas.len(), one.areas[0].holes.len()), (1, 1));
+    assert_eq!(kinds(&one), [4, 0, 1, 0, 0]);
+    // Circles touching inside each other.
+    let moon = done(
+        &[circle(0.0, 0.0, 10.0), circle(4.0, 0.0, 6.0)],
+        Op::Subtract,
+    );
+    assert_eq!(kinds(&moon), [0, 0, 2, 0, 0]);
+}
+
+#[test]
+fn identical_shapes() {
+    let blob = blob(v(3.0, 2.0), 10.0, [0.5, 0.6, 0.4, 0.7]);
+    for shape in [
+        rect(0.0, 0.0, 10.0, 5.0),
+        circle(1.0, 2.0, 3.0),
+        ellipse(v(1.0, 2.0), v(6.0, 2.0), 3.0),
+        blob,
+    ] {
+        let two = [shape.clone(), shape.clone()];
+        for op in [Op::Add, Op::Intersect, Op::Divide] {
+            let c = done(&two, op);
+            assert_eq!(c.areas.len(), 1);
+            let ring = &c.areas[0].outer;
+            assert_eq!(ring.pieces.len(), shape.len());
+            assert!(ring.pieces.iter().all(|p| p.whole && p.operand == 0));
+        }
+        assert_eq!(combine(&two, Op::Subtract), Err(Refusal::Empty));
+    }
+}
+
+#[test]
+fn apart_and_open() {
+    let far = [rect(0.0, 0.0, 10.0, 10.0), rect(30.0, 0.0, 10.0, 10.0)];
+    for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
+        assert_eq!(combine(&far, op), Err(Refusal::Apart), "{op:?}");
+    }
+    let mut open = rect(5.0, 5.0, 10.0, 10.0);
+    open.pop();
+    assert_eq!(
+        combine(&[rect(0.0, 0.0, 10.0, 10.0), open], Op::Add),
+        Err(Refusal::Open(1))
+    );
+    let bad = circle(f64::NAN, 0.0, 1.0);
+    assert_eq!(
+        combine(&[bad, circle(0.0, 0.0, 1.0)], Op::Add),
+        Err(Refusal::Unclear)
+    );
+}
+
+#[test]
+fn ellipses_and_pen_curves_stay_what_they_are() {
+    let shapes = [
+        rect(0.0, 0.0, 40.0, 20.0),
+        ellipse(v(40.0, 10.0), v(8.0, 0.0), 5.0),
+    ];
+    let half = PI * 40.0 / 2.0;
+    let add = done(&shapes, Op::Add);
+    assert_eq!(kinds(&add), [5, 0, 0, 1, 0]);
+    assert!((add.areas[0].area - 800.0 - half).abs() < 1e-6);
+    let b = blob(v(40.0, 10.0), 6.0, [0.55; 4]);
+    let shapes = [rect(0.0, 0.0, 40.0, 20.0), b.clone()];
+    let cut = done(&shapes, Op::Subtract);
+    // Cut where its own joints are, on the side: two whole Béziers.
+    assert_eq!(kinds(&cut), [5, 0, 0, 0, 2]);
+    assert!(cut.areas[0].outer.pieces.iter().filter(|p| p.whole).count() >= 5);
+    let shapes = [b, blob(v(43.0, 12.0), 6.0, [0.4, 0.7, 0.5, 0.6])];
+    let [a, b, c, d] = [Op::Add, Op::Subtract, Op::Intersect, Op::Divide].map(|op| {
+        let c = done(&shapes, op);
+        assert_eq!(kinds(&c)[..4], [0; 4]);
+        total(&Ok(c))
+    });
+    assert!((a - d).abs() < 1e-5 && b + c < a);
+}
+
+#[test]
+fn an_ellipse_inscribed_in_a_rectangle() {
+    let shapes = [
+        rect(0.0, 0.0, 40.0, 20.0),
+        ellipse(v(20.0, 10.0), v(20.0, 0.0), 10.0),
+    ];
+    let cut = done(&shapes, Op::Subtract);
+    assert_eq!(cut.areas.len(), 4);
+    assert!((total(&Ok(cut)) - (800.0 - PI * 200.0)).abs() < 1e-5);
+}
+
+#[test]
+fn a_pen_curve_that_crosses_itself() {
+    // A single curve with a loop, closed by a line: its loop and what is under it.
+    let p = [v(0.0, 0.0), v(30.0, 30.0), v(-20.0, 30.0), v(10.0, 0.0)];
+    assert!(self_crossing(&p).is_some());
+    let shape = vec![Shape::Bezier { p }, Shape::Line { a: p[3], b: p[0] }];
+    let c = done(&[shape, rect(-50.0, -50.0, 100.0, 100.0)], Op::Intersect);
+    assert_eq!(c.areas.len(), 2);
+}
+
+#[test]
+fn far_out_tiny_and_huge() {
+    for (at, size) in [
+        (v(0.0, 0.0), 1.0),
+        (v(1.0e6, -3.0e6), 1.0),
+        (v(0.0, 0.0), 1.0e-4),
+        (v(0.0, 0.0), 1.0e7),
+        (v(5.0e7, 2.0e7), 1.0e5),
+    ] {
+        let r = rect(at.x, at.y, 40.0 * size, 20.0 * size);
+        let c = circle(at.x + 40.0 * size, at.y + 20.0 * size, 10.0 * size);
+        let shapes = [r, c];
+        let quarter = PI * 25.0;
+        for (op, want, n) in [
+            (Op::Add, 800.0 + 3.0 * quarter, [4, 1, 0, 0, 0]),
+            (Op::Subtract, 800.0 - quarter, [4, 1, 0, 0, 0]),
+            (Op::Intersect, quarter, [2, 1, 0, 0, 0]),
+        ] {
+            let c = combine(&shapes, op).unwrap_or_else(|e| panic!("{op:?} at {at}: {e:?}"));
+            let ring = &c.areas[0].outer;
+            assert_eq!(kinds(&c), n, "{op:?} at {at}, size {size}");
+            assert!(
+                (ring.area / (size * size) - want).abs() < 1e-3,
+                "{op:?} at {at}, size {size}: {}",
+                ring.area / (size * size)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_corner_a_hair_past_a_circle() {
+    let at = 20.000_000_03;
+    let square = polygon(&[
+        v(at + 5.0, -10.0),
+        v(at, -5.0),
+        v(at - 5.0, -10.0),
+        v(at, -15.0),
+    ]);
+    let both = done(&[square, circle(15.0, -10.0, 10.0)], Op::Intersect);
+    assert!((both.areas[0].area - 50.0).abs() < 1e-5);
+}
+
+#[test]
+fn which_outlines_keep_clear() {
+    let r = rect(0.0, 0.0, 40.0, 20.0);
+    assert!(clear_of_each_other(&[
+        r.clone(),
+        circle(10.0, 10.0, 5.0),
+        circle(30.0, 10.0, 5.0)
+    ]));
+    assert!(clear_of_each_other(&[r.clone(), circle(60.0, 10.0, 5.0)]));
+    assert!(clear_of_each_other(&[r.clone(), circle(10.0, 10.0, 10.0)]));
+    assert!(!clear_of_each_other(&[r.clone(), circle(40.0, 10.0, 5.0)]));
+    assert!(!clear_of_each_other(&[r.clone(), rect(0.0, 0.0, 5.0, 5.0)]));
+}
+
+/// Outlines of many sides (a traced pen drawing): every crossing found, none twice.
+#[test]
+fn many_sides() {
+    let wave = |at: DVec2, n: usize| {
+        let p: Vec<DVec2> = (0..n)
+            .map(|k| {
+                let turn = TAU * k as f64 / n as f64;
+                at + DVec2::from_angle(turn) * (100.0 + 10.0 * (20.0 * turn).sin())
+            })
+            .collect();
+        polygon(&p)
+    };
+    let shapes = [wave(v(0.0, 0.0), 600), wave(v(40.0, 7.0), 500)];
+    let [add, cut, both] = [Op::Add, Op::Subtract, Op::Intersect].map(|op| done(&shapes, op));
+    let back = done(&[shapes[1].clone(), shapes[0].clone()], Op::Subtract);
+    let [add, cut, both, back] = [add, cut, both, back].map(|c| total(&Ok(c)));
+    assert!((add - cut - both - back).abs() < 1e-6 * add);
+}
+
+/// A shape: on a coarse grid, so sides and corners often fall together, or anywhere.
+fn any_shape() -> impl Strategy<Value = Vec<Shape>> {
+    let on_grid = (-4i32..5, -4i32..5, 1i32..6, 1i32..6);
+    let free = (-20.0..20.0f64, -20.0..20.0f64, 2.0..20.0f64, 2.0..20.0f64);
+    prop_oneof![
+        on_grid.clone().prop_map(|(x, y, w, h)| {
+            let [x, y, w, h] = [x, y, w, h].map(|n| f64::from(n) * 5.0);
+            rect(x, y, w, h)
+        }),
+        on_grid.clone().prop_map(|(x, y, r, _)| {
+            let [x, y, r] = [x, y, r].map(|n| f64::from(n) * 5.0);
+            circle(x, y, r)
+        }),
+        // A square stood on its corner.
+        on_grid.prop_map(|(x, y, r, _)| {
+            let [x, y, r] = [x, y, r].map(|n| f64::from(n) * 5.0);
+            polygon(&[v(x + r, y), v(x, y + r), v(x - r, y), v(x, y - r)])
+        }),
+        free.clone().prop_map(|(x, y, w, h)| rect(x, y, w, h)),
+        free.clone().prop_map(|(x, y, r, _)| circle(x, y, r)),
+        (free.clone(), 0.0..3.0f64).prop_map(|((x, y, a, b), turn)| ellipse(
+            v(x, y),
+            DVec2::from_angle(turn) * a,
+            b
+        )),
+        (free, prop::array::uniform4(0.2..0.8f64))
+            .prop_map(|((x, y, r, _), k)| { blob(v(x, y), r, k) }),
+    ]
+}
+
+/// [`any_shape`], or one off its place by about the tolerance.
+fn nudged_shape() -> impl Strategy<Value = Vec<Shape>> {
+    let by = prop_oneof![
+        3 => Just(0.0),
+        1 => Just(1e-11),
+        1 => Just(1e-9),
+        1 => Just(3e-8),
+        1 => Just(1e-6),
+        1 => Just(1e-4),
+    ];
+    (any_shape(), by, 0.0..TAU).prop_map(|(shape, by, way)| {
+        let d = DVec2::from_angle(way) * by;
+        shape.iter().map(|s| moved(s, d)).collect()
+    })
+}
+
+fn moved(s: &Shape, d: DVec2) -> Shape {
+    match *s {
+        Shape::Line { a, b } => Shape::Line { a: a + d, b: b + d },
+        Shape::Circle { center, radius } => Shape::Circle {
+            center: center + d,
+            radius,
+        },
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => Shape::Ellipse {
+            center: center + d,
+            major,
+            minor,
+            start,
+            sweep,
+        },
+        Shape::Bezier { p } => Shape::Bezier {
+            p: p.map(|q| q + d),
+        },
+        other => other,
+    }
+}
+
+/// What two shapes make: areas add up, everything closes, and points are inside what they
+/// should be.
+fn adds_up(a: &[Shape], b: &[Shape], points: &[DVec2]) {
+    let shapes = [a.to_vec(), b.to_vec()];
+    let swapped = [b.to_vec(), a.to_vec()];
+    let run = |s: &[Vec<Shape>], op| {
+        let c = combine(s, op);
+        assert!(
+            !matches!(c, Err(Refusal::Open(_) | Refusal::Unclear)),
+            "{op:?}: {c:?}"
+        );
+        if let Ok(c) = &c {
+            check(c);
+        }
+        c
+    };
+    let alone = |s: &[Shape]| total(&combine(&[s.to_vec(), s.to_vec()], Op::Add));
+    let (area_a, area_b) = (alone(a), alone(b));
+    let [add, cut, both, parts] =
+        [Op::Add, Op::Subtract, Op::Intersect, Op::Divide].map(|op| run(&shapes, op));
+    let back = run(&swapped, Op::Subtract);
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-5 * (area_a + area_b);
+    let common = total(&both);
+    if let Ok(add) = &add {
+        let add = total(&Ok(add.clone()));
+        assert!(
+            near(add, area_a + area_b - common),
+            "{add} {area_a} {area_b} {common}"
+        );
+        if parts.is_ok() {
+            assert!(near(total(&parts), add));
+        }
+    } else {
+        assert!(near(common, 0.0));
+    }
+    if cut != Err(Refusal::Apart) {
+        assert!(
+            near(total(&cut), area_a - common),
+            "{} {area_a} {common}",
+            total(&cut)
+        );
+        assert!(near(total(&back), area_b - common));
+    }
+    // Points, against the shapes as polygons.
+    let poly = |s: &[Shape]| {
+        let mut out: Vec<DVec2> = Vec::new();
+        for c in s {
+            let mut pts = c.flatten(1e-4);
+            pts.pop();
+            out.extend(pts);
+        }
+        out
+    };
+    let (pa, pb) = (poly(a), poly(b));
+    for &p in points {
+        if a.iter().chain(b).any(|c| distance(c, p) < 1e-3) {
+            continue;
+        }
+        let (ia, ib) = (
+            drift_core::polygon::winding(&pa, p) != 0,
+            drift_core::polygon::winding(&pb, p) != 0,
+        );
+        let holds = |c: &Result<Combined, Refusal>| {
+            c.as_ref()
+                .is_ok_and(|c| c.areas.iter().any(|a| within(a, p)))
+        };
+        if add.is_ok() {
+            assert_eq!(holds(&add), ia || ib, "add at {p}");
+        }
+        if cut != Err(Refusal::Apart) {
+            assert_eq!(holds(&cut), ia && !ib, "subtract at {p}");
+        }
+        assert_eq!(holds(&both), ia && ib, "intersect at {p}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn areas_add_up(
+        a in nudged_shape(),
+        b in nudged_shape(),
+        points in prop::collection::vec((-40.0..40.0f64, -40.0..40.0f64), 12),
+    ) {
+        let points: Vec<DVec2> = points.into_iter().map(|(x, y)| v(x, y)).collect();
+        adds_up(&a, &b, &points);
+    }
+
+    /// Three shapes: each is worked with the others at once as one after another.
+    #[test]
+    fn three_at_once_as_in_turn(a in nudged_shape(), b in nudged_shape(), c in nudged_shape()) {
+        let all = [a.clone(), b.clone(), c.clone()];
+        let whole = |s: &[Shape]| total(&combine(&[s.to_vec(), s.to_vec()], Op::Add));
+        let sum = |s: &[Vec<Shape>], op| {
+            let c = combine(s, op);
+            assert!(!matches!(c, Err(Refusal::Open(_) | Refusal::Unclear)), "{c:?}");
+            if let Ok(c) = &c {
+                check(c);
+            }
+            total(&c)
+        };
+        let (ab, ac, bc) = (
+            sum(&[a.clone(), b.clone()], Op::Intersect),
+            sum(&[a.clone(), c.clone()], Op::Intersect),
+            sum(&[b.clone(), c.clone()], Op::Intersect),
+        );
+        let abc = sum(&all, Op::Intersect);
+        let area = whole(&a) + whole(&b) + whole(&c);
+        let near = |x: f64, y: f64| (x - y).abs() <= 1e-5 * area;
+        if combine(&all, Op::Add) != Err(Refusal::Apart) {
+            prop_assert!(near(sum(&all, Op::Add), area - ab - ac - bc + abc));
+        }
+        if combine(&all, Op::Subtract) != Err(Refusal::Apart) {
+            prop_assert!(near(sum(&all, Op::Subtract), whole(&a) - ab - ac + abc));
+        }
+        if combine(&all, Op::Divide) != Err(Refusal::Apart) {
+            prop_assert!(near(sum(&all, Op::Divide), area - ab - ac - bc + abc));
+        }
+    }
+}

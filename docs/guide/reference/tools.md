@@ -79,6 +79,8 @@ and **Explode walls** are in the **Build** menu; **Walls from curves** and
 | **Offset** | O | Click a curve (its connected chain is taken too), then the side; or type the distance. The result is one offset with one distance that follows its source; drag a piece or type into its dimension to change it; Detach (Inspector) makes plain curves. |
 | **Mirror** | M | Pick geometry or block copies first; then click the line to mirror it about, or click two points for a temporary axis: a click anywhere on a line uses the line, and a click off any line starts the axis (snaps apply, the second point may snap anywhere, a line's end or midpoint included, the result previews while you pick the second point, Esc cancels, and no line is left behind). About a line, the copies of curves are held symmetric; block copies are placed mirrored. |
 
+With two or more closed shapes picked, **Modify → Combine** and the quick bar have **Add**, **Subtract**, **Intersect** and **Divide**: see [Combine shapes](../tutorials/04-editing.md#combine-shapes).
+
 ## Annotate
 
 | Tool | Key | What it does |

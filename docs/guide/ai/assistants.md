@@ -168,7 +168,7 @@ value given as a plain JSON number is always millimetres.
 ## Blocks
 
 For a part that repeats (a desk, a door leaf, a fixture), the assistant draws it once and
-makes it a block, as you would with **Make block**. The `blocks` tool does four things:
+makes it a block, as you would with **Make block**. The `blocks` tool does these, among others:
 
 | `op` | What it does |
 |---|---|
@@ -176,6 +176,8 @@ makes it a block, as you would with **Make block**. The `blocks` tool does four 
 | `place` | Puts a copy of a block, named by id or by name, with its base point at a position. The copy can be turned by an angle, mirrored and scaled, and put on a layer. |
 | `explode` | Turns copies back into ordinary curves. With `to_group` each copy becomes a group named after its block, as **Explode to group** does. |
 | `from_group` | Turns a group into a block named after it, with one copy in its place, as **Make block from group** does. |
+| `save_file` | Saves a block as a `.drift`, DWG or DXF file, as **Save block as…** does. Over a file that is there, a `.drift` keeps the old one as `.bak`. |
+| `insert_file` | Brings in a `.drift`, DWG or DXF file as a block: the whole drawing, or the block in it that `name` gives. It then places copies with `place`. |
 
 `drawing_info` lists the drawing's blocks (with how many copies each has) and its groups.
 `list_entities` lists the copies: each one's block, position, angle, scale, mirror, layer
@@ -189,8 +191,8 @@ are refused until you finish.
 
 Not through the assistant yet: moving or turning a copy that is already placed (it deletes
 the copy and places it again), editing a block's curves in place (it explodes a copy,
-changes the curves and makes a new block), and renaming or deleting a block. Drift script
-has no words for blocks.
+changes the curves and makes a new block), and renaming or deleting a block. Drift
+script has its own [words for blocks](script.md#blocks).
 
 ## Drift scripts
 

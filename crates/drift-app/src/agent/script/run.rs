@@ -188,9 +188,17 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
         Stmt::Explode { copy, .. } | Stmt::Values { copy, .. } | Stmt::Type { copy, .. } => {
             out.push(copy);
         }
-        Stmt::Let { .. } | Stmt::Layer { .. } | Stmt::On(_) => {}
+        Stmt::Save { block, .. } => out.push(block),
+        Stmt::Let { .. } | Stmt::Layer { .. } | Stmt::On(_) | Stmt::Insert { .. } => {}
     }
     out
+}
+
+/// Why `chair.copy` names nothing.
+fn no_copy(copy: &Path) -> String {
+    format!(
+        "there is no {copy}: it was exploded, or the block came from a file (`place` a copy of it)"
+    )
 }
 
 /// `Width = 900 mm, Depth = 450`.
@@ -505,6 +513,16 @@ pub(super) fn meant(st: &Stmt) -> String {
             format!("draw {copy} with its block's own values again")
         }
         Stmt::Values { copy, values } => format!("draw {copy} with {}", values_text(values)),
+        Stmt::Insert { name, path, block } => match block {
+            Some(b) => format!("put the block {b} of {path} in the drawing, as {name}"),
+            None => format!("put {path} in the drawing as a block, {name}"),
+        },
+        Stmt::Save { block, path, ty } => format!(
+            "save block {block} to {path}{}, once every line has run",
+            ty.as_ref()
+                .map(|t| format!(", showing its type {t}"))
+                .unwrap_or_default()
+        ),
         Stmt::Explode { copy, to_group } => format!(
             "explode {copy} into {}",
             if *to_group {
@@ -1418,11 +1436,34 @@ impl<'s> Runner<'s> {
                     .to_owned();
                 self.define(name, ln, Obj::Copy(copy));
             }
+            Stmt::Insert { name, path, block } => {
+                let mut args = json!({ "op": "insert_file", "path": path });
+                if let Some(b) = block {
+                    args["name"] = json!(b);
+                }
+                let v = self.exec("blocks", args)?;
+                let id = v["block"]
+                    .as_str()
+                    .ok_or("the block could not be added")?
+                    .to_owned();
+                self.define(name, ln, Obj::Block { id, copy: None });
+            }
+            Stmt::Save { block, path, ty } => {
+                let id = match self.objs.get(&block.root) {
+                    Some(Obj::Block { id, .. }) => id.clone(),
+                    _ => block.root.clone(),
+                };
+                let mut args = json!({ "op": "save_file", "block": id, "path": path });
+                if let Some(ty) = ty {
+                    args["type"] = json!(ty);
+                }
+                self.exec("blocks", args)?;
+            }
             Stmt::Type { copy, ty } => {
                 let id = match (self.objs.get(&copy.root), copy.parts.as_slice()) {
                     (Some(Obj::Copy(id)), []) => id.clone(),
                     (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => {
-                        c.clone().ok_or_else(|| format!("{copy} was exploded"))?
+                        c.clone().ok_or_else(|| no_copy(copy))?
                     }
                     (Some(_), _) => return Err(format!("`{copy}` isn't a block copy")),
                     (None, _) => copy.root.clone(),
@@ -1444,7 +1485,7 @@ impl<'s> Runner<'s> {
                 let id = match (self.objs.get(&copy.root), copy.parts.as_slice()) {
                     (Some(Obj::Copy(id)), []) => id.clone(),
                     (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => {
-                        c.clone().ok_or_else(|| format!("{copy} was exploded"))?
+                        c.clone().ok_or_else(|| no_copy(copy))?
                     }
                     (Some(_), _) => return Err(format!("`{copy}` isn't a block copy")),
                     (None, _) => copy.root.clone(),
@@ -1464,11 +1505,9 @@ impl<'s> Runner<'s> {
             Stmt::Explode { copy, to_group } => {
                 let (id, name) = match (self.objs.get(&copy.root), copy.parts.as_slice()) {
                     (Some(Obj::Copy(id)), []) => (id.clone(), Some(copy.root.clone())),
-                    (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => (
-                        c.clone()
-                            .ok_or_else(|| format!("{copy} was already exploded"))?,
-                        None,
-                    ),
+                    (Some(Obj::Block { copy: c, .. }), [Part::Field(f)]) if f == "copy" => {
+                        (c.clone().ok_or_else(|| no_copy(copy))?, None)
+                    }
                     (Some(_), _) => return Err(format!("`{copy}` isn't a block copy")),
                     (None, _) => (copy.root.clone(), None),
                 };

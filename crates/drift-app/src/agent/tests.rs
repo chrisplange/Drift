@@ -2057,3 +2057,106 @@ fn a_distance_between_wall_faces_drives_the_clear_width() {
     let gap = face(&s, 1).0 - face(&s, 0).0;
     assert!((gap - 3000.0).abs() < 1e-6, "{gap}");
 }
+
+/// Blocks to files and back (#775): `blocks` save_file and insert_file.
+#[test]
+fn a_block_is_saved_to_a_file_and_inserted_from_it() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-775-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "W", "value": "600 mm" }] }),
+    );
+    let script = "rect r W x 400 at 0,0\nblock top of r";
+    ok(&mut s, "run_script", json!({ "script": script }));
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_file", "block": "top", "path": "top" }),
+    );
+    assert!(str_at(&v, &["saved"]).ends_with("top.drift"), "{v}");
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_file", "block": "top", "path": "top.dxf" }),
+    );
+    assert!(
+        str_at(&v, &["note"]).contains("only the block's shape"),
+        "{v}"
+    );
+    // Over a drawing that is there: it is kept.
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_file", "block": "top", "path": "top.drift" }),
+    );
+    assert!(str_at(&v, &["backup"]).ends_with("top.drift.bak"), "{v}");
+    for (path, why) in [
+        ("../top.drift", "outside the folder"),
+        ("top.pdf", ".drift, .dwg or .dxf"),
+    ] {
+        let e = err(
+            &mut s,
+            "blocks",
+            json!({ "op": "save_file", "block": "top", "path": path }),
+        );
+        assert!(e.contains(why), "{e}");
+    }
+    // Never over the drawing itself.
+    ok(&mut s, "save_drawing", json!({ "path": "plan.drift" }));
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "save_file", "block": "top", "path": "plan.drift" }),
+    );
+    assert!(e.contains("is open"), "{e}");
+
+    let mut other = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut other,
+        "blocks",
+        json!({ "op": "insert_file", "path": "top.drift" }),
+    );
+    assert_eq!(v["name"], "top", "{v}");
+    assert_eq!(v["parametric"], true, "{v}");
+    assert_eq!(v["variables"]["W"], "600 mm", "{v}");
+    assert_eq!(other.editor.history.undo_depth(), 1);
+    ok(
+        &mut other,
+        "blocks",
+        json!({ "op": "place", "block": v["block"], "at": [0, 0], "values": { "W": 900 } }),
+    );
+    // The drawing it came from, whole, and the block in it by name.
+    let v = ok(
+        &mut other,
+        "blocks",
+        json!({ "op": "insert_file", "path": "plan.drift" }),
+    );
+    assert_eq!(v["name"], "plan", "{v}");
+    assert_eq!(v["whole_drawing"], true, "{v}");
+    assert_eq!(v["blocks_in_it"], json!(["top"]), "{v}");
+    let v = ok(
+        &mut other,
+        "blocks",
+        json!({ "op": "insert_file", "path": "plan.drift", "name": "top" }),
+    );
+    assert_eq!(v["name"], "top", "the one it has already: {v}");
+    let e = err(
+        &mut other,
+        "blocks",
+        json!({ "op": "insert_file", "path": "plan.drift", "name": "leg" }),
+    );
+    assert!(e.contains("it has: "), "{e}");
+
+    // In a batch that fails, no file is written; in one that succeeds, it is.
+    let save = json!({ "tool": "blocks", "args": { "op": "save_file", "block": "top", "path": "late.drift" } });
+    let bad = json!({ "tool": "delete", "args": { "ids": ["e9999"] } });
+    err(&mut s, "batch", json!({ "calls": [save, bad] }));
+    assert!(!dir.join("late.drift").exists());
+    ok(&mut s, "batch", json!({ "calls": [save] }));
+    assert!(dir.join("late.drift").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

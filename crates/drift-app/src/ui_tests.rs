@@ -18,6 +18,7 @@ mod align;
 mod audit;
 /// The sheets and views workflow, step by step.
 mod audit_sheets;
+mod block_files;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.

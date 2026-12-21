@@ -23,6 +23,8 @@ pub(super) fn label(a: &Value) -> &'static str {
         Some("save_type") => "save block type",
         Some("explode") => "explode block",
         Some("from_group") => "block from group",
+        Some("save_file") => "save block to file",
+        Some("insert_file") => "insert block from file",
         _ => "blocks",
     }
 }
@@ -43,8 +45,10 @@ pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
         "save_type" => save_type(s, a),
         "explode" => explode(s, a),
         "from_group" => from_group(s, a),
+        "save_file" => super::files::save_block(s, a),
+        "insert_file" => insert_file(s, a),
         other => Err(format!(
-            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode or from_group)"
+            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode, from_group, save_file or insert_file)"
         )),
     }
 }
@@ -186,6 +190,63 @@ fn make(s: &mut Session, a: &Value) -> Res {
             })
         }
     }
+}
+
+/// Insert block from file…: a file's block put in the drawing, for `place` to place.
+fn insert_file(s: &mut Session, a: &Value) -> Res {
+    let (path, file) = super::files::read_blocks(s, a)?;
+    let names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
+    let block = match args::opt_str(a, "name")? {
+        // (The whole drawing, named after its file, comes first: a block in it that has the
+        // same name is the one asked for by name.)
+        Some(name) => file
+            .blocks
+            .iter()
+            .skip(usize::from(file.whole))
+            .chain(&file.blocks)
+            .find(|b| b.block.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "{path} has no block `{name}` (it has: {})",
+                    names.join(", ")
+                )
+            })?,
+        None => file.blocks.first().ok_or("the file has no blocks")?,
+    };
+    let whole = file.whole && std::ptr::eq(block, &file.blocks[0]);
+    let ed = &mut s.editor;
+    let (id, set) = ed.insert_file_block(block)?;
+    let b = ed.doc.block(id).ok_or("the block could not be added")?;
+    let mut v = json!({
+        "block": id.to_string(),
+        "name": b.name,
+        "curves": b.items.len(),
+        "fills": b.fills.len(),
+        "parametric": b.is_parametric(),
+        "from": path,
+    });
+    if let Some(sketch) = &b.sketch {
+        v["types"] = block_types(b);
+        v["variables"] = Value::Object(
+            sketch
+                .variables()
+                .map(|(_, v)| (v.name.clone(), json!(v.expr)))
+                .collect(),
+        );
+    }
+    if let Some(t) = b.sets.get(&set).filter(|t| t.is_type()) {
+        v["shown_type"] = json!(t.name);
+    }
+    if whole {
+        v["whole_drawing"] = json!(true);
+        if !file.left_out.is_empty() {
+            v["left_out"] = json!(file.left_out);
+        }
+        if names.len() > 1 {
+            v["blocks_in_it"] = json!(names[1..]);
+        }
+    }
+    Ok(v)
 }
 
 /// The Block tool: a copy of `block` at `at`, turned, mirrored and scaled.

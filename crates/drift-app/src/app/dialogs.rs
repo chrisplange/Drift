@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 13] = [
+const WINDOWS: [&str; 15] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -13,6 +13,8 @@ const WINDOWS: [&str; 13] = [
     "Solver benchmark",
     "output_sheets",
     "cad_export",
+    "save_block",
+    "insert_block",
     "png_export",
     "pdf_placement",
     "import_report",
@@ -89,6 +91,8 @@ impl DriftApp {
             "Solver benchmark" => self.benchmark.is_some(),
             "output_sheets" => self.drawing.output_dialog.is_some(),
             "cad_export" => self.cad_dialog,
+            "save_block" => self.save_block.is_some(),
+            "insert_block" => self.insert_block.is_some(),
             "png_export" => self.png_dialog.is_some(),
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
@@ -108,6 +112,8 @@ impl DriftApp {
             "Solver benchmark" => self.benchmark = None,
             "output_sheets" => self.drawing.output_dialog = None,
             "cad_export" => self.cad_dialog = false,
+            "save_block" => self.save_block = None,
+            "insert_block" => self.insert_block = None,
             "png_export" => self.png_dialog = None,
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
@@ -187,6 +193,8 @@ impl DriftApp {
         self.import_report_window(ctx);
         self.output_window(ctx);
         self.cad_window(ctx);
+        self.save_block_window(ctx);
+        self.insert_block_window(ctx);
         self.png_window(ctx);
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);

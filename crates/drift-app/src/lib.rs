@@ -866,6 +866,17 @@ pub struct DriftApp {
     import_new: Option<(app::import_ui::PendingImport, bool)>,
     /// What the file picker open now was opened for (a logo, a font, hatch patterns).
     picking: Option<app::document::Picking>,
+    /// What the folder picker open now was opened for.
+    picking_folder: Option<app::document::FolderFor>,
+    /// The Save block as… dialog.
+    save_block: Option<app::block_files_ui::SaveBlock>,
+    /// The format blocks were last saved in.
+    block_format: app::block_files_ui::BlockFormat,
+    /// A file whose block to place is being chosen.
+    insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// The library folders the Blocks tab lists (#775).
+    #[cfg(not(target_arch = "wasm32"))]
+    block_folders: app::block_folders::BlockFolders,
     /// Maximise the window once its first frame is drawn (see [`DriftApp::maximize_when_shown`]).
     maximize: bool,
     /// Memory in use (bytes) as of the last check, when that was, and whether the user has
@@ -1072,6 +1083,12 @@ impl DriftApp {
             open_path: None,
             import_new: None,
             picking: None,
+            picking_folder: None,
+            save_block: None,
+            block_format: Default::default(),
+            insert_block: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            block_folders: Default::default(),
             maximize: false,
             memory: (0, f64::NEG_INFINITY, false),
             soak: soak::Soak::from_env(),
@@ -1107,6 +1124,8 @@ impl DriftApp {
         }
         if let Some(storage) = cc.storage {
             app.load_motion_pref(storage);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.block_folders.load(storage);
             colour::load_prefs(storage);
         }
         theme::apply(&cc.egui_ctx);
@@ -1454,7 +1473,7 @@ impl eframe::App for DriftApp {
                     now,
                 );
             }
-            self.open_file(path);
+            self.drop_file(path);
         }
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();
@@ -1575,6 +1594,8 @@ impl eframe::App for DriftApp {
         keymap::save(storage);
         colour::save_prefs(storage);
         self.save_motion_pref(storage);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.block_folders.save(storage);
         let recent: Vec<String> = self
             .recent
             .iter()

@@ -1587,3 +1587,51 @@ fn the_blocks_tool_saves_and_sets_types() {
     let text = out.json["error"].as_str().unwrap_or_default().to_owned();
     assert!(text.contains("Huge") && text.contains("Wide"), "{text}");
 }
+
+/// `save` and `insert`: blocks to files and back (#775).
+#[test]
+fn blocks_are_saved_to_files_and_inserted() {
+    let dir = std::env::temp_dir().join(format!("drift-script-775-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    // A dry run and a script that fails write nothing.
+    let save = format!("{TABLE}save table to \"table.drift\"\n");
+    let out = s.call("run_script", &json!({ "script": save, "check": true }));
+    assert!(!out.is_error, "{}", out.json);
+    assert!(!dir.join("table.drift").exists());
+    run_err(&mut s, &format!("{save}values table.copy Nope = 3"));
+    assert!(!dir.join("table.drift").exists());
+    // A folder that isn't there: the script fails, and its changes are undone.
+    run_err(
+        &mut s,
+        &format!("{TABLE}save table to \"nowhere/table.drift\""),
+    );
+    assert_eq!(s.editor.doc.blocks().count(), 0);
+    run(&mut s, &save);
+    assert!(dir.join("table.drift").exists());
+
+    let mut other = Session::new().with_root(dir.clone());
+    let v = run(
+        &mut other,
+        "insert t from \"table.drift\"\nplace t1 t at 0,0 with W = 900 mm\nplace t2 t at 2 m,0",
+    );
+    assert_eq!(copy_size(&other, &id(&v, "t1")), (900.0, 400.0));
+    assert_eq!(copy_size(&other, &id(&v, "t2")), (600.0, 400.0));
+    let e = run_err(&mut other, "insert t from \"table.drift\"\nexplode t.copy");
+    assert!(e.to_string().contains("came from a file"), "{e}");
+    let e = run_err(&mut other, "insert t from \"table.drift\" block \"Chair\"");
+    assert!(e.to_string().contains("no block `Chair`"), "{e}");
+    for line in ["insert t from table.drift", "save table \"x.drift\""] {
+        assert!(parse_err(line).text().contains("quotes"), "{line}");
+    }
+    // Windows' paths, as they are written.
+    match stmt(r#"save b1 to "C:\Blocks\new.dwg" type "Wide""#) {
+        Stmt::Save { path, ty, .. } => {
+            assert_eq!(path, r"C:\Blocks\new.dwg");
+            assert_eq!(ty.as_deref(), Some("Wide"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -324,3 +324,50 @@ fn dragging_a_value_steps_it_by_an_inch() {
     h.run();
     assert!(overhang(&h).abs() < 1e-9, "{}", overhang(&h));
 }
+
+/// A dining table's end chairs are boxes in the Inspector: either, or both.
+#[test]
+fn a_tables_end_chairs_are_ticked_in_the_inspector() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.set_units(drift_core::Units::architectural());
+    let six = library::entry("Dining Table – 6 Seats 72\" × 30\"").expect("the table");
+    ed.place_library(six, DVec2::ZERO, 0.0, false);
+    let copy = ed.doc.instances().next().map(|(id, _)| id).unwrap();
+    ed.selected_instances = [copy].into();
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let on = |h: &Harness<'_, DriftApp>| {
+        let e = h.state().drawing.editor.end_chairs().expect("a table");
+        e.ends.map(|x| x.on)
+    };
+    assert_eq!(on(&h), [false, false]);
+    h.get_by_label("Left").click();
+    h.run();
+    h.run();
+    assert_eq!(on(&h), [true, false]);
+    h.get_by_label("Right").click();
+    h.run();
+    h.run();
+    assert_eq!(on(&h), [true, true]);
+    let app = h.state_mut();
+    app.drawing.view.fit_target = Some(app.fit_bounds());
+    h.run();
+    h.run();
+    save_png("drift_ui_end_chairs.png", &mut h);
+    h.get_by_label("Left").click();
+    h.run();
+    h.run();
+    assert_eq!(on(&h), [false, true]);
+    assert_eq!(shown_type(&h), Some(("72\" × 30\"".into(), false)));
+    // Nothing else has the row.
+    let queen = library::entry("Bed – Queen").expect("queen");
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.place_library(queen, DVec2::new(5000.0, 0.0), 0.0, false);
+    let bed = ed.doc.instances().map(|(id, _)| id).max().unwrap();
+    ed.selected_instances = [bed].into();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("End chairs").is_none());
+}

@@ -1106,6 +1106,7 @@ impl Editor {
 }
 
 mod check;
+mod end_chairs;
 mod picker;
 mod table;
 pub(crate) use check::keep_to_limits;

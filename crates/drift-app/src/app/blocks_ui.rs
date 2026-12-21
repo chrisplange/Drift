@@ -904,6 +904,41 @@ impl DriftApp {
         self.drawing.scrubbing = Some(variable);
     }
 
+    /// Whether the picked dining tables have a chair at each end, to tick: named as the ends
+    /// are on the canvas.
+    fn end_chairs_row(&mut self, ui: &mut egui::Ui) {
+        let Some(chairs) = self.drawing.editor.end_chairs() else {
+            return;
+        };
+        let mut set = None;
+        theme::row(ui, "End chairs", |ui| {
+            for (k, end) in chairs.ends.iter().enumerate() {
+                let mut on = end.on;
+                let changed = ui
+                    .add_enabled(
+                        !chairs.edited,
+                        crate::theme::Checkbox::new(&mut on, end.side.label())
+                            .indeterminate(end.mixed),
+                    )
+                    .on_hover_text("A chair at this end of the table")
+                    .on_disabled_hover_text(
+                        "This table's block has been edited: draw its end chairs in the block",
+                    )
+                    .changed();
+                if changed {
+                    // (Some with, some without: ticking gives them all one.)
+                    set = Some((k, on || end.mixed));
+                }
+            }
+        });
+        if let Some((k, on)) = set
+            && let Err(e) = self.drawing.editor.set_end_chair(k, on)
+        {
+            let now = ui.input(|i| i.time);
+            self.set_status(format!("Can't change the end chairs: {e}"), true, now);
+        }
+    }
+
     fn copy_values_section(&mut self, ui: &mut egui::Ui) {
         /// What a value's limits allow, to add to its field's hover ("" for none).
         fn limits_said(l: &drift_core::ValueLimits, say: impl Fn(f64) -> String) -> String {
@@ -923,6 +958,11 @@ impl DriftApp {
         }
         let values = self.drawing.editor.copy_values();
         if values.is_empty() {
+            // (Tables that differ in their end chairs are copies of different blocks.)
+            if self.drawing.editor.end_chairs().is_some() {
+                theme::section(ui, "Values");
+                self.end_chairs_row(ui);
+            }
             return;
         }
         let own = values.iter().any(|v| v.own || v.mixed);
@@ -1125,6 +1165,7 @@ impl DriftApp {
                 self.drawing.scrubbing = None;
             }
         }
+        self.end_chairs_row(ui);
         if let Some((variable, text)) = scrub {
             self.scrub_copy_value(variable, &text);
         }

@@ -1,0 +1,346 @@
+//! Blocks to files and back (#775).
+
+use super::*;
+use drift_core::{Constraint, Hatch, InstanceId, Kind, Layer, Rgb, SketchText};
+
+use crate::parametric::Limit;
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+fn units(metric: bool) -> Units {
+    if metric {
+        Units::metric()
+    } else {
+        Units::architectural()
+    }
+}
+
+fn editor(metric: bool) -> Editor {
+    let mut doc = Document::new();
+    doc.set_units(units(metric));
+    Editor::new(doc)
+}
+
+/// A closed rectangle, drawn as one undo step: its lines.
+fn rectangle(ed: &mut Editor, at: DVec2, w: f64, h: f64) -> Vec<EntityId> {
+    ed.doc.begin();
+    let p = [v(0.0, 0.0), v(w, 0.0), v(w, h), v(0.0, h)].map(|q| ed.doc.add_point(at + q));
+    let lines = (0..4)
+        .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+        .collect();
+    ed.commit("Rectangle");
+    lines
+}
+
+/// A drawing with a parametric block "Table": 600 × 400, its width the variable `Width` in
+/// steps of 100 up to 2000, a type "Long" of 1200, and one copy with 900 of its own.
+fn table() -> (Editor, BlockId) {
+    let mut ed = editor(true);
+    let lines = rectangle(&mut ed, v(1000.0, 1000.0), 600.0, 400.0);
+    let ends = |id: EntityId| match ed.doc.get(id).unwrap().kind {
+        drift_core::EntityKind::Line { a, b } => (a, b),
+        _ => unreachable!(),
+    };
+    let ((a, b), (c, d)) = (ends(lines[0]), ends(lines[1]));
+    ed.add_constraints(
+        "Level",
+        &[
+            Constraint::Horizontal { line: lines[0] },
+            Constraint::Vertical { line: lines[1] },
+            Constraint::Horizontal { line: lines[2] },
+            Constraint::Vertical { line: lines[3] },
+        ],
+    )
+    .unwrap();
+    let distance = |a, b, value| Constraint::Distance { a, b, value };
+    let width = ed.add_dimension(distance(a, b, 600.0), None).unwrap();
+    ed.add_dimension(distance(c, d, 400.0), None).unwrap();
+    ed.type_dimension_text(width, "Width").unwrap();
+    ed.selection = lines.into_iter().collect();
+    let copy = ed.make_block("Table").unwrap();
+    let block = ed.doc.instance(copy).unwrap().block;
+    let w = ed.copy_values()[0].variable;
+    ed.set_value_limit(block, w, Limit::Step, "100").unwrap();
+    ed.set_value_limit(block, w, Limit::Max, "2000").unwrap();
+    ed.add_type(block, "Long", &[(w, "1200".into())].into())
+        .unwrap();
+    ed.set_copy_value(w, "900").unwrap();
+    (ed, block)
+}
+
+/// `doc` as a file, read again.
+fn through_a_file(doc: &Document, name: &str) -> BlockFile {
+    let text = drift_io::save(doc, &Default::default());
+    BlockFile::read(&format!("{name}.drift"), text.as_bytes(), units(true)).unwrap()
+}
+
+fn size(ed: &Editor, copy: InstanceId) -> DVec2 {
+    let b = ed.instance_bounds(copy);
+    b.max - b.min
+}
+
+fn near(a: DVec2, b: DVec2) -> bool {
+    a.distance(b) < 1e-6
+}
+
+fn placed(ed: &mut Editor, block: BlockId, set: u32) -> InstanceId {
+    ed.place_copy(block, set, DVec2::ZERO, 0.0, false);
+    *ed.selected_instances.iter().next().unwrap()
+}
+
+/// The issue's round trip: relations, dimensions, variables, types and limits.
+#[test]
+fn a_parametric_block_goes_through_a_file_whole() {
+    for metric in [true, false] {
+        let (from, table) = table();
+        let file = through_a_file(&block_drawing(&from.doc, table, AS_DRAWN).unwrap(), "Any");
+        assert!(!file.whole);
+        assert_eq!(file.blocks.len(), 1);
+        assert_eq!(file.blocks[0].block.name, "Table", "the block's own name");
+
+        let mut ed = editor(metric);
+        let steps = ed.history.recorded();
+        let (block, set) = ed.insert_file_block(&file.blocks[0]).unwrap();
+        assert_eq!(ed.history.recorded(), steps + 1);
+        assert_eq!(set, AS_DRAWN);
+        let was = from.doc.block(table).unwrap();
+        let now = ed.doc.block(block).unwrap();
+        let (a, b) = (was.sketch.as_ref().unwrap(), now.sketch.as_ref().unwrap());
+        assert_eq!(a.constraint_count(), b.constraint_count());
+        assert_eq!(b.units(), units(metric), "plain numbers read as here");
+        assert_eq!(was.limits, now.limits);
+        let types =
+            |b: &Block| -> Vec<String> { b.types().iter().map(|(_, t)| t.name.clone()).collect() };
+        assert_eq!(types(was), types(now));
+        assert_eq!(now.sets.len(), 1, "a copy's own values stay behind");
+
+        // Its copies take a type and values, within the limits, as before.
+        let copy = placed(&mut ed, block, AS_DRAWN);
+        assert!(near(size(&ed, copy), v(600.0, 400.0)));
+        let long = ed.doc.block(block).unwrap().type_named("Long");
+        ed.set_copy_type(long).unwrap();
+        assert!(near(size(&ed, copy), v(1200.0, 400.0)));
+        let w = ed.copy_values()[0].variable;
+        ed.set_copy_value(w, "1500 mm").unwrap();
+        assert!(near(size(&ed, copy), v(1500.0, 400.0)));
+        assert!(ed.set_copy_value(w, "1550 mm").is_err());
+        assert!(ed.set_copy_value(w, "2100 mm").is_err());
+        // And it is edited in place with its relations.
+        ed.edit_block(copy);
+        assert_eq!(ed.doc.constraint_count(), 6);
+        ed.finish_block_edit();
+        assert!(ed.doc.block(block).unwrap().is_parametric());
+    }
+}
+
+/// The file shows the copy's type, and placing starts with it.
+#[test]
+fn a_block_is_saved_showing_a_type() {
+    let (from, table) = table();
+    let long = from.doc.block(table).unwrap().type_named("Long").unwrap();
+    let doc = block_drawing(&from.doc, table, long).unwrap();
+    let (id, _) = doc.instances().next().unwrap();
+    let shown = Editor::new(doc.clone());
+    assert!(near(size(&shown, id), v(1200.0, 400.0)));
+    let mut ed = editor(true);
+    let file = through_a_file(&doc, "Table");
+    let (block, set) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    assert_eq!(Some(set), ed.doc.block(block).unwrap().type_named("Long"));
+    // Again: the same block, its type found by name.
+    assert_eq!(ed.insert_file_block(&file.blocks[0]), Ok((block, set)));
+}
+
+#[test]
+fn a_block_the_drawing_has_is_used_and_another_of_its_name_kept_apart() {
+    let (mut ed, table) = table();
+    let file = through_a_file(&block_drawing(&ed.doc, table, AS_DRAWN).unwrap(), "Table");
+    let steps = ed.history.recorded();
+    assert_eq!(
+        ed.insert_file_block(&file.blocks[0]),
+        Ok((table, AS_DRAWN)),
+        "the same, whatever values its copies here have"
+    );
+    assert_eq!(ed.history.recorded(), steps, "nothing changed");
+
+    let mut other = editor(true);
+    other.selection = rectangle(&mut other, DVec2::ZERO, 50.0, 50.0)
+        .into_iter()
+        .collect();
+    other.make_block("Table").unwrap();
+    let (second, _) = other.insert_file_block(&file.blocks[0]).unwrap();
+    assert_eq!(other.doc.block(second).unwrap().name, "Table (2)");
+    assert_eq!(
+        other.insert_file_block(&file.blocks[0]),
+        Ok((second, AS_DRAWN))
+    );
+    assert_eq!(other.doc.blocks().count(), 2);
+    other.undo();
+    assert_eq!(other.doc.blocks().count(), 1);
+}
+
+/// A plain block with an arc and a hatch in an imported pattern.
+#[test]
+fn a_plain_block_brings_its_hatch_pattern() {
+    const PAT: &str = ";%UNITS=MM\n*Mine, a pattern\n;%TYPE=MODEL\n0, 0,0, 0,7\n";
+    const OTHER: &str = ";%UNITS=MM\n*Mine, another\n;%TYPE=MODEL\n45, 0,0, 0,3\n";
+    let mut from = editor(true);
+    from.doc.set_custom_patterns(PAT.into());
+    let mut lines = rectangle(&mut from, DVec2::ZERO, 300.0, 200.0);
+    from.doc.begin();
+    let p = [v(150.0, 260.0), v(200.0, 260.0), v(120.0, 300.0)].map(|q| from.doc.add_point(q));
+    lines.push(from.doc.add_arc(p[0], p[1], p[2]).unwrap());
+    from.doc.add_fill(Fill::new(
+        lines[..4].to_vec(),
+        v(10.0, 10.0),
+        FillKind::Hatch(Hatch::new("Mine")),
+    ));
+    from.commit("Fill");
+    from.selection = lines.into_iter().collect();
+    let copy = from.make_block("Panel").unwrap();
+    let panel = from.doc.instance(copy).unwrap().block;
+    assert_eq!(from.doc.block(panel).unwrap().fills.len(), 1);
+    let file = through_a_file(&block_drawing(&from.doc, panel, AS_DRAWN).unwrap(), "Panel");
+
+    // (Back where it came from, it is the same block, for all its arc's rounding.)
+    assert_eq!(from.insert_file_block(&file.blocks[0]).unwrap().0, panel);
+
+    let pattern = |ed: &Editor, id| match &ed.doc.block(id).unwrap().fills[0].kind {
+        FillKind::Hatch(h) => h.pattern.clone(),
+        _ => unreachable!(),
+    };
+    let mut ed = editor(true);
+    let (id, _) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    assert_eq!(pattern(&ed, id), "Mine");
+    assert!(ed.doc.custom_patterns().contains("Mine"));
+
+    // A drawing with a different pattern of that name keeps it.
+    let mut ed = editor(true);
+    ed.doc.set_custom_patterns(OTHER.into());
+    let (id, _) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    assert_eq!(pattern(&ed, id), "Mine (2)");
+    let all = drift_draft::parse_pat(ed.doc.custom_patterns()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_ne!(all[0].lines, all[1].lines);
+}
+
+#[test]
+fn a_whole_drawing_is_one_block_and_offers_the_blocks_in_it() {
+    let (mut from, _) = table();
+    let red = Rgb::parse("#C80000").unwrap();
+    let mut layer = Layer::new("Red");
+    layer.color = Some(red);
+    layer.locked = true;
+    let mut off = Layer::new("Off");
+    off.visible = false;
+    from.doc.begin();
+    let (locked, hidden) = (from.doc.add_layer(layer), from.doc.add_layer(off));
+    from.commit("Layers");
+    let lines = rectangle(&mut from, v(3000.0, 0.0), 100.0, 100.0);
+    let unseen = rectangle(&mut from, v(9000.0, 0.0), 100.0, 100.0);
+    from.doc.begin();
+    for (lines, layer) in [(&lines, locked), (&unseen, hidden)] {
+        for id in lines {
+            from.doc.set_entity_layer(*id, layer).unwrap();
+        }
+    }
+    from.doc
+        .add_text(SketchText::new("Label", DVec2::ZERO, 10.0));
+    from.commit("Set up");
+
+    // Named as the block in it, as a file may well be.
+    let file = through_a_file(&from.doc, "Table");
+    assert!(file.whole);
+    assert_eq!(file.blocks.len(), 2);
+    assert_eq!(file.left_out, ["1 text", "4 objects on hidden layers"]);
+    let whole = &file.blocks[0].block;
+    assert_eq!(whole.name, "Table");
+    assert_eq!(
+        whole.items.len(),
+        8,
+        "the copy's curves and the locked ones"
+    );
+    let colored = |c| {
+        whole
+            .items
+            .iter()
+            .filter(|i| i.appearance.color == Some(c))
+            .count()
+    };
+    assert_eq!(colored(red), 4, "each keeps its layer's look");
+    // Where they are in the drawing: the base point is its origin.
+    let b = whole.bounds();
+    assert!(near(b.max, v(3100.0, 1400.0)), "{b:?}");
+    assert_eq!(file.blocks[1].block.name, "Table");
+    assert_eq!(file.blocks[1].block.sets.len(), 1);
+    let mut ed = editor(true);
+    ed.insert_file_block(&file.blocks[1]).unwrap();
+    let (whole, _) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    assert_eq!(ed.doc.block(whole).unwrap().name, "Table (2)");
+}
+
+/// A sketch drawn with relations, not made a block first, is a parametric one.
+#[test]
+fn a_drawing_with_relations_is_a_parametric_block() {
+    let (mut from, table) = table();
+    let copy = from.doc.instances().next().unwrap().0;
+    from.edit_block(copy);
+    let doc = from.doc.clone();
+    drop(from);
+    let mut ed = Editor::new(doc);
+    ed.delete_block(table).unwrap();
+    let file = through_a_file(&ed.doc, "Desk");
+    let block = &file.blocks[0].block;
+    assert_eq!(block.name, "Desk");
+    let sketch = block.sketch.as_ref().expect("its relations are kept");
+    let width = sketch.variable_named("Width").unwrap();
+    assert_eq!(sketch.variable(width).unwrap().kind, Kind::Length);
+}
+
+#[test]
+fn an_empty_or_unreadable_file_is_an_error() {
+    let text = drift_io::save(&Document::new(), &Default::default());
+    let read = |name: &str, bytes: &[u8]| BlockFile::read(name, bytes, units(true));
+    assert!(read("Empty.drift", text.as_bytes()).is_err());
+    assert!(read("Bad.drift", b"{ not a drawing").is_err());
+    assert!(read("Bad.dwg", b"not a drawing").is_err());
+    assert!(read("Bad.dxf", b"\xff\x00").is_err());
+    assert!(read("notes.txt", b"hello").is_err());
+}
+
+#[test]
+fn block_names_become_file_names() {
+    assert_eq!(file_name("Door – 36\""), "Door – 36in");
+    assert_eq!(file_name("Desk 17-1/2\" "), "Desk 17-1_2in");
+    assert_eq!(file_name("a:b*c?"), "a_b_c_");
+    assert_eq!(file_name("End. "), "End");
+    assert_eq!(file_name("  "), "Block");
+    assert_eq!(file_name("con"), "_con");
+    assert_eq!(file_name("COM1.x"), "_COM1.x");
+    assert_eq!(file_name("Console"), "Console");
+}
+
+/// The built-in library written out and read back is the built-in library: placed from the
+/// files, a block is the one placed from the panel.
+#[test]
+fn the_library_as_files_is_the_library() {
+    for metric in [true, false] {
+        let mut ed = editor(metric);
+        ed.add_library_blocks(library::all());
+        let blocks = ed.doc.blocks().count();
+        let files = library_files(units(metric));
+        assert_eq!(files.len(), blocks);
+        let paths: BTreeSet<String> = files
+            .iter()
+            .map(|f| format!("{}/{}", f.folders.join("/"), f.name).to_lowercase())
+            .collect();
+        assert_eq!(paths.len(), files.len(), "each has a file of its own");
+        for f in &files {
+            let read = through_a_file(&f.drawing, &f.name);
+            assert_eq!(read.blocks.len(), 1, "{}", f.name);
+            ed.insert_file_block(&read.blocks[0]).unwrap();
+            assert_eq!(ed.doc.blocks().count(), blocks, "{} is another", f.name);
+        }
+    }
+}

@@ -744,6 +744,8 @@ pub struct DriftApp {
     solve_motion: motion::SolveMotion,
     /// File → Drawing settings: the units and drafting style saved with the drawing.
     show_drawing_settings: bool,
+    /// Sheet setup, for the sheet shown (#662).
+    show_sheet_setup: bool,
     /// What was last copied or cut here (for Edit → Paste).
     clipboard: Option<drift_core::Document>,
     /// The command palette, while open.
@@ -1022,6 +1024,7 @@ impl DriftApp {
             nudge_text: String::new(),
             solve_motion: Default::default(),
             show_drawing_settings: false,
+            show_sheet_setup: false,
             clipboard: None,
             palette: None,
             recent_commands: Vec::new(),

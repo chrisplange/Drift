@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 15] = [
+const WINDOWS: [&str; 16] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -20,6 +20,7 @@ const WINDOWS: [&str; 15] = [
     "import_report",
     "sketch_check",
     "Drawing settings",
+    "Sheet setup",
     "Preferences",
 ];
 
@@ -98,6 +99,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
             "Drawing settings" => self.show_drawing_settings,
+            "Sheet setup" => self.show_sheet_setup,
             "Preferences" => self.show_settings,
             _ => false,
         }
@@ -119,6 +121,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
             "Drawing settings" => self.show_drawing_settings = false,
+            "Sheet setup" => self.show_sheet_setup = false,
             "Preferences" => self.show_settings = false,
             _ => {}
         }
@@ -140,6 +143,10 @@ impl DriftApp {
             return;
         }
         if self.modal_open() || !WINDOWS.iter().any(|id| self.window_open(id)) {
+            return;
+        }
+        // A menu open in the window takes Esc first: it closes, and the window stays.
+        if egui::Popup::is_any_open(ctx) {
             return;
         }
         if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -183,6 +190,7 @@ impl DriftApp {
         self.licences_window(ctx);
         self.settings_window(ctx);
         self.drawing_settings_window(ctx);
+        self.sheet_setup_window(ctx);
         self.relation_pie(ctx);
         self.selection_filter_pie(ctx);
         self.snap_pie(ctx);

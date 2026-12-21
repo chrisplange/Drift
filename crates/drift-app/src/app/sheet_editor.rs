@@ -65,6 +65,8 @@ pub(crate) enum SheetMenu {
     Duplicate(bool),
     /// Move it to this position.
     Move(usize),
+    /// Open its setup.
+    Setup,
     Delete,
     /// Export just it as a PDF, or print just it.
     Output(crate::app::sheets_ui::Output),
@@ -105,6 +107,14 @@ pub(crate) fn sheet_menu(
         .clicked()
     {
         chose = Some(SheetMenu::Move(at + 1));
+    }
+    ui.separator();
+    if ui
+        .button("Sheet setup…")
+        .on_hover_text("Its paper, plot style, title block and revisions")
+        .clicked()
+    {
+        chose = Some(SheetMenu::Setup);
     }
     ui.separator();
     if ui.button("Export PDF…").clicked() {
@@ -389,6 +399,7 @@ impl DriftApp {
         let mut duplicate = None;
         let mut moved = None;
         let mut output = None;
+        let mut setup = None;
         // Sheet tabs (where each starts and ends), and a tab being dragged to a new place.
         let mut spots: Vec<(SheetId, f32, f32)> = Vec::new();
         let mut dragging = None;
@@ -492,6 +503,7 @@ impl DriftApp {
                         match d {
                             SheetMenu::Duplicate(views) => duplicate = Some((sheet, views)),
                             SheetMenu::Move(to) => moved = Some((sheet, to)),
+                            SheetMenu::Setup => setup = Some(sheet),
                             SheetMenu::Delete => delete = Some(sheet),
                             SheetMenu::Output(kind) => output = Some((sheet, kind)),
                         }
@@ -586,6 +598,9 @@ impl DriftApp {
         }
         if let Some(id) = choose {
             self.show_sheet(id);
+        }
+        if let Some(id) = setup {
+            self.open_sheet_setup(id);
         }
         if let Some(id) = delete {
             self.request_delete_sheet(id);
@@ -889,10 +904,9 @@ impl DriftApp {
         let Some(id) = self.current_sheet() else {
             return;
         };
-        let Some(original) = self.drawing.editor.doc.sheet(id).cloned() else {
+        let Some(sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
-        let mut sheet = original.clone();
         let mut typing = false;
         let mut view = None;
         let label = sheet_label(&sheet);
@@ -1088,21 +1102,12 @@ impl DriftApp {
                 }
             }
             SheetPick::Paper | SheetPick::Annotation => {
-                let orientation = if sheet.portrait {
-                    "portrait"
-                } else {
-                    "landscape"
-                };
                 let views = placed.len();
                 crate::app::panels::title(
                     ui,
                     None,
                     &label,
-                    &format!(
-                        "{} {orientation} · {views} view{}",
-                        sheet.paper.label(),
-                        if views == 1 { "" } else { "s" }
-                    ),
+                    &format!("{views} view{}", if views == 1 { "" } else { "s" }),
                 );
                 // An empty sheet: how views get onto it, and one click for the whole drawing.
                 if views == 0 {
@@ -1122,7 +1127,19 @@ impl DriftApp {
                     }
                     ui.add_space(8.0);
                 }
-                typing |= self.paper_settings(ui, &mut sheet);
+                // How it is set up, in a line; the settings are in the dialog (#662).
+                ui.label(crate::app::sheet_setup::sheet_summary(&sheet));
+                ui.add_space(2.0);
+                if ui
+                    .button("Sheet setup…")
+                    .on_hover_text(
+                        "The sheet's number and name, paper, plot style, title block and \
+                         revisions",
+                    )
+                    .clicked()
+                {
+                    self.show_sheet_setup = true;
+                }
                 ui.add_space(16.0);
                 let label = if sheet.viewports.is_empty() {
                     "Delete sheet"

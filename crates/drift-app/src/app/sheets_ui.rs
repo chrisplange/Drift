@@ -2,10 +2,7 @@
 //! and DXF import.
 
 use drift_core::sheets::scale_label;
-use drift_core::{
-    PaperSize, PlacedView, Revision, Sheet, SheetColours, SheetId, TitleBlock, ViewFrame, ViewId,
-    Viewport,
-};
+use drift_core::{PaperSize, PlacedView, Sheet, SheetId, ViewFrame, ViewId, Viewport};
 use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
@@ -235,7 +232,7 @@ pub(crate) fn today() -> String {
 }
 
 /// The revision after `rev`: A → B … Z → AA; numbers count up.
-fn next_revision(rev: Option<&str>) -> String {
+pub(crate) fn next_revision(rev: Option<&str>) -> String {
     match rev {
         None => "A".into(),
         Some(r) if r.chars().all(|c| c.is_ascii_digit()) && !r.is_empty() => {
@@ -1935,6 +1932,7 @@ impl DriftApp {
         match chose {
             Some((id, SheetMenu::Duplicate(views))) => self.duplicate_sheet(id, views),
             Some((id, SheetMenu::Move(to))) => self.move_sheet(id, to),
+            Some((id, SheetMenu::Setup)) => self.open_sheet_setup(id),
             Some((id, SheetMenu::Delete)) => self.request_delete_sheet(id),
             Some((id, SheetMenu::Output(kind))) => {
                 let painter = ui.painter().clone();
@@ -2231,7 +2229,7 @@ impl DriftApp {
         ui.label(
             egui::RichText::new(
                 "Shared by every sheet's title block. A sheet's own title or company, set in \
-                 its Inspector, wins.",
+                 Sheet setup, wins.",
             )
             .small()
             .weak(),
@@ -2257,156 +2255,6 @@ impl DriftApp {
                 .changed();
             });
         }
-        ui.add_space(4.0);
-        ui.label("Title block fields");
-        let sets = drift_core::FieldSet::ALL.map(|f| (f, f.label()));
-        if let Some(f) = theme::segmented(ui, p.fields, &sets) {
-            p.fields = f;
-        }
-        ui.label(
-            egui::RichText::new(match p.fields {
-                drift_core::FieldSet::Mechanical => "For parts: each sheet's material.",
-                drift_core::FieldSet::Architectural => {
-                    "For buildings: client, address, project number, and each sheet's status."
-                }
-            })
-            .small()
-            .weak(),
-        );
-        if p != before {
-            let label = if typing {
-                "Edit project text"
-            } else {
-                "Edit project"
-            };
-            self.drawing.editor.doc.begin();
-            self.drawing.editor.doc.set_project(p);
-            self.commit_typing(label, typing.then_some("project"));
-        }
-    }
-
-    /// The Inspector's settings for a sheet itself: its number and name, paper, title block
-    /// and revisions. Returns true if text was typed (edits then merge into one undo step).
-    pub(crate) fn paper_settings(&mut self, ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
-        let mut typing = false;
-        theme::section(ui, "Sheet");
-        theme::row(ui, "Number", |ui| {
-            typing |= crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut sheet.fields.number)
-                    .hint_text("A-101")
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
-        });
-        theme::row(ui, "Name", |ui| {
-            typing |= crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut sheet.name).desired_width(ui.available_width()),
-            )
-            .changed();
-        });
-        theme::row(ui, "Status", |ui| {
-            // A field of its own, with the common statuses in a menu beside it.
-            let room = ui.available_width();
-            typing |= crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut sheet.fields.status)
-                    .hint_text("For permit")
-                    .desired_width(room - 44.0),
-            )
-            .on_hover_text("What the sheet is issued for")
-            .changed();
-            egui::ComboBox::from_id_salt("sheet_status")
-                .icon(crate::theme::combo_icon)
-                .selected_text("")
-                .width(20.0)
-                .show_ui(ui, |ui| {
-                    for s in drift_core::sheets::STATUSES {
-                        if ui.selectable_label(sheet.fields.status == s, s).clicked() {
-                            sheet.fields.status = s.to_owned();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Common statuses");
-        });
-        theme::section(ui, "Paper");
-        theme::row(ui, "Size", |ui| {
-            egui::ComboBox::from_id_salt("paper_size")
-                .icon(crate::theme::combo_icon)
-                .selected_text(sheet.paper.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for p in PaperSize::STANDARD {
-                        ui.selectable_value(&mut sheet.paper, p, p.label());
-                    }
-                });
-        });
-        if let Some(portrait) = theme::segmented(
-            ui,
-            sheet.portrait,
-            &[(false, "Landscape"), (true, "Portrait")],
-        ) {
-            sheet.portrait = portrait;
-        }
-        // How it prints: in colour, in greys, or black lines over grey fills.
-        let colours = SheetColours::ALL.map(|c| (c, theme::us(c.label())));
-        if let Some(c) = theme::segmented(ui, sheet.colours, &colours) {
-            sheet.colours = c;
-        }
-        // The drawing's annotation scale, here too (#426): what the views at it show of the
-        // model's dimensions and notes. One undo step.
-        let style = self.drawing.editor.doc.draft_style();
-        let mut scale = style.scale;
-        let imperial = self.imperial();
-        let mut changed = false;
-        theme::row(ui, "Annotation scale", |ui| {
-            changed = crate::app::scale_menu::scale_menu(
-                ui,
-                "sheet_annotation_scale",
-                &mut scale,
-                imperial,
-                ui.available_width(),
-            );
-        })
-        .response
-        .on_hover_text(
-            "The scale the model's dimensions and notes are laid out for: views at it show \
-             them; views at other scales get the sheet's own. The same as Drawing settings › \
-             Drafting",
-        );
-        if changed {
-            let ed = &mut self.drawing.editor;
-            ed.doc.begin();
-            ed.doc
-                .set_draft_style(drift_core::DraftStyle { scale, ..style });
-            ed.commit("Annotation scale");
-        }
-        theme::section(ui, "Title block");
-        // A template (#445) shows by its name; picking a built-in one lets it go.
-        let template = sheet.template().map(|t| t.name.clone());
-        let shown = match &template {
-            Some(name) if name.trim().is_empty() => "Template".to_owned(),
-            Some(name) => name.clone(),
-            None => sheet.title_block.label().to_owned(),
-        };
-        egui::ComboBox::from_id_salt("title_block")
-            .icon(crate::theme::combo_icon)
-            .selected_text(shown.clone())
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                if template.is_some() {
-                    let _ = ui.selectable_label(true, &shown);
-                }
-                for t in TitleBlock::ALL {
-                    let on = template.is_none() && sheet.title_block == t;
-                    if ui.selectable_label(on, t.label()).clicked() && !on {
-                        sheet.set_title_block(t);
-                    }
-                }
-            });
-        self.title_block_template_row(ui, sheet);
         theme::row(ui, "Logo", |ui| {
             let has = !self.drawing.editor.doc.logo().is_empty();
             if ui
@@ -2434,132 +2282,32 @@ impl DriftApp {
                 self.drawing.editor.commit("Remove logo");
             }
         });
-        // The project's title and company show as hints: typing one here is this sheet's own.
-        let project = self.drawing.editor.doc.project().clone();
-        let or = |own: &'static str, shared: &str| -> String {
-            if shared.trim().is_empty() {
-                own.to_owned()
-            } else {
-                format!("{}  · from project", shared.trim())
-            }
-        };
-        let (title_hint, company_hint) =
-            (or("Drawing title", &project.name), or("", &project.company));
-        let f = &mut sheet.fields;
-        let mut rows = vec![
-            ("Title", &mut f.title, title_hint.as_str()),
-            ("Drawn by", &mut f.author, ""),
-            ("Checked", &mut f.checked, ""),
-            ("Company", &mut f.company, company_hint.as_str()),
-        ];
-        if project.fields == drift_core::FieldSet::Mechanical {
-            rows.push(("Material", &mut f.material, ""));
+        ui.add_space(4.0);
+        ui.label("Title block fields");
+        let sets = drift_core::FieldSet::ALL.map(|f| (f, f.label()));
+        if let Some(f) = theme::segmented(ui, p.fields, &sets) {
+            p.fields = f;
         }
-        for (label, value, hint) in rows {
-            theme::row(ui, label, |ui| {
-                typing |= crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(value)
-                        .hint_text(hint)
-                        .desired_width(ui.available_width()),
-                )
-                .changed();
-            });
-        }
-        // The field takes what the button beside it leaves; where that isn't room for a
-        // date (a narrow dock), the field has the row and the button goes under it.
-        let mut beside = true;
-        theme::row(ui, "Date", |ui| {
-            let button = theme::button_width(ui, "Today") + ui.spacing().item_spacing.x;
-            beside = ui.available_width() - button >= 104.0;
-            let width = if beside {
-                ui.available_width() - button
+        ui.label(
+            egui::RichText::new(match p.fields {
+                drift_core::FieldSet::Mechanical => "For parts: each sheet's material.",
+                drift_core::FieldSet::Architectural => {
+                    "For buildings: client, address, project number, and each sheet's status."
+                }
+            })
+            .small()
+            .weak(),
+        );
+        if p != before {
+            let label = if typing {
+                "Edit project text"
             } else {
-                ui.available_width()
+                "Edit project"
             };
-            typing |= crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut f.date).desired_width(width),
-            )
-            .changed();
-            if beside && ui.button("Today").clicked() {
-                f.date = today();
-            }
-        });
-        if !beside {
-            theme::row(ui, "", |ui| {
-                if ui.button("Today").clicked() {
-                    f.date = today();
-                }
-            });
+            self.drawing.editor.doc.begin();
+            self.drawing.editor.doc.set_project(p);
+            self.commit_typing(label, typing.then_some("project"));
         }
-        theme::row(ui, "Project", |ui| {
-            if ui
-                .button("Project settings…")
-                .on_hover_text(
-                    "The project's name, number, client, address and company, shared by every \
-                     sheet (File → Drawing settings)",
-                )
-                .clicked()
-            {
-                self.show_drawing_settings = true;
-            }
-        });
-        theme::section(ui, "Revisions");
-        let mut remove = None;
-        for (k, r) in sheet.revisions.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                typing |= crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut r.rev).desired_width(34.0),
-                )
-                .changed();
-                typing |= crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut r.date).desired_width(90.0),
-                )
-                .changed();
-                typing |= crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut r.by)
-                        .hint_text("by")
-                        .desired_width(44.0),
-                )
-                .changed();
-                // (The delete button at the row's end, the description under the three.)
-                let end = 20.0 + ui.spacing().item_spacing.x;
-                ui.add_space((ui.available_width() - end).max(0.0));
-                if theme::delete_button(ui, "×", "Remove this revision").clicked() {
-                    remove = Some(k);
-                }
-            });
-            typing |= crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut r.description)
-                    .hint_text("Description")
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
-            ui.add_space(4.0);
-        }
-        if let Some(k) = remove {
-            sheet.revisions.remove(k);
-        }
-        if ui.button("Add revision").clicked() {
-            let rev = next_revision(sheet.revisions.last().map(|r| r.rev.as_str()));
-            let first = sheet.revisions.is_empty();
-            sheet.revisions.push(Revision {
-                rev,
-                date: today(),
-                description: if first {
-                    "First issue".into()
-                } else {
-                    String::new()
-                },
-                by: sheet.fields.author.clone(),
-            });
-        }
-        typing
     }
 
     /// What a model export is limited to: the pick, if anything is picked.
@@ -2809,6 +2557,13 @@ impl DriftApp {
                         Some(crate::commands::Command::SpaceDimensions),
                     ],
                 );
+            });
+        } else if !self.sheet_tool()
+            && self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::Paper
+        {
+            // Bare paper or the title block: the sheet's own setup.
+            response.context_menu(|ui| {
+                self.command_items(ui, &[Some(crate::commands::Command::SheetSetup)]);
             });
         }
     }

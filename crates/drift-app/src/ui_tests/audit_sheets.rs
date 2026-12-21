@@ -146,11 +146,11 @@ fn audit_sheets() {
     let bare = on_paper(&h, area.max - DVec2::splat(6.0));
     click(&mut h, bare);
     shot("10-paper-inspector", &mut h);
-    if let Some(node) = h.query_by_label("Add revision") {
-        node.scroll_to_me();
-        h.run();
-        shot("10-paper-inspector-lower", &mut h);
-    }
+    h.state_mut().show_sheet_setup = true;
+    h.run();
+    shot("10-sheet-setup", &mut h);
+    h.state_mut().show_sheet_setup = false;
+    h.run();
 
     // 10. A second sheet: the tabs, and its number.
     h.get_by_label("Add a sheet").click();

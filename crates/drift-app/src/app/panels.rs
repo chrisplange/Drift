@@ -993,6 +993,7 @@ impl DriftApp {
                     Some(C::SaveAs),
                     None,
                     Some(C::DrawingSettings),
+                    Some(C::SheetSetup),
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),

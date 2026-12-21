@@ -176,8 +176,10 @@ model), less what doesn't apply there: **Place on** the open sheet, **Fit scale 
 a sheet with views on it, opens one small dialog (Esc or **Cancel** keeps it). Undo brings
 either back.
 
-A sheet's own settings (number, name, paper, title block, revisions, **Delete sheet**) are
-in the **Inspector** when you pick bare paper on the sheet. Pick a view there and the
+With bare paper picked on the sheet, the **Inspector** has a line on how the sheet is set up
+("A3 landscape · Color"), **Sheet setup…** and **Delete sheet**. **Sheet setup…** (also when
+you right-click the sheet, its tab or its bare paper) opens its number, name, status, paper,
+plot style, title block and revisions. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
 layers and crop, shared by every sheet it's on) and **On this sheet** (title, border,
 alignment). Its actions (**Fit scale to frame**, **Fill drawing area**, **Move to sheet**,

@@ -3,7 +3,7 @@
 **What you'll make:** an A3 sheet of the example plate with a title block, a 2:1 detail of
 the bore drawn as a view on the canvas and placed on the sheet, and a PDF of it.
 
-![An A3 sheet of the plate with the modern title block, and the sheet's settings in the Inspector](../images/sheet.png)
+![An A3 sheet of the plate with the modern title block, and the Inspector's summary of its setup](../images/sheet.png)
 
 Time: about 20 minutes.
 
@@ -26,7 +26,7 @@ only one). What you see in the sheet preview is exactly what prints.
 3. In the **Inspector**, click **Add a view of the whole drawing**.
 
 Drift makes sheet **A-101**, A3 landscape, with the **Modern** title block, empty: the
-sheet is shown, with its settings in the **Inspector**. **Add a view of the whole drawing**
+sheet is shown, with a summary of its setup in the **Inspector**. **Add a view of the whole drawing**
 makes a view, **View 1**, and places it to fill the drawing area, at the annotation scale
 (**Drawing settings → Drafting → Annotation scale**) if the drawing, dimensions included, clears the
 title block at it, and otherwise at the largest standard scale at which it does. (Views also go on
@@ -49,30 +49,37 @@ row for more:
   copies are views of their own, so you can change them without changing the first. The
   revisions stay with the original.
 - **Duplicate empty:** the same, without the views.
+- **Sheet setup…:** its paper, title block and revisions (see below).
 - **Move earlier** / **Move later**, and **Delete sheet**. With views on it, it asks
   first (the views stay in the model); an empty sheet goes at once. Undo brings it back.
 
 ## 2. Set up the paper and title block
 
-Click bare paper on the sheet (or its title block) and the **Inspector** shows the sheet:
+Click bare paper on the sheet and the **Inspector** sums up how it is set up, such as "A3
+landscape · Color". Click **Sheet setup…** there to change it. The same dialog opens from the
+right-click menu of the sheet's tab, its row in the Sheets panel or bare paper on the sheet,
+from **File → Sheet setup…**, and from the command palette. Changes show on the sheet as you
+make them. Each is one undo step, and so is what you type in one go in a field. Esc or **×**
+closes the dialog.
 
 - **Sheet:** its **Number** (A-101), **Name** and **Status** (what it's issued for: type
   one, or pick **For review**, **For permit**, **For construction** and so on from the menu
   beside it). Its tab and the Sheets list show the number and name.
-- **Paper:** **Size** (A4 to A0, ANSI A to E), **Landscape** or **Portrait**, and
-  **Colour**, **Greyscale** or **Black & white** (see
-  [Colour, greyscale or black & white](#colour-greyscale-or-black--white)).
-- **Title block:** **Modern**, **ISO 7200**, **ASME Y14.1**, **Border only** (the ISO
-  border and centring marks, no title block) or **None** (blank paper: nothing printed,
-  for boards and sheets placed into a layout program; the drawing area is the paper less a
-  5 mm print margin). Drawings that chose **None** before blank paper came in open as
-  **Border only**, so they print as before. Then the fields:
-  title, drawn by, checked, company, material and date (**Today** fills it in). The scale,
-  the sheet number ("1 / 2") and the revision fill themselves in.
-- **Logo:** **Choose SVG…** puts a logo in the title block. It's kept in the drawing.
+- **Paper:** **Size** (A4 to A0 and ANSI A to E, each with its dimensions), **Orientation**
+  (**Landscape** or **Portrait**) and **Plot style** (**Color**, **Grayscale** or **Black &
+  white**; see [Colour, greyscale or black & white](#colour-greyscale-or-black--white)).
+- **Title block:** its **Style** is **Modern**, **ISO 7200**, **ASME Y14.1**, **Border only**
+  (the ISO border and centring marks, no title block) or **None** (blank paper: nothing
+  printed, for boards and sheets placed into a layout program; the drawing area is the paper
+  less a 5 mm print margin). Drawings that chose **None** before blank paper came in open as
+  **Border only**, so they print as before. **Template** loads a title block from a file, or
+  saves this one. Then the fields:
+  title, company, drawn by, checked, material and date (**Today** fills it in). The scale,
+  the sheet number ("1 / 2") and the revision fill themselves in. You can also click any of
+  the title block's text on the sheet and type there.
 - **Revisions:** **Add revision** adds a row with the next letter, today's date and the
   author. The latest revision shows in the title block.
-- **Project settings…:** what every sheet shares (see below).
+- **Project settings…:** what every sheet shares, the logo included (see below).
 
 ### The project
 
@@ -81,7 +88,10 @@ project's **Name** (the title on every sheet), **Number**, **Client**, **Address
 **Company**. Your first sheet names the project after the file; change it once here and
 every sheet follows.
 
-A sheet's own **Title** or **Company**, typed in its Inspector, wins over the project's.
+**Logo → Choose SVG…** there puts a logo in every sheet's title block. It's kept in the
+drawing, and new drawings start with it.
+
+A sheet's own **Title** or **Company**, typed in Sheet setup, wins over the project's.
 Left empty, the field shows the project's in grey ("· from project").
 
 **Title block fields** says what else the title blocks carry:
@@ -345,9 +355,8 @@ dimension is a reference).
 ### The annotation scale on sheets
 
 The model is always full size. Its dimensions and notes are laid out for one scale, the
-**annotation scale** (**Drawing settings → Drafting → Annotation scale**, a sheet's
-Inspector, under its paper, and the status bar: **Annotations 1:50**, say; click it to
-change it). The canvas
+**annotation scale** (**Drawing settings → Drafting → Annotation scale**; the
+status bar shows it, **Annotations 1:50**, say, and a click there opens the setting). The canvas
 shows them at the size they print at that scale.
 
 - **A view at the annotation scale** shows the model's dimensions and notes, as the canvas
@@ -408,7 +417,7 @@ palette (**Export model as SVG…**).
 
 ### Colour, greyscale or black & white
 
-Under **Paper**, each sheet has its own colour choice. The sheet preview shows it, and the
+Each sheet has its own **Plot style** in **Sheet setup**, under **Paper**. The sheet preview shows it, and the
 PDF, SVG and print come out the same:
 
 | Choice | On paper |

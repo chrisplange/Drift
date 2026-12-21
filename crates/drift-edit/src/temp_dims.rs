@@ -5,18 +5,27 @@
 //!
 //! With a wall picked they are its segment's, clicked last ([`Editor::picked_seg`]): its
 //! length (a curved one's radius), how far it is from the nearest wall on each side, and the
-//! wall's thickness. Lengths and distances are between centrelines, which are what move;
-//! nothing is measured to the faces the wall makes.
+//! wall's thickness. Lengths and distances read between faces, the clear distance, or
+//! between centrelines, as Preferences has it and as an end is clicked ([`TempEnd`]); what
+//! moves is a centreline either way.
+//!
+//! With a door, window or opening picked alone they are its width and how far it is each way
+//! along its wall from the next opening, wall or end; typing one slides it along the wall.
 
 use drift_core::{
-    Constraint, ConstraintId, DVec2, Entity, EntityId, EntityKind, LineKind, PropertyDim,
-    PropertyRef, Shape, WallId,
+    Constraint, ConstraintId, DVec2, Entity, EntityId, EntityKind, LineKind, OpeningId,
+    PropertyDim, PropertyRef, SegEnd, Shape, WallId,
 };
 use drift_geom::walls::Seg;
 use drift_solver::Param;
 
 use crate::build::{BuildHit, BuildObject};
 use crate::editor::{EditError, Editor};
+
+mod ends;
+#[cfg(test)]
+mod ends_tests;
+pub use ends::{OpeningEnds, TempDimPrefs, TempEnd, TempLine, WallEnds};
 
 /// How far along its segment a wall's thickness shows (a fraction of its length): off the
 /// middle, where the other dimensions are.
@@ -29,11 +38,17 @@ pub struct TempSubject {
     pub curve: EntityId,
     /// The segment of a picked wall it is of.
     pub seg: Option<(WallId, u16)>,
+    /// The picked opening they are about (`curve` is the centreline it is on).
+    pub opening: Option<OpeningId>,
 }
 
 impl From<EntityId> for TempSubject {
     fn from(curve: EntityId) -> Self {
-        Self { curve, seg: None }
+        Self {
+            curve,
+            seg: None,
+            opening: None,
+        }
     }
 }
 
@@ -48,29 +63,37 @@ pub enum TempMove {
     Size { curve: EntityId, diameter: bool },
     /// The wall's thickness, shown across its segment `seg`.
     Thickness { wall: WallId, seg: u16 },
+    /// Slide an opening along its wall, away from its segment's end `toward` as the value
+    /// grows.
+    Slide { opening: OpeningId, toward: SegEnd },
+    /// An opening's width, about its middle.
+    Width { opening: OpeningId },
 }
 
 /// One temporary dimension.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TempDim {
     /// The dimension it stands for (its value is measured when it's shown; a thickness's
-    /// faces are found again then too, as regenerating a wall can remake them).
+    /// faces are found again then too, as regenerating a wall can remake them). For a wall it
+    /// names the centrelines, which are what typing a value moves; an opening's names nothing.
     pub constraint: Constraint,
     pub moves: TempMove,
     /// The far end's geometry, which can be swapped for other geometry (`None`: it can't).
     pub reference: Option<EntityId>,
     /// The wall segment whose own size it is (its label keeps clear of the faces).
     pub seg: Option<(WallId, u16)>,
+    /// What the picked geometry's end, and the far one, measure to.
+    pub own: TempEnd,
+    pub far: TempEnd,
 }
 
 impl TempDim {
-    /// The dimension at the geometry's current value (none for a thickness shown already).
+    /// The dimension at the value it reads now (none for a thickness shown already).
     pub fn measured(&self, ed: &Editor) -> Option<Constraint> {
         if let TempMove::Thickness { wall, seg } = self.moves {
             return ed.thickness_across(wall, seg);
         }
-        let value = drift_solver::measure(&ed.doc, &self.constraint)?;
-        Some(self.constraint.with_value(value))
+        Some(self.constraint.with_value(self.value(ed)?))
     }
 
     /// Where its far end is (for its handle).
@@ -83,12 +106,14 @@ impl TempDim {
         matches!(self.moves, TempMove::Thickness { .. })
     }
 
-    /// Whether it can be made a real dimension (a curved wall's thickness can't).
-    pub fn can_keep(&self) -> bool {
-        !matches!(
-            (self.moves, self.constraint),
-            (TempMove::Thickness { .. }, Constraint::RadialGap { .. })
-        )
+    /// Whether it can be made a real dimension (a curved wall's thickness can't, nor one from
+    /// the middle of an opening).
+    pub fn can_keep(&self, ed: &Editor) -> bool {
+        match (self.moves, self.constraint) {
+            (TempMove::Thickness { .. }, Constraint::RadialGap { .. }) => false,
+            (TempMove::Thickness { .. }, _) => true,
+            _ => ed.kept(self).is_some(),
+        }
     }
 }
 
@@ -106,7 +131,8 @@ impl Editor {
     }
 
     /// What temporary dimensions are about: one curve picked, nothing else; or, with a wall
-    /// picked and nothing else, its segment clicked last (its only one, if it has one).
+    /// picked and nothing else, its segment clicked last (its only one, if it has one); or
+    /// one opening, picked without its wall.
     pub fn temp_dims_subject(&self) -> Option<TempSubject> {
         if !self.selected_instances.is_empty()
             || !self.selected_fills.is_empty()
@@ -116,6 +142,14 @@ impl Editor {
         {
             return None;
         }
+        if let Some(opening) = self.opening_picked_only() {
+            let o = self.doc.opening(opening)?;
+            return Some(TempSubject {
+                curve: self.seg_curve(o.wall, o.seg)?,
+                seg: None,
+                opening: Some(opening),
+            });
+        }
         if let Some((wall, seg)) = self.picked_seg() {
             let picks = self.build_picks(BuildObject::Wall(wall));
             let curve = *self.wall_curves(wall).get(usize::from(seg))?;
@@ -124,6 +158,7 @@ impl Editor {
                 .then_some(TempSubject {
                     curve,
                     seg: Some((wall, seg)),
+                    opening: None,
                 });
         }
         let mut picked = self.selection.iter();
@@ -140,15 +175,37 @@ impl Editor {
             }
             _ => None,
         };
-        Some(TempSubject { curve, seg })
+        Some(TempSubject {
+            curve,
+            seg,
+            opening: None,
+        })
+    }
+
+    /// The one opening picked, with nothing else.
+    fn opening_picked_only(&self) -> Option<OpeningId> {
+        let BuildHit::Opening { opening, .. } = self.build_at(*self.selection.first()?)? else {
+            return None;
+        };
+        (self.selection == self.build_picks(BuildObject::Opening(opening))).then_some(opening)
     }
 
     /// The temporary dimensions for what's picked (none unless it's one curve or a wall's
     /// segment). Those a dimension already shows are left out.
     pub fn temp_dims(&self) -> Vec<TempDim> {
-        let Some(TempSubject { curve: id, seg }) = self.temp_dims_subject() else {
+        let Some(TempSubject {
+            curve: id,
+            seg,
+            opening,
+        }) = self.temp_dims_subject()
+        else {
             return Vec::new();
         };
+        if let Some(o) = opening {
+            let mut out = self.opening_temp_dims(o);
+            out.retain(|t| !self.kept(t).is_some_and(|c| self.dimension_shown(&c)));
+            return out;
+        }
         let mut out = Vec::new();
         match self.doc.get(id).map(|e| e.kind) {
             Some(EntityKind::Line { a, b }) => {
@@ -159,10 +216,17 @@ impl Editor {
                         Some(end) if end == a => TempMove::End { point: a, dir: -u },
                         _ => TempMove::End { point: b, dir: u },
                     };
+                    let end = seg.map_or(TempEnd::Itself, |(wall, seg)| TempEnd::Length {
+                        wall,
+                        seg,
+                        line: self.prefs.temp_dims.wall(),
+                    });
                     out.push(TempDim {
                         constraint: Constraint::Distance { a, b, value: 0.0 },
                         moves,
                         reference: None,
+                        own: end,
+                        far: end,
                         seg: match self.build_at(id) {
                             Some(BuildHit::Wall { wall, seg, .. }) => Some((wall, seg)),
                             _ => None,
@@ -175,7 +239,11 @@ impl Editor {
                         self.nearest_parallels(id)
                     };
                     for other in others.into_iter().flatten() {
-                        out.extend(self.wall_dim(id, other));
+                        let t = self.wall_dim(id, other);
+                        out.extend(t.map(|t| match seg {
+                            Some(own) => self.between_walls(t, own, other),
+                            None => t,
+                        }));
                     }
                 }
             }
@@ -190,6 +258,8 @@ impl Editor {
                 },
                 reference: None,
                 seg: None,
+                own: TempEnd::Itself,
+                far: TempEnd::Itself,
             }),
             Some(EntityKind::Arc { .. }) => out.push(TempDim {
                 constraint: Constraint::Radius {
@@ -202,10 +272,12 @@ impl Editor {
                 },
                 reference: None,
                 seg: None,
+                own: TempEnd::Itself,
+                far: TempEnd::Itself,
             }),
             _ => {}
         }
-        out.retain(|t| !self.dimension_shown(&t.constraint));
+        out.retain(|t| !self.kept(t).is_some_and(|c| self.dimension_shown(&c)));
         if let Some((wall, seg)) = seg
             && let Some(constraint) = self.thickness_across(wall, seg)
         {
@@ -214,6 +286,8 @@ impl Editor {
                 moves: TempMove::Thickness { wall, seg },
                 reference: None,
                 seg: Some((wall, seg)),
+                own: TempEnd::Itself,
+                far: TempEnd::Itself,
             });
         }
         out
@@ -291,17 +365,34 @@ impl Editor {
         })
     }
 
-    /// Whether a dimension already measures what `c` does (the same geometry).
+    /// Whether a dimension already measures what `c` does (the same geometry, any piece of a
+    /// wall's face standing for the face).
     fn dimension_shown(&self, c: &Constraint) -> bool {
-        let mut want: Vec<EntityId> = c.entities().collect();
-        want.sort_unstable();
+        let named = |c: &Constraint| {
+            let mut all: Vec<EntityId> = c.entities().map(|e| self.whole_face(e)).collect();
+            all.sort_unstable();
+            all
+        };
+        let want = named(c);
         self.doc.constraints().any(|(_, d)| {
-            let mut has: Vec<EntityId> = d.entities().collect();
-            has.sort_unstable();
             d.is_dimension()
                 && std::mem::discriminant(d) == std::mem::discriminant(c)
-                && has == want
+                && named(d) == want
         })
+    }
+
+    /// The first piece of the wall's face `id` is a piece of; `id` itself if it is none.
+    fn whole_face(&self, id: EntityId) -> EntityId {
+        let Some(BuildHit::Wall { wall, .. }) = self.build_at(id).filter(|h| h.is_face()) else {
+            return id;
+        };
+        let made = self.doc.wall(wall).map(|w| &w.made.curves);
+        let first = made.and_then(|m| {
+            let (key, _) = m.iter().find(|(_, e)| **e == id)?;
+            m.iter()
+                .find(|(k, _)| k.seg == key.seg && k.part == key.part)
+        });
+        first.map_or(id, |(_, e)| *e)
     }
 
     /// The nearest line parallel to `line` on each side of it (left of its direction, then
@@ -423,13 +514,21 @@ impl Editor {
             },
             reference: Some(point),
             seg: None,
+            own: TempEnd::Itself,
+            far: TempEnd::Itself,
         })
     }
 
     /// The same temporary dimension measured to `target` instead (a point, or a line: one
     /// parallel to the picked one, else its middle). `None` if it can't be: to a picked wall
     /// segment's own faces, jambs or corners, say.
+    ///
+    /// From a wall to another's face or centreline it stays between the walls, on that line of
+    /// the other; an opening's goes to anything along its wall.
     pub fn retarget_temp_dim(&self, t: &TempDim, target: EntityId) -> Option<TempDim> {
+        if t.on_opening().is_some() {
+            return self.retarget_opening_dim(t, target);
+        }
         let TempMove::Shift { curve, .. } = t.moves else {
             return None;
         };
@@ -440,10 +539,29 @@ impl Editor {
         if target == ends.0 || target == ends.1 {
             return None;
         }
-        match self.doc.get(target)?.kind {
+        let u = (ends.3 - ends.2).try_normalize()?;
+        if matches!(t.own, TempEnd::Wall { .. }) {
+            // The way back to the picked wall, from another's centreline.
+            let back = |other: EntityId| {
+                let (_, _, qa, qb) = self.line_ends(other)?;
+                let level = parallel(u, (qb - qa).try_normalize()?);
+                let s = ((qa + qb) * 0.5 - ends.2).dot(u.perp());
+                level.then(|| u.perp() * -s.signum())
+            };
+            if let Some((other, far)) = self.wall_dropped_on(target, back)
+                && back(other).is_some()
+            {
+                let moved = TempDim {
+                    own: t.own,
+                    far,
+                    ..self.wall_dim(curve, other)?
+                };
+                return moved.value(self).is_some_and(|v| v > 1e-6).then_some(moved);
+            }
+        }
+        let moved = match self.doc.get(target)?.kind {
             EntityKind::Line { .. } => {
                 let (_, _, qa, qb) = self.line_ends(target)?;
-                let u = (ends.3 - ends.2).try_normalize()?;
                 if parallel(u, (qb - qa).try_normalize()?) {
                     self.wall_dim(curve, target)
                 } else {
@@ -452,7 +570,11 @@ impl Editor {
             }
             k if k.is_point() => self.point_dim(curve, target),
             _ => None,
-        }
+        }?;
+        Some(TempDim {
+            own: t.own,
+            ..moved
+        })
     }
 
     /// Whether `target` is made by the wall segment whose centreline `curve` is (its faces and
@@ -472,10 +594,15 @@ impl Editor {
     }
 
     /// What the value editor of a temporary dimension starts with: its value, or the
-    /// expression a wall's thickness comes from.
+    /// expression a wall's thickness or an opening's width comes from.
     pub fn temp_dim_text(&self, t: &TempDim) -> Option<String> {
         if let TempMove::Thickness { wall, .. } = t.moves
             && let Some(expr) = &self.doc.wall(wall)?.thickness_expr
+        {
+            return Some(expr.clone());
+        }
+        if let TempMove::Width { opening } = t.moves
+            && let Some(expr) = &self.doc.opening(opening)?.width_expr
         {
             return Some(expr.clone());
         }
@@ -483,12 +610,17 @@ impl Editor {
         Some(self.doc.units().format_length(value))
     }
 
-    /// [`set_temp_dim`](Self::set_temp_dim) from typed text. (A wall's thickness keeps an
-    /// expression of variables, as typed in the Inspector.)
+    /// [`set_temp_dim`](Self::set_temp_dim) from typed text. (A wall's thickness and an
+    /// opening's width keep an expression of variables, as typed in the Inspector.)
     pub fn type_temp_dim(&mut self, t: &TempDim, text: &str) -> Result<(), String> {
         if let TempMove::Thickness { wall, .. } = t.moves {
             return self
                 .set_wall_thickness(&[wall], text)
+                .map_err(|e| e.to_string());
+        }
+        if let TempMove::Width { opening } = t.moves {
+            return self
+                .set_opening_width(opening, text)
                 .map_err(|e| e.to_string());
         }
         let v = self
@@ -500,11 +632,10 @@ impl Editor {
     /// Type a value into a temporary dimension: the picked curve moves (or resizes) to suit,
     /// one undo step. Nothing is kept holding it.
     pub fn set_temp_dim(&mut self, t: &TempDim, value: f64) -> Result<(), String> {
-        if let TempMove::Thickness { .. } = t.moves {
+        if let TempMove::Thickness { .. } | TempMove::Width { .. } = t.moves {
             return self.type_temp_dim(t, &format!("{value} mm"));
         }
-        let current =
-            drift_solver::measure(&self.doc, &t.constraint).ok_or("what it measures is gone")?;
+        let current = t.value(self).ok_or("what it measures is gone")?;
         let positive = matches!(t.moves, TempMove::End { .. } | TempMove::Size { .. });
         if !value.is_finite() || value < 0.0 || (positive && value <= 0.0) {
             return Err("it must be more than zero".into());
@@ -514,8 +645,26 @@ impl Editor {
             return Ok(());
         }
         let held = || "its relations hold it in place".to_owned();
+        // Between a wall's faces: the same change between its centrelines.
+        let between = drift_solver::measure(&self.doc, &t.constraint).map(|c| c + delta);
         match t.moves {
-            TempMove::Thickness { .. } => {} // (Above.)
+            TempMove::Thickness { .. } | TempMove::Width { .. } => {} // (Above.)
+            TempMove::Slide { opening, toward } => {
+                let (u0, _) = self
+                    .opening_span(opening)
+                    .ok_or("what it measures is gone")?;
+                let to = match toward {
+                    SegEnd::Start => u0 + delta,
+                    SegEnd::End => u0 - delta,
+                };
+                self.slide_opening_typed(opening, to)
+                    .map_err(|e| e.to_string())?;
+            }
+            TempMove::End { point, dir } if matches!(t.own, TempEnd::Length { .. }) => {
+                if !self.lengthen_to(t, point, dir, value) {
+                    return Err(held());
+                }
+            }
             TempMove::End { point, dir } => {
                 let to = self.doc.point(point).map_err(|e| e.to_string())? + dir * delta;
                 if !self.move_point_to(point, to) {
@@ -543,6 +692,7 @@ impl Editor {
                 self.commit("Resize");
             }
             TempMove::Shift { curve, dir } => {
+                let value = between.ok_or("what it measures is gone")?;
                 // The geometry it is measured from stays where it is (#673): held there, the
                 // move is the picked side's alone. Else the solve shares each step between
                 // the two sides (a picked line tangent to an arc concentric with one tangent
@@ -567,6 +717,40 @@ impl Editor {
             }
         }
         Ok(())
+    }
+
+    /// Move a wall segment's end along `dir` until the length `t` reads `value` (one undo
+    /// step). A wall it meets there can turn with it, which moves the corner on the face: what
+    /// is left is closed after. False, with nothing changed, if it can't.
+    fn lengthen_to(&mut self, t: &TempDim, point: EntityId, dir: DVec2, value: f64) -> bool {
+        const ROUNDS: usize = 8;
+        let dragged: Vec<Param> = Param::point(point).into_iter().collect();
+        self.doc.begin();
+        for _ in 0..ROUNDS {
+            let Some(now) = t.value(self) else {
+                break;
+            };
+            if (value - now).abs() < 1e-10 {
+                break;
+            }
+            let step = dir * (value - now);
+            if !self.drag_to(&[point], step, &dragged) {
+                // Too far for one solve: go in steps.
+                const STEPS: u32 = 16;
+                for _ in 0..STEPS {
+                    self.drag_to(&[point], step / f64::from(STEPS), &dragged);
+                }
+            }
+        }
+        let reached = t
+            .value(self)
+            .is_some_and(|now| (now - value).abs() <= 1e-6 * (1.0 + value));
+        if !reached {
+            self.doc.rollback();
+            self.sync();
+            return false;
+        }
+        self.commit("Move point")
     }
 
     /// Shift `curve` along `dir` until `t` measures `value`, in a transaction it opens and
@@ -628,15 +812,41 @@ impl Editor {
         reached
     }
 
+    /// Make a temporary dimension a real one where it shows: `out` off what it measures.
+    pub fn keep_temp_dim(
+        &mut self,
+        t: &TempDim,
+        out: f64,
+    ) -> Result<(Option<ConstraintId>, bool), String> {
+        let c = match t.moves {
+            TempMove::Thickness { .. } => t.measured(self),
+            _ => self.kept(t),
+        };
+        let anchor = c.and_then(|c| crate::labels::dimension_anchor(&self.doc, &c));
+        let offset = label_spot(self, t, out).zip(anchor).map(|(l, a)| l - a);
+        self.make_temp_dim_permanent(t, offset)
+    }
+
     /// Make a temporary dimension a real one, its label `offset` from its anchor. If it would
     /// over-define the sketch it's added as driven (a reference); the flag says so. (A wall's
-    /// thickness becomes its thickness dimension, which is no constraint.)
+    /// thickness becomes its thickness dimension, which is no constraint; an opening's only
+    /// measures.)
     pub fn make_temp_dim_permanent(
         &mut self,
         t: &TempDim,
         offset: Option<DVec2>,
     ) -> Result<(Option<ConstraintId>, bool), String> {
-        let c = t.measured(self).ok_or("what it measures is gone")?;
+        let c = match t.moves {
+            TempMove::Thickness { .. } => t.measured(self),
+            _ => self.kept(t),
+        };
+        let c = c.ok_or("there is nothing in the drawing there to dimension")?;
+        if t.on_opening().is_some() {
+            return self
+                .add_driven_dimension(c, offset)
+                .map(|id| (Some(id), true))
+                .map_err(|e| e.to_string());
+        }
         if let TempMove::Thickness { wall, seg } = t.moves {
             let label = offset
                 .zip(crate::labels::dimension_anchor(&self.doc, &c))
@@ -672,8 +882,18 @@ pub fn label_spot(ed: &Editor, t: &TempDim, out: f64) -> Option<DVec2> {
             .line_ends(curve)
             .is_some_and(|(_, _, a, b)| (b - a).dot(s.tangent(u)) < 0.0);
         let (left, right) = ed.doc.wall(wall)?.offsets();
-        let off = if back { left + out } else { right - out };
+        // (Its length shows inside its corners: then on the other side of that.)
+        let on_left = match ed.outer_face(wall, seg) {
+            Some(part) if ed.prefs.temp_dims.walls == WallEnds::Faces => {
+                part == drift_core::Part::Left
+            }
+            _ => back,
+        };
+        let off = if on_left { left + out } else { right - out };
         return Some(s.at(u) + s.tangent(u).perp() * off);
+    }
+    if let Some(gap) = t.gap(ed, out) {
+        return Some(gap.label);
     }
     match t.constraint {
         Constraint::Distance { a, b, .. } => {

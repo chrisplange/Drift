@@ -151,8 +151,8 @@ The **Inspector** names the segment; its settings are the whole wall's:
 ![A room of walls picked by its fill, with a wall teed onto it and a door: the wall's Inspector](../images/walls.png)
 
 On the canvas, [temporary dimensions](05-temporary-dimensions.md) show the length of the
-segment you clicked, its distance to the walls beside it, and the thickness: click a value
-to type a new one.
+segment you clicked inside its corners, the clear distance to the walls beside it, and the
+thickness: click a value to type a new one.
 
 Dragging a picked wall's centreline points moves its corners (and the walls joined there).
 Drag a free end into another wall and it joins as you go; drag it out and it lets go.

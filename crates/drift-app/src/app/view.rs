@@ -387,21 +387,6 @@ impl DriftApp {
                 space.layout_dimension(painter, doc, Some(id), c, space.placement(doc, id))
             })
             .collect();
-        // A picked opening's width and offset.
-        if self.tool.kind() == ToolKind::Select {
-            for o in self.drawing.editor.selected_openings() {
-                for (c, at, which) in self.drawing.editor.opening_dimensions(o) {
-                    out.extend(
-                        space
-                            .layout_dimension(painter, doc, None, &c, Some(at))
-                            .map(|mut l| {
-                                l.property = Some(crate::PropertyTarget::Opening(o, which));
-                                l
-                            }),
-                    );
-                }
-            }
-        }
         // Walls' thickness dimensions (drawn as a dimension between the faces), and
         // offsets' distances (between the source and the offset).
         if self.show_dimensions {
@@ -414,7 +399,7 @@ impl DriftApp {
                     None
                 };
                 out.extend(layout.map(|mut l| {
-                    l.property = Some(crate::PropertyTarget::Dim(q));
+                    l.property = Some(q);
                     l
                 }));
             }
@@ -888,21 +873,11 @@ impl DriftApp {
             self.open_dimension_edit(id);
             return true;
         }
-        // A wall's thickness dimension, a picked opening's width or offset: typing into it
-        // sets that.
+        // A wall's thickness dimension, an offset's distance: typing into it sets that.
         if response.double_clicked_by(PointerButton::Primary)
             && let Some(q) = at.and_then(|p| dim_at(p).and_then(|d| d.property))
         {
             self.open_property_edit(q);
-            return true;
-        }
-        // A click on a picked opening's width or offset keeps the opening picked (so a
-        // double-click can type into it).
-        if response.clicked_by(PointerButton::Primary)
-            && at
-                .and_then(|p| dim_at(p).and_then(|d| d.property))
-                .is_some_and(|q| matches!(q, crate::PropertyTarget::Opening(..)))
-        {
             return true;
         }
         if response.clicked_by(PointerButton::Primary) {
@@ -1020,17 +995,8 @@ impl DriftApp {
     }
 
     /// Open the in-place editor of a property dimension (a wall's thickness, an offset's
-    /// distance, a picked opening's width or offset).
-    pub(crate) fn open_property_edit(&mut self, target: crate::PropertyTarget) {
-        let q = match target {
-            crate::PropertyTarget::Dim(q) => q,
-            crate::PropertyTarget::Opening(o, which) => {
-                if let Some(text) = self.drawing.editor.opening_dim_text(o, which) {
-                    self.drawing.property_edit = Some((target, text, true));
-                }
-                return;
-            }
-        };
+    /// distance).
+    pub(crate) fn open_property_edit(&mut self, q: drift_core::PropertyDimId) {
         let doc = &self.drawing.editor.doc;
         let Some(d) = doc.property_dim(q) else {
             return;
@@ -1050,7 +1016,7 @@ impl DriftApp {
             }
         };
         let text = expr.unwrap_or_else(|| doc.units().format_length(value));
-        self.drawing.property_edit = Some((target, text, true));
+        self.drawing.property_edit = Some((q, text, true));
     }
 
     /// The in-place editor of a property dimension: Enter sets the wall's thickness or the
@@ -1069,21 +1035,12 @@ impl DriftApp {
         let (enter, escape, outside) =
             value_field(ctx, "property_edit", at, &mut text, focus, false, |_| {});
         if !focus && enter {
-            let target = match q {
-                crate::PropertyTarget::Dim(q) => self
-                    .drawing
-                    .editor
-                    .doc
-                    .property_dim(q)
-                    .map(|d| Ok(d.target)),
-                crate::PropertyTarget::Opening(o, which) => Some(Err((o, which))),
-            };
+            let target = self.drawing.editor.doc.property_dim(q).map(|d| d.target);
             let set = self.guarded("while setting the size", |app| match target {
-                Some(Err((o, which))) => app.drawing.editor.set_opening_dim(o, which, &text),
-                Some(Ok(drift_core::PropertyRef::WallThickness(w))) => {
+                Some(drift_core::PropertyRef::WallThickness(w)) => {
                     app.drawing.editor.set_wall_thickness(&[w], &text)
                 }
-                Some(Ok(drift_core::PropertyRef::OffsetDistance(x))) => {
+                Some(drift_core::PropertyRef::OffsetDistance(x)) => {
                     app.drawing.editor.set_offset_distance(&[x], &text)
                 }
                 None => Ok(()),

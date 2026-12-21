@@ -1149,9 +1149,9 @@ impl DimText {
 pub struct DimLayout {
     /// `None` for a dimension that doesn't exist yet (a tool preview), or a property's.
     pub id: Option<ConstraintId>,
-    /// The property it draws and typing into it sets (a wall's thickness, a picked
-    /// opening's width), if it is one.
-    pub property: Option<crate::PropertyTarget>,
+    /// The property it draws and typing into it sets (a wall's thickness, an offset's
+    /// distance), if it is one.
+    pub property: Option<drift_core::PropertyDimId>,
     pub constraint: Constraint,
     pub label: DimText,
     /// The label's centre.

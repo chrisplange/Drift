@@ -557,8 +557,8 @@ fn smoke_walls_temporary_dimensions_of_a_clicked_segment() {
         .collect();
     assert_eq!(
         values,
-        [60.0, 100.0, 10.0],
-        "length, opposite side, thickness"
+        [50.0, 90.0, 10.0],
+        "length inside the corners, clear distance across the room, thickness"
     );
     let at = app.drawing.temp_dims.values[2].1;
     save_png("drift_ui_wall_temp_dims.png", &mut h);

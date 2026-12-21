@@ -58,8 +58,9 @@ The tool stays in hand for the next one. Each opening is one undo step.
 
 ## 4. Change an opening
 
-Click a door's leaf, swing or jamb to pick it. On the canvas you see its **width** and its
-**offset** from the nearer corner, and two **flip arrows**:
+Click a door's leaf, swing or jamb to pick it. On the canvas you see its
+[temporary dimensions](05-temporary-dimensions.md): its **width**, and its distance each way
+along the wall. Click a value to type a new one. There are two **flip arrows** too:
 
 - the arrow across the wall flips the side it opens to;
 - the arrow along the wall moves its hinge to the other jamb.

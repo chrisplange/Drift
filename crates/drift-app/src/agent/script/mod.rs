@@ -55,6 +55,8 @@ Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver 
   place c1 chair at 2 m,0 [angle 90] [mirror] [scale 0.5] [type \"Queen\"] [with W = 900 mm, D = 450]    (a copy of a block made here or in the drawing, by name or id b1; copies take no relations or dimensions; `type` makes a parametric block's copy of one of its types, by name; `with` draws it with its own values)
   type c1 \"King\"   |   type c1 none   |   type c1 save \"Wide\"    (a parametric block's copy becomes of another of its block's types, or of none; `save` makes its values a new type of the block, which it is then of)
   values c1 W = 900 mm, D = 450   |   values c1 reset    (change the values a parametric block's copy is drawn with, or go back to the block's; also chair.copy or an id like i5; a value the block can't be drawn with fails the script)
+  insert chair from \"chair.drift\" [block \"Dining chair\"]    (a .drift, .dwg or .dxf file as a block to place: its only block, the whole drawing, or the block named; its parametric blocks keep their variables, types and limits)
+  save chair to \"chair.drift\" [type \"Wide\"]    (a block, by name or id b1, to a file of its own: .drift keeps all of it, .dwg and .dxf its shape; written once every line has succeeded)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
 Parts: line .start .end; rect/room .south .east .north .west (.bottom .right .top .left), .sw .se .ne .nw, .width .depth, .inside; \
 room with walls also .outer.<side or corner>, .walls; wall .left .right .start .end (.axis when centred); door .start .end (jambs); \
@@ -101,6 +103,7 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
         return failed(e.json());
     }
     let before = s.editor.history.recorded();
+    s.to_write = Some(Vec::new());
     let result = {
         let mut r = run::Runner::new(s);
         r.sources = statements
@@ -135,6 +138,21 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             v
         })
     };
+    // The files it saves: once all of it has run, and not on a dry run.
+    let held = s.to_write.take();
+    let result = result.and_then(|v| {
+        if !check {
+            s.to_write = held;
+            s.write_held().map_err(|e| {
+                let st = statements
+                    .iter()
+                    .rfind(|st| matches!(st.stmt, parse::Stmt::Save { .. }));
+                let (line, source) = st.map_or((0, ""), |st| (st.line, st.source.as_str()));
+                errors::ScriptError::new(line, source, e)
+            })?;
+        }
+        Ok(v)
+    });
     let label = "Assistant: script";
     let keep = result.is_ok() && !check;
     if s.editor.doc.in_transaction() {

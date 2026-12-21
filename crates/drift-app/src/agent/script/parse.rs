@@ -331,6 +331,20 @@ pub(super) enum Stmt {
         copy: Path,
         values: Vec<(String, Expr)>,
     },
+    /// `insert chair from "chair.drift" [block "Dining chair"]`: a block from a file.
+    Insert {
+        name: String,
+        path: String,
+        /// Which of the file's blocks (none: what the file is as one block).
+        block: Option<String>,
+    },
+    /// `save chair to "chair.drift" [type "Wide"]`: a block to a file, once the script is
+    /// done.
+    Save {
+        block: Path,
+        path: String,
+        ty: Option<String>,
+    },
     /// `explode c1 [to group]`: a copy becomes ordinary curves (or a group of them).
     Explode {
         copy: Path,
@@ -455,6 +469,8 @@ pub(super) const STATEMENTS: &[&str] = &[
     "explode",
     "values",
     "type",
+    "insert",
+    "save",
 ];
 
 /// What a `type` line says of a copy.
@@ -1577,6 +1593,32 @@ fn statement(line: &Line) -> R<Statement> {
             };
             p.done("write it as: values c1 Width = 900 mm, Depth = 450   (or: values c1 reset)")?;
             Stmt::Values { copy, values }
+        }
+        "insert" => {
+            let how = "write it as: insert chair from \"chair.drift\" [block \"Dining chair\"]";
+            let name = p.name("a name for the block")?;
+            p.expect("from", "`from` and a file in quotes")?;
+            let path = p.text("a file in quotes, like `\"chair.drift\"`")?;
+            let block = if p.eat("block") {
+                Some(p.text("the name of a block in the file, in quotes")?)
+            } else {
+                None
+            };
+            p.done(how)?;
+            Stmt::Insert { name, path, block }
+        }
+        "save" => {
+            let how = "write it as: save chair to \"chair.drift\" [type \"Wide\"]";
+            let block = p.path("the block to save, like `chair`")?;
+            p.expect("to", "`to` and a file in quotes")?;
+            let path = p.text("a file in quotes, like `\"chair.drift\"`")?;
+            let ty = if p.eat("type") {
+                Some(p.text("a type's name in quotes")?)
+            } else {
+                None
+            };
+            p.done(how)?;
+            Stmt::Save { block, path, ty }
         }
         "explode" => {
             let copy = p.path("a block copy, like `c1`")?;

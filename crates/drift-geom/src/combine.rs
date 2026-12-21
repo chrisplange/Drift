@@ -473,10 +473,14 @@ impl Input {
                         {
                             continue;
                         }
-                        for (k, c) in [i, j].into_iter().enumerate() {
-                            if let Some((e, p)) = near(c, NUMERIC_END * snap) {
-                                t[k] = e;
-                                at = p;
+                        let at_end = [i, j].map(|c| near(c, NUMERIC_END * snap));
+                        if let Some((_, p)) = at_end[1].or(at_end[0]) {
+                            at = p;
+                            // (The other curve is cut where that end is, not where the
+                            // search stopped: the bit between would be a loop at one point.)
+                            for (k, c) in [i, j].into_iter().enumerate() {
+                                t[k] = at_end[k]
+                                    .map_or_else(|| param_at(&self.curves[c], p), |(e, _)| e);
                             }
                         }
                     }

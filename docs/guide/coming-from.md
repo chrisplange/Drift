@@ -79,6 +79,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Direct selection of anchors and handles | Handles show on picked or hovered curves; drag anchors and handles directly. |
 | Stroke weight and colour | The top bar's **Stroke** colour, weight and line type; **Fill** colour. A filled shape is one object in the **Inspector**, with a **Stroke** (or none) and a **Fill**. |
 | Arrange (bring to front, send backward) | **Object → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
+| Pathfinder (Illustrator), or Add, Subtract, Intersect and Divide (Affinity) | Pick the closed shapes, then **Modify → Combine** or the quick bar: **Add**, **Subtract** (the others cut out of the bottom one), **Intersect** and **Divide**. |
 | Artboards | Sheets, at real paper sizes and true scale. |
 | Align and distribute | Not yet. Use relations (horizontal, vertical, symmetric, equal) instead; they keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |

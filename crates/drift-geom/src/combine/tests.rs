@@ -458,6 +458,54 @@ fn far_out_tiny_and_huge() {
     }
 }
 
+/// A pie, and a half ellipse whose end touches the pie's arc where both run the same way: the
+/// touch is found as well a few kilometres out.
+#[test]
+fn a_touch_at_an_end_far_out() {
+    for off in [0.0, 1.0e5, 1.0e6, 3.0e6, 1.0e7] {
+        let (c, e) = (v(off - 5.0, off), v(off + 5.0, off));
+        let arc = Shape::Arc {
+            center: c,
+            radius: 10.0,
+            start: 0.0,
+            sweep: PI * 210.0 / 180.0,
+        };
+        let pie = vec![
+            arc,
+            Shape::Line {
+                a: arc.point_at(PI * 210.0 / 180.0),
+                b: c,
+            },
+            Shape::Line {
+                a: c,
+                b: arc.point_at(0.0),
+            },
+        ];
+        let bow = Shape::Ellipse {
+            center: e,
+            major: v(20.0, 0.0),
+            minor: 10.0,
+            start: 0.0,
+            sweep: PI,
+        };
+        let half = vec![
+            bow,
+            Shape::Line {
+                a: bow.point_at(PI),
+                b: bow.point_at(0.0),
+            },
+        ];
+        let shapes = [pie, half];
+        let (cut, both) = (done(&shapes, Op::Subtract), done(&shapes, Op::Intersect));
+        let (cut, both) = (total(&Ok(cut)), total(&Ok(both)));
+        let area = 50.0 * PI * 210.0 / 180.0;
+        assert!(
+            (cut + both - area).abs() < 1e-3,
+            "{off} out: {cut} and {both}, of {area}"
+        );
+    }
+}
+
 #[test]
 fn a_corner_a_hair_past_a_circle() {
     let at = 20.000_000_03;

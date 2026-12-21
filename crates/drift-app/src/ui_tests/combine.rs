@@ -119,6 +119,26 @@ fn the_quick_bar_shows_for_two_picked_fills() {
     assert_eq!(ed.selected_fills.len(), 1);
 }
 
+/// A rectangle with a line right across it, all picked: two areas that share that line.
+#[test]
+fn the_quick_bar_shows_for_areas_picked_by_their_curves() {
+    let Some(mut h) = harness() else { return };
+    let [lines, circle] = two_shapes(&mut h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.delete(circle);
+    let ends = [DVec2::new(0.0, 0.0), DVec2::new(0.0, 25.0)].map(|p| ed.doc.add_point(p));
+    let across = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    assert!(ed.commit("Line"));
+    ed.selection = lines.iter().copied().chain([across]).collect();
+    h.run();
+    h.run();
+    h.get_by_label("Combine: Add shapes").click();
+    h.run();
+    assert_eq!(curves(&h), 4, "the line between them went");
+    assert!(status(&h).starts_with("Added 2 shapes"), "{}", status(&h));
+}
+
 #[test]
 fn the_palette_and_the_modify_menu_have_them() {
     let Some(mut h) = harness() else { return };

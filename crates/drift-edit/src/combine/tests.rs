@@ -418,6 +418,175 @@ fn two_area_fills_side_by_side() {
     assert!(near(shapes.values().next().unwrap().region.area, 200.0));
 }
 
+/// Lines from corner to corner, sharing no points and no path.
+fn lines(ed: &mut Editor, ends: &[(DVec2, DVec2)]) -> Vec<EntityId> {
+    ed.doc.begin();
+    let made = ends
+        .iter()
+        .map(|&(a, b)| {
+            let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+            ed.doc.add_line(a, b).unwrap()
+        })
+        .collect();
+    assert!(ed.commit("Lines"));
+    made
+}
+
+#[test]
+fn rooms_that_share_a_side_picked_by_their_curves() {
+    // A rectangle, and three lines on its right side that make a second room of it.
+    let rooms = |ed: &mut Editor| {
+        let mut all = rect(ed, 0.0, 0.0, 20.0, 20.0);
+        all.extend(lines(
+            ed,
+            &[
+                (v(20.0, 0.0), v(40.0, 0.0)),
+                (v(40.0, 0.0), v(40.0, 20.0)),
+                (v(40.0, 20.0), v(20.0, 20.0)),
+            ],
+        ));
+        all
+    };
+    let mut ed = editor();
+    let all = rooms(&mut ed);
+    pick(&mut ed, &[&all]);
+    assert_eq!(ed.can_combine(), Ok(()));
+    let report = run(&mut ed, Op::Add);
+    assert_eq!((report.shapes, report.areas), (2, 1));
+    assert_eq!(kinds(&ed), [4, 0, 0], "the side between them went");
+    assert!(near(check(&ed), 800.0));
+    // With a circle across that side: three shapes.
+    for (op, area) in [
+        (Op::Add, 800.0),
+        (Op::Subtract, 400.0 - QUARTER),
+        (Op::Divide, 800.0),
+    ] {
+        let mut ed = editor();
+        let all = rooms(&mut ed);
+        let c = circle(&mut ed, 20.0, 10.0, 5.0 * std::f64::consts::SQRT_2);
+        pick(&mut ed, &[&all, &c]);
+        let report = run(&mut ed, op);
+        assert_eq!(report.shapes, 3, "{op:?}");
+        assert!(near(check(&ed), area), "{op:?}: {}", check(&ed));
+    }
+    // One side short of closing, or one that runs on past the room: still not a shape.
+    let mut ed = editor();
+    let all = rooms(&mut ed);
+    pick(&mut ed, &[&all[..6].to_vec()]);
+    assert_eq!(ed.can_combine(), Err(NoCombine::Few));
+    let mut ed = editor();
+    let a = rect(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    let l = lines(&mut ed, &[(v(10.0, 0.0), v(10.0, 30.0))]);
+    let far = circle(&mut ed, 100.0, 0.0, 5.0);
+    pick(&mut ed, &[&a, &l, &far]);
+    refuses(&mut ed, Op::Add, "runs on past it");
+}
+
+#[test]
+fn the_halves_of_a_rectangle_picked_by_their_curves() {
+    // A line right across, its ends on the sides: the sides are cut, and none is left over.
+    for filled in [false, true] {
+        let mut ed = editor();
+        let r = rect(&mut ed, 0.0, 0.0, 20.0, 10.0);
+        let l = lines(&mut ed, &[(v(8.0, 0.0), v(8.0, 10.0))]);
+        let c = circle(&mut ed, 4.0, 5.0, 2.0);
+        let mut picks = BTreeSet::new();
+        if filled {
+            // Picked with their fills too, each is still one shape.
+            ed.doc.begin();
+            ed.doc.delete(c.clone());
+            assert!(ed.commit("Delete"));
+            picks.insert(ed.add_fill_at(v(4.0, 5.0)).unwrap());
+            picks.insert(ed.add_fill_at(v(15.0, 5.0)).unwrap());
+            pick(&mut ed, &[&r, &l]);
+        } else {
+            pick(&mut ed, &[&r, &l, &c]);
+        }
+        ed.selected_fills = picks;
+        let report = run(&mut ed, Op::Add);
+        assert_eq!(report.shapes, if filled { 2 } else { 3 });
+        assert_eq!(kinds(&ed), [4, 0, 0]);
+        assert!(near(check(&ed), 200.0));
+        assert_eq!(ed.doc.fills().count(), usize::from(filled));
+    }
+}
+
+#[test]
+fn areas_with_a_curved_side_between_them() {
+    // A pen curve and an ellipse arc right across a rectangle: three areas, over a circle.
+    let start = || {
+        let mut ed = editor();
+        let r = rect(&mut ed, 0.0, 0.0, 30.0, 10.0);
+        ed.doc.begin();
+        let p = [v(8.0, 0.0), v(14.0, 3.0), v(2.0, 7.0), v(8.0, 10.0)].map(|p| ed.doc.add_point(p));
+        let pen = ed.doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap();
+        let p = [
+            v(20.0, 5.0),
+            v(23.0, 5.0),
+            v(20.0, 10.0),
+            v(20.0, 0.0),
+            v(20.0, 10.0),
+        ]
+        .map(|p| ed.doc.add_point(p));
+        let bow = ed
+            .doc
+            .add_ellipse_arc(p[0], p[1], p[2], p[3], p[4])
+            .unwrap();
+        assert!(ed.commit("Curves"));
+        let c = circle(&mut ed, 15.0, 0.0, 9.0);
+        pick(&mut ed, &[&r, &vec![pen, bow], &c]);
+        ed
+    };
+    let half = std::f64::consts::PI * 81.0 / 2.0;
+    let mut ed = start();
+    let report = run(&mut ed, Op::Add);
+    assert_eq!((report.shapes, report.areas), (4, 1));
+    assert_eq!(
+        curves(&ed).len(),
+        6,
+        "four sides, the lower one cut, and an arc"
+    );
+    assert!((check(&ed) - 300.0 - half).abs() < 0.01);
+    let mut ed = start();
+    let report = run(&mut ed, Op::Divide);
+    assert_eq!((report.shapes, report.areas), (4, 7));
+    assert!((check(&ed) - 300.0 - half).abs() < 0.01);
+}
+
+#[test]
+fn a_construction_line_bounds_no_area() {
+    let mut ed = editor();
+    let r = rect(&mut ed, 0.0, 0.0, 20.0, 10.0);
+    let l = lines(&mut ed, &[(v(0.0, 0.0), v(20.0, 10.0))]);
+    pick(&mut ed, &[&r, &l]);
+    assert_eq!(ed.can_combine(), Ok(()));
+    ed.doc.begin();
+    ed.doc.set_style(l[0], drift_core::LineKind::Construction);
+    assert!(ed.commit("Construction"));
+    pick(&mut ed, &[&r, &l]);
+    assert_eq!(ed.can_combine(), Err(NoCombine::Few));
+}
+
+#[test]
+fn a_fill_on_a_locked_layer_is_refused() {
+    let mut ed = editor();
+    let a = rect(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    let b = rect(&mut ed, 10.0, 10.0, 20.0, 20.0);
+    let f = fill(&mut ed, &b, [0, 0, 255]);
+    ed.doc.begin();
+    let layer = ed.doc.add_layer(Layer {
+        locked: true,
+        ..Layer::new("Fills")
+    });
+    let mut on = ed.doc.fill(f).unwrap().clone();
+    on.layer = layer;
+    ed.doc.set_fill(f, on);
+    ed.history.push(ed.doc.commit("Lock"));
+    ed.sync();
+    pick(&mut ed, &[&a, &b]);
+    refuses(&mut ed, Op::Add, "locked layer");
+}
+
 #[test]
 fn a_shared_corner_and_a_dimension() {
     let mut ed = editor();

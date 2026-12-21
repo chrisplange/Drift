@@ -318,12 +318,15 @@ INTERSECT find them too):
 
 - **Add** makes the shapes one.
 - **Subtract** cuts the others out of the bottom one, the one drawn beneath. To cut the other
-  way, send the shape to keep to the back first (**Arrange → Send to back**).
+  way, send the shape to keep to the back first (**Object → Arrange → Send to back**).
 - **Intersect** keeps only what is in all of them.
 - **Divide** parts them wherever their outlines cross; each part is a closed shape of its own.
 
 A closed shape is a rectangle, a circle, an ellipse, a closed run of lines, arcs or pen curves,
-or a closed area of the sketch (picked by its fill, or by a click inside it). The result is
+or a closed area of the sketch. Pick an area by its fill, by a click inside it, or by all of its
+curves. Areas that share a side, such as two rooms and the wall line between them, can be picked
+together by their curves: every curve picked must be an edge of one of them from end to end. If
+one runs on past the area, trim it first, or fill the areas and pick the fills. The result is
 ordinary curves on the bottom shape's layer, with its look and its fill: arcs stay arcs, and
 pen curves stay pen curves. Each command is one undo step.
 

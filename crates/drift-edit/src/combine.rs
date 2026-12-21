@@ -3,7 +3,8 @@
 //! is at the bottom, and what becomes of the curves, fills, relations and groups.
 //!
 //! - A shape is a closed path, a closed chain of curves, a circle or an ellipse; or a picked
-//!   area of the sketch, with its holes. A group whose outlines keep clear of each other
+//!   area of the sketch, with its holes. Curves that share sides (two rooms and the wall
+//!   between them), all picked, are the areas they make. A group whose outlines keep clear of each other
 //!   counts as one shape with holes, unless it is all that is picked. A result with a hole is
 //!   made a group, so it is still one shape the next time.
 //! - The bottom shape is the one drawn beneath the others ([`Editor::stack`]). The result
@@ -14,7 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use drift_core::{
-    ConstraintId, DVec2, Entity, EntityId, Fill, FillId, GroupId, Path, PathId, Shape, tolerance,
+    Bounds, ConstraintId, DVec2, Entity, EntityId, Fill, FillId, GroupId, LineKind, Path, PathId,
+    Shape, tolerance,
 };
 use drift_geom::combine::{self, Piece, Refusal, Ring};
 use drift_geom::regions::{Edge, Loop, Region};
@@ -124,6 +126,9 @@ struct Picked {
     parts: Vec<Part>,
     /// The area fill it was picked by.
     fill: Option<FillId>,
+    /// Curves it was picked by that are not whole parts of it, but bound nothing except it
+    /// and the shapes beside it: they are replaced with it.
+    spent: Vec<EntityId>,
 }
 
 impl Picked {
@@ -134,6 +139,35 @@ impl Picked {
             .filter(|p| p.whole)
             .map(|p| p.id)
             .collect()
+    }
+
+    /// The curves that go with it.
+    fn own(&self) -> BTreeSet<EntityId> {
+        let mut own = self.whole();
+        own.extend(&self.spent);
+        own
+    }
+
+    /// Whether it has the same outline, curve for curve.
+    fn same_outline(&self, other: &Picked, near: f64) -> bool {
+        let same = |a: &Shape, b: &Shape| {
+            [0.0, 0.5, 1.0].iter().all(|f| {
+                a.point_at(end_of(a) * f)
+                    .distance(b.point_at(end_of(b) * f))
+                    <= near
+            })
+        };
+        self.parts.len() == other.parts.len()
+            && (self.parts.iter()).all(|p| other.parts.iter().any(|q| same(&p.shape, &q.shape)))
+    }
+}
+
+/// The parameter at a curve's end (see [`Shape::point_at`]).
+fn end_of(shape: &Shape) -> f64 {
+    match *shape {
+        Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => sweep,
+        Shape::Circle { .. } => std::f64::consts::TAU,
+        _ => 1.0,
     }
 }
 
@@ -217,8 +251,9 @@ impl Editor {
             .copied()
             .filter(|c| self.build_at(*c).is_none() && self.offset_of(*c).is_none())
             .collect();
-        let (mut shapes, stray) = self.closed_shapes_among(&own);
-        let areas = self.picked_areas(&mut shapes);
+        let (mut shapes, left) = self.closed_shapes_among(&own);
+        let (made, stray) = self.areas_among(&mut shapes, left);
+        let areas = self.picked_areas(&mut shapes, made);
         self.join_groups(&mut shapes, areas.len());
         shapes.extend(areas);
         let others = walls.len() + offsets.len() + self.selected_instances.len();
@@ -241,19 +276,23 @@ impl Editor {
             ));
         }
         if stray {
-            return Err(refused("A picked curve isn't part of a closed shape"));
+            return Err(refused(
+                "A picked curve isn't part of a closed shape, or runs on past it",
+            ));
         }
-        let ids = || shapes.iter().flat_map(|s| s.parts.iter().map(|p| p.id));
-        if ids().any(|c| self.is_locked(c)) {
+        let ids: Vec<EntityId> = shapes
+            .iter()
+            .flat_map(|s| s.parts.iter().map(|p| p.id).chain(s.spent.iter().copied()))
+            .collect();
+        if ids.iter().any(|c| self.is_locked(*c)) {
             return Err(refused(
                 "A picked shape is on a locked layer: unlock the layer first",
             ));
         }
-        if ids().any(|c| self.doc.is_constant(c)) {
+        if ids.iter().any(|c| self.doc.is_constant(*c)) {
             return Err(refused("A guide can't be combined"));
         }
-        let outside: Vec<EntityId> = ids().collect();
-        self.refuse_outside(&outside)
+        self.refuse_outside(&ids)
             .map_err(|e| NoCombine::Refused(e.to_string()))?;
         Ok(shapes)
     }
@@ -321,9 +360,8 @@ impl Editor {
         })
     }
 
-    /// The closed shapes the curves `picked` make, each all picked, and whether any curve is
-    /// left over.
-    fn closed_shapes_among(&self, picked: &[EntityId]) -> (Vec<Picked>, bool) {
+    /// The closed shapes the curves `picked` make, each all picked, and the curves left over.
+    fn closed_shapes_among(&self, picked: &[EntityId]) -> (Vec<Picked>, BTreeSet<EntityId>) {
         let mut left: BTreeSet<EntityId> = picked.iter().copied().collect();
         let mut shapes: Vec<Vec<EntityId>> = Vec::new();
         for (_, path) in self.doc.paths().filter(|(_, p)| p.closed) {
@@ -360,9 +398,119 @@ impl Editor {
             .map(|curves| Picked {
                 parts: curves.iter().filter_map(|c| self.whole_part(*c)).collect(),
                 fill: None,
+                spent: Vec::new(),
             })
             .collect();
-        (shapes, !left.is_empty())
+        (shapes, left)
+    }
+
+    /// The areas that the curves `left` over make with each other and with the `shapes` they
+    /// end on, which those areas take the place of: rooms side by side, whose curves are no
+    /// closed chain. Also whether any curve is still left over: one that is no edge of such
+    /// an area, or runs on past it.
+    fn areas_among(
+        &self,
+        shapes: &mut Vec<Picked>,
+        left: BTreeSet<EntityId>,
+    ) -> (Vec<Picked>, bool) {
+        if left.is_empty() {
+            return (Vec::new(), false);
+        }
+        // Every curve, and what it is in: a shape, or itself.
+        let mut curves: Vec<(EntityId, Shape)> = Vec::new();
+        let mut unit: Vec<usize> = Vec::new();
+        for (i, s) in shapes.iter().enumerate() {
+            curves.extend(s.parts.iter().map(|p| (p.id, p.shape)));
+            unit.resize(curves.len(), i);
+        }
+        let first = curves.len();
+        curves.extend(left.iter().filter_map(|c| Some((*c, self.doc.shape(*c)?))));
+        unit.extend((first..curves.len()).map(|c| shapes.len() + c - first));
+        let all: Vec<Shape> = curves.iter().map(|(_, s)| *s).collect();
+        let near = meeting(&all);
+        let boxes = drift_geom::BoxIndex::new(all.iter().map(Shape::bounds));
+        let mut joined = drift_core::polygon::UnionFind::new(shapes.len() + curves.len() - first);
+        for c in first..curves.len() {
+            for t in [0.0, end_of(&all[c])] {
+                let p = all[c].point_at(t);
+                let mut loose = true;
+                for o in boxes.near(&around(&Bounds { min: p, max: p }, near)) {
+                    if o != c && drift_geom::distance(&all[o], p) <= near {
+                        joined.join(unit[c], unit[o]);
+                        loose = false;
+                    }
+                }
+                // (It ends on nothing: no need to look for areas.)
+                if loose {
+                    return (Vec::new(), true);
+                }
+            }
+        }
+        // (Construction curves bound no areas, but those a fill has for its edges.)
+        let edges = self.fill_edges();
+        let bounds_areas = |id: &EntityId| {
+            let solid = |e: &Entity| e.style == LineKind::Solid;
+            self.doc.get(*id).is_some_and(solid) || edges.contains(id)
+        };
+        let mut together: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (c, &u) in unit.iter().enumerate() {
+            together.entry(joined.find(u)).or_default().push(c);
+        }
+        let mut made = Vec::new();
+        let mut replaced: BTreeSet<usize> = BTreeSet::new();
+        for members in together.into_values() {
+            if members.last().is_none_or(|c| *c < first) {
+                continue;
+            }
+            let own: Vec<(EntityId, Shape)> = members.iter().map(|c| curves[*c]).collect();
+            if !own.iter().all(|(id, _)| bounds_areas(id)) {
+                return (Vec::new(), true);
+            }
+            let outlines: Vec<Shape> = own.iter().map(|(_, s)| *s).collect();
+            let mut areas = Vec::new();
+            for region in drift_geom::regions::regions(&outlines) {
+                let mut along: Vec<usize> = std::iter::once(&region.outer)
+                    .chain(&region.holes)
+                    .flat_map(Loop::curves)
+                    .collect();
+                along.sort_unstable();
+                along.dedup();
+                let along: Vec<EntityId> = along.into_iter().map(|i| own[i].0).collect();
+                let Some(parts) = self.area_parts(&region, &along) else {
+                    return (Vec::new(), true);
+                };
+                areas.push(Picked {
+                    parts,
+                    fill: None,
+                    spent: Vec::new(),
+                });
+            }
+            let parts: Vec<Shape> = (areas.iter())
+                .flat_map(|a: &Picked| a.parts.iter().map(|p| p.shape))
+                .collect();
+            let of_parts = drift_geom::BoxIndex::new(parts.iter().map(Shape::bounds));
+            let covered = |c: &usize| {
+                let beside: Vec<&Shape> = (of_parts.near(&around(&all[*c].bounds(), near)))
+                    .into_iter()
+                    .map(|i| &parts[i])
+                    .collect();
+                runs_along(&all[*c], &beside, near)
+            };
+            if !members.iter().filter(|c| **c >= first).all(covered) {
+                return (Vec::new(), true);
+            }
+            if let Some(a) = areas.first_mut() {
+                a.spent = own.iter().map(|(id, _)| *id).collect();
+            }
+            made.extend(areas);
+            replaced.extend(members.iter().filter(|c| **c < first).map(|c| unit[*c]));
+        }
+        let mut i = 0;
+        shapes.retain(|_| {
+            i += 1;
+            !replaced.contains(&(i - 1))
+        });
+        (made, false)
     }
 
     /// The closed rings `curves` make, meeting at their ends (at one point, or where a
@@ -377,11 +525,7 @@ impl Editor {
         let mut rings = Vec::new();
         let mut ends: Vec<(DVec2, usize)> = Vec::new();
         for (i, (id, s)) in curves.iter().enumerate() {
-            let end = match *s {
-                Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => sweep,
-                _ => 1.0,
-            };
-            let (a, b) = (s.point_at(0.0), s.point_at(end));
+            let (a, b) = (s.point_at(0.0), s.point_at(end_of(s)));
             if s.is_closed() || a.distance(b) <= near && s.length() > 4.0 * near {
                 rings.push(vec![*id]);
             } else {
@@ -506,10 +650,25 @@ impl Editor {
         });
     }
 
-    /// The picked areas that aren't one of the `shapes` picked by their curves: picked fills,
-    /// and the area a click inside picked. A shape picked by its fill alone joins `shapes`.
-    fn picked_areas(&mut self, shapes: &mut Vec<Picked>) -> Vec<Picked> {
-        let mut areas: Vec<Picked> = Vec::new();
+    /// The picked areas that aren't one of the `shapes` picked by their curves: those `made`
+    /// by picked curves that share sides, picked fills, and the area a click inside picked. A
+    /// shape picked by its fill alone joins `shapes`.
+    fn picked_areas(&mut self, shapes: &mut Vec<Picked>, made: Vec<Picked>) -> Vec<Picked> {
+        let by_curves = made.len();
+        let used: BTreeSet<EntityId> = made.iter().flat_map(Picked::own).collect();
+        let outlines: Vec<Shape> = (made.iter())
+            .flat_map(|a| a.parts.iter().map(|p| p.shape))
+            .collect();
+        let near = meeting(&outlines);
+        let mut areas = made;
+        // (An area its curves are picked for too is one area, with its fill.)
+        let mut add = |area: Picked| {
+            let known = (areas[..by_curves].iter_mut()).find(|a| a.same_outline(&area, near));
+            match known {
+                Some(a) => a.fill = a.fill.or(area.fill),
+                None => areas.push(area),
+            }
+        };
         let fills: Vec<FillId> = self.selected_fills.iter().copied().collect();
         let found = if fills.is_empty() {
             Default::default()
@@ -523,18 +682,23 @@ impl Editor {
             };
             if let Some(path) = fill.path.and_then(|p| self.doc.path(p)) {
                 let curves: BTreeSet<EntityId> = path.curves.iter().copied().collect();
-                if path.closed && !shapes.iter().any(|s| !s.whole().is_disjoint(&curves)) {
+                if path.closed
+                    && used.is_disjoint(&curves)
+                    && !shapes.iter().any(|s| !s.whole().is_disjoint(&curves))
+                {
                     shapes.push(Picked {
                         parts: curves.iter().filter_map(|c| self.whole_part(*c)).collect(),
                         fill: None,
+                        spent: Vec::new(),
                     });
                 }
             } else if let Some(shape) = found.get(&id).filter(|s| !s.lost)
                 && let Some(parts) = self.area_parts(&shape.region, &shape.curves)
             {
-                areas.push(Picked {
+                add(Picked {
                     parts,
                     fill: Some(id),
+                    spent: Vec::new(),
                 });
             }
         }
@@ -543,16 +707,20 @@ impl Editor {
         {
             let curves = self.region_curves(&region);
             if let Some(parts) = self.area_parts(&region, &curves) {
-                areas.push(Picked { parts, fill: None });
+                add(Picked {
+                    parts,
+                    fill: None,
+                    spent: Vec::new(),
+                });
             }
         }
         // (An area whose outline is picked too is the shape its curves make.)
-        let mut known: Vec<BTreeSet<EntityId>> = shapes.iter().map(Picked::whole).collect();
+        let mut known: BTreeSet<BTreeSet<EntityId>> = shapes.iter().map(Picked::whole).collect();
         areas.retain(|a| {
             let whole = a.whole();
             let all_whole = a.parts.iter().all(|p| p.whole);
             let new = !(all_whole && known.contains(&whole));
-            known.push(whole);
+            known.insert(whole);
             new
         });
         areas
@@ -573,6 +741,34 @@ impl Editor {
         }
         Some(out)
     }
+}
+
+/// `b` with `by` more on every side.
+fn around(b: &Bounds, by: f64) -> Bounds {
+    Bounds {
+        min: b.min - DVec2::splat(by),
+        max: b.max + DVec2::splat(by),
+    }
+}
+
+/// Whether all of `curve` runs along one or another of `parts`.
+fn runs_along(curve: &Shape, parts: &[&Shape], near: f64) -> bool {
+    let end = end_of(curve);
+    let on = |s: &Shape, p: DVec2| drift_geom::distance(s, p) <= near;
+    let mut stops = vec![0.0, end];
+    for s in parts {
+        let ends = [s.point_at(0.0), s.point_at(end_of(s))];
+        stops.extend(
+            (ends.into_iter())
+                .filter(|p| on(curve, *p))
+                .map(|p| combine::param_at(curve, p)),
+        );
+    }
+    stops.sort_by(f64::total_cmp);
+    stops
+        .windows(2)
+        .map(|w| (curve.point_at(w[0]), curve.point_at((w[0] + w[1]) / 2.0)))
+        .all(|(from, p)| from.distance(p) <= near || parts.iter().any(|s| on(s, p)))
 }
 
 /// The curve of `curves` an edge of an area runs along: a chord of an ellipse or a Bézier
@@ -702,7 +898,7 @@ impl Replacing {
         // stays for that one.
         let mut curves: BTreeSet<EntityId> = BTreeSet::new();
         for s in &shapes {
-            curves.extend(s.whole());
+            curves.extend(s.own());
         }
         let picked: BTreeSet<FillId> = shapes.iter().filter_map(|s| s.fill).collect();
         let shared: BTreeSet<EntityId> = ed
@@ -739,6 +935,15 @@ impl Replacing {
             {
                 areas.push((id, f.clone(), shape.region.clone()));
             }
+        }
+        let locked = |f: &FillId| {
+            let layer = ed.doc.fill(*f).and_then(|f| ed.doc.layer(f.layer));
+            layer.is_some_and(|l| l.locked)
+        };
+        if fills.iter().any(locked) {
+            return Err(
+                "A picked shape's fill is on a locked layer: unlock the layer first".into(),
+            );
         }
         let paths = ed
             .doc

@@ -91,7 +91,8 @@ The **Inspector** shows the copy, laid out as it shows a group:
   **Mirror**.
 - **Array:** linear or circular copies of the copy, previewed until applied (see
   [Arrays](04-editing.md#arrays)).
-- **Set base point**, **Select all copies**, **Delete** (the picked copies; the block stays
+- **Set base point**, **Select all copies**, **Save block as…** (see
+  [Blocks as files](#blocks-as-files)), **Delete** (the picked copies; the block stays
   for placing again) and **Delete block…** (the block and every copy of it, after asking).
 
 ![A block copy picked: its Layer, Name, Definition, Placement and Array in the Inspector](../images/block-copy.png)
@@ -108,8 +109,8 @@ insertion point, and the ends, middles and centres of its own curves.
 The **Blocks** panel's search also finds the blocks in your drawing, by name or type, under
 **This drawing** above the library. Each tile's tooltip says how many copies it has, even
 none: a block stays in the file when its last copy is deleted. Click a tile to place copies.
-Right-click it to place one of its types, open **Edit types…**, **Select all copies** or
-**Delete block**.
+Right-click it to place one of its types, open **Edit types…**, **Select all copies**,
+**Save block as…** or **Delete block**.
 
 **Object → Purge unused blocks** (or `PURGE` in the command palette) deletes every block with
 no copies, such as the ones **Add all** brought in. Undo brings them back.
@@ -182,6 +183,54 @@ way: a name, what it holds (a group's members, a copy's block), **Edit in place*
 Each is one undo step. Groups don't hold other groups, so a group to make a block of is one
 whole group, picked or being edited.
 
+## Blocks as files
+
+Any drawing can be a block, and any block a drawing, so your blocks live in ordinary files
+and folders you can copy, share and back up.
+
+### Save a block
+
+Pick a copy and click **Save block as…** in the **Inspector** (also on the right-click menu
+and **Object → Save block as…**), and choose what to save:
+
+- **Drift drawing:** everything the block has: its curves, fills, relations, dimensions,
+  variables, types and limits. It opens as an ordinary drawing, with the block's base point
+  at the origin.
+- **DWG** or **DXF:** its plain shape, for other programs.
+
+### Insert a block from a file
+
+Click **Insert from file…** in the **Blocks** panel, or use **Object → Insert block from
+file…** (`INSERT` in the command palette), and pick a `.drift`, DWG or DXF file. Dropping
+the file on the window and choosing **Insert as a block** does the same. The block is added
+and you are placing it, as from the library.
+
+If the file has blocks of its own, Drift asks which you want: the **Whole drawing** as one
+block, or one of them. A block the drawing already has isn't added twice; a different one
+with the same name gets a number, as `Chair (2)`.
+
+The block is a copy: changing the file later doesn't change your drawing.
+
+### Library folders
+
+Keep your blocks in a folder and the **Blocks** panel lists them beside the built-in library:
+
+1. Click **Library folders…** in the **Blocks** panel. It opens **Edit → Preferences… →
+   Blocks**.
+2. Click **Add folder…** and pick the folder.
+
+Every `.drift`, DWG and DXF file in it is a tile, with one more for each of a block's types.
+The folders inside it are its categories. The search field looks through them all. Click a
+tile to place the block. After changing the files in another program, click **Refresh**. A
+file that can't be read is left out, and a note says how many; hover over it to see why.
+
+To change the built-in blocks, click **Export library…** on the same page and pick a folder.
+Drift writes the library there as drawings, in a folder called **Drift library**. Edit
+them, add the folder as a library folder, and turn off **Show it in the Blocks panel** to
+see only yours. Exporting again never writes over a file you changed.
+
+Library folders are in the desktop app only.
+
 ## Blocks and other programs
 
 DWG and DXF export write blocks and their copies as BLOCK and INSERT entities, and DWG and
@@ -196,6 +245,8 @@ DXF import read them back as blocks. See [Underlays and DXF import](11-underlays
 - **Make** asks for the base point; **Set base point** moves it later without moving any
   copy.
 - Double-click a copy to edit the block; every copy follows.
+- **Save block as…** and **Insert from file…** take blocks between drawings as files; a
+  library folder keeps yours in the **Blocks** panel.
 - A group is one thing; a block is a thing you reuse. **Make block** and **Explode to
   group** turn one into the other.
 

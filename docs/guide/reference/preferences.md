@@ -13,13 +13,14 @@ Two other kinds of setting live elsewhere:
   [Drawing settings](#drawing-settings) below. So the same file fills, picks and prints the
   same on every computer.
 
-The window has four pages, listed down its left side:
+The window's pages are listed down its left side:
 
 | Page | Holds |
 |---|---|
 | **General** | [Appearance](#appearance), [Crosshair](#crosshair) and [Mouse and trackpad](#mouse-and-trackpad). |
 | **Drawing aids** | [While drawing](#while-drawing) and [Picked geometry](#picked-geometry). |
 | **Layers** | [When I select an object](#when-i-select-an-object). |
+| **Blocks** | [Library folders](#library-folders) and the built-in library (desktop only). |
 | **Updates & Labs** | [Updates](#updates) and [Labs](#labs) (desktop only). |
 
 ## Appearance
@@ -76,6 +77,17 @@ With several objects picked, the one picked last decides; after a box pick on se
 layers, nothing changes. **Make its layer current**, in the canvas's right-click menu and
 the command palette, does it for one pick whatever is chosen here (as an undo step, as a
 click on the layer's row is).
+
+## Library folders
+
+Desktop only. The **Blocks** panel lists every `.drift`, DWG and DXF drawing in these folders
+as a block to place; the folders inside them are its categories. **Add folder…** adds one,
+and **Remove** takes it off the list (its files stay). See
+[Library folders](../tutorials/07-blocks.md#library-folders).
+
+**Show it in the Blocks panel** (on) shows Drift's built-in library there too. **Export
+library…** writes that library into a folder as drawings you can edit. It never writes over a
+file that has changed.
 
 ## Updates
 

@@ -189,7 +189,8 @@ A DWG or DXF has no pages and no suggested scale (it is usually full size, 1 : 1
 
 ### Dropping a file on the window
 
-Drop a `.drift` file on Drift's window to open it. Drop a DWG, DXF, SVG, PDF or `.ai` file
+Drop a `.drift` file on Drift's window to open it; if you have already drawn something, Drift
+asks whether to **Open** it or **Insert as a block**. Drop a DWG, DXF, SVG, PDF or `.ai` file
 and Drift asks where it should go:
 
 ![A PDF dropped on the window: Open as new drawing, or Import into this drawing…](../images/drop-dialog.png)
@@ -199,6 +200,7 @@ and Drift asks where it should go:
   calibrating. If the drawing open now has unsaved changes, Drift asks before it goes.
 - **Import into this drawing…:** the import dialog, set to **Editable geometry**; choose
   **Underlay to trace** there to trace over it instead.
+- **Insert as a block** (DWG and DXF): see [Blocks as files](07-blocks.md#blocks-as-files).
 
 **File → Open…** takes the same files, as new drawings, through the import dialog. A file that can't be read leaves
 the drawing open now as it is.

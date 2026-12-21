@@ -63,6 +63,9 @@ pub struct Session {
     live: Option<Live>,
     /// The rules a new drawing (and an older file) is given, as Drift gives them.
     new_rules: drift_core::DrawingRules,
+    /// Inside a batch or a script: the files to write once all of it has succeeded (a
+    /// failure undoes the drawing's changes, but couldn't undo a file).
+    to_write: Option<Vec<files::ToWrite>>,
 }
 
 /// A drawing open in Drift, lent to the tools for one call through the live link.
@@ -121,6 +124,7 @@ pub fn call_live(
             change: None,
         }),
         new_rules: doc.new_rules,
+        to_write: None,
     };
     if let Some(root) = root {
         s = s.with_root(root);
@@ -148,6 +152,7 @@ impl Session {
             ctx: None,
             live: None,
             new_rules: drift_core::DrawingRules::default(),
+            to_write: None,
         }
     }
 
@@ -209,6 +214,8 @@ impl Session {
     fn call_unguarded(&mut self, name: &str, args: &Value) -> ToolOutput {
         // (Every call sees the last edit with its fills followed.)
         self.editor.settle_areas();
+        // (Left by a call that hit a bug part way.)
+        self.to_write = None;
         let mut image = None;
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
@@ -293,7 +300,11 @@ impl Session {
                 self.step(&step(label), |s| blocks::blocks(s, a))
             }
             "import_file" => self.step(&step("import"), |s| files::import(s, a)),
-            "batch" => self.step(&step("batch"), |s| s.batch(a, image)),
+            "batch" => self.step(&step("batch"), |s| {
+                let done = s.holding_files(|s| s.batch(a, image))?;
+                s.write_held()?;
+                Ok(done)
+            }),
             "run_script" => Err("`run_script` can't be used inside a batch".into()),
             _ => Err(format!("unknown tool `{name}`")),
         }
@@ -387,6 +398,25 @@ impl Session {
                 }),
             })
             .collect()
+    }
+
+    /// Run `f` with the files it saves held back, for [`Self::write_held`] once all is well
+    /// (dropped if `f` fails).
+    fn holding_files<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        self.to_write = Some(Vec::new());
+        let result = f(self);
+        if result.is_err() {
+            self.to_write = None;
+        }
+        result
+    }
+
+    /// Write the files held back.
+    fn write_held(&mut self) -> Result<(), String> {
+        for file in self.to_write.take().unwrap_or_default() {
+            file.write()?;
+        }
+        Ok(())
     }
 
     /// Several tools in order, as one undo step.

@@ -434,24 +434,140 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             ));
         }
     };
-    // A file that is there and wasn't exported here (a client's plan.dxf, say) keeps its
-    // last version as .bak, unless `overwrite` says to replace it outright.
-    let mut exported = EXPORTED.lock().unwrap_or_else(|e| e.into_inner());
-    let backup =
-        path.exists() && !exported.contains(&path) && args::opt_bool(a, "overwrite")? != Some(true);
-    let keep = if backup {
-        drift_platform::Backup::Keep
-    } else {
-        drift_platform::Backup::None
+    let file = ToWrite {
+        overwrite: args::opt_bool(a, "overwrite")? == Some(true),
+        path,
+        bytes,
     };
-    drift_platform::write_atomic(&path, &bytes, keep)
-        .map_err(|e| format!("{}: {e}", shown(&path)))?;
-    exported.insert(path.clone());
-    let mut v = json!({ "exported": shown(&path), "bytes": bytes.len() });
-    if backup {
-        let mut bak = path.clone().into_os_string();
-        bak.push(".bak");
-        v["backup"] = json!(shown(Path::new(&bak)));
+    let mut v = json!({ "exported": shown(&file.path), "bytes": file.bytes.len() });
+    if let Some(bak) = file.write()? {
+        v["backup"] = json!(bak);
     }
     Ok(v)
+}
+
+/// A file to write.
+pub(super) struct ToWrite {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    /// Replace a file that is there without keeping it.
+    overwrite: bool,
+}
+
+impl ToWrite {
+    /// Whether writing it keeps the file it replaces: one that is there and wasn't exported
+    /// here (a client's plan.dxf, say) keeps its last version as .bak, unless `overwrite`
+    /// says to replace it outright. A drawing's always does.
+    fn keeps(&self, exported: &std::collections::BTreeSet<PathBuf>) -> bool {
+        self.path.exists()
+            && (extension(&self.path) == drift_io::EXTENSION
+                || (!exported.contains(&self.path) && !self.overwrite))
+    }
+
+    /// Write it; where the file it replaced was kept.
+    pub(super) fn write(&self) -> Result<Option<String>, String> {
+        let mut exported = EXPORTED.lock().unwrap_or_else(|e| e.into_inner());
+        let backup = self.keeps(&exported);
+        let keep = if backup {
+            drift_platform::Backup::Keep
+        } else {
+            drift_platform::Backup::None
+        };
+        drift_platform::write_atomic(&self.path, &self.bytes, keep)
+            .map_err(|e| format!("{}: {e}", shown(&self.path)))?;
+        exported.insert(self.path.clone());
+        Ok(backup.then(|| {
+            let mut bak = self.path.clone().into_os_string();
+            bak.push(".bak");
+            shown(Path::new(&bak))
+        }))
+    }
+}
+
+/// `blocks` save_file: a block as a file of its own, as Save block as… writes it. In a batch
+/// or a script the file is written once all of it has succeeded.
+pub(super) fn save_block(s: &mut Session, a: &Value) -> Res {
+    use crate::app::block_files_ui::{BlockFormat, block_bytes};
+    use crate::output::CadFormat;
+    let doc = &s.editor.doc;
+    let id = args::block(doc, a.get("block").ok_or("`block` is required")?)?;
+    let block = doc.block(id).ok_or("the drawing has no such block")?;
+    let name = block.name.clone();
+    let parametric = block.is_parametric();
+    let set = match args::opt_str(a, "type")? {
+        Some(t) => block
+            .type_named(t)
+            .ok_or_else(|| format!("{name} has no type `{t}`"))?,
+        None => drift_core::blocks::AS_DRAWN,
+    };
+    let mut path = resolve(s, args::str_(a, "path")?, false)?;
+    let ext = extension(&path);
+    let format = match ext.as_str() {
+        "" | drift_io::EXTENSION => BlockFormat::Drift,
+        "dwg" => BlockFormat::Cad(CadFormat::Dwg),
+        "dxf" => BlockFormat::Cad(CadFormat::Dxf),
+        other => {
+            return Err(format!(
+                "a block is saved as .drift, .dwg or .dxf, not .{other}"
+            ));
+        }
+    };
+    if ext.is_empty() {
+        path.set_extension(drift_io::EXTENSION);
+    }
+    if s.path.as_ref().is_some_and(|open| same_file(open, &path)) {
+        return Err(format!(
+            "{} is the drawing that is open: save the block to a file of its own",
+            shown(&path)
+        ));
+    }
+    let painter = s.painter();
+    let bytes = block_bytes(&s.editor.doc, id, set, format, &painter)?;
+    let file = ToWrite {
+        path,
+        bytes,
+        overwrite: args::opt_bool(a, "overwrite")? == Some(true),
+    };
+    let mut v = json!({
+        "block": id.to_string(), "name": name, "saved": shown(&file.path),
+        "bytes": file.bytes.len(),
+    });
+    if parametric && format != BlockFormat::Drift {
+        v["note"] = json!(
+            "DWG and DXF keep only the block's shape: save a .drift file to keep its \
+             relations, dimensions, variables and types"
+        );
+    }
+    match &mut s.to_write {
+        Some(held) => {
+            v["written"] = json!("once every call here has succeeded");
+            held.push(file);
+        }
+        None => {
+            if let Some(bak) = file.write()? {
+                v["backup"] = json!(bak);
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// Whether two paths lead to one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    real(a) == real(b)
+}
+
+/// The blocks of the file `a.path`, as Insert block from file… reads them.
+pub(super) fn read_blocks(
+    s: &Session,
+    a: &Value,
+) -> Result<(String, drift_edit::block_files::BlockFile), String> {
+    let path = resolve(s, args::str_(a, "path")?, true)?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
+    let name = drift_platform::file_name(&path);
+    let units = s.editor.doc.units();
+    crate::app::block_files_ui::read_blocks(&name, &bytes, units)
+        .map(|file| (shown(&path), file))
+        .map_err(|e| format!("{}: {e}", shown(&path)))
 }

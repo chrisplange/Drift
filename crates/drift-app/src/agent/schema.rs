@@ -554,21 +554,25 @@ reset_values {copies}: the copies lose their own values and show their type (or,
 A parametric block can have types: named sets of values (a bed's Twin, Queen, King). A copy is of a type, or of none (the block as drawn), and its own values are changes on top of that. save_type {copies, name}: the first copy's values become a new type of its block, which the copies are then of. set_type {copies, type}: the copies become of that type (its name; null for none), without values of their own. place takes `type` too. Changing the block as drawn doesn't change its types. \
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
+save_file {block, path, type?}: save a block to a file of its own, to use in other drawings: a .drift drawing keeps all it has (fills, relations, dimensions, variables, types, limits); .dwg and .dxf keep only its shape. The copy in the file shows `type`, or the block as drawn. An existing file is kept as .bak. \
+insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. \
 drawing_info lists the blocks and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["make", "place", "set_values", "reset_values", "set_type", "save_type", "explode", "from_group"] },
+                    "op": { "type": "string", "enum": ["make", "place", "set_values", "reset_values", "set_type", "save_type", "explode", "from_group", "save_file", "insert_file"] },
                     "ids": ids("make: the curves to make a block of"),
-                    "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken. save_type: the new type's name" },
+                    "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken. save_type: the new type's name. insert_file: the block to take from the file" },
                     "base": coord(),
-                    "block": id("place: block id (\"b1\") or name"),
+                    "block": id("place, save_file: block id (\"b1\") or name"),
                     "at": coord(),
                     "angle": { "type": "number", "description": "place: degrees counter-clockwise (default 0)" },
                     "mirror": { "type": "boolean", "description": "place: mirrored left to right, before turning (default false)" },
                     "scale": { "type": "number", "description": "place: times the block's size (default 1)" },
                     "layer": layer,
                     "values": { "type": "object", "description": "place, set_values: a parametric block's variables and the values this copy is drawn with, like {\"Width\": \"900 mm\", \"Depth\": 450}", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
-                    "type": { "type": ["string", "null"], "description": "place, set_type: the name of a type of the block (null: none, the block as drawn)" },
+                    "type": { "type": ["string", "null"], "description": "place, set_type, save_file: the name of a type of the block (null: none, the block as drawn)" },
+                    "path": { "type": "string", "description": "save_file, insert_file: the file (.drift, .dwg or .dxf)" },
+                    "overwrite": { "type": "boolean", "description": "save_file: replace a .dwg or .dxf file that is there without keeping it as .bak" },
                     "copies": ids("set_values, reset_values, set_type, save_type, explode: block copy ids (\"i5\")"),
                     "to_group": { "type": "boolean", "description": "explode: make each copy a group named after its block (default false)" },
                     "group": id("from_group: group id (\"g2\") or name")

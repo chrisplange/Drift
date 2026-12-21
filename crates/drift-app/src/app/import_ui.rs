@@ -48,6 +48,16 @@ pub(crate) enum ImportAs {
     Underlay,
 }
 
+/// What to do with a file dropped on the window.
+#[derive(Clone, Copy)]
+enum Dropped {
+    /// Open the sketch.
+    Open,
+    Import(ImportAs),
+    /// Place it as a block, or a block it holds.
+    Block,
+}
+
 /// A file waiting for the import dialog.
 pub(crate) struct PendingImport {
     pub name: String,
@@ -170,7 +180,7 @@ const CANT_READ: &str = "the file uses something Drift can't read yet (the detai
 
 /// Read an imported file with `read`, a panic in it (a bug, not the file's fault) becoming
 /// an error like any other: the window stays open and the drawing as it was.
-fn reading<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn reading<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     drift_platform::crash::catch(|| {
         #[cfg(test)]
         if PANIC_IN_READER.get() {
@@ -674,33 +684,56 @@ impl DriftApp {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // A sketch opens, or goes in as a block; a CAD drawing can also be imported.
+        let sketch = crate::app::document::is_sketch_file(path);
+        let as_block = crate::app::block_files_ui::holds_blocks(&name);
+        let title = if sketch {
+            name.clone()
+        } else {
+            format!("Import {name}")
+        };
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let modal = egui::Modal::new(egui::Id::new("dropped_file"))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                theme::dialog_title(ui, &format!("Import {name}"), false);
+                theme::dialog_title(ui, &title, false);
                 ui.label("Open it as a drawing of its own, or bring it into this one?");
                 ui.add_space(6.0);
                 let wide = egui::vec2(ui.available_width(), 0.0);
                 let options = [
                     (
-                        ImportAs::NewDrawing,
+                        Dropped::Import(ImportAs::NewDrawing),
+                        !sketch,
                         "Open as new drawing",
                         "A new drawing of its own, with its curves, fills and text to edit",
                     ),
                     (
-                        ImportAs::Geometry,
+                        Dropped::Open,
+                        sketch,
+                        "Open",
+                        "Open it, in place of this drawing",
+                    ),
+                    (
+                        Dropped::Import(ImportAs::Geometry),
+                        !sketch,
                         "Import into this drawing…",
                         "As curves to edit, or as an underlay to trace: the import dialog asks",
                     ),
+                    (
+                        Dropped::Block,
+                        as_block,
+                        "Insert as a block",
+                        "Place it in this drawing as one block, or pick a block it holds",
+                    ),
                 ];
-                for (what, label, hint) in options {
-                    if ui
-                        .add(egui::Button::new(label).min_size(wide))
-                        .on_hover_text(hint)
-                        .clicked()
+                for (what, offered, label, hint) in options {
+                    if offered
+                        && ui
+                            .add(egui::Button::new(label).min_size(wide))
+                            .on_hover_text(hint)
+                            .clicked()
                     {
                         choice = Some(Some(what));
                     }
@@ -721,10 +754,18 @@ impl DriftApp {
         let Some(path) = self.dropped.take() else {
             return;
         };
-        if let Some(as_) = choice {
-            // The import dialog follows, once the file is read.
-            self.import_as = Some(as_);
-            self.files.open_path(&path);
+        match choice {
+            Some(Dropped::Import(as_)) => {
+                // The import dialog follows, once the file is read.
+                self.import_as = Some(as_);
+                self.files.open_path(&path);
+            }
+            Some(Dropped::Open) => self.open_file(path),
+            Some(Dropped::Block) => {
+                self.picking = Some(crate::app::document::Picking::Block);
+                self.files.open_path(&path);
+            }
+            None => {}
         }
     }
 

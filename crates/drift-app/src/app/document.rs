@@ -69,6 +69,18 @@ pub(crate) enum Picking {
     Patterns,
     /// A title block template for the sheet shown (Sheet → Title block → Load…).
     TitleBlock,
+    /// A drawing to place as a block, or for a block it holds (Insert block from file…).
+    Block,
+}
+
+/// What a folder picker was opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderFor {
+    /// The built-in block library, written there (Export block library…).
+    Library,
+    /// One more library folder (Preferences → Blocks).
+    #[cfg(not(target_arch = "wasm32"))]
+    Blocks,
 }
 
 impl Picking {
@@ -78,6 +90,7 @@ impl Picking {
             Picking::Font => crate::FONT_FILE,
             Picking::Patterns => crate::PAT_FILE,
             Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
+            Picking::Block => crate::app::block_files_ui::BLOCK_FILE,
         }
     }
 }
@@ -99,7 +112,7 @@ pub(crate) static OPEN_QUEUE: std::sync::Mutex<Vec<FilePath>> = std::sync::Mutex
 pub(crate) static WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 /// Whether a path names a sketch (by its extension).
-fn is_sketch_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_sketch_file(path: &std::path::Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(drift_io::EXTENSION))
 }
@@ -521,16 +534,32 @@ impl DriftApp {
         }
     }
 
+    /// The window holds a new drawing nothing has been done to yet (and nothing is waiting to
+    /// open in it).
+    fn untouched(&self) -> bool {
+        self.drawing.file.path.is_none()
+            && self.open_path.is_none()
+            && self.drawing.editor.doc.is_empty()
+            && self.drawing.editor.history.recorded() == 0
+            && !self.is_dirty()
+    }
+
+    /// A file was dropped on the window: opened as [`Self::open_file`] does, but a sketch
+    /// dropped on a drawing asks first whether it opens or goes into it as a block (#775).
+    pub(crate) fn drop_file(&mut self, path: FilePath) {
+        if is_sketch_file(&path) && !self.untouched() {
+            self.dropped = Some(path);
+        } else {
+            self.open_file(path);
+        }
+    }
+
     /// Open files the system asked for: the first into this window if it holds a new drawing
     /// nothing has been done to yet (and nothing is waiting to open in it). Returns the rest,
     /// to open in windows of their own; one already open here is left out.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) -> Vec<FilePath> {
-        let mut untouched = self.drawing.file.path.is_none()
-            && self.open_path.is_none()
-            && self.drawing.editor.doc.is_empty()
-            && self.drawing.editor.history.recorded() == 0
-            && !self.is_dirty();
+        let mut untouched = self.untouched();
         let mut here = self.drawing.file.path.clone();
         let mut elsewhere = Vec::new();
         for path in paths {
@@ -798,6 +827,14 @@ impl DriftApp {
         let _ = what.file_type();
     }
 
+    /// Open the folder picker for `what`.
+    pub(crate) fn pick_folder(&mut self, what: FolderFor) {
+        self.picking_folder = Some(what);
+        // (Tests hand over their folders themselves: no system dialog.)
+        #[cfg(not(test))]
+        self.files.pick_folder();
+    }
+
     /// Use a file chosen in a picker opened for `what`.
     fn use_picked(&mut self, what: Picking, name: &str, contents: Vec<u8>, now: f64) {
         let done = match what {
@@ -811,6 +848,13 @@ impl DriftApp {
                 .import_patterns(&String::from_utf8_lossy(&contents))
                 .map(|n| format!("Imported {n} hatch pattern(s) from {name}")),
             Picking::TitleBlock => self.load_title_block(&String::from_utf8_lossy(&contents)),
+            Picking::Block => {
+                // (It says what it did itself: it may ask which block first.)
+                match self.use_block_file(name, &contents, now) {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
+            }
         };
         match done {
             Ok(said) => self.set_status(said, false, now),
@@ -908,6 +952,8 @@ impl DriftApp {
                         Err(more) => self.set_status(format!("Saved {name}{more}"), true, now),
                     }
                     self.drawing.file.name = name;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.block_folders.rescan();
                     if let Some(p) = &path {
                         self.remember(p.clone());
                     }
@@ -932,11 +978,25 @@ impl DriftApp {
                 }
                 FileEvent::Exported { name } => {
                     self.set_status(format!("Exported {name}"), false, now);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.block_folders.rescan();
                 }
                 FileEvent::Shown { name } => {
                     self.set_status(format!("Opened {name} in the system viewer"), false, now);
                 }
+                FileEvent::Folder(path) => match self.picking_folder.take() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(FolderFor::Library) => self.export_library(&path, now),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(FolderFor::Blocks) => self.block_folders.add(path),
+                    #[cfg(target_arch = "wasm32")]
+                    Some(FolderFor::Library) => drop(path),
+                    None => {}
+                },
                 FileEvent::Failed(message) => {
+                    // (A file that was to be picked for something couldn't be read.)
+                    self.picking = None;
+                    self.import_as = None;
                     // A recent file that has gone is dropped from the list.
                     self.recent.retain(|p| p.exists());
                     self.set_status(message, true, now);
@@ -945,6 +1005,7 @@ impl DriftApp {
                     // What the picked file was to be for goes with it.
                     self.import_as = None;
                     self.picking = None;
+                    self.picking_folder = None;
                 }
             }
         }

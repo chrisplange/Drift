@@ -1,0 +1,650 @@
+//! Blocks as files (#775): a block saved to a drawing of its own, the blocks a file holds,
+//! and a file's block put in a drawing.
+//!
+//! A block's file is an ordinary drawing: the block and one copy of it, with its base point
+//! at the origin. So it opens, is edited and is saved like any other, and keeps everything
+//! the block does (relations, dimensions, variables, types and limits). Any other drawing
+//! can be a block too: all it shows, as one block, with its base point at the origin.
+
+use std::collections::BTreeSet;
+
+use drift_core::blocks::AS_DRAWN;
+use drift_core::{
+    Appearance, Block, BlockId, BlockItem, DVec2, Document, EntityId, Fill, FillKind, Instance,
+    LayerId, Shape, Units, params,
+};
+use drift_draft::pattern::Pattern;
+use drift_io::dxf::DxfImport;
+
+use crate::editor::Editor;
+use crate::library::{self, Category};
+
+/// Numbers this close (mm, or radians) are the same in a block written to a file and read
+/// back: a file writes angles as degrees.
+const SAME: f64 = 1e-6;
+
+/// A block read from a file, to put in a drawing.
+#[derive(Clone, Debug)]
+pub struct FileBlock {
+    pub block: Block,
+    /// The set a copy shows first: the one its copy in the file shows, or its first type.
+    pub set: u32,
+    /// The hatch patterns its fills use that aren't Drift's own.
+    patterns: Vec<Pattern>,
+}
+
+/// What a file holds, as blocks.
+#[derive(Clone, Debug)]
+pub struct BlockFile {
+    /// The blocks to choose from. The first is what the file is as one block: its only
+    /// block, or the whole drawing.
+    pub blocks: Vec<FileBlock>,
+    /// The first of `blocks` is the whole drawing, made a block now.
+    pub whole: bool,
+    /// What a block made from the whole drawing leaves out, in words ("2 texts").
+    pub left_out: Vec<String>,
+}
+
+/// The fills of a block, as drawn and in each of its sets.
+fn all_fills(block: &mut Block) -> impl Iterator<Item = &mut Fill> {
+    block
+        .fills
+        .iter_mut()
+        .chain(block.sets.values_mut().flat_map(|s| s.fills.iter_mut()))
+}
+
+/// Those of a drawing's imported patterns (`pat`, as text) that `block`'s fills use.
+fn patterns_used(block: &Block, pat: &str) -> Vec<Pattern> {
+    if pat.is_empty() {
+        return Vec::new();
+    }
+    let used: BTreeSet<String> = all_fills(&mut block.clone())
+        .filter_map(|f| match &f.kind {
+            FillKind::Hatch(h) => Some(h.pattern.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let mut patterns = drift_draft::parse_pat(pat).unwrap_or_default();
+    patterns.retain(|p| used.contains(&p.name.to_ascii_lowercase()));
+    patterns
+}
+
+/// `block` without the values copies gave it of their own, but for `set` (which a copy going
+/// with it shows).
+fn without_own_values(block: &Block, set: u32) -> Block {
+    let mut block = block.clone();
+    block.sets.retain(|id, s| s.is_type() || *id == set);
+    block
+}
+
+/// The drawing a block's file holds: `block`, and a copy of it showing `set` with its base
+/// point at the origin.
+fn drawing_of(block: &Block, set: u32, units: Units, patterns: &[Pattern]) -> Document {
+    let mut doc = Document::new();
+    doc.set_units(units);
+    if !patterns.is_empty() {
+        doc.set_custom_patterns(drift_draft::to_pat(patterns));
+    }
+    let id = doc.add_block(without_own_values(block, set));
+    let copy = Instance {
+        set: if block.sets.contains_key(&set) {
+            set
+        } else {
+            AS_DRAWN
+        },
+        ..Instance::new(id, DVec2::ZERO)
+    };
+    if let Ok(made) = doc.add_instance(copy) {
+        let _ = doc.set_instance(made, copy);
+    }
+    doc
+}
+
+/// The drawing to save `block` of `doc` to a file as, its copy there showing `set`.
+pub fn block_drawing(doc: &Document, block: BlockId, set: u32) -> Option<Document> {
+    let b = doc.block(block)?;
+    let patterns = patterns_used(b, doc.custom_patterns());
+    let mut file = drawing_of(b, set, doc.units(), &patterns);
+    file.set_rules(doc.rules());
+    // (Annotation sizes and line types at the scale they were drawn for.)
+    file.set_draft_style(doc.draft_style());
+    Some(file)
+}
+
+/// `name` as a file's name (without its extension): what file systems refuse is written
+/// another way (36" as 36in).
+pub fn file_name(name: &str) -> String {
+    const MOST: usize = 120;
+    let mut out = String::new();
+    for c in name.trim().chars().take(MOST) {
+        match c {
+            '"' => out.push_str("in"),
+            '<' | '>' | ':' | '/' | '\\' | '|' | '?' | '*' => out.push('_'),
+            c if c.is_control() => out.push('_'),
+            c => out.push(c),
+        }
+    }
+    let out = out.trim_end_matches(['.', ' ']).to_owned();
+    // (Names Windows keeps for devices, with or without an extension.)
+    let stem = out.split('.').next().unwrap_or_default().to_uppercase();
+    let numbered = |of: &str| {
+        stem.strip_prefix(of)
+            .is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    if out.is_empty() {
+        "Block".into()
+    } else if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || numbered("COM")
+        || numbered("LPT")
+    {
+        format!("_{out}")
+    } else {
+        out
+    }
+}
+
+/// Whether the drawing is nothing but one block, shown as it is with its base point at the
+/// origin: a block's own file. The set its copy shows.
+fn only_a_block(doc: &Document) -> Option<(BlockId, u32)> {
+    let mut blocks = doc.blocks();
+    let (id, _) = blocks.next()?;
+    let mut copies = doc.instances();
+    let (_, copy) = copies.next()?;
+    let alone = blocks.next().is_none()
+        && copies.next().is_none()
+        && copy.at.length() <= SAME
+        && copy.angle == 0.0
+        && copy.scale == 1.0
+        && !copy.mirror
+        && doc.iter().next().is_none()
+        && doc.texts().next().is_none()
+        && doc.annotations().next().is_none()
+        && doc.underlays().next().is_none();
+    alone.then_some((id, copy.set))
+}
+
+fn count(n: usize, one: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {one}s")),
+    }
+}
+
+/// What a drawing shows as one block named `name`, with its base point at the origin, and
+/// what that leaves out. Copies, walls and offsets go in as the curves they draw.
+fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>), String> {
+    let mut doc = doc.clone();
+    let layers: Vec<(LayerId, drift_core::Layer)> =
+        doc.layers().map(|(id, l)| (id, l.clone())).collect();
+    // (A locked layer is seen, so it goes in; a hidden one doesn't.)
+    for (id, l) in &layers {
+        if l.locked {
+            let layer = drift_core::Layer {
+                locked: false,
+                ..l.clone()
+            };
+            doc.set_layer(*id, layer);
+        }
+    }
+    let hidden: BTreeSet<LayerId> = layers
+        .iter()
+        .filter(|(_, l)| !l.visible)
+        .map(|(id, _)| *id)
+        .collect();
+    let on_hidden = doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point() && hidden.contains(&e.layer))
+        .count()
+        + doc
+            .instances()
+            .filter(|(_, i)| hidden.contains(&i.layer))
+            .count();
+    let left_out: Vec<String> = [
+        count(doc.texts().count(), "text"),
+        count(doc.annotations().count(), "note"),
+        count(doc.underlays().count(), "underlay"),
+        count(on_hidden, "object").map(|n| format!("{n} on hidden layers")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut ed = Editor::new(doc);
+    let walls: Vec<_> = ed
+        .doc
+        .walls()
+        .filter(|(_, w)| !hidden.contains(&w.layer))
+        .map(|(id, _)| id)
+        .collect();
+    if !walls.is_empty() {
+        ed.explode_walls(&walls);
+    }
+    let offsets: Vec<_> = ed.doc.offsets().map(|(id, _)| id).collect();
+    if !offsets.is_empty() {
+        ed.detach_offsets(&offsets);
+    }
+    ed.select_all();
+    if !ed.selected_instances.is_empty() {
+        ed.selection.clear();
+        ed.explode_selected();
+    }
+    ed.select_all();
+    ed.settle_areas();
+    keep_looks(&mut ed);
+    // (Under a name no block of the file has: the file may be named as a block in it.)
+    let mut unique = String::from("Block");
+    while ed.doc.block_named(&unique).is_some() {
+        unique.push('\'');
+    }
+    ed.make_block_at(&unique, Some(DVec2::ZERO))
+        .map_err(|_| "it shows nothing a block can be made of".to_owned())?;
+    let id = ed.doc.block_named(&unique).ok_or("no block was made")?;
+    let mut block = ed.doc.block(id).cloned().ok_or("no block was made")?;
+    block.name = name.to_owned();
+    let patterns = patterns_used(&block, ed.doc.custom_patterns());
+    let made = FileBlock {
+        block,
+        set: AS_DRAWN,
+        patterns,
+    };
+    Ok((made, left_out))
+}
+
+/// Curves and fills of several layers keep how their layers draw them: a block's copy is on
+/// one layer. (All on one layer, they follow the copy's, as with Make block.)
+fn keep_looks(ed: &mut Editor) {
+    let curves: Vec<EntityId> = ed
+        .selection
+        .iter()
+        .copied()
+        .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+        .collect();
+    let on: BTreeSet<LayerId> = curves
+        .iter()
+        .filter_map(|id| ed.doc.get(*id).map(|e| e.layer))
+        .chain(ed.doc.fills().map(|(_, f)| f.layer))
+        .collect();
+    if on.len() < 2 {
+        return;
+    }
+    ed.doc.begin();
+    for id in curves {
+        let Some(e) = ed.doc.get(id) else { continue };
+        let (own, layer) = (e.appearance, e.layer);
+        let Some(l) = ed.doc.layer(layer) else {
+            continue;
+        };
+        let look = Appearance {
+            color: own.color.or(l.color),
+            weight: own.weight.or(Some(l.weight)),
+            line_type: own.line_type.or(Some(l.line_type)),
+        };
+        let _ = ed.doc.set_appearance(id, look);
+    }
+    let fills: Vec<_> = ed
+        .doc
+        .fills()
+        .filter(|(_, f)| f.color.is_none())
+        .map(|(id, f)| (id, f.clone()))
+        .collect();
+    for (id, mut f) in fills {
+        f.color = ed.doc.layer(f.layer).and_then(|l| l.fill_color.or(l.color));
+        ed.doc.set_fill(id, f);
+    }
+    ed.commit("Keep looks");
+}
+
+impl BlockFile {
+    /// The blocks of a drawing read from a file called `name` (without its extension).
+    pub fn of_drawing(doc: &Document, name: &str) -> Result<BlockFile, String> {
+        let of = |id: BlockId, set: u32| {
+            let b = doc.block(id)?;
+            Some(FileBlock {
+                block: without_own_values(b, set),
+                set,
+                patterns: patterns_used(b, doc.custom_patterns()),
+            })
+        };
+        if let Some((id, set)) = only_a_block(doc) {
+            return Ok(BlockFile {
+                blocks: of(id, set).into_iter().collect(),
+                whole: false,
+                left_out: Vec::new(),
+            });
+        }
+        let held = doc.blocks().filter_map(|(id, b)| {
+            let first = b.types().first().map_or(AS_DRAWN, |t| t.0);
+            of(id, first)
+        });
+        match whole_drawing(doc, name) {
+            Ok((whole, left_out)) => Ok(BlockFile {
+                blocks: std::iter::once(whole).chain(held).collect(),
+                whole: true,
+                left_out,
+            }),
+            Err(e) => {
+                let blocks: Vec<FileBlock> = held.collect();
+                if blocks.is_empty() {
+                    return Err(e);
+                }
+                Ok(BlockFile {
+                    blocks,
+                    whole: false,
+                    left_out: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// The blocks of a DWG or DXF drawing, as importing it brings them in.
+    pub fn of_cad(import: &DxfImport, units: Units, name: &str) -> Result<BlockFile, String> {
+        let mut doc = Document::new();
+        doc.set_units(units);
+        let mut ed = Editor::new(doc);
+        ed.doc.begin();
+        let report = drift_io::dxf::add_to_document(&mut ed.doc, import);
+        if !ed.commit_import("Import") {
+            return Err("it could not be drawn".into());
+        }
+        let mut file = Self::of_drawing(&ed.doc, name)?;
+        file.left_out.extend(
+            report
+                .skipped
+                .iter()
+                .map(|(what, n)| format!("{n} × {what}")),
+        );
+        Ok(file)
+    }
+
+    /// The blocks of the file called `file` (its name with its extension), which holds
+    /// `bytes`: a `.drift`, `.dwg` or `.dxf` drawing. A drawing that doesn't say its unit is
+    /// in `units`.
+    pub fn read(file: &str, bytes: &[u8], units: Units) -> Result<BlockFile, String> {
+        let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+        let unit = units.length.mm_per_unit();
+        match ext.to_ascii_lowercase().as_str() {
+            drift_io::EXTENSION => {
+                let text = String::from_utf8_lossy(bytes);
+                let (doc, _) = drift_io::load(&text).map_err(|e| e.to_string())?;
+                Self::of_drawing(&doc, stem)
+            }
+            "dxf" => {
+                let import = drift_io::dxf::read(&drift_io::dxf::decode(bytes), unit)?;
+                Self::of_cad(&import, units, stem)
+            }
+            "dwg" => Self::of_cad(&crate::underlays::read_dwg(bytes, unit)?, units, stem),
+            _ => Err("a block comes from a .drift, .dwg or .dxf file".into()),
+        }
+    }
+
+    /// The block called `name`, if the file has it.
+    pub fn named(&self, name: &str) -> Option<&FileBlock> {
+        self.blocks.iter().find(|b| b.block.name == name)
+    }
+}
+
+/// Whether the two shapes are the same but for how a file writes numbers.
+fn same_shape(a: &Shape, b: &Shape) -> bool {
+    let p = |a: DVec2, b: DVec2| a.distance(b) <= SAME;
+    let n = |a: f64, b: f64| (a - b).abs() <= SAME;
+    match (*a, *b) {
+        (Shape::Point(a), Shape::Point(b)) => p(a, b),
+        (Shape::Line { a, b }, Shape::Line { a: c, b: d }) => p(a, c) && p(b, d),
+        (
+            Shape::Circle { center, radius },
+            Shape::Circle {
+                center: c,
+                radius: r,
+            },
+        ) => p(center, c) && n(radius, r),
+        (
+            Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            },
+            Shape::Arc {
+                center: c,
+                radius: r,
+                start: s,
+                sweep: w,
+            },
+        ) => p(center, c) && n(radius, r) && same_turn(start, s) && n(sweep, w),
+        (
+            Shape::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                sweep,
+            },
+            Shape::Ellipse {
+                center: c,
+                major: m,
+                minor: k,
+                start: s,
+                sweep: w,
+            },
+        ) => p(center, c) && p(major, m) && n(minor, k) && same_turn(start, s) && n(sweep, w),
+        (Shape::Bezier { p: a }, Shape::Bezier { p: b }) => {
+            a.iter().zip(&b).all(|(a, b)| p(*a, *b))
+        }
+        _ => false,
+    }
+}
+
+/// Whether two angles (radians) point the same way.
+fn same_turn(a: f64, b: f64) -> bool {
+    let d = (a - b).rem_euclid(std::f64::consts::TAU);
+    d.min(std::f64::consts::TAU - d) <= SAME
+}
+
+fn same_item(a: &BlockItem, b: &BlockItem) -> bool {
+    same_shape(&a.shape, &b.shape)
+        && (a.style, a.appearance, a.under) == (b.style, b.appearance, b.under)
+}
+
+fn same_fill(a: &Fill, b: &Fill) -> bool {
+    // (What a block doesn't use of a fill says nothing, see `Block::fills`.)
+    let plain = |f: &Fill| {
+        let mut f = Fill {
+            boundary: Vec::new(),
+            seed: DVec2::ZERO,
+            layer: LayerId::DEFAULT,
+            order: 0,
+            last: None,
+            ..f.clone()
+        };
+        let origin = match &mut f.kind {
+            FillKind::Hatch(h) => std::mem::take(&mut h.origin),
+            _ => DVec2::ZERO,
+        };
+        (f, origin)
+    };
+    let ((fa, oa), (fb, ob)) = (plain(a), plain(b));
+    a.seed.distance(b.seed) <= SAME && oa.distance(ob) <= SAME && fa == fb
+}
+
+/// Whether `has` (a drawing's block) is the block `b` (from a file, in the drawing's units):
+/// the same curves, fills, relations and limits, with every type `b` has. (`has` may have
+/// more types, and values its copies were given.)
+fn same_block(has: &Block, b: &Block) -> bool {
+    let drawn = match (&has.sketch, &b.sketch) {
+        // (The sketches say it: a block's curves are drawn from its sketch.)
+        (Some(x), Some(y)) => x == y,
+        (None, None) => {
+            has.items.len() == b.items.len()
+                && has.items.iter().zip(&b.items).all(|(x, y)| same_item(x, y))
+        }
+        _ => false,
+    };
+    drawn
+        && has.limits == b.limits
+        && has.fills.len() == b.fills.len()
+        && has.fills.iter().zip(&b.fills).all(|(x, y)| same_fill(x, y))
+        && b.types().iter().all(|(_, t)| {
+            has.type_named(&t.name)
+                .is_some_and(|id| has.sets[&id].values == t.values)
+        })
+}
+
+/// `block` with its sketch in `units`, so a plain number typed for a copy's value is read in
+/// the drawing's. As it is when that would change what a value written in it says.
+fn in_units(block: &Block, units: Units) -> Block {
+    let Some(sketch) = &block.sketch else {
+        return block.clone();
+    };
+    let mut there = sketch.sketch_copy();
+    there.set_units(units);
+    let values = |doc: &Document| -> Vec<Option<f64>> {
+        let eval = params::evaluate(doc);
+        let own = doc
+            .variables()
+            .map(|(id, _)| eval.value(doc, id).and_then(Result::ok));
+        let sets = block.sets.values().flat_map(|s| &s.values).map(|(v, e)| {
+            let kind = doc.variable(*v)?.kind;
+            params::evaluate_text(doc, &eval, e, kind)
+                .ok()
+                .map(|r| r.value)
+        });
+        own.chain(sets).collect()
+    };
+    if values(sketch) != values(&there) {
+        return block.clone();
+    }
+    Block {
+        sketch: Some(there.into()),
+        ..block.clone()
+    }
+}
+
+impl Editor {
+    /// Put a file's block in the drawing (one undo step): the block it is now, and the set
+    /// of it to place copies with. A block the drawing already has, the same under the same
+    /// name, is that one, and nothing changes; another block of its name leaves it
+    /// `Name (2)`, as importing a drawing does.
+    pub fn insert_file_block(&mut self, file: &FileBlock) -> Result<(BlockId, u32), String> {
+        let mut block = in_units(&file.block, self.doc.units());
+        let patterns = self.bring_patterns(&mut block, &file.patterns);
+        let base = block.name.trim().to_owned();
+        let base = if base.is_empty() {
+            "Block".to_owned()
+        } else {
+            base
+        };
+        let mut name = base.clone();
+        let mut n = 2;
+        while let Some(id) = self.doc.block_named(&name) {
+            let open = self.block_edit.is_some_and(|e| e.block == id);
+            if let Some(has) = self.doc.block(id).filter(|_| !open)
+                && same_block(has, &block)
+            {
+                // The type its copy showed (or whose values that copy changed).
+                let set = block
+                    .type_of(file.set)
+                    .and_then(|t| has.type_named(&block.sets[&t].name))
+                    .unwrap_or(AS_DRAWN);
+                return Ok((id, set));
+            }
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        block.name = name;
+        let set = if block.sets.contains_key(&file.set) {
+            file.set
+        } else {
+            AS_DRAWN
+        };
+        self.doc.begin();
+        if let Some(patterns) = patterns {
+            self.doc.set_custom_patterns(patterns);
+        }
+        let id = self.doc.add_block(block);
+        if !self.commit("Insert block from file") {
+            return Err(self
+                .out
+                .notice
+                .take()
+                .unwrap_or("the block could not be added".into()));
+        }
+        Ok((id, set))
+    }
+
+    /// The drawing's imported patterns with those `block` brings (`None`: it brings no new
+    /// one). One the drawing has under that name, but different, gets another name in
+    /// `block`.
+    fn bring_patterns(&self, block: &mut Block, patterns: &[Pattern]) -> Option<String> {
+        let mut all = drift_draft::parse_pat(self.doc.custom_patterns()).unwrap_or_default();
+        let mut brought = false;
+        for p in patterns {
+            let mut name = p.name.clone();
+            let mut n = 2;
+            let has = loop {
+                match all.iter().find(|q| q.name.eq_ignore_ascii_case(&name)) {
+                    None => break false,
+                    Some(q) if q.lines == p.lines && q.tile == p.tile && q.model == p.model => {
+                        break true;
+                    }
+                    Some(_) => {
+                        name = format!("{} ({n})", p.name);
+                        n += 1;
+                    }
+                }
+            };
+            if name != p.name {
+                for f in all_fills(block) {
+                    if let FillKind::Hatch(h) = &mut f.kind
+                        && h.pattern.eq_ignore_ascii_case(&p.name)
+                    {
+                        h.pattern.clone_from(&name);
+                    }
+                }
+            }
+            if !has {
+                all.push(Pattern { name, ..p.clone() });
+                brought = true;
+            }
+        }
+        brought.then(|| drift_draft::to_pat(&all))
+    }
+}
+
+/// A block of the built-in library as a file.
+#[derive(Clone, Debug)]
+pub struct LibraryFile {
+    /// The folders it goes in, outermost first: its category and, for a family drawn as a
+    /// block for each size, the family.
+    pub folders: Vec<String>,
+    /// Its name, without an extension.
+    pub name: String,
+    /// The drawing it holds.
+    pub drawing: Document,
+}
+
+/// The built-in library as files, one for each block, for a drawing in `units`: a parametric
+/// family is one block, with its sizes as types.
+pub fn library_files(units: Units) -> Vec<LibraryFile> {
+    let mut seen = BTreeSet::new();
+    library::all()
+        .iter()
+        .filter(|e| seen.insert(e.block.name.as_str()))
+        .map(|e| {
+            let block = library::par::localized(&e.block, units);
+            let first = block.types().first().map_or(AS_DRAWN, |t| t.0);
+            let mut folders = vec![file_name(Category::label(e.category))];
+            if !block.is_parametric() {
+                folders.push(file_name(e.family));
+            }
+            LibraryFile {
+                folders,
+                name: file_name(&block.name),
+                drawing: drawing_of(&block, first, units, &[]),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

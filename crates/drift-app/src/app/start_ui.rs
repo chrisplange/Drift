@@ -607,6 +607,13 @@ impl DriftApp {
         self.show_licences = open && !close;
     }
 
+    /// Preferences, open at `page`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_preferences(&mut self, ctx: &egui::Context, page: PrefsPage) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("preferences_page"), page));
+        self.show_settings = true;
+    }
+
     /// Edit → Preferences: how Drift works on this computer (what the canvas shows is in
     /// the View menu, and a drawing's own rules in Drawing settings).
     pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
@@ -726,6 +733,8 @@ impl DriftApp {
                 self.mouse_prefs(ui);
                 self.keyboard_prefs(ui);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            PrefsPage::Blocks => self.block_prefs(ui),
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Experimental => self.link_prefs(ui),
         }
@@ -1131,6 +1140,9 @@ pub(crate) enum PrefsPage {
     Interface,
     Editing,
     Input,
+    /// The block library's folders.
+    #[cfg(not(target_arch = "wasm32"))]
+    Blocks,
     #[cfg(not(target_arch = "wasm32"))]
     Experimental,
 }
@@ -1141,7 +1153,7 @@ impl PrefsPage {
     #[cfg(not(target_arch = "wasm32"))]
     const GROUPS: &[&[PrefsPage]] = &[
         &[PrefsPage::General],
-        &[PrefsPage::Interface, PrefsPage::Editing],
+        &[PrefsPage::Interface, PrefsPage::Editing, PrefsPage::Blocks],
         &[PrefsPage::Input],
         &[PrefsPage::Experimental],
     ];
@@ -1158,6 +1170,8 @@ impl PrefsPage {
             PrefsPage::Interface => "Interface",
             PrefsPage::Editing => "Editing",
             PrefsPage::Input => "Input",
+            #[cfg(not(target_arch = "wasm32"))]
+            PrefsPage::Blocks => "Blocks",
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Experimental => "Experimental",
         }

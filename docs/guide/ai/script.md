@@ -260,6 +260,19 @@ those curves, so later lines can tie them in. `explode c1 to group` makes them a
 named after the block. `explode chair.copy` explodes the copy `block` left in place, and an
 id from an earlier script (`explode i5`) works too. The block stays, for other copies.
 
+Blocks go to files and come from them:
+
+```
+save chair to "chair.drift"                 # or .dwg, .dxf: its plain shape
+save bed to "queen.dxf" type "Queen"        # as one of its types
+insert sofa from "sofa.drift"               # the whole drawing, or its one block
+insert stool from "bar.drift" block "Stool" # a block the file has
+place s1 sofa at 0,0
+```
+
+`insert` names a block, not a copy: `place` it. The files are written once every line has
+worked, so a script that fails, or is only checked, writes none.
+
 ## Names and parts
 
 | Made by | Parts |

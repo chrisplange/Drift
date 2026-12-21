@@ -790,6 +790,24 @@ impl Checker<'_> {
                 }
                 self.define(st, name, Kind::Copy)?;
             }
+            Stmt::Insert { name, .. } => self.define(st, name, Kind::Block)?,
+            Stmt::Save { block, .. } => {
+                let doc = self.doc;
+                self.named_or_existing(
+                    st,
+                    block,
+                    &Kind::Block,
+                    |b| crate::agent::args::block(doc, &serde_json::json!(b)).is_ok(),
+                    "a block",
+                )?;
+                if !block.parts.is_empty() {
+                    return Err(Self::err(
+                        st,
+                        block.span,
+                        format!("save a block by its name alone: `{}`", block.root),
+                    ));
+                }
+            }
             // (The values name the block's variables, not the drawing's: the block says
             // whether it has them when the line runs.)
             Stmt::Values { copy, .. } | Stmt::Type { copy, .. } => {

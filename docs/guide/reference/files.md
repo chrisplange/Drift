@@ -95,7 +95,8 @@ session, so the next start is fresh.
 - **File → Open recent**: the last ten.
 - Pass a `.drift` file on the command line, or drop it on the window, to open it. Dropping
   a DWG, DXF, SVG, PDF or `.ai` file asks where it should go: **Open as new drawing** or
-  **Import into this drawing…**; the import dialog follows either way. If several files
+  **Import into this drawing…**; the import dialog follows either way. A `.drift`, DWG or DXF
+  file can also go in with **Insert as a block**. If several files
   are dropped, only the first is opened. A file that can't be read leaves the drawing open
   now as it is.
   See [Dropping a file on the window](../tutorials/11-underlays-and-dxf.md#dropping-a-file-on-the-window).
@@ -112,6 +113,7 @@ session, so the next start is fresh.
 |---|---|---|
 | Import | DXF (ASCII), DWG | As geometry or an underlay, at a drawing scale or calibrated: **File → Import…**. DWG files saved in the AutoCAD 2000 to 2018 formats are read, and come in the same way as DXF. A DWG the reader can't
 handle gives an error and leaves the drawing as it was. See [Underlays and DXF import](../tutorials/11-underlays-and-dxf.md). Binary DXF isn't read. |
+| Import | `.drift`, DWG, DXF as a block | The whole drawing as one block, or a block in it: **File → Insert block from file…**. See [Blocks as files](../tutorials/07-blocks.md#blocks-as-files). |
 | Import | SVG, PDF, Illustrator (`.ai`) | As geometry or an underlay, at a drawing scale (found from its dimensions where it can be) or calibrated: **File → Import…**. See [Part 3](../tutorials/11-underlays-and-dxf.md#part-3-import-svg-pdf-and-illustrator-artwork). A PDF's vector drawing comes in as curves; a scanned PDF, which has none, comes in as its picture (an underlay). |
 | Import | `.pat` | Hatch patterns: **Parameters → Hatch patterns → Import .pat…**. |
 | Import | `.ttf`, `.otf` | Fonts: **Add a font file…** in any font menu. |
@@ -122,6 +124,8 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | DXF (R12) | The same dialog: the model at full size in R12's own entities (lines, circles, arcs and polylines; curves as fine polylines, fills as solid triangles, hatches as lines; text), with layers, line types and blocks but no line weights, for laser cutters, CNC and older software. |
 | Export | SVG, PDF (model) | The model, or the selection, at 1 : 1 on a page fitted to it with a 5 mm margin: no sheet, title block or border. A named group per layer and joined paths (SVG). Points, construction and hidden or non-printing layers are left out; **Dimensions and notes** includes them. **File → Export → Model as SVG… / Model as PDF…**. |
 | Export | PNG | The selection, or everything that prints, as a picture for slides, Canva and the like: cropped tight on a clear (transparent) background, drawn as it prints at the annotation scale. **File → Export → PNG…** asks how big: **Auto** (3000 to 6000 pixels on its longer side), a **PPI** (pixels per inch of paper), or an exact **Width** or **Height** in pixels (the other side follows); and **White background**. It shows the size in pixels it makes, and reduces anything over 64 megapixels. The PNG records its PPI. **Copy** in the same dialog, or **Edit → Copy as PNG** (Ctrl+Shift+C), puts the picture on the clipboard instead, transparent, to paste straight in. **Dimensions and notes** works as for the model exports. |
+| Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
+| Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
 | Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. Saving writes them beside the drawing too. See below. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See

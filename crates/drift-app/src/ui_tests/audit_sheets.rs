@@ -121,6 +121,10 @@ fn audit_sheets() {
     drag(&mut h, a, b, Some("06a-view-region"));
     h.run();
     shot("06-added-view", &mut h);
+    // It joins the Views list; from there it is dragged onto the sheet.
+    let row = h.get_by_label("View 2").rect().center();
+    let paper = on_paper(&h, DVec2::new(330.0, 220.0));
+    drag(&mut h, row, paper, Some("06b-placing-view"));
 
     // 7. The new view, picked, dragged far left: it stays on the paper.
     let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();

@@ -370,6 +370,21 @@ impl DriftApp {
         }
     }
 
+    /// Undo and redo alone, while Sheet setup is open. A text field with the
+    /// keyboard keeps them for its own text.
+    pub(crate) fn history_keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() || self.text_was_focused {
+            return;
+        }
+        for &(key, spec) in commands::dispatched().iter() {
+            if matches!(spec.command, Command::Undo | Command::Redo)
+                && Self::key_down(ctx, key, spec)
+            {
+                self.run_command(ctx, spec.command);
+            }
+        }
+    }
+
     /// Run the registry's commands whose keys were pressed, in `phase`. True if the rest of
     /// the keys should wait (the palette opened, a rename started, or a late command ran).
     fn key_commands(&mut self, ctx: &egui::Context, phase: Phase) -> bool {

@@ -24,6 +24,11 @@ const WINDOWS: [&str; 16] = [
     "Preferences",
 ];
 
+/// Put the window with the title `id` in front of the others (it may be open behind one).
+fn bring_to_front(ctx: &egui::Context, id: &str) {
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new(id)));
+}
+
 impl DriftApp {
     /// A modal prompt is up (it takes the keyboard and closes itself on Esc).
     fn modal_open(&self) -> bool {
@@ -132,6 +137,28 @@ impl DriftApp {
         self.modal_open() || WINDOWS.iter().any(|id| self.window_open(id))
     }
 
+    /// Sheet setup is the only window open. It is used beside the sheet, which shows each
+    /// change as it is made, so undo and redo go on working (other windows hold them back).
+    pub(crate) fn only_sheet_setup_open(&self) -> bool {
+        self.show_sheet_setup
+            && !self.modal_open()
+            && WINDOWS
+                .iter()
+                .all(|id| *id == "Sheet setup" || !self.window_open(id))
+    }
+
+    /// Open Drawing settings, in front of any other window.
+    pub(crate) fn open_drawing_settings(&mut self, ctx: &egui::Context) {
+        self.show_drawing_settings = true;
+        bring_to_front(ctx, "Drawing settings");
+    }
+
+    /// Open Sheet setup for the sheet on the canvas, in front of any other window.
+    pub(crate) fn open_shown_sheet_setup(&mut self, ctx: &egui::Context) {
+        self.show_sheet_setup = true;
+        bring_to_front(ctx, "Sheet setup");
+    }
+
     /// Esc closes the frontmost open window, and is used up so that it doesn't also cancel
     /// the tool or clear what is picked. (Modal prompts close themselves on Esc.)
     pub(crate) fn close_top_dialog(&mut self, ctx: &egui::Context) {
@@ -143,6 +170,10 @@ impl DriftApp {
             return;
         }
         if self.modal_open() || !WINDOWS.iter().any(|id| self.window_open(id)) {
+            return;
+        }
+        // Typing on the sheet beside the window takes Esc first: the text goes back.
+        if ctx.memory(|m| m.has_focus(super::sheet_fields::field_id())) {
             return;
         }
         // A menu open in the window takes Esc first: it closes, and the window stays.

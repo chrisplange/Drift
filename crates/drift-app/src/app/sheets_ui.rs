@@ -1932,7 +1932,7 @@ impl DriftApp {
         match chose {
             Some((id, SheetMenu::Duplicate(views))) => self.duplicate_sheet(id, views),
             Some((id, SheetMenu::Move(to))) => self.move_sheet(id, to),
-            Some((id, SheetMenu::Setup)) => self.open_sheet_setup(id),
+            Some((id, SheetMenu::Setup)) => self.open_sheet_setup(ui.ctx(), id),
             Some((id, SheetMenu::Delete)) => self.request_delete_sheet(id),
             Some((id, SheetMenu::Output(kind))) => {
                 let painter = ui.painter().clone();

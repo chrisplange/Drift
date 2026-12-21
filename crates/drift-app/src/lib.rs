@@ -1481,7 +1481,8 @@ impl eframe::App for DriftApp {
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();
         self.drawing.editor.drop_empty_texts(keep);
-        // Esc closes the frontmost window; while a dialog is open the canvas takes no keys.
+        // Esc closes the frontmost window; while a dialog is open the canvas takes no keys
+        // (but undo and redo, beside Sheet setup).
         self.close_top_dialog(&ctx);
         if !self.any_dialog_open() {
             if self.palette.is_none() {
@@ -1490,6 +1491,8 @@ impl eframe::App for DriftApp {
             }
             // Before the panels, so it takes the arrow keys, Return and Esc first.
             self.palette_ui(&ctx);
+        } else if self.only_sheet_setup_open() {
+            self.history_keys(&ctx);
         }
         // The drawing's colours, offered first in every colour picker drawn this frame.
         self.publish_document_colours(&ctx);

@@ -30,6 +30,11 @@ fn depth(h: &Harness<'_, DriftApp>) -> usize {
     h.state().drawing.editor.history.undo_depth()
 }
 
+fn open(h: &mut Harness<'_, DriftApp>, id: SheetId) {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_sheet_setup(&ctx, id);
+}
+
 /// Choose `item` in the menu showing `now`.
 fn choose(h: &mut Harness<'_, DriftApp>, now: &str, item: &str) {
     h.get_by_value(now).click();
@@ -102,7 +107,7 @@ fn each_visit_to_a_field_is_one_undo_step() {
     let Some((mut h, [a, b])) = on_a_sheet(1280.0, 800.0) else {
         return;
     };
-    h.state_mut().open_sheet_setup(a);
+    open(&mut h, a);
     h.run();
     h.run();
     let (before, was) = (depth(&h), sheet(&h, a));
@@ -142,7 +147,7 @@ fn esc_closes_an_open_menu_before_the_dialog() {
     let Some((mut h, [a, _])) = on_a_sheet(1280.0, 800.0) else {
         return;
     };
-    h.state_mut().open_sheet_setup(a);
+    open(&mut h, a);
     h.run();
     h.run();
     let before = depth(&h);
@@ -158,6 +163,152 @@ fn esc_closes_an_open_menu_before_the_dialog() {
     h.run();
     assert!(!h.state().show_sheet_setup);
     assert_eq!(depth(&h), before, "nothing changed");
+}
+
+#[test]
+fn undo_and_redo_work_with_the_dialog_open() {
+    let Some((mut h, [a, _])) = on_a_sheet(1280.0, 800.0) else {
+        return;
+    };
+    open(&mut h, a);
+    h.run();
+    h.run();
+    let before = depth(&h);
+    choose(&mut h, "Landscape", "Portrait");
+    assert!(sheet(&h, a).portrait);
+    let undo = |h: &mut Harness<'_, DriftApp>, shift: EguiModifiers| {
+        h.key_press_modifiers(EguiModifiers::COMMAND | shift, Key::Z);
+        h.run();
+        h.run();
+    };
+    undo(&mut h, EguiModifiers::NONE);
+    assert!(!sheet(&h, a).portrait);
+    assert_eq!(depth(&h), before);
+    undo(&mut h, EguiModifiers::SHIFT);
+    assert!(sheet(&h, a).portrait, "redone");
+    assert!(h.state().show_sheet_setup, "the dialog stays");
+    // The canvas's other keys still wait.
+    let sheets = h.state().drawing.editor.doc.sheets().count();
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(h.state().drawing.editor.doc.sheets().count(), sheets);
+    // In a text field they are the field's: the change before it stays.
+    focus_row(&mut h, "Drawn by");
+    type_text(&mut h, "C");
+    undo(&mut h, EguiModifiers::NONE);
+    assert!(sheet(&h, a).portrait);
+    // With another window open too, they wait.
+    let field = h.ctx.memory(|m| m.focused()).expect("the field");
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.run();
+    let now = depth(&h);
+    undo(&mut h, EguiModifiers::NONE);
+    assert_eq!(depth(&h), now);
+}
+
+#[test]
+fn esc_puts_text_typed_on_the_sheet_back_before_closing_the_dialog() {
+    use drift_draft::sheet::{SheetField, field_spots};
+    let Some((mut h, [a, _])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    open(&mut h, a);
+    h.run();
+    h.run();
+    let was = sheet(&h, a);
+    let at = {
+        let app = h.state();
+        let doc = &app.drawing.editor.doc;
+        let views = doc.placed_views(&was);
+        let spot = field_spots(&was, doc.project(), &views, app.imperial(), None)
+            .into_iter()
+            .find(|s| s.field == SheetField::Number)
+            .expect("the number");
+        let p = &app.drawing.view.preview;
+        let d = ((spot.area.min + spot.area.max) * 0.5 - p.center) * f64::from(p.zoom);
+        app.drawing.view.canvas_rect.center() + egui::vec2(d.x as f32, -d.y as f32)
+    };
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    h.run();
+    button(&h, at, false);
+    for _ in 0..4 {
+        h.run();
+    }
+    assert!(h.state().drawing.view.field_edit.is_some());
+    type_text(&mut h, "nobody");
+    assert_eq!(sheet(&h, a).fields.number, "nobody");
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(sheet(&h, a).fields.number, was.fields.number);
+    assert!(h.state().drawing.view.field_edit.is_none());
+    assert!(h.state().show_sheet_setup, "the dialog stays");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().show_sheet_setup);
+}
+
+#[test]
+fn a_long_template_name_keeps_the_dialog_s_width() {
+    let Some((mut h, [a, _])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    open(&mut h, a);
+    h.run();
+    h.run();
+    let width = |h: &Harness<'_, DriftApp>| {
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("Sheet setup")))
+            .expect("the dialog")
+            .width()
+    };
+    let before = width(&h);
+    let mut s = sheet(&h, a);
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut t = drift_draft::sheet::builtin_template(&s, ed.doc.project()).expect("a template");
+    t.name = "Title block of a very long name ".repeat(4);
+    s.set_template(Some(std::sync::Arc::new(t)));
+    ed.doc.begin();
+    ed.doc.set_sheet(a, s);
+    ed.commit("Template");
+    for _ in 0..4 {
+        h.run();
+    }
+    save_png("drift_ui_sheet_setup_long_template.png", &mut h);
+    assert_eq!(width(&h), before);
+}
+
+#[test]
+fn asking_for_an_open_dialog_brings_it_to_the_front() {
+    let Some((mut h, [a, _])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    open(&mut h, a);
+    h.run();
+    h.run();
+    let front = |h: &Harness<'_, DriftApp>, id: &str| {
+        let top = h
+            .ctx
+            .memory(|m| m.areas().top_layer_id(egui::Order::Middle));
+        top.is_some_and(|l| l.id == egui::Id::new(id))
+    };
+    h.get_by_label("Project settings…").click();
+    h.run();
+    h.run();
+    assert!(front(&h, "Drawing settings"));
+    // The Inspector's button, with the dialog open behind.
+    h.get_by_label("Sheet setup…").click();
+    h.run();
+    h.run();
+    assert!(front(&h, "Sheet setup"));
+    h.get_by_label("Project settings…").click();
+    h.run();
+    h.run();
+    assert!(front(&h, "Drawing settings"));
 }
 
 #[test]
@@ -236,7 +387,7 @@ fn sheet_setup_fits_the_window() {
             } else {
                 egui::Theme::Light
             });
-            h.state_mut().open_sheet_setup(a);
+            open(&mut h, a);
             h.run();
             if dark {
                 for _ in 0..2 {

@@ -59,8 +59,8 @@ Click bare paper on the sheet and the **Inspector** sums up how it is set up, su
 landscape · Color". Click **Sheet setup…** there to change it. The same dialog opens from the
 right-click menu of the sheet's tab, its row in the Sheets panel or bare paper on the sheet,
 from **File → Sheet setup…**, and from the command palette. Changes show on the sheet as you
-make them. Each is one undo step, and so is what you type in one go in a field. Esc or **×**
-closes the dialog.
+make them. Each is one undo step, and so is what you type in one go in a field; Ctrl+Z works
+with the dialog open. Esc or **×** closes the dialog.
 
 - **Sheet:** its **Number** (A-101), **Name** and **Status** (what it's issued for: type
   one, or pick **For review**, **For permit**, **For construction** and so on from the menu

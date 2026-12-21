@@ -600,7 +600,7 @@ impl DriftApp {
             self.show_sheet(id);
         }
         if let Some(id) = setup {
-            self.open_sheet_setup(id);
+            self.open_sheet_setup(ui.ctx(), id);
         }
         if let Some(id) = delete {
             self.request_delete_sheet(id);
@@ -1138,7 +1138,7 @@ impl DriftApp {
                     )
                     .clicked()
                 {
-                    self.show_sheet_setup = true;
+                    self.open_shown_sheet_setup(ui.ctx());
                 }
                 ui.add_space(16.0);
                 let label = if sheet.viewports.is_empty() {

@@ -72,9 +72,9 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> b
 
 impl DriftApp {
     /// Show sheet `id` and open its setup.
-    pub(crate) fn open_sheet_setup(&mut self, id: SheetId) {
+    pub(crate) fn open_sheet_setup(&mut self, ctx: &egui::Context, id: SheetId) {
         self.show_sheet(Some(id));
-        self.show_sheet_setup = true;
+        self.open_shown_sheet_setup(ctx);
     }
 
     /// Sheet setup, for the sheet on the canvas: showing another sheet shows that one's, and
@@ -145,6 +145,8 @@ impl DriftApp {
                 .icon(crate::theme::combo_icon)
                 .selected_text(shown.clone())
                 .width(ui.available_width())
+                // (A template's name is the file's, of any length.)
+                .truncate()
                 .show_ui(ui, |ui| {
                     if template.is_some() {
                         let _ = ui.selectable_label(true, &shown);
@@ -201,7 +203,7 @@ impl DriftApp {
                 )
                 .clicked()
             {
-                self.show_drawing_settings = true;
+                self.open_drawing_settings(ui.ctx());
             }
         });
         typing

@@ -338,7 +338,6 @@ impl DriftApp {
         painter: &egui::Painter,
         keep_clear: &[egui::Rect],
     ) -> Option<QuickBar> {
-        let distribute = self.show_quick_bar && self.can_distribute();
         let ed = &self.drawing.editor;
         if !self.show_quick_bar
             || self.show_start
@@ -347,13 +346,19 @@ impl DriftApp {
             || self.drawing.view.sheet_preview
             || map.rect.width() < MIN_CANVAS
             || map.rect.height() < 4.0 * (HEIGHT + MARGIN)
-            || (ed.selection.is_empty() && ed.selected_midpoints.is_empty() && !distribute)
+            || (ed.selection.is_empty()
+                && ed.selected_midpoints.is_empty()
+                && ed.selected_instances.is_empty()
+                && ed.selected_texts.is_empty())
             || canvas.is_pointer_button_down_on()
             || canvas.dragged()
             || self.canvas_occupied()
         {
             return None;
         }
+        // (Only once the bar could show: finding it out goes through every pick, and a move
+        // changes the drawing on every frame.)
+        let distribute = self.can_distribute();
         let items = if self.drawing.editor.selection.is_empty()
             && self.drawing.editor.selected_midpoints.is_empty()
         {

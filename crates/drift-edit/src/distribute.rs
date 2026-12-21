@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use drift_core::tolerance::same;
 use drift_core::{
     Bounds, Constraint, ConstraintId, DVec2, EntityId, EntityKind, GroupId, Instance, InstanceId,
     Layer, LayerId, OffsetId, SketchText, TextId, WallId,
@@ -43,6 +44,14 @@ impl Axis {
             Axis::Vertical => -1.0,
         }
     }
+
+    /// A move this far along it, towards the last object.
+    fn along(self, shift: f64) -> DVec2 {
+        match self {
+            Axis::Horizontal => DVec2::new(self.sign() * shift, 0.0),
+            Axis::Vertical => DVec2::new(0.0, self.sign() * shift),
+        }
+    }
 }
 
 /// What is made even.
@@ -68,6 +77,13 @@ pub enum Distributed {
 /// The fewest objects that can be distributed.
 const FEWEST: usize = 3;
 
+/// How many times the objects are moved and measured again before giving up. (A wall's box can
+/// change as its corners are made again where it went.)
+const TRIES: usize = 6;
+
+/// How many times they are put back in place when moving one pulls at another.
+const PULLS: usize = 16;
+
 /// What picks are one object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Unit {
@@ -78,7 +94,6 @@ enum Unit {
 }
 
 /// Something that moves as one.
-#[derive(Debug)]
 struct Object {
     /// The geometry that moves itself, and the points it is defined by.
     ids: Vec<EntityId>,
@@ -113,6 +128,15 @@ impl Object {
     }
 }
 
+/// The objects picked, and what makes fewer of them than were picked.
+struct Picked {
+    objects: Vec<Object>,
+    /// How many there are but for the relations tying them.
+    untied: usize,
+    /// The relations that tie some of them into one.
+    ties: Vec<ConstraintId>,
+}
+
 /// An object's extent along the axis, from the first towards the last.
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -139,18 +163,29 @@ impl Span {
 
 /// How close two places are to count as one, where a move puts them (as Align's).
 fn slack(extent: f64) -> f64 {
-    1e3 * drift_core::tolerance::same(extent)
+    1e3 * same(extent)
+}
+
+/// How far from the origin `boxes` reach.
+fn extent(boxes: &[Bounds]) -> f64 {
+    let corners = boxes.iter().flat_map(|b| [b.min, b.max]);
+    corners.fold(0.0, |m, p| p.abs().max_element().max(m))
+}
+
+/// `shifts` with those within `near` left out. None if that is all of them.
+fn beyond(near: f64, mut shifts: Vec<f64>) -> Option<Vec<f64>> {
+    for shift in &mut shifts {
+        if shift.abs() <= near {
+            *shift = 0.0;
+        }
+    }
+    shifts.iter().any(|s| *s != 0.0).then_some(shifts)
 }
 
 /// How far each of `boxes` goes along the axis (towards the last), so that they are spaced.
 fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
     let spans: Vec<Span> = boxes.iter().map(|b| Span::of(b, axis)).collect();
-    let slack = slack(
-        boxes
-            .iter()
-            .flat_map(|b| [b.min, b.max])
-            .fold(0.0, |m, p| p.abs().max_element().max(m)),
-    );
+    let slack = slack(extent(boxes));
     // (Whole steps, so what is level but for rounding is a tie, in an order that holds.)
     let step = |v: f64| (v / slack).round();
     // Ties go by where they start, then as read across the axis, then as they were made.
@@ -219,12 +254,19 @@ fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
             }
         }
     }
-    for shift in &mut out {
-        if shift.abs() <= slack {
-            *shift = 0.0;
-        }
-    }
     out
+}
+
+/// Where `boxes` are after `shifts` along the axis.
+fn shifted(boxes: &[Bounds], shifts: &[f64], axis: Axis) -> Vec<Bounds> {
+    let moved = boxes.iter().zip(shifts).map(|(b, s)| {
+        let by = axis.along(*s);
+        Bounds {
+            min: b.min + by,
+            max: b.max + by,
+        }
+    });
+    moved.collect()
 }
 
 /// Sets that are joined up, however many steps apart.
@@ -312,8 +354,9 @@ impl Editor {
         self.selection.len() + self.selected_instances.len() + self.selected_texts.len() >= FEWEST
             && [Axis::Horizontal, Axis::Vertical].iter().any(|axis| {
                 self.objects_picked(*axis)
-                    // (One that can't move is refused when asked, with its reason.)
-                    .map_or(true, |objects| objects.len() >= FEWEST)
+                    // (Those that can't move, or that a relation ties together, are refused
+                    // when asked, with the reason.)
+                    .map_or(true, |picked| picked.untied >= FEWEST)
             })
     }
 
@@ -325,50 +368,84 @@ impl Editor {
         {
             return Err("Can't distribute: that gap isn't a length".into());
         }
-        let objects = self.objects_picked(axis)?;
+        let Picked {
+            mut objects,
+            untied,
+            ties,
+        } = self.objects_picked(axis)?;
         if objects.len() < FEWEST {
+            if untied >= FEWEST {
+                return Err(self.held_by(ties, "the relations between them"));
+            }
             return Err("Pick three or more objects (those joined together count as one)".into());
         }
         let boxes: Vec<Bounds> = objects.iter().map(|o| o.bounds).collect();
-        let shifts: Vec<DVec2> = shifts(&boxes, axis, spacing)
-            .into_iter()
-            .map(|s| match axis {
-                Axis::Horizontal => DVec2::new(axis.sign() * s, 0.0),
-                Axis::Vertical => DVec2::new(0.0, axis.sign() * s),
-            })
-            .collect();
-        if shifts.iter().all(|s| *s == DVec2::ZERO) {
+        let near = slack(extent(&boxes));
+        let Some(mut by) = beyond(near, shifts(&boxes, axis, spacing)) else {
             return Ok(Distributed::Already);
-        }
-        let moving = || {
-            let pairs = objects.iter().zip(&shifts);
-            pairs.filter(|(_, s)| **s != DVec2::ZERO)
         };
-        self.unlocked(moving().map(|(o, _)| o))?;
-        // Where every point of them is to be: the ones that stay too.
-        let places: Vec<Vec<(EntityId, DVec2)>> = objects
-            .iter()
-            .zip(&shifts)
-            .map(|(o, shift)| {
-                let at = |p: &EntityId| Some((*p, self.doc.point(*p).ok()? + *shift));
-                o.points.iter().filter_map(at).collect()
-            })
-            .collect();
+        // Gaps that overlap them by more than their sizes (as inside a frame picked with its
+        // contents) would turn their order round, and they would never come out even.
+        let placed = shifted(&boxes, &by, axis);
+        if beyond(near, shifts(&placed, axis, spacing)).is_some() {
+            let why = match spacing {
+                Spacing::Gap(_) => {
+                    "Can't distribute: with that gap the objects would pass each other"
+                }
+                _ => {
+                    "Can't distribute: with equal gaps the objects would pass each other. Space their centers instead"
+                }
+            };
+            return Err(why.into());
+        }
+        let moving = objects.iter().zip(&by).filter(|(_, s)| **s != 0.0);
+        self.unlocked(moving.map(|(o, _)| o))?;
+
+        let joins = self.wall_joins();
+        let notice = self.out.notice.clone();
+        let mut gone = vec![0.0; by.len()];
         self.doc.begin();
-        for (object, shift) in moving() {
-            self.move_object(object, *shift);
+        // Moved, then measured as they are now: a wall's ends are made again where it goes.
+        let mut refused = None;
+        for left in (0..TRIES).rev() {
+            if let Some(missed) = self.move_objects(&objects, &by, axis) {
+                refused = Some(self.holding(&objects[missed], axis));
+                break;
+            }
+            // (As the commit does: ends that meet where they went are joined.)
+            self.follow_walls();
+            if let Some(on) = self.join_lost(&joins) {
+                refused = Some(format!("Can't distribute: held by {on}").as_str().into());
+                break;
+            }
+            for (gone, s) in gone.iter_mut().zip(&by) {
+                *gone += s;
+            }
+            let now = self.objects_picked(axis).map(|p| p.objects);
+            let Some(now) = now.ok().filter(|now| now.len() == objects.len()) else {
+                refused = Some("Can't distribute: held by its relations".into());
+                break;
+            };
+            let boxes: Vec<Bounds> = now.iter().map(|o| o.bounds).collect();
+            let off = shifts(&boxes, axis, spacing);
+            objects = now;
+            if left == 0
+                && let Some(off) = off.iter().position(|s| s.abs() > near)
+            {
+                refused = Some(self.holding(&objects[off], axis));
+                break;
+            }
+            // (As near as can be: what is let pass above would show in a big drawing.)
+            match beyond(same(extent(&boxes)), off) {
+                Some(off) => by = off,
+                None => break,
+            }
         }
-        // (Looked at after all have moved: one could pull another off its place.)
-        let landed = |(p, to): &(EntityId, DVec2)| {
-            self.doc
-                .point(*p)
-                .is_ok_and(|now| now.distance(*to) <= slack(to.abs().max_element()))
-        };
-        let missed = places.iter().position(|at| !at.iter().all(landed));
-        if let Some(missed) = missed {
+        if let Some(refused) = refused {
             self.doc.rollback();
+            self.out.notice = notice;
             self.sync();
-            return Err(self.holding(&objects[missed], axis));
+            return Err(refused);
         }
         if !self.commit("Distribute") {
             let why = self.out.notice.take();
@@ -379,33 +456,113 @@ impl Editor {
         }
         // A picked area goes with the shape round it.
         if let Some(seed) = self.selected_region
-            && let Some((_, shift)) = objects
+            && let Some((k, _)) = boxes
                 .iter()
-                .zip(&shifts)
-                .find(|(o, _)| !o.ids.is_empty() && o.bounds.contains(&Bounds::from_point(seed)))
+                .enumerate()
+                .find(|(k, b)| !objects[*k].ids.is_empty() && b.contains(&Bounds::from_point(seed)))
         {
-            self.selected_region = Some(seed + *shift);
+            self.selected_region = Some(seed + axis.along(gone[k]));
         }
         Ok(Distributed::Moved)
     }
 
-    /// Move one object in the open transaction, as a nudge moves what is picked.
-    fn move_object(&mut self, object: &Object, shift: DVec2) {
-        self.move_instances(&object.instances, shift);
-        for (id, text) in &object.texts {
-            let mut moved = text.clone();
-            moved.at += shift;
-            self.doc.set_text(*id, moved);
+    /// Move the objects by `shifts` along the axis in the open transaction, as a nudge moves
+    /// what is picked. The first that isn't in its place after, if any.
+    fn move_objects(&mut self, objects: &[Object], shifts: &[f64], axis: Axis) -> Option<usize> {
+        let shifts = shifts.iter().map(|s| axis.along(*s));
+        // Where every point of them is to be: the ones that stay too.
+        let places: Vec<Vec<(EntityId, DVec2)>> = objects
+            .iter()
+            .zip(shifts.clone())
+            .map(|(o, shift)| {
+                let at = |p: &EntityId| Some((*p, self.doc.point(*p).ok()? + shift));
+                o.points.iter().filter_map(at).collect()
+            })
+            .collect();
+        for (object, shift) in objects.iter().zip(shifts) {
+            if shift == DVec2::ZERO {
+                continue;
+            }
+            self.move_instances(&object.instances, shift);
+            for (id, text) in &object.texts {
+                let mut moved = text.clone();
+                moved.at += shift;
+                self.doc.set_text(*id, moved);
+            }
         }
-        if !object.ids.is_empty() {
-            let dragged: Vec<Param> = object
-                .points
-                .iter()
-                .copied()
-                .flat_map(Param::point)
-                .collect();
-            self.drag_to(&object.ids, shift, &dragged);
+        // Each goes by what is left to its place when its turn comes: a relation may have
+        // taken it some of the way with another, or pulled it off again. (Given up once a
+        // round doesn't at least halve what is left: something holds one of them.)
+        let mut before = f64::INFINITY;
+        for _ in 0..PULLS {
+            let mut most: f64 = 0.0;
+            for (object, places) in objects.iter().zip(&places) {
+                let Some(left) = self.left_to(places, same) else {
+                    continue;
+                };
+                most = most.max(left.length());
+                let points = object.points.iter().copied();
+                let dragged: Vec<Param> = points.flat_map(Param::point).collect();
+                self.drag_to(&object.ids, left, &dragged);
+            }
+            if most == 0.0 {
+                return None;
+            }
+            if most > before * 0.5 {
+                break;
+            }
+            before = most;
         }
+        places
+            .iter()
+            .position(|at| self.left_to(at, slack).is_some())
+    }
+
+    /// How far the point furthest from its place has to go. None if all are there, `within`
+    /// what that is for how far out the place is.
+    fn left_to(&self, places: &[(EntityId, DVec2)], within: fn(f64) -> f64) -> Option<DVec2> {
+        let left = places.iter().filter_map(|(p, to)| {
+            let left = *to - self.doc.point(*p).ok()?;
+            (left.length() > within(to.abs().max_element())).then_some(left)
+        });
+        left.max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+    }
+
+    /// The wall ends that meet another wall, or stop against a curve, as (wall, which end,
+    /// whether it is a wall).
+    fn wall_joins(&self) -> Vec<(WallId, usize, bool)> {
+        let mut out = Vec::new();
+        for (id, wall) in self.doc.walls() {
+            for (k, end) in wall.ends.iter().enumerate() {
+                if end.tee.is_some() {
+                    out.push((id, k, true));
+                }
+                if end.against.is_some() {
+                    out.push((id, k, false));
+                }
+            }
+        }
+        out
+    }
+
+    /// What one of `joins` met, if the move pulled it off.
+    fn join_lost(&self, joins: &[(WallId, usize, bool)]) -> Option<&'static str> {
+        let lost = |(id, k, tee): &(WallId, usize, bool)| {
+            let end = self.doc.wall(*id).and_then(|w| w.ends.get(*k));
+            end.is_none_or(|e| {
+                if *tee {
+                    e.tee.is_none()
+                } else {
+                    e.against.is_none()
+                }
+            })
+        };
+        let (.., tee) = joins.iter().find(|j| lost(j))?;
+        Some(if *tee {
+            "the walls it joins"
+        } else {
+            "what a wall ends against"
+        })
     }
 
     /// Refused if any of `objects` is on a locked layer, or shares a point with a curve that is.
@@ -454,10 +611,19 @@ impl Editor {
                 !self.doc.is_driven(*id)
                     && c.entities().any(inside)
                     && (c.is_point_fix() || !c.entities().all(inside))
-                    && self.ties(c, axis)
+                    // (Equal distances tie no two of them together, but can still hold one.)
+                    && (self.ties(c, axis) || matches!(c, Constraint::EqualDistance { .. }))
             })
             .map(|(id, _)| id)
             .collect();
+        if held_by.is_empty() && !object.walls.is_empty() {
+            return "Can't distribute: held by the walls it joins".into();
+        }
+        self.held_by(held_by, "its relations")
+    }
+
+    /// Refused for `held_by`: by name if they are of one kind, else as `relations` calls them.
+    fn held_by(&self, held_by: Vec<ConstraintId>, relations: &str) -> Refusal {
         let names: BTreeSet<&str> = held_by
             .iter()
             .filter_map(|id| self.doc.constraint(*id))
@@ -472,8 +638,7 @@ impl Editor {
         let by = match names.first() {
             Some(name) if names.len() == 1 => *name,
             Some(_) if names.contains("Fix") => "Fix",
-            None if !object.walls.is_empty() => "the walls it joins",
-            _ => "its relations",
+            _ => relations,
         };
         Refusal {
             why: format!("Can't distribute: held by {by}"),
@@ -531,12 +696,12 @@ impl Editor {
             return false;
         };
         let off = (b - a)[1 - axis.slot()].abs();
-        a != b && off <= drift_core::tolerance::same(a.abs().max(b.abs()).max_element())
+        a != b && off <= same(a.abs().max(b.abs()).max_element())
     }
 
     /// The objects picked: block copies, texts, groups, walls, closed shapes and curves. Those
     /// that share a point, or that a relation keeps from sliding apart along the axis, are one.
-    fn objects_picked(&self, axis: Axis) -> Result<Vec<Object>, Refusal> {
+    fn objects_picked(&self, axis: Axis) -> Result<Picked, Refusal> {
         let mut units: BTreeMap<Unit, Vec<EntityId>> = BTreeMap::new();
         let mut in_walls: BTreeSet<WallId> = BTreeSet::new();
         let mut offsets: BTreeSet<OffsetId> = BTreeSet::new();
@@ -598,15 +763,6 @@ impl Editor {
                 bounds.fold(objects[source].bounds, |b, s| b.union(s.bounds()));
         }
 
-        // What is tied together.
-        for (id, c) in self.doc.constraints() {
-            let mut on = c.entities().filter_map(of);
-            let Some(first) = on.next() else { continue };
-            let rest: Vec<usize> = on.filter(|i| *i != first).collect();
-            if !rest.is_empty() && !self.doc.is_driven(id) && self.ties(c, axis) {
-                rest.into_iter().for_each(|i| joined.join(first, i));
-            }
-        }
         // (A wall that ends on another slides along it where that runs along the axis.)
         for (w, i) in &wall_owner {
             let ends = self.doc.wall(*w).into_iter().flat_map(|w| &w.ends);
@@ -623,11 +779,29 @@ impl Editor {
             }
         }
 
+        // What relations tie together.
+        let untied = (0..objects.len()).filter(|i| joined.top(*i) == *i).count();
+        let apart: Vec<usize> = (0..objects.len()).map(|i| joined.top(i)).collect();
+        let mut ties = Vec::new();
+        for (id, c) in self.doc.constraints() {
+            let mut on = c.entities().filter_map(of);
+            let Some(first) = on.next() else { continue };
+            let rest: Vec<usize> = on.filter(|i| apart[*i] != apart[first]).collect();
+            if !rest.is_empty() && !self.doc.is_driven(id) && self.ties(c, axis) {
+                ties.push(id);
+                rest.into_iter().for_each(|i| joined.join(first, i));
+            }
+        }
+
         let mut out: BTreeMap<usize, Object> = BTreeMap::new();
         for (i, o) in objects.into_iter().enumerate() {
             out.entry(joined.top(i)).or_default().take(o);
         }
-        Ok(out.into_values().collect())
+        Ok(Picked {
+            objects: out.into_values().collect(),
+            untied,
+            ties,
+        })
     }
 
     /// Sort the picked geometry into objects by what a click on each stands for: its group, its

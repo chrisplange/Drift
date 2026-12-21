@@ -228,6 +228,56 @@ fn a_held_object_is_refused_with_its_reason() {
     assert_eq!(at(&h, ids[1]), v(20.0, 5.0));
 }
 
+/// Dimensioned to each other, three picks are still offered it, and told what ties them.
+#[test]
+fn picks_tied_together_are_told_by_what() {
+    let Some(mut h) = harness() else { return };
+    let ids = circles(&mut h);
+    let ed = &mut h.state_mut().drawing.editor;
+    let [a, b] = [ids[0], ids[1]].map(|id| match ed.doc.get(id).map(|e| e.kind) {
+        Some(EntityKind::Circle { center, .. }) => center,
+        _ => panic!(),
+    });
+    let value = v(20.0, 5.0).length();
+    ed.add_constraints("Dimension", &[Constraint::Distance { a, b, value }])
+        .unwrap();
+    h.run();
+    assert!(When::Distributable.holds(h.state_mut()));
+    click(&mut h, "Distribute");
+    click(&mut h, "Horizontal centers");
+    assert_eq!(
+        status(&h).as_deref(),
+        Some("Can't distribute: held by Distance")
+    );
+    assert_eq!(at(&h, ids[1]), v(20.0, 5.0));
+}
+
+/// While things move the bar can't show, and whether they can be distributed isn't found out
+/// again on every frame.
+#[test]
+fn a_move_in_hand_does_not_look_for_it() {
+    let Some(mut h) = harness() else { return };
+    let ids = circles(&mut h);
+    let from = screen(&h, v(60.0, 0.0));
+    h.hover_at(from);
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    assert!(h.state().tool.is_modal(), "a move began");
+    let made = h.state().drawing.distribute.made;
+    let revision = h.state().drawing.editor.doc.revision();
+    for k in 1..6 {
+        h.hover_at(from + egui::vec2(8.0 * k as f32, 0.0));
+        h.run();
+    }
+    assert!(h.state().drawing.editor.doc.revision() >= revision + 5);
+    assert_ne!(at(&h, ids[1]), v(20.0, 5.0));
+    assert_eq!(h.state().drawing.distribute.made, made);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.query_by_label("Distribute").is_some(), "back once placed");
+}
+
 #[test]
 fn a_gap_is_typed_in_the_window() {
     let Some(mut h) = harness() else { return };

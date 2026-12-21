@@ -388,8 +388,11 @@ fn what_is_joined_or_tied_is_one_object() {
         Constraint::HorizontalDistance { a, b, value: 10.0 },
     );
     pick(&mut ed, &ids);
-    assert_eq!(ed.objects_picked(Axis::Horizontal).unwrap().len(), 3);
-    assert_eq!(ed.objects_picked(Axis::Vertical).unwrap().len(), 4);
+    assert_eq!(
+        ed.objects_picked(Axis::Horizontal).unwrap().objects.len(),
+        3
+    );
+    assert_eq!(ed.objects_picked(Axis::Vertical).unwrap().objects.len(), 4);
     ed.distribute(Axis::Horizontal, Spacing::Centers).unwrap();
     let x = ids.map(|c| ed.doc.point(centre(&ed, c)).unwrap().x);
     assert!((x[1] - 45.0).abs() < 1e-9 && (x[2] - 55.0).abs() < 1e-9);
@@ -418,7 +421,7 @@ fn relations_that_let_them_slide_do_not_tie_them() {
     assert!((x[1] - 30.0).abs() < 1e-7 && (x[2] - 60.0).abs() < 1e-7);
     assert_eq!(ed.doc.constraints().count(), relations);
     // Up and down they are one.
-    assert_eq!(ed.objects_picked(Axis::Vertical).unwrap().len(), 1);
+    assert_eq!(ed.objects_picked(Axis::Vertical).unwrap().objects.len(), 1);
 }
 
 #[test]
@@ -531,7 +534,10 @@ fn joined_walls_openings_and_offsets() {
         .flat_map(|w| ed.wall_curves(w))
         .collect();
     pick(&mut ed, &all);
-    assert_eq!(ed.objects_picked(Axis::Horizontal).unwrap().len(), 3);
+    assert_eq!(
+        ed.objects_picked(Axis::Horizontal).unwrap().objects.len(),
+        3
+    );
     ed.distribute(Axis::Horizontal, Spacing::Gaps).unwrap();
     let door = ed.place_opening(host, 0, 1500.0).expect("a door");
     let door: Vec<EntityId> = ed
@@ -564,4 +570,152 @@ fn joined_walls_openings_and_offsets() {
     let ring = box_of(&ed, &ring);
     assert!(ring.center().distance(v(50.0, 0.0)) < 1e-7);
     assert!(ring.size().distance(v(12.0, 12.0)) < 1e-7);
+}
+
+/// A wall that ends on one that isn't picked isn't pulled off it: refused, all of it.
+#[test]
+fn a_wall_is_not_pulled_off_the_one_it_ends_on() {
+    for spacing in [Spacing::Centers, Spacing::Gaps, Spacing::Gap(100.0)] {
+        let mut ed = Editor::default();
+        wall(&mut ed, &[v(0.0, 0.0), v(0.0, 9000.0)]);
+        let teed = wall(&mut ed, &[v(0.0, 3000.0), v(3000.0, 3000.0)]);
+        let uprights = [-9000.0, 9000.0].map(|x| wall(&mut ed, &[v(x, 0.0), v(x, 3000.0)]));
+        let tees = |ed: &Editor| {
+            let ends = &ed.doc.wall(teed).unwrap().ends;
+            ends.iter().filter(|e| e.tee.is_some()).count()
+        };
+        assert_eq!(tees(&ed), 1);
+        let picks = [uprights[0], teed, uprights[1]].map(|w| ed.wall_curves(w));
+        pick(&mut ed, &picks.concat());
+        let (before, steps) = (state(&ed), ed.history.undo_depth());
+        let refused = ed.distribute(Axis::Horizontal, spacing).unwrap_err();
+        assert_eq!(refused.why, "Can't distribute: held by the walls it joins");
+        assert_eq!(state(&ed), before);
+        assert_eq!(ed.history.undo_depth(), steps);
+        assert_eq!((tees(&ed), ed.out.notice.take()), (1, None));
+    }
+}
+
+/// A wall that shares a corner with one that isn't picked takes the corner along; its mitre
+/// changes with the other's direction, and the faces come out even all the same.
+#[test]
+fn walls_are_even_as_their_corners_are_made_again() {
+    let mut ed = Editor::default();
+    let left = wall(&mut ed, &[v(-9000.0, 0.0), v(-9000.0, 3000.0)]);
+    let right = wall(&mut ed, &[v(9000.0, 0.0), v(9000.0, 3000.0)]);
+    let middle = wall(&mut ed, &[v(-6000.0, 0.0), v(-3000.0, 0.0)]);
+    let slanted = wall(&mut ed, &[v(-3000.0, 0.0), v(-2000.0, 3000.0)]);
+    let shared = |ed: &Editor| {
+        let of = |w| ed.doc.defining_points(ed.wall_curves(w));
+        of(middle).intersection(&of(slanted)).count()
+    };
+    assert_eq!(shared(&ed), 1, "joined at the corner");
+    let row = [left, middle, right];
+    let picks = row.map(|w| ed.wall_curves(w)).concat();
+    pick(&mut ed, &picks);
+    let before = state(&ed);
+    let went = ed.distribute(Axis::Horizontal, Spacing::Gaps);
+    assert_eq!(went, Ok(Distributed::Moved));
+    let faces = ed.wall_boxes();
+    let now = gaps(&spans(&row.map(|w| faces[&w]), Axis::Horizontal));
+    assert!((now[0] - now[1]).abs() < 1e-4, "{now:?}");
+    assert_eq!(shared(&ed), 1);
+    assert_eq!(
+        ed.distribute(Axis::Horizontal, Spacing::Gaps),
+        Ok(Distributed::Already)
+    );
+    assert!(ed.undo());
+    assert_eq!(state(&ed), before, "one step");
+}
+
+/// Picks that relations tie into fewer than three are refused by the name of what ties them.
+#[test]
+fn too_few_for_the_relations_between_them_says_which() {
+    let mut ed = Editor::default();
+    let ids = [0.0, 10.0, 100.0].map(|x| circle(&mut ed, v(x, 0.0), 2.0));
+    let c = ids.map(|c| centre(&ed, c));
+    pick(&mut ed, &ids);
+    let sideways = Constraint::HorizontalDistance {
+        a: c[0],
+        b: c[1],
+        value: 10.0,
+    };
+    let sideways = relate(&mut ed, sideways);
+    let refused = ed
+        .distribute(Axis::Horizontal, Spacing::Centers)
+        .unwrap_err();
+    assert_eq!(
+        refused.why,
+        format!(
+            "Can't distribute: held by {}",
+            ed.doc.constraint(sideways).unwrap().type_name()
+        )
+    );
+    assert_eq!(refused.held_by, [sideways]);
+    // Tied both ways, it is still offered, to say so.
+    let apart = Constraint::Distance {
+        a: c[1],
+        b: c[2],
+        value: 90.0,
+    };
+    let apart = relate(&mut ed, apart);
+    assert!(ed.can_distribute());
+    let refused = ed
+        .distribute(Axis::Horizontal, Spacing::Centers)
+        .unwrap_err();
+    assert_eq!(
+        refused.why,
+        "Can't distribute: held by the relations between them"
+    );
+    assert_eq!(refused.held_by, [sideways, apart]);
+}
+
+/// A relation that holds where they end up doesn't stop them on the way there.
+#[test]
+fn one_pulled_along_by_another_ends_in_its_place() {
+    let mut ed = Editor::default();
+    let ids = [0.0, 10.0, 20.0, 90.0].map(|x| circle(&mut ed, v(x, 0.0), 2.0));
+    let c = ids.map(|c| centre(&ed, c));
+    let equal = Constraint::EqualDistance {
+        a: c[0],
+        b: c[1],
+        c: c[1],
+        d: c[2],
+    };
+    relate(&mut ed, equal);
+    pick(&mut ed, &ids);
+    assert_eq!(
+        ed.distribute(Axis::Horizontal, Spacing::Centers),
+        Ok(Distributed::Moved)
+    );
+    for (p, x) in c.into_iter().zip([0.0, 30.0, 60.0, 90.0]) {
+        let now = ed.doc.point(p).unwrap();
+        assert!(now.distance(v(x, 0.0)) < 1e-6, "{now:?}");
+    }
+}
+
+/// Inside a frame picked with them, equal gaps would turn the others' order round.
+#[test]
+fn gaps_that_would_turn_the_order_round_are_refused() {
+    let mut ed = Editor::default();
+    let frame = rect(&mut ed, v(50.0, 0.0), v(100.0, 100.0));
+    let ids = [11.0, 41.0, 92.0].map(|x| circle(&mut ed, v(x, 0.0), 1.0));
+    pick(&mut ed, &[&frame[..], &ids].concat());
+    let before = state(&ed);
+    let refused = ed.distribute(Axis::Horizontal, Spacing::Gaps).unwrap_err();
+    assert_eq!(
+        refused.why,
+        "Can't distribute: with equal gaps the objects would pass each other. Space their centers instead"
+    );
+    pick(&mut ed, &ids);
+    let refused = ed
+        .distribute(Axis::Horizontal, Spacing::Gap(-5.0))
+        .unwrap_err();
+    assert_eq!(
+        refused.why,
+        "Can't distribute: with that gap the objects would pass each other"
+    );
+    assert_eq!(state(&ed), before);
+    // Without the frame they are spaced.
+    ed.distribute(Axis::Horizontal, Spacing::Gaps).unwrap();
 }

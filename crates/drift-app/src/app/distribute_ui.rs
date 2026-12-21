@@ -12,6 +12,8 @@ use drift_edit::distribute::{Axis, Distributed, Spacing};
 #[derive(Default)]
 pub(crate) struct DistributeUi {
     offered: Option<(Picks, bool)>,
+    /// How many times that was found out (tests).
+    pub(crate) made: usize,
     open: bool,
     /// The window's field takes the keyboard on the next frame.
     focus: bool,
@@ -71,6 +73,7 @@ impl DistributeUi {
         match &self.offered {
             Some((picks, offered)) if picks.are(ed) => *offered,
             _ => {
+                self.made += 1;
                 let offered = ed.can_distribute();
                 self.offered = Some((Picks::of(ed), offered));
                 offered

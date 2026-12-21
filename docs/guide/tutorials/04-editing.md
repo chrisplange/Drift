@@ -273,8 +273,10 @@ It is one undo step, and adds no relation. Curves that are joined, or that a rel
 dimension keeps from sliding apart in that direction, move as one object. One side of a closed
 shape stands for the whole shape.
 
-If one of the objects can't get to its place, because a relation holds it or its layer is
-locked, nothing moves and Drift says why.
+If one of the objects can't get to its place, nothing moves and Drift says why: a relation holds
+it, its layer is locked, or it is a wall that would come off a wall it ends on. The same goes for
+gaps that would make the objects pass each other, as when you pick a frame along with what is
+inside it: pick just the contents, or space the centers.
 
 ## Scale with the transform handles
 

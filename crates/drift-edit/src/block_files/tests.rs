@@ -41,7 +41,7 @@ fn table() -> (Editor, BlockId) {
     let lines = rectangle(&mut ed, v(1000.0, 1000.0), 600.0, 400.0);
     let ends = |id: EntityId| match ed.doc.get(id).unwrap().kind {
         drift_core::EntityKind::Line { a, b } => (a, b),
-        _ => unreachable!(),
+        _ => panic!("a line"),
     };
     let ((a, b), (c, d)) = (ends(lines[0]), ends(lines[1]));
     ed.add_constraints(
@@ -208,7 +208,7 @@ fn a_plain_block_brings_its_hatch_pattern() {
 
     let pattern = |ed: &Editor, id| match &ed.doc.block(id).unwrap().fills[0].kind {
         FillKind::Hatch(h) => h.pattern.clone(),
-        _ => unreachable!(),
+        _ => panic!("a hatch"),
     };
     let mut ed = editor(true);
     let (id, _) = ed.insert_file_block(&file.blocks[0]).unwrap();

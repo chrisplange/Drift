@@ -101,6 +101,12 @@ pub(crate) enum Command {
     EditTypes,
     /// Delete the drawing's blocks that have no copies (#615).
     PurgeBlocks,
+    /// The block of the picked copy, saved to a file of its own (#775).
+    SaveBlock,
+    /// A block from a file, to place (#775).
+    InsertBlock,
+    /// The built-in block library written to a folder (#775).
+    ExportLibrary,
     /// Walls along the picked curves.
     WallsFromCurves,
     /// Walls found among the picked lines (pairs of faces).
@@ -1363,6 +1369,34 @@ fn table() -> Vec<Spec> {
         )
         .when(When::UnusedBlocks)
         .aliases(&["PURGE", "PU"]),
+        Spec::new(
+            "edit.save_block",
+            C::Edit,
+            K::SaveBlock,
+            "Save block as…",
+            "The picked copy's block as a file of its own: a Drift drawing with everything it \
+             has, or a DWG or DXF",
+        )
+        .when(When::Copies)
+        .aliases(&["WBLOCK", "W"]),
+        Spec::new(
+            "file.insert_block",
+            C::File,
+            K::InsertBlock,
+            "Insert block from file…",
+            "Place a Drift, DWG or DXF drawing as a block, or a block it holds",
+        )
+        .aliases(&["INSERT", "I"])
+        .words("block library dwg dxf place"),
+        Spec::new(
+            "file.export_library",
+            C::File,
+            K::ExportLibrary,
+            "Export block library…",
+            "Write Drift's built-in blocks to a folder, a file for each",
+        )
+        .when(When::Desktop)
+        .words("blocks folder"),
         Spec::new(
             "edit.coordinate_base",
             C::Edit,

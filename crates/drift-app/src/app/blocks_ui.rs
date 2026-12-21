@@ -106,11 +106,39 @@ fn library_tile(
 
 /// What a tile shows: `name` for screen readers, the `items` drawn, the `caption` under
 /// them, and an `outlined` thumbnail (a library block the drawing has).
-struct Tile<'a> {
-    name: &'a str,
-    items: &'a [drift_core::BlockItem],
-    caption: &'a str,
-    outlined: bool,
+pub(super) struct Tile<'a> {
+    pub name: &'a str,
+    pub items: &'a [drift_core::BlockItem],
+    pub caption: &'a str,
+    pub outlined: bool,
+}
+
+/// `tiles` in rows, as many across as fit at about `least` points, stretched to fill the
+/// row; each row is as tall as its longest caption. `each` is given every tile's response.
+pub(super) fn tile_rows(
+    ui: &mut egui::Ui,
+    tiles: &[Tile<'_>],
+    least: f32,
+    mut each: impl FnMut(usize, egui::Response),
+) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        let room = ui.available_width();
+        let across = ((room + 6.0) / (least + 6.0)).floor().max(1.0);
+        let width = ((room - 6.0 * (across - 1.0)) / across).floor();
+        let across = across as usize;
+        for (r, row) in tiles.chunks(across).enumerate() {
+            let caption_height = row
+                .iter()
+                .map(|t| tile_caption(ui, t.caption, width).size().y)
+                .fold(0.0, f32::max);
+            ui.horizontal_top(|ui| {
+                for (i, look) in row.iter().enumerate() {
+                    each(r * across + i, tile(ui, look, width, caption_height));
+                }
+            });
+        }
+    });
 }
 
 /// A block as a tile of the Blocks tab: its thumbnail over its caption.
@@ -121,6 +149,10 @@ fn tile(ui: &mut egui::Ui, look: &Tile<'_>, width: f32, caption_height: f32) -> 
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name.clone())
     });
+    // (Scrolled out of sight: a library folder may have hundreds.)
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     let visuals = ui.visuals();
     let dark = visuals.dark_mode;
     let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(size.x, size.x));
@@ -315,11 +347,41 @@ impl DriftApp {
         ui.add_space(4.0);
         let width = ui.available_width();
         theme::search_field(ui, &mut self.block_search, "Search blocks", width);
+        ui.add_space(2.0);
+        self.block_sources(ui);
         let search = self.block_search.trim().to_owned();
         if !search.is_empty() {
             self.drawing_blocks_section(ui, &search, now);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.block_folders_sections(ui, &search, now);
+            if !self.block_folders.built_in {
+                return;
+            }
+        }
         self.library_section(ui, &search, now);
+    }
+
+    /// Under the search: the ways to blocks that are neither the drawing's nor built in.
+    fn block_sources(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui
+                .button("Insert from file…")
+                .on_hover_text("Place a Drift, DWG or DXF drawing as a block, or a block it holds")
+                .clicked()
+            {
+                self.pick_file(crate::app::document::Picking::Block);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui
+                .button("Library folders…")
+                .on_hover_text("Folders of your own blocks, listed here")
+                .clicked()
+            {
+                self.show_preferences(ui.ctx(), crate::app::start_ui::PrefsPage::Blocks);
+            }
+        });
     }
 
     /// The drawing's own blocks that match a search (#615), as tiles: click one to place
@@ -347,6 +409,7 @@ impl DriftApp {
         let mut place = None;
         let mut edit_types = None;
         let mut select = None;
+        let mut save = None;
         let mut delete = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -400,6 +463,9 @@ impl DriftApp {
                             if *copies > 0 && ui.button("Select all copies").clicked() {
                                 select = Some(*id);
                             }
+                            if ui.button("Save block as…").clicked() {
+                                save = Some((*id, first));
+                            }
                             ui.separator();
                             let what = if *copies == 0 {
                                 "Delete block".to_owned()
@@ -423,6 +489,9 @@ impl DriftApp {
         }
         if let Some(id) = select {
             self.drawing.editor.select_copies(id);
+        }
+        if let Some((id, set)) = save {
+            self.start_save_block(id, set);
         }
         if let Some(id) = delete {
             self.request_delete_block(id, now);
@@ -779,6 +848,13 @@ impl DriftApp {
             }
             if ui.button("Select all copies").clicked() {
                 self.drawing.editor.select_copies(first.block);
+            }
+            if ui
+                .button("Save block as…")
+                .on_hover_text("Save the block to a file, to use in other drawings")
+                .clicked()
+            {
+                self.start_save_block(first.block, first.set);
             }
         });
         ui.add_space(12.0);

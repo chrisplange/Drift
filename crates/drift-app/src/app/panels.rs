@@ -995,6 +995,7 @@ impl DriftApp {
                     Some(C::DrawingSettings),
                     None,
                     Some(C::Import),
+                    Some(C::InsertBlock),
                 ],
             );
             ui.menu_button("Export", |ui| {
@@ -1013,7 +1014,7 @@ impl DriftApp {
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
                 ui.separator();
-                self.command_item(ui, C::ExportProfiles);
+                self.command_items(ui, &[Some(C::ExportProfiles), Some(C::ExportLibrary)]);
             });
             self.command_item(ui, C::Print);
         });
@@ -1109,6 +1110,9 @@ impl DriftApp {
                     Some(C::BlockFromGroup),
                     Some(C::Explode),
                     Some(C::ExplodeToGroup),
+                    None,
+                    Some(C::InsertBlock),
+                    Some(C::SaveBlock),
                     Some(C::PurgeBlocks),
                     None,
                     Some(C::CoordinateBase),

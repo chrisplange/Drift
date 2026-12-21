@@ -68,6 +68,8 @@ fn smoke_import_drop_dialog_choices_and_an_unreadable_drop() {
     let doc = h.state().drawing.editor.doc.clone();
     let bad = temp_file("drop", "broken.drift", b"not a drawing");
     drop_file(&mut h, &bad);
+    h.get_by_label("Open").click();
+    h.run_steps(3);
     let pdf = temp_file("drop", "broken.pdf", b"%PDF-1.4 nothing here");
     drop_file(&mut h, &pdf);
     if h.query_by_label("Open as new drawing").is_some() {

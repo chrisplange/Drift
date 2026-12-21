@@ -1,0 +1,400 @@
+//! Blocks to and from files (#775): Save block as…, Insert block from file…, and the
+//! built-in library written to a folder. What is in the files is `drift_edit::block_files`.
+
+use drift_core::BlockId;
+use drift_edit::block_files::{self, BlockFile};
+
+use super::blocks_ui::{Tile, tile_rows};
+use crate::output::CadFormat;
+use crate::*;
+
+/// What Insert block from file… takes.
+pub(crate) const BLOCK_FILE: FileType = FileType {
+    name: "Drift, DWG or DXF drawing",
+    extensions: &[drift_io::EXTENSION, "dwg", "dxf"],
+};
+
+/// The folder Export block library… makes in the one picked.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LIBRARY_FOLDER: &str = "Drift library";
+
+/// Whether a file called `name` can come in as a block.
+pub(crate) fn holds_blocks(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        BLOCK_FILE
+            .extensions
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+/// What a block is saved as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockFormat {
+    /// A Drift drawing: everything the block has.
+    #[default]
+    Drift,
+    /// A CAD drawing: its shape.
+    Cad(CadFormat),
+}
+
+impl BlockFormat {
+    pub(crate) const ALL: [BlockFormat; 4] = [
+        BlockFormat::Drift,
+        BlockFormat::Cad(CadFormat::Dwg),
+        BlockFormat::Cad(CadFormat::Dxf),
+        BlockFormat::Cad(CadFormat::DxfR12),
+    ];
+
+    /// Whether this build writes it.
+    fn offered(self) -> bool {
+        cfg!(feature = "dwg")
+            || matches!(
+                self,
+                BlockFormat::Drift | BlockFormat::Cad(CadFormat::DxfR12)
+            )
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            BlockFormat::Drift => "Drift drawing",
+            BlockFormat::Cad(f) => f.label(),
+        }
+    }
+
+    fn file_type(self) -> FileType {
+        match self {
+            BlockFormat::Drift => DRIFT_FILE,
+            BlockFormat::Cad(CadFormat::Dwg) => crate::app::sheets_ui::DWG_FILE,
+            BlockFormat::Cad(_) => crate::app::sheets_ui::DXF_FILE,
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            BlockFormat::Drift => drift_io::EXTENSION,
+            BlockFormat::Cad(f) => f.extension(),
+        }
+    }
+}
+
+/// A block about to be saved to a file, its copy there showing `set`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SaveBlock {
+    pub block: BlockId,
+    pub set: u32,
+}
+
+/// A file with more than one thing to place: which is being chosen.
+pub(crate) struct InsertBlock {
+    /// The file's name.
+    pub name: String,
+    pub file: BlockFile,
+}
+
+/// `block` of `doc` as a file in `format`, its copy there showing `set`.
+pub(crate) fn block_bytes(
+    doc: &Document,
+    block: BlockId,
+    set: u32,
+    format: BlockFormat,
+    painter: &egui::Painter,
+) -> Result<Vec<u8>, String> {
+    let file =
+        block_files::block_drawing(doc, block, set).ok_or("the drawing has no such block")?;
+    match format {
+        BlockFormat::Drift => {
+            // (Such a file couldn't be opened again.)
+            if file.first_non_finite().is_some() {
+                return Err("it has a position that isn't a number".into());
+            }
+            Ok(drift_text(&file).into_bytes())
+        }
+        BlockFormat::Cad(format) => {
+            let mut patterns = drift_edit::fills::PatternLibrary::default();
+            patterns.update(file.custom_patterns());
+            crate::output::cad_file(&mut Editor::new(file), &patterns, painter, format)
+        }
+    }
+}
+
+/// `doc` as a `.drift` file's text.
+fn drift_text(doc: &Document) -> String {
+    let meta = Metadata {
+        generator: Some(format!("Drift {}", drift_platform::VERSION)),
+        ..Metadata::default()
+    };
+    drift_io::save(doc, &meta)
+}
+
+/// The blocks of a file called `name`, a bug in reading it being an error like any other.
+pub(crate) fn read_blocks(
+    name: &str,
+    contents: &[u8],
+    units: drift_core::Units,
+) -> Result<BlockFile, String> {
+    crate::app::import_ui::reading(|| BlockFile::read(name, contents, units))
+}
+
+impl DriftApp {
+    /// Save block as…, for the picked copy: its block, showing what that copy does.
+    pub(crate) fn start_save_picked_block(&mut self) {
+        if let Some(&(_, copy)) = self.drawing.editor.picked_instances().first() {
+            self.start_save_block(copy.block, copy.set);
+        }
+    }
+
+    /// Save block as…: first the dialog choosing the format.
+    pub(crate) fn start_save_block(&mut self, block: BlockId, set: u32) {
+        self.save_block = Some(SaveBlock { block, set });
+    }
+
+    /// The Save block as… dialog: which format, then the file.
+    pub(crate) fn save_block_window(&mut self, ctx: &egui::Context) {
+        let Some(SaveBlock { block, set }) = self.save_block else {
+            return;
+        };
+        let Some(b) = self.drawing.editor.doc.block(block) else {
+            // (Undone, or another drawing's.)
+            self.save_block = None;
+            return;
+        };
+        let name = b.name.clone();
+        let more = b.is_parametric() || !b.types().is_empty();
+        let title = "Save block";
+        let dark = ctx.global_style().visuals.dark_mode;
+        let (mut close, mut go) = (false, false);
+        theme::dialog(ctx, title)
+            .id(egui::Id::new("save_block"))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                close = theme::dialog_title(ui, &format!("Save {name}"), true);
+                for format in BlockFormat::ALL {
+                    if !format.offered() {
+                        continue;
+                    }
+                    theme::radio_value(ui, &mut self.block_format, format, format.label());
+                    ui.indent(format.label(), |ui| {
+                        ui.label(
+                            egui::RichText::new(match format {
+                                BlockFormat::Drift => {
+                                    "Everything the block has: its fills, relations, \
+                                     dimensions, variables, types and limits. It opens as an \
+                                     ordinary drawing"
+                                }
+                                BlockFormat::Cad(f) => f.hint(),
+                            })
+                            .small()
+                            .weak(),
+                        );
+                    });
+                }
+                if more && self.block_format != BlockFormat::Drift {
+                    ui.add_space(6.0);
+                    ui.label(
+                        "DWG and DXF keep only the shape shown: not the relations, \
+                         dimensions, variables or types.",
+                    );
+                }
+                theme::dialog_buttons(ui, |ui| {
+                    if ui.add(theme::primary_button("Save…", dark)).clicked() {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if go {
+            self.save_block = None;
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let format = self.block_format;
+            // (Mid block edit, as if it had finished.)
+            let doc = self.drawing.editor.doc_as_saved();
+            match block_bytes(&doc, block, set, format, &painter) {
+                Ok(bytes) => {
+                    let name = format!("{}.{}", block_files::file_name(&name), format.extension());
+                    // (Tests look at the bytes themselves: no system dialog.)
+                    #[cfg(not(test))]
+                    self.files.export(&name, format.file_type(), bytes);
+                    #[cfg(test)]
+                    drop((name, format.file_type(), bytes));
+                }
+                Err(e) => self.status_error_next = Some(format!("Couldn't save {name}: {e}")),
+            }
+        } else if close {
+            self.save_block = None;
+        }
+    }
+
+    /// Place the block in a file: at once when there is one thing to place, else once it is
+    /// chosen.
+    pub(crate) fn use_block_file(
+        &mut self,
+        name: &str,
+        contents: &[u8],
+        now: f64,
+    ) -> Result<(), String> {
+        let units = self.drawing.editor.doc.units();
+        let file = read_blocks(name, contents, units)?;
+        if file.blocks.len() == 1 {
+            self.insert_from(&file, 0, None, now)
+        } else {
+            self.insert_block = Some(InsertBlock {
+                name: name.to_owned(),
+                file,
+            });
+            Ok(())
+        }
+    }
+
+    /// Put a file's `which`th block in the drawing and start placing it, as its type `ty` or
+    /// as the file shows it.
+    pub(crate) fn insert_from(
+        &mut self,
+        file: &BlockFile,
+        which: usize,
+        ty: Option<&str>,
+        now: f64,
+    ) -> Result<(), String> {
+        let block = file.blocks.get(which).ok_or("it has no such block")?;
+        let (id, mut set) = self.drawing.editor.insert_file_block(block)?;
+        let b = self.drawing.editor.doc.block(id);
+        if let Some(t) = ty.and_then(|t| b.and_then(|b| b.type_named(t))) {
+            set = t;
+        }
+        let name = b.map(|b| b.name.clone()).unwrap_or_default();
+        self.start_placing_type(id, set);
+        let left_out = if file.whole && which == 0 && !file.left_out.is_empty() {
+            format!(". Left out of the block: {}", file.left_out.join(", "))
+        } else {
+            String::new()
+        };
+        self.set_status(
+            format!("Click to place \u{201c}{name}\u{201d}{left_out}"),
+            false,
+            now,
+        );
+        Ok(())
+    }
+
+    /// Which block of a file to place: the whole drawing, or one it holds.
+    pub(crate) fn insert_block_window(&mut self, ctx: &egui::Context) {
+        let Some(insert) = &self.insert_block else {
+            return;
+        };
+        let title = "Insert block";
+        let (mut close, mut chosen) = (false, None);
+        theme::dialog(ctx, title)
+            .id(egui::Id::new("insert_block"))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                close = theme::dialog_title(ui, &format!("Insert from {}", insert.name), true);
+                let file = &insert.file;
+                let tiles: Vec<Tile<'_>> = file
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        let whole = file.whole && i == 0;
+                        Tile {
+                            name: if whole {
+                                "Whole drawing"
+                            } else {
+                                &b.block.name
+                            },
+                            items: b.block.drawn(b.set).0,
+                            caption: if whole {
+                                "Whole drawing"
+                            } else {
+                                &b.block.name
+                            },
+                            outlined: false,
+                        }
+                    })
+                    .collect();
+                let room = (ctx.content_rect().height() - 240.0).clamp(120.0, 420.0);
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        tile_rows(ui, &tiles, 88.0, |i, response| {
+                            if response.clicked() {
+                                chosen = Some(i);
+                            }
+                        });
+                    });
+                if file.whole && !file.left_out.is_empty() {
+                    ui.add_space(4.0);
+                    theme::hint(
+                        ui,
+                        &format!("The whole drawing leaves out {}.", file.left_out.join(", ")),
+                    );
+                }
+                theme::dialog_buttons(ui, |ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if let Some(which) = chosen {
+            if let Some(insert) = self.insert_block.take() {
+                let now = ctx.input(|i| i.time);
+                if let Err(e) = self.insert_from(&insert.file, which, None, now) {
+                    self.set_status(format!("Could not use {}: {e}", insert.name), true, now);
+                }
+            }
+        } else if close {
+            self.insert_block = None;
+        }
+    }
+
+    /// Write the built-in library's blocks into a folder in `picked`, a file for each. A file
+    /// already there that isn't the same is left as it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn export_library(&mut self, picked: &std::path::Path, now: f64) {
+        // (Picked again: into it, not one more inside.)
+        let folder = if picked.file_name().is_some_and(|n| n == LIBRARY_FOLDER) {
+            picked.to_owned()
+        } else {
+            picked.join(LIBRARY_FOLDER)
+        };
+        let units = self.drawing.editor.doc.units();
+        let (mut written, mut kept) = (0, 0);
+        for file in block_files::library_files(units) {
+            let dir = file.folders.iter().fold(folder.clone(), |d, f| d.join(f));
+            let path = dir.join(format!("{}.{}", file.name, drift_io::EXTENSION));
+            let text = drift_text(&file.drawing);
+            match std::fs::read(&path) {
+                Ok(there) if there == text.as_bytes() => {}
+                Ok(_) => kept += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let done = std::fs::create_dir_all(&dir).and_then(|()| {
+                        drift_platform::write_atomic(
+                            &path,
+                            text.as_bytes(),
+                            drift_platform::Backup::None,
+                        )
+                    });
+                    if let Err(e) = done {
+                        let said = format!(
+                            "Could not write {} ({e}): {written} blocks were exported",
+                            path.display()
+                        );
+                        self.set_status(said, true, now);
+                        return;
+                    }
+                    written += 1;
+                }
+                // (Something is there that can't be read: not written over.)
+                Err(_) => kept += 1,
+            }
+        }
+        let mut said = format!("Exported {written} blocks to {}", folder.display());
+        if kept > 0 {
+            said += &format!(". {kept} already there are different and were kept");
+        }
+        self.set_status(said, false, now);
+        self.block_folders.rescan();
+    }
+}

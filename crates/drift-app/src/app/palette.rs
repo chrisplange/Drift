@@ -381,6 +381,9 @@ impl DriftApp {
             }
             Command::Explode => self.drawing.editor.explode_selected(),
             Command::PurgeBlocks => self.purge_blocks(now),
+            Command::SaveBlock => self.start_save_picked_block(),
+            Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::ExportLibrary => self.pick_folder(crate::app::document::FolderFor::Library),
             Command::BlockFromGroup => {
                 if let Some(g) = self.drawing.editor.convertible_group() {
                     self.block_from_group(g, now);

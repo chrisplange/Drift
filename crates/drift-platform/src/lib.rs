@@ -116,6 +116,8 @@ pub enum FileEvent {
     Shown {
         name: String,
     },
+    /// A folder was chosen ([`Files::pick_folder`]).
+    Folder(FilePath),
     Failed(String),
     /// The user closed the file picker without choosing a file.
     Cancelled,
@@ -217,6 +219,26 @@ impl Files {
                 contents,
             });
         });
+    }
+
+    /// Ask the user for a folder: [`FileEvent::Folder`]. Native only.
+    pub fn pick_folder(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let this = self.clone();
+            let picker = self.picker();
+            spawn(async move {
+                let _picker = picker;
+                this.post(match rfd::AsyncFileDialog::new().pick_folder().await {
+                    Some(folder) => FileEvent::Folder(folder.path().to_owned()),
+                    None => FileEvent::Cancelled,
+                });
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.post(FileEvent::Failed(
+            "folders are not supported on the web".into(),
+        ));
     }
 
     /// Open a file by its path (a recent file, or one passed on the command line). Native

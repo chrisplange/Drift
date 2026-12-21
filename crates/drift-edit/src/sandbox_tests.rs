@@ -1,0 +1,350 @@
+//! Walls and sketch geometry apart (#313).
+
+use drift_core::{DVec2, EntityKind, Justify, Path, Wall, WallId};
+
+use super::*;
+use crate::editor::Pointer;
+use crate::tools::{Input, Modifiers, ToolKind};
+use drift_core::Document;
+use drift_geom::{Snap, SnapKind};
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+/// A wall along a line from `a` to `b`, with its centreline curve.
+fn wall(doc: &mut Document, a: EntityId, b: EntityId) -> (WallId, EntityId) {
+    let c = doc.add_line(a, b).unwrap();
+    let path = doc
+        .add_path(Path {
+            curves: vec![c],
+            closed: false,
+        })
+        .unwrap();
+    let mut w = Wall::new(path, 10.0, doc.current_layer());
+    w.justify = Justify::Centre;
+    (doc.add_wall(w).unwrap(), c)
+}
+
+/// A drawing as an older build saved it: a wall from (0, 0) to (100, 0) whose end a sketch
+/// line goes on from, up to (100, 50).
+struct Old {
+    doc: Document,
+    centre: EntityId,
+    line: EntityId,
+    shared: EntityId,
+    top: EntityId,
+}
+
+fn old() -> Old {
+    let mut doc = Document::default();
+    let a = doc.add_point(v(0.0, 0.0));
+    let shared = doc.add_point(v(100.0, 0.0));
+    let top = doc.add_point(v(100.0, 50.0));
+    let (_, centre) = wall(&mut doc, a, shared);
+    let line = doc.add_line(shared, top).unwrap();
+    Old {
+        doc,
+        centre,
+        line,
+        shared,
+        top,
+    }
+}
+
+fn ends(ed: &Editor, id: EntityId) -> [EntityId; 2] {
+    ed.doc.get(id).unwrap().kind.ends().unwrap()
+}
+
+fn snapped(at: DVec2, id: EntityId, kind: SnapKind) -> Pointer {
+    let mut p = Pointer::new(at, 1.0);
+    p.snap = Some(Snap {
+        at,
+        kind,
+        entity: Some(id),
+    });
+    p
+}
+
+/// No sketch curve uses a wall's point, and no driving relation names both sides.
+fn assert_apart(ed: &Editor) {
+    let owners = ed.doc.wall_owners();
+    for (id, e) in ed.doc.iter() {
+        if !e.kind.is_point() && !owners.build(id) {
+            assert!(e.kind.points().all(|p| !owners.build(p)), "{id} shares");
+        }
+    }
+    for (id, c) in ed.doc.constraints() {
+        assert!(ed.doc.is_driven(id) || !crosses(&owners, c), "{c:?}");
+    }
+}
+
+#[test]
+fn opening_splits_a_shared_point_and_shares_out_its_relations() {
+    let mut o = old();
+    let doc = &mut o.doc;
+    // The sketch's, the wall's, both's.
+    let sketch = doc
+        .add_constraint(Constraint::Distance {
+            a: o.shared,
+            b: o.top,
+            value: 50.0,
+        })
+        .unwrap();
+    let level = doc
+        .add_constraint(Constraint::Horizontal { line: o.centre })
+        .unwrap();
+    doc.add_constraint(Constraint::Fix {
+        point: o.shared,
+        at: v(100.0, 0.0),
+    })
+    .unwrap();
+    let ed = Editor::new(o.doc);
+    assert_apart(&ed);
+    let [twin, _] = ends(&ed, o.line);
+    assert_ne!(twin, o.shared);
+    assert_eq!(ends(&ed, o.centre)[1], o.shared, "the wall keeps its point");
+    assert_eq!(ed.doc.point(twin).unwrap(), v(100.0, 0.0), "nothing moved");
+    assert_eq!(ed.doc.point(o.shared).unwrap(), v(100.0, 0.0));
+    assert!(matches!(
+        ed.doc.constraint(sketch),
+        Some(Constraint::Distance { a, .. }) if *a == twin
+    ));
+    assert!(!ed.doc.is_driven(sketch), "it still drives the sketch");
+    assert!(ed.doc.constraint(level).is_some());
+    let fixed: Vec<EntityId> = ed
+        .doc
+        .constraints()
+        .filter_map(|(_, c)| match c {
+            Constraint::Fix { point, .. } => Some(*point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fixed.len(), 2);
+    assert!(fixed.contains(&twin) && fixed.contains(&o.shared));
+    let said = ed.out.info.clone().unwrap();
+    assert!(said.contains("1 shared point split"), "{said}");
+}
+
+#[test]
+fn opening_drops_relations_across_and_makes_dimensions_references() {
+    let mut doc = Document::default();
+    let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(100.0, 0.0)));
+    let (_, centre) = wall(&mut doc, a, b);
+    let (c, d) = (doc.add_point(v(0.0, 40.0)), doc.add_point(v(100.0, 40.0)));
+    let line = doc.add_line(c, d).unwrap();
+    let parallel = doc
+        .add_constraint(Constraint::Parallel { a: centre, b: line })
+        .unwrap();
+    let gap = doc
+        .add_constraint(Constraint::PointLineDistance {
+            point: a,
+            line,
+            value: 40.0,
+        })
+        .unwrap();
+    let mut ed = Editor::new(doc);
+    assert_apart(&ed);
+    assert!(ed.doc.constraint(parallel).is_none());
+    assert!(ed.doc.is_driven(gap));
+    let said = ed.out.info.clone().unwrap();
+    assert!(
+        said.contains("1 relation removed") && said.contains("1 dimension made a reference"),
+        "{said}"
+    );
+    // The line moves without the wall, and the dimension follows.
+    ed.doc.begin();
+    assert!(ed.drag(&[c, d], v(0.0, 10.0), &[]));
+    ed.commit("Drag");
+    assert_eq!(ed.doc.point(a).unwrap(), v(0.0, 0.0));
+    assert!((ed.dimension_value(gap).unwrap() - 50.0).abs() < 1e-6);
+    // Opened again, there is nothing left to cut.
+    let again = Editor::new(ed.doc.clone());
+    assert_eq!(again.out.info, None);
+}
+
+#[test]
+fn relations_across_are_refused_and_dimensions_only_measure() {
+    let mut doc = Document::default();
+    let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(100.0, 0.0)));
+    let (w, centre) = wall(&mut doc, a, b);
+    let (e, f) = (doc.add_point(v(0.0, 80.0)), doc.add_point(v(100.0, 81.0)));
+    let (_, other) = wall(&mut doc, e, f);
+    let (c, d) = (doc.add_point(v(0.0, 40.0)), doc.add_point(v(100.0, 42.0)));
+    let line = doc.add_line(c, d).unwrap();
+    let mut ed = Editor::new(doc);
+    let face = *ed.doc.wall(w).unwrap().made.curves.values().next().unwrap();
+    for (x, y) in [(centre, line), (face, line)] {
+        let r = ed.add_constraints("Parallel", &[Constraint::Parallel { a: x, b: y }]);
+        assert!(r.is_err_and(|e| e.to_string().contains(SANDBOX)));
+    }
+    let across = Constraint::Coincident { a: b, b: d };
+    assert!(ed.add_constraints("Coincident", &[across]).is_err());
+    let id = ed
+        .add_dimension(
+            Constraint::PointLineDistance {
+                point: c,
+                line: centre,
+                value: 40.0,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(ed.doc.is_driven(id));
+    assert!(
+        ed.set_driven(id, false).is_err(),
+        "it can't be made driving"
+    );
+    // Walls still relate to walls.
+    ed.add_constraints(
+        "Parallel",
+        &[Constraint::Parallel {
+            a: centre,
+            b: other,
+        }],
+    )
+    .unwrap();
+    assert_apart(&ed);
+}
+
+#[test]
+fn a_line_drawn_from_a_walls_end_has_a_point_of_its_own() {
+    let mut doc = Document::default();
+    let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(100.0, 0.0)));
+    let (_, centre) = wall(&mut doc, a, b);
+    let mut ed = Editor::new(doc);
+    let mut tool = ToolKind::Line.create();
+    let m = Modifiers::default();
+    tool.handle(
+        Input::Click(snapped(v(100.0, 0.0), b, SnapKind::Endpoint), m),
+        &mut ed,
+    );
+    tool.handle(Input::Click(Pointer::new(v(100.0, 60.0), 1.0), m), &mut ed);
+    tool.handle(Input::Click(Pointer::new(v(160.0, 60.0), 1.0), m), &mut ed);
+    tool.handle(Input::Finish, &mut ed);
+    assert_apart(&ed);
+    let lines: Vec<EntityId> = ed
+        .doc
+        .iter()
+        .filter(|(id, e)| matches!(e.kind, EntityKind::Line { .. }) && !ed.is_build(*id))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        ends(&ed, lines[0])[1],
+        ends(&ed, lines[1])[0],
+        "the chain holds together"
+    );
+    assert_eq!(ends(&ed, centre)[1], b);
+}
+
+#[test]
+fn a_wall_drawn_onto_a_sketch_point_has_its_own() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(0.0, 0.0)),
+        ed.doc.add_point(v(0.0, 50.0)),
+    );
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let mut tool = ToolKind::Wall.create();
+    let m = Modifiers::default();
+    tool.handle(
+        Input::Click(snapped(v(0.0, 0.0), a, SnapKind::Endpoint), m),
+        &mut ed,
+    );
+    tool.handle(Input::Click(Pointer::new(v(80.0, 0.0), 1.0), m), &mut ed);
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(ed.doc.walls().count(), 1);
+    assert!(!ed.is_build(a));
+    assert_apart(&ed);
+}
+
+#[test]
+fn walls_made_along_part_of_a_sketch_let_the_rest_go() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let p: Vec<EntityId> = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 60.0)]
+        .into_iter()
+        .map(|at| ed.doc.add_point(at))
+        .collect();
+    let base = ed.doc.add_line(p[0], p[1]).unwrap();
+    let side = ed.doc.add_line(p[1], p[2]).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Perpendicular { a: base, b: side })
+        .unwrap();
+    ed.doc
+        .add_constraint(Constraint::Horizontal { line: base })
+        .unwrap();
+    ed.commit("Lines");
+    ed.walls_from_curves(&[base]).unwrap();
+    assert_apart(&ed);
+    assert_eq!(ed.out.info.as_deref(), Some(SANDBOX), "it says why");
+    assert_eq!(ed.doc.constraint_count(), 1, "the wall stays level");
+    // One undo step puts the corner and its relation back.
+    assert!(ed.undo());
+    assert_eq!(ends(&ed, base)[1], ends(&ed, side)[0]);
+    assert_eq!(ed.doc.constraint_count(), 2);
+}
+
+#[test]
+fn welding_a_wall_to_the_sketch_is_refused() {
+    let o = old();
+    let mut ed = Editor::new(o.doc);
+    let [twin, _] = ends(&ed, o.line);
+    ed.selection = [twin, o.shared].into();
+    ed.set_active(Some(o.shared));
+    assert_eq!(
+        ed.weld_points(crate::weld::WeldAt::Active),
+        Err(SANDBOX.to_owned())
+    );
+    assert_apart(&ed);
+}
+
+#[test]
+fn a_wall_still_fillets_and_splits_as_one_wall() {
+    // The new pieces of an edited centreline are the wall's, not sketch geometry.
+    let mut ed = Editor::new(Document::default());
+    let mut tool = ToolKind::Wall.create();
+    for at in [v(0.0, 0.0), v(2000.0, 0.0), v(2000.0, 2000.0)] {
+        tool.handle(
+            Input::Click(Pointer::new(at, 1.0), Modifiers::default()),
+            &mut ed,
+        );
+    }
+    tool.handle(Input::Finish, &mut ed);
+    let w = ed.doc.walls().next().unwrap().0;
+    let corner = {
+        let c = ed.wall_curves(w);
+        ends(&ed, c[0])[1]
+    };
+    let relations = ed.doc.constraint_count();
+    ed.fillet_corners(&[corner], 400.0).unwrap();
+    assert_eq!(ed.doc.walls().count(), 1);
+    assert_eq!(ed.wall_curves(w).len(), 3);
+    assert!(ed.doc.constraint_count() > relations, "it stays tangent");
+    assert_eq!(ed.out.info, None);
+    assert_apart(&ed);
+}
+
+#[test]
+fn a_wall_drawn_onto_a_sketch_point_at_a_walls_end_joins_the_wall() {
+    // As opening an older drawing leaves them: the wall's point and the sketch's in one place.
+    let o = old();
+    let mut ed = Editor::new(o.doc);
+    let [twin, _] = ends(&ed, o.line);
+    let mut tool = ToolKind::Wall.create();
+    let m = Modifiers::default();
+    tool.handle(
+        Input::Click(snapped(v(100.0, 0.0), twin, SnapKind::Endpoint), m),
+        &mut ed,
+    );
+    tool.handle(Input::Click(Pointer::new(v(100.0, -80.0), 1.0), m), &mut ed);
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(ed.doc.walls().count(), 2);
+    let new = ed.doc.walls().last().unwrap().0;
+    let c = ed.wall_curves(new)[0];
+    assert!(ends(&ed, c).contains(&o.shared), "it joined the wall's end");
+    assert_apart(&ed);
+}

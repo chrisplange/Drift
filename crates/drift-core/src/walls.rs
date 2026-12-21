@@ -88,9 +88,6 @@ pub struct WallEnd {
     /// This end sits on another wall's centreline (a T): which wall, and which of its
     /// segments. An L or n-way join needs no record: the walls share the centreline point.
     pub tee: Option<(WallId, u16)>,
-    /// This end stops against a curve that isn't a wall (a column, a slab edge, a grid
-    /// line): both faces end where they cross it.
-    pub against: Option<EntityId>,
 }
 
 impl Default for WallEnd {
@@ -98,7 +95,6 @@ impl Default for WallEnd {
         Self {
             join: true,
             tee: None,
-            against: None,
         }
     }
 }
@@ -332,6 +328,12 @@ impl Owners {
     /// picked on its own (the wall is, by its centreline or poché). An offset's pieces are.
     pub fn by_wall(&self, id: EntityId) -> bool {
         matches!(self.get(id), Some(Owner::Wall(_) | Owner::Opening(..)))
+    }
+
+    /// Whether the entity is Build Geometry: a wall's centreline, or what a wall or an
+    /// opening makes. It solves only against other Build Geometry (#313).
+    pub fn build(&self, id: EntityId) -> bool {
+        self.wall(id).is_some()
     }
 
     /// The offset an entity is a piece (or a point) of.

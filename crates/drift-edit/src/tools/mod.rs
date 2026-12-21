@@ -839,9 +839,14 @@ fn exact(p: &Pointer, at: DVec2) -> Pointer {
 /// snapped to too, but the point of that layer already placed on it is joined.
 pub(crate) fn join_target(ed: &Editor, from: Option<EntityId>, onto: EntityId) -> Option<EntityId> {
     let layer = ed.doc.current_layer();
-    let ours = |q: EntityId| match from {
-        Some(from) => q != from && ed.points_share_a_layer(from, q),
-        None => ed.is_point_on_layer(q, layer),
+    // (Walls join walls, and the sketch the sketch: #313.)
+    let build = from.is_some_and(|f| ed.is_build(f));
+    let ours = |q: EntityId| {
+        ed.is_build(q) == build
+            && match from {
+                Some(from) => q != from && ed.points_share_a_layer(from, q),
+                None => ed.is_point_on_layer(q, layer),
+            }
     };
     if ed.is_made(onto) {
         return ed.layer_twin(onto, ours);

@@ -908,9 +908,8 @@ impl DriftApp {
                                 format!("Opened {name}")
                             } else {
                                 format!(
-                                    "Opened {name}, leaving out {} relation(s) that had become \
-                                     meaningless: {}. Save to keep it that way",
-                                    dropped.len(),
+                                    "Opened {name}, leaving out what no longer applies: {}. Save \
+                                     to keep it that way",
                                     dropped.join(", ")
                                 )
                             };
@@ -1017,6 +1016,11 @@ impl DriftApp {
             self.remember(p.clone());
         }
         self.replace_document(o.doc, o.name, o.path, o.meta, true);
+        // What opening it had to change is said after what the file lost, not in its place.
+        let out = &mut self.drawing.editor.out;
+        if let (true, Some(info)) = (o.status.1, out.info.take()) {
+            out.inform(format!("{} · {info}", o.status.0));
+        }
     }
 
     /// Add the patterns in a `.pat` file to the document (replacing same-named ones).

@@ -278,11 +278,7 @@ impl Editor {
                 .doc
                 .constraints_on(point)
                 .any(|c| !self.doc.is_driven(c));
-            at_end
-                && ends[which].tee.is_none()
-                && ends[which].against.is_none()
-                && !held
-                && self.doc.users_of(point).count() == 1
+            at_end && ends[which].tee.is_none() && !held && self.doc.users_of(point).count() == 1
         };
         Some(if free(start, 0) && !free(end, 1) {
             start

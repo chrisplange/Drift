@@ -2401,10 +2401,13 @@ impl Editor {
         }
     }
 
-    /// Why a relation (or driving dimension) on walls' generated geometry can't hold it: on
-    /// a corner or an end edge, or of a kind a face can't take (see
-    /// `drift_geom::walls::lower`). None when it can, or names none.
+    /// Why a relation (or driving dimension) on walls can't hold them: between a wall and
+    /// sketch geometry (see [`crate::sandbox`]), on a corner or an end edge, or of a kind a
+    /// face can't take (see `drift_geom::walls::lower`). None when it can, or names none.
     pub(crate) fn refused_on_walls(&self, c: &Constraint) -> Option<String> {
+        if self.crosses_sandbox(c) {
+            return Some(crate::sandbox::SANDBOX.to_owned());
+        }
         if !self.on_wall_faces(c) {
             return None;
         }

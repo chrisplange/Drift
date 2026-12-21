@@ -28,7 +28,7 @@ use drift_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::preds::{is_true, yes};
-use crate::{LoadError, Maker, parse_id, parse_layer_id, parse_prefixed, take_made};
+use crate::{LoadError, Maker, parse_layer_id, parse_prefixed, take_made};
 
 fn is_centre(j: &String) -> bool {
     j == "centre"
@@ -71,7 +71,8 @@ pub(crate) struct EndRecord {
     /// `w3.0`: on that wall's segment 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tee: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read only: a curve the end stopped against, which files before 51 could have (#313).
+    #[serde(default, skip_serializing)]
     against: Option<String>,
 }
 
@@ -375,10 +376,7 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
     let end = |e: &WallEnd| EndRecord {
         join: e.join,
         tee: e.tee.map(|(h, seg)| format!("{h}.{seg}")),
-        against: e
-            .against
-            .filter(|c| doc.contains(*c))
-            .map(|c| c.to_string()),
+        against: None,
     };
     let live = |e: &EntityId| doc.contains(*e);
     WallRecord {
@@ -488,6 +486,7 @@ pub(crate) fn insert_walls(
     walls: Vec<WallRecord>,
 ) -> Result<Vec<String>, LoadError> {
     let mut notes = Vec::new();
+    let released = std::cell::Cell::new(0usize);
     let mut seen: HashSet<EntityId> = HashSet::new();
     let mut parsed: Vec<(WallId, Wall)> = Vec::new();
     for r in walls {
@@ -525,12 +524,11 @@ pub(crate) fn insert_walls(
                 }
                 None => None,
             };
-            let against = e.against.map(|a| parse_id(&a)).transpose()?;
-            Ok(WallEnd {
-                join: e.join,
-                tee,
-                against: against.filter(|a| doc.contains(*a)),
-            })
+            // (An end no longer stops against a sketch curve: it stays where it is, #313.)
+            if e.against.is_some() {
+                released.set(released.get() + 1);
+            }
+            Ok(WallEnd { join: e.join, tee })
         };
         let mut made = Made::default();
         for (k, e) in &r.faces {
@@ -574,6 +572,13 @@ pub(crate) fn insert_walls(
             continue;
         }
         parsed.push((id, wall));
+    }
+    match released.get() {
+        0 => {}
+        1 => notes.push("a wall end's stop on a sketch line (it stays where it is)".into()),
+        n => notes.push(format!(
+            "{n} wall ends' stops on sketch lines (they stay where they are)"
+        )),
     }
     let ids: HashSet<WallId> = parsed.iter().map(|(w, _)| *w).collect();
     for (id, mut wall) in parsed {

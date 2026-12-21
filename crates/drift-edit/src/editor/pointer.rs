@@ -419,7 +419,8 @@ impl Editor {
     /// wasn't; else a new point at `pos` (where it was snapped to), held to `point` by a
     /// Coincident relation when `hold` (automatic relations): geometry on one layer is
     /// snapped to, never joined to, geometry on another (#428). A point a wall, opening or
-    /// offset makes is never shared or held (see [`is_made`](Self::is_made)): the point of
+    /// offset makes, or a wall's centreline uses, is never shared or held (see
+    /// [`is_made`](Self::is_made) and [`crate::sandbox`]): the point of
     /// `layer` already placed on it, else a new point there, related to nothing. Call inside
     /// a transaction.
     pub fn own_or_held(
@@ -429,8 +430,9 @@ impl Editor {
         layer: drift_core::LayerId,
         hold: bool,
     ) -> EntityId {
-        if self.is_made(point) {
-            if let Some(twin) = self.layer_twin(point, |q| self.is_point_on_layer(q, layer)) {
+        if self.is_made(point) || self.is_build(point) {
+            let ours = |q| self.is_point_on_layer(q, layer) && !self.is_build(q);
+            if let Some(twin) = self.layer_twin(point, ours) {
                 return twin;
             }
             let at = self.doc.point(point).unwrap_or(pos);
@@ -439,7 +441,8 @@ impl Editor {
         if self.is_point_on_layer(point, layer) {
             return point;
         }
-        let own = match self.layer_twin(point, |q| self.is_point_on_layer(q, layer)) {
+        let ours = |q| self.is_point_on_layer(q, layer) && !self.is_build(q);
+        let own = match self.layer_twin(point, ours) {
             Some(twin) => twin,
             None => {
                 let at = self.doc.point(point).unwrap_or(pos);

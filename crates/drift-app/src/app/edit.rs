@@ -111,6 +111,16 @@ impl DriftApp {
         if text.trim().is_empty() {
             return;
         }
+        // (What a sheet's Copy leaves there for its views and dimensions: no words to paste.)
+        let marks = [
+            app::sheet_select::COPIED_DIMENSION,
+            app::sheet_select::COPIED_VIEW,
+        ];
+        if marks.contains(&text.trim()) {
+            let text = "Copied from a sheet: paste it on a sheet of the same drawing";
+            self.set_status(text.into(), false, now);
+            return;
+        }
         self.abort_operation();
         self.ensure_select_tool();
         if clipboard::is_fragment(text) {

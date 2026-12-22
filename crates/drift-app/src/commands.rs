@@ -363,8 +363,10 @@ pub(crate) enum When {
     Selection,
     /// Geometry picked.
     Curves,
-    /// Something Duplicate copies: geometry, or on a sheet its notes and dimensions.
+    /// Something Duplicate copies: geometry, or on a sheet its views, notes and dimensions.
     Duplicable,
+    /// Something Copy and Cut take: what [`When::Picked`] is, or on a sheet a view too.
+    Copyable,
     /// Geometry picked, or a drawing tool in hand (it then draws construction geometry).
     ConstructionTarget,
     TwoCurves,
@@ -428,14 +430,13 @@ impl When {
         let selection = curves || !ed.selected_instances.is_empty();
         match self {
             When::Always => true,
-            When::Duplicable if app.drawing.view.sheet_preview => {
-                !app.picked_sheet_annotations().is_empty()
-            }
+            When::Duplicable if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Duplicable => selection,
+            When::Copyable if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Picked if app.drawing.view.sheet_preview => {
                 !app.picked_sheet_annotations().is_empty()
             }
-            When::Picked => selection || ed.picks_annotations(),
+            When::Picked | When::Copyable => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,
             When::ConstructionTarget => curves || app.tool.kind().draws_curves(),
@@ -497,7 +498,9 @@ impl When {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             When::Always | When::Debug | When::Desktop => "",
-            When::Picked | When::Duplicable | When::Selection => "Pick something first",
+            When::Picked | When::Duplicable | When::Copyable | When::Selection => {
+                "Pick something first"
+            }
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
             When::TwoCurves => "Pick two or more curves",
@@ -1203,7 +1206,7 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[cmd(Key::X)] })
         .clipboard()
-        .when(When::Picked)
+        .when(When::Copyable)
         .aliases(&["CUTCLIP"]),
         Spec::new(
             "edit.copy",
@@ -1214,7 +1217,7 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[cmd(Key::C)] })
         .clipboard()
-        .when(When::Picked)
+        .when(When::Copyable)
         .aliases(&["COPYCLIP"]),
         Spec::new(
             "edit.copy_png",

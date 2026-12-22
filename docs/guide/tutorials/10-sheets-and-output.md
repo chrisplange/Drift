@@ -306,6 +306,34 @@ height, alignment, frame, bold and italic, mask and leader end, and a dimension'
 suffix, the line below, text in place of the value, text height and arrows. Each change is
 one undo step.
 
+A sheet note can name the sheet's fields, and reads them wherever it is drawn: write
+`SEE {number}` and the note reads the sheet's drawing number, on the sheet, in the PDF and
+in the SVG, and reads the new one when the sheet is renumbered. Under the note's text in
+the Inspector, **Insert field** lists them and writes the one you choose where the caret
+is, or over what is selected: the caret in the Inspector's box, or the one in the note
+itself if you were typing it on the sheet (that typing ends, and the Inspector's box takes
+over after the field). You can also type one yourself, in the Inspector or on the sheet.
+
+- The fields are the ones a title block template has: `{title}`, `{name}`, `{number}`,
+  `{company}`, `{author}`, `{checked}`, `{date}`, `{material}`, `{status}`, `{project}`,
+  `{project_number}`, `{client}`, `{address}`, `{rev}`, `{scale}`, `{sheet}` (this sheet's
+  place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
+  `{client|TBC}` reads `TBC` while the client is empty.
+- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
+  and `{view_number}`, from the view its first such leader points into. In a note with
+  no leader into a view they stay as written, or read their stand-in (`{view|-}`).
+- The note keeps the field as you wrote it. While you type in a note on the sheet it shows
+  what you wrote, braces and all, and what the fields read when you finish.
+- A note whose fields all read empty (`{client}` alone, before there is a client) is
+  drawn as written, so it can still be seen and picked; it reads the client once there is
+  one.
+- Anything else in braces is left as written. To write a field's own name, double the
+  opening brace: `{{number}}` reads `{number}`.
+- A note written before sheet notes had fields, with one of these names in braces, now
+  reads the field. Double its opening brace to get the words back.
+- A version of Drift from before this shows and prints the braces as written; the note
+  itself opens unchanged.
+
 When what one is tied to goes, it goes the way the model's own do, in the same undo step:
 
 - Delete the geometry, and a dimension on it is deleted with it. A note loses the leaders

@@ -741,6 +741,32 @@ impl DriftApp {
         )
     }
 
+    /// The note of sheet `sheet` being typed in place, if one is.
+    pub(crate) fn typed_sheet_note(
+        &self,
+        sheet: drift_core::SheetId,
+    ) -> Option<drift_core::SheetAnnotationId> {
+        match self.drawing.note_edit.as_ref().map(|e| e.target) {
+            Some(NoteTarget::Sheet(s, id)) if s == sheet => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Stop typing sheet note `id` in place for a field about to be written into it
+    /// (Insert field), if it is being typed: where its caret and the other end of its
+    /// selection are, in characters. The text is left as it is (nothing trimmed, and a note
+    /// still empty is not taken away: the field is about to be in it).
+    pub(crate) fn take_sheet_note_caret(
+        &mut self,
+        sheet: drift_core::SheetId,
+        id: drift_core::SheetAnnotationId,
+    ) -> Option<(usize, usize)> {
+        if self.typed_sheet_note(sheet) != Some(id) {
+            return None;
+        }
+        self.drawing.note_edit.take()?.cursor
+    }
+
     /// The words and the style of a note.
     fn note_words(&self, target: NoteTarget) -> Option<(String, NoteStyle)> {
         let doc = &self.drawing.editor.doc;
@@ -1198,6 +1224,12 @@ impl DriftApp {
         let Some((words, style)) = self.note_words(edit.target) else {
             return;
         };
+        // Where a sheet note's caret was, for Insert field in the Inspector: pressing that
+        // is what ended the typing, and the field goes where the caret was seen.
+        if let (NoteTarget::Sheet(_, id), Some(cursor)) = (edit.target, edit.cursor) {
+            let tail = words[words.trim_end().len()..].to_owned();
+            self.drawing.view.sheet_note_caret = Some((id, cursor, tail));
+        }
         // (One with leaders still shows them.)
         let bare = match edit.target {
             NoteTarget::Model(id) => matches!(

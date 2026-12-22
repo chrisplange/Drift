@@ -2609,8 +2609,7 @@ impl DriftApp {
                     );
                 }
             });
-        } else if !self.sheet_tool() && self.picked_sheet_dimension().is_some()
-        {
+        } else if !self.sheet_tool() && self.picked_sheet_dimension().is_some() {
             // A dimension picked (others may be, with it): its chain, and lining up.
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);

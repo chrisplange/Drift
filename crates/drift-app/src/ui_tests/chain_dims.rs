@@ -728,7 +728,6 @@ fn a_sheet_radius_switches_to_a_diameter() {
     );
     assert_eq!(kept, label, "its label stays where it was");
     assert_eq!(text, "\u{d8}400");
-    assert_eq!(now.value(), Some(400.0), "the number kept is the diameter");
     assert_eq!(undo_depth(&h), depth + 1, "one undo step");
     assert_eq!(
         h.state().picked_sheet_annotation().map(|(_, a)| a),
@@ -740,7 +739,6 @@ fn a_sheet_radius_switches_to_a_diameter() {
     h.run();
     h.run();
     assert!(matches!(read(&h).0, Constraint::Radius { .. }));
-    assert_eq!(read(&h).0.value(), Some(200.0));
     assert_eq!(undo_depth(&h), depth + 2);
     h.state_mut().undo();
     h.state_mut().undo();
@@ -959,7 +957,8 @@ fn eq_keeps_text_of_its_own_and_takes_its_count_off_a_changed_chain() {
         ed.commit("Move");
     }
     h.run();
-    assert_eq!(lengths(&h, &p)[..4], [250.0, 250.0, 300.0, 200.0]);
+    // (With the overall, in order of their middles.)
+    assert_eq!(lengths(&h, &p), [250.0, 250.0, 1000.0, 300.0, 200.0]);
     // Off: the values again, and the count under the overall goes though it is out of date.
     run_command(&mut h, Command::ChainEq);
     for id in ids.iter().chain([&overall]) {
@@ -983,9 +982,17 @@ fn eq_keeps_text_of_its_own_and_takes_its_count_off_a_changed_chain() {
     };
     assert_eq!(texts(&h), ["EQ", "TYP", "EQ", "EQ"]);
     assert_eq!(sheet_note(&h, &p, overall).below, "");
-    assert!(status(&h).contains("3 dimensions read EQ"), "{}", status(&h));
+    assert!(
+        status(&h).contains("3 dimensions read EQ"),
+        "{}",
+        status(&h)
+    );
     assert!(status(&h).contains("not all the same"), "{}", status(&h));
-    assert!(status(&h).contains("1 with text of its own"), "{}", status(&h));
+    assert!(
+        status(&h).contains("1 with text of its own"),
+        "{}",
+        status(&h)
+    );
     run_command(&mut h, Command::ChainEq);
     assert_eq!(texts(&h), ["", "TYP", "", ""]);
     // Picked together with their overall: the overall is not one of the equal ones.
@@ -1044,4 +1051,57 @@ fn a_right_click_stops_a_chain_taking_clicks_and_opens_no_menu() {
     assert!(h.state().drawing.view.sheet_chain_aim.is_none());
     assert!(h.query_by_label("EQ on chain").is_none(), "no menu");
     assert_eq!(lengths(&h, &p), vec![700.0, 300.0]);
+}
+
+/// A sheet dimension switched to a diameter is still the model's radius dimension of that
+/// circle, shown the other way: a double-click on it opens that dimension's value.
+#[test]
+fn a_sheet_diameter_of_a_circle_the_model_drives_by_its_radius_still_opens_its_value() {
+    let Some((mut h, p, _, _)) = sheet_chain(&[]) else {
+        return;
+    };
+    let (driving, id) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let centre = ed.doc.add_point(V(500.0, 0.0));
+        let curve = ed.doc.add_circle(centre, 200.0).unwrap();
+        let driving = ed
+            .doc
+            .add_constraint(Constraint::Radius {
+                curve,
+                value: 200.0,
+            })
+            .unwrap();
+        let c = Constraint::Diameter { curve, value: 0.0 };
+        let dim = SheetAnnotation::dimension(p.port, c, Some(V(15.0, 15.0)));
+        let id = ed.doc.add_sheet_annotation(p.sheet, dim).unwrap();
+        ed.commit("Diameter");
+        (driving, id)
+    };
+    h.run();
+    h.run();
+    let at = {
+        let doc = &h.state().drawing.editor.doc;
+        let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
+        match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
+            crate::sheet_notes::SheetShape::Dimension(d) => d.text_rect.center(),
+            crate::sheet_notes::SheetShape::Note(_) => panic!("a dimension"),
+        }
+    };
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    h.hover_at(at);
+    h.run();
+    for _ in 0..4 {
+        h.step();
+    }
+    for _ in 0..2 {
+        button(&h, at, true);
+        h.step();
+        button(&h, at, false);
+        h.step();
+    }
+    h.run();
+    let open = h.state().drawing.dimension_edit.as_ref().map(|e| e.id);
+    assert_eq!(open, Some(driving));
 }

@@ -1369,16 +1369,15 @@ impl DriftApp {
                 | drift_core::Constraint::Diameter { curve, value } = *measure
                 {
                     let radius = matches!(measure, drift_core::Constraint::Radius { .. });
-                    // (The number kept with it is what it measures now, as placing one keeps.)
-                    let doc = &self.drawing.editor.doc;
-                    let now = |c: drift_core::Constraint| sheet_notes::measured(doc, &c).unwrap_or(c);
+                    // (A sheet dimension keeps no number of its own: it reads what it
+                    // measures.)
                     ui.horizontal(|ui| {
                         ui.label("Shows");
                         if ui.selectable_label(radius, "Radius").clicked() && !radius {
-                            *measure = now(drift_core::Constraint::Radius { curve, value });
+                            *measure = drift_core::Constraint::Radius { curve, value };
                         }
                         if ui.selectable_label(!radius, "Diameter").clicked() && radius {
-                            *measure = now(drift_core::Constraint::Diameter { curve, value });
+                            *measure = drift_core::Constraint::Diameter { curve, value };
                         }
                     });
                     ui.add_space(6.0);

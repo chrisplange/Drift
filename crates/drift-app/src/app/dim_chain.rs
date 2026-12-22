@@ -1,6 +1,7 @@
 //! A chain of dimensions worked on as one. Dimensions that line up are drawn as one chain
 //! (see [`crate::dim_merge`]) and stay each its own: nothing keeps the chain. What a chain
-//! is here is what is drawn as one, found when it is asked for.
+//! is here is found when it is asked for: the dimensions drawn as one that meet end to end
+//! (on a sheet, through one viewport).
 //!
 //! - Select dimension chain: every dimension drawn in one chain with the picked one.
 //! - EQ: "EQ" in place of each one's value (the value still holds), or off again.
@@ -98,14 +99,20 @@ pub(crate) fn sheet_chain_of(
     let through = drawn
         .iter()
         .filter(|other| **other != id)
-        .filter_map(|other| part(other).filter(|(p, _)| *p == port).map(|(_, m)| (*other, m)));
+        .filter_map(|other| {
+            part(other)
+                .filter(|(p, _)| *p == port)
+                .map(|(_, m)| (*other, m))
+        });
     let all: Vec<_> = std::iter::once((id, first)).chain(through).collect();
     drift_edit::dimension_rows::joined(doc, &all)
 }
 
 /// Whether every one of `values` is the same (and there is one).
 fn all_same(values: &[String]) -> bool {
-    values.first().is_some_and(|v| values.iter().all(|w| w == v))
+    values
+        .first()
+        .is_some_and(|v| values.iter().all(|w| w == v))
 }
 
 /// What EQ on a chain did.
@@ -140,7 +147,9 @@ impl EqDone {
         if kept == 1 {
             text.push_str(" · 1 with text of its own left as it is");
         } else if kept > 1 {
-            text.push_str(&format!(" · {kept} with text of their own left as they are"));
+            text.push_str(&format!(
+                " · {kept} with text of their own left as they are"
+            ));
         }
         (text, self.unequal)
     }
@@ -213,7 +222,10 @@ impl DriftApp {
                 let rest: Vec<_> = ids.iter().copied().filter(|o| o != id).collect();
                 overall_of(doc, s, &rest) == Some(*id)
             });
-            return Some((sheet, ids.into_iter().filter(|id| Some(*id) != overall).collect()));
+            return Some((
+                sheet,
+                ids.into_iter().filter(|id| Some(*id) != overall).collect(),
+            ));
         }
         if ids.len() > 1 {
             return Some((sheet, ids));
@@ -262,7 +274,8 @@ impl DriftApp {
         if n > 1 {
             self.set_status(format!("{n} dimensions of the chain picked"), false, now);
         } else {
-            let why = "This dimension is on its own: no other meets it on its line in the same style";
+            let why =
+                "This dimension is on its own: no other meets it on its line in the same style";
             self.set_status(why.into(), true, now);
         }
     }
@@ -315,12 +328,19 @@ impl DriftApp {
                 let c = ed.doc.constraint(*id)?;
                 measure_dir(&ed.doc, c)?;
                 let value = style.length(&units, c.value()?);
-                Some((*id, ed.doc.dim_note(*id).cloned().unwrap_or_default(), value))
+                Some((
+                    *id,
+                    ed.doc.dim_note(*id).cloned().unwrap_or_default(),
+                    value,
+                ))
             })
             .collect();
         let own = |text: &str| !text.is_empty() && text != EQ;
         let kept = linear.iter().filter(|(_, n, _)| own(&n.text)).count();
-        let dims: Vec<_> = linear.into_iter().filter(|(_, n, _)| !own(&n.text)).collect();
+        let dims: Vec<_> = linear
+            .into_iter()
+            .filter(|(_, n, _)| !own(&n.text))
+            .collect();
         if dims.is_empty() {
             return None;
         }
@@ -435,11 +455,7 @@ impl DriftApp {
         self.ensure_select_tool();
         self.cancel_sheet_leader();
         self.drawing.view.sheet_chain_aim = Some(ChainAim { sheet, id, remove });
-        let text = if remove {
-            REMOVE_HINT
-        } else {
-            ADD_HINT
-        };
+        let text = if remove { REMOVE_HINT } else { ADD_HINT };
         self.set_status(text.into(), false, now);
     }
 

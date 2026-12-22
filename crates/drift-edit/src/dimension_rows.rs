@@ -84,8 +84,7 @@ pub fn span(doc: &Document, c: &Constraint) -> Option<(f64, f64)> {
 /// end, through each other: the first, and every one whose ends touch (or overlap) what is
 /// reached so far. One past a gap is another chain. The first is always among them.
 pub fn joined<K: Copy>(doc: &Document, all: &[(K, Constraint)]) -> Vec<K> {
-    let spans: Vec<(K, Option<(f64, f64)>)> =
-        all.iter().map(|(k, c)| (*k, span(doc, c))).collect();
+    let spans: Vec<(K, Option<(f64, f64)>)> = all.iter().map(|(k, c)| (*k, span(doc, c))).collect();
     let Some((first, Some((mut low, mut high)))) = spans.first().copied() else {
         return all.first().map(|(k, _)| *k).into_iter().collect();
     };
@@ -809,7 +808,10 @@ mod tests {
         let refused =
             p.ed.add_row_point(p.sheet, &[d], label, RowEnd::Point(off))
                 .unwrap_err();
-        assert!(refused.to_string().contains("off the chain's line"), "{refused}");
+        assert!(
+            refused.to_string().contains("off the chain's line"),
+            "{refused}"
+        );
         assert_eq!((p.count(), p.ed.history.undo_depth()), (count, depth));
         // On the line: two that run along it, and add up.
         let row =

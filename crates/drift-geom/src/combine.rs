@@ -13,6 +13,7 @@
 //! A shape is given as the curves of its outline, holes included, in any order: a point is
 //! inside when a ray from it crosses them an odd number of times.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
@@ -94,14 +95,8 @@ pub struct Combined {
 }
 
 impl Combined {
-    /// Whether every piece ends where it says, as near as outlines that a solve left are
-    /// taken to meet (the last of [`SNAPS`]).
-    fn meets(&self) -> bool {
-        let size = self
-            .points
-            .iter()
-            .fold(0.0f64, |m, p| m.max(p.abs().max_element()));
-        let near = tolerance::same(size) * SNAPS[2];
+    /// Whether every piece ends within `near` of where it says.
+    fn meets(&self, near: f64) -> bool {
         self.areas
             .iter()
             .flat_map(|a| std::iter::once(&a.outer).chain(&a.holes))
@@ -151,10 +146,12 @@ const SAME_PARAM: f64 = 1e-9;
 /// Combine closed shapes, the bottom one first.
 pub fn combine(shapes: &[Vec<Shape>], op: Op) -> Result<Combined, Refusal> {
     let input = Input::new(shapes)?;
+    // As near as outlines that a solve left are taken to meet.
+    let near = input.snap * SNAPS[2];
     let mut why = None;
     if let Some(snap) = input.rounded_apart(shapes) {
         match input.combine(op, snap) {
-            Ok(c) if c.meets() => return Ok(c),
+            Ok(c) if c.meets(near) => return Ok(c),
             Err(e @ (Refusal::Apart | Refusal::Empty)) => return Err(e),
             // (As drawn, then.)
             _ => {}
@@ -164,6 +161,10 @@ pub fn combine(shapes: &[Vec<Shape>], op: Op) -> Result<Combined, Refusal> {
         match input.combine(op, input.snap * wider) {
             Err(e @ (Refusal::Open(_) | Refusal::Unclear)) => {
                 why.get_or_insert(e);
+            }
+            // (Never a gap: with the next, or not at all.)
+            Ok(c) if !c.meets(near) => {
+                why.get_or_insert(Refusal::Unclear);
             }
             done => return done,
         }
@@ -357,17 +358,181 @@ fn distance(shape: &Shape, p: DVec2) -> f64 {
     }
 }
 
+/// A stretch of a curve as its chord.
+#[derive(Clone, Copy, Debug)]
+struct Chord {
+    from: DVec2,
+    way: DVec2,
+    long: f64,
+    /// The curve stays this near the chord.
+    sag: f64,
+    /// And runs within this angle of its direction.
+    turn: f64,
+}
+
+impl Chord {
+    fn new(from: DVec2, to: DVec2, sag: f64, turn: f64) -> Self {
+        let d = to - from;
+        Self {
+            from,
+            way: d.normalize_or_zero(),
+            long: d.length(),
+            sag,
+            turn,
+        }
+    }
+
+    /// How far `p` is off it.
+    fn off(&self, p: DVec2) -> f64 {
+        let on = (p - self.from).dot(self.way).clamp(0.0, self.long);
+        p.distance(self.from + self.way * on)
+    }
+
+    /// Whether the two stretches surely keep farther apart than `snap`: one is all to a side
+    /// of the other, or past an end of it.
+    fn clear_of(&self, other: &Self, snap: f64) -> bool {
+        let reach = self.sag + other.sag + snap;
+        let beside = |s: &Self, o: &Self| {
+            let (p, q) = (o.from - s.from, o.from + o.way * o.long - s.from);
+            let (on, off) = (
+                [p.dot(s.way), q.dot(s.way)],
+                [s.way.perp_dot(p), s.way.perp_dot(q)],
+            );
+            off[0].min(off[1]) > reach
+                || off[0].max(off[1]) < -reach
+                || on[0].min(on[1]) > s.long + reach
+                || on[0].max(on[1]) < -reach
+        };
+        beside(self, other) || beside(other, self)
+    }
+
+    /// Whether the two stretches may anywhere run the same way (or opposite). Two that don't
+    /// cross once at most: between two crossings each would turn past the line through them.
+    fn may_run_alike(&self, other: &Self) -> bool {
+        let (sine, cosine) = (self.way.perp_dot(other.way), self.way.dot(other.way));
+        sine.abs().atan2(cosine.abs()) <= self.turn + other.turn + tolerance::ANGLE
+    }
+}
+
+/// A curve as the chords [`intersect`] takes it in (it finds one crossing of two chords at
+/// most), and as [`Chords::EACH`] of them after another made one.
+struct Chords {
+    fine: Vec<Chord>,
+    coarse: Vec<Chord>,
+}
+
+impl Chords {
+    const EACH: usize = 8;
+
+    fn new(shape: &Shape) -> Self {
+        let end = end_of(shape);
+        let round = |n: f64, least: f64| (end / TAU * n).ceil().max(least) as usize;
+        let n = match shape {
+            Shape::Line { .. } | Shape::Point(_) => 1,
+            Shape::Circle { .. } | Shape::Arc { .. } => round(96.0, 6.0),
+            Shape::Ellipse { .. } => round(128.0, 8.0),
+            Shape::Bezier { .. } => 48,
+        };
+        let step = end / n as f64;
+        let p: Vec<DVec2> = (0..=n).map(|k| shape.point_at(step * k as f64)).collect();
+        // Round a circle of radius 1, which an ellipse is one of drawn out to its axes.
+        let bow = 1.0 - (step / 2.0).cos();
+        let fine: Vec<Chord> = (0..n)
+            .map(|k| {
+                let (from, to) = (p[k], p[k + 1]);
+                let turned = |d: DVec2| {
+                    let chord = to - from;
+                    chord.perp_dot(d).abs().atan2(chord.dot(d))
+                };
+                let (sag, turn) = match *shape {
+                    Shape::Line { .. } | Shape::Point(_) => (0.0, 0.0),
+                    Shape::Circle { radius, .. } | Shape::Arc { radius, .. } => {
+                        (radius * bow, step / 2.0)
+                    }
+                    Shape::Ellipse {
+                        major,
+                        minor,
+                        start,
+                        ..
+                    } => {
+                        let side = major.perp().normalize_or_zero() * minor;
+                        // (It turns one way only: most at an end.)
+                        let turn = [k, k + 1]
+                            .map(|k| (start + step * k as f64).sin_cos())
+                            .map(|(sin, cos)| turned(side * cos - major * sin));
+                        (major.length().max(minor) * bow, turn[0].max(turn[1]))
+                    }
+                    Shape::Bezier { p } => {
+                        let t0 = step * k as f64;
+                        // The second derivative at both its ends, and the first between them
+                        // (within the triangle of these three).
+                        let d = [p[1] - p[0], p[2] - p[1], p[3] - p[2]].map(|d| d * 3.0);
+                        let dd = [(d[1] - d[0]) * 2.0, (d[2] - d[1]) * 2.0];
+                        let bend = [t0, t0 + step].map(|t| dd[0].lerp(dd[1], t));
+                        let first = d[0].lerp(d[1], t0).lerp(d[1].lerp(d[2], t0), t0);
+                        let second = first + bend[0] * (step / 2.0);
+                        let turn = [first, second, second + bend[1] * (step / 2.0)].map(turned);
+                        (
+                            bend[0].length().max(bend[1].length()) * step * step / 8.0,
+                            turn[0].max(turn[1]).max(turn[2]),
+                        )
+                    }
+                };
+                Chord::new(from, to, sag, turn)
+            })
+            .collect();
+        let coarse = fine
+            .chunks(Self::EACH)
+            .enumerate()
+            .map(|(i, of)| {
+                let first = i * Self::EACH;
+                let chord = Chord::new(p[first], p[first + of.len()], 0.0, PI);
+                let most = |far: f64, x: f64| far.max(x);
+                let off = of.iter().map(|c| chord.off(c.from)).fold(0.0, most);
+                Chord {
+                    sag: off + of.iter().map(|c| c.sag).fold(0.0, most),
+                    ..chord
+                }
+            })
+            .collect();
+        Self { fine, coarse }
+    }
+
+    /// Which of its chords may meet `other` within `snap`; `alike`, only where the two may
+    /// run the same way (and so meet twice, or touch).
+    fn near(&self, other: &Self, snap: f64, alike: bool) -> Vec<bool> {
+        let mut out = vec![false; self.fine.len()];
+        for (i, a) in self.coarse.iter().enumerate() {
+            for (j, b) in other.coarse.iter().enumerate() {
+                if a.clear_of(b, snap) {
+                    continue;
+                }
+                let of = other.fine.iter().skip(j * Self::EACH).take(Self::EACH);
+                for (k, a) in self.fine.iter().enumerate().skip(i * Self::EACH) {
+                    if k == (i + 1) * Self::EACH {
+                        break;
+                    }
+                    out[k] = out[k]
+                        || of
+                            .clone()
+                            .any(|b| (!alike || a.may_run_alike(b)) && !a.clear_of(b, snap));
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Where curve `a` meets `b`, one of them an ellipse or a Bézier, as a parameter along each,
-/// told by the side of `b` it is on: for two that [`intersect`] says nothing of, because
-/// they are apart or because it found them so close for so long (an ellipse's tip and a
-/// circle that curves the same there) that it took them to run along each other. Stretches
-/// closer than `snap` come as several places ([`one_touch`] makes one of them).
-fn meetings(a: &Shape, b: &Shape, snap: f64) -> Vec<[f64; 2]> {
-    /// The pieces each is taken in, to pass over what is clear of the other, and the places
-    /// looked at along each of those.
-    const PIECES: usize = 16;
-    const EACH: usize = 4;
-    const N: usize = PIECES * EACH;
+/// told by the side of `b` it is on, along those of its [`Chords`] that are `near`: for what
+/// [`intersect`] doesn't say of two that meet twice in one place, or that it found so close
+/// for so long (an ellipse's tip and a circle that curves the same there) that it took them
+/// to run along each other. Stretches closer than `snap` come as several places
+/// ([`one_touch`] makes one of them).
+fn meetings(a: &Shape, b: &Shape, near: &[bool], snap: f64) -> Vec<[f64; 2]> {
+    if !near.contains(&true) {
+        return Vec::new();
+    }
     // (All along each other: they share an edge, and cut each other nowhere.)
     let all_along = |a: &Shape, b: &Shape| {
         [0.5, 0.25, 0.75, 0.1, 0.9]
@@ -377,36 +542,42 @@ fn meetings(a: &Shape, b: &Shape, snap: f64) -> Vec<[f64; 2]> {
     if all_along(a, b) || all_along(b, a) {
         return Vec::new();
     }
-    let boxes = |s: &Shape| -> Vec<Bounds> {
-        let step = end_of(s) / PIECES as f64;
-        (0..PIECES)
-            .map(|k| part(s, step * k as f64, step * (k + 1) as f64).bounds())
-            .map(|b| Bounds {
-                min: b.min - DVec2::splat(snap),
-                max: b.max + DVec2::splat(snap),
-            })
-            .collect()
-    };
-    let (of_a, of_b) = (boxes(a), boxes(b));
-    let step = end_of(a) / N as f64;
-    let mut gaps: Vec<Option<f64>> = vec![None; N + 1];
     let gap = |t: f64| off(b, a.point_at(t));
-    let mut looked = [false; N + 1];
-    for (k, box_a) in of_a.iter().enumerate() {
-        if of_b.iter().any(|b| b.intersects(box_a)) {
-            for i in k * EACH..=(k + 1) * EACH {
-                if !std::mem::replace(&mut looked[i], true) {
-                    gaps[i] = gap(step * i as f64);
-                }
+    let end = end_of(a);
+    let step = end / near.len() as f64;
+    // Beside the ends of `b`, which may both lie along one chord of `a`.
+    let mut beside: Vec<f64> = if b.is_closed() {
+        Vec::new()
+    } else {
+        [0.0, end_of(b)]
+            .map(|u| param_beside(a, b.point_at(u)))
+            .to_vec()
+    };
+    beside.sort_by(f64::total_cmp);
+    // Where each of the chords is looked at.
+    let looked = |k: usize| {
+        let (from, to) = (step * k as f64, step * (k + 1) as f64);
+        let mut at = vec![from, to];
+        // (Not right by another: which of the two is nearer would be told by rounding.)
+        let apart = SAME_PARAM.max(1e-6 * step);
+        for t in &beside {
+            if *t > from && *t < to && at.iter().all(|u| (t - u).abs() > apart) {
+                at.push(*t);
             }
         }
-    }
+        if let [_, _, t, u] = at[..] {
+            at.push((t + u) / 2.0);
+        }
+        at.sort_by(f64::total_cmp);
+        at
+    };
     // Where the side changes between two places, if it does by crossing (and not by another
     // part of `b` being the nearer).
     let crossing = |mut lo: f64, mut hi: f64, from: f64| {
         for _ in 0..60 {
             let t = (lo + hi) / 2.0;
-            if gap(t)? * from > 0.0 {
+            // (Past an end of `b`, where the crossing isn't yet.)
+            if gap(t).is_none_or(|g| g * from > 0.0) {
                 lo = t;
             } else {
                 hi = t;
@@ -416,58 +587,83 @@ fn meetings(a: &Shape, b: &Shape, snap: f64) -> Vec<[f64; 2]> {
         (gap(t)?.abs() <= snap).then_some(t)
     };
     let mut out: Vec<f64> = Vec::new();
-    for i in 0..=N {
-        let Some(g) = gaps[i] else { continue };
-        let t = step * i as f64;
-        if g.abs() <= snap {
-            out.push(t);
-            continue;
-        }
-        if let Some(Some(next)) = gaps.get(i + 1)
-            && next.abs() > snap
-            && g * next < 0.0
-        {
-            out.extend(crossing(t, t + step, g));
-            continue;
-        }
-        // The nearest of its neighbours, and near enough to come to `b` between them: how
-        // near it comes there.
-        let beside = |j: Option<usize>| j.and_then(|j| *gaps.get(j)?);
-        let before = if i == 0 && a.is_closed() {
-            Some(N - 1)
-        } else {
-            i.checked_sub(1)
-        };
-        let nearer = |x: Option<f64>| x.is_some_and(|x| x * g < 0.0 || x.abs() < g.abs());
-        let (mut lo, mut hi) = (t - step, t + step);
-        if !a.is_closed() {
-            (lo, hi) = (lo.max(0.0), hi.min(end_of(a)));
-        }
-        let at = a.point_at(t);
-        let reach = a.point_at(lo).distance(at).max(a.point_at(hi).distance(at));
-        if nearer(beside(before)) || nearer(beside(Some(i + 1))) || g.abs() > 1.5 * reach {
-            continue;
-        }
-        let ends = (lo, hi);
-        let golden = (5f64.sqrt() - 1.0) / 2.0;
-        // (To the other side of `b` counts as nearer still.)
-        let height = |t: f64| gap(t).map_or(f64::INFINITY, |x| x * g.signum());
-        for _ in 0..50 {
-            let (x, y) = (hi - golden * (hi - lo), lo + golden * (hi - lo));
-            if height(x) < height(y) {
-                hi = y;
-            } else {
-                lo = x;
+    // Along `at`, one after another, with the gap at each; `outside` are the places before
+    // the first and after the last.
+    let mut run = |at: &[(f64, Option<f64>)], outside: [f64; 2]| {
+        for (i, &(t, g)) in at.iter().enumerate() {
+            let Some(g) = g else { continue };
+            if g.abs() <= snap {
+                out.push(t);
+                continue;
+            }
+            let (before, after) = (i.checked_sub(1).map(|i| at[i]), at.get(i + 1).copied());
+            if let Some((u, Some(next))) = after
+                && next.abs() > snap
+                && g * next < 0.0
+            {
+                out.extend(crossing(t, u, g));
+                continue;
+            }
+            // The nearest of its neighbours, and near enough to come to `b` between them:
+            // how near it comes there.
+            let nearer = |x: Option<(f64, Option<f64>)>| {
+                x.and_then(|x| x.1)
+                    .is_some_and(|x| x * g < 0.0 || x.abs() < g.abs())
+            };
+            let (mut lo, mut hi) = (
+                before.map_or(outside[0], |x| x.0),
+                after.map_or(outside[1], |x| x.0),
+            );
+            let p = a.point_at(t);
+            let reach = a.point_at(lo).distance(p).max(a.point_at(hi).distance(p));
+            if nearer(before) || nearer(after) || g.abs() > 1.5 * reach {
+                continue;
+            }
+            let ends = (lo, hi);
+            let golden = (5f64.sqrt() - 1.0) / 2.0;
+            // (To the other side of `b` counts as nearer still.)
+            let height = |t: f64| gap(t).map_or(f64::INFINITY, |x| x * g.signum());
+            for _ in 0..50 {
+                let (x, y) = (hi - golden * (hi - lo), lo + golden * (hi - lo));
+                let (of_x, of_y) = (height(x), height(y));
+                // (Past an end of `b` there is no height: back towards `t`.)
+                if of_x < of_y || (of_x == f64::INFINITY && x > t) {
+                    hi = y;
+                } else {
+                    lo = x;
+                }
+            }
+            let low = (lo + hi) / 2.0;
+            let h = height(low);
+            if h.abs() <= snap {
+                out.push(low);
+            } else if h < 0.0 {
+                out.extend(crossing(ends.0, low, g));
+                out.extend(crossing(ends.1, low, g));
             }
         }
-        let low = (lo + hi) / 2.0;
-        let h = height(low);
-        if h.abs() <= snap {
-            out.push(low);
-        } else if h < 0.0 {
-            out.extend(crossing(ends.0, low, g));
-            out.extend(crossing(ends.1, low, g));
+    };
+    let mut k = 0;
+    while k < near.len() {
+        let first = k;
+        let mut at: Vec<(f64, Option<f64>)> = Vec::new();
+        while k < near.len() && near[k] {
+            at.extend(
+                looked(k)
+                    .into_iter()
+                    .skip(usize::from(k > first))
+                    .map(|t| (t, gap(t))),
+            );
+            k += 1;
         }
+        if let [from, .., to] = at[..] {
+            let (mut lo, mut hi) = (from.0 - step, to.0 + step);
+            if !a.is_closed() {
+                (lo, hi) = (lo.max(0.0), hi.min(end));
+            }
+            run(&at, [lo, hi]);
+        }
+        k += 1;
     }
     out.into_iter()
         .map(|t| {
@@ -803,6 +999,7 @@ impl Input {
             })
             .collect();
         let joint = AT_JOINT * self.scale;
+        let chords: Vec<OnceCell<Chords>> = (0..n).map(|_| OnceCell::new()).collect();
         for i in 0..n {
             for j in i + 1..n {
                 let (a, b) = (&self.curves[i], &self.curves[j]);
@@ -814,14 +1011,27 @@ impl Input {
                 let mut hits: Vec<(DVec2, [f64; 2])> =
                     intersect(a, b).into_iter().map(|h| (h.at, h.t)).collect();
                 if free {
-                    if hits.is_empty() {
+                    // (Two of one outline, end to end, meet where they join.)
+                    let joined = self.of[i].0 == self.of[j].0
+                        && ends(i).into_iter().flatten().any(|(_, p)| {
+                            ends(j)
+                                .into_iter()
+                                .flatten()
+                                .any(|(_, q)| p.distance(q) <= snap)
+                        });
+                    if hits.is_empty() || !joined {
                         // (The sides of a line or a circle are told at once.)
                         let swap = !is_free(a);
-                        let (x, y) = if swap { (b, a) } else { (a, b) };
-                        hits = meetings(x, y, snap)
-                            .into_iter()
-                            .map(|[t, u]| (x.point_at(t), if swap { [u, t] } else { [t, u] }))
-                            .collect();
+                        let (x, y) = if swap { (j, i) } else { (i, j) };
+                        let [of_x, of_y] =
+                            [x, y].map(|c| chords[c].get_or_init(|| Chords::new(&self.curves[c])));
+                        let near = of_x.near(of_y, snap, !hits.is_empty());
+                        let (x, y) = (&self.curves[x], &self.curves[y]);
+                        hits.extend(
+                            meetings(x, y, &near, snap)
+                                .into_iter()
+                                .map(|[t, u]| (x.point_at(t), if swap { [u, t] } else { [t, u] })),
+                        );
                     }
                     // (An end on the other curve is one of them: a touch beside it is it.)
                     if !hits.is_empty() && self.of[i].0 != self.of[j].0 {
@@ -1152,20 +1362,32 @@ impl Input {
                 Carrier::Round {
                     center: c,
                     radius: r,
+                    start: s,
                     sweep: w,
-                    ..
                 },
             ) => {
                 let same = center.distance(c) <= plan.snap
                     && (radius - r).abs() <= plan.snap
                     && sweep * w > 0.0
                     && (sweep + w).abs() <= TAU + SAME_PARAM;
-                (same || !along.is_empty()).then_some(Carrier::Round {
-                    center,
-                    radius,
-                    start,
-                    sweep: sweep + w,
-                })
+                // (Of the curve along both; an edge that two run along is as the first of
+                // them, which needn't be this one. Else of the longer.)
+                along.first().map_or_else(
+                    || {
+                        let (center, radius, start) = if sweep.abs() >= w.abs() {
+                            (center, radius, start)
+                        } else {
+                            (c, r, s - sweep)
+                        };
+                        same.then_some(Carrier::Round {
+                            center,
+                            radius,
+                            start,
+                            sweep: sweep + w,
+                        })
+                    },
+                    |x| Carrier::round(&part(&self.curves[x.curve], x.t0, x.t1), x.flip),
+                )
             }
             (Carrier::Free, Carrier::Free) => (!along.is_empty()).then_some(Carrier::Free),
             _ => None,
@@ -1261,6 +1483,27 @@ enum Carrier {
     Free,
 }
 
+impl Carrier {
+    /// Of an arc, run against its direction if `back`.
+    fn round(shape: &Shape, back: bool) -> Option<Self> {
+        let Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } = *shape
+        else {
+            return None;
+        };
+        Some(Self::Round {
+            center,
+            radius,
+            start: if back { start + sweep } else { start },
+            sweep: if back { -sweep } else { sweep },
+        })
+    }
+}
+
 /// Edges one after another round a ring that are one curve.
 struct Run {
     from: usize,
@@ -1293,18 +1536,7 @@ impl Run {
             last: curves,
             carrier: match e.shape {
                 Shape::Line { .. } => Carrier::Line,
-                Shape::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } => Carrier::Round {
-                    center,
-                    radius,
-                    start: if back { start + sweep } else { start },
-                    sweep: if back { -sweep } else { sweep },
-                },
-                _ => Carrier::Free,
+                _ => Carrier::round(&e.shape, back).unwrap_or(Carrier::Free),
             },
         }
     }

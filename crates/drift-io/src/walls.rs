@@ -92,7 +92,7 @@ fn is_default_end(e: &EndRecord) -> bool {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct WallRecord {
-    id: String,
+    pub(crate) id: String,
     centre: String,
     thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,7 +102,7 @@ pub(crate) struct WallRecord {
     /// None: faces only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     poche: Option<PocheRecord>,
-    layer: String,
+    pub(crate) layer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<i32>,
     #[serde(default, skip_serializing_if = "is_default_end")]
@@ -498,13 +498,11 @@ pub(crate) fn insert_walls(
             return Err(LoadError::NonFinite(r.id));
         }
         let centre = PathId(parse_prefixed(&r.centre, 'p')?);
-        let mut layer = parse_layer_id(&r.layer)?;
+        // (One an older build deleted from under it has been seen to: `lost_layers`.)
+        let layer = parse_layer_id(&r.layer)?;
         if doc.layer(layer).is_none() {
-            // Older builds deleted a layer from under its walls. What the wall made went to
-            // the first layer then, and so does the wall.
-            layer = drift_core::LayerId::DEFAULT;
-            notes.push(format!(
-                "the layer of wall {id} (it is on the first layer now)"
+            return Err(LoadError::Document(
+                drift_core::DocumentError::MissingLayer(layer),
             ));
         }
         let justify = match r.justify.as_str() {

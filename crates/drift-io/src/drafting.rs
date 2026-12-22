@@ -26,7 +26,7 @@ fn parse_color(id: &str, c: &Option<String>) -> Result<Option<Rgb>, LoadError> {
 pub(crate) struct FillRecord {
     /// (A block's fills have none.)
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    id: String,
+    pub(crate) id: String,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -45,7 +45,7 @@ pub(crate) struct FillRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<String>,
+    pub(crate) layer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

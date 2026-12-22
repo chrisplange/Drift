@@ -2589,15 +2589,52 @@ fn a_layer_deleted_from_under_walls_leaves_a_drawing_that_opens() {
     assert!(on_first(&read) && notes.is_empty(), "{notes:?}");
     assert_eq!((read.walls().count(), read.openings().count()), (1, 1));
 
-    // As such a build saved it: the walls and openings still name the layers that are gone.
+    // As such a build saved it: the walls and openings still name the layers that are gone,
+    // and so does the walls' fill once walls were made again.
     let mut file: Value = serde_json::from_str(&text).unwrap();
-    for (list, layer) in [("walls", "l98"), ("openings", "l99")] {
+    let lists = [
+        ("walls", "l98"),
+        ("openings", "l99"),
+        ("fills", "l98"),
+        ("underlays", "l99"),
+    ];
+    for (list, layer) in lists {
         file[list][0]["layer"] = json!(layer);
     }
-    let (read, _, notes) = drift_io::load_with_notes(&file.to_string()).unwrap();
-    assert!(on_first(&read));
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(notes.iter().all(|n| n.contains("first layer")), "{notes:?}");
+    for newer in [false, true] {
+        if newer {
+            // With something a newer build wrote, which is kept word for word on saving.
+            file["wall_types"] = json!({ "brick": { "width": 215.0 } });
+        }
+        let (mut read, meta, notes) = drift_io::load_with_notes(&file.to_string()).unwrap();
+        assert!(on_first(&read));
+        assert!(
+            read.underlays()
+                .all(|(_, u)| u.layer == Some(LayerId::DEFAULT))
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("1 wall, 1 opening, 1 fill, 1 underlay"),
+            "{notes:?}"
+        );
+        // A new layer isn't one of those, and the repair is saved.
+        read.begin();
+        let new = read.add_layer(drift_core::Layer::new("Furniture"));
+        read.commit("Layer");
+        assert!(new.0 > 99, "{new}");
+        let saved = drift_io::save(&read, &meta);
+        assert_eq!(saved.contains("wall_types"), newer);
+        assert!(!saved.contains("l98") && !saved.contains("l99"));
+        let (again, _, notes) = drift_io::load_with_notes(&saved).unwrap();
+        assert!(on_first(&again) && notes.is_empty(), "{notes:?}");
+    }
+
+    // What no build left so is still refused, and so is what isn't a layer.
+    for (list, layer) in [("entities", "l98"), ("walls", "Walls"), ("fills", "f1")] {
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        file[list][0]["layer"] = json!(layer);
+        assert!(drift_io::load(&file.to_string()).is_err(), "{list} {layer}");
+    }
 
     // One undo step back.
     s.editor.undo();

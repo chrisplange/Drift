@@ -408,7 +408,7 @@ impl Editor {
 
     /// What the driving relations reach through shared points and relations: all an edit's
     /// solve can move. Kept while the sketch's make-up is the same (moves don't change it).
-    fn related_reach(&self) -> std::rc::Rc<HashSet<EntityId>> {
+    pub(super) fn related_reach(&self) -> std::rc::Rc<HashSet<EntityId>> {
         let make_up = self.doc.make_up();
         if let Some((key, reach)) = &*self.related_reach.borrow()
             && *key == make_up

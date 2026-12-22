@@ -1630,7 +1630,10 @@ impl SelectTool {
         }
         match input {
             Input::Hover(p) => self.hover(&p, ed),
-            Input::Click(p, mods) => click(ed, &p, mods),
+            Input::Click(p, mods) => {
+                click(ed, &p, mods);
+                ed.note_piece(p.raw);
+            }
             Input::DoubleClick(p) => double_click_input(ed, &p),
             Input::Finish => {}
             Input::DragStart(p, mods) => self.drag_start(&p, mods, ed),

@@ -191,16 +191,24 @@ pub enum DimMode {
     Chain,
     /// Each click adds a dimension from the same base, each a step further out.
     Baseline,
+    /// A click on a wall takes a whole row along its face: corner, every jamb, corner.
+    Wall,
 }
 
 impl DimMode {
-    pub const ALL: [DimMode; 3] = [DimMode::Single, DimMode::Chain, DimMode::Baseline];
+    pub const ALL: [DimMode; 4] = [
+        DimMode::Single,
+        DimMode::Chain,
+        DimMode::Baseline,
+        DimMode::Wall,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DimMode::Single => "Single",
             DimMode::Chain => "Chain",
             DimMode::Baseline => "Baseline",
+            DimMode::Wall => "Along wall",
         }
     }
 }

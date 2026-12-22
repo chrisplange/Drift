@@ -836,7 +836,7 @@ impl DriftApp {
                 self.paint_lit_shape(painter, &map, v, shape, dark);
             }
             // A dimension being placed, as it will sit.
-            if let Some((c, offset)) = self.tool.pending_dimension(ed, Some(&pointer)) {
+            for (c, offset) in self.tool.pending_dimensions(ed, Some(&pointer)) {
                 let own = DimOwn {
                     style: doc.draft_style(),
                     note: Default::default(),

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use drift_core::{Constraint, DVec2, Document, EntityId, EntityKind, Kind as VKind};
+use drift_core::{DVec2, Document, EntityId, EntityKind, Kind as VKind};
 use serde_json::{Map, Value, json};
 
 use super::errors::ScriptError;
@@ -16,7 +16,11 @@ use crate::agent::Session;
 
 type R<T> = Result<T, String>;
 
-/// One face of a wall: the line pieces it's cut into by openings, between its two ends.
+mod walls;
+use walls::{Ring, WallFace};
+
+/// One side of a room or face of a wall: the line pieces it is in, between its two ends. (A
+/// wall's face is read afresh: see [`Runner::face_now`].)
 #[derive(Clone, Debug)]
 struct Face {
     pieces: Vec<EntityId>,
@@ -24,6 +28,8 @@ struct Face {
     end: EntityId,
     /// The wall's other face.
     partner: Option<usize>,
+    /// The wall it is a face of.
+    wall: Option<WallFace>,
 }
 
 /// What a name stands for. Faces are indices into [`Runner::faces`].
@@ -40,13 +46,14 @@ enum Obj {
         faces: [usize; 4],
         corners: [EntityId; 4],
         outer: Option<([usize; 4], [EntityId; 4])>,
+        /// Its walls (its corners are then read afresh: [`Runner::ring_corners`]).
+        ring: Option<Ring>,
     },
     Wall {
         faces: [usize; 2],
-        axis: Option<EntityId>,
-        caps: [EntityId; 2],
+        wall: drift_core::WallId,
     },
-    Opening([EntityId; 2]),
+    Opening(drift_core::OpeningId),
     Grid(Vec<(String, EntityId)>),
     Circle(EntityId, EntityId),
     Arc {
@@ -77,9 +84,9 @@ enum Target {
     /// A circle or arc and its centre.
     Curve(EntityId, EntityId),
     /// A room's or rectangle's inside, by its corners.
-    Area(Vec<EntityId>),
-    /// The band between faces and their partners (a room's or wall's walls).
-    Band(Vec<usize>),
+    Area(Vec<DVec2>),
+    /// Walls (a room's, or one by itself).
+    Band(Vec<drift_core::WallId>),
     Group(Vec<EntityId>),
 }
 
@@ -95,6 +102,8 @@ pub(super) struct Runner<'s> {
     pub skipped: Vec<Value>,
     /// Things that ran but look like mistakes (a door a few millimetres wide).
     pub warnings: Vec<Value>,
+    /// What is as asked now but won't stay so (a door set out from a grid line).
+    pub notes: Vec<Value>,
     rooms: Vec<String>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
@@ -360,8 +369,10 @@ pub(super) fn meant(st: &Stmt) -> String {
             width,
             host,
             along,
+            hinge_left,
+            swing_in,
         } => format!(
-            "a {} {name} {} wide in {host}, {}",
+            "a {} {name} {} wide in {host}, {}{}{}",
             match kind {
                 OpeningKind::Door => "door",
                 OpeningKind::Window => "window",
@@ -371,6 +382,16 @@ pub(super) fn meant(st: &Stmt) -> String {
             match along {
                 Along::Centred => "centred".to_owned(),
                 Along::Offset(by, from) => format!("{} from {from}", by.text),
+            },
+            match hinge_left {
+                Some(true) => ", hinged on its left",
+                Some(false) => ", hinged on its right",
+                None => "",
+            },
+            match swing_in {
+                Some(true) => ", swinging in",
+                Some(false) => ", swinging out",
+                None => "",
             }
         ),
         Stmt::Grid {
@@ -551,16 +572,6 @@ fn values_arg(values: &[(String, Expr)]) -> Value {
     )
 }
 
-/// The foot of `p` on the line through `a` and `b`.
-fn foot(p: DVec2, a: DVec2, b: DVec2) -> DVec2 {
-    let d = b - a;
-    let len2 = d.length_squared();
-    if len2 == 0.0 {
-        return a;
-    }
-    a + d * ((p - a).dot(d) / len2)
-}
-
 impl<'s> Runner<'s> {
     pub fn new(s: &'s mut Session) -> Self {
         Self {
@@ -572,6 +583,7 @@ impl<'s> Runner<'s> {
             did: Vec::new(),
             skipped: Vec::new(),
             warnings: Vec::new(),
+            notes: Vec::new(),
             rooms: Vec::new(),
             image: None,
             sources: HashMap::new(),
@@ -711,7 +723,7 @@ impl<'s> Runner<'s> {
     }
 
     fn face_part(&self, f: usize, rest: &[Part], path: &Path) -> R<Target> {
-        let face = &self.faces[f];
+        let face = self.face_now(f);
         let piece = |k: usize| -> R<EntityId> {
             face.pieces.get(k - 1).copied().ok_or_else(|| {
                 format!(
@@ -768,6 +780,12 @@ impl<'s> Runner<'s> {
 
     fn obj_curves(&self, obj: &Obj) -> Vec<EntityId> {
         let face = |f: usize| self.faces[f].pieces.clone();
+        // (Walls by their centrelines: what a wall makes goes with it.)
+        let walls = self.walls_of(obj);
+        if !walls.is_empty() {
+            let ed = &self.s.editor;
+            return walls.iter().flat_map(|w| ed.wall_curves(*w)).collect();
+        }
         match obj {
             Obj::Point(p) => vec![*p],
             Obj::Line(id, ..) | Obj::Circle(id, _) | Obj::Arc { id, .. } => vec![*id],
@@ -780,13 +798,8 @@ impl<'s> Runner<'s> {
                 let set: BTreeSet<EntityId> = v.into_iter().collect();
                 set.into_iter().collect()
             }
-            Obj::Wall { faces, axis, caps } => {
-                let mut v: Vec<EntityId> = faces.iter().flat_map(|f| face(*f)).collect();
-                v.extend(caps);
-                v.extend(axis);
-                v
-            }
-            Obj::Opening(j) => j.to_vec(),
+            Obj::Wall { .. } => Vec::new(),
+            Obj::Opening(o) => self.jambs(*o).map(|j| j.to_vec()).unwrap_or_default(),
             Obj::Grid(axes) => axes.iter().map(|(_, l)| *l).collect(),
             Obj::Array(copies) => copies.concat(),
             Obj::Used(ids) => ids.clone(),
@@ -824,7 +837,7 @@ impl<'s> Runner<'s> {
                 Target::Point(if f == "start" { *a } else { *b })
             }
             (Obj::Poly { points, .. }, [Part::Field(f)]) if f == "inside" => {
-                Target::Area(points.clone())
+                Target::Area(points.iter().map(|p| self.at(*p)).collect())
             }
             (Obj::Poly { points, .. }, [Part::Field(f)]) => Target::Point(if f == "start" {
                 points[0]
@@ -836,16 +849,14 @@ impl<'s> Runner<'s> {
                 let (a, b) = self.ends(id)?;
                 Target::Line(id, a, b)
             }
-            (Obj::Rect { corners, .. }, []) => Target::Area(corners.to_vec()),
+            (Obj::Rect { .. }, []) => Target::Area(self.inside_of(obj)),
             (
                 Obj::Rect {
-                    faces,
-                    corners,
-                    outer,
-                    ..
+                    faces, outer, ring, ..
                 },
                 [first, rest @ ..],
             ) => {
+                let corners = self.corners_of(obj);
                 let f = field(Some(first)).ok_or_else(bad)?;
                 if let Some(i) = Self::side_index(f) {
                     return self.face_part(faces[i], rest, path);
@@ -854,9 +865,10 @@ impl<'s> Runner<'s> {
                     return Ok(Target::Point(corners[i]));
                 }
                 match (f, outer) {
-                    ("inside", _) => Target::Area(corners.to_vec()),
-                    ("walls", Some(_)) => Target::Band(faces.to_vec()),
+                    ("inside", _) => Target::Area(self.inside_of(obj)),
+                    ("walls", Some(_)) => Target::Band(self.walls_of(obj)),
                     ("outer", Some((of, oc))) => {
+                        let oc = ring.as_ref().map_or(*oc, |r| self.ring_corners(of, r));
                         let g = field(rest.first()).ok_or_else(bad)?;
                         if let Some(i) = Self::side_index(g) {
                             return self.face_part(of[i], &rest[1..], path);
@@ -866,21 +878,22 @@ impl<'s> Runner<'s> {
                     _ => return Err(bad()),
                 }
             }
-            (Obj::Wall { faces, .. }, []) => Target::Band(vec![faces[0]]),
-            (Obj::Wall { faces, axis, caps }, [first, rest @ ..]) => {
+            (Obj::Wall { wall, .. }, []) => Target::Band(vec![*wall]),
+            (Obj::Wall { faces, wall }, [first, rest @ ..]) => {
                 match field(Some(first)).ok_or_else(bad)? {
                     "left" => return self.face_part(faces[0], rest, path),
                     "right" => return self.face_part(faces[1], rest, path),
-                    "start" => return self.entity_target(caps[0]),
-                    "end" => return self.entity_target(caps[1]),
-                    "axis" => return self.entity_target(axis.ok_or_else(bad)?),
+                    "start" => Target::Point(self.wall_end(*wall, 0)?),
+                    "end" => Target::Point(self.wall_end(*wall, 1)?),
+                    "axis" => return self.entity_target(self.axis(*wall).ok_or_else(bad)?),
                     _ => return Err(bad()),
                 }
             }
-            (Obj::Opening(j), [Part::Field(f)]) => {
+            (Obj::Opening(o), [Part::Field(f)]) => {
+                let j = self.jambs(*o)?;
                 return self.entity_target(if f == "start" { j[0] } else { j[1] });
             }
-            (Obj::Opening(j), []) => Target::Group(j.to_vec()),
+            (Obj::Opening(o), []) => Target::Group(self.jambs(*o)?.to_vec()),
             (Obj::Grid(axes), [Part::Field(f)]) => {
                 let id = axes
                     .iter()
@@ -981,7 +994,7 @@ impl<'s> Runner<'s> {
         match self.resolve(path)? {
             Target::Line(id, a, b) => Ok((id, a, b)),
             Target::Face(f) => {
-                let face = &self.faces[f];
+                let face = self.face_now(f);
                 Ok((face.pieces[0], face.start, face.end))
             }
             t => Err(format!("{path} is {}, not a line", Self::kind_words(&t))),
@@ -992,7 +1005,7 @@ impl<'s> Runner<'s> {
     fn entity(&self, path: &Path) -> R<EntityId> {
         match self.resolve(path)? {
             Target::Point(id) | Target::Line(id, ..) | Target::Curve(id, _) => Ok(id),
-            Target::Face(f) => Ok(self.faces[f].pieces[0]),
+            Target::Face(f) => Ok(self.face_now(f).pieces[0]),
             Target::Group(g) if g.len() == 1 => Ok(g[0]),
             t => Err(format!(
                 "{path} is {}; name one of its parts",
@@ -1012,7 +1025,7 @@ impl<'s> Runner<'s> {
         }
         Ok(match self.resolve(path)? {
             Target::Point(id) | Target::Line(id, ..) | Target::Curve(id, _) => vec![id],
-            Target::Face(f) => self.faces[f].pieces.clone(),
+            Target::Face(f) => self.face_now(f).pieces,
             Target::Group(g) => g,
             t => {
                 return Err(format!(
@@ -1021,6 +1034,31 @@ impl<'s> Runner<'s> {
                 ));
             }
         })
+    }
+
+    /// A rectangle's or room's corners now.
+    fn corners_of(&self, obj: &Obj) -> [EntityId; 4] {
+        match obj {
+            Obj::Rect {
+                faces,
+                ring: Some(ring),
+                ..
+            } => self.ring_corners(faces, ring),
+            Obj::Rect { corners, .. } => *corners,
+            _ => [EntityId(0); 4],
+        }
+    }
+
+    /// The corners of a rectangle's or room's inside, as they are.
+    fn inside_of(&self, obj: &Obj) -> Vec<DVec2> {
+        match obj {
+            Obj::Rect {
+                faces,
+                ring: Some(_),
+                ..
+            } => (0..4).map(|i| self.corner_at(faces, i)).collect(),
+            _ => self.corners_of(obj).iter().map(|c| self.at(*c)).collect(),
+        }
     }
 
     fn define(&mut self, name: &str, line: usize, obj: Obj) {
@@ -1034,6 +1072,7 @@ impl<'s> Runner<'s> {
             start,
             end,
             partner: None,
+            wall: None,
         });
         self.faces.len() - 1
     }
@@ -1217,6 +1256,7 @@ impl<'s> Runner<'s> {
                     Obj::Rect {
                         faces,
                         corners,
+                        ring: None,
                         outer: None,
                     },
                 );
@@ -1288,12 +1328,22 @@ impl<'s> Runner<'s> {
                 self.wall(ln, name, from, to, thick, *side, length.as_ref(), *fixed)?;
             }
             Stmt::Opening {
+                kind,
                 name,
                 width,
                 host,
                 along,
-                ..
-            } => self.opening(ln, name, width, host, along)?,
+                hinge_left,
+                swing_in,
+            } => self.opening(
+                ln,
+                *kind,
+                name,
+                width,
+                host,
+                along,
+                (*hinge_left, *swing_in),
+            )?,
             Stmt::Grid {
                 name,
                 axis,
@@ -1728,109 +1778,6 @@ impl<'s> Runner<'s> {
         Ok(())
     }
 
-    fn constraint_ids(&self) -> BTreeSet<drift_core::ConstraintId> {
-        self.doc().constraints().map(|(id, _)| id).collect()
-    }
-
-    /// Link the offset distances an `offset` call made to the thickness as written.
-    fn link_offsets(
-        &mut self,
-        before: &BTreeSet<drift_core::ConstraintId>,
-        text: Option<String>,
-    ) -> R<()> {
-        let Some(text) = text else {
-            return Ok(());
-        };
-        let new: Vec<drift_core::ConstraintId> = self
-            .doc()
-            .constraints()
-            .filter(|(id, c)| {
-                !before.contains(id) && matches!(c, Constraint::PointLineDistance { .. })
-            })
-            .map(|(id, _)| id)
-            .collect();
-        for id in new {
-            self.exec(
-                "set_dimension",
-                json!({ "id": id.to_string(), "value": text }),
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Offset a closed chain of four faces; returns the new faces and corners, side by side
-    /// with the old.
-    fn offset_rect(
-        &mut self,
-        faces: &[usize; 4],
-        corners: &[EntityId; 4],
-        distance: f64,
-        outward: bool,
-        text: Option<String>,
-        restyle: bool,
-    ) -> R<([usize; 4], [EntityId; 4])> {
-        let pts: Vec<DVec2> = corners.iter().map(|c| self.at(*c)).collect();
-        let centre = (pts[0] + pts[2]) / 2.0;
-        let side = if outward {
-            pts[0] + (pts[0] - pts[2])
-        } else {
-            centre
-        };
-        let before = self.constraint_ids();
-        let v = self.exec(
-            "offset",
-            json!({ "id": s(self.faces[faces[0]].pieces[0]), "distance": distance, "side": xy(side), "plain": true }),
-        )?;
-        let made = ids(&v["created"])?;
-        if made.len() != 4 {
-            return Err(format!(
-                "offsetting the outline made {} curves, not 4",
-                made.len()
-            ));
-        }
-        if restyle {
-            self.exec(
-                "set_construction",
-                json!({ "ids": made.iter().map(|i| s(*i)).collect::<Vec<_>>(), "style": "solid" }),
-            )?;
-        }
-        // Match each new line to the side it's parallel to and nearest.
-        let mut new = [EntityId(0); 4];
-        for &id in &made {
-            let (a, b) = self.ends(id)?;
-            let (pa, pb) = (self.at(a), self.at(b));
-            let m = (pa + pb) / 2.0;
-            let d = (pb - pa).normalize_or_zero();
-            let best = (0..4)
-                .filter(|i| {
-                    let (q0, q1) = (pts[*i], pts[(*i + 1) % 4]);
-                    (q1 - q0).normalize_or_zero().perp_dot(d).abs() < 1e-6
-                })
-                .min_by(|i, j| {
-                    let dist = |k: usize| m.distance(foot(m, pts[k], pts[(k + 1) % 4]));
-                    dist(*i).total_cmp(&dist(*j))
-                })
-                .ok_or("an offset line matches no side")?;
-            new[best] = id;
-        }
-        let shared = |x: EntityId, y: EntityId| -> R<EntityId> {
-            let (a, b) = self.ends(x)?;
-            let (c, d) = self.ends(y)?;
-            [a, b]
-                .into_iter()
-                .find(|p| *p == c || *p == d)
-                .ok_or_else(|| "the offset outline isn't closed".to_owned())
-        };
-        // Corner i is where side i meets the side before it.
-        let mut oc = [EntityId(0); 4];
-        for i in 0..4 {
-            oc[i] = shared(new[i], new[(i + 3) % 4])?;
-        }
-        self.link_offsets(&before, text)?;
-        let of = [0, 1, 2, 3].map(|i| self.face(new[i], oc[i], oc[(i + 1) % 4]));
-        Ok((of, oc))
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn room(
         &mut self,
@@ -1842,6 +1789,9 @@ impl<'s> Runner<'s> {
         walls: &Option<(Expr, WallSide)>,
         fixed: bool,
     ) -> R<()> {
+        if let Some((t, side)) = walls {
+            return self.walled_room(ln, name, w, h, place, (t, *side), fixed);
+        }
         let (wv, hv) = (self.len(w)?, self.len(h)?);
         // Beside another room: (shared side here, the face it's on, the other room's sw corner, side).
         let mut beside = None;
@@ -1867,9 +1817,16 @@ impl<'s> Runner<'s> {
                     Some((of, _)) => of[k],
                     None => faces[k],
                 };
-                let b = self.at(self.faces[base].start);
+                let b = self.at(self.face_now(base).start);
                 let sw = self.at(corners[0]);
-                beside = Some((here, base, corners[0], *side));
+                if self.faces[base].wall.is_some() {
+                    self.notes.push(json!({ "line": ln, "note": format!(
+                        "{name} is placed against {other} but won't follow it: {name} has no walls, \
+                         and walls relate only to other walls"
+                    ) }));
+                } else {
+                    beside = Some((here, base, corners[0], *side));
+                }
                 match side {
                     Side::Right => DVec2::new(b.x, sw.y),
                     Side::Left => DVec2::new(b.x - wv, sw.y),
@@ -1878,56 +1835,19 @@ impl<'s> Runner<'s> {
                 }
             }
         };
-        let (mut faces, mut corners) = self.rectangle(corner, wv, hv, false, false)?;
+        let (mut faces, corners) = self.rectangle(corner, wv, hv, false, false)?;
         self.size_dims(&faces, w, h)?;
         if let Place::At(Pos::Ref(p)) = place {
-            let p = self.point(p)?;
-            self.relations(
-                ln,
-                vec![json!({ "type": "coincident", "a": s(p), "b": s(corners[0]) })],
-            )?;
-        }
-        let mut outer = None;
-        if let Some((t, side)) = walls {
-            let tv = self.len(t)?;
-            let text = |half: bool| match (t.plain(), half) {
-                (Some(_), _) => None,
-                (None, false) => Some(t.text.clone()),
-                (None, true) => Some(format!("({}) / 2", t.text)),
-            };
-            match side {
-                WallSide::Inside => {
-                    let (inner, ic) =
-                        self.offset_rect(&faces, &corners, tv, false, text(false), false)?;
-                    outer = Some((faces, corners));
-                    faces = inner;
-                    corners = ic;
-                }
-                WallSide::Centre => {
-                    let lines: Vec<Value> =
-                        faces.iter().map(|f| s(self.faces[*f].pieces[0])).collect();
-                    self.exec(
-                        "set_construction",
-                        json!({ "ids": lines, "style": "centre_line" }),
-                    )?;
-                    let (inner, ic) =
-                        self.offset_rect(&faces, &corners, tv / 2.0, false, text(true), true)?;
-                    let (out, oc) =
-                        self.offset_rect(&faces, &corners, tv / 2.0, true, text(true), true)?;
-                    outer = Some((out, oc));
-                    faces = inner;
-                    corners = ic;
-                }
-                _ => {
-                    let (out, oc) =
-                        self.offset_rect(&faces, &corners, tv, true, text(false), false)?;
-                    outer = Some((out, oc));
-                }
-            }
-            if let Some((of, _)) = &outer {
-                for i in 0..4 {
-                    self.pair(faces[i], of[i]);
-                }
+            let at = self.point(p)?;
+            if self.s.editor.is_build(at) {
+                self.notes.push(json!({ "line": ln, "note": format!(
+                    "{name} is placed at {p} but won't follow it: walls relate only to other walls"
+                ) }));
+            } else {
+                self.relations(
+                    ln,
+                    vec![json!({ "type": "coincident", "a": s(at), "b": s(corners[0]) })],
+                )?;
             }
         }
         if let Some((here, base, other_sw, side)) = beside {
@@ -1937,25 +1857,17 @@ impl<'s> Runner<'s> {
             } else {
                 "vertical"
             };
-            let mut gone = vec![s(self.faces[faces[here]].pieces[0])];
-            let mut on = vec![corners[here], corners[(here + 1) % 4]];
-            if let Some((of, oc)) = &outer {
-                gone.push(s(self.faces[of[here]].pieces[0]));
-                on.extend([oc[here], oc[(here + 1) % 4]]);
-            }
+            let gone = vec![s(self.faces[faces[here]].pieces[0])];
             self.exec("delete", json!({ "ids": gone }))?;
             let mut rels = vec![json!({ "type": align, "a": s(corners[0]), "b": s(other_sw) })];
             rels.extend(
-                on.iter()
+                [corners[here], corners[(here + 1) % 4]]
+                    .iter()
                     .map(|p| json!({ "type": "on_curve", "point": s(*p), "curve": s(base_line) })),
             );
             self.relations(ln, rels)?;
-            // That side is now the other room's face, and its partner the other room's inside.
-            let partner = self.faces[base].partner;
+            // That side is now the other room's.
             faces[here] = base;
-            if let (Some((of, _)), Some(p)) = (&mut outer, partner) {
-                of[here] = p;
-            }
         } else if fixed {
             self.fix(ln, corners[0])?;
         }
@@ -1966,335 +1878,10 @@ impl<'s> Runner<'s> {
             Obj::Rect {
                 faces,
                 corners,
-                outer,
+                outer: None,
+                ring: None,
             },
         );
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn wall(
-        &mut self,
-        ln: usize,
-        name: &str,
-        from: &Pos,
-        to: &Pos,
-        thick: &Expr,
-        side: WallSide,
-        length: Option<&Expr>,
-        fixed: bool,
-    ) -> R<()> {
-        let tv = self.len(thick)?;
-        // Not joined to other geometry by its coordinates: the offset would follow it.
-        let v = self.exec(
-            "add_geometry",
-            json!({ "items": [{ "type": "line", "from": self.pos_arg(from)?, "to": self.pos_arg(to)? }], "join": false }),
-        )?;
-        let c = &v["created"][0];
-        let (line, a, b) = (eid(&c["id"])?, eid(&c["a"])?, eid(&c["b"])?);
-        let (pa, pb) = (self.at(a), self.at(b));
-        let dir = (pb - pa).normalize_or_zero();
-        let left = dir.perp();
-        let mid = (pa + pb) / 2.0;
-        let span = pa.distance(pb).max(tv) + tv;
-        let text = |half: bool| match (thick.plain(), half) {
-            (Some(_), _) => None,
-            (None, false) => Some(thick.text.clone()),
-            (None, true) => Some(format!("({}) / 2", thick.text)),
-        };
-        // Offset `line` towards `towards`; the new face's ends, nearest a then b.
-        let offset = |r: &mut Self,
-                      d: f64,
-                      towards: DVec2,
-                      text: Option<String>,
-                      restyle: bool|
-         -> R<(EntityId, EntityId, EntityId)> {
-            let before = r.constraint_ids();
-            let v = r.exec(
-                "offset",
-                json!({ "id": s(line), "distance": d, "side": xy(towards), "plain": true }),
-            )?;
-            let made = ids(&v["created"])?;
-            let [f] = made.as_slice() else {
-                return Err(format!(
-                    "offsetting the wall's line made {} curves, not 1 (is it joined to other lines?)",
-                    made.len()
-                ));
-            };
-            if restyle {
-                r.exec(
-                    "set_construction",
-                    json!({ "ids": [s(*f)], "style": "solid" }),
-                )?;
-            }
-            r.link_offsets(&before, text)?;
-            let (x, y) = r.ends(*f)?;
-            Ok(if r.at(x).distance(pa) <= r.at(y).distance(pa) {
-                (*f, x, y)
-            } else {
-                (*f, y, x)
-            })
-        };
-        let (faces, axis, caps);
-        if side == WallSide::Centre {
-            self.exec(
-                "set_construction",
-                json!({ "ids": [s(line)], "style": "centre_line" }),
-            )?;
-            let (lf, ls, le) = offset(self, tv / 2.0, mid + left * span, text(true), true)?;
-            let (rf, rs, re) = offset(self, tv / 2.0, mid - left * span, text(true), true)?;
-            let v = self.exec(
-                "add_geometry",
-                json!({ "items": [{ "type": "line", "from": s(ls), "to": s(rs) }, { "type": "line", "from": s(le), "to": s(re) }], "auto_relations": false }),
-            )?;
-            let (c1, c2) = (eid(&v["created"][0]["id"])?, eid(&v["created"][1]["id"])?);
-            self.relations(
-                ln,
-                vec![
-                    json!({ "type": "perpendicular", "a": s(c1), "b": s(line) }),
-                    json!({ "type": "on_curve", "point": s(a), "curve": s(c1) }),
-                    json!({ "type": "perpendicular", "a": s(c2), "b": s(line) }),
-                    json!({ "type": "on_curve", "point": s(b), "curve": s(c2) }),
-                ],
-            )?;
-            let fl = self.face(lf, ls, le);
-            let fr = self.face(rf, rs, re);
-            faces = [fl, fr];
-            axis = Some(line);
-            caps = [c1, c2];
-        } else {
-            // The line drawn is one face; the wall lies to its left or right.
-            let towards = if side == WallSide::Left {
-                mid + left * span
-            } else {
-                mid - left * span
-            };
-            let (of, os, oe) = offset(self, tv, towards, text(false), false)?;
-            let v = self.exec(
-                "add_geometry",
-                json!({ "items": [{ "type": "line", "from": s(a), "to": s(os) }, { "type": "line", "from": s(b), "to": s(oe) }], "auto_relations": false }),
-            )?;
-            let (c1, c2) = (eid(&v["created"][0]["id"])?, eid(&v["created"][1]["id"])?);
-            self.relations(
-                ln,
-                vec![
-                    json!({ "type": "perpendicular", "a": s(c1), "b": s(line) }),
-                    json!({ "type": "perpendicular", "a": s(c2), "b": s(line) }),
-                ],
-            )?;
-            let drawn = self.face(line, a, b);
-            let other = self.face(of, os, oe);
-            faces = if side == WallSide::Left {
-                [other, drawn]
-            } else {
-                [drawn, other]
-            };
-            axis = None;
-            caps = [c1, c2];
-        }
-        self.pair(faces[0], faces[1]);
-        if let Some(l) = length {
-            self.dims(vec![
-                json!({ "type": "distance", "a": s(a), "b": s(b), "value": self.val(l) }),
-            ])?;
-        }
-        if fixed {
-            self.fix(ln, a)?;
-        }
-        self.define(name, ln, Obj::Wall { faces, axis, caps });
-        Ok(())
-    }
-
-    /// Cut the stretch of face `f` between `p1` and `p2` (which are on it, `p1` nearer its
-    /// start) out of it; returns the new ends at `p1` and `p2`.
-    fn cut(&mut self, ln: usize, f: usize, p1: DVec2, p2: DVec2) -> R<(EntityId, EntityId)> {
-        let within = |r: &Self, id: EntityId, p: DVec2| -> bool {
-            let Ok((a, b)) = r.ends(id) else { return false };
-            let (pa, pb) = (r.at(a), r.at(b));
-            let d = pb - pa;
-            let t = (p - pa).dot(d) / d.length_squared().max(1e-12);
-            let margin = 1e-6 * d.length().max(1.0);
-            t * d.length() > margin && (1.0 - t) * d.length() > margin
-        };
-        let pieces = self.faces[f].pieces.clone();
-        let Some(k) = pieces.iter().position(|id| within(self, *id, p1)) else {
-            return Err(
-                "the opening runs past the end of the wall, or into another opening".into(),
-            );
-        };
-        let piece = pieces[k];
-        if !within(self, piece, p2) {
-            return Err(
-                "the opening runs past the end of the wall, or into another opening".into(),
-            );
-        }
-        let (a, _) = self.ends(piece)?;
-        let pa = self.at(a);
-        let (n1, n2) = if pa.distance(p1) <= pa.distance(p2) {
-            (p1, p2)
-        } else {
-            (p2, p1)
-        };
-        let v = self.exec(
-            "trim_extend_split",
-            json!({ "id": s(piece), "at": xy(n1), "mode": "split" }),
-        )?;
-        let rest = eid(&v["pieces"][1])?;
-        let v = self.exec(
-            "trim_extend_split",
-            json!({ "id": s(rest), "at": xy(n2), "mode": "split" }),
-        )?;
-        let after = eid(&v["pieces"][1])?;
-        let (m1, m2) = self.ends(rest)?;
-        self.exec("delete", json!({ "ids": [s(rest)] }))?;
-        self.relations(
-            ln,
-            vec![json!({ "type": "collinear", "a": s(piece), "b": s(after) })],
-        )?;
-        self.faces[f].pieces.insert(k + 1, after);
-        Ok(if n1 == p1 { (m1, m2) } else { (m2, m1) })
-    }
-
-    fn opening(
-        &mut self,
-        ln: usize,
-        name: &str,
-        width: &Expr,
-        host: &Path,
-        along: &Along,
-    ) -> R<()> {
-        let f = match self.resolve(host)? {
-            Target::Face(f) => f,
-            t => {
-                return Err(format!(
-                    "{host} is {}; an opening goes in a wall's face, like bed.south or w1.left",
-                    Self::kind_words(&t)
-                ));
-            }
-        };
-        let Some(g) = self.faces[f].partner else {
-            return Err(format!(
-                "{host} has no wall behind it (give the room walls, or use a wall)"
-            ));
-        };
-        let (p0, p1) = (self.at(self.faces[f].start), self.at(self.faces[f].end));
-        let length = p0.distance(p1);
-        let u = (p1 - p0).normalize_or_zero();
-        let w = self.len(width)?;
-        // Smaller than any real door or window: most likely a unit slip.
-        if w < 300.0 {
-            let units = self.s.editor.doc.units();
-            let mut warning = format!("{name} is only {} wide", units.format_length(w));
-            if width.plain().is_some() {
-                warning.push_str(&format!(
-                    "; a plain number is in the drawing's unit ({}), so for inches write {}\" and for feet {}'",
-                    self.unit().symbol(),
-                    width.text,
-                    width.text
-                ));
-            }
-            self.warnings
-                .push(json!({ "line": ln, "warning": warning }));
-        }
-        let t1 = match along {
-            Along::Centred => (length - w) / 2.0,
-            Along::Offset(by, from) => {
-                let d = self.len(by)?;
-                let q = match self.resolve(from)? {
-                    Target::Point(p) => self.at(p),
-                    Target::Line(_, a, b) => {
-                        let (qa, qb) = (self.at(a), self.at(b));
-                        let Some(x) = drift_geom::intersect::line_line(p0, u, qa, qb - qa) else {
-                            return Err(format!(
-                                "{from} runs along {host}, so a distance from it says nothing about where the opening is"
-                            ));
-                        };
-                        x.at
-                    }
-                    t => {
-                        return Err(format!(
-                            "{from} is {}; measure from a point or a line",
-                            Self::kind_words(&t)
-                        ));
-                    }
-                };
-                let tq = (q - p0).dot(u);
-                if tq <= length / 2.0 {
-                    tq + d
-                } else {
-                    tq - d - w
-                }
-            }
-        };
-        if w <= 0.0 || t1 <= 0.0 || t1 + w >= length {
-            return Err(format!(
-                "a {} opening there doesn't fit: {host} is {} long",
-                self.s.editor.doc.units().format_length(w),
-                self.s.editor.doc.units().format_length(length)
-            ));
-        }
-        let (s1, s2) = (p0 + u * t1, p0 + u * (t1 + w));
-        let (gs, ge) = (self.at(self.faces[g].start), self.at(self.faces[g].end));
-        let (o1, o2) = (foot(s1, gs, ge), foot(s2, gs, ge));
-        let (i1, i2) = self.cut(ln, f, s1, s2)?;
-        let (x1, x2) = self.cut(ln, g, o1, o2)?;
-        let v = self.exec(
-            "add_geometry",
-            json!({ "items": [{ "type": "line", "from": s(i1), "to": s(x1) }, { "type": "line", "from": s(i2), "to": s(x2) }], "auto_relations": false }),
-        )?;
-        let (j1, j2) = (eid(&v["created"][0]["id"])?, eid(&v["created"][1]["id"])?);
-        let face_line = self.faces[f].pieces[0];
-        self.relations(
-            ln,
-            vec![
-                json!({ "type": "perpendicular", "a": s(j1), "b": s(face_line) }),
-                json!({ "type": "perpendicular", "a": s(j2), "b": s(face_line) }),
-            ],
-        )?;
-        self.dims(vec![
-            json!({ "type": "distance", "a": s(i1), "b": s(i2), "value": self.val(width) }),
-        ])?;
-        match along {
-            Along::Centred => {
-                // Equal construction lines from each end of the face to the far end of the
-                // nearer jamb: equal only when the gaps either side are, and (unlike lines
-                // along the face) not lying on top of it.
-                let (fs, fe) = (self.faces[f].start, self.faces[f].end);
-                let v = self.exec(
-                    "add_geometry",
-                    json!({ "items": [{ "type": "line", "from": s(fs), "to": s(x1) }, { "type": "line", "from": s(x2), "to": s(fe) }], "construction": true, "auto_relations": false }),
-                )?;
-                let (c1, c2) = (eid(&v["created"][0]["id"])?, eid(&v["created"][1]["id"])?);
-                self.relations(ln, vec![json!({ "type": "equal", "a": s(c1), "b": s(c2) })])?;
-            }
-            Along::Offset(by, from) => {
-                let near = |r: &Self, q: DVec2| {
-                    if r.at(i1).distance(q) <= r.at(i2).distance(q) {
-                        (i1, j1)
-                    } else {
-                        (i2, j2)
-                    }
-                };
-                let dim = match self.resolve(from)? {
-                    Target::Point(p) => {
-                        let (_, jamb) = near(self, self.at(p));
-                        json!({ "type": "distance", "a": s(p), "b": s(jamb), "value": self.val(by) })
-                    }
-                    Target::Line(l, a, _) => {
-                        let (pt, _) = near(self, self.at(a));
-                        json!({ "type": "distance", "a": s(pt), "b": s(l), "value": self.val(by) })
-                    }
-                    t => {
-                        return Err(format!(
-                            "{from} is {}; measure from a point or a line",
-                            Self::kind_words(&t)
-                        ));
-                    }
-                };
-                self.dims(vec![dim])?;
-            }
-        }
-        self.define(name, ln, Obj::Opening([j1, j2]));
         Ok(())
     }
 
@@ -2577,7 +2164,14 @@ impl<'s> Runner<'s> {
             (DimKind::Auto, None) => match self.resolve(a)? {
                 Target::Curve(id, _) => json!({ "type": "radius", "curve": s(id) }),
                 Target::Line(..) | Target::Face(_) => {
-                    let (_, p, q) = self.line(a)?;
+                    let (_, mut p, mut q) = self.line(a)?;
+                    if let Some((ends, held)) = self.side_span(a) {
+                        [p, q] = if reference || dir.is_some() {
+                            ends
+                        } else {
+                            held
+                        };
+                    }
                     let t = match dir {
                         Some(Dir::Horizontal) => "horizontal",
                         Some(Dir::Vertical) => "vertical",
@@ -2597,7 +2191,7 @@ impl<'s> Runner<'s> {
                     match r.resolve(p)? {
                         Target::Point(id) => Ok((id, false)),
                         Target::Line(id, ..) => Ok((id, true)),
-                        Target::Face(f) => Ok((r.faces[f].pieces[0], true)),
+                        Target::Face(f) => Ok((r.face_now(f).pieces[0], true)),
                         Target::Curve(_, c) => Ok((c, false)),
                         t => Err(format!(
                             "{p} is {}; measure between points or lines",
@@ -2610,7 +2204,8 @@ impl<'s> Runner<'s> {
                 match dir {
                     Some(Dir::Horizontal) => json!({ "type": "horizontal", "a": s(x), "b": s(y) }),
                     Some(Dir::Vertical) => json!({ "type": "vertical", "a": s(x), "b": s(y) }),
-                    None if xl && yl => {
+                    // (A wall's face by itself: its corners only follow its joins.)
+                    None if xl && yl && !(self.s.editor.is_made(x) || self.s.editor.is_made(y)) => {
                         let (p, _) = self.ends(x)?;
                         json!({ "type": "point_line", "point": s(p), "line": s(y) })
                     }
@@ -2635,14 +2230,25 @@ impl<'s> Runner<'s> {
     /// Where a label goes: the middle of a room or rectangle, a circle's centre.
     fn centre_of(&self, of: &Path) -> R<DVec2> {
         Ok(match self.resolve(of)? {
-            Target::Area(corners) => {
-                let pts: Vec<DVec2> = corners.iter().map(|c| self.at(*c)).collect();
-                pts.iter().copied().sum::<DVec2>() / pts.len() as f64
-            }
+            Target::Area(pts) => pts.iter().copied().sum::<DVec2>() / pts.len() as f64,
             Target::Curve(_, c) | Target::Point(c) => self.at(c),
             Target::Line(_, a, b) => (self.at(a) + self.at(b)) / 2.0,
-            Target::Face(f) => (self.at(self.faces[f].start) + self.at(self.faces[f].end)) / 2.0,
-            Target::Band(_) | Target::Group(_) => {
+            Target::Face(f) => {
+                let face = self.face_now(f);
+                (self.at(face.start) + self.at(face.end)) / 2.0
+            }
+            Target::Band(walls) => {
+                let doc = self.doc();
+                let ed = &self.s.editor;
+                walls
+                    .iter()
+                    .flat_map(|w| ed.wall_curves(*w))
+                    .filter_map(|id| doc.shape(id).map(|sh| sh.bounds()))
+                    .reduce(drift_core::Bounds::union)
+                    .ok_or_else(|| format!("{of} has nothing to measure"))?
+                    .center()
+            }
+            Target::Group(_) => {
                 let doc = self.doc();
                 self.curves(of)?
                     .into_iter()
@@ -2654,33 +2260,15 @@ impl<'s> Runner<'s> {
         })
     }
 
-    /// Fill or hatch an area, or every stretch of a set of walls.
-    fn fill_at(&mut self, of: &Path, base: Value) -> R<()> {
-        let points: Vec<DVec2> = match self.resolve(of)? {
-            Target::Band(faces) => {
-                let mut pts = Vec::new();
-                for f in faces {
-                    let Some(g) = self.faces[f].partner else {
-                        continue;
-                    };
-                    let (gs, ge) = (self.at(self.faces[g].start), self.at(self.faces[g].end));
-                    for piece in self.faces[f].pieces.clone() {
-                        let (a, b) = self.ends(piece)?;
-                        let m = (self.at(a) + self.at(b)) / 2.0;
-                        pts.push((m + foot(m, gs, ge)) / 2.0);
-                    }
-                }
-                pts
-            }
-            _ => vec![self.centre_of(of)?],
-        };
-        let mut done = BTreeSet::new();
-        for p in points {
-            let mut args = base.clone();
-            args["at"] = xy(p);
-            let v = self.exec("add_fill", args)?;
-            done.insert(v["id"].as_str().unwrap_or_default().to_owned());
+    /// Fill or hatch an area, or set the fill walls are drawn with.
+    fn fill_at(&mut self, of: &Path, mut base: Value) -> R<()> {
+        if let Target::Band(walls) = self.resolve(of)? {
+            let ids: Vec<Value> = walls.iter().map(|w| json!(w.to_string())).collect();
+            self.exec("set_walls", json!({ "ids": ids, "fill": base }))?;
+            return Ok(());
         }
+        base["at"] = xy(self.centre_of(of)?);
+        self.exec("add_fill", base)?;
         Ok(())
     }
 
@@ -2697,16 +2285,6 @@ impl<'s> Runner<'s> {
         let mut names: Vec<(&String, &Obj)> = self.objs.iter().collect();
         names.sort_by_key(|(n, _)| self.lines_of.get(*n).copied().unwrap_or(0));
         for (name, obj) in names {
-            let face = |put: &mut dyn FnMut(String, EntityId), key: &str, f: usize| {
-                let face = &self.faces[f];
-                if face.pieces.len() == 1 {
-                    put(key.to_owned(), face.pieces[0]);
-                } else {
-                    for (k, p) in face.pieces.iter().enumerate() {
-                        put(format!("{key}[{}]", k + 1), *p);
-                    }
-                }
-            };
             match obj {
                 Obj::Point(p) => put(name.clone(), *p),
                 Obj::Line(id, a, b) => {
@@ -2719,39 +2297,12 @@ impl<'s> Runner<'s> {
                         put(format!("{name}[{}]", k + 1), *l);
                     }
                 }
-                Obj::Rect {
-                    faces,
-                    corners,
-                    outer,
-                    ..
-                } => {
-                    for (i, side) in ["south", "east", "north", "west"].iter().enumerate() {
-                        face(&mut put, &format!("{name}.{side}"), faces[i]);
+                Obj::Rect { .. } | Obj::Wall { .. } => self.put_walls(name, obj, &mut put),
+                Obj::Opening(o) => {
+                    if let Ok(j) = self.jambs(*o) {
+                        put(format!("{name}.start"), j[0]);
+                        put(format!("{name}.end"), j[1]);
                     }
-                    for (i, c) in ["sw", "se", "ne", "nw"].iter().enumerate() {
-                        put(format!("{name}.{c}"), corners[i]);
-                    }
-                    if let Some((of, oc)) = outer {
-                        for (i, side) in ["south", "east", "north", "west"].iter().enumerate() {
-                            face(&mut put, &format!("{name}.outer.{side}"), of[i]);
-                        }
-                        for (i, c) in ["sw", "se", "ne", "nw"].iter().enumerate() {
-                            put(format!("{name}.outer.{c}"), oc[i]);
-                        }
-                    }
-                }
-                Obj::Wall { faces, axis, caps } => {
-                    face(&mut put, &format!("{name}.left"), faces[0]);
-                    face(&mut put, &format!("{name}.right"), faces[1]);
-                    put(format!("{name}.start"), caps[0]);
-                    put(format!("{name}.end"), caps[1]);
-                    if let Some(a) = axis {
-                        put(format!("{name}.axis"), *a);
-                    }
-                }
-                Obj::Opening(j) => {
-                    put(format!("{name}.start"), j[0]);
-                    put(format!("{name}.end"), j[1]);
                 }
                 Obj::Grid(axes) => {
                     for (l, id) in axes {
@@ -2805,6 +2356,21 @@ impl<'s> Runner<'s> {
                 Obj::Copy(id) => {
                     out.insert(name.clone(), json!(id));
                 }
+                Obj::Rect { ring: Some(_), .. } => {
+                    let walls: Vec<String> =
+                        self.walls_of(obj).iter().map(|w| w.to_string()).collect();
+                    let walls = match walls.as_slice() {
+                        [one] => json!(one),
+                        _ => json!(walls),
+                    };
+                    out.insert(format!("{name}.walls"), walls);
+                }
+                Obj::Wall { wall, .. } => {
+                    out.insert(name.clone(), json!(wall.to_string()));
+                }
+                Obj::Opening(o) => {
+                    out.insert(name.clone(), json!(o.to_string()));
+                }
                 _ => {}
             }
         }
@@ -2816,8 +2382,8 @@ impl<'s> Runner<'s> {
         self.rooms
             .iter()
             .filter_map(|name| match self.objs.get(name) {
-                Some(Obj::Rect { corners, .. }) => {
-                    let pts: Vec<DVec2> = corners.iter().map(|c| self.at(*c)).collect();
+                Some(obj @ Obj::Rect { .. }) => {
+                    let pts = self.inside_of(obj);
                     let area = drift_core::polygon::area(&pts).abs();
                     Some(json!({ "room": name, "area_m2": crate::agent::args::num(area / 1e6) }))
                 }

@@ -39,16 +39,18 @@ Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver 
   [construction] circle c r 225 at 0,0 [fixed]    (or `d 450`)
   [construction] arc a centre 0,0 from 1000,0 to 0,1000
   room bed W x D at 0,0 [walls 200 [outside|inside|centre]] [fixed]   inside size W x D
-  room bath 2400 x D right of bed walls 200    (left of / above / below: shares the wall between them)
-  wall w1 from 0,0 to 8 m,0 thick 200 [centre|left|right] [length 8 m] [fixed]
-  door d1 900 in bed.south [centred | offset 600 from bed.sw]    (window, opening: the same)
+  room bath 2400 x D right of bed walls 200    (left of / above / below: shares every wall it lies against; `above bed` is north of it)
+  wall w1 from 0,0 to 8 m,0 thick 200 [centre|left|right] [length 8 m] [fixed]    (an end on another wall joins it: `from w1.end`)
+  door d1 900 in bed.south [centred | offset 600 from bed.sw] [hinge left|right] [swing in|out]    (900 is the door itself; its cut is wider by the frame. \
+Swings into the room named and hinges by the nearer corner unless told; left and right are as seen from that room, facing the wall. A wide one is a double door)
+  window w1 1200 in bed.north [centred | offset …]   |   opening o1 2 m in bed.east [centred | offset …]    (an opening is a plain cut)
   grid cols A..E every 6 m length 30 m [at 0,0] [fixed]    (rows 1..4; `spacing 6 m, 7.5 m` for uneven)
   array cols of col 5 x 6 m [, 4 x 7.2 m] [up]   |   array a of x 4 by 1000,500   |   array ring of x 8 around 0,0 [angle 180]
   parallel a b | perpendicular a b | equal a b [c…] | collinear a b | tangent a b | concentric a b | coincident p q
   horizontal l (or p q) | vertical l | symmetric p q about axis | midpoint p of l | on p curve | fix p [at 0,0]
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim x ref
   label bed \"Bedroom 1\" [height 250]   |   text \"N\" at 0,12 m [height 250] [align centre] [angle 90]
-  hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]
+  hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
   block chair of seat, back [base seat.start]    (Make block: the shapes become block `chair` and a copy, `chair.copy`, takes their place; the shapes' names are gone. Shapes with relations or dims among them make a parametric block: it keeps them and the variables their dims use, so `let W = 600 mm` then `dim top.south = W` before `block` makes W a value each copy can have its own of)
@@ -59,11 +61,13 @@ Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver 
   save chair to \"chair.drift\" [type \"Wide\"]    (a block, by name or id b1, to a file of its own: .drift keeps all of it, .dwg and .dxf its shape; written once every line has succeeded)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
 Parts: line .start .end; rect/room .south .east .north .west (.bottom .right .top .left), .sw .se .ne .nw, .width .depth, .inside; \
-room with walls also .outer.<side or corner>, .walls; wall .left .right .start .end (.axis when centred); door .start .end (jambs); \
+room with walls also .outer.<side or corner>, .walls; wall .left .right (faces) .start .end (points) (.axis when centred); door .start .end (jambs); \
 grid .A .3; circle .center; arc .center .start .end; array [1] … [n] (then .center); polyline [k] .start .end; \
 block .copy; an exploded copy [1] … [n]. \
-After an opening, a face is in pieces: bed.south[2]. y is up: north is +y.
-The result lists every name's id, each line's reading, the unit plain numbers were read in (`plain_numbers_in`), skipped relations, warnings (such as a door only millimetres wide), room areas and the sketch's degrees of freedom. \
+After an opening, or where another wall meets it, a face is in pieces: bed.south[2]. y is up: north is +y.
+Walls and openings are Drift's own, with joins, fills and symbols. They relate only to other walls: one placed from a grid line, a point or a line \
+goes there but doesn't follow it (the result's `notes` say so), and a relation or driving dimension between a wall and other geometry fails (`dim … ref` measures).
+The result lists every name's id, each line's reading, the unit plain numbers were read in (`plain_numbers_in`), skipped relations, warnings (such as a door only millimetres wide), notes (what is placed but not held), room areas and the sketch's degrees of freedom. \
 Errors give the line, what it was read as, and change nothing.";
 
 /// The tool's arguments.
@@ -131,6 +135,9 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             }
             if !r.warnings.is_empty() {
                 v["warnings"] = json!(r.warnings);
+            }
+            if !r.notes.is_empty() {
+                v["notes"] = json!(r.notes);
             }
             if explain {
                 v["calls"] = json!(r.calls);

@@ -13,7 +13,18 @@ window w1 6' in living.south centred
 window w2 4' in bed.south centred
 window w3 4' in bed.east centred
 window w4 2' in bath.north centred
-label living "LIVING" height 8"
-label bed "BEDROOM" height 8"
+text "LIVING" at 8',11' height 8" align centre
+text "BEDROOM" at 23' 6",8' height 8" align centre
 label hall "HALL" height 8"
 label bath "BATH" height 8"
+
+# Furnished from the library.
+place queen "Bed Queen" against bed.south centred
+place n1 "Nightstand" left of queen
+place n2 "Nightstand" right of queen
+place dresser1 "Dresser 60" against bed.north offset 12" from bed.ne
+place sofa1 "Sofa 84" against living.west centred
+place coffee "Coffee table" at 5' 6",7' angle 90
+place dine "Dining table 4 seats 42 x 42" at 11' 6",5'
+place wc "Toilet" against bath.east offset 6" from bath.ne
+place basin "Vanity 24" against bath.south offset 6" from bath.se

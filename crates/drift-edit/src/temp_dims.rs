@@ -848,8 +848,8 @@ impl Editor {
 
     /// Make a temporary dimension a real one, its label `offset` from its anchor. If it would
     /// over-define the sketch it's added as driven (a reference); the flag says so. (A wall's
-    /// thickness becomes its thickness dimension, which is no constraint; an opening's only
-    /// measures.)
+    /// thickness becomes its thickness dimension, which is no constraint; an opening's holds
+    /// the opening where it can, see [`crate::opening_dims`].)
     pub fn make_temp_dim_permanent(
         &mut self,
         t: &TempDim,
@@ -860,10 +860,18 @@ impl Editor {
             _ => self.kept(t),
         };
         let c = c.ok_or("there is nothing in the drawing there to dimension")?;
-        if t.on_opening().is_some() {
+        // A piece of wall between openings only measures.
+        if t.on_opening().is_some() && t.face.is_some() {
             return self
                 .add_driven_dimension(c, offset)
                 .map(|id| (Some(id), true))
+                .map_err(|e| e.to_string());
+        }
+        // A picked opening's: it holds the opening where it can, else it only measures (#777).
+        if t.on_opening().is_some() {
+            return self
+                .add_dimension(c, offset)
+                .map(|id| (Some(id), self.doc.is_driven(id)))
                 .map_err(|e| e.to_string());
         }
         if let TempMove::Thickness { wall, seg } = t.moves {

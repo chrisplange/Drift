@@ -196,6 +196,17 @@ pub fn free_spans(doc: &Document, w: WallId, seg: u16, but: Option<OpeningId>) -
     spans(doc, w, seg, |o| but == Some(o))
 }
 
+/// [`free_spans`], the cuts of every opening `but` says counting as free (an opening and
+/// those that move with it).
+pub fn free_spans_but(
+    doc: &Document,
+    w: WallId,
+    seg: u16,
+    but: &dyn Fn(OpeningId) -> bool,
+) -> Vec<(f64, f64)> {
+    spans(doc, w, seg, but)
+}
+
 /// Where along segment `seg` of wall `w` its stretches run between corners, every opening's
 /// cut counting as wall: what an opening's offset is measured in.
 pub fn corner_spans(doc: &Document, w: WallId, seg: u16) -> Vec<(f64, f64)> {

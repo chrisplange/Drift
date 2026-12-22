@@ -374,6 +374,8 @@ struct Drawing {
     /// What the Inspector shows for the picks that depends only on them and the drawing's
     /// make-up, kept while neither changes.
     pick_memo: app::panels::PickMemo,
+    /// Whether what is picked can be combined, as last found.
+    combine_memo: app::combine_ui::CombineMemo,
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
     /// A layer row being dragged to a new place in the order.

@@ -735,6 +735,18 @@ impl DriftApp {
                 }
                 continue;
             }
+            // So is combining closed shapes.
+            let combine = app::combine_ui::MENU;
+            if combine.contains(&spec.command) {
+                if spec.command == combine[0] {
+                    ui.menu_button("Combine", |ui| {
+                        for c in combine {
+                            self.command_item(ui, c);
+                        }
+                    });
+                }
+                continue;
+            }
             self.command_item(ui, spec.command);
         }
     }

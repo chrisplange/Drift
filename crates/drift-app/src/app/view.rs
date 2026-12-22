@@ -2733,13 +2733,15 @@ impl DriftApp {
                 }
             }
         }
-        if let Some((c, offset)) = self
+        let pending = self
             .tool
-            .pending_dimension(&self.drawing.editor, self.drawing.view.pointer.as_ref())
-            && let Some(dim) =
+            .pending_dimensions(&self.drawing.editor, self.drawing.view.pointer.as_ref());
+        for (c, offset) in pending {
+            if let Some(dim) =
                 space.layout_dimension(painter, &self.drawing.editor.doc, None, &c, Some(offset))
-        {
-            space.paint_dimension(painter, &dim, AnnotationState::Preview, &colors);
+            {
+                space.paint_dimension(painter, &dim, AnnotationState::Preview, &colors);
+            }
         }
         // Relation badges are quiet at rest, and at full strength on the picked geometry or
         // under the pointer, so they don't crowd the drawing.

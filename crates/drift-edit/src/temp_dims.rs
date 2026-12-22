@@ -9,11 +9,14 @@
 //! between centrelines, as Preferences has it and as an end is clicked ([`TempEnd`]); what
 //! moves is a centreline either way.
 //!
+//! Where openings split the segment, the piece of its face clicked shows its length too
+//! ([`Piece`]).
+//!
 //! With a door, window or opening picked alone they are its width and how far it is each way
 //! along its wall from the next opening, wall or end; typing one slides it along the wall.
 
 use drift_core::{
-    Constraint, ConstraintId, DVec2, Entity, EntityId, EntityKind, LineKind, OpeningId,
+    Constraint, ConstraintId, DVec2, Entity, EntityId, EntityKind, LineKind, OpeningId, Part,
     PropertyDim, PropertyRef, SegEnd, Shape, WallId,
 };
 use drift_geom::walls::Seg;
@@ -25,7 +28,11 @@ use crate::editor::{EditError, Editor};
 mod ends;
 #[cfg(test)]
 mod ends_tests;
+mod pieces;
+#[cfg(test)]
+mod pieces_tests;
 pub use ends::{OpeningEnds, TempDimPrefs, TempEnd, TempLine, WallEnds};
+pub use pieces::Piece;
 
 /// How far along its segment a wall's thickness shows (a fraction of its length): off the
 /// middle, where the other dimensions are.
@@ -40,6 +47,8 @@ pub struct TempSubject {
     pub seg: Option<(WallId, u16)>,
     /// The picked opening they are about (`curve` is the centreline it is on).
     pub opening: Option<OpeningId>,
+    /// The piece of the wall segment's face clicked, where openings split it.
+    pub piece: Option<Piece>,
 }
 
 impl From<EntityId> for TempSubject {
@@ -48,6 +57,7 @@ impl From<EntityId> for TempSubject {
             curve,
             seg: None,
             opening: None,
+            piece: None,
         }
     }
 }
@@ -85,6 +95,9 @@ pub struct TempDim {
     /// What the picked geometry's end, and the far one, measure to.
     pub own: TempEnd,
     pub far: TempEnd,
+    /// The face of its wall it runs along, for a piece of it between openings (an opening's
+    /// own run along the face it doesn't swing to).
+    pub face: Option<Part>,
 }
 
 impl TempDim {
@@ -148,6 +161,7 @@ impl Editor {
                 curve: self.seg_curve(o.wall, o.seg)?,
                 seg: None,
                 opening: Some(opening),
+                piece: None,
             });
         }
         if let Some((wall, seg)) = self.picked_seg() {
@@ -159,6 +173,7 @@ impl Editor {
                     curve,
                     seg: Some((wall, seg)),
                     opening: None,
+                    piece: self.picked_piece(),
                 });
         }
         let mut picked = self.selection.iter();
@@ -179,6 +194,7 @@ impl Editor {
             curve,
             seg,
             opening: None,
+            piece: None,
         })
     }
 
@@ -197,6 +213,7 @@ impl Editor {
             curve: id,
             seg,
             opening,
+            piece,
         }) = self.temp_dims_subject()
         else {
             return Vec::new();
@@ -227,6 +244,7 @@ impl Editor {
                         reference: None,
                         own: end,
                         far: end,
+                        face: None,
                         seg: match self.build_at(id) {
                             Some(BuildHit::Wall { wall, seg, .. }) => Some((wall, seg)),
                             _ => None,
@@ -260,6 +278,7 @@ impl Editor {
                 seg: None,
                 own: TempEnd::Itself,
                 far: TempEnd::Itself,
+                face: None,
             }),
             Some(EntityKind::Arc { .. }) => out.push(TempDim {
                 constraint: Constraint::Radius {
@@ -274,6 +293,7 @@ impl Editor {
                 seg: None,
                 own: TempEnd::Itself,
                 far: TempEnd::Itself,
+                face: None,
             }),
             _ => {}
         }
@@ -288,8 +308,10 @@ impl Editor {
                 seg: Some((wall, seg)),
                 own: TempEnd::Itself,
                 far: TempEnd::Itself,
+                face: None,
             });
         }
+        out.extend(piece.and_then(|p| self.piece_dim(p)));
         out
     }
 
@@ -512,6 +534,7 @@ impl Editor {
             seg: None,
             own: TempEnd::Itself,
             far: TempEnd::Itself,
+            face: None,
         })
     }
 
@@ -825,8 +848,8 @@ impl Editor {
 
     /// Make a temporary dimension a real one, its label `offset` from its anchor. If it would
     /// over-define the sketch it's added as driven (a reference); the flag says so. (A wall's
-    /// thickness becomes its thickness dimension, which is no constraint; an opening's only
-    /// measures.)
+    /// thickness becomes its thickness dimension, which is no constraint; an opening's holds
+    /// the opening where it can, see [`crate::opening_dims`].)
     pub fn make_temp_dim_permanent(
         &mut self,
         t: &TempDim,
@@ -837,10 +860,18 @@ impl Editor {
             _ => self.kept(t),
         };
         let c = c.ok_or("there is nothing in the drawing there to dimension")?;
-        if t.on_opening().is_some() {
+        // A piece of wall between openings only measures.
+        if t.on_opening().is_some() && t.face.is_some() {
             return self
                 .add_driven_dimension(c, offset)
                 .map(|id| (Some(id), true))
+                .map_err(|e| e.to_string());
+        }
+        // A picked opening's: it holds the opening where it can, else it only measures (#777).
+        if t.on_opening().is_some() {
+            return self
+                .add_dimension(c, offset)
+                .map(|id| (Some(id), self.doc.is_driven(id)))
                 .map_err(|e| e.to_string());
         }
         if let TempMove::Thickness { wall, seg } = t.moves {
@@ -899,7 +930,10 @@ pub fn label_spot(ed: &Editor, t: &TempDim, out: f64) -> Option<DVec2> {
             // On the side away from a neighbour, if one is close; beyond a wall's face.
             let wall = t.seg.and_then(|(w, _)| ed.doc.wall(w));
             let face = wall.map_or(0.0, |w| w.offsets().0.abs().max(w.offsets().1.abs()));
-            Some((pa + pb) * 0.5 + n * (face + out))
+            // (Past the row its pieces between openings show in.)
+            let split = t.seg.is_some_and(|(w, seg)| ed.has_openings(w, seg));
+            let rows = if split { 2.0 } else { 1.0 };
+            Some((pa + pb) * 0.5 + n * (face + out * rows))
         }
         Constraint::PointLineDistance { point, line, .. } => {
             let q = ed.doc.ref_point(point)?;

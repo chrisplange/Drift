@@ -188,7 +188,7 @@ fn an_openings_far_end_goes_to_other_geometry() {
 }
 
 #[test]
-fn an_opening_measured_from_a_jamb_can_be_kept_and_only_measures() {
+fn an_opening_measured_from_a_jamb_can_be_kept_and_holds_it() {
     let (mut ed, w) = room();
     let o = ed.place_opening(w, 0, 1000.0).unwrap();
     pick_opening(&mut ed, o);
@@ -204,10 +204,11 @@ fn an_opening_measured_from_a_jamb_can_be_kept_and_only_measures() {
     ed.cycle_temp_end(&mut dims, 1, true);
     ed.cycle_temp_end(&mut dims, 1, true);
     assert_eq!(keeps(&ed, &dims), [true; 3]);
-    for t in &dims {
+    // Its width and one distance hold it (#777); the other way's then only measures.
+    for (t, measures) in dims.iter().zip([false, false, true]) {
         let was = t.value(&ed).unwrap();
         let (id, driven) = ed.keep_temp_dim(t, 200.0).unwrap();
-        assert!(driven);
+        assert_eq!(driven, measures);
         let kept = *ed.doc.constraint(id.unwrap()).unwrap();
         let now = drift_solver::measure(&ed.doc, &kept).unwrap();
         assert!((now - was).abs() < 1e-6, "{now}, not {was}");

@@ -79,12 +79,63 @@ The **Inspector** shows the same and more:
 
 **Delete** removes the opening and the wall closes up behind it.
 
+### Hold it with a dimension
+
+A dimension from one of an opening's jambs holds the opening at that distance. Make one with
+the lock beside a temporary dimension (step it to a jamb first), or with the **Dimension**
+tool: click a jamb's corner, then
+
+- the face of a wall that crosses or meets this one,
+- the end of the wall or a corner of its face, or
+- a jamb of another opening.
+
+Type a value into it, with units or a variable as in any dimension, and the opening slides to
+suit. It then keeps that distance: stretch the wall, move the wall it is measured from or
+make that wall thicker, and the opening goes with it. Between two openings, the dimension
+holds the one you picked first, and it follows the other; openings held one from the next
+move together.
+
+A dimension across an opening's two jambs holds its **width**. Typing into it resizes the cut
+(from the jamb another dimension holds, else about the middle), and the Inspector's **Width**
+shows the same value.
+
+What to expect:
+
+- One dimension holds where an opening is, and one its width. A second is added as a driven
+  dimension (in parentheses), and the status bar says which dimension already holds it.
+- An opening a dimension holds doesn't slide by a drag, the arrows, **Centre** or the
+  Inspector's **Offset**: change the dimension, or pick it and tick **Driven (reference)**.
+- A value the wall has no room for is refused, and nothing changes. If a later change leaves no
+  room (the wall it is measured from moved too far), the opening stays where it is and the
+  dimension becomes a driven one, with a notice.
+- Dimensions only hold openings in straight walls, and only measure to walls and openings,
+  never to sketch lines. From an opening's middle there is nothing to dimension.
+
 ![A door picked: the arrows to flip it, and its Offset, Width, Height, Leaf and Opens in the Inspector](../images/opening.png)
+
+## Dimension a wall with openings
+
+One row, corner to jamb to jamb to corner:
+
+1. Press D and choose **Along wall** in the top bar. Tick **Overall** to add the whole length
+   outside the row.
+2. Click the wall.
+3. Move to the side you want to measure and click where the row goes.
+
+The row runs along the face on that side: inside a room it stops at the inner corners, outside
+at the outer ones. A wall that meets that face splits the row too. It's one undo step, and the
+row stays picked, so dragging one of its lines moves them all. On a sheet it works the same,
+through the view you click in.
+
+These dimensions only measure: they follow the wall and its openings, and don't move them. To
+move an opening, pick it or the piece of wall beside it and type into its
+[temporary dimensions](05-temporary-dimensions.md). Curved walls can't be dimensioned this way.
 
 ## When the wall changes
 
 - **Moved, stretched or re-thickened:** the opening keeps its place along the wall, measured
-  from the end of the segment it is nearer.
+  from the end of the segment it is nearer. One [held by a dimension](#hold-it-with-a-dimension)
+  keeps the dimension's distance instead.
 - **Split** (Inspector, **Split after**) or **joined**: each opening goes with the part of the
   wall it is in.
 - **Deleted:** its openings go too, and a notice says so. Undo brings them all back.

@@ -11311,6 +11311,7 @@ fn saved_preferences_read_back_unchanged() {
     // (And whether the rail shows names since the Studio rail: appended, off unless set.)
     // (And where floating panels last stood: none here.)
     // (And the snap pie's kinds since: every kind, its default.)
+    // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
     let written = h
@@ -11320,6 +11321,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         .replace("snapoff=0;", "")
+        .replace("tdcentre=0;tdjambs=0;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

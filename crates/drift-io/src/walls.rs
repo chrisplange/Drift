@@ -498,10 +498,13 @@ pub(crate) fn insert_walls(
             return Err(LoadError::NonFinite(r.id));
         }
         let centre = PathId(parse_prefixed(&r.centre, 'p')?);
-        let layer = parse_layer_id(&r.layer)?;
+        let mut layer = parse_layer_id(&r.layer)?;
         if doc.layer(layer).is_none() {
-            return Err(LoadError::Document(
-                drift_core::DocumentError::MissingLayer(layer),
+            // Older builds deleted a layer from under its walls. What the wall made went to
+            // the first layer then, and so does the wall.
+            layer = drift_core::LayerId::DEFAULT;
+            notes.push(format!(
+                "the layer of wall {id} (it is on the first layer now)"
             ));
         }
         let justify = match r.justify.as_str() {

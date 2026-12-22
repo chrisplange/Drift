@@ -23,6 +23,8 @@ mod block_files;
 mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.
 mod colour_picker;
+/// Combining closed shapes: Add, Subtract, Intersect and Divide (#754).
+mod combine;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
 /// Detail views called out on a sheet.

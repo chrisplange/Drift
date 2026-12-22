@@ -403,13 +403,13 @@ impl DriftApp {
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
         let from = from.unwrap_or_else(|| {
             let doc = &self.drawing.editor.doc;
+            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet);
             let b: Bounds = fitted
                 .items
                 .iter()
                 .filter_map(|a| {
                     let id = SheetAnnotationId(0);
-                    sheet_notes::layout_sheet_annotation(&painter, doc, &fitted.sheet, &map, id, a)?
-                        .text_rect()
+                    sheet_notes::layout_sheet_annotation(&painter, &on, &map, id, a)?.text_rect()
                 })
                 .map(|r| {
                     let at = map.to_world(r.center());
@@ -534,11 +534,11 @@ impl DriftApp {
         };
         let map = self.paper_map(rect);
         let colors = AnnotationColors::new(dark);
+        // (The sheet they are held over, whose place a note's `{sheet}` reads.)
+        let on = sheet_notes::SheetFields::at(&ed.doc, &fitted.sheet, grab.sheet);
         for a in &fitted.items {
             let id = SheetAnnotationId(0);
-            if let Some(l) =
-                sheet_notes::layout_sheet_annotation(painter, &ed.doc, &fitted.sheet, &map, id, a)
-            {
+            if let Some(l) = sheet_notes::layout_sheet_annotation(painter, &on, &map, id, a) {
                 l.paint(painter, AnnotationState::Preview, &colors);
             }
         }

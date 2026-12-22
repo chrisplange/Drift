@@ -662,8 +662,12 @@ fn centring_marks(sheet: &Sheet, b: Bounds, d: &mut Drawing) {
 
 // --- Title block templates (#445) -----------------------------------------------------------
 
-/// What field `token` reads on `sheet`, or `None` for a token Drift doesn't know.
-fn template_value(
+/// What field `token` (one of [`drift_core::title_template::TOKENS`]) reads on `sheet`, or
+/// `None` for a token Drift doesn't know: `f` is the sheet's fields with the project's behind
+/// them ([`Sheet::fields_with`]), `scale` what the title block's scale reads and `sheet_no`
+/// (this sheet, of how many). A title block template's texts are filled by it, and a sheet
+/// note's.
+pub fn sheet_token(
     token: &str,
     sheet: &Sheet,
     f: &TitleFields,
@@ -797,11 +801,8 @@ fn draw_template_block(
         return;
     };
     let f = &sheet.fields_with(project);
-    let fill = |text: &str| {
-        fill_tokens(text, |k| {
-            template_value(k, sheet, f, project, scale, sheet_no)
-        })
-    };
+    let fill =
+        |text: &str| fill_tokens(text, |k| sheet_token(k, sheet, f, project, scale, sheet_no));
     let o = tb.min;
     let width = tb.max.x - tb.min.x;
     blank(d, tb.min, tb.max);

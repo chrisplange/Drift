@@ -66,6 +66,7 @@ jobs:
       # macOS.
       DRIFT_REQUIRE_GPU: "1"
     steps:
+      # (A self-hosted Mac without `gh` runs them.)
       # A pull request that changes only Markdown files skips the tests. The steps are skipped
       # rather than the job, so the required `Test (<os>)` checks still report and pass.
       - name: Does this change need the tests
@@ -75,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           code=true
-          if [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ github.event_name }}" = pull_request ] && command -v gh >/dev/null; then
             files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only -R "${{ github.repository }}")
             if [ -n "$files" ] && ! echo "$files" | grep -qv '\.md$'; then
               code=false

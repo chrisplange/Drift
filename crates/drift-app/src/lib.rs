@@ -1491,7 +1491,7 @@ impl eframe::App for DriftApp {
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();
         self.drawing.editor.drop_empty_texts(keep);
-        self.match_properties_tick(now);
+        self.match_properties_tick(&ctx, now);
         // Esc closes the frontmost window; while a dialog is open the canvas takes no keys
         // (but undo and redo, beside Sheet setup).
         self.close_top_dialog(&ctx);

@@ -279,6 +279,116 @@ fn a_found_place_is_shown_and_picked_on_a_click() {
 }
 
 #[test]
+fn what_is_picked_stays_looked_in_through_a_click_on_a_row() {
+    let Some((mut h, p, w)) = on_sheet(words) else {
+        return;
+    };
+    h.state_mut()
+        .pick_sheet_annotations([w.sheet_note, w.sheet_dim].into());
+    h.run();
+    run(&mut h, Command::FindReplace);
+    type_in(&mut h, "Find", "TYP");
+    look_in(&mut h, "What is picked");
+    assert!(h.query_by_label("Found 2 times in 2 places").is_some());
+    // A click on one row picks that note alone; the list is still of both.
+    click_label(&mut h, "A-101 · Note · STUD WALL TYP");
+    assert_eq!(
+        h.state().picked_sheet_annotations(),
+        BTreeSet::from([w.sheet_note])
+    );
+    assert!(h.query_by_label("Found 2 times in 2 places").is_some());
+    assert!(h.query_by_label("A-101 · Dimension suffix · TYP").is_some());
+    // And Replace all changes both.
+    type_in(&mut h, "Replace with", "TYPICAL");
+    let was = depth(&h);
+    click_label(&mut h, "Replace all");
+    assert_eq!(status(&h), "Replaced 2 times in 2 places");
+    assert_eq!(depth(&h), was + 1);
+    assert_eq!(
+        note_text(&sheet_note(&h, &p, w.sheet_note)),
+        "STUD WALL TYPICAL"
+    );
+    assert_eq!(suffix(&sheet_note(&h, &p, w.sheet_dim)), "TYPICAL");
+    // Something else picked on the canvas: that is what is looked in now.
+    h.state_mut().pick_sheet_annotations([w.sheet_dim].into());
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Found 1 time in 1 place").is_some());
+    assert!(
+        h.query_by_label("A-101 · Note · STUD WALL TYPICAL")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_row_for_what_the_canvas_does_not_draw_picks_nothing() {
+    let Some((mut h, p, w)) = on_sheet(words) else {
+        return;
+    };
+    run(&mut h, Command::FindReplace);
+    type_in(&mut h, "Find", "typ");
+    look_in(&mut h, "The whole drawing");
+    // Dimensions and notes switched off: the model's dimension isn't picked unseen.
+    h.state_mut().show_dimensions = false;
+    click_label(&mut h, "Model · Dimension suffix · TYP");
+    assert_eq!(h.state().drawing.selected_constraint, None);
+    assert!(h.state().drawing.view.sheet_preview, "the sheet stays");
+    assert_eq!(
+        status(&h),
+        "Dimensions and notes are switched off on the canvas (Alt+D shows them)"
+    );
+    click_label(&mut h, "Model · Note · TYP JOINT");
+    assert_eq!(h.state().drawing.editor.selected_annotation, None);
+    // Shown again, but the note set not to show on the canvas: the same.
+    h.state_mut().show_dimensions = true;
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let r = AnnotationRef::Annotation(w.model_note);
+        let mut shown = ed.doc.shown(r);
+        shown.canvas = false;
+        ed.doc.begin();
+        ed.doc.set_shown(r, shown);
+        assert!(ed.commit("Hide"));
+    }
+    h.run();
+    click_label(&mut h, "Model · Note · TYP JOINT");
+    assert_eq!(h.state().drawing.editor.selected_annotation, None);
+    assert_eq!(status(&h), "It is set not to show on the canvas");
+    // The dimension is drawn: it is shown and picked.
+    click_label(&mut h, "Model · Dimension suffix · TYP");
+    assert_eq!(h.state().drawing.selected_constraint, Some(w.model_dim));
+    // The model shown with Look in at This sheet: the model is looked in, not all of the
+    // drawing.
+    assert!(h.query_by_label("Found 5 times in 5 places").is_some());
+    h.state_mut().drawing.find.look_in = crate::app::find_replace::LookIn::Sheet;
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Found 2 times in 2 places").is_some());
+    let _ = p;
+}
+
+#[test]
+fn a_sheet_notes_field_is_not_replaced_from_inside() {
+    let Some((mut h, p, id)) = on_sheet(|p| {
+        let note = SheetAnnotation::note("SEE {view} VIEW", V(300.0, 60.0));
+        p.ed.doc.add_sheet_annotation(p.sheet, note).unwrap()
+    }) else {
+        return;
+    };
+    run(&mut h, Command::FindReplace);
+    type_in(&mut h, "Find", "view");
+    assert!(h.query_by_label("Found 1 time in 1 place").is_some());
+    assert!(
+        h.query_by_label("The sheet's own notes and dimensions. What its views show of the model's is found in the model.")
+            .is_some()
+    );
+    type_in(&mut h, "Replace with", "elevation");
+    click_label(&mut h, "Replace all");
+    assert_eq!(status(&h), "Replaced 1 time in 1 place");
+    assert_eq!(note_text(&sheet_note(&h, &p, id)), "SEE {view} elevation");
+}
+
+#[test]
 fn replaced_values_lists_the_dimensions_that_show_text() {
     let Some((mut h, p, eq)) = on_sheet(|p| {
         let plain = p.dimension();
@@ -516,10 +626,29 @@ fn match_properties_copies_a_notes_style_to_another() {
         }
         other => panic!("a note: {other:?}"),
     }
+    // What a box (or a paste, or an undo) leaves picked is not a target: only a click is.
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(depth(&h), was + 1);
+    h.state_mut().pick_sheet_annotations([first, second].into());
+    h.run();
+    h.run();
+    assert_eq!(depth(&h), was + 1, "picking gives nothing a look");
+    assert!(
+        matches!(sheet_note(&h, &p, second), SheetAnnotation::Note { style, .. } if !style.bold)
+    );
+    // Picked as it is, a click on it does.
+    let at = text_at(&h, &p, second);
+    click(&mut h, at);
+    assert_eq!(depth(&h), was + 2);
+    assert!(
+        matches!(sheet_note(&h, &p, second), SheetAnnotation::Note { style, .. } if style.bold)
+    );
     // The first again: it looks that way already, so no step.
     let at = text_at(&h, &p, first);
     click(&mut h, at);
     assert_eq!(depth(&h), was + 2);
+    assert_eq!(status(&h), "It looks that way already");
     // One undo takes back the last target only.
     h.state_mut().undo();
     h.run();
@@ -544,6 +673,18 @@ fn match_properties_copies_a_notes_style_to_another() {
         BTreeSet::from([second])
     );
     let _ = source;
+}
+
+/// Where a model dimension's text is on the canvas.
+fn model_dim_at(h: &Harness<'_, DriftApp>, id: ConstraintId) -> Pos2 {
+    let painter = egui::Painter::new(
+        h.ctx.clone(),
+        egui::LayerId::background(),
+        h.state().drawing.view.canvas_rect,
+    );
+    let dims = h.state().layout_dimensions(&painter, &screen_map(h));
+    let dim = dims.iter().find(|d| d.id == Some(id)).expect("laid out");
+    dim.text_rect.center()
 }
 
 #[test]
@@ -576,15 +717,30 @@ fn match_properties_gives_a_model_dimension_anothers_arrows() {
     let was = depth(&h);
     run(&mut h, Command::MatchProperties);
     assert!(h.state().matching_properties());
-    // The other dimension picked (as a click on it does): it takes the arrows.
+    // Picked some other way than by a click (a box, a paste, an undo): not a target.
     h.state_mut().drawing.selected_constraint = Some(to);
     h.run();
     h.run();
-    let doc = &h.state().drawing.editor.doc;
-    assert_eq!(
-        doc.style_override(AnnotationRef::Dimension(to)).arrow,
-        Some(ArrowStyle::Open)
-    );
+    assert_eq!(depth(&h), was);
+    assert!(h.state().matching_properties());
+    // A click on the other dimension, picked as it is: it takes the arrows.
+    let at = model_dim_at(&h, to);
+    click(&mut h, at);
+    let arrow = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.style_override(AnnotationRef::Dimension(to)).arrow
+    };
+    assert_eq!(arrow(&h), Some(ArrowStyle::Open));
+    assert_eq!(depth(&h), was + 1);
+    assert_eq!(status(&h), "Properties matched");
+    // Undone, it is still picked; a click on it again gives it the look again.
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(arrow(&h), None);
+    assert_eq!(h.state().drawing.selected_constraint, Some(to));
+    let at = model_dim_at(&h, to);
+    click(&mut h, at);
+    assert_eq!(arrow(&h), Some(ArrowStyle::Open));
     assert_eq!(depth(&h), was + 1);
     // Another tool taken up lets it go.
     h.state_mut().set_tool(ToolKind::Line);

@@ -12,12 +12,10 @@ use drift_edit::tools::ToolKind;
 
 use crate::*;
 
-/// Match properties in hand: the look being given, and what was picked when last looked (a
-/// pick that is new since then is a target).
+/// Match properties in hand: the look being given to each note or dimension clicked.
 #[derive(Clone, Debug)]
 pub(crate) struct Matching {
     look: Look,
-    seen: BTreeSet<Annotated>,
 }
 
 impl DriftApp {
@@ -162,10 +160,7 @@ impl DriftApp {
         if !self.drawing.view.sheet_preview || self.sheet_tool() {
             self.ensure_select_tool();
         }
-        self.drawing.matching = Some(Matching {
-            look,
-            seen: self.picked_annotated(),
-        });
+        self.drawing.matching = Some(Matching { look });
         self.set_status(
             "Match properties: click the notes and dimensions to look like this one. Esc ends"
                 .into(),
@@ -180,9 +175,30 @@ impl DriftApp {
         }
     }
 
-    /// Each frame with Match properties in hand: what was picked since the last look is
-    /// given the look, one undo step each. Another tool taken up ends it.
-    pub(crate) fn match_properties_tick(&mut self, now: f64) {
+    /// The note or dimension under the pointer where the canvas is, as the canvas found it
+    /// when it was last drawn.
+    fn annotated_under_pointer(&self) -> Option<Annotated> {
+        let d = &self.drawing;
+        if d.view.sheet_preview {
+            let sheet = self.current_sheet()?;
+            return d
+                .view
+                .sheet_anno_hover
+                .map(|id| Annotated::Sheet(sheet, id));
+        }
+        let doc = &d.editor.doc;
+        d.hovered_constraint
+            .filter(|id| doc.constraint(*id).is_some_and(|c| c.is_dimension()))
+            .map(AnnotationRef::Dimension)
+            .or(d.editor.hovered_annotation.map(AnnotationRef::Annotation))
+            .map(Annotated::Model)
+    }
+
+    /// Each frame with Match properties in hand: a plain click on a note or dimension gives
+    /// it the look, as one undo step. Only a click does: what a box, a paste or an undo
+    /// leaves picked is not a target, and one that is picked already is one on a click.
+    /// (The click also picks it, as any click does.) Another tool taken up ends it.
+    pub(crate) fn match_properties_tick(&mut self, ctx: &egui::Context, now: f64) {
         let Some(matching) = &self.drawing.matching else {
             return;
         };
@@ -195,35 +211,30 @@ impl DriftApp {
             self.drawing.matching = None;
             return;
         }
+        let clicked = ctx
+            .input(|i| i.pointer.primary_clicked() && !(i.modifiers.shift || i.modifiers.command));
         // (A drag under way is let finish: it has a step of its own open.)
-        if self.tool.is_busy() || self.drawing.editor.doc.in_transaction() {
+        if !clicked || self.tool.is_busy() || self.drawing.editor.doc.in_transaction() {
             return;
         }
-        let picked = self.picked_annotated();
-        if picked == matching.seen {
+        // (Over a window or a panel the canvas has nothing under the pointer.)
+        let over_canvas = ctx.pointer_interact_pos().is_some_and(|p| {
+            self.drawing.view.canvas_rect.contains(p)
+                && ctx
+                    .layer_id_at(p)
+                    .is_none_or(|l| l.order == egui::Order::Background)
+        });
+        let Some(to) = self.annotated_under_pointer().filter(|_| over_canvas) else {
             return;
-        }
-        let look = matching.look;
-        let new: Vec<Annotated> = picked.difference(&matching.seen).copied().collect();
-        let mut given = 0;
-        for to in &new {
-            if self.drawing.editor.match_properties(&look, *to) {
-                given += 1;
-            }
-        }
-        if let Some(m) = &mut self.drawing.matching {
-            m.seen = picked;
-        }
-        if new.is_empty() {
-            return;
-        }
-        let takes = |to: &Annotated| look_of(&self.drawing.editor.doc, *to).is_some();
-        let text = match given {
-            0 if new.iter().any(takes) => "It looks that way already".to_owned(),
-            0 => "Only notes and dimensions can be matched".to_owned(),
-            1 => "Properties matched".to_owned(),
-            n => format!("Properties matched on {n}"),
         };
-        self.set_status(text, false, now);
+        let look = matching.look;
+        let text = if self.drawing.editor.match_properties(&look, to) {
+            "Properties matched"
+        } else if look_of(&self.drawing.editor.doc, to).is_some() {
+            "It looks that way already"
+        } else {
+            "Only notes and dimensions can be matched"
+        };
+        self.set_status(text.into(), false, now);
     }
 }

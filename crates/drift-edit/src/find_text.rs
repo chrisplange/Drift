@@ -26,52 +26,132 @@ impl Find {
     /// Where `text` has the words, first to last, none overlapping another (byte ranges).
     pub fn matches(&self, text: &str) -> Vec<Range<usize>> {
         let want: Vec<char> = self.words.chars().collect();
-        if want.is_empty() {
+        let (Some(&first), Some(&last)) = (want.first(), want.last()) else {
             return Vec::new();
-        }
+        };
         let has: Vec<(usize, char)> = text.char_indices().collect();
         let same =
             |a: char, b: char| a == b || !self.match_case && a.to_lowercase().eq(b.to_lowercase());
         let word = |c: char| c.is_alphanumeric() || c == '_';
+        let letter = |k: usize| has.get(k).map(|(_, c)| *c);
         let mut out = Vec::new();
         let mut i = 0;
         while i + want.len() <= has.len() {
             let end = i + want.len();
             let here = want
                 .iter()
-                .zip(&has[i..end])
+                .zip(has.iter().skip(i))
                 .all(|(w, (_, c))| same(*w, *c));
-            let whole = !self.whole_word
-                || !(i > 0 && word(has[i - 1].1) && word(want[0])
-                    || end < has.len() && word(has[end].1) && word(want[want.len() - 1]));
-            if here && whole {
-                let to = has.get(end).map_or(text.len(), |(at, _)| *at);
-                out.push(has[i].0..to);
-                i = end;
-            } else {
-                i += 1;
+            let joined = i.checked_sub(1).and_then(letter).is_some_and(word) && word(first)
+                || letter(end).is_some_and(word) && word(last);
+            match has.get(i) {
+                Some((from, _)) if here && !(self.whole_word && joined) => {
+                    let to = has.get(end).map_or(text.len(), |(at, _)| *at);
+                    out.push(*from..to);
+                    i = end;
+                }
+                _ => i += 1,
             }
         }
         out
     }
 
+    /// [`Find::matches`] in the words kept at `spot`. In a sheet's note a `{field}` is one
+    /// thing: the words are found around the fields, or with a whole field among them, never
+    /// inside one (`view` isn't found in `{view}`; `{view}` is).
+    pub fn matches_at(&self, spot: TextSpot, text: &str) -> Vec<Range<usize>> {
+        let mut found = self.matches(text);
+        if matches!(spot, TextSpot::SheetNote(..)) {
+            let fields = field_spans(text);
+            found.retain(|m| {
+                fields.iter().all(|f| {
+                    let apart = m.end <= f.start || f.end <= m.start;
+                    apart || m.start <= f.start && f.end <= m.end
+                })
+            });
+        }
+        found
+    }
+
     /// `text` with each place it has the words replaced by `with`, and how many there were.
     /// `None`: it has none.
     pub fn replaced(&self, text: &str, with: &str) -> Option<(String, usize)> {
-        let found = self.matches(text);
-        if found.is_empty() {
-            return None;
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut from = 0;
-        for r in &found {
-            out.push_str(&text[from..r.start]);
-            out.push_str(with);
-            from = r.end;
-        }
-        out.push_str(&text[from..]);
-        Some((out, found.len()))
+        splice(text, &self.matches(text), with)
     }
+
+    /// [`Find::replaced`] in the words kept at `spot` ([`Find::matches_at`]).
+    pub fn replaced_at(&self, spot: TextSpot, text: &str, with: &str) -> Option<(String, usize)> {
+        splice(text, &self.matches_at(spot, text), with)
+    }
+}
+
+/// `text` with `with` in place of each of `found` (in order, none overlapping), and how many
+/// there were. `None`: there were none.
+fn splice(text: &str, found: &[Range<usize>], with: &str) -> Option<(String, usize)> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for r in found {
+        out.push_str(text.get(from..r.start)?);
+        out.push_str(with);
+        from = r.end;
+    }
+    out.push_str(text.get(from..)?);
+    Some((out, found.len()))
+}
+
+/// Where a sheet note's text has fields (`{view}`, `{client|TBC}`), braces and all, as the
+/// sheet reads them when it fills them in: a doubled brace opens none (`{{number}}` is
+/// written as it stands), nor does a brace with no name after it or another brace inside.
+/// Whatever is named counts, a field the sheet knows or not.
+pub fn field_spans(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((open, c)) = chars.next() {
+        if c != '{' {
+            continue;
+        }
+        if chars.peek().is_some_and(|(_, next)| *next == '{') {
+            chars.next();
+            // What follows up to its closing brace (and that brace doubled) is as written.
+            let mut ahead = chars.clone();
+            let closes = loop {
+                match ahead.next() {
+                    Some((_, '}')) => break true,
+                    Some((_, '{')) | None => break false,
+                    Some(_) => {}
+                }
+            };
+            if closes {
+                chars = ahead;
+                if chars.peek().is_some_and(|(_, next)| *next == '}') {
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        let mut ahead = chars.clone();
+        let mut inside = String::new();
+        let close = loop {
+            match ahead.next() {
+                Some((at, '}')) => break Some(at),
+                Some((_, c)) => inside.push(c),
+                None => break None,
+            }
+        };
+        // (No closing brace anywhere after: nothing more is a field.)
+        let Some(close) = close else {
+            break;
+        };
+        let name = inside.split('|').next().unwrap_or_default();
+        if !name.trim().is_empty() && !inside.contains('{') {
+            out.push(open..close + 1);
+            chars = ahead;
+        }
+    }
+    out
 }
 
 /// Which of the texts around a dimension's value.
@@ -253,7 +333,7 @@ pub fn find_text(doc: &Document, find: &Find, scope: &Scope) -> Vec<Hit> {
     spots(doc, scope)
         .into_iter()
         .filter_map(|(spot, text)| {
-            let count = find.matches(&text).len();
+            let count = find.matches_at(spot, &text).len();
             (count > 0).then_some(Hit { spot, text, count })
         })
         .collect()
@@ -288,15 +368,20 @@ pub struct Replaced {
     pub places: usize,
     /// Texts on locked layers: left as they were.
     pub locked: usize,
-    /// Texts and notes that would have had no words left, or more than a text holds: left as
-    /// they were.
+    /// Texts and notes that would have had no words left, or more than a text holds, and
+    /// anything the drawing wouldn't take as changed: left as they were.
     pub left: usize,
+    /// The whole replace was taken back (the editor says why): nothing is changed.
+    pub undone: bool,
 }
 
 impl Replaced {
     /// What happened, for the status line.
     pub fn summary(&self) -> String {
         let s = |n: usize| if n == 1 { "" } else { "s" };
+        if self.undone {
+            return "Nothing replaced: the change was undone".to_owned();
+        }
         let mut text = if self.count == 0 {
             "Nothing replaced".to_owned()
         } else {
@@ -321,7 +406,7 @@ impl Replaced {
         }
         if self.left > 0 {
             text.push_str(&format!(
-                " · {} left as {}: no words would be left, or too many",
+                " · {} left as {}: no words would be left, too many, or not allowed",
                 self.left,
                 if self.left == 1 {
                     "it was"
@@ -337,13 +422,14 @@ impl Replaced {
 impl Editor {
     /// Replace `find`'s words by `with` everywhere in `scope`, as one undoable step (none if
     /// nothing changes). A text on a locked layer is left as it is, and so is a text or note
-    /// the replace would leave empty (it would no longer be there to see) or longer than a
-    /// text may be.
+    /// the replace would leave empty (it would no longer be there to see) or make longer than
+    /// a text may be. A sheet note's `{fields}` are kept whole ([`Find::matches_at`]). What
+    /// is counted is what was changed.
     pub fn replace_text(&mut self, find: &Find, with: &str, scope: &Scope) -> Replaced {
         let mut done = Replaced::default();
-        let mut changes: Vec<(TextSpot, String)> = Vec::new();
+        let mut changes: Vec<(TextSpot, String, usize)> = Vec::new();
         for (spot, text) in spots(&self.doc, scope) {
-            let Some((new, count)) = find.replaced(&text, with) else {
+            let Some((new, count)) = find.replaced_at(spot, &text, with) else {
                 continue;
             };
             if new == text {
@@ -361,16 +447,16 @@ impl Editor {
                 spot,
                 TextSpot::Text(_) | TextSpot::Note(_) | TextSpot::SheetNote(..)
             );
+            let (long, longer) = {
+                let (was, now) = (text.chars().count(), new.chars().count());
+                (now > crate::texts::MAX_TEXT_CHARS, now > was)
+            };
             if locked {
                 done.locked += 1;
-            } else if whole && new.trim().is_empty()
-                || matches!(spot, TextSpot::Text(_))
-                    && new.chars().count() > crate::texts::MAX_TEXT_CHARS
-            {
+            } else if whole && (new.trim().is_empty() || long && longer) {
                 done.left += 1;
             } else {
-                done.count += count;
-                changes.push((spot, new));
+                changes.push((spot, new, count));
             }
         }
         if changes.is_empty() {
@@ -378,8 +464,12 @@ impl Editor {
         }
         self.doc.begin();
         let mut places = BTreeSet::new();
-        for (spot, new) in changes {
-            self.put_text(spot, new);
+        for (spot, new, count) in changes {
+            if !self.put_text(spot, new) {
+                done.left += 1;
+                continue;
+            }
+            done.count += count;
             // (A dimension's prefix and suffix are one place.)
             places.insert(match spot {
                 TextSpot::Dimension(id, _) => TextSpot::Dimension(id, DimPart::Prefix),
@@ -390,39 +480,51 @@ impl Editor {
             });
         }
         done.places = places.len();
-        self.commit("Replace text");
+        if places.is_empty() {
+            self.doc.rollback();
+            self.sync();
+        } else if !self.commit("Replace text") {
+            done = Replaced {
+                undone: true,
+                ..Replaced::default()
+            };
+        }
         done
     }
 
-    /// Put `new` where `spot` says, inside the open step.
-    fn put_text(&mut self, spot: TextSpot, new: String) {
+    /// Put `new` where `spot` says, inside the open step. False: the drawing didn't take it.
+    fn put_text(&mut self, spot: TextSpot, new: String) -> bool {
         match spot {
             TextSpot::Text(id) => {
-                if let Some(mut t) = self.doc.text(id).cloned() {
-                    t.text = new;
-                    self.doc.set_text(id, t);
-                }
+                let Some(mut t) = self.doc.text(id).cloned() else {
+                    return false;
+                };
+                t.text = new;
+                self.doc.set_text(id, t);
+                true
             }
             TextSpot::Note(id) | TextSpot::HoleSuffix(id) => {
                 let Some(mut a) = self.doc.annotation(id).cloned() else {
-                    return;
+                    return false;
                 };
                 match &mut a {
                     Annotation::Note { text, .. } => *text = new,
                     Annotation::HoleCallout { suffix, .. } => *suffix = new,
-                    _ => return,
+                    _ => return false,
                 }
-                let _ = self.doc.set_annotation(id, a);
+                self.doc.set_annotation(id, a).is_ok()
             }
             TextSpot::Dimension(id, part) => {
-                if let Some(mut note) = self.doc.dim_note(id).cloned() {
-                    *part.of_mut(&mut note) = new;
-                    self.doc.set_dim_note(id, Some(note));
-                }
+                let Some(mut note) = self.doc.dim_note(id).cloned() else {
+                    return false;
+                };
+                *part.of_mut(&mut note) = new;
+                self.doc.set_dim_note(id, Some(note));
+                true
             }
             TextSpot::SheetNote(sheet, id) | TextSpot::SheetDimension(sheet, id, _) => {
                 let Some(mut a) = self.doc.sheet_annotation(sheet, id).cloned() else {
-                    return;
+                    return false;
                 };
                 match (&mut a, spot) {
                     (SheetAnnotation::Note { text, .. }, TextSpot::SheetNote(..)) => *text = new,
@@ -430,9 +532,9 @@ impl Editor {
                         SheetAnnotation::Dimension { note, .. },
                         TextSpot::SheetDimension(_, _, part),
                     ) => *part.of_mut(note) = new,
-                    _ => return,
+                    _ => return false,
                 }
-                let _ = self.doc.set_sheet_annotation(sheet, id, a);
+                self.doc.set_sheet_annotation(sheet, id, a).is_ok()
             }
         }
     }
@@ -663,6 +765,7 @@ mod tests {
                 places: 0,
                 locked: 1,
                 left: 2,
+                undone: false,
             }
         );
         assert_eq!(f.ed.history.undo_depth(), depth, "no step for nothing");
@@ -672,5 +775,70 @@ mod tests {
         assert_eq!((done.count, done.places, done.locked), (1, 1, 1));
         assert_eq!(f.ed.doc.dim_note(f.dim).unwrap().suffix, "");
         assert_eq!(f.ed.history.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn a_sheet_notes_fields_are_kept_whole() {
+        assert_eq!(
+            field_spans("SEE {view} AT {view_scale|-}"),
+            vec![4..10, 14..28]
+        );
+        // A doubled brace, an empty name and a brace never closed open no field.
+        assert!(field_spans("{{number}} {} { | x} {open").is_empty());
+        assert_eq!(field_spans("{{a}} {b}"), vec![6..9]);
+        let mut f = fixture();
+        let note = SheetAnnotation::note("SEE {view} IN VIEW {view_number}", V(80.0, 80.0));
+        let id = f.ed.doc.add_sheet_annotation(f.sheet, note).unwrap();
+        let text = |ed: &Editor| match ed.doc.sheet_annotation(f.sheet, id) {
+            Some(SheetAnnotation::Note { text, .. }) => text.clone(),
+            other => panic!("a note: {other:?}"),
+        };
+        // Only the word outside the fields is found, and only it replaced.
+        let hits = find_text(&f.ed.doc, &find("view"), &Scope::Sheet(f.sheet));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            (hits[0].spot, hits[0].count),
+            (TextSpot::SheetNote(f.sheet, id), 1)
+        );
+        let done =
+            f.ed.replace_text(&find("view"), "elevation", &Scope::Drawing);
+        assert_eq!((done.count, done.places), (1, 1));
+        assert_eq!(text(&f.ed), "SEE {view} IN elevation {view_number}");
+        // A whole field is found, and may be made another.
+        let done =
+            f.ed.replace_text(&find("{view}"), "{view_number}", &Scope::Drawing);
+        assert_eq!(done.count, 1);
+        assert_eq!(text(&f.ed), "SEE {view_number} IN elevation {view_number}");
+        // Nothing but a field's inside to find: nothing found, nothing replaced.
+        let done = f.ed.replace_text(&find("number"), "no", &Scope::Drawing);
+        assert_eq!(done, Replaced::default());
+        // The model's notes have no fields: braces there are only braces.
+        assert_eq!(
+            find("view").matches_at(TextSpot::Note(f.note), "{view}"),
+            vec![1..5]
+        );
+    }
+
+    #[test]
+    fn a_replace_counts_what_it_changed() {
+        let mut f = fixture();
+        // A note may not grow past what a text holds.
+        let long = "x".repeat(crate::texts::MAX_TEXT_CHARS);
+        let depth = f.ed.history.undo_depth();
+        let done =
+            f.ed.replace_text(&find("stud"), &long, &Scope::Sheet(f.sheet));
+        assert_eq!((done.count, done.places, done.left), (0, 0, 1));
+        assert_eq!(f.ed.history.undo_depth(), depth);
+        assert!(!f.ed.doc.in_transaction());
+        assert_eq!(
+            done.summary(),
+            "Nothing replaced · 1 left as it was: no words would be left, too many, or not \
+             allowed"
+        );
+        let undone = Replaced {
+            undone: true,
+            ..Replaced::default()
+        };
+        assert_eq!(undone.summary(), "Nothing replaced: the change was undone");
     }
 }

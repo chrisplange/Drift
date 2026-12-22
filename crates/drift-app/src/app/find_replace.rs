@@ -52,6 +52,10 @@ pub(crate) struct FindUi {
     /// Listing the dimensions whose value is replaced by text, whatever is typed.
     pub(crate) replaced_values: bool,
     found: Option<(Asked, Vec<Hit>)>,
+    /// Looking in what is picked, after a click on a row picked that row's alone: what was
+    /// picked before (still what is looked in), and what the click left picked. A pick made
+    /// any other way since is what is looked in again.
+    held: Option<(Scope, Scope)>,
     /// The hit clicked last.
     shown: Option<TextSpot>,
 }
@@ -64,6 +68,7 @@ impl FindUi {
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.found = None;
+        self.held = None;
     }
 }
 
@@ -108,8 +113,22 @@ impl DriftApp {
             .filter(|_| self.drawing.view.sheet_preview)
     }
 
-    /// Where the window looks now. This sheet with the model shown is the whole drawing.
+    /// Where the window looks now. What is picked stays what it was through a click on a
+    /// row, which picks that row's alone: the list is still of them all, and Replace all
+    /// still changes them all.
     pub(crate) fn find_scope(&self) -> Scope {
+        let now = self.scope_now();
+        match &self.drawing.find.held {
+            Some((kept, after)) if self.drawing.find.look_in == LookIn::Picked && *after == now => {
+                kept.clone()
+            }
+            _ => now,
+        }
+    }
+
+    /// Where the window looks, by what is shown and picked this moment. This sheet with the
+    /// model shown is the model.
+    fn scope_now(&self) -> Scope {
         match (self.drawing.find.look_in, self.sheet_shown()) {
             (LookIn::Picked, Some(sheet)) => Scope::Picked(Picked {
                 on_sheet: Some((sheet, self.picked_sheet_annotations())),
@@ -121,13 +140,15 @@ impl DriftApp {
                 on_sheet: None,
             }),
             (LookIn::Sheet, Some(sheet)) => Scope::Sheet(sheet),
-            (LookIn::Model, _) => Scope::Model,
-            (LookIn::Sheet | LookIn::Drawing, _) => Scope::Drawing,
+            (LookIn::Model, _) | (LookIn::Sheet, None) => Scope::Model,
+            (LookIn::Drawing, _) => Scope::Drawing,
         }
     }
 
-    /// What the window lists: found again only when the drawing or what is asked changes.
-    pub(crate) fn find_hits(&mut self) -> Vec<Hit> {
+    /// What the window lists, found again only when the drawing or what is asked changes.
+    /// It is taken out of the window's state for the frame; [`Self::keep_found`] puts it
+    /// back.
+    fn take_found(&mut self) -> (Asked, Vec<Hit>) {
         let doc = &self.drawing.editor.doc;
         let asked = Asked {
             lineage: doc.lineage(),
@@ -136,18 +157,25 @@ impl DriftApp {
             scope: self.find_scope(),
             replaced_values: self.drawing.find.replaced_values,
         };
-        if let Some((was, hits)) = &self.drawing.find.found
-            && *was == asked
-        {
-            return hits.clone();
+        match self.drawing.find.found.take() {
+            Some((was, hits)) if was == asked => (asked, hits),
+            _ => {
+                // (A pick made some other way than from the list: that is looked in now.)
+                if self.drawing.find.held.is_some() && asked.scope == self.scope_now() {
+                    self.drawing.find.held = None;
+                }
+                let hits = if asked.replaced_values {
+                    replaced_values(doc, &asked.scope)
+                } else {
+                    find_text(doc, &asked.find, &asked.scope)
+                };
+                (asked, hits)
+            }
         }
-        let hits = if asked.replaced_values {
-            replaced_values(doc, &asked.scope)
-        } else {
-            find_text(doc, &asked.find, &asked.scope)
-        };
-        self.drawing.find.found = Some((asked, hits.clone()));
-        hits
+    }
+
+    fn keep_found(&mut self, found: (Asked, Vec<Hit>)) {
+        self.drawing.find.found = Some(found);
     }
 
     /// Replace every hit, as one undo step, and say what happened.
@@ -157,15 +185,79 @@ impl DriftApp {
         let f = &self.drawing.find;
         let (find, with) = (f.find.clone(), f.with.clone());
         let done = self.drawing.editor.replace_text(&find, &with, &scope);
-        self.set_status(done.summary(), done.count == 0, now);
+        // (Taken back whole: the editor's own notice says why.)
+        if !done.undone || !self.drawing.editor.out.has_message() {
+            self.set_status(done.summary(), done.count == 0, now);
+        }
     }
 
-    /// Show where `spot` is (its sheet, or the model) and pick what holds it.
-    pub(crate) fn show_found(&mut self, spot: TextSpot) {
+    /// Let go of everything picked in the model: geometry, blocks, midpoints, texts, fills,
+    /// areas, dimensions, notes and a note's leader.
+    pub(crate) fn clear_model_picks(&mut self) {
+        let ed = &mut self.drawing.editor;
+        ed.selection.clear();
+        ed.selected_instances.clear();
+        ed.selected_midpoints.clear();
+        ed.selected_texts.clear();
+        ed.selected_fills.clear();
+        ed.selected_region = None;
+        ed.annotation_picks.clear();
+        ed.selected_annotation = None;
+        self.drawing.selected_constraint = None;
+        self.drawing.selected_leader = None;
+    }
+
+    /// Why a click on the row for `spot` can't pick it on the canvas (`None`: it can). A
+    /// dimension or note the canvas doesn't draw isn't picked unseen, and nothing is picked
+    /// outside a block or group open for editing.
+    fn found_out_of_reach(&self, spot: TextSpot) -> Option<&'static str> {
+        let r = match spot {
+            TextSpot::Text(id) => {
+                let outside = self.drawing.editor.edit_scope().is_some();
+                let hidden = {
+                    let doc = &self.drawing.editor.doc;
+                    let layer = doc.text(id).and_then(|t| doc.layer(t.layer));
+                    !layer.is_some_and(|l| l.visible)
+                };
+                return if outside {
+                    Some("That text is outside what's being edited (Esc finishes editing)")
+                } else if hidden {
+                    Some("That text is on a hidden layer")
+                } else {
+                    None
+                };
+            }
+            TextSpot::Note(id) | TextSpot::HoleSuffix(id) => AnnotationRef::Annotation(id),
+            TextSpot::Dimension(id, _) => AnnotationRef::Dimension(id),
+            TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) => return None,
+        };
+        if !self.show_dimensions {
+            Some("Dimensions and notes are switched off on the canvas (Alt+D shows them)")
+        } else if !self.on_canvas(r) {
+            Some("It is set not to show on the canvas")
+        } else {
+            None
+        }
+    }
+
+    /// Show where `spot` is (its sheet, or the model) and pick what holds it. What the
+    /// canvas doesn't draw, or is outside what is being edited, is left unpicked, and the
+    /// status line says why.
+    pub(crate) fn show_found(&mut self, spot: TextSpot, now: f64) {
         self.abort_operation();
+        self.drawing.find.shown = Some(spot);
+        if let Some(why) = self.found_out_of_reach(spot) {
+            self.set_status(why.into(), true, now);
+            return;
+        }
         // (A pick made from the list isn't a target for Match properties.)
         self.drawing.matching = None;
-        self.drawing.find.shown = Some(spot);
+        let kept = (self.drawing.find.look_in == LookIn::Picked).then(|| self.find_scope());
+        self.pick_found(spot);
+        self.drawing.find.held = kept.map(|kept| (kept, self.scope_now()));
+    }
+
+    fn pick_found(&mut self, spot: TextSpot) {
         if let TextSpot::SheetNote(sheet, id) | TextSpot::SheetDimension(sheet, id, _) = spot {
             self.show_sheet(Some(sheet));
             self.ensure_select_tool();
@@ -174,15 +266,8 @@ impl DriftApp {
         }
         self.show_sheet(None);
         self.ensure_select_tool();
+        self.clear_model_picks();
         let ed = &mut self.drawing.editor;
-        ed.selection.clear();
-        ed.selected_instances.clear();
-        ed.selected_midpoints.clear();
-        ed.selected_texts.clear();
-        ed.selected_fills.clear();
-        ed.annotation_picks.clear();
-        ed.selected_annotation = None;
-        self.drawing.selected_constraint = None;
         match spot {
             TextSpot::Text(id) => {
                 ed.selected_texts.insert(id);
@@ -212,14 +297,7 @@ impl DriftApp {
             }
             TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) => {}
         }
-        // (A hole callout or a note may sit by geometry far off the canvas.)
-        let r = match spot {
-            TextSpot::Note(id) | TextSpot::HoleSuffix(id) => Some(AnnotationRef::Annotation(id)),
-            _ => None,
-        };
-        if r.is_none_or(|r| self.on_canvas(r)) {
-            self.zoom_to_selection();
-        }
+        self.zoom_to_selection();
     }
 
     pub(crate) fn find_replace_window(&mut self, ctx: &egui::Context) {
@@ -229,7 +307,8 @@ impl DriftApp {
         let title = "Find and replace";
         let dark = ctx.global_style().visuals.dark_mode;
         let on_sheet = self.sheet_shown().is_some();
-        let hits = self.find_hits();
+        let found = self.take_found();
+        let hits = &found.1;
         let rows: Vec<String> = {
             let doc = &self.drawing.editor.doc;
             hits.iter().map(|h| row_label(doc, h)).collect()
@@ -241,6 +320,7 @@ impl DriftApp {
             .id(egui::Id::new("find_replace"))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
+                let mut looks_at_sheet = false;
                 close = theme::dialog_title(ui, title, true);
                 let listing = f.replaced_values;
                 theme::row(ui, "Find", |ui| {
@@ -275,7 +355,7 @@ impl DriftApp {
                 });
                 theme::row(ui, "Look in", |ui| {
                     let now = match f.look_in {
-                        LookIn::Sheet if !on_sheet => LookIn::Drawing,
+                        LookIn::Sheet if !on_sheet => LookIn::Model,
                         other => other,
                     };
                     egui::ComboBox::from_id_salt("find_replace_look_in")
@@ -295,10 +375,21 @@ impl DriftApp {
                                 }
                                 if ui.selectable_label(now == to, to.label()).clicked() {
                                     f.look_in = to;
+                                    f.held = None;
                                 }
                             }
                         });
+                    if now == LookIn::Sheet {
+                        looks_at_sheet = true;
+                    }
                 });
+                if looks_at_sheet {
+                    theme::hint(
+                        ui,
+                        "The sheet's own notes and dimensions. What its views show of the \
+                         model's is found in the model.",
+                    );
+                }
                 ui.add_space(4.0);
                 if theme::toggle_chip(ui, listing, "Replaced values")
                     .on_hover_text(
@@ -336,11 +427,11 @@ impl DriftApp {
                         theme::LIST_ROW,
                         rows.len(),
                         |ui, range| {
-                            for i in range {
-                                let picked = shown == Some(hits[i].spot);
-                                let row = theme::list_row(ui, picked, &rows[i]);
-                                if row.clicked() {
-                                    show = Some(hits[i].spot);
+                            let listed = hits.iter().zip(&rows);
+                            for (hit, row) in listed.skip(range.start).take(range.len()) {
+                                let picked = shown == Some(hit.spot);
+                                if theme::list_row(ui, picked, row).clicked() {
+                                    show = Some(hit.spot);
                                 }
                             }
                         },
@@ -363,11 +454,12 @@ impl DriftApp {
                         .clicked();
                 });
             });
+        self.keep_found(found);
+        let now = ctx.input(|i| i.time);
         if let Some(spot) = show {
-            self.show_found(spot);
+            self.show_found(spot, now);
         }
         if replace {
-            let now = ctx.input(|i| i.time);
             self.replace_all_found(now);
         }
         if close {

@@ -1237,15 +1237,8 @@ impl DriftApp {
             .flat_map(|c| c.entities())
             .collect();
         self.ensure_select_tool();
-        let ed = &mut self.drawing.editor;
-        ed.selection = geometry;
-        ed.selected_instances.clear();
-        ed.selected_midpoints.clear();
-        ed.selected_texts.clear();
-        ed.selected_fills.clear();
-        ed.annotation_picks.clear();
-        ed.selected_annotation = None;
-        self.drawing.selected_constraint = None;
+        self.clear_model_picks();
+        self.drawing.editor.selection = geometry;
         // (Inside a block or group being edited, only its own.)
         self.drawing.editor.retain_in_scope();
         if self.drawing.editor.selection.is_empty() {

@@ -38,14 +38,35 @@ pub struct Look {
 
 impl Look {
     /// `style` with this look's text settings. The width the text wraps to stays the
-    /// note's own: it was set for its words.
+    /// note's own: it was set for its words. From a dimension a note takes only the text
+    /// height, which is in the settings over the drafting style ([`Look::over_for`]).
     fn note_style(&self, style: NoteStyle) -> NoteStyle {
         match self.note {
             Some(from) => NoteStyle {
                 wrap: style.wrap,
                 ..from
             },
-            None => style,
+            None => NoteStyle {
+                height: None,
+                ..style
+            },
+        }
+    }
+
+    /// The settings over the drafting style this look gives a note (`note`) or a dimension
+    /// that has `own`. Between two of a kind, all of them. From a note to a dimension or the
+    /// other way, only what both have: the text height, the arrow size and the colour. The
+    /// rest (a dimension's arrows, extension lines, zeros and second units) one of them
+    /// hasn't got to give, so the other keeps its own.
+    fn over_for(&self, note: bool, own: StyleOverride) -> StyleOverride {
+        if note == self.note.is_some() {
+            return self.over;
+        }
+        StyleOverride {
+            text_height: self.note.and_then(|n| n.height).or(self.over.text_height),
+            arrow_size: self.over.arrow_size,
+            color: self.over.color,
+            ..own
         }
     }
 
@@ -188,9 +209,10 @@ pub fn similar(doc: &Document, of: Annotated) -> Vec<Annotated> {
 }
 
 impl Editor {
-    /// Give `to` the look `look`, as one undoable step. A note takes all of it; a dimension
-    /// takes the settings over the drafting style and nothing of a note's. False (and no
-    /// step) if `to` isn't a note or a dimension, or looks that way already.
+    /// Give `to` the look `look`, as one undoable step. One of the same kind takes all of it;
+    /// a note from a dimension, or a dimension from a note, only what both have
+    /// ([`Look::over_for`]). False (and no step) if `to` isn't a note or a dimension, or
+    /// looks that way already.
     pub fn match_properties(&mut self, look: &Look, to: Annotated) -> bool {
         match to {
             Annotated::Model(r) => {
@@ -226,14 +248,19 @@ impl Editor {
                 let same_note = note
                     .as_ref()
                     .is_none_or(|(id, a)| self.doc.annotation(*id) == Some(a));
-                if same_note && self.doc.style_override(r) == look.over {
+                let over = look.over_for(note.is_some(), self.doc.style_override(r));
+                if same_note && self.doc.style_override(r) == over {
                     return false;
                 }
                 self.doc.begin();
-                if let Some((id, a)) = note {
-                    let _ = self.doc.set_annotation(id, a);
+                if let Some((id, a)) = note
+                    && self.doc.set_annotation(id, a).is_err()
+                {
+                    self.doc.rollback();
+                    self.sync();
+                    return false;
                 }
-                self.doc.set_style_override(r, look.over);
+                self.doc.set_style_override(r, over);
                 self.commit("Match properties")
             }
             Annotated::Sheet(sheet, id) => {
@@ -241,7 +268,8 @@ impl Editor {
                     return false;
                 };
                 let was = a.clone();
-                a.set_look(look.over);
+                let is_note = matches!(a, SheetAnnotation::Note { .. });
+                a.set_look(look.over_for(is_note, a.look()));
                 if let SheetAnnotation::Note { leaders, style, .. } = &mut a {
                     leaders.iter_mut().for_each(|l| look.lead(&mut l.leader));
                     *style = look.note_style(*style);
@@ -348,19 +376,59 @@ mod tests {
         // Again: nothing to do, no step.
         assert!(!ed.match_properties(&look, Annotated::Model(AnnotationRef::Annotation(to))));
         assert_eq!(ed.history.undo_depth(), depth + 1);
-        // A dimension takes the settings over the drafting style.
-        assert!(ed.match_properties(&look, Annotated::Model(AnnotationRef::Dimension(dim))));
+        // A dimension takes what a note has to give (here the text height) and keeps the
+        // settings only a dimension has: its own arrows and zeros.
+        let own = StyleOverride {
+            arrow: Some(ArrowStyle::Tick),
+            trailing_zeros: Some(true),
+            alt_units: Some(None),
+            ..StyleOverride::default()
+        };
+        let r = AnnotationRef::Dimension(dim);
+        ed.doc.set_style_override(r, own);
+        assert!(ed.match_properties(&look, Annotated::Model(r)));
         assert_eq!(
-            ed.doc.style_override(AnnotationRef::Dimension(dim)),
-            open_arrows()
+            ed.doc.style_override(r),
+            StyleOverride {
+                text_height: Some(5.0),
+                ..own
+            }
         );
         assert_eq!(ed.history.undo_depth(), depth + 2);
-        ed.undo();
-        assert!(
-            ed.doc
-                .style_override(AnnotationRef::Dimension(dim))
-                .is_empty()
+        // And a dimension gives a note its text height, arrow size and colour only: the
+        // note keeps its frame, and takes none of the dimension's arrows or zeros.
+        let from_dim = look_of(&ed.doc, Annotated::Model(r)).unwrap();
+        let plain = ed
+            .doc
+            .add_annotation(Annotation::Note {
+                text: "PLAIN".into(),
+                at: V(80.0, 80.0),
+                leaders: Vec::new(),
+                style: NoteStyle {
+                    height: Some(9.0),
+                    ..boxed()
+                },
+            })
+            .unwrap();
+        let plain_r = AnnotationRef::Annotation(plain);
+        assert!(ed.match_properties(&from_dim, Annotated::Model(plain_r)));
+        assert_eq!(
+            ed.doc.style_override(plain_r),
+            StyleOverride {
+                text_height: Some(5.0),
+                ..StyleOverride::default()
+            }
         );
+        match ed.doc.annotation(plain).unwrap() {
+            Annotation::Note { style, .. } => {
+                assert_eq!(style.height, None, "the height is the dimension's now");
+                assert_eq!((style.frame, style.bold), (NoteFrame::Box, true));
+            }
+            other => panic!("a note: {other:?}"),
+        }
+        ed.undo();
+        ed.undo();
+        assert_eq!(ed.doc.style_override(r), own);
         // The two notes and nothing else are alike now.
         let like = similar(&ed.doc, Annotated::Model(AnnotationRef::Annotation(to)));
         assert_eq!(
@@ -424,7 +492,8 @@ mod tests {
         assert_eq!(similar(&doc, on(plain)), vec![on(plain)]);
         assert_eq!(similar(&doc, on(tall)), vec![on(tall)]);
         assert_eq!(similar(&doc, on(dim)), vec![on(dim)]);
-        // A note's look on a sheet dimension: its arrows and height, one step.
+        // A note's look on a sheet dimension: its text height, in one step. The arrows
+        // are the dimension's own, which a note has none of to give.
         let mut ed = Editor::new(doc);
         let look = look_of(&ed.doc, on(tall)).unwrap();
         let depth = ed.history.undo_depth();
@@ -432,7 +501,32 @@ mod tests {
         assert_eq!(ed.history.undo_depth(), depth + 1);
         assert_eq!(
             ed.doc.sheet_annotation(sheet, dim).unwrap().look(),
-            open_arrows()
+            StyleOverride {
+                text_height: Some(5.0),
+                ..StyleOverride::default()
+            }
+        );
+        // A plain note leaves a dimension's own settings as they are: nothing to do.
+        let plain_look = look_of(&ed.doc, on(plain)).unwrap();
+        let mut d = ed.doc.sheet_annotation(sheet, dim).unwrap().clone();
+        let own = StyleOverride {
+            arrow: Some(ArrowStyle::Open),
+            alt_units: Some(None),
+            ..StyleOverride::default()
+        };
+        d.set_look(own);
+        ed.set_sheet_annotation(sheet, dim, d, "Arrows").unwrap();
+        assert!(!ed.match_properties(&plain_look, on(dim)));
+        assert_eq!(ed.doc.sheet_annotation(sheet, dim).unwrap().look(), own);
+        let look = look_of(&ed.doc, on(tall)).unwrap();
+        let depth = ed.history.undo_depth();
+        assert!(ed.match_properties(&look, on(dim)));
+        assert_eq!(
+            ed.doc.sheet_annotation(sheet, dim).unwrap().look(),
+            StyleOverride {
+                text_height: Some(5.0),
+                ..own
+            }
         );
         assert!(!ed.match_properties(&look, on(dim)));
         assert_eq!(ed.history.undo_depth(), depth + 1);

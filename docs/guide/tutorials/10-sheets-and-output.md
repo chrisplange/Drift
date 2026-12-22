@@ -331,8 +331,20 @@ and a dashed guide shows which (hold Ctrl to place it freely). Shift+click sever
 dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
 dimensions evenly** (three or more, between the outermost two); they line up on the paper,
 from one view or several. The Inspector has a note's text,
-height, alignment, frame, bold and italic, mask and leader end, and a dimension's prefix,
-suffix, the line below, text in place of the value, text height and arrows. Each change is
+height, alignment, **Wrap** (tick it and type the width its lines break at), frame, bold
+and italic and mask, and a dimension's prefix, suffix, the line below, text in place of the
+value and **Tolerance** (None, or a kind and its sizes). Under **Leaders** each of a note's
+leaders has its own end (arrow, open arrow, dot or none) beside it, and **All leaders** sets
+them together. Both have a **Drafting style** section, the same as the model's: a dimension's
+text height, arrows and arrow size, extension gap and how far the lines run past, aligned
+text, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
+until you change it, with a reset arrow to go back. Each change is one undo step; a run of
+typing in one field (a note's text, a dimension's prefix or a tolerance's size or fit) is
+one step too.
+
+Pick several (Shift+click) and the Inspector shows what they share: several notes how their
+text is set and their leader ends, several dimensions their tolerance, and any of them the
+drafting style. A row says **Mixed** where they differ, and a change goes to them all as
 one undo step.
 
 Views, notes and dimensions on a sheet copy like anything else. Pick them (Shift+click for

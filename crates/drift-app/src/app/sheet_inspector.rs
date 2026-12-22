@@ -1,0 +1,385 @@
+//! The Inspector's rows for a sheet's own notes and dimensions, shared by one picked and
+//! several: how a note's text is set, a leader's end, and the Inspector for several at once
+//! (each setting shows "Mixed" where they differ, and a change goes to them all in one undo
+//! step).
+
+use drift_core::{
+    DraftStyle, LeaderEnd, NoteFrame, NoteStyle, SheetAnnotation, SheetAnnotationId, SheetId,
+    StyleOverride, TextAlign, TextSizeUnit, Tolerance,
+};
+use eframe::egui;
+
+use crate::app::drafting_ui::{StyleRows, differ, style_rows, tolerance_rows};
+use crate::app::note_ui::WRAP_START;
+use crate::*;
+
+/// One change to how the picked notes' text is set.
+pub(crate) type NoteEdit = Box<dyn Fn(&mut NoteStyle)>;
+
+/// The undo step a run of typing in several dimensions' tolerance makes.
+const TYPED_TOLERANCES: &str = "Edit sheet dimension tolerances";
+
+/// How the picked sheet notes' text is set: its height, alignment, wrap width, frame, weight
+/// and background. Each row shows the first note's value, or that they differ; what is
+/// changed is returned, for them all.
+pub(crate) fn sheet_note_rows(
+    ui: &mut egui::Ui,
+    styles: &[NoteStyle],
+    draft: &DraftStyle,
+    unit: TextSizeUnit,
+) -> Option<NoteEdit> {
+    let first = *styles.first()?;
+    let mut edit: Option<NoteEdit> = None;
+    let mixed = |of: fn(&NoteStyle) -> bool| differ(styles.iter().map(of));
+    egui::Grid::new("sheet-note-style")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Text height");
+            let height = |s: &NoteStyle| s.height.unwrap_or(draft.text_height);
+            let mut h = height(&first);
+            let several = differ(styles.iter().map(height));
+            if crate::theme::text_size(ui, 90.0, &mut h, unit, 0.5..=100.0, several)
+                .on_hover_text("The height of its capitals on the paper")
+                .changed()
+            {
+                edit = Some(Box::new(move |s| s.height = Some(h)));
+            }
+            ui.end_row();
+            ui.label("Align");
+            ui.horizontal(|ui| {
+                let several = differ(styles.iter().map(|s| s.align));
+                for al in TextAlign::ALL {
+                    let on = !several && first.align == al;
+                    if ui.selectable_label(on, theme::us(al.label())).clicked() && !on {
+                        edit = Some(Box::new(move |s| s.align = al));
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Wrap");
+            ui.horizontal(|ui| {
+                let several = differ(styles.iter().map(|s| s.wrap));
+                // (A mixed tick is a dash; a click wraps them all.)
+                let mut wraps = first.wrap.is_some() && !several;
+                let tick = crate::theme::Checkbox::new(&mut wraps, "").indeterminate(several);
+                if ui
+                    .add(tick)
+                    .on_hover_text("Wrap the text to a width")
+                    .changed()
+                {
+                    edit = Some(Box::new(move |s| {
+                        s.wrap = wraps.then(|| s.wrap.unwrap_or(WRAP_START));
+                    }));
+                }
+                if let Some(mut w) = first.wrap.filter(|_| !several)
+                    && crate::theme::drag_sized(
+                        ui,
+                        90.0,
+                        egui::DragValue::new(&mut w)
+                            .speed(0.5)
+                            .range(5.0..=1000.0)
+                            .suffix(" mm"),
+                    )
+                    .on_hover_text("The width on the paper its lines break at")
+                    .changed()
+                {
+                    edit = Some(Box::new(move |s| s.wrap = Some(w)));
+                }
+            });
+            ui.end_row();
+            ui.label("Frame");
+            let several = differ(styles.iter().map(|s| s.frame));
+            egui::ComboBox::from_id_salt("sheet-note-frame")
+                .icon(crate::theme::combo_icon)
+                .selected_text(if several {
+                    "Mixed"
+                } else {
+                    first.frame.label()
+                })
+                .show_ui(ui, |ui| {
+                    for f in NoteFrame::ALL {
+                        let on = !several && first.frame == f;
+                        if ui.selectable_label(on, f.label()).clicked() && !on {
+                            edit = Some(Box::new(move |s| s.frame = f));
+                        }
+                    }
+                });
+            ui.end_row();
+            ui.label("Style");
+            ui.horizontal(|ui| {
+                let several = mixed(|s| s.bold);
+                let mut bold = first.bold && !several;
+                let tick = crate::theme::Checkbox::new(&mut bold, "Bold").indeterminate(several);
+                if ui.add(tick).changed() {
+                    edit = Some(Box::new(move |s| s.bold = bold));
+                }
+                let several = mixed(|s| s.italic);
+                let mut italic = first.italic && !several;
+                let tick =
+                    crate::theme::Checkbox::new(&mut italic, "Italic").indeterminate(several);
+                if ui.add(tick).changed() {
+                    edit = Some(Box::new(move |s| s.italic = italic));
+                }
+            });
+            ui.end_row();
+            ui.label("Background");
+            let several = mixed(|s| s.mask);
+            let mut mask = first.mask && !several;
+            let tick =
+                crate::theme::Checkbox::new(&mut mask, "Fill background").indeterminate(several);
+            if ui
+                .add(tick)
+                .on_hover_text("Opaque: paper behind the text, so it reads over lines and hatches")
+                .changed()
+            {
+                edit = Some(Box::new(move |s| s.mask = mask));
+            }
+            ui.end_row();
+        });
+    edit
+}
+
+/// A menu of leader ends showing what `ends` have ("Mixed" when they differ): the one chosen.
+pub(crate) fn leader_end_menu(
+    ui: &mut egui::Ui,
+    salt: impl egui::AsIdSalt,
+    width: Option<f32>,
+    ends: &[LeaderEnd],
+) -> Option<LeaderEnd> {
+    let first = *ends.first()?;
+    let mixed = differ(ends.iter().copied());
+    let mut chosen = None;
+    let mut menu = egui::ComboBox::from_id_salt(salt)
+        .icon(crate::theme::combo_icon)
+        .selected_text(if mixed { "Mixed" } else { first.label() });
+    if let Some(w) = width {
+        menu = menu.width(w);
+    }
+    menu.show_ui(ui, |ui| {
+        for e in LeaderEnd::ALL {
+            let on = !mixed && first == e;
+            if ui.selectable_label(on, e.label()).clicked() && !on {
+                chosen = Some(e);
+            }
+        }
+    })
+    .response
+    .on_hover_text("What the leader ends in, where it points");
+    chosen
+}
+
+/// What several picked sheet annotations are called together.
+fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
+    let notes = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Note { .. }))
+        .count();
+    if notes == picked.len() {
+        "sheet notes"
+    } else if notes == 0 {
+        "sheet dimensions"
+    } else {
+        "sheet annotations"
+    }
+}
+
+impl DriftApp {
+    /// Write several changed annotations of `sheet` back as one undo step, or (`typing`)
+    /// merged into the step the same ones' typing under `label` began. One the document
+    /// refuses leaves them all as they were.
+    pub(crate) fn update_sheet_annotations(
+        &mut self,
+        sheet: SheetId,
+        changed: Vec<(SheetAnnotationId, SheetAnnotation)>,
+        label: &'static str,
+        typing: bool,
+    ) {
+        // (What is picked is known by its first: picking anything else ends the typing.)
+        let typed = changed.first().map(|(id, _)| *id).filter(|_| typing);
+        let doc = &mut self.drawing.editor.doc;
+        let changed: Vec<_> = changed
+            .into_iter()
+            .filter(|(id, a)| doc.sheet_annotation(sheet, *id).is_some_and(|was| was != a))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        doc.begin();
+        for (id, a) in changed {
+            if doc.set_sheet_annotation(sheet, id, a).is_err() {
+                doc.rollback();
+                return;
+            }
+        }
+        let tx = doc.commit(label);
+        let history = &mut self.drawing.editor.history;
+        let same = typed.is_some()
+            && self.drawing.view.sheet_note_typing == typed
+            && history.undo_label() == Some(label);
+        if same {
+            history.merge_into_last(tx);
+        } else {
+            history.push(tx);
+        }
+        self.drawing.view.sheet_note_typing = typed;
+        self.drawing.editor.sync();
+    }
+
+    /// The Inspector with several annotations picked: what they share. Notes show how their
+    /// text is set and their leaders' ends, dimensions their tolerance, and all of them the
+    /// drafting style they set themselves. A row shows "Mixed" where they differ; changing
+    /// it changes them all, in one undo step.
+    pub(crate) fn sheet_annotations_inspector(&mut self, ui: &mut egui::Ui, on: &str) {
+        let Some(sheet) = self.current_sheet() else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        let picked: Vec<(SheetAnnotationId, SheetAnnotation)> = self
+            .picked_sheet_annotations()
+            .into_iter()
+            .filter_map(|id| Some((id, doc.sheet_annotation(sheet, id)?.clone())))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let name = kind_name(&picked);
+        crate::app::panels::title(
+            ui,
+            None,
+            &format!("{} {name}", picked.len()),
+            &format!("On {on}"),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Drag one to move them all. Shift-click one to leave it out, or a view to \
+                 move it with them.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(6.0);
+        let draft = doc.draft_style();
+        let units = doc.units();
+        let mut after = picked.clone();
+        let mut label = "Edit sheet annotations";
+        // Notes: how their text is set, and their leaders' ends.
+        let styles: Vec<NoteStyle> = picked
+            .iter()
+            .filter_map(|(_, a)| match a {
+                SheetAnnotation::Note { style, .. } => Some(*style),
+                SheetAnnotation::Dimension { .. } => None,
+            })
+            .collect();
+        let notes = styles.len() == picked.len();
+        if notes {
+            label = "Edit sheet notes";
+            let edit = sheet_note_rows(ui, &styles, &draft, units.text_size_unit());
+            let ends: Vec<LeaderEnd> = picked
+                .iter()
+                .flat_map(|(_, a)| match a {
+                    SheetAnnotation::Note { leaders, .. } => leaders.as_slice(),
+                    SheetAnnotation::Dimension { .. } => &[],
+                })
+                .map(|l| l.leader.end)
+                .collect();
+            let mut end = None;
+            if !ends.is_empty() {
+                theme::row(ui, "All leaders", |ui| {
+                    end = leader_end_menu(ui, "sheet-notes-end", None, &ends);
+                });
+            }
+            for (_, a) in &mut after {
+                if let SheetAnnotation::Note { style, leaders, .. } = a {
+                    if let Some(edit) = &edit {
+                        edit(style);
+                    }
+                    if let Some(end) = end {
+                        for l in leaders.iter_mut() {
+                            l.leader.end = end;
+                        }
+                    }
+                }
+            }
+        }
+        // Dimensions: their tolerance, while they measure one kind of thing (a length's is
+        // in the drawing's unit, an angle's in degrees).
+        let measured: Vec<(bool, &Tolerance)> = picked
+            .iter()
+            .filter_map(|(_, a)| match a {
+                SheetAnnotation::Dimension { measure, note, .. } => Some((
+                    matches!(measure, drift_core::Constraint::Angle { .. }),
+                    &note.tolerance,
+                )),
+                SheetAnnotation::Note { .. } => None,
+            })
+            .collect();
+        let dimensions = measured.len() == picked.len();
+        if dimensions {
+            label = "Edit sheet dimensions";
+        }
+        let mut typing = false;
+        if dimensions
+            && let Some(&(angle, was)) = measured.first()
+            && !differ(measured.iter().map(|(angle, _)| *angle))
+        {
+            let mixed = differ(measured.iter().map(|(_, t)| *t));
+            let mut tolerance = was.clone();
+            let change = tolerance_rows(ui, &mut tolerance, mixed, angle, units);
+            // A kind chosen goes to them all, even the one the first already had (they
+            // differed, and the menu said Mixed).
+            if change.chosen || tolerance != *was {
+                for (_, a) in &mut after {
+                    if let SheetAnnotation::Dimension { note, .. } = a {
+                        note.tolerance = tolerance.clone();
+                    }
+                }
+            }
+            if change.typed {
+                typing = true;
+                label = TYPED_TOLERANCES;
+            }
+        }
+        let own: Vec<StyleOverride> = picked.iter().map(|(_, a)| a.look()).collect();
+        let change = style_rows(
+            ui,
+            &StyleRows {
+                drawing: draft,
+                own: &own,
+                text_height: dimensions,
+                arrows: !notes,
+                numbers: dimensions,
+                extension: dimensions,
+                unit: units.text_size_unit(),
+            },
+        );
+        if let Some(edit) = &change.edit {
+            for (_, a) in &mut after {
+                match a {
+                    SheetAnnotation::Note { look, .. }
+                    | SheetAnnotation::Dimension { look, .. } => edit(look),
+                }
+            }
+        }
+        // Align and Space on sheet: run after this Inspector has written the sheet, which
+        // would otherwise put back what they moved.
+        let lined_up = self.sheet_align_rows(ui);
+        ui.add_space(16.0);
+        if theme::danger_button(ui, "Delete")
+            .on_hover_text("Delete them from this sheet (Delete)")
+            .clicked()
+        {
+            self.delete_picked_on_sheet();
+        } else {
+            self.update_sheet_annotations(sheet, after, label, typing);
+            if let Some(command) = lined_up {
+                let ctx = ui.ctx().clone();
+                self.run_command(&ctx, command);
+            }
+        }
+        if change.open_settings {
+            self.open_drawing_settings(ui.ctx());
+        }
+        ui.add_space(10.0);
+    }
+}

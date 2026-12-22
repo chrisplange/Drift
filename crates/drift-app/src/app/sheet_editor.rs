@@ -930,7 +930,7 @@ impl DriftApp {
         if self.drawing.view.sheet_pick == SheetPick::Annotation {
             let n = self.picked_sheet_annotations().len();
             if n > 1 {
-                self.sheet_annotations_inspector(ui, n, &label);
+                self.sheet_annotations_inspector(ui, &label);
                 return;
             }
             if self.picked_sheet_annotation().is_some() {

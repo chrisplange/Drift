@@ -1021,11 +1021,9 @@ impl DriftApp {
         self.drawing.editor.sync();
     }
 
-    /// Insert field, under a sheet note's text box (`field`): a menu of the fields a note can
-    /// name. The one chosen goes into `text` as its `{token}` where the caret was last (at
-    /// the end, if the box was never typed in), and the caret after it. The note keeps the
-    /// token; the sheet and its prints show what the field reads.
-    fn insert_field_menu(ui: &mut egui::Ui, field: egui::Id, text: &mut String) {
+    /// Insert field, under a sheet note's text box: a menu of the fields a note can name.
+    /// The one chosen, if one was.
+    fn insert_field_menu(ui: &mut egui::Ui) -> Option<&'static str> {
         let mut chosen = None;
         ui.menu_button("Insert field", |ui| {
             let mut row = |ui: &mut egui::Ui, (token, what): (&'static str, &str)| {
@@ -1049,28 +1047,46 @@ impl DriftApp {
         .response
         .on_hover_text(
             "A field of the sheet, the project or the view the note points into, written \
-             where the caret is. The note follows it: change the sheet's number and the note \
-             reads the new one, here and in print",
+             where the caret is (over what is selected). The note follows it: change the \
+             sheet's number and the note reads the new one, here and in print",
         );
-        let Some(token) = chosen else {
-            return;
-        };
-        let mut state = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
+        chosen
+    }
+
+    /// Write field `token` into a note's `text` as its `{token}`, over the selection or at
+    /// the caret, and give the Inspector's box for the note (`field`) the keyboard with the
+    /// caret after it. `caret` is where the note's caret and the other end of its selection
+    /// were last (in the box, or where it was typed on the sheet), in characters, with the
+    /// spaces since trimmed off the note's end, which are put back up to the caret. With
+    /// none (a note never typed in), the field goes at the end.
+    fn insert_field(
+        ctx: &egui::Context,
+        field: egui::Id,
+        text: &mut String,
+        token: &str,
+        caret: Option<((usize, usize), String)>,
+    ) {
+        let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
         let count = text.chars().count();
-        let at = state
-            .cursor
-            .char_range()
-            .map_or(count, |r| r.primary.index.0.min(r.secondary.index.0))
-            .min(count);
-        let byte = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+        let (from, to) = match caret {
+            Some(((a, b), tail)) => {
+                let (from, to) = (a.min(b), a.max(b));
+                text.extend(tail.chars().take(to.saturating_sub(count)));
+                (from, to)
+            }
+            None => (count, count),
+        };
+        let count = text.chars().count();
+        let (from, to) = (from.min(count), to.min(count));
+        let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
         let token = format!("{{{token}}}");
-        text.insert_str(byte, &token);
-        let after = egui::text::CCursor::new(at + token.chars().count());
+        text.replace_range(byte(from)..byte(to), &token);
+        let after = egui::text::CCursor::new(from + token.chars().count());
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(after)));
-        state.store(ui.ctx(), field);
-        ui.memory_mut(|m| m.request_focus(field));
+        state.store(ctx, field);
+        ctx.memory_mut(|m| m.request_focus(field));
     }
 
     /// The Inspector for the picked sheet annotation: its text, how it is set, and Delete.
@@ -1126,7 +1142,30 @@ impl DriftApp {
                     field.request_focus();
                 }
                 typing |= field.changed();
-                Self::insert_field_menu(ui, field.id, text);
+                // With the keyboard, its own caret and selection are where Insert field
+                // writes (kept here: the box forgets its selection as the menu is pressed).
+                if field.has_focus()
+                    && let Some(r) = egui::TextEdit::load_state(ui.ctx(), field.id)
+                        .and_then(|state| state.cursor.char_range())
+                {
+                    let ends = (r.primary.index.0, r.secondary.index.0);
+                    self.drawing.view.sheet_note_caret = Some((id, ends, String::new()));
+                }
+                if let Some(token) = Self::insert_field_menu(ui) {
+                    // The note typed on the sheet (still, or until this menu was pressed):
+                    // the field goes where its caret is seen there, and that typing is done.
+                    let typed = match self.take_sheet_note_caret(sheet, id) {
+                        Some(cursor) => Some((cursor, String::new())),
+                        None => self
+                            .drawing
+                            .view
+                            .sheet_note_caret
+                            .take()
+                            .filter(|(n, ..)| *n == id)
+                            .map(|(_, cursor, tail)| (cursor, tail)),
+                    };
+                    Self::insert_field(ui.ctx(), field.id, text, token, typed);
+                }
                 ui.add_space(6.0);
                 egui::Grid::new("sheet-note-style")
                     .num_columns(2)

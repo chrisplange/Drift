@@ -2352,8 +2352,7 @@ impl DriftApp {
         let laid_out_at = self.drawing.editor.doc.revision();
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
-            &self.drawing.editor.doc,
-            &sheet,
+            &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id),
             &paper,
             self.typed_sheet_note(id),
         );
@@ -2410,8 +2409,7 @@ impl DriftApp {
         } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
-                &self.drawing.editor.doc,
-                &now,
+                &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id),
                 &paper,
                 self.typed_sheet_note(id),
             );
@@ -2434,12 +2432,9 @@ impl DriftApp {
             matches!(
                 sheet.annotations.get(n),
                 Some(drift_core::SheetAnnotation::Note { text, leaders, .. })
-                    if crate::sheet_notes::filled_note_text(
-                        &self.drawing.editor.doc,
-                        sheet,
-                        text,
-                        leaders,
-                    ) != text.as_str()
+                    if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
+                        .fill(text, leaders)
+                        != text.as_str()
             )
         });
         let stale = self.drawing.view.sheet_note_written != written

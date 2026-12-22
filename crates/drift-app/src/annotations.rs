@@ -84,7 +84,9 @@ impl AnnotationColors {
         }
     }
 
-    /// Black on white: a sheet's annotations as they print, drawn on its paper.
+    /// Black on white: a sheet's annotations as they print, drawn on its paper. (The page
+    /// itself is recorded in `output`'s `print_colors`, which is these: a change to either
+    /// is a change to both, or a note typed on a sheet changes colour as the typing ends.)
     pub fn paper() -> Self {
         let black = Color32::BLACK;
         Self {

@@ -589,26 +589,6 @@ impl Document {
         )
     }
 
-    /// A sheet's place among the drawing's sheets, as its title block counts it: (this
-    /// sheet, from 1; of how many). `sheet` may be a copy being changed (dragged, typed in):
-    /// it is the drawing's sheet that holds one of its annotations (their ids are the
-    /// drawing's own), else the one equal to it. A sheet that isn't the drawing's is the
-    /// first of however many there are (of one, in a drawing with none).
-    pub fn sheet_place(&self, sheet: &Sheet) -> (usize, usize) {
-        let same = |s: &Sheet| {
-            sheet
-                .annotations
-                .keys()
-                .any(|a| s.annotations.contains_key(a))
-        };
-        let at = self
-            .sheets
-            .values()
-            .position(same)
-            .or_else(|| self.sheets.values().position(|s| s == sheet));
-        (at.map_or(1, |i| i + 1), self.sheets.len().max(1))
-    }
-
     /// The scale (1 : n) every view placed on the drawing's sheets shares, if there is at
     /// least one and they all agree; `None` when there are none or they differ.
     pub fn sheets_shared_scale(&self) -> Option<f64> {

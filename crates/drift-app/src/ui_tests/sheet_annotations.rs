@@ -2262,3 +2262,139 @@ fn the_inspector_inserts_a_field_into_a_sheet_note() {
     assert_eq!(text_now(&h), "SEE A");
     assert_eq!(page_words(&h), ["SEE A"]);
 }
+
+/// The plan's sheet with a note of `words` at `at`, in the app.
+fn add_worded_note(
+    h: &mut Harness<'_, DriftApp>,
+    p: &Plan,
+    words: &str,
+    at: DVec2,
+) -> SheetAnnotationId {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let id = ed
+        .doc
+        .add_sheet_annotation(p.sheet, SheetAnnotation::note(words, at))
+        .unwrap();
+    ed.commit("Note");
+    h.run();
+    h.run();
+    id
+}
+
+fn note_words(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) -> String {
+    match annotations(h, sheet).into_iter().find(|(a, _)| *a == id) {
+        Some((_, SheetAnnotation::Note { text, .. })) => text,
+        other => panic!("not a note: {other:?}"),
+    }
+}
+
+/// Insert field › `row` in the Inspector.
+fn insert_field(h: &mut Harness<'_, DriftApp>, row: &str) {
+    h.get_by_label("Insert field").click();
+    h.run();
+    h.get_by_label(row).click();
+    h.run();
+    h.run();
+}
+
+/// The Inspector's box for the picked note's text.
+fn note_box<'a>(h: &'a Harness<'_, DriftApp>) -> egui_kittest::Node<'a> {
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+}
+
+#[test]
+fn insert_field_writes_at_the_inspector_boxs_caret_and_over_its_selection() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    // (A character of more than one byte before the caret.)
+    let id = add_worded_note(&mut h, &p, "Ø5 SEE A", V(120.0, 230.0));
+    let other = add_worded_note(&mut h, &p, "NORTH", V(120.0, 60.0));
+    let at = text_of(&h, p.sheet, id);
+    click(&mut h, at);
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, id)));
+    // The caret put after "Ø5 " in the Inspector's box: the field goes there.
+    note_box(&h).focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Home);
+    h.run();
+    for _ in 0..3 {
+        h.key_press(Key::ArrowRight);
+        h.run();
+    }
+    let before = depth(&h);
+    insert_field(&mut h, "The drawing number {number}");
+    assert_eq!(note_words(&h, p.sheet, id), "Ø5 {number}SEE A");
+    assert_eq!(depth(&h), before + 1, "one step");
+    // The box has the keyboard again, its caret after the field: typing goes on from there.
+    h.event(Event::Text(" ".into()));
+    h.run();
+    assert_eq!(note_words(&h, p.sheet, id), "Ø5 {number} SEE A");
+    // "SEE" selected: the field is written over it.
+    for _ in 0..3 {
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowRight);
+        h.run();
+    }
+    insert_field(&mut h, "The latest revision (- with none) {rev}");
+    assert_eq!(note_words(&h, p.sheet, id), "Ø5 {number} {rev} A");
+    // Another note's box has its own caret: never typed in, the field goes at its end.
+    let at = text_of(&h, p.sheet, other);
+    click(&mut h, at);
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, other)));
+    insert_field(&mut h, "The sheet's own name {name}");
+    assert_eq!(note_words(&h, p.sheet, other), "NORTH{name}");
+    assert_eq!(note_words(&h, p.sheet, id), "Ø5 {number} {rev} A");
+}
+
+#[test]
+fn insert_field_writes_at_the_caret_of_the_note_typed_on_the_sheet() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = add_worded_note(&mut h, &p, "SEE Ø ON SHEET", V(120.0, 230.0));
+    let at = text_of(&h, p.sheet, id);
+    double_click(&mut h, at);
+    assert!(h.state().typing_sheet_note(), "typing on the sheet");
+    h.run();
+    // The caret put after "SEE Ø " on the sheet.
+    h.key_press(Key::Home);
+    h.run();
+    for _ in 0..6 {
+        h.key_press(Key::ArrowRight);
+        h.run();
+    }
+    let caret = h
+        .state()
+        .drawing
+        .note_edit
+        .as_ref()
+        .and_then(|e| e.cursor());
+    assert_eq!(caret, Some((6, 6)));
+    // Insert field in the Inspector: the field goes where that caret is, the typing on the
+    // sheet is done, and the Inspector's box goes on from after the field.
+    insert_field(&mut h, "The drawing number {number}");
+    assert_eq!(note_words(&h, p.sheet, id), "SEE Ø {number}ON SHEET");
+    assert!(!h.state().typing_sheet_note(), "the typing ended");
+    assert_eq!(h.state().drawing.view.sheet_note_written, None);
+    h.event(Event::Text(" ".into()));
+    h.run();
+    assert_eq!(note_words(&h, p.sheet, id), "SEE Ø {number} ON SHEET");
+    // Typed at the note's end with a space after: the space is kept before the field,
+    // though ending the typing trims the note.
+    h.key_press(Key::Escape);
+    h.run();
+    let at = text_of(&h, p.sheet, id);
+    double_click(&mut h, at);
+    assert!(h.state().typing_sheet_note(), "typing on the sheet again");
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::End);
+    h.run();
+    h.event(Event::Text(" REV ".into()));
+    h.run();
+    assert_eq!(note_words(&h, p.sheet, id), "SEE Ø {number} ON SHEET REV ");
+    insert_field(&mut h, "The latest revision (- with none) {rev}");
+    assert_eq!(
+        note_words(&h, p.sheet, id),
+        "SEE Ø {number} ON SHEET REV {rev}"
+    );
+    assert!(!h.state().typing_sheet_note());
+    // The page reads the fields.
+    assert_eq!(page_words(&h), ["SEE Ø  ON SHEET REV -"]);
+}

@@ -4,11 +4,13 @@
 //! new here is where the points come from.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 use drift_core::{
     AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId, SheetLeader,
+    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TitleFields,
 };
+use drift_draft::sheet::sheet_token;
 use eframe::egui::{self, Pos2};
 
 use crate::annotations::{
@@ -214,72 +216,241 @@ pub fn layout_sheet_dimension(
 
 /// The fields a sheet note's text can name beside the sheet's own
 /// ([`drift_core::title_template::TOKENS`]), as `{token}`, and what each is. They read the
-/// view the note's first leader into a view points into; a note with no such leader keeps
-/// them as written.
+/// view the note's first leader into a view points into; in a note with no such leader each
+/// writes its stand-in (`{view|-}`), or stays as written.
 pub const VIEW_TOKENS: [(&str, &str); 3] = [
     ("view", "The name of the view its leader points into"),
     ("view_scale", "That view's scale"),
     ("view_number", "That view's number on the sheet"),
 ];
 
-/// A sheet note's `text` as it is drawn and printed: each `{token}` filled from `sheet`'s
-/// fields as its title block reads them (`{number}`, `{rev}`, `{scale}`, `{project}`, ...),
-/// and `{view}`, `{view_scale}` and `{view_number}` from the view the first of `leaders`
-/// into a view points into. Anything else in braces stays as written, as do the view's
-/// fields in a note with no leader into a view. The note itself keeps `text`.
-pub fn filled_note_text<'a>(
-    doc: &Document,
-    sheet: &Sheet,
-    text: &'a str,
-    leaders: &[SheetLeader],
-) -> Cow<'a, str> {
-    if !text.contains('{') {
-        return Cow::Borrowed(text);
-    }
-    let project = doc.project();
-    let fields = sheet.fields_with(project);
-    let scale = doc.sheet_scale_text(sheet);
-    let place = doc.sheet_place(sheet);
-    let port = leaders.iter().find_map(|l| l.port);
-    let view = port.and_then(|p| doc.port_view(sheet, p));
-    let imperial = !doc.units().length.is_metric();
-    let value = |token: &str| match (token, &view) {
-        ("view", Some(v)) => Some(v.title().to_owned()),
-        ("view_scale", Some(v)) => Some(drift_core::sheets::scale_label(v.scale, imperial)),
-        ("view_number", Some(_)) => {
-            let (i, _) = sheet.port(port?)?;
-            Some((i + 1).to_string())
-        }
-        _ => drift_draft::sheet::sheet_token(token, sheet, &fields, project, &scale, place),
-    };
-    Cow::Owned(drift_core::title_template::fill_tokens(text, value))
+/// What a field of a note reads.
+enum Field {
+    /// This.
+    Reads(String),
+    /// Nothing here: a view's field in a note with no leader into a view, the sheet's place
+    /// for a sheet that isn't the drawing's. Its stand-in is written, or it stays as written.
+    Nothing,
+    /// Not a field: it stays as written.
+    Unknown,
 }
 
-/// One annotation of `sheet` laid out on `paper` (`None` for one that can't be drawn: its
-/// view or geometry is missing, which a document never keeps). A note's fields are filled
-/// ([`filled_note_text`]).
+/// `text` with each `{token}` replaced by what `value` reads for it, as a title block
+/// template's are ([`drift_core::title_template::fill_tokens`]): its stand-in
+/// (`{client|TBC}`) where that is empty or there is nothing to read, and as written where
+/// it is no field. A doubled brace opens no field: `{{number}}` (or `{{number}`) is
+/// `{number}`, as written.
+fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        if let Some(literal) = after.strip_prefix('{') {
+            out.push_str(&rest[..=open]);
+            rest = match literal.find('}') {
+                Some(close) if !literal[..close].contains('{') => {
+                    out.push_str(&literal[..=close]);
+                    let tail = &literal[close + 1..];
+                    tail.strip_prefix('}').unwrap_or(tail)
+                }
+                _ => literal,
+            };
+            continue;
+        }
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        let inside = &after[..close];
+        let (name, or) = match inside.split_once('|') {
+            Some((name, or)) => (name.trim(), Some(or)),
+            None => (inside.trim(), None),
+        };
+        let field = if name.is_empty() || inside.contains('{') {
+            Field::Unknown
+        } else {
+            value(name)
+        };
+        let reads = match (field, or) {
+            (Field::Reads(v), Some(or)) if v.trim().is_empty() => Some(or.to_owned()),
+            (Field::Reads(v), _) => Some(v),
+            (Field::Nothing, Some(or)) => Some(or.to_owned()),
+            (Field::Nothing | Field::Unknown, _) => None,
+        };
+        match reads {
+            Some(v) => {
+                out.push_str(&rest[..open]);
+                out.push_str(&v);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A sheet's place among the drawing's sheets, as its title block counts it: (this sheet,
+/// from 1; of how many). `None` for a sheet that isn't the drawing's.
+fn place_at(doc: &Document, id: SheetId) -> Option<(usize, usize)> {
+    let at = doc.sheets().position(|(s, _)| s == id)?;
+    Some((at + 1, doc.sheets().count()))
+}
+
+/// The drawing's sheet that `sheet` is, where only the sheet itself is at hand (a page being
+/// printed): `sheet` may be a copy with something changed, so it is the one that holds one
+/// of its annotations or tied viewports (their ids are the drawing's own, on one sheet
+/// each), else the one equal to it.
+fn sheet_id_of(doc: &Document, sheet: &Sheet) -> Option<SheetId> {
+    let same = |s: &Sheet| {
+        sheet
+            .annotations
+            .keys()
+            .any(|a| s.annotations.contains_key(a))
+            || sheet
+                .viewports
+                .iter()
+                .filter_map(|p| p.id)
+                .any(|id| s.viewports.iter().any(|q| q.id == Some(id)))
+    };
+    doc.sheets()
+        .find(|(_, s)| same(s))
+        .or_else(|| doc.sheets().find(|(_, s)| *s == sheet))
+        .map(|(id, _)| id)
+}
+
+/// What the sheet's own fields read, for every note of it.
+struct SheetReads {
+    fields: TitleFields,
+    scale: String,
+    place: Option<(usize, usize)>,
+}
+
+/// A sheet whose annotations are being laid out, with what its notes' `{fields}` read:
+/// worked out once, by the first note that names one, however many notes are laid out.
+pub struct SheetFields<'a> {
+    doc: &'a Document,
+    sheet: &'a Sheet,
+    /// Which of the drawing's sheets it is, where that is known.
+    id: Option<SheetId>,
+    reads: OnceCell<SheetReads>,
+}
+
+impl<'a> SheetFields<'a> {
+    /// `sheet` as the drawing's sheet `id`: the sheet itself, or a copy of it with something
+    /// changed (a drag in hand, copies held over it), which still reads that sheet's place.
+    pub fn at(doc: &'a Document, sheet: &'a Sheet, id: SheetId) -> Self {
+        Self {
+            doc,
+            sheet,
+            id: Some(id),
+            reads: OnceCell::new(),
+        }
+    }
+
+    /// `sheet` where which of the drawing's sheets it is isn't at hand: it is found among
+    /// them. One that isn't there has no place: `{sheet}`, `{sheet_no}` and `{sheets}` stay
+    /// as written.
+    pub fn of(doc: &'a Document, sheet: &'a Sheet) -> Self {
+        Self {
+            doc,
+            sheet,
+            id: None,
+            reads: OnceCell::new(),
+        }
+    }
+
+    fn reads(&self) -> &SheetReads {
+        self.reads.get_or_init(|| SheetReads {
+            fields: self.sheet.fields_with(self.doc.project()),
+            scale: self.doc.sheet_scale_text(self.sheet),
+            place: self
+                .id
+                .or_else(|| sheet_id_of(self.doc, self.sheet))
+                .and_then(|id| place_at(self.doc, id)),
+        })
+    }
+
+    /// A note's `text` as it is drawn and printed: each `{token}` filled from the sheet's
+    /// fields as its title block reads them (`{number}`, `{rev}`, `{scale}`, `{project}`,
+    /// ...), and `{view}`, `{view_scale}` and `{view_number}` from the view the first of
+    /// `leaders` into a view points into.
+    ///
+    /// - An empty field writes its stand-in (`{client|TBC}`), or nothing.
+    /// - A view's field in a note with no leader into a view writes its stand-in
+    ///   (`{view|-}`), or stays as written.
+    /// - Anything else in braces stays as written, and `{{number}}` is `{number}` as written.
+    /// - A note that would read nothing at all (`{client}` alone, with no client yet) reads
+    ///   as it is written, so it can be seen and picked.
+    ///
+    /// The note itself keeps `text`.
+    pub fn fill<'t>(&self, text: &'t str, leaders: &[SheetLeader]) -> Cow<'t, str> {
+        if !text.contains('{') {
+            return Cow::Borrowed(text);
+        }
+        let (doc, sheet) = (self.doc, self.sheet);
+        let reads = self.reads();
+        let project = doc.project();
+        let port = leaders.iter().find_map(|l| l.port);
+        let view = port.and_then(|p| doc.port_view(sheet, p));
+        let imperial = !doc.units().length.is_metric();
+        let value = |token: &str| {
+            let read = match token {
+                "view" => view.as_ref().map(|v| v.title().to_owned()),
+                "view_scale" => view
+                    .as_ref()
+                    .map(|v| drift_core::sheets::scale_label(v.scale, imperial)),
+                "view_number" => view
+                    .as_ref()
+                    .and_then(|_| sheet.port(port?))
+                    .map(|(i, _)| (i + 1).to_string()),
+                "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
+                    sheet_token(token, sheet, &reads.fields, project, &reads.scale, place)
+                }),
+                _ => {
+                    // (The place is read by its own fields only.)
+                    let read =
+                        sheet_token(token, sheet, &reads.fields, project, &reads.scale, (1, 1));
+                    return read.map_or(Field::Unknown, Field::Reads);
+                }
+            };
+            read.map_or(Field::Nothing, Field::Reads)
+        };
+        let filled = fill_fields(text, value);
+        if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(filled)
+        }
+    }
+}
+
+/// One annotation of a sheet (`on`) laid out on `paper` (`None` for one that can't be
+/// drawn: its view or geometry is missing, which a document never keeps). A note's fields
+/// are filled ([`SheetFields::fill`]).
 pub fn layout_sheet_annotation(
     painter: &egui::Painter,
-    doc: &Document,
-    sheet: &Sheet,
+    on: &SheetFields,
     paper: &ScreenMap,
     id: SheetAnnotationId,
     a: &SheetAnnotation,
 ) -> Option<SheetLayout> {
-    layout_sheet_annotation_as(painter, doc, sheet, paper, id, a, false)
+    layout_sheet_annotation_as(painter, on, paper, id, a, false)
 }
 
 /// [`layout_sheet_annotation`], a note's text as it is written (its `{fields}` not filled)
 /// if `written`: how the note being typed is laid out, so the caret is where the typing goes.
 pub fn layout_sheet_annotation_as(
     painter: &egui::Painter,
-    doc: &Document,
-    sheet: &Sheet,
+    on: &SheetFields,
     paper: &ScreenMap,
     id: SheetAnnotationId,
     a: &SheetAnnotation,
     written: bool,
 ) -> Option<SheetLayout> {
+    let (doc, sheet) = (on.doc, on.sheet);
     let style = a.look().apply(&doc.draft_style());
     match a {
         SheetAnnotation::Dimension {
@@ -339,7 +510,7 @@ pub fn layout_sheet_annotation_as(
             let text = if written {
                 Cow::Borrowed(text.as_str())
             } else {
-                filled_note_text(doc, sheet, text, leaders)
+                on.fill(text, leaders)
             };
             let layout = notes::layout_note(
                 painter,
@@ -368,24 +539,24 @@ pub fn layout_sheet_annotations(
     sheet: &Sheet,
     paper: &ScreenMap,
 ) -> Vec<SheetLayout> {
-    layout_sheet_annotations_typing(painter, doc, sheet, paper, None)
+    layout_sheet_annotations_typing(painter, &SheetFields::of(doc, sheet), paper, None)
 }
 
-/// [`layout_sheet_annotations`] with note `typing` as it is written
+/// [`layout_sheet_annotations`] of a sheet (`on`), with note `typing` as it is written
 /// ([`layout_sheet_annotation_as`]).
 pub fn layout_sheet_annotations_typing(
     painter: &egui::Painter,
-    doc: &Document,
-    sheet: &Sheet,
+    on: &SheetFields,
     paper: &ScreenMap,
     typing: Option<SheetAnnotationId>,
 ) -> Vec<SheetLayout> {
-    let mut out: Vec<SheetLayout> = sheet
+    let mut out: Vec<SheetLayout> = on
+        .sheet
         .annotations
         .iter()
         .filter_map(|(id, a)| {
             let written = typing == Some(*id);
-            layout_sheet_annotation_as(painter, doc, sheet, paper, *id, a, written)
+            layout_sheet_annotation_as(painter, on, paper, *id, a, written)
         })
         .collect();
     merge_sheet_chains(&mut out);
@@ -656,7 +827,9 @@ pub(crate) mod tests {
                 Some(SheetAnnotation::Note { leaders, .. }) => leaders.clone(),
                 _ => Vec::new(),
             };
-            filled_note_text(&p.ed.doc, s, text, &leaders).into_owned()
+            SheetFields::of(&p.ed.doc, s)
+                .fill(text, &leaders)
+                .into_owned()
         };
         // The sheet's fields as its title block reads them, and its place among the sheets.
         assert_eq!(
@@ -676,26 +849,139 @@ pub(crate) mod tests {
             read(&p, p.sheet, "{view} {view_scale} ({view_number})"),
             "Plan 1:10 (1)"
         );
-        // With no leader into a view those stay as written, as does anything else in
-        // braces; text with no braces is the note's own.
+        // With no leader into a view those write their stand-in, or stay as written, as
+        // does anything else in braces; text with no braces is the note's own.
         assert_eq!(
             read(&p, p.other, "{view} {view_scale}"),
             "{view} {view_scale}"
         );
+        assert_eq!(read(&p, p.other, "{view|-} {view_number|none}"), "- none");
+        assert_eq!(read(&p, p.sheet, "{view|-}"), "Plan");
         assert_eq!(read(&p, p.sheet, "{x} {} {number"), "{x} {} {number");
         assert!(matches!(
-            filled_note_text(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap(), "DOOR", &[]),
+            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap()).fill("DOOR", &[]),
             Cow::Borrowed("DOOR")
         ));
-        // A copy of the sheet being changed is still that sheet: it keeps its place.
-        let mut moved = p.ed.doc.sheet(p.sheet).unwrap().clone();
-        moved.name = "A-109".into();
-        assert_eq!(p.ed.doc.sheet_place(&moved), (1, 2));
+        // A doubled brace opens no field: the token as written, for a note about one.
         assert_eq!(
-            p.ed.doc.sheet_place(p.ed.doc.sheet(p.other).unwrap()),
-            (2, 2)
+            read(&p, p.sheet, "NAMED {{name}}-{{rev}.pdf: {name}-{rev}.pdf"),
+            "NAMED {name}-{rev}.pdf: A-101-B.pdf"
         );
-        assert_eq!(Document::new().sheet_place(&Sheet::new("S")), (1, 1));
+        assert_eq!(read(&p, p.sheet, "{{ {{} {{a {name}"), "{ {} {a A-101");
+        assert_eq!(read(&p, p.sheet, "Ø{{x|y}} {{"), "Ø{x|y} {");
+    }
+
+    #[test]
+    fn a_sheet_note_reads_its_own_sheets_place_whichever_copy_of_the_sheet_is_laid_out() {
+        let mut p = plan();
+        // A note on each sheet (so each sheet holds annotation ids), each naming its place.
+        worded(&mut p, "{sheet}");
+        let second = SheetAnnotation::note("{sheet} {sheet_no}/{sheets}", V(100.0, 100.0));
+        p.ed.doc.add_sheet_annotation(p.other, second).unwrap();
+        let doc = &p.ed.doc;
+        let (first, other) = (doc.sheet(p.sheet).unwrap(), doc.sheet(p.other).unwrap());
+        let place = |on: SheetFields| on.fill("{sheet}", &[]).into_owned();
+        assert_eq!(place(SheetFields::of(doc, first)), "1 / 2");
+        assert_eq!(place(SheetFields::of(doc, other)), "2 / 2");
+        // A copy with something changed is still that sheet: found by what it holds.
+        let mut renamed = other.clone();
+        renamed.name = "A-109".into();
+        assert_eq!(place(SheetFields::of(doc, &renamed)), "2 / 2");
+        let mut bare = first.clone();
+        bare.annotations.clear();
+        assert_eq!(
+            place(SheetFields::of(doc, &bare)),
+            "1 / 2",
+            "by its viewport"
+        );
+        // One changed past knowing (copies held over a sheet with nothing on it) reads the
+        // place of the sheet it is said to be; with nothing said it has no place, and says
+        // so by staying as written rather than reading another sheet's.
+        let mut blank = Sheet::new("A-103");
+        blank.title_block = drift_core::TitleBlock::None;
+        let mut p3 = plan();
+        let third = p3.ed.doc.add_sheet(blank.clone());
+        let doc3 = &p3.ed.doc;
+        let mut held = doc3.sheet(third).unwrap().clone();
+        held.name = "held".into();
+        assert_eq!(place(SheetFields::at(doc3, &held, third)), "3 / 3");
+        assert_eq!(place(SheetFields::of(doc3, &held)), "{sheet}");
+        assert_eq!(
+            SheetFields::of(doc3, &held).fill("{sheet|?} {sheets} {name}", &[]),
+            "? {sheets} held"
+        );
+        assert_eq!(place(SheetFields::of(&Document::new(), &blank)), "{sheet}");
+
+        // Printed, each page's note reads what its title block does.
+        let page = |p: &mut Plan, sheet: SheetId, number: usize| {
+            let mut s = p.ed.doc.sheet(sheet).unwrap().clone();
+            s.title_block = Sheet::new("x").title_block;
+            p.ed.doc.set_sheet(sheet, s.clone());
+            let views = p.ed.doc.placed_views(&s);
+            crate::output::sheet_drawing(
+                &mut p.ed,
+                &PatternLibrary::default(),
+                &painter(),
+                &s,
+                &views,
+                (number, 2),
+            )
+        };
+        for (sheet, number, note) in [(p.sheet, 1, "1 / 2"), (p.other, 2, "2 / 2 02/02")] {
+            let d = page(&mut p, sheet, number);
+            assert_eq!(words(&d), [note]);
+            let block: Vec<&str> = d
+                .items
+                .iter()
+                .filter(|i| i.layer != "ANNOTATIONS")
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            // (The block writes its place as `01` and `/ 02`.)
+            let place = format!("{number:02}");
+            assert!(
+                block.contains(&place.as_str()) && block.contains(&"/ 02"),
+                "{place} of 02 in {block:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_note_whose_fields_all_read_empty_is_drawn_as_written() {
+        let mut p = plan();
+        // No client yet: a note that is only that field would be drawn as nothing, with
+        // nothing to see or pick. It reads as written until there is one.
+        worded(&mut p, "{client}");
+        assert_eq!(words(&p.page(p.sheet)), ["{client}"]);
+        let paper = ScreenMap {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0)),
+            camera: drift_render::Camera {
+                center: V(210.0, 148.0),
+                scale: 2.0,
+            },
+        };
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let layouts = layout_sheet_annotations(&painter(), &p.ed.doc, &sheet, &paper);
+        let rect = layouts[0].text_rect().unwrap();
+        assert!(rect.width() > 30.0, "wide enough to pick: {rect:?}");
+        let read = |p: &Plan, text: &str| {
+            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap())
+                .fill(text, &[])
+                .into_owned()
+        };
+        assert_eq!(
+            read(&p, "{client} {material}\n{status}"),
+            "{client} {material}\n{status}"
+        );
+        // With anything else to read, or a stand-in, an empty field is empty.
+        assert_eq!(read(&p, "FOR {client}"), "FOR ");
+        assert_eq!(read(&p, "{client|TBC}"), "TBC");
+        let mut project = p.ed.doc.project().clone();
+        project.client = "Acme".into();
+        p.ed.doc.set_project(project);
+        assert_eq!(words(&p.page(p.sheet)), ["Acme"]);
     }
 
     #[test]
@@ -711,14 +997,19 @@ pub(crate) mod tests {
         };
         let sheet = p.ed.doc.sheet(p.sheet).unwrap();
         let text = |typing| {
-            layout_sheet_annotations_typing(&painter(), &p.ed.doc, sheet, &paper, typing)
-                .into_iter()
-                .find(|l| l.id == id)
-                .and_then(|l| match l.shape {
-                    SheetShape::Note(n) => n.text.map(|t| t.text),
-                    SheetShape::Dimension(_) => None,
-                })
-                .unwrap()
+            layout_sheet_annotations_typing(
+                &painter(),
+                &SheetFields::at(&p.ed.doc, sheet, p.sheet),
+                &paper,
+                typing,
+            )
+            .into_iter()
+            .find(|l| l.id == id)
+            .and_then(|l| match l.shape {
+                SheetShape::Note(n) => n.text.map(|t| t.text),
+                SheetShape::Dimension(_) => None,
+            })
+            .unwrap()
         };
         assert_eq!(text(None), "SEE A-101");
         assert_eq!(text(Some(id)), "SEE {name}");

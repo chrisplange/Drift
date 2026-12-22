@@ -557,6 +557,11 @@ struct CanvasView {
     focus_sheet_note: bool,
     /// The sheet annotation whose text is being typed: its typing merges into one undo step.
     sheet_note_typing: Option<drift_core::SheetAnnotationId>,
+    /// Where the caret and the other end of the selection were last in a sheet note's text,
+    /// in characters: in the Inspector's box for it while that had the keyboard, or on the
+    /// sheet when typing it in place ended (with the spaces then trimmed off the note's
+    /// end). Where Insert field writes.
+    sheet_note_caret: Option<(drift_core::SheetAnnotationId, (usize, usize), String)>,
     /// The sheet note left off the page the sheet editor paints, drawn over it as it is
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
@@ -644,6 +649,7 @@ impl Default for CanvasView {
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,
+            sheet_note_caret: None,
             sheet_note_written: None,
             sheet_note_placed: None,
             last_click: None,

@@ -117,6 +117,20 @@ impl Editor {
         measure: Constraint,
         offset: Option<DVec2>,
     ) -> Result<SheetAnnotationId, EditError> {
+        let ids = self.add_sheet_dimensions(sheet, viewport, &[(measure, offset)])?;
+        ids.first()
+            .copied()
+            .ok_or_else(|| EditError::Invalid(STALE.into()))
+    }
+
+    /// Several of them at once ([`add_sheet_dimension`](Self::add_sheet_dimension)), one
+    /// undoable step.
+    pub fn add_sheet_dimensions(
+        &mut self,
+        sheet: SheetId,
+        viewport: SheetPort,
+        dimensions: &[(Constraint, Option<DVec2>)],
+    ) -> Result<Vec<SheetAnnotationId>, EditError> {
         let scale = self
             .doc
             .sheet(sheet)
@@ -125,15 +139,19 @@ impl Editor {
             .map(|v| v.scale)
             .filter(|n| n.is_finite() && *n > 0.0)
             .ok_or_else(|| EditError::Invalid(STALE.into()))?;
-        let id = self.sheet_step("Sheet dimension", |ed| {
+        let ids = self.sheet_step("Sheet dimension", |ed| {
             let port = ed.tied(sheet, viewport)?;
-            // The label is kept in paper mm: the same distance whatever the view's scale.
-            let label = offset.map(|o| o / scale);
-            ed.doc
-                .add_sheet_annotation(sheet, SheetAnnotation::dimension(port, measure, label))
+            let mut ids = Vec::new();
+            for (measure, offset) in dimensions {
+                // The label is kept in paper mm: the same distance whatever the view's scale.
+                let label = offset.map(|o| o / scale);
+                let dim = SheetAnnotation::dimension(port, *measure, label);
+                ids.push(ed.doc.add_sheet_annotation(sheet, dim)?);
+            }
+            Ok(ids)
         })?;
-        self.out.new_sheet_annotation = Some(id);
-        Ok(id)
+        self.out.new_sheet_annotation = ids.last().copied();
+        Ok(ids)
     }
 
     /// Put a note on `sheet` with its text at `at` (paper mm) and a leader to each of
@@ -887,6 +905,50 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_walls_row_goes_on_the_sheet_in_one_step() {
+        use crate::editor::DimMode;
+        let mut p = plan();
+        // A wall along the bottom edge (paper 150 to 250, at 125), with an opening in it.
+        p.ed.prefs.auto_relations = false;
+        p.ed.prefs.wall_thickness = 50.0;
+        p.ed.prefs.opening.width = 300.0;
+        p.ed.prefs.opening.leaf = 300.0;
+        p.ed.on_sheet = None;
+        let mut tool = crate::tools::ToolKind::Wall.create();
+        for x in [100.0, 900.0] {
+            let at = Pointer::new(V(x, 200.0), 1.0);
+            tool.handle(Input::Click(at, Modifiers::default()), &mut p.ed);
+        }
+        tool.handle(Input::Finish, &mut p.ed);
+        let w = p.ed.doc.walls().next().unwrap().0;
+        p.ed.place_opening(w, 0, 200.0).unwrap();
+        let constraints = p.ed.doc.constraint_count();
+        let depth = p.ed.history.undo_depth();
+        p.ed.prefs.dim_mode = DimMode::Wall;
+        p.ed.prefs.dim_overall = true;
+        let mut tool = DimensionTool::default();
+        p.click(&mut tool, Some(0), V(165.0, 145.0));
+        // Outside a view it can't be placed: the wall stays taken.
+        p.click(&mut tool, None, V(165.0, 110.0));
+        assert!(sheet_dims(&p).is_empty());
+        p.click(&mut tool, Some(0), V(165.0, 145.0));
+        p.click(&mut tool, Some(0), V(200.0, 135.0));
+        let values: Vec<f64> = sheet_dims(&p)
+            .iter()
+            .map(|(c, _)| drift_solver::measure(&p.ed.doc, c).unwrap().round())
+            .collect();
+        assert_eq!(
+            values,
+            [200.0, 300.0, 300.0, 800.0],
+            "{:?}",
+            p.ed.out.notice
+        );
+        assert_eq!(p.ed.history.undo_depth(), depth + 1);
+        assert_eq!(p.ed.doc.constraint_count(), constraints);
+        assert_eq!(p.ed.out.sheet_row.as_ref().map(|r| r.1.len()), Some(4));
     }
 
     #[test]

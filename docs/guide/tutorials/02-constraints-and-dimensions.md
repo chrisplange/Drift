@@ -247,8 +247,10 @@ For a row of dimensions, set the Dimension tool's mode in the top bar:
   dimension along the row. A line counts from its nearer end; parallel lines (such as wall
   faces) can be clicked anywhere along them, and the chain runs from line to line.
 - **Baseline**: each dimension is measured from the same base, each a step further out.
-- **Overall** (with **Chain**): when the row ends, an overall dimension is added outside it,
-  as a reference.
+- **Along wall**: a whole row in one go. Click a wall, then click beside it: see
+  [Dimension a wall with openings](15-openings.md#dimension-a-wall-with-openings).
+- **Overall** (with **Chain** or **Along wall**): an overall dimension is added outside the
+  row, as a reference.
 
 An empty click, Enter or Esc ends the row. B switches between chain and baseline while you
 go. Dimensions in a row that would over-define the sketch become driven automatically.

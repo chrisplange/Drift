@@ -17,7 +17,7 @@ use crate::editor::Editor;
 use crate::offsets::Gap;
 
 /// Closer than this (mm), two readings are the same.
-const SAME: f64 = 1e-6;
+pub(super) const SAME: f64 = 1e-6;
 
 /// Which line of a wall or an opening an end is on, as seen from the dimension's other end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,7 +261,12 @@ impl Editor {
                     far: self.doc.point(face.hi.1).ok()?,
                     value: face.length(),
                     side,
-                    rows: 1.0,
+                    // Past the row its pieces between openings show in.
+                    rows: if self.has_openings(wall, seg) {
+                        2.0
+                    } else {
+                        1.0
+                    },
                 })
             }
             (TempMove::Width { opening }, _) => {
@@ -275,7 +280,7 @@ impl Editor {
                 })
             }
             (TempMove::Slide { opening, toward }, TempEnd::Opening { line, .. }) => {
-                let o = self.on_seg(opening)?;
+                let o = self.on_face(opening, t.face)?;
                 let own = along(o.span, toward, line);
                 let far = self.far_along(opening, &o, toward, t.far)?;
                 Some(Reading {
@@ -285,9 +290,9 @@ impl Editor {
                         SegEnd::Start => own - far,
                         SegEnd::End => far - own,
                     },
-                    // Past the width's row.
                     side: o.away((own + far) / 2.0),
-                    rows: 2.0,
+                    // Past the width's row.
+                    rows: if t.face.is_some() { 1.0 } else { 2.0 },
                 })
             }
             _ => None,
@@ -541,6 +546,17 @@ impl Editor {
         })
     }
 
+    /// An opening on its segment, along face `part` of it if one is given.
+    fn on_face(&self, o: OpeningId, part: Option<Part>) -> Option<OnSeg> {
+        let on = self.on_seg(o)?;
+        let Some(part) = part else {
+            return Some(on);
+        };
+        let (left, right) = self.doc.wall(on.wall)?.offsets();
+        let offset = if part == Part::Left { left } else { right };
+        Some(OnSeg { part, offset, ..on })
+    }
+
     /// How far along a straight wall segment another wall's lines cross it, as met coming
     /// from the segment's other end to its end `toward`: near face, centreline, far face.
     fn crossing(
@@ -584,7 +600,7 @@ impl Editor {
     }
 
     /// The wall that a face of a segment stops at `u` along it, and which of its faces does.
-    fn wall_at(&self, host: (WallId, u16), u: f64) -> Option<(WallId, u16, Part)> {
+    pub(super) fn wall_at(&self, host: (WallId, u16), u: f64) -> Option<(WallId, u16, Part)> {
         let s = self.wall_seg(host.0, host.1)?;
         let thick = self.doc.wall(host.0)?.thickness;
         self.doc.walls().find_map(|(w, wall)| {
@@ -660,6 +676,7 @@ impl Editor {
             seg: None,
             own,
             far,
+            face: None,
         };
         let mut out = vec![of(
             TempMove::Width { opening },
@@ -798,7 +815,7 @@ impl Editor {
     /// An opening's temporary dimension on the drawing's geometry. None from or to the middle
     /// of an opening, where there is none.
     fn kept_opening(&self, t: &TempDim, r: &Reading) -> Option<Constraint> {
-        let o = self.on_seg(t.on_opening()?)?;
+        let o = self.on_face(t.on_opening()?, t.face)?;
         let [j0, j1] = self.jamb_corners(t.on_opening()?, o.part)?;
         let between = |a, b| Constraint::Distance { a, b, value: 0.0 };
         let (TempMove::Slide { toward, .. }, TempEnd::Opening { line, .. }) = (t.moves, t.own)

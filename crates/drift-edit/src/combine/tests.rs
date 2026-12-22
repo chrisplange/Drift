@@ -821,6 +821,539 @@ fn inside_an_open_group_or_a_block_being_edited() {
     assert_eq!(ed.selection.len(), 2);
 }
 
+/// What is picked: closed outlines whose curves meet at points of their own, none of them a
+/// wall's or an offset's. Their area.
+fn result(ed: &Editor) -> f64 {
+    let ends = |c: &EntityId| ed.doc.get(*c).unwrap().kind.ends();
+    let all: Vec<EntityId> = ed.selection.iter().filter_map(ends).flatten().collect();
+    for p in &all {
+        assert_eq!(all.iter().filter(|q| *q == p).count(), 2, "{p} is open");
+        assert!(ed.doc.users_of(*p).all(|u| ed.selection.contains(&u)));
+        assert!(!ed.is_build(*p) && !ed.is_made(*p));
+    }
+    assert!(
+        ed.selection
+            .iter()
+            .all(|c| !ed.is_build(*c) && !ed.is_made(*c))
+    );
+    let rings: Vec<_> = (ed.doc.paths())
+        .filter(|(_, p)| p.curves.iter().all(|c| ed.selection.contains(c)))
+        .map(|(_, p)| {
+            let shapes: Vec<Shape> = (p.curves.iter())
+                .map(|c| ed.doc.shape(*c).unwrap())
+                .collect();
+            let mut inside = drift_geom::regions::regions(&shapes);
+            assert_eq!(inside.len(), 1);
+            inside.remove(0)
+        })
+        .collect();
+    // (One inside another is a hole in it.)
+    let hole = |i: usize| {
+        let p = crate::editor::interior_point(&rings[i], rings[i].centroid);
+        (0..rings.len()).any(|j| j != i && rings[j].area > rings[i].area && rings[j].contains(p))
+    };
+    (0..rings.len())
+        .map(|i| rings[i].area * if hole(i) { -1.0 } else { 1.0 })
+        .sum()
+}
+
+/// Everything walls and offsets make or follow, as it is.
+fn followed(ed: &Editor) -> Vec<(EntityId, Entity)> {
+    let sources: BTreeSet<EntityId> = (ed.doc.offsets())
+        .flat_map(|(_, o)| ed.doc.defining_points(o.source.iter().copied()))
+        .chain(ed.doc.offsets().flat_map(|(_, o)| o.source.clone()))
+        .collect();
+    ed.doc
+        .iter()
+        .filter(|(id, _)| ed.is_build(*id) || ed.is_made(*id) || sources.contains(id))
+        .map(|(id, e)| (id, *e))
+        .collect()
+}
+
+/// The fills that are no wall's own.
+fn own_fills(ed: &Editor) -> Vec<FillId> {
+    let poches = ed.wall_owners();
+    let ids = ed.doc.fills().map(|(id, _)| id);
+    ids.filter(|f| !poches.fills.contains_key(f)).collect()
+}
+
+/// Make `curves` construction, which bounds no area: an area is picked right across them.
+fn construction(ed: &mut Editor, curves: &[EntityId]) {
+    ed.doc.begin();
+    for c in curves {
+        ed.doc.set_style(*c, LineKind::Construction);
+    }
+    assert!(ed.commit("Construction"));
+}
+
+const OPS: [Op; 4] = [Op::Add, Op::Subtract, Op::Intersect, Op::Divide];
+
+/// Combine by `op` what `picks` picks in `ed`, an area bounded by a wall or an offset of
+/// `area` and a shape of `other` with `both` in common: the result is its own, and what
+/// follows is as it is without the combine, now and once `change` has changed it.
+fn combines_beside(
+    ed: &mut Editor,
+    op: Op,
+    [area, other, both]: [f64; 3],
+    filled: bool,
+    change: impl Fn(&mut Editor),
+) {
+    let start = ed.doc.clone();
+    let mut without = editor();
+    without.doc = start.clone();
+    without.sync();
+    let was = followed(ed);
+    run(ed, op);
+    let want = match op {
+        Op::Add | Op::Divide => area + other - both,
+        Op::Subtract => area - both,
+        Op::Intersect => both,
+    };
+    let got = result(ed);
+    assert!(near(got, want), "{op:?}: {got}, not {want}");
+    assert_eq!(followed(ed), was, "{op:?}");
+    // The picked fill is the result's now.
+    let fills = own_fills(ed);
+    assert_eq!(fills.is_empty(), !filled, "{op:?}");
+    let shapes = ed.fill_shapes();
+    let covered: f64 = fills.iter().map(|f| shapes[f].region.area).sum();
+    assert!(!filled || near(covered, want), "{op:?}: {covered} filled");
+
+    let made: Vec<Shape> = (ed.selection.iter())
+        .map(|c| ed.doc.shape(*c).unwrap())
+        .collect();
+    let picked = ed.selection.clone();
+    change(ed);
+    change(&mut without);
+    let now: Vec<Shape> = picked.iter().map(|c| ed.doc.shape(*c).unwrap()).collect();
+    assert_eq!(made, now, "{op:?}: the result followed");
+    ed.selection = picked;
+    assert!(near(result(ed), want), "{op:?}");
+    let shapes_of = |ed: &Editor| -> Vec<Shape> {
+        let all = followed(ed).into_iter();
+        all.filter_map(|(id, _)| ed.doc.shape(id)).collect()
+    };
+    assert_eq!(shapes_of(ed), shapes_of(&without), "{op:?}: left as it was");
+    let poche = |ed: &mut Editor| -> Vec<f64> {
+        let (owners, shapes) = (ed.wall_owners(), ed.fill_shapes());
+        let areas = owners.fills.keys().map(|f| shapes[f].region.area);
+        areas.collect()
+    };
+    assert_eq!(poche(ed), poche(&mut without), "{op:?}: the wall is whole");
+    assert!(ed.undo() && ed.undo());
+    assert_eq!(ed.doc, start, "{op:?}: one step each");
+}
+
+/// #313: a room picked by its fill or a click inside it is an area like any other, but its
+/// walls' faces are neither used up nor shared.
+#[test]
+fn a_room_picked_by_its_fill_or_a_click_leaves_its_walls_alone() {
+    for (op, door, click) in OPS.iter().flat_map(|op| {
+        [
+            (*op, false, false),
+            (*op, true, false),
+            (*op, false, true),
+            (*op, true, true),
+        ]
+    }) {
+        let mut ed = editor();
+        ed.prefs.wall_thickness = 100.0;
+        let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+        let walls = ed.walls_from_curves(&r).unwrap();
+        if door {
+            assert!(ed.place_opening(walls[0], 0, 2600.0).is_some());
+        }
+        let area = ed.visible_region_at(v(500.0, 500.0)).unwrap().area;
+        assert!(door || near(area, 3900.0 * 2900.0));
+        let picks = if click {
+            BTreeSet::new()
+        } else {
+            [ed.add_fill_at(v(500.0, 500.0)).unwrap()].into()
+        };
+        let b = rect(&mut ed, 1000.0, 1000.0, 1000.0, 5000.0);
+        if click {
+            construction(&mut ed, &b);
+            ed.selected_region = Some(v(500.0, 500.0));
+        }
+        pick(&mut ed, &[&b]);
+        ed.selected_fills = picks;
+        let sizes = [area, 5.0e6, 1000.0 * 1950.0];
+        combines_beside(&mut ed, op, sizes, !click, |ed| {
+            ed.set_wall_thickness(&walls, "300").unwrap();
+        });
+    }
+}
+
+#[test]
+fn the_inside_of_an_offset_picked_by_its_fill_or_a_click_leaves_the_offset_alone() {
+    for (op, click) in OPS.iter().flat_map(|op| [(*op, false), (*op, true)]) {
+        let mut ed = editor();
+        let a = rect(&mut ed, 0.0, 0.0, 100.0, 100.0);
+        let x = ed.offset(a[0], 10.0, v(50.0, 50.0)).unwrap();
+        let picks = if click {
+            BTreeSet::new()
+        } else {
+            [ed.add_fill_at(v(20.0, 20.0)).unwrap()].into()
+        };
+        let b = rect(&mut ed, 50.0, 50.0, 100.0, 20.0);
+        if click {
+            construction(&mut ed, &b);
+            ed.selected_region = Some(v(20.0, 20.0));
+        }
+        pick(&mut ed, &[&b]);
+        ed.selected_fills = picks;
+        combines_beside(&mut ed, op, [6400.0, 2000.0, 800.0], !click, |ed| {
+            ed.set_offset_distance(&[x], "5").unwrap();
+        });
+    }
+}
+
+/// What an offset follows would be used up: refused however the shape is picked.
+#[test]
+fn what_an_offset_follows_is_refused_by_its_fill_too() {
+    // The shape's own fill, a fill of the band between it and its offset, and a click there.
+    for how in 0..3 {
+        let mut ed = editor();
+        let a = rect(&mut ed, 0.0, 0.0, 100.0, 100.0);
+        let own = (how == 0).then(|| fill(&mut ed, &a, [255, 0, 0]));
+        ed.offset(a[0], 10.0, v(50.0, 50.0)).unwrap();
+        let band = (how == 1).then(|| ed.add_fill_at(v(5.0, 50.0)).unwrap());
+        let c = rect(&mut ed, -20.0, 40.0, 60.0, 20.0);
+        construction(&mut ed, &c);
+        pick(&mut ed, &[&c]);
+        ed.selected_fills = own.into_iter().chain(band).collect();
+        ed.selected_region = (how == 2).then_some(v(5.0, 50.0));
+        for op in OPS {
+            refuses(&mut ed, op, "An offset follows a picked shape");
+        }
+    }
+}
+
+/// A filled shape made into walls: its fill still runs along their centreline.
+#[test]
+fn a_fill_along_a_walls_centreline_leaves_the_centreline_alone() {
+    for op in OPS {
+        let mut ed = editor();
+        ed.prefs.wall_thickness = 100.0;
+        // (Construction on the centreline's layer would bound this fill too.)
+        let upper = ed.add_layer("Upper");
+        ed.doc.set_current_layer(upper).unwrap();
+        let b = rect(&mut ed, 1000.0, -500.0, 1000.0, 530.0);
+        construction(&mut ed, &b);
+        ed.doc.set_current_layer(LayerId::DEFAULT).unwrap();
+        let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+        let f = fill(&mut ed, &r, [255, 0, 0]);
+        let walls = ed.walls_from_curves(&r).unwrap();
+        let area = ed.fill_shapes()[&f].region.area;
+        // (The half of the wall inside it.)
+        assert!(near(area, 4000.0 * 3000.0 - 3900.0 * 2900.0));
+        pick(&mut ed, &[&b]);
+        ed.selected_fills = [f].into();
+        let picks = (ed.selection.clone(), ed.selected_fills.clone());
+        combines_beside(&mut ed, op, [area, 5.3e5, 3.0e4], true, |ed| {
+            ed.set_wall_thickness(&walls, "300").unwrap();
+        });
+        (ed.selection, ed.selected_fills) = picks;
+        ed.combine_shapes(op).unwrap();
+        for c in &ed.selection {
+            assert_eq!(ed.doc.get(*c).unwrap().style, LineKind::Solid);
+        }
+    }
+}
+
+#[test]
+fn a_walls_own_fill_is_refused_not_passed_over() {
+    let mut ed = editor();
+    let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+    let walls = ed.walls_from_curves(&r).unwrap();
+    let a = rect(&mut ed, 1000.0, 1000.0, 500.0, 500.0);
+    let b = rect(&mut ed, 1200.0, 1200.0, 500.0, 500.0);
+    let poche = ed.wall_fill(walls[0]).expect("walls are filled");
+    pick(&mut ed, &[&a, &b]);
+    ed.selected_fills = [poche].into();
+    refuses(&mut ed, Op::Add, "A wall can't be combined");
+}
+
+/// An area bounded by a wall, picked by two fills or by a fill and a click, is one shape, and
+/// both fills go.
+#[test]
+fn an_area_picked_twice_is_one_shape() {
+    let mut ed = editor();
+    ed.prefs.wall_thickness = 100.0;
+    let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+    ed.walls_from_curves(&r).unwrap();
+    let one = ed.add_fill_at(v(500.0, 500.0)).unwrap();
+    let again = ed.doc.fill(one).unwrap().clone();
+    ed.doc.begin();
+    let two = ed.doc.add_fill(again);
+    ed.history.push(ed.doc.commit("Fill"));
+    ed.sync();
+    ed.selection.clear();
+    ed.selected_fills = [one, two].into();
+    ed.selected_region = Some(v(500.0, 500.0));
+    assert_eq!(ed.can_combine(), Err(NoCombine::Few));
+    ed.selected_region = None;
+    let c = circle(&mut ed, 0.0, 1500.0, 500.0);
+    pick(&mut ed, &[&c]);
+    ed.selected_fills = [one, two].into();
+    let report = run(&mut ed, Op::Add);
+    assert_eq!(report.shapes, 2);
+    assert_eq!(own_fills(&ed).len(), 1);
+}
+
+/// The quick bar asks as the picks change: the work grows with the picks, not their square.
+#[test]
+fn asking_looks_at_each_shapes_curves_a_few_times() {
+    let mut ed = editor();
+    ed.prefs.fill_new_shapes = true;
+    let all: Vec<_> = (0..60)
+        .map(|i| rect(&mut ed, f64::from(i) * 10.0, 0.0, 8.0, 8.0))
+        .collect();
+    for by_curves in [false, true] {
+        pick(
+            &mut ed,
+            &if by_curves {
+                all.iter().collect()
+            } else {
+                vec![]
+            },
+        );
+        ed.selected_fills = ed.doc.fills().map(|(id, _)| id).collect();
+        assert_eq!(ed.selected_fills.len(), 60);
+        WHOLE_ASKED.set(0);
+        assert_eq!(ed.can_combine(), Ok(()));
+        assert!(WHOLE_ASKED.get() <= 3 * 60, "{}", WHOLE_ASKED.get());
+        let shapes = ed.shapes_to_combine().unwrap();
+        assert_eq!(shapes.len(), 60);
+        WHOLE_ASKED.set(0);
+        let (shapes, _) = ed.bottom_first(shapes);
+        let edit = Replacing::new(&mut ed, shapes).unwrap();
+        assert_eq!(edit.fills.len(), 60);
+        assert!(WHOLE_ASKED.get() <= 5 * 60, "{}", WHOLE_ASKED.get());
+    }
+}
+
+#[test]
+fn nothing_left_says_how_to_cut_the_other_way() {
+    let start = |layered: bool| {
+        let mut ed = editor();
+        let small = circle(&mut ed, 20.0, 20.0, 5.0);
+        let upper = ed.add_layer("Upper");
+        if layered {
+            ed.doc.set_current_layer(upper).unwrap();
+        }
+        let big = rect(&mut ed, 0.0, 0.0, 40.0, 40.0);
+        pick(&mut ed, &[&small, &big]);
+        (ed, small, big, upper)
+    };
+    let (mut ed, small, big, _) = start(false);
+    refuses(
+        &mut ed,
+        Op::Subtract,
+        "send the shape to keep to the back first",
+    );
+    ed.selection = big.iter().copied().collect();
+    assert!(ed.arrange(crate::stack::Arrange::ToBack));
+    pick(&mut ed, &[&small, &big]);
+    run(&mut ed, Op::Subtract);
+    // On a layer above, sending it to the back changes nothing: its layer has to move.
+    let (mut ed, small, big, upper) = start(true);
+    let said = ed.combine_shapes(Op::Subtract).unwrap_err();
+    assert!(!said.contains("to the back"), "{said}");
+    refuses(
+        &mut ed,
+        Op::Subtract,
+        "drag the layer of the shape to keep below it",
+    );
+    ed.reorder_layer(upper, 0);
+    pick(&mut ed, &[&small, &big]);
+    run(&mut ed, Op::Subtract);
+    // Some beside it and some above: either may be the way.
+    let (mut ed, small, big, _) = start(true);
+    ed.doc.set_current_layer(LayerId::DEFAULT).unwrap();
+    let beside = rect(&mut ed, 1.0, 1.0, 38.0, 38.0);
+    pick(&mut ed, &[&small, &big, &beside]);
+    refuses(
+        &mut ed,
+        Op::Subtract,
+        "to the back first; if it is on a higher layer",
+    );
+}
+
+/// Four lines round a rectangle, no points shared.
+fn four_lines(ed: &mut Editor, x: f64, y: f64, w: f64, h: f64) -> Vec<EntityId> {
+    let p = [v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)];
+    let sides: Vec<_> = (0..4).map(|i| (p[i], p[(i + 1) % 4])).collect();
+    lines(ed, &sides)
+}
+
+/// Just after an edit on a very large drawing its areas are still being found.
+#[test]
+fn picked_fills_wait_for_the_areas_of_the_last_edit() {
+    let mut ed = editor();
+    ed.areas.defer = Some(true);
+    let a = four_lines(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    four_lines(&mut ed, 60.0, 10.0, 20.0, 20.0);
+    let one = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let two = ed.add_fill_at(v(75.0, 25.0)).unwrap();
+    ed.settle_areas();
+    ed.fill_shapes();
+    ed.doc.begin();
+    ed.doc.translate(a.iter().copied(), v(50.0, 0.0));
+    assert!(ed.commit("Move"));
+    assert!(ed.areas.pending.is_some());
+    ed.selection.clear();
+    ed.selected_fills = [one, two].into();
+    // Asking doesn't wait for them.
+    let found = ed.regions_found;
+    assert_eq!(ed.can_combine(), Ok(()));
+    assert!(ed.areas.pending.is_some());
+    assert_eq!(ed.regions_found, found);
+    let revision = ed.doc.revision();
+    let report = ed.combine_shapes(Op::Add).unwrap();
+    assert_ne!(ed.doc.revision(), revision);
+    assert_eq!((report.shapes, report.areas), (2, 1));
+    assert!(near(result(&ed), 700.0));
+}
+
+#[test]
+fn a_picked_fill_with_no_area_is_refused_not_passed_over() {
+    let mut ed = editor();
+    let a = rect(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    let b = rect(&mut ed, 10.0, 10.0, 20.0, 20.0);
+    ed.doc.begin();
+    let gone = ed
+        .doc
+        .add_fill(Fill::new(Vec::new(), v(-50.0, -50.0), FillKind::Solid));
+    assert!(ed.commit_import("Fill"));
+    pick(&mut ed, &[&a, &b]);
+    ed.selected_fills = [gone].into();
+    refuses(&mut ed, Op::Add, "A picked fill or area isn't closed");
+}
+
+/// The corners of `sides` held together, and each side's length.
+fn hold(ed: &mut Editor, sides: &[EntityId], corners: bool, level: bool) -> Vec<ConstraintId> {
+    ed.doc.begin();
+    let ends = |ed: &Editor, l: EntityId| ed.doc.get(l).unwrap().kind.ends().unwrap();
+    let mut lengths = Vec::new();
+    for (i, &l) in sides.iter().enumerate() {
+        let [a, b] = ends(ed, l);
+        let value = ed.doc.shape(l).unwrap().length();
+        let c = Constraint::Distance { a, b, value };
+        lengths.push(ed.doc.add_constraint(c).unwrap());
+        if corners {
+            let next = ends(ed, sides[(i + 1) % 4])[0];
+            let c = Constraint::Coincident { a: b, b: next };
+            ed.doc.add_constraint(c).unwrap();
+        }
+        if level {
+            let c = if i % 2 == 0 {
+                Constraint::Horizontal { line: l }
+            } else {
+                Constraint::Vertical { line: l }
+            };
+            ed.doc.add_constraint(c).unwrap();
+        }
+    }
+    assert!(ed.commit("Hold"));
+    lengths
+}
+
+fn no_stray_points(ed: &Editor) {
+    let used = ed.doc.referenced_points();
+    for (id, e) in ed.doc.iter() {
+        assert!(!e.kind.is_point() || used.contains(&id), "{id} is stray");
+    }
+}
+
+fn over_defined(ed: &Editor) -> bool {
+    let r = drift_solver::analyze(&ed.doc);
+    !r.converged || !r.redundant.is_empty() || r.dependent_equations > 0
+}
+
+#[test]
+fn corners_held_by_relations_leave_no_points_behind() {
+    for op in OPS {
+        let mut ed = editor();
+        let a = four_lines(&mut ed, 0.0, 0.0, 20.0, 20.0);
+        let lengths = hold(&mut ed, &a, true, false);
+        assert!(!over_defined(&ed));
+        let c = circle(&mut ed, 10.0, 20.0, 5.0);
+        pick(&mut ed, &[&a, &c]);
+        let report = run(&mut ed, op);
+        no_stray_points(&ed);
+        assert!(!over_defined(&ed), "{op:?}");
+        if op == Op::Intersect {
+            continue;
+        }
+        assert_eq!((report.dimensions, report.relations), (0, 0), "{op:?}");
+        for l in &lengths {
+            assert!(!ed.doc.is_driven(*l), "{op:?}");
+            let c = ed.doc.constraint(*l).unwrap();
+            assert!(near(drift_solver::measure(&ed.doc, c).unwrap(), 20.0));
+        }
+        check(&ed);
+        // They still drive: the bottom's, made longer, moves its corners.
+        if op == Op::Subtract {
+            ed.set_dimension_text(lengths[0], "24").unwrap();
+            assert!(near(ed.doc.shape(a[0]).unwrap().length(), 24.0));
+        }
+    }
+}
+
+/// Ends that only lie in one place become one point too: what each was held by goes to it,
+/// but not twice.
+#[test]
+fn corners_that_only_meet_keep_their_dimensions_without_over_defining() {
+    let mut ed = editor();
+    let a = four_lines(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    let lengths = hold(&mut ed, &a, false, true);
+    assert!(!over_defined(&ed));
+    let c = circle(&mut ed, 10.0, 10.0, 5.0);
+    pick(&mut ed, &[&a, &c]);
+    let report = run(&mut ed, Op::Subtract);
+    no_stray_points(&ed);
+    assert!(!over_defined(&ed));
+    assert_eq!((report.dimensions, report.references), (0, 2));
+    assert!(
+        ed.out
+            .info
+            .as_ref()
+            .unwrap()
+            .contains("kept 2 dimensions as reference only")
+    );
+    assert!(lengths.iter().all(|l| ed.doc.constraint(*l).is_some()));
+    assert_eq!(lengths.iter().filter(|l| ed.doc.is_driven(**l)).count(), 2);
+}
+
+/// A line of its own held to a corner stays held to it.
+#[test]
+fn a_line_held_to_a_replaced_corner_is_held_to_the_results() {
+    let mut ed = editor();
+    let a = four_lines(&mut ed, 0.0, 0.0, 20.0, 20.0);
+    hold(&mut ed, &a, true, false);
+    let l = lines(&mut ed, &[(v(0.0, 20.0), v(-10.0, 30.0))]);
+    let ends = |ed: &Editor, l: EntityId| ed.doc.get(l).unwrap().kind.ends().unwrap();
+    // (To the end of the top, which is cut.)
+    let (own, corner) = (ends(&ed, l[0])[0], ends(&ed, a[2])[1]);
+    let figure = ed.doc.figure_of(l[0]);
+    ed.doc.begin();
+    let held = Constraint::Coincident { a: own, b: corner };
+    let held = ed.doc.add_constraint(held).unwrap();
+    assert!(ed.commit("Hold"));
+    let c = circle(&mut ed, 10.0, 20.0, 5.0);
+    pick(&mut ed, &[&a, &c]);
+    run(&mut ed, Op::Subtract);
+    no_stray_points(&ed);
+    let Some(&Constraint::Coincident { a: p, b: q }) = ed.doc.constraint(held) else {
+        panic!("it let go");
+    };
+    assert_eq!(p, own);
+    assert!(ed.doc.users_of(q).all(|u| ed.selection.contains(&u)));
+    assert_eq!(ends(&ed, l[0])[0], own);
+    assert_eq!(ed.doc.figure_of(l[0]), figure);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(96))]
 

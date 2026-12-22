@@ -2912,7 +2912,12 @@ impl DriftApp {
 
     /// Build the page the preview paints, if the document or the sheet shown has changed
     /// since it was last built.
-    fn refresh_preview_cache(&mut self, painter: &egui::Painter, id: SheetId, sheet: &Sheet) {
+    pub(crate) fn refresh_preview_cache(
+        &mut self,
+        painter: &egui::Painter,
+        id: SheetId,
+        sheet: &Sheet,
+    ) {
         // Build the page (cached while the document doesn't change).
         let revision = self.drawing.editor.doc.revision();
         // The note being typed in place is left off the page while its fields would read
@@ -2980,7 +2985,16 @@ impl DriftApp {
             self.drawing.view.preview.zoom = fit.max(0.05);
             self.drawing.view.preview.center = size * 0.5;
         }
-        // Zoom at the pointer, pan with middle drag.
+        self.preview_wheel_pan(ui, response, rect);
+    }
+
+    /// Zoom the paper at the pointer and pan it, with the wheel or a middle drag.
+    pub(crate) fn preview_wheel_pan(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+    ) {
         if let Some(pos) = response.hover_pos() {
             let (pan, factor) = self.wheel.read(ui);
             let factor = factor as f32;
@@ -3109,7 +3123,7 @@ impl DriftApp {
     }
 
     /// The paper with its shadow, and the page on it as it prints.
-    fn paint_page(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+    pub(crate) fn paint_page(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let zoom = self.drawing.view.preview.zoom;
         let to_screen = |p: DVec2| self.paper_to_preview(rect, p);
         let (a, b) = (to_screen(DVec2::ZERO), to_screen(size));
@@ -3277,7 +3291,7 @@ impl DriftApp {
     }
 
     /// A view's frame on screen.
-    fn view_rect(&self, rect: egui::Rect, view: &PlacedView) -> egui::Rect {
+    pub(crate) fn view_rect(&self, rect: egui::Rect, view: &PlacedView) -> egui::Rect {
         let b = view.frame.bounds();
         egui::Rect::from_two_pos(
             self.paper_to_preview(rect, b.min),
@@ -4072,7 +4086,7 @@ impl DriftApp {
     }
 
     /// The sheet shown, as it is left for the model: what Back to sheet brings back.
-    fn leave_sheet(&self) -> Option<LeftSheet> {
+    pub(crate) fn leave_sheet(&self) -> Option<LeftSheet> {
         let id = self.current_sheet()?;
         let sheet = self.drawing.editor.doc.sheet(id)?;
         let current = self.current_view(sheet);
@@ -4113,6 +4127,13 @@ impl DriftApp {
             preview.center += DVec2::new(f64::from(d.x), -f64::from(d.y)) / f64::from(preview.zoom);
         }
         self.drawing.view.preview = preview;
+        self.restore_sheet_picks(&left);
+    }
+
+    /// Pick on the sheet shown what was picked on it when it was left (`left`), less what
+    /// has gone from it since; the paper, if none of it is there.
+    pub(crate) fn restore_sheet_picks(&mut self, left: &LeftSheet) {
+        let id = left.sheet;
         let Some(sheet) = self.drawing.editor.doc.sheet(id) else {
             return;
         };

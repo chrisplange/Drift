@@ -556,10 +556,12 @@ impl Editor {
         // land at all. A tolerance would let a near miss through: the weighted result, which
         // can push the rest of the sketch aside to spare the active element. (A point of it
         // that is fully defined isn't among the targets, and doesn't move either.)
+        // (Whether it stayed comes before what reads the whole drawing: a try that moved
+        // it is over.)
         let landed = !self.new_conflicts(&report)
             && !self.unfinished(&report)
-            && !self.new_degeneracy(degenerate_before)
             && at(&self.doc) == start
+            && !self.new_degeneracy(degenerate_before)
             && !self.went_past_the_change(ids, saved);
         if !landed {
             self.restore_geometry(saved);

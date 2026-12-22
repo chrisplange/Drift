@@ -420,9 +420,7 @@ fn a_keeping_try_is_solved_over_its_part_alone() {
         let tries = TRIES_OVER_A_PART.with(|n| n.get());
         relate(&mut ed, &[a[0], b[0]], true, label).unwrap();
         assert_eq!(ed.relation_kept.map(|k| k.0), Some(stays), "{label}");
-        // (Twice each: the comparison takes the try again over the whole drawing, which
-        // isn't counted. Where the active line can't stay, the relation is solved as
-        // before, and that keeping try is over the part too.)
+        // (The comparison's try over the whole drawing isn't counted.)
         assert!(TRIES_OVER_A_PART.with(|n| n.get()) > tries, "{label}");
         for (id, was) in rest {
             assert_eq!(at(&ed, id), was, "{label}: the rest stays");
@@ -594,9 +592,9 @@ fn perf_add_relation_active() {
 }
 
 /// Perpendicular between two picked lines of the big drawing `DRIFT_BIG` names (a PDF,
-/// imported as geometry), at ten places across it: how long adding it takes (and undoing,
-/// where it was added) with no active element and with the second picked active, whether
-/// each was added, and whether the active one was kept.
+/// imported as geometry), at ten places across it: how long adding it takes (the median of
+/// five adds, each undone) with no active element and with the second picked active,
+/// whether each was added, and whether the active one was kept.
 #[test]
 #[ignore = "big-drawing probe: needs DRIFT_BIG; run with --release --ignored --nocapture"]
 fn perf_big_add_relation_active() {
@@ -646,15 +644,24 @@ fn perf_big_add_relation_active() {
         let c = Constraint::Perpendicular { a, b };
         let mut line = format!("place {k}");
         for active in [false, true] {
-            ed.selection = [a, b].into();
-            ed.set_active(active.then_some(b));
-            let t = std::time::Instant::now();
-            let added = ed.add_picked_constraints("Perpendicular", &[c]).is_ok();
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            let kept = ed.relation_kept.is_some_and(|k| k.0);
-            if added {
-                ed.undo();
-            }
+            // (The median of five adds, each undone untimed: one alone varies by half.)
+            let (mut added, mut kept) = (false, false);
+            let mut each: Vec<f64> = (0..5)
+                .map(|_| {
+                    ed.selection = [a, b].into();
+                    ed.set_active(active.then_some(b));
+                    let t = std::time::Instant::now();
+                    added = ed.add_picked_constraints("Perpendicular", &[c]).is_ok();
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    kept = ed.relation_kept.is_some_and(|k| k.0);
+                    if added {
+                        ed.undo();
+                    }
+                    ms
+                })
+                .collect();
+            each.sort_by(f64::total_cmp);
+            let ms = each[2];
             let who = if active { "active" } else { "none" };
             line += &format!("   {who} {ms:>6.0} ms, added {added:<5} kept {kept:<5}");
         }

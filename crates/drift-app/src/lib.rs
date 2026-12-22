@@ -536,6 +536,9 @@ struct CanvasView {
     /// A sheet dimension's dragged label snapped level with another's: a guide between
     /// them (paper mm).
     sheet_dim_guide: Option<[DVec2; 2]>,
+    /// Fit frame to drawing was chosen for this view of this sheet (its index): done at the
+    /// start of the next frame, where there is a painter to lay the view out with.
+    fit_frame: Option<(drift_core::SheetId, usize)>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -643,6 +646,7 @@ impl Default for CanvasView {
             field_edit: None,
             sheet_anno_drag: None,
             sheet_dim_guide: None,
+            fit_frame: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,
@@ -1425,6 +1429,10 @@ impl eframe::App for DriftApp {
         }
         let before = self.ui_signature();
         self.end_stale_typing(&ctx);
+        if let Some((sheet, index)) = self.drawing.view.fit_frame.take() {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            self.fit_frame_to_drawing(&painter, sheet, index);
+        }
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));

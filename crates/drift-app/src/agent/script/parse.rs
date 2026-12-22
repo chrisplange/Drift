@@ -313,8 +313,8 @@ pub(super) enum Stmt {
     /// block (a parametric block's with values of its own).
     Place {
         name: String,
-        block: Path,
-        at: Pos,
+        what: What,
+        spot: Spot,
         angle: Option<Expr>,
         mirror: bool,
         scale: Option<Expr>,
@@ -476,6 +476,32 @@ pub(super) const STATEMENTS: &[&str] = &[
     "insert",
     "save",
 ];
+
+/// What `place` places.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum What {
+    /// A block of the script or the drawing.
+    Block(Path),
+    /// A piece of the built-in library, by a name in quotes.
+    Library(String),
+}
+
+/// Where `place` puts it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Spot {
+    /// Its base point there.
+    At(Pos),
+    /// Its back to a wall.
+    Against(Path, Along),
+    /// Beside another piece, in line with it.
+    Beside {
+        right: bool,
+        of: Path,
+        gap: Option<Expr>,
+    },
+    /// In the middle of a room.
+    In(Path),
+}
 
 /// What a `type` line says of a copy.
 #[derive(Clone, Debug, PartialEq)]
@@ -1566,14 +1592,59 @@ fn statement(line: &Line) -> R<Statement> {
         }
         "place" => {
             let name = p.name("a name for the copy")?;
-            let block = p.path("the block to place, like `chair`")?;
-            p.expect("at", "`at` and where the block's base point goes")?;
-            let at = p.pos()?;
+            let what = match p.peek() {
+                Some(Tok::Str(_)) => What::Library(p.text("a piece of the library")?),
+                _ => What::Block(p.path(
+                    "the block to place, like `chair`, or a piece of the library in quotes, like `\"Bed Queen\"`",
+                )?),
+            };
+            let spot = if p.eat("against") {
+                let wall = p.path("a wall, like `bed.north`")?;
+                let along = if p.eat("offset") {
+                    let by = p.expr("a distance")?;
+                    p.expect("from", "`from` and a corner or line, like `from bed.nw`")?;
+                    Along::Offset(by, p.path("a corner or line")?)
+                } else {
+                    p.eat_any(&["centred", "centered"]);
+                    Along::Centred
+                };
+                Spot::Against(wall, along)
+            } else if p.eat("in") {
+                Spot::In(p.path("a room, like `bed`")?)
+            } else if let Some(side @ ("right" | "left")) = p.word_at(0) {
+                p.k += 1;
+                p.expect(
+                    "of",
+                    "`of` and the piece it goes beside, like `right of sink`",
+                )?;
+                let of = p.path("a piece placed before, like `sink`")?;
+                let gap = if p.eat("gap") {
+                    Some(p.expr("a distance")?)
+                } else {
+                    None
+                };
+                Spot::Beside {
+                    right: side == "right",
+                    of,
+                    gap,
+                }
+            } else {
+                p.expect(
+                    "at",
+                    "`at` and where its base point goes, `against` a wall, `right of` or `left of` a piece, or `in` a room",
+                )?;
+                Spot::At(p.pos()?)
+            };
+            let turns = matches!(spot, Spot::At(_) | Spot::In(_));
             let (mut angle, mut mirror, mut scale) = (None, false, None);
             let mut ty = None;
             let mut values = Vec::new();
             while p.k < p.toks.len() {
-                if p.eat("angle") {
+                if p.word_at(0) == Some("angle") && !turns {
+                    return Err(p
+                        .err("a piece against a wall, or beside another, is turned to suit")
+                        .hint("leave `angle` out, or place it `at` a point"));
+                } else if p.eat("angle") {
                     angle = Some(p.expr("an angle")?);
                 } else if p.eat("mirror") {
                     mirror = true;
@@ -1591,8 +1662,8 @@ fn statement(line: &Line) -> R<Statement> {
             }
             Stmt::Place {
                 name,
-                block,
-                at,
+                what,
+                spot,
                 angle,
                 mirror,
                 scale,

@@ -209,6 +209,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Analyze: DOF, conflicts, open ends, closed areas. `crates/drift-app/src/agent/analyze.rs`
 - Drift script (rooms, walls, openings, grids, arrays, relations, dimensions; one undo step). `crates/drift-app/src/agent/script/run.rs`
 - Script rooms and walls are real walls, and doors, windows and openings real openings with their symbols (#314): a room shares every wall it lies against, a door takes `hinge left|right` and `swing in|out`, and what is placed but can't be held is noted. Over the AI link: `add_walls`, `set_walls`, `add_openings`. `crates/drift-app/src/agent/walls.rs`, `crates/drift-app/src/agent/script/run/walls.rs`
+- The built-in library over the AI link and in Drift script: `library` lists its pieces; `place queen "Bed Queen" against bed.north`, `right of`, `left of`, `in` a room or `at` a point; warnings for pieces that overlap, go into a wall, or stand in a doorway or a door's swing. `crates/drift-app/src/agent/library.rs`, `crates/drift-app/src/agent/layout.rs`, `crates/drift-app/src/agent/script/run/place.rs`
 - AI link (Labs): an AI client drives the open window. `crates/drift-app/src/app/link_ui.rs`
 - UI control channel (`drift --control PORT`, localhost, token file): a script works the interface (resize, inspect widgets by name, pointer, keys, typing, window stills), with input fed to egui, never the OS; for demo recordings. Runs with its own settings (`DriftControl`). `crates/drift-app/src/control/mod.rs`
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)
@@ -217,6 +218,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Block files, limits (#775):
   - An inserted block is a copy of the file's: it doesn't follow the file when that changes (no XREF-style links).
   - A DWG or DXF block is its plain shape: no relations, dimensions, variables or types. A block defined in a DWG or DXF but never placed there isn't offered.
+  - The AI link and Drift script place from the built-in library only, not from library folders, and pieces don't follow a room that changes size.
   - Library folders and Export library… are in the desktop app only.
   - The exported library has one file for each parametric family, its sizes as types; the plain blocks (doors, windows, kitchen, bath, laundry) are one file for each size.
 - Parametric blocks, limits (#607):

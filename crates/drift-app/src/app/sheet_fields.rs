@@ -40,6 +40,11 @@ fn waits(field: SheetField) -> bool {
     )
 }
 
+/// The text field open on the sheet, by its egui id.
+pub(crate) fn field_id() -> egui::Id {
+    egui::Id::new("sheet_field_edit")
+}
+
 /// What a click on a field says it is, for its tip.
 fn name(field: SheetField) -> &'static str {
     match field {
@@ -420,7 +425,7 @@ impl DriftApp {
         // Inside the canvas, at its right edge too.
         let over = (box_rect.right() + 4.0 - rect.right()).max(0.0);
         let box_rect = box_rect.translate(egui::vec2(-over, 0.0));
-        let field = egui::Id::new("sheet_field_edit");
+        let field = field_id();
         let focused = ctx.memory(|m| m.has_focus(field));
         // (Taken before the field: it would give the keyboard up on either.)
         let (enter, esc, tab, back) = if focused {

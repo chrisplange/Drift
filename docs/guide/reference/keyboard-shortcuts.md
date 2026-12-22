@@ -229,7 +229,8 @@ display unit.
 
 In a move or rotate (G, R): click or Enter places, Esc or right-click cancels. While a
 dialog or window is open (Preferences, Drawing settings, Check sketch, an import…), the
-canvas takes no keys: Delete, Ctrl+Z and the tool keys wait until it is closed.
+canvas takes no keys: Delete, Ctrl+Z and the tool keys wait until it is closed. Beside
+**Sheet setup**, undo and redo still work (in one of its text fields, they undo the typing).
 
 The view settings (Shift+G, Shift+C, Shift+Alt+W, Alt+D…) each say in the status bar what they just
 did.

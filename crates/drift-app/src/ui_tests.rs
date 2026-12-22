@@ -96,6 +96,8 @@ mod shapes;
 /// A sheet's own notes and dimensions: placed, picked, moved, edited and deleted (#432).
 mod sheet_annotations;
 mod sheet_fields;
+/// Sheet setup: the dialog, and what opens it (#662).
+mod sheet_setup;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 mod shell;
@@ -3975,8 +3977,8 @@ fn a_sheet_prints_in_greyscale_or_black_and_white() {
     whole_view(&mut h);
     h.run();
     h.run();
-    // (New sheet keeps the Sheets panel in front; its paper is in the Inspector.)
-    h.state_mut().show_panel(Panel::Inspector);
+    // The plot style is in Sheet setup (#662).
+    h.state_mut().show_sheet_setup = true;
     h.run();
     let id = h.state().current_sheet().expect("a sheet");
     assert_eq!(
@@ -3992,6 +3994,8 @@ fn a_sheet_prints_in_greyscale_or_black_and_white() {
     assert!(colour.items.iter().any(|i| !grey(i.pen.color)), "in colour");
     save_png("drift_ui_sheet_colour.png", &mut h);
 
+    h.get_by_value("Color").click();
+    h.run();
     h.get_by_label("Black & white").click();
     h.run();
     h.run();
@@ -4026,6 +4030,8 @@ fn a_sheet_prints_in_greyscale_or_black_and_white() {
     assert_eq!(pages[0], mono, "what prints is what the preview shows");
     save_png("drift_ui_sheet_mono.png", &mut h);
 
+    h.get_by_value("Black & white").click();
+    h.run();
     h.get_by_label("Grayscale").click();
     h.run();
     h.run();
@@ -4483,7 +4489,9 @@ fn a_title_block_template_is_loaded_kept_for_new_sheets_and_undone() {
         sheet.template().map(|t| t.name.as_str()),
         Some("Northlight")
     );
-    // The menu shows it by name, with the row to load, save and spread it.
+    // Sheet setup's menu shows it by name, with the row to load, save and spread it.
+    h.state_mut().show_sheet_setup = true;
+    h.run();
     assert!(h.query_by_value("Northlight").is_some());
     assert!(h.query_by_label("Load…").is_some());
     save_png("drift_ui_title_block_template.png", &mut h);
@@ -4600,7 +4608,7 @@ fn a_sheets_title_block_can_be_border_only_or_none() {
     h.run();
     h.run();
     let id = h.state().current_sheet().expect("a sheet");
-    h.state_mut().show_panel(Panel::Inspector);
+    h.state_mut().show_sheet_setup = true;
     h.run();
     let frame_items = |h: &mut Harness<'_, DriftApp>| {
         let painter = h.ctx.layer_painter(egui::LayerId::background());
@@ -9430,7 +9438,7 @@ fn sheets_are_tabs_with_their_own_tools_and_inspector() {
         SheetPick::Paper,
         "the sheet itself, in the Inspector"
     );
-    assert!(h.query_by_label("Number").is_some());
+    assert!(h.query_by_label("Sheet setup…").is_some());
     // The next one counts on.
     h.get_by_label("Add a sheet").click();
     h.run();

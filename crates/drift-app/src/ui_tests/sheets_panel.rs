@@ -5,7 +5,7 @@
 
 use super::*;
 
-fn right_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn right_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {
@@ -21,7 +21,7 @@ fn right_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
 
 /// Where the right-click menu's `label` item is: the picked view's buttons have the same
 /// names, further down; the menu opens at the pointer, `at`.
-fn menu_item(h: &Harness<'_, DriftApp>, label: &str, at: Pos2) -> Option<Pos2> {
+pub(super) fn menu_item(h: &Harness<'_, DriftApp>, label: &str, at: Pos2) -> Option<Pos2> {
     // (Its label starts with `label`: Place names the sheet, Delete may end in "…". A wide
     // menu near the panel's edge opens to the left of the pointer.)
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(label)))
@@ -31,7 +31,7 @@ fn menu_item(h: &Harness<'_, DriftApp>, label: &str, at: Pos2) -> Option<Pos2> {
         .next()
 }
 
-fn click_at(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn click_at(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
     button(h, at, true);
@@ -42,7 +42,7 @@ fn click_at(h: &mut Harness<'_, DriftApp>, at: Pos2) {
 }
 
 /// The Sheets tab with one sheet holding one view of the example; the view's title.
-fn sheet_with_a_view(h: &mut Harness<'_, DriftApp>) -> String {
+pub(super) fn sheet_with_a_view(h: &mut Harness<'_, DriftApp>) -> String {
     h.get_by_label("File").click();
     h.run();
     h.get_by_label("Open example").click();

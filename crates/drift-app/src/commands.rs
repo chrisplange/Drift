@@ -165,6 +165,7 @@ pub(crate) enum Command {
     ZoomToSelection,
     ZoomLifeSize,
     SheetPreview,
+    BackToSheet,
     Palette,
     Shortcuts,
     Preferences,
@@ -429,6 +430,8 @@ pub(crate) enum When {
     Model,
     /// A sheet on the canvas.
     Sheet,
+    /// The model on the canvas, got to from a sheet with Zoom to view.
+    BackToSheet,
     /// Only in development builds (and hidden elsewhere).
     Debug,
     /// Only on the desktop (hidden in the browser).
@@ -503,6 +506,7 @@ impl When {
             When::FilledShape => app.drawing.editor.picked_shape_fill().is_some(),
             When::Model => !app.drawing.view.sheet_preview,
             When::Sheet => app.drawing.view.sheet_preview && app.current_sheet().is_some(),
+            When::BackToSheet => app.back_sheet().is_some(),
             When::Desktop => cfg!(not(target_arch = "wasm32")),
             When::Debug => cfg!(debug_assertions),
         }
@@ -549,6 +553,7 @@ impl When {
             When::FilledShape => "Pick a shape that has a fill",
             When::Model => "Only on the model, not on a sheet",
             When::Sheet => "Show a sheet first",
+            When::BackToSheet => "Choose Zoom to view on a sheet first",
         }
     }
 
@@ -1855,6 +1860,15 @@ fn table() -> Vec<Spec> {
         )
         .menu("Sheet")
         .aliases(&["LAYOUT"]),
+        Spec::new(
+            "view.back_to_sheet",
+            C::View,
+            K::BackToSheet,
+            "Back to sheet",
+            "Back to the sheet Zoom to view was chosen on, as it was left",
+        )
+        .when(When::BackToSheet)
+        .words("return layout paper"),
         Spec::new(
             "view.zoom_fit",
             C::View,

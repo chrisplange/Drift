@@ -144,6 +144,9 @@ views on it, under its name.
 
 - **Click** a view to pick it. Its crop shows on the canvas with its grips.
 - **Double-click** it, or right-click it for **Zoom to view**, to see its crop in the model.
+  Chosen while a sheet is shown, **Back to sheet** then appears at the bottom of the rail
+  (and in the command palette): it returns to that sheet as you left it, with its zoom and
+  what was picked.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit

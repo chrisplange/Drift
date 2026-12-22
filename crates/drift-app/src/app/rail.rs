@@ -131,7 +131,7 @@ impl DriftApp {
         if self.rail_names || self.drawing.view.sheet_preview {
             return one(TILE, GROUP_GAP);
         }
-        let room = height - 2.0 * f32::from(MARGIN_Y) - FOOT;
+        let room = height - 2.0 * f32::from(MARGIN_Y) - FOOT - self.rail_back_room(false);
         let groups = RAIL.len().saturating_sub(1) as f32;
         let slots = RAIL.iter().map(|g| g.slots.len()).sum::<usize>() as f32;
         for gap in [GROUP_GAP, TIGHT_GAP] {
@@ -173,6 +173,7 @@ impl DriftApp {
             return;
         }
         self.note_family_tool();
+        let room = (room - self.rail_back_room(layout.names)).max(0.0);
         let mut picked = None;
         let output = egui::ScrollArea::vertical()
             .max_height(room)
@@ -186,6 +187,9 @@ impl DriftApp {
                 };
             });
         theme::fade_bottom(ui, &output, ui.visuals().panel_fill);
+        if self.rail_back(ui, layout.names, edge) {
+            picked = Some(Command::BackToSheet);
+        }
         self.rail_foot(ui, edge);
         picked = picked.or(self.rail_flyout_ui(ui.ctx()));
         if let Some(command) = picked {
@@ -270,6 +274,41 @@ impl DriftApp {
             }
         }
         picked
+    }
+
+    /// The room Back to sheet takes on the model's rail, under its tools: none unless there
+    /// is a sheet to go back to.
+    fn rail_back_room(&self, names: bool) -> f32 {
+        match (self.back_sheet(), names) {
+            (None, _) => 0.0,
+            (Some(_), true) => GROUP_GAP + ROW,
+            (Some(_), false) => GROUP_GAP + TILE,
+        }
+    }
+
+    /// Back to sheet, under the model's tools after Zoom to view on a sheet (as Back to model
+    /// ends the sheet's rail). Returns whether it was clicked.
+    fn rail_back(&self, ui: &mut egui::Ui, names: bool, edge: f32) -> bool {
+        if self.back_sheet().is_none() {
+            return false;
+        }
+        let Some(spec) = commands::spec(Command::BackToSheet) else {
+            return false;
+        };
+        group_line(ui);
+        let draw = |p: &egui::Painter, r: egui::Rect, c: egui::Color32| {
+            icons::glyph(p, r.shrink(1.0), icons::Glyph::Back, c);
+        };
+        let response = if names {
+            icons::tool_row_sized(ui, ROW, false, spec.title, None, draw)
+        } else {
+            let size = egui::vec2(ui.available_width(), TILE);
+            icons::tool_tile(ui, size, false, spec.title, draw)
+        };
+        tip_beside(&response, edge, |ui| {
+            theme::command_tip(ui, spec.title, "", spec.description);
+        });
+        response.clicked()
     }
 
     /// The foot of the rail: the switch between the slim rail and the one with names.

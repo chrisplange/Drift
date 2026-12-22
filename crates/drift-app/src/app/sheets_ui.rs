@@ -3494,9 +3494,13 @@ impl DriftApp {
         self.drawing.view.view_set = None;
     }
 
-    /// Show a view's crop on the canvas, in the model.
+    /// Show a view's crop on the canvas, in the model. From a sheet, the sheet is remembered
+    /// for Back to sheet.
     pub(crate) fn zoom_to_view(&mut self, view: ViewId) {
         if let Some(v) = self.drawing.editor.doc.view(view) {
+            if self.drawing.view.sheet_preview {
+                self.drawing.view.back_to_sheet = self.current_sheet();
+            }
             let crop = v.crop();
             // A little air round it, so its name and grips show.
             let air = crop.size().max_element() * 0.08;
@@ -3506,6 +3510,29 @@ impl DriftApp {
             });
             self.drawing.view.sheet_preview = false;
             self.drawing.picked_view = Some(view);
+        }
+    }
+
+    /// The sheet Back to sheet goes to: the one Zoom to view left for the model, while the
+    /// model is still shown and the sheet is still in the drawing.
+    pub(crate) fn back_sheet(&self) -> Option<SheetId> {
+        self.drawing.view.back_to_sheet.filter(|id| {
+            !self.drawing.view.sheet_preview && self.drawing.editor.doc.sheet(*id).is_some()
+        })
+    }
+
+    /// Back to the sheet Zoom to view was chosen on, as it was left: its zoom, and what was
+    /// picked on it.
+    pub(crate) fn back_to_sheet(&mut self) {
+        let Some(id) = self.back_sheet() else {
+            return;
+        };
+        self.drawing.view.back_to_sheet = None;
+        if self.drawing.view.active_sheet == Some(id) {
+            self.drawing.add_view_on = None;
+            self.drawing.view.sheet_preview = true;
+        } else {
+            self.show_sheet(Some(id));
         }
     }
 

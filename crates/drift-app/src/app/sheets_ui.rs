@@ -80,6 +80,23 @@ pub(crate) struct PreviewView {
     pub zoom: f32,
 }
 
+/// A sheet left for the model by Zoom to view, as it was left: what Back to sheet brings
+/// back.
+#[derive(Clone, Debug)]
+pub(crate) struct LeftSheet {
+    pub sheet: SheetId,
+    /// How it was looked at, and the canvas it was looked at in.
+    preview: PreviewView,
+    canvas: egui::Rect,
+    /// The views picked on it: where each was among the sheet's views, the view it showed
+    /// (so one that went meanwhile is not taken for its neighbour), and whether it was the
+    /// one the Inspector followed.
+    views: Vec<(usize, ViewId, bool)>,
+    /// The annotation the Inspector showed, and every one picked.
+    annotation: Option<drift_core::SheetAnnotationId>,
+    annotations: std::collections::BTreeSet<drift_core::SheetAnnotationId>,
+}
+
 /// What a drag on a view in the sheet editor does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ViewGrip {
@@ -4026,9 +4043,13 @@ impl DriftApp {
         self.drawing.view.view_set = None;
     }
 
-    /// Show a view's crop on the canvas, in the model.
+    /// Show a view's crop on the canvas, in the model. From a sheet, the sheet is remembered
+    /// for Back to sheet.
     pub(crate) fn zoom_to_view(&mut self, view: ViewId) {
         if let Some(v) = self.drawing.editor.doc.view(view) {
+            if self.drawing.view.sheet_preview {
+                self.drawing.view.left_sheet = self.leave_sheet();
+            }
             let crop = v.crop();
             // A little air round it, so its name and grips show.
             let air = crop.size().max_element() * 0.08;
@@ -4038,6 +4059,93 @@ impl DriftApp {
             });
             self.drawing.view.sheet_preview = false;
             self.drawing.picked_view = Some(view);
+        }
+    }
+
+    /// The sheet Back to sheet goes to: the one Zoom to view left for the model, while the
+    /// model is still shown and the sheet is still in the drawing.
+    pub(crate) fn back_sheet(&self) -> Option<SheetId> {
+        let left = self.drawing.view.left_sheet.as_ref()?;
+        Some(left.sheet).filter(|id| {
+            !self.drawing.view.sheet_preview && self.drawing.editor.doc.sheet(*id).is_some()
+        })
+    }
+
+    /// The sheet shown, as it is left for the model: what Back to sheet brings back.
+    fn leave_sheet(&self) -> Option<LeftSheet> {
+        let id = self.current_sheet()?;
+        let sheet = self.drawing.editor.doc.sheet(id)?;
+        let current = self.current_view(sheet);
+        let views = self
+            .picked_views(sheet)
+            .into_iter()
+            .filter_map(|i| Some((i, sheet.viewports.get(i)?.view, i == current)))
+            .collect();
+        Some(LeftSheet {
+            sheet: id,
+            preview: self.drawing.view.preview,
+            canvas: self.drawing.view.canvas_rect,
+            views,
+            annotation: self.picked_sheet_annotation().map(|(_, a)| a),
+            annotations: self.picked_sheet_annotations(),
+        })
+    }
+
+    /// Back to the sheet Zoom to view was chosen on, as it was left: its zoom, and what was
+    /// picked on it. A view or note that has gone from the sheet meanwhile is no longer
+    /// picked; whatever else the model did, to the sheets or to which is current, the sheet
+    /// comes back the same.
+    pub(crate) fn back_to_sheet(&mut self) {
+        if self.back_sheet().is_none() {
+            return;
+        }
+        let Some(left) = self.drawing.view.left_sheet.take() else {
+            return;
+        };
+        let id = left.sheet;
+        self.show_sheet(Some(id));
+        // (The canvas may be elsewhere than it was, as with another rail beside it: the paper
+        // is kept where it was on the screen, as `set_canvas_rect` keeps it.)
+        let mut preview = left.preview;
+        let canvas = self.drawing.view.canvas_rect;
+        if preview.zoom > 0.0 && canvas.is_positive() && left.canvas.is_positive() {
+            let d = canvas.center() - left.canvas.center();
+            preview.center += DVec2::new(f64::from(d.x), -f64::from(d.y)) / f64::from(preview.zoom);
+        }
+        self.drawing.view.preview = preview;
+        let Some(sheet) = self.drawing.editor.doc.sheet(id) else {
+            return;
+        };
+        // Each picked view where it is now: by the view it shows, at its old place if it is
+        // still there (views before it may have gone, or come back, meanwhile).
+        let mut set = std::collections::BTreeSet::new();
+        let mut current = 0;
+        for (was, view, first) in &left.views {
+            let shows = |i: &usize| sheet.viewports.get(*i).is_some_and(|p| p.view == *view);
+            let free = |i: &usize| !set.contains(i);
+            let now = Some(*was)
+                .filter(shows)
+                .filter(free)
+                .or_else(|| (0..sheet.viewports.len()).find(|i| shows(i) && free(i)));
+            if let Some(now) = now {
+                set.insert(now);
+                if *first {
+                    current = now;
+                }
+            }
+        }
+        let alive = |a: &drift_core::SheetAnnotationId| sheet.annotations.contains_key(a);
+        let annotation = left.annotation.filter(alive);
+        let annotations: std::collections::BTreeSet<_> =
+            left.annotations.iter().copied().filter(alive).collect();
+        let placed = self.drawing.editor.doc.placed_views(sheet);
+        let views = !set.is_empty();
+        self.pick_views(id, &placed, set, current);
+        if !views {
+            self.pick_sheet_annotation(annotation.or(annotations.first().copied()));
+        }
+        if annotations.len() > 1 || (views && !annotations.is_empty()) {
+            self.pick_sheet_annotations(annotations);
         }
     }
 

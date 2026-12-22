@@ -509,6 +509,8 @@ struct CanvasView {
     active_sheet: Option<drift_core::SheetId>,
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
+    /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
+    left_sheet: Option<app::sheets_ui::LeftSheet>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
     /// The lines a view being dragged has snapped to.
@@ -633,6 +635,7 @@ impl Default for CanvasView {
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
             sheet_preview: false,
+            left_sheet: None,
             preview: Default::default(),
             view_drag: None,
             view_guides: Vec::new(),
@@ -1561,6 +1564,10 @@ impl eframe::App for DriftApp {
             // Between the model and a sheet a tool starts afresh: a pick made in one means
             // nothing in the other. And nothing made in the model is ever the sheet's.
             let on_sheet = self.drawing.view.sheet_preview;
+            // (A sheet shown, however it was got to, is nothing to go back to.)
+            if on_sheet {
+                self.drawing.view.left_sheet = None;
+            }
             // (Another sheet counts as much as the model: what was picked through a view of
             // one sheet is not finished on another.)
             let shown = self.current_sheet().filter(|_| on_sheet);

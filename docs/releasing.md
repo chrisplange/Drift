@@ -132,6 +132,23 @@ its manifest. CI fails if the version in
 `integrations/blender/drift_profiles/blender_manifest.toml` isn't Cargo.toml's. After a
 version bump, run the script once and commit the manifest.
 
+## Building the Mac download on your own Mac
+
+When GitHub has no macOS runner to give, the Package workflow can build the disk image on a
+self-hosted one:
+
+1. On the Mac, install Xcode's command line tools (`xcode-select --install`) and Rust
+   (<https://rustup.rs>).
+2. In the repository's Settings › Actions › Runners, choose **New self-hosted runner**,
+   macOS, and run the commands it shows. When asked for labels, add `drift-mac`.
+3. In Settings › Actions › General, require approval for workflows from **all outside
+   collaborators**. The source repository is public, and a pull request from a fork could
+   otherwise run its code on the Mac.
+4. Set the repository variable `MACOS_PACKAGE_RUNNER` (Settings › Secrets and variables ›
+   Actions › Variables) to `drift-mac`. Delete the variable to go back to GitHub's runner.
+
+Only the Package workflow reads the variable; CI's macOS tests stay on GitHub's runners.
+
 ## Code signing (not set up)
 
 Releases aren't code-signed yet, so Windows SmartScreen and macOS Gatekeeper warn on the

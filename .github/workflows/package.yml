@@ -42,7 +42,9 @@ jobs:
 
   macos:
     name: macOS universal
-    runs-on: macos-latest
+    # GitHub's runner, unless the repository variable MACOS_PACKAGE_RUNNER names the label of
+    # a self-hosted Mac (docs/releasing.md).
+    runs-on: ${{ vars.MACOS_PACKAGE_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

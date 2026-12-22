@@ -346,14 +346,19 @@ impl DriftApp {
             self.pick_all_views();
         }
         // Delete deletes a picked annotation of the sheet's, or takes the picked views
-        // off the sheet (they stay in the model).
+        // off the sheet (they stay in the model). With several views picked in the Views
+        // list, it deletes those: what reads as picked is what goes.
         if ctx.input(|i| {
             i.modifiers.is_none() && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
         }) && let Some(id) = self.current_sheet()
             && !self.delete_picked_on_sheet()
             && self.drawing.view.sheet_pick != crate::app::sheet_editor::SheetPick::Annotation
         {
-            self.remove_picked_views(id);
+            if self.listed_views_picked().is_some() {
+                self.request_delete_listed_views();
+            } else {
+                self.remove_picked_views(id);
+            }
         }
         // Arrows nudge what is picked a millimetre of paper (ten with Shift).
         let mut nudge = DVec2::ZERO;
@@ -606,6 +611,11 @@ impl DriftApp {
             && self.picked_views(sheet).len() > 1
         {
             self.drawing.confirm_delete_set = true;
+            return;
+        }
+        // Several picked in the Views list: they go together too.
+        if self.listed_views_picked().is_some() {
+            self.request_delete_listed_views();
             return;
         }
         self.request_delete_view(view);

@@ -47,16 +47,6 @@ fn relate(ed: &mut Editor, ids: &[EntityId], active: bool, label: &str) -> Resul
         .map(|_| ())
 }
 
-/// `a` and `b` alike to within one unit of floating-point rounding: for a point merged with
-/// two or more others (a three-way Coincident, level or plumb points), which the confirming
-/// solve and every commit's rebuild from the mean of its members, as every commit does today.
-/// (Follow-up draft: a merged group whose members are all equal starts from that value, not
-/// their mean; then this returns to `==`.)
-fn same_to_rounding(a: DVec2, b: DVec2) -> bool {
-    let near = |x: f64, y: f64| (x - y).abs() <= f64::EPSILON * x.abs().max(1.0);
-    near(a.x, b.x) && near(a.y, b.y)
-}
-
 /// The active element was kept, and the solve the relation was checked with took no step.
 fn kept(ed: &Editor) -> bool {
     ed.relation_kept == Some((true, 0))
@@ -152,7 +142,8 @@ fn coincident_points_come_to_the_active_one() {
     ed.doc.begin();
     let l1 = line(&mut ed, v(16.686, 1.6499999999999986), v(6.0, 0.0));
     let l2 = line(&mut ed, v(19.182000000000002, -27.504), v(30.0, -20.0));
-    // (Values whose mean of three doesn't round back: the active point keeps its own.)
+    // (Values whose mean of three doesn't round back: the active point keeps its own, to
+    // the bit, as merged points that agree start from their value, #352.)
     let l3 = line(
         &mut ed,
         v(-10.842000000000002, -3.0420000000000016),
@@ -162,18 +153,15 @@ fn coincident_points_come_to_the_active_one() {
     let target = at(&ed, l3.1);
     relate(&mut ed, &[l1.1, l2.1, l3.1], true, "Coincident").unwrap();
     assert!(kept(&ed));
-    // (Three points merged: to within rounding, see `same_to_rounding`.)
     for p in [l1.1, l2.1, l3.1] {
-        assert!(same_to_rounding(at(&ed, p), target), "{:?}", at(&ed, p));
-        assert_eq!(at(&ed, p), at(&ed, l3.1), "one point");
+        assert_eq!(at(&ed, p), target);
     }
 }
 
 #[test]
 fn points_merged_onto_the_active_one_keep_its_coordinates() {
     // Three free points merged onto the last (plumb, then coincident): the active point is
-    // kept to within rounding, as the mean of three equal coordinates can round
-    // (`same_to_rounding`).
+    // kept to the bit, with coordinates whose mean of three would round (#352).
     for label in ["Vertical", "Coincident"] {
         let (pa, pb, pc) = if label == "Vertical" {
             (
@@ -194,11 +182,7 @@ fn points_merged_onto_the_active_one_keep_its_coordinates() {
         ed.commit("Points");
         relate(&mut ed, &[a, b, c], true, label).unwrap();
         assert!(kept(&ed), "{label}");
-        assert!(
-            same_to_rounding(at(&ed, c), pc),
-            "{label}: {:?}",
-            at(&ed, c)
-        );
+        assert_eq!(at(&ed, c), pc, "{label}");
     }
 }
 

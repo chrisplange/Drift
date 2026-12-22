@@ -2198,6 +2198,71 @@ fn a_solve_whose_rows_hold_writes_nothing() {
     }
 }
 
+/// Merged members that all agree start from that value, not from their mean (#352): the sum
+/// of three or more equal values, divided again, can round by an ulp (both coordinates here
+/// do), and every solve then wrote a point merged with two others a bit off where it was.
+/// Members that differ start from their mean, as they always have.
+#[test]
+fn merged_equal_members_start_from_their_value() {
+    let at = v(-10.842000000000002, 15.353999999999996);
+    for members in [3, 5, 6, 7] {
+        // (The values are ones whose mean rounds: else this test shows nothing.)
+        let mean = |a: f64| (0..members).map(|_| a).sum::<f64>() / members as f64;
+        if members == 3 {
+            assert!(mean(at.x) != at.x && mean(at.y) != at.y);
+        }
+        let mut doc = Document::new();
+        doc.begin();
+        let p: Vec<EntityId> = (0..members).map(|_| doc.add_point(at)).collect();
+        for pair in p.windows(2) {
+            doc.add_constraint(Constraint::Coincident {
+                a: pair[0],
+                b: pair[1],
+            })
+            .unwrap();
+        }
+        let bits = |q: DVec2| (q.x.to_bits(), q.y.to_bits());
+        let started = |sys: &System, q: EntityId| {
+            let [x, y] =
+                Param::point(q).map(|c| sys.groups[sys.group_of[sys.param_index[&c]]].value);
+            bits(v(x, y))
+        };
+        // With none held, and with all of them held (a drag's targets are read from here).
+        let all: Vec<Param> = p.iter().flat_map(|&q| Param::point(q)).collect();
+        for held in [&[][..], &all[..]] {
+            let sys = System::build(&doc, held, None);
+            for &q in &p {
+                assert_eq!(started(&sys, q), bits(at), "{members} members");
+            }
+        }
+        for _ in 0..3 {
+            let report = solved(&mut doc);
+            assert!(report.converged);
+            assert_eq!(report.iterations, 0);
+            for &q in &p {
+                assert_eq!(bits(doc.point(q).unwrap()), bits(at), "{members} members");
+            }
+        }
+    }
+    // Members that differ: their mean, summed in the order it always was.
+    let places = [v(1.1, -7.3), v(2.3, 0.1), v(-4.7, 9.9)];
+    let mut doc = Document::new();
+    doc.begin();
+    let p = places.map(|q| doc.add_point(q));
+    for pair in p.windows(2) {
+        doc.add_constraint(Constraint::Coincident {
+            a: pair[0],
+            b: pair[1],
+        })
+        .unwrap();
+    }
+    let sys = System::build(&doc, &[], None);
+    let [x, y] = Param::point(p[0]).map(|c| sys.groups[sys.group_of[sys.param_index[&c]]].value);
+    let mean = |c: [f64; 3]| c.iter().sum::<f64>() / 3.0;
+    assert_eq!(x.to_bits(), mean(places.map(|q| q.x)).to_bits());
+    assert_eq!(y.to_bits(), mean(places.map(|q| q.y)).to_bits());
+}
+
 /// The frame is exact: values a kilometre out translated into a component's frame and back,
 /// untouched, are what was stored, bit for bit; and a value changed in the frame goes back by
 /// the same shift.

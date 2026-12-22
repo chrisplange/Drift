@@ -442,10 +442,7 @@ impl Editor {
         // measured from where the geometry already is. Its analysis is what the checks below
         // read (the keeping solve's own, with the active element pinned as it landed, would
         // count too little left free). If it ever did take a step, its result is today's
-        // solve from a met state, and stands. (A point merged with two or more others, by
-        // Coincident or level or plumb points, can end one unit of rounding off: this solve
-        // and the commit's rebuild it from the mean of its members, as every commit does
-        // today.)
+        // solve from a met state, and stands.
         let report = self.solve_new_constraints(ids, named.clone(), None, shapes);
         self.relation_kept = Some((kept, report.iterations));
         if self.new_conflicts(&report) {

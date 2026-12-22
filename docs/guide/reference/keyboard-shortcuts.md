@@ -115,7 +115,7 @@ With no key (use the Build menu or the command palette): **Walls from curves**, 
 
 | Key | Command | Does |
 |---|---|---|
-| G | **Move** | Move the selection: X / Y lock an axis (or follow a line rested on), type dX Tab dY, B picks the base point |
+| G | **Move** | Move the selection: X / Y lock an axis (again: along a line rested on), type dX Tab dY, B picks the base point |
 | R (with a selection) | **Rotate** | Turn the selection: type an angle, B picks the pivot, R again rotates by reference |
 | S (with a selection) | **Scale** | Scale the selection: point or type a factor, B picks the base point, R scales by reference to a length; Alt scales the dimensions too |
 | M | **Mirror** | Mirror the selection about a line (kept symmetric) or two clicked points |

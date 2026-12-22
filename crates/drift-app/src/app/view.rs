@@ -2845,21 +2845,19 @@ impl DriftApp {
                 paint(painter, at + egui::vec2(-14.0, -16.0), kind, &colors);
             }
         }
-        // With a line rested on while moving: which way X and Y go, the locked one lit. Over
-        // the lit line and the guides, which run the same way from the same place.
+        // While a move is locked to a line rested on: which way X and Y go, the locked one lit.
+        // Over the lit line and the guides, which run the same way from the same place.
         if let Some(at) = self.tool.local_axes() {
             let locked = self.tool.axis_lock().map(|(_, axis)| axis);
             overlay::local_axes(painter, map, at, self.tool.axis_dirs(), Ok(locked));
         }
         // The coordinate base's stay on what was picked for it, dim while X and Y don't follow
-        // it: with a drawing tool in hand, or a move along a line rested on or a global axis.
+        // it: with a drawing tool in hand, or a move locked to a line rested on.
         if let Some(base) = self.drawing.coordinate_base
             && let (Some(at), Some(dirs)) = (base.at(ed), base.axes(ed))
         {
             let lock = self.tool.axis_lock().map(|(_, axis)| axis);
-            let global = lock.is_some() && self.tool.axis_dirs() == drift_edit::tools::GLOBAL;
-            let followed =
-                self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none() && !global;
+            let followed = self.tool.kind() == ToolKind::Select && self.tool.local_axes().is_none();
             let look = if followed { Ok(lock) } else { Err(()) };
             overlay::local_axes(painter, map, at, dirs, look);
             overlay::base_centre(painter, map, at, dark, followed);

@@ -220,8 +220,10 @@ turns blue and a reset arrow appears beside it. Everything you leave alone keeps
 the drawing, so a later change to the drawing's style still reaches it.
 
 - The reset arrow puts one setting back to the drawing's; **Reset all** puts them all back.
-- Text height, arrows and arrow size, aligned text, zeros, dual units and colour can be
-  overridden. The standard and the scale belong to the drawing.
+- Text height, arrows and arrow size, a dimension's extension gap and how far its lines
+  run past, aligned text, zeros, dual units and colour can be overridden. The standard and
+  the scale belong to the drawing.
+- With several picked, a row says **Mixed** where they differ.
 - A note keeps its own text size in its **Style** section, as before.
 - **Drawing style…** at the foot of the section opens the drawing's settings.
 

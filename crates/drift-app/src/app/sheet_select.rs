@@ -560,6 +560,10 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        if let Some(command) = self.sheet_align_rows(ui) {
+            let ctx = ui.ctx().clone();
+            self.run_command(&ctx, command);
+        }
         ui.add_space(16.0);
         if theme::danger_button(ui, "Delete")
             .on_hover_text("Delete them from this sheet (Delete)")

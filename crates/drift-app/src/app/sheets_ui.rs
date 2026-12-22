@@ -2536,6 +2536,11 @@ impl DriftApp {
                 ui.set_min_width(210.0);
                 self.bring_menu(ui);
                 ui.separator();
+                // Several things picked: line them up, or space them evenly.
+                if self.can_align_on_sheet().0 {
+                    self.sheet_align_menus(ui);
+                    ui.separator();
+                }
                 chose = view_actions(ui, &actions);
             });
             if let Some(a) = chose {
@@ -2545,6 +2550,24 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(170.0);
                 self.sheet_note_menu(ui);
+            });
+        } else if !self.sheet_tool() && self.can_align_on_sheet().0 {
+            // Several notes picked: line them up, or space them evenly (and the dimensions
+            // picked with them, by their own lines).
+            let dimensions = self.can_align_dimensions().0;
+            response.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                self.sheet_align_menus(ui);
+                if dimensions {
+                    ui.separator();
+                    self.command_items(
+                        ui,
+                        &[
+                            Some(crate::commands::Command::AlignDimensions),
+                            Some(crate::commands::Command::SpaceDimensions),
+                        ],
+                    );
+                }
             });
         } else if !self.sheet_tool() && self.can_align_dimensions().0 {
             // Several parallel dimensions picked: line them up, or space them evenly.

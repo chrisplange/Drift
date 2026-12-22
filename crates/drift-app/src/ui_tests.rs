@@ -93,6 +93,8 @@ mod scale;
 mod selection_move;
 /// A filled shape as one object in the Inspector: Stroke and Fill.
 mod shapes;
+/// Views and sheet notes lined up and spaced evenly on a sheet.
+mod sheet_align;
 /// A sheet's own notes and dimensions: placed, picked, moved, edited and deleted (#432).
 mod sheet_annotations;
 mod sheet_fields;

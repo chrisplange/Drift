@@ -257,6 +257,21 @@ fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
     out
 }
 
+/// How far each of `boxes` moves so that they are spaced along `axis`, as [`Spacing`] has it
+/// (for what isn't the model's geometry: the views and notes on a sheet). All zero if they
+/// are spaced so already; `None` if equal gaps would make them pass each other.
+pub fn spaced_boxes(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Option<Vec<DVec2>> {
+    let near = slack(extent(boxes));
+    let Some(by) = beyond(near, shifts(boxes, axis, spacing)) else {
+        return Some(vec![DVec2::ZERO; boxes.len()]);
+    };
+    let placed = shifted(boxes, &by, axis);
+    if beyond(near, shifts(&placed, axis, spacing)).is_some() {
+        return None;
+    }
+    Some(by.iter().map(|s| axis.along(*s)).collect())
+}
+
 /// Where `boxes` are after `shifts` along the axis.
 fn shifted(boxes: &[Bounds], shifts: &[f64], axis: Axis) -> Vec<Bounds> {
     let moved = boxes.iter().zip(shifts).map(|(b, s)| {

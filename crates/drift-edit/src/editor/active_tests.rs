@@ -382,8 +382,9 @@ fn a_relation_the_even_split_cannot_finish_may_be_added_keeping_the_active_one()
 /// The try that keeps the active element is solved over the part the relations reach alone,
 /// the rest of the drawing giving only its size (#351), and comes out to the bit as the try
 /// over the whole drawing does: each try here is taken both ways and compared, where the
-/// active element is kept and where it can't be. (The rest: loose lines far off, and three
-/// points held together at coordinates whose mean would round, #352.)
+/// active element is kept and where it can't be. (The rest: loose lines far off. Three
+/// points held together where a mean of three would round, #352, are in the part too: a
+/// relation names them.)
 #[test]
 fn a_keeping_try_is_solved_over_its_part_alone() {
     use super::constraints::{CHECK_TRIES, TRIES_OVER_A_PART};
@@ -403,10 +404,7 @@ fn a_keeping_try_is_solved_over_its_part_alone() {
                 v(950.0, -380.0 + 7.0 * k),
             );
         }
-        let merged = [0; 3].map(|_| {
-            ed.doc
-                .add_point(v(-10.842000000000002, 615.353999999999996))
-        });
+        let merged = [0; 3].map(|_| ed.doc.add_point(v(-10.842000000000002, 15.353999999999996)));
         ed.commit("The rest");
         relate(&mut ed, &merged, false, "Coincident").unwrap();
         if !stays {

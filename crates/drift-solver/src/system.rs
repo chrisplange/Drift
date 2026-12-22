@@ -1478,12 +1478,10 @@ impl System {
                 .iter()
                 .filter(|i| weight(i) != 0.0)
                 .map(|i| values[*i]);
-            // (Only where the mean rounded: where it didn't it stands as it is, the sign of a
-            // zero included.)
+            // (Only where the mean rounded: where it didn't, or isn't a number, it stands as
+            // it is, the sign of a zero included.)
             group.value = match counted.next() {
-                Some(first)
-                    if mean != first && first.is_finite() && counted.all(|v| v == first) =>
-                {
+                Some(first) if mean != first && mean.is_finite() && counted.all(|v| v == first) => {
                     first
                 }
                 _ => mean,

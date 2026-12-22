@@ -2205,12 +2205,10 @@ fn a_solve_whose_rows_hold_writes_nothing() {
 #[test]
 fn merged_equal_members_start_from_their_value() {
     let at = v(-10.842000000000002, 15.353999999999996);
-    for members in [3, 5, 6, 7] {
+    for members in [3, 6, 7] {
         // (The values are ones whose mean rounds: else this test shows nothing.)
         let mean = |a: f64| (0..members).map(|_| a).sum::<f64>() / members as f64;
-        if members == 3 {
-            assert!(mean(at.x) != at.x && mean(at.y) != at.y);
-        }
+        assert!(mean(at.x) != at.x && mean(at.y) != at.y, "{members}");
         let mut doc = Document::new();
         doc.begin();
         let p: Vec<EntityId> = (0..members).map(|_| doc.add_point(at)).collect();
@@ -2271,8 +2269,9 @@ fn merged_equal_members_start_from_their_value() {
 fn a_part_solved_with_the_rest_given_is_the_whole_drawings_solve() {
     let mut doc = Document::new();
     doc.begin();
-    // A skewed quadrilateral to be made a rectangle, and loose lines far off, one of them
-    // ending at three points held together.
+    // A skewed quadrilateral to be made a rectangle, and loose lines far off, three of them
+    // ending at points held together where a mean of three would round (#352: the whole
+    // drawing's system has them where they are stored, as the rest is given).
     let corners = [v(0.0, 0.0), v(31.0, 1.5), v(29.0, 22.0), v(-1.0, 19.0)];
     let mut p = Vec::new();
     let mut loose = Vec::new();
@@ -2287,7 +2286,7 @@ fn a_part_solved_with_the_rest_given_is_the_whole_drawings_solve() {
         doc.add_line(pair[0], pair[1]).unwrap();
     }
     let part = connected(&doc, l);
-    for k in [1, 3, 5] {
+    for k in [1, 3] {
         doc.add_constraint(Constraint::Coincident {
             a: loose[k],
             b: loose[k + 2],

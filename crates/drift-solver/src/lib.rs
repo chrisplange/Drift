@@ -184,9 +184,10 @@ pub struct SolveOptions {
     /// A component's own finer bar stands. `None`: each component's own.
     pub bar_cap: Option<f64>,
     /// With a [`scope`](Self::scope): the drawing's points outside it, in id order, where
-    /// they are. The solve then bounds its steps by the size of the whole drawing, to the
-    /// bit as a solve of the whole drawing does while the rest of it is at rest, and still
-    /// builds and writes only the scope: an edit's try on a part of a big drawing then costs
+    /// they are (those a system of the whole drawing would hold: none generated, as an
+    /// offset's are). The solve then bounds its steps by the size of the whole drawing, to
+    /// the bit as a solve of the whole drawing does while the rest of it is at rest, and
+    /// still builds and writes only the scope: an edit's try on a part of a big drawing then costs
     /// what the part costs (#351). `None`: the size of what is built, as a drag has it.
     pub rest: Option<std::rc::Rc<Vec<(EntityId, DVec2)>>>,
 }

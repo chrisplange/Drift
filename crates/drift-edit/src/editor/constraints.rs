@@ -853,14 +853,21 @@ impl Editor {
     /// None, and the try is solved over the whole drawing as it always was, where the rest
     /// may not be at rest (the drawing's analysis found something unmet: a part that fails
     /// elsewhere fails the try too, and one that moves changes the drawing's size as the
-    /// try's steps are bounded by it), and in a drawing with walls (their faces are
-    /// generated, and relations on them lowered).
+    /// try's steps are bounded by it), and in a drawing with walls or offsets (their
+    /// geometry is generated: no system holds it, and relations on walls' faces are lowered).
+    ///
+    /// The rest is what no driving relation names, so all of it a solve could move is a
+    /// loose arc or ellipse off its own shape. The analysis is the one the edit began with,
+    /// and it gives a row four times the room a solve does: such a curve between the two, or
+    /// one the same edit broke before this, is left to the solve that follows every try (over
+    /// the whole drawing, with no `keep`), where the whole drawing's try would have moved it
+    /// or failed on it first.
     fn try_scope(
         &self,
         keep: EntityId,
         named: &HashSet<EntityId>,
     ) -> Option<(TryScope, std::rc::Rc<Vec<(EntityId, DVec2)>>)> {
-        if self.doc.has_walls() || !self.analysis().converged {
+        if !self.doc.generated_entities().is_empty() || !self.analysis().converged {
             return None;
         }
         let reach = self.related_reach();

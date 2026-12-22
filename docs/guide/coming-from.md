@@ -81,7 +81,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Arrange (bring to front, send backward) | **Object → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
 | Pathfinder (Illustrator), or Add, Subtract, Intersect and Divide (Affinity) | Pick the closed shapes, then **Modify → Combine** or the quick bar: **Add**, **Subtract** (the others cut out of the bottom one), **Intersect** and **Divide**. |
 | Artboards | Sheets, at real paper sizes and true scale. |
-| Align and distribute | Not yet. Use relations (horizontal, vertical, symmetric, equal) instead; they keep things aligned as you edit. |
+| Align and distribute | **Align** (Shift+A) puts edges flush or parallel, and **Object → Distribute** spaces three or more objects evenly, by centers, by equal gaps or by a set gap. Relations (horizontal, vertical, symmetric, equal) keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |
 | Smart guides | Smart guides: rest on a point to mark it, then line up with it. |
 | Space to pan | Middle drag, or two fingers on a trackpad. |

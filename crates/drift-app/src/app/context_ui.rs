@@ -1046,6 +1046,11 @@ impl DriftApp {
             ui.separator();
         }
         if n == 0 {
+            // (Texts alone.)
+            if commands::When::Distributable.holds(self) {
+                ui.menu_button("Distribute", |ui| self.distribute_items(ui));
+                ui.separator();
+            }
             // (A line picked by its middle has a direction to take.)
             if commands::When::CoordinateBase.holds(self) {
                 self.command_item(ui, Command::CoordinateBase);
@@ -1127,6 +1132,10 @@ impl DriftApp {
                     ui.close();
                 }
             }
+        }
+        // Spaced evenly, with no relation.
+        if commands::When::Distributable.holds(self) {
+            ui.menu_button("Distribute", |ui| self.distribute_items(ui));
         }
         // Relations and dimensions that fit the selection.
         let relations = self.drawing.editor.relation_options();

@@ -29,6 +29,8 @@ mod combine;
 mod commands;
 /// Detail views called out on a sheet.
 mod detail_views;
+/// Distribute, from the quick bar, the menus, the palette and its window (#757).
+mod distribute;
 /// Screenshots for the user guide.
 mod docs;
 /// Floating panels: where they open, snapping, and the drawing holding still as docks change.

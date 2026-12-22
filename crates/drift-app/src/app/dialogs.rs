@@ -40,6 +40,7 @@ impl DriftApp {
             || self.drawing.renaming.is_some()
             || self.drawing.confirm_delete_view.is_some()
             || self.drawing.confirm_delete_set
+            || self.drawing.views_list.confirm_delete
             || self.drawing.confirm_delete_sheet.is_some()
             || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()

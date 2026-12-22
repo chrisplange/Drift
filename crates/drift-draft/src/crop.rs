@@ -195,7 +195,7 @@ fn inside(p: DVec2, window: &Bounds) -> bool {
 
 /// A line of text's box, turned with it: from its baseline's start (per `align`) a little
 /// below the baseline to above its capitals, `width` long.
-fn text_box(at: DVec2, height: f64, angle: f64, align: Align, width: f64) -> Bounds {
+pub fn text_box(at: DVec2, height: f64, angle: f64, align: Align, width: f64) -> Bounds {
     let shift = match align {
         Align::Left => 0.0,
         Align::Center => width / 2.0,

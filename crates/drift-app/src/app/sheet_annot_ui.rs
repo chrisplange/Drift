@@ -38,6 +38,8 @@ pub(crate) struct AnnoDrag {
     /// A linear dimension's label taken alone by its text (#780): its dimension line and
     /// its text's middle on screen when the drag began, and its text size.
     pub alone: Option<([egui::Pos2; 2], egui::Pos2, f32)>,
+    /// A note's text on the paper when the drag began (mm): what lines up as it moves.
+    pub text: Option<drift_core::Bounds>,
     /// Whether `annos` is its chain, taken along by a drag of its line (not what is
     /// picked).
     pub chain: bool,
@@ -459,6 +461,9 @@ impl DriftApp {
         if self.drawing.view.sheet_anno_drag.take().is_none() {
             return false;
         }
+        // (What it had snapped to goes with it.)
+        self.drawing.view.sheet_dim_guide = None;
+        self.drawing.view.view_guides.clear();
         self.drawing.editor.doc.rollback();
         self.drawing.editor.sync();
         true
@@ -539,6 +544,12 @@ impl DriftApp {
                     _ => None,
                 })
                 .filter(|_| annos.is_empty() && views.is_empty());
+            let paper = self.paper_map(response.rect);
+            let text = layouts
+                .iter()
+                .find(|l| l.id == hit && matches!(l.shape, sheet_notes::SheetShape::Note(_)))
+                .and_then(SheetLayout::text_rect)
+                .map(|r| paper_box(&paper, r));
             // By its line, a dimension of a chain takes the chain along (Alt: it alone).
             let mut chain_drag = false;
             if alone.is_none()
@@ -566,6 +577,7 @@ impl DriftApp {
                 annos,
                 views,
                 alone,
+                text,
                 chain: chain_drag,
             });
             self.drawing.editor.doc.begin();
@@ -603,6 +615,38 @@ impl DriftApp {
                         *l = snapped;
                         self.drawing.view.sheet_dim_guide = guide;
                     }
+                    // A note's text lines up with the other notes', the views' frames and
+                    // the drawing area, and evens the gaps between them (Ctrl: freely).
+                    self.drawing.view.view_guides.clear();
+                    if let Some(text) = drag.text
+                        && !free
+                        && let Some(sheet) = self.drawing.editor.doc.sheet(drag.sheet)
+                    {
+                        let paper = self.paper_map(response.rect);
+                        let mut targets: Vec<drift_core::Bounds> = layouts
+                            .iter()
+                            .filter(|l| {
+                                l.id != drag.id
+                                    && matches!(l.shape, sheet_notes::SheetShape::Note(_))
+                            })
+                            .filter_map(SheetLayout::text_rect)
+                            .map(|r| paper_box(&paper, r))
+                            .collect();
+                        let views = self.drawing.editor.doc.placed_views(sheet);
+                        targets.extend(views.iter().map(|v| v.frame.bounds()));
+                        let moving = drift_core::Bounds {
+                            min: text.min + by,
+                            max: text.max + by,
+                        };
+                        let (shift, guides) = crate::app::view_align::snap_box(
+                            moving,
+                            &targets,
+                            drift_draft::sheet::drawing_area(sheet),
+                            6.0 / zoom,
+                        );
+                        to = moved(&drag.was, by + shift, drag.label);
+                        self.drawing.view.view_guides = guides;
+                    }
                     // (Refused only if it isn't there any more: then it stays as it was.)
                     let _ = self
                         .drawing
@@ -630,6 +674,7 @@ impl DriftApp {
             if !response.dragged_by(PointerButton::Primary) {
                 self.drawing.view.sheet_anno_drag = None;
                 self.drawing.view.sheet_dim_guide = None;
+                self.drawing.view.view_guides.clear();
                 let label = match drag.was {
                     _ if !drag.views.is_empty() => "Move on sheet",
                     _ if drag.chain => "Move dimension chain",
@@ -1208,6 +1253,13 @@ impl DriftApp {
             SheetAnnotation::Dimension { .. } => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
+        let area = self
+            .drawing
+            .editor
+            .doc
+            .sheet(sheet)
+            .map(drift_draft::sheet::drawing_area);
+        let imperial = self.imperial();
         let mut aim: Option<Option<usize>> = None;
         let mut remove = None;
         // What the Drafting style rows asked for.
@@ -1216,10 +1268,10 @@ impl DriftApp {
         match &mut a {
             SheetAnnotation::Note {
                 text,
+                at,
                 leaders,
                 style,
                 look,
-                ..
             } => {
                 // (The caret is each note's own, for Insert field.)
                 let field = crate::theme::field(
@@ -1262,6 +1314,29 @@ impl DriftApp {
                 let unit = self.drawing.editor.doc.units().text_size_unit();
                 if let Some(edit) = sheet_note_rows(ui, &[*style], &draft, unit) {
                     edit(style);
+                }
+                // Where its text's middle is, typed: from the drawing area's lower left (as
+                // a view's X and Y are its frame's middle).
+                if let Some(area) = area {
+                    let tip = "The middle of its text, from the lower left corner of the \
+                               sheet's drawing area";
+                    egui::Grid::new("sheet-note-place")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            for (label, k) in [("X", 0), ("Y", 1)] {
+                                ui.label(label);
+                                typing |= crate::app::sheets_ui::paper_place(
+                                    ui,
+                                    90.0,
+                                    &mut at[k],
+                                    area.min[k],
+                                    imperial,
+                                    tip,
+                                );
+                                ui.end_row();
+                            }
+                        });
                 }
                 theme::section(ui, "Leaders");
                 // Every leader's end at once, with more than one to set.
@@ -1459,6 +1534,13 @@ impl DriftApp {
         }
         ui.add_space(10.0);
     }
+}
+
+/// A box on screen as it is on the paper (mm), through the sheet's map.
+fn paper_box(paper: &ScreenMap, r: egui::Rect) -> drift_core::Bounds {
+    let mut b = drift_core::Bounds::from_point(paper.to_world(r.min));
+    b.include(paper.to_world(r.max));
+    b
 }
 
 /// The model geometry `a` is tied to, and the viewport each is seen through.

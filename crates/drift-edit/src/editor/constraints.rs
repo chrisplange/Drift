@@ -86,6 +86,21 @@ impl Editor {
         keep: Option<EntityId>,
         typed: bool,
     ) -> Result<Vec<ConstraintId>, EditError> {
+        // A dimension that holds an opening (#777) is no relation for the solver.
+        for c in constraints {
+            match self.opening_dim_new(c) {
+                None => {}
+                Some(Ok(())) if constraints.len() == 1 => {
+                    return self.add_opening_dimension(*c, None).map(|id| vec![id]);
+                }
+                Some(Ok(())) => {
+                    return Err(EditError::Invalid(
+                        "Add a dimension on an opening on its own".into(),
+                    ));
+                }
+                Some(Err(why)) => return Err(EditError::Invalid(why)),
+            }
+        }
         // A wall's faces hold relations that can be lowered onto its centreline; its
         // corners follow its joins.
         if let Some(why) = constraints.iter().find_map(|c| self.refused_on_walls(c)) {
@@ -836,6 +851,18 @@ impl Editor {
         if self.doc.on_block_copy(&constraint) {
             return self.add_driven_dimension(constraint, placement);
         }
+        // On an opening's jamb, where it can hold the opening (#777): the solver has no part
+        // in it.
+        match self.opening_dim_new(&constraint) {
+            Some(Ok(())) => return self.add_opening_dimension(constraint, placement),
+            Some(Err(why)) => {
+                let id = self.add_driven_dimension(constraint, placement)?;
+                self.out
+                    .inform(format!("{why} (it is a reference dimension)"));
+                return Ok(id);
+            }
+            None => {}
+        }
         // On a wall's corner (or a face, where it can't hold it): a reference dimension.
         if let Some(why) = self.refused_on_walls(&constraint) {
             let id = self.add_driven_dimension(constraint, placement)?;
@@ -912,6 +939,16 @@ impl Editor {
         if self.doc.is_driven(id) == driven {
             return Ok(());
         }
+        // One that holds an opening: at what it reads now.
+        if !driven
+            && let Some(c) = self.doc.constraint(id).copied()
+            && let Some(held) = self.opening_dim_new(&c)
+        {
+            return match held {
+                Ok(()) => self.drive_opening_dimension(id),
+                Err(why) => Err(EditError::Invalid(why)),
+            };
+        }
         let label = if driven {
             "Make driven"
         } else {
@@ -966,6 +1003,9 @@ impl Editor {
         }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(self.why_not_set(&c)));
+        }
+        if self.opening_dimension(id).is_some() {
+            return self.type_opening_dimension(id, text);
         }
         let evaluated = self.evaluate_text(text, dimension_kind(&c))?;
         // An offset's distance: all its sides take the new value (or expression).
@@ -1206,6 +1246,9 @@ impl Editor {
         }
         if current.value() == Some(value) {
             return Ok(());
+        }
+        if self.opening_dimension(id).is_some() {
+            return self.set_opening_dimension(id, value, None);
         }
         let keep = self.typed_kept_entity(Some(id), &current);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
@@ -2412,6 +2455,10 @@ impl Editor {
     pub(crate) fn refused_on_walls(&self, c: &Constraint) -> Option<String> {
         if self.crosses_sandbox(c) {
             return Some(crate::sandbox::SANDBOX.to_owned());
+        }
+        // On an opening's jamb: it holds the opening where it can (see `opening_dims`).
+        if let Some(held) = self.opening_dim_check(c) {
+            return held.err();
         }
         if !self.on_wall_faces(c) {
             return None;

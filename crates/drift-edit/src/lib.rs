@@ -50,6 +50,7 @@ pub mod objects;
 pub mod offsets;
 #[cfg(test)]
 mod offsets_tests;
+pub mod opening_dims;
 pub mod openings;
 #[cfg(test)]
 mod openings_props;

@@ -275,13 +275,16 @@ fn faces_dimension_driving_and_jambs_as_references() {
             .all(|c| mid(&ed, c).y > 3600.0),
         "the other wall moved"
     );
-    // Two jambs measure as a reference: a jamb follows its door.
+    // Two jambs of one door are its width: the dimension drives it (#777).
     let j = jambs(&ed);
     assert_eq!(j.len(), 2);
     let base = DimensionTool::pair(&ed, Target::Entity(j[0]), Target::Entity(j[1])).unwrap();
     let c = DimensionTool::dimension(&ed, base, v(2000.0, -200.0)).unwrap();
-    let id = ed.add_dimension(c, None).expect("added as a reference");
-    assert!(ed.doc.is_driven(id));
+    let id = ed.add_dimension(c, None).expect("added");
+    assert!(!ed.doc.is_driven(id), "{:?}", ed.out.info);
+    let o = ed.doc.openings().next().unwrap().0;
+    ed.set_dimension_text(id, "1 m").expect("typed");
+    assert_eq!(ed.doc.opening(o).unwrap().width, 1000.0);
 }
 
 #[test]

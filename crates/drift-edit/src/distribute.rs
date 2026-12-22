@@ -413,7 +413,7 @@ impl Editor {
                 break;
             }
             // (As the commit does: ends that meet where they went are joined.)
-            self.follow_walls();
+            self.follow_walls_within();
             if self.join_lost(&joins) {
                 refused = Some("Can't distribute: held by the walls it joins".into());
                 break;

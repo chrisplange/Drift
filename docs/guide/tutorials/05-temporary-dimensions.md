@@ -76,9 +76,12 @@ Between a wall and a line that isn't one, it's kept as a driven dimension too: w
 only by [other walls](14-walls.md#walls-and-sketch-geometry). Typing the value before you
 click the lock still moves the wall.
 
-A door's width, and its distances from a jamb, are kept as driven dimensions: they measure the
-door and don't move it. From its middle there's nothing to dimension to, so there's no lock:
-click the square there to go to a jamb.
+A door's width, and its distance from a jamb, are kept as dimensions that hold the door: type
+a new value and it moves, or its cut is resized, and it keeps that distance when the wall is
+stretched or the wall it is measured from moves. One dimension holds where a door is, so the
+lock on its other distance adds a driven dimension, and says so. See
+[Doors, windows and openings](15-openings.md#hold-it-with-a-dimension). From its middle
+there's nothing to dimension to, so there's no lock: click the square there to go to a jamb.
 
 ## 5. Measure to something else
 

@@ -397,7 +397,24 @@ impl Editor {
     /// aren't live. Without them (a commit), an end left joined to another by where it is
     /// takes that end's point: made by the Wall tool or a drag, an L moves together after.
     /// Whether any did (never with `joins`).
+    ///
+    /// Openings that dimensions hold go where those say (see [`crate::opening_dims`]): before
+    /// the walls are made, and again after, the walls then made once more for any that moved.
     pub(crate) fn follow_walls_with(&mut self, joins: Option<&drift_geom::walls::Joins>) -> bool {
+        self.hold_openings_before();
+        let mut shared = self.follow_walls_once(joins);
+        for _ in 0..crate::opening_dims::HOLD_ROUNDS {
+            if !self.hold_openings_after(joins.is_none()) {
+                break;
+            }
+            shared |= self.follow_walls_once(joins);
+        }
+        shared
+    }
+
+    /// [`follow_walls_with`](Self::follow_walls_with), the openings left where their records
+    /// have them.
+    pub(crate) fn follow_walls_once(&mut self, joins: Option<&drift_geom::walls::Joins>) -> bool {
         // (Openings that went with their walls say so, even when no wall is left.)
         self.note_gone_openings();
         if !self.doc.has_walls() || !self.doc.in_transaction() {

@@ -836,6 +836,11 @@ impl Editor {
         if self.doc.on_block_copy(&constraint) {
             return self.add_driven_dimension(constraint, placement);
         }
+        // On an opening's jamb, where it can hold the opening (#777): the solver has no part
+        // in it.
+        if let Some(Ok(())) = self.opening_dim_check(&constraint) {
+            return self.add_opening_dimension(constraint, placement);
+        }
         // On a wall's corner (or a face, where it can't hold it): a reference dimension.
         if let Some(why) = self.refused_on_walls(&constraint) {
             let id = self.add_driven_dimension(constraint, placement)?;
@@ -912,6 +917,13 @@ impl Editor {
         if self.doc.is_driven(id) == driven {
             return Ok(());
         }
+        // One that holds an opening: at what it reads now.
+        if !driven
+            && let Some(c) = self.doc.constraint(id).copied()
+            && let Some(Ok(())) = self.opening_dim_check(&c)
+        {
+            return self.drive_opening_dimension(id);
+        }
         let label = if driven {
             "Make driven"
         } else {
@@ -966,6 +978,9 @@ impl Editor {
         }
         if self.doc.is_driven(id) {
             return Err(EditError::Invalid(self.why_not_set(&c)));
+        }
+        if self.opening_dimension(id).is_some() {
+            return self.type_opening_dimension(id, text);
         }
         let evaluated = self.evaluate_text(text, dimension_kind(&c))?;
         // An offset's distance: all its sides take the new value (or expression).
@@ -1206,6 +1221,9 @@ impl Editor {
         }
         if current.value() == Some(value) {
             return Ok(());
+        }
+        if self.opening_dimension(id).is_some() {
+            return self.set_opening_dimension(id, value, None);
         }
         let keep = self.typed_kept_entity(Some(id), &current);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
@@ -2412,6 +2430,10 @@ impl Editor {
     pub(crate) fn refused_on_walls(&self, c: &Constraint) -> Option<String> {
         if self.crosses_sandbox(c) {
             return Some(crate::sandbox::SANDBOX.to_owned());
+        }
+        // On an opening's jamb: it holds the opening where it can (see `opening_dims`).
+        if let Some(held) = self.opening_dim_check(c) {
+            return held.err();
         }
         if !self.on_wall_faces(c) {
             return None;

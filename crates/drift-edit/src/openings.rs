@@ -1077,6 +1077,13 @@ impl Editor {
     /// [`slide_opening`](Self::slide_opening) without the walls following: whether it moved,
     /// none if there is no room there.
     fn place_slid(&mut self, o: OpeningId, u0: f64) -> Option<bool> {
+        // One a dimension holds where it is stays there.
+        if let (Some(by), _) = self.opening_holders(o) {
+            if !self.out.has_message() {
+                self.out.notice = Some(Self::held_in_place(o, by));
+            }
+            return None;
+        }
         let op = self.doc.opening(o).cloned()?;
         let host = self.opening_host(op.wall, op.seg)?;
         let len = host.seg.length();
@@ -1140,6 +1147,9 @@ impl Editor {
         target: f64,
     ) -> Result<(), EditError> {
         let gone = || EditError::Invalid("The opening isn't in its wall".into());
+        if let (Some(by), _) = self.opening_holders(o) {
+            return Err(EditError::Invalid(Self::held_in_place(o, by)));
+        }
         let (lo, hi, _) = self.opening_offsets(o).ok_or_else(gone)?;
         let width = self.doc.opening(o).ok_or_else(gone)?.width;
         // Within the stretch it is in: never onto or past a neighbour. (Short of a corner it
@@ -1193,6 +1203,10 @@ impl Editor {
     /// Set an opening's width from typed text (a length or an expression): the cut grows
     /// about its middle, the leaf with it.
     pub fn set_opening_width(&mut self, o: OpeningId, text: &str) -> Result<(), EditError> {
+        // A dimension holds its width: the value is the dimension's.
+        if let (_, Some(by)) = self.opening_holders(o) {
+            return self.type_opening_dimension(by, text);
+        }
         let v = self.evaluate_text(text, Kind::Length)?;
         let width = v.value;
         if !(width > 0.0 && width.is_finite()) {
@@ -1261,7 +1275,17 @@ impl Editor {
 
     /// Centre an opening on its segment.
     pub fn centre_openings(&mut self, openings: &[OpeningId]) -> bool {
-        self.edit_openings(openings, "Centre opening", |o| o.at = OpeningAt::Centred)
+        // (Not one a dimension holds where it is.)
+        let held = |ed: &Self, o: &OpeningId| ed.opening_holders(*o).0.map(|by| (*o, by));
+        let free: Vec<OpeningId> = openings
+            .iter()
+            .copied()
+            .filter(|o| held(self, o).is_none())
+            .collect();
+        if let Some((o, by)) = openings.iter().find_map(|o| held(self, o)) {
+            self.out.notice = Some(Self::held_in_place(o, by));
+        }
+        self.edit_openings(&free, "Centre opening", |o| o.at = OpeningAt::Centred)
     }
 
     /// A door's jamb as drawn: (face width, depth), and whether each is set or the default.

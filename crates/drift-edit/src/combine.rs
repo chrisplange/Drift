@@ -13,7 +13,9 @@
 //!   dimensions; the others are replaced, and what was on them goes.
 //! - A wall or an offset can't be combined by its lines, but an area they bound can, picked
 //!   by its fill or a click: the result has curves and points of its own there, and what
-//!   follows something else is left alone (#313).
+//!   follows something else is left alone (#313), so it may be on a locked layer. The result
+//!   never goes on one: where the bottom shape's curves are, it goes on the layer of that
+//!   shape's fill, else on the current one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -390,18 +392,20 @@ impl Editor {
                 "A picked fill or area isn't closed: close its outline, or pick its curves instead",
             ));
         }
-        let ids: Vec<EntityId> = shapes
-            .iter()
-            .flat_map(|s| s.parts.iter().map(|p| p.id).chain(s.spent.iter().copied()))
-            .collect();
-        if ids.iter().any(|c| self.is_locked(*c)) {
+        // (What only bounds a picked area stays as it is: it may be locked, or a guide.)
+        let own: Vec<EntityId> = shapes.iter().flat_map(Picked::own).collect();
+        if own.iter().any(|c| self.is_locked(*c)) {
             return Err(refused(
                 "A picked shape is on a locked layer: unlock the layer first",
             ));
         }
-        if ids.iter().any(|c| self.doc.is_constant(*c)) {
+        if own.iter().any(|c| self.doc.is_constant(*c)) {
             return Err(refused("A guide can't be combined"));
         }
+        let ids: Vec<EntityId> = shapes
+            .iter()
+            .flat_map(|s| s.parts.iter().map(|p| p.id).chain(s.spent.iter().copied()))
+            .collect();
         self.refuse_outside(&ids)
             .map_err(|e| NoCombine::Refused(e.to_string()))?;
         Ok(shapes)
@@ -794,7 +798,6 @@ impl Editor {
         shapes: &mut Vec<Picked>,
         made: Vec<Picked>,
     ) -> (Vec<Picked>, usize) {
-        let used: BTreeSet<EntityId> = made.iter().flat_map(Picked::own).collect();
         let outlines: Vec<Shape> = (made.iter())
             .flat_map(|a| a.parts.iter().map(|p| p.shape))
             .collect();
@@ -812,15 +815,18 @@ impl Editor {
         let waiting = self.areas.pending.is_some();
         let mut unclear = 0;
         let poches = self.wall_owners();
-        let fills: Vec<(FillId, Option<&Path>)> = (self.selected_fills.iter())
+        let fills: Vec<(FillId, Option<(PathId, &Path)>)> = (self.selected_fills.iter())
             .filter(|f| !poches.fills.contains_key(f))
-            .filter_map(|f| Some((*f, self.doc.fill(*f)?.path.and_then(|p| self.doc.path(p)))))
+            .filter_map(|f| {
+                let path = self.doc.fill(*f)?.path;
+                Some((*f, path.and_then(|p| Some((p, self.doc.path(p)?)))))
+            })
             .collect();
         let mut without_path = Vec::new();
-        // The curves that are some shape's own.
-        let mut taken: HashSet<EntityId> = shapes.iter().flat_map(Picked::whole).collect();
+        // The outlines that are shapes by a fill already.
+        let mut taken: HashSet<PathId> = HashSet::new();
         for (id, path) in fills {
-            let Some(path) = path else {
+            let Some((outline, path)) = path else {
                 without_path.push(id);
                 continue;
             };
@@ -828,8 +834,10 @@ impl Editor {
                 unclear += 1;
                 continue;
             }
+            // (With all of its curves picked too it is the shape, or the areas, those make.
+            // With only some, they are another shape's sides, and it is one more.)
             let curves: BTreeSet<EntityId> = path.curves.iter().copied().collect();
-            if !used.is_disjoint(&curves) || curves.iter().any(|c| taken.contains(c)) {
+            if taken.contains(&outline) || curves.iter().all(|c| self.selection.contains(c)) {
                 continue;
             }
             let shape = Picked {
@@ -837,7 +845,7 @@ impl Editor {
                 ..Picked::default()
             };
             if shape.parts.iter().all(|p| p.whole) {
-                taken.extend(curves);
+                taken.insert(outline);
                 shapes.push(shape);
             } else {
                 // (Along a wall or an offset: an area, the fill all that is its own.)
@@ -1080,6 +1088,9 @@ struct Replacing {
     made_ends: HashSet<EntityId>,
     /// The bottom shape's edges that are a wall's: its centreline is no line to look like.
     of_walls: HashSet<EntityId>,
+    /// The layer for what would go on a locked one, as the bottom shape's edges are there: its
+    /// fill's, else the current one, where anything drawn goes. None if both are closed.
+    open_layer: Option<LayerId>,
 }
 
 impl Replacing {
@@ -1173,9 +1184,20 @@ impl Replacing {
         let of_walls = (shapes[0].parts.iter().map(|p| p.id))
             .filter(|c| ed.build_at(*c).is_some())
             .collect();
+        let fill = fill_id.and_then(|id| Some((id, ed.doc.fill(id)?.clone())));
+        let open_layer = (fill.iter().map(|(_, f)| f.layer))
+            .chain([ed.doc.current_layer()])
+            .find(|l| ed.doc.layer(*l).is_some_and(|l| l.visible && !l.locked));
+        if open_layer.is_none() && shapes[0].parts.iter().any(|p| ed.is_locked(p.id)) {
+            return Err(
+                "The result would go on a locked layer: unlock it, or make a layer that is shown \
+                 and not locked the current one"
+                    .into(),
+            );
+        }
         Ok(Self {
             look,
-            fill: fill_id.and_then(|id| Some((id, ed.doc.fill(id)?.clone()))),
+            fill,
             areas,
             fills: fills.into_iter().collect(),
             paths,
@@ -1183,6 +1205,7 @@ impl Replacing {
             joins,
             made_ends,
             of_walls,
+            open_layer,
             curves,
             shapes,
         })
@@ -1608,7 +1631,7 @@ impl Editor {
                     Some((id, _)) => id,
                     None => self.put_closed(&piece.shape)?,
                 };
-                self.put_look(edit, look, id);
+                self.put_look(edit, look, id)?;
                 out.push(id);
                 continue;
             }
@@ -1632,19 +1655,29 @@ impl Editor {
                 }
                 None => self.put_curve(&piece.shape, ends)?,
             };
-            self.put_look(edit, look, id);
+            self.put_look(edit, look, id)?;
             out.push(id);
         }
         Ok(out)
     }
 
     /// Give a curve of the result the look of `from`: drawn solid where that is a wall's
-    /// centreline.
-    fn put_look(&mut self, edit: &Replacing, from: EntityId, to: EntityId) {
+    /// centreline, and on an open layer (at the top of it) where that is on a locked one.
+    fn put_look(
+        &mut self,
+        edit: &Replacing,
+        from: EntityId,
+        to: EntityId,
+    ) -> Result<(), drift_core::DocumentError> {
         self.doc.copy_look(from, to);
+        if let Some(open) = edit.open_layer.filter(|_| self.is_locked(from)) {
+            self.doc.set_entity_layer(to, open)?;
+            self.doc.set_order(to, None)?;
+        }
         if edit.of_walls.contains(&from) {
             self.doc.set_style(to, LineKind::Solid);
         }
+        Ok(())
     }
 
     /// A new curve along `shape` between two points.

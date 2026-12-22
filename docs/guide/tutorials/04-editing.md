@@ -355,14 +355,17 @@ ordinary curves on the bottom shape's layer, with its look and its fill: arcs st
 pen curves stay pen curves. Each command is one undo step.
 
 A side the result keeps whole keeps its relations and dimensions. Those on curves that were cut
-or removed go, and the status bar says how many.
+or removed go, and the status bar says how many. Those on a corner the result still has stay with
+that corner; a dimension there that the others already imply is kept as a reference.
 
 A result with a hole is a group, so a click picks the outline and the hole together, and the two
 count as one shape when you combine them with something else. Ungroup it to work on them apart.
 
 A room between walls, or the area inside an offset, can be combined when it is picked by its fill
 or by a click inside it (see above). The result gets lines of its own, and the wall or the offset
-stays as it was. The lines of a wall or an offset can't be combined themselves, as they follow
+stays as it was, even on a locked layer. The result never goes on a locked layer: if the walls of
+the bottom shape are on one, it goes on the layer of that shape's fill, or, with no fill, on the
+current layer. The lines of a wall or an offset can't be combined themselves, as they follow
 something else, and nor can a block copy: explode the wall or the copy, or detach the offset,
 first.
 

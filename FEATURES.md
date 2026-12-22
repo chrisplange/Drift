@@ -89,7 +89,9 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Walls and openings
 - Wall tool with thickness. `crates/drift-edit/src/tools/wall.rs`
 - Picking: a click on a wall (a face, an end, its fill, its centreline) picks the segment there; Shift adds segments, Ctrl takes them away; a double-click, or Tab then a click, picks the whole wall; a box picks whole walls. Delete, Move, Copy, relations and temporary dimensions act on the segments picked; thickness, justification, fill, layer, joins and Explode are the whole wall's. A segment copied is a wall of its own, with its doors. `crates/drift-edit/src/build.rs`
-- Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness. `crates/drift-edit/src/temp_dims.rs`
+- Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness; face to face (the clear distance, lengths inside the corners), or between centrelines by preference. `crates/drift-edit/src/temp_dims.rs`
+- Temporary dimensions of a picked door, window or opening: its width, and its distance each way along the wall to the next opening, a wall's face or the wall's end; from its middle, or its jambs by preference. Typing one slides or sizes it. `crates/drift-edit/src/temp_dims/ends.rs`
+- A click on the square at an end of a wall's or opening's temporary dimension steps it: near face, centreline, far face; near jamb, middle, far jamb. The far one drags onto other geometry. `crates/drift-app/src/app/temp_dims_ui.rs`
 - Walls and openings solve only with each other: sketch geometry (construction and grid lines too) is snapped to, never shared or related; a dimension between them is a reference. A drawing from before is separated on opening, and says so. `crates/drift-edit/src/sandbox.rs`
 - Wall joins: join / unjoin with corner cleanup. `crates/drift-geom/src/walls/mod.rs`
 - Walls from lines or curves. `crates/drift-edit/src/walls_from_lines.rs`

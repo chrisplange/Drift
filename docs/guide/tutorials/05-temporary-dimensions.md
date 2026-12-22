@@ -15,9 +15,12 @@ Pick one line, circle or arc with the **Select** tool and dashed dimensions appe
 - **A circle:** its diameter.
 - **An arc:** its radius.
 - **A wall segment** (clicked on its face, its fill or its centreline): its length,
-  the distance to the nearest other wall on each side (centreline to centreline; if there's
-  no wall on a side, to the nearest line there), and the wall's thickness. A curved segment
-  shows its radius and thickness.
+  the distance to the nearest other wall on each side (if there's no wall on a side, to the
+  nearest line there), and the wall's thickness. Distances run face to face, the clear
+  distance, and the length is the one inside its corners. A curved segment shows the radius
+  of its centreline, and its thickness.
+- **A door, window or opening:** its width, and the distance from its middle each way along
+  the wall to the next opening, the face of the next wall or the end of its own.
 
 Sizes a real dimension already shows are left out. Nothing is added to the sketch until you
 ask.
@@ -59,6 +62,9 @@ A wall's length moves the segment's free end (nothing joins or holds it), so its
 ends joined, the end the wall was drawn towards moves. Typing the thickness sets the whole
 wall's, and takes a variable's name, as in the Inspector.
 
+A door's distances slide it along its wall, never past another opening. Its width grows about
+its middle.
+
 ## 4. Keep it as a dimension
 
 Click the lock beside a value. It becomes an ordinary dimension where it stands, and from
@@ -66,11 +72,29 @@ then on holds that distance. (If the sketch already holds that distance, it's ad
 driven dimension instead, shown in parentheses.) The lock on a wall's thickness makes it the
 wall's thickness dimension, the one **Show thickness** draws.
 
+Between a wall and a line that isn't one, it's kept as a driven dimension too: walls are held
+only by [other walls](14-walls.md#walls-and-sketch-geometry). Typing the value before you
+click the lock still moves the wall.
+
+A door's width, and its distances from a jamb, are kept as driven dimensions: they measure the
+door and don't move it. From its middle there's nothing to dimension to, so there's no lock:
+click the square there to go to a jamb.
+
 ## 5. Measure to something else
 
 Each temporary dimension that measures to other geometry has a small square at its far end.
 Drag the square onto a point, or onto another line beside the picked one, to measure to
-that instead. The choice is kept as long as the same curve or wall segment stays picked.
+that instead. The choice is kept as long as the same curve, wall segment or opening stays
+picked.
+
+At walls and openings, **click** a square, at either end, to step what it measures to:
+
+- **a wall:** its near face, its centreline, its far face;
+- **a wall's length:** inside its corners, its centreline, outside them;
+- **an opening:** its near jamb, its middle, its far jamb.
+
+**Edit → Preferences… → Editing** sets where they start: walls from their faces or their
+centrelines, openings from their middle or their jambs.
 
 ## Turning them off
 
@@ -82,9 +106,10 @@ lines that cross it.
 
 ## What you learned
 
-- Picking one line, circle, arc or wall shows its size and the gaps to its neighbours.
+- Picking one line, circle, arc, wall or door shows its size and the gaps to its neighbours.
 - Typing a value moves the picked geometry; the lock makes the value permanent.
-- The square at the far end chooses what to measure to.
+- The square at the far end chooses what to measure to; at a wall or a door, a click steps
+  through its faces or jambs.
 
 ## Next
 

@@ -446,7 +446,10 @@ fn add_opening(s: &mut Session, o: &Value) -> Res {
             units.format_length(longest)
         ));
     }
+    let layer = args::opt_layer(&ed.doc, o, "layer")?;
     let mut op = Opening::new(wall, seg, cut);
+    // (The wall's own layer isn't set: the opening follows it.)
+    op.layer = layer.filter(|l| ed.doc.wall(wall).is_some_and(|w| w.layer != *l));
     op.at = at;
     op.width_expr = cut_text;
     op.leaf = size.mm;

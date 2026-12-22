@@ -66,7 +66,7 @@ struct Beside {
 
 impl Runner<'_> {
     /// Note something that is as asked now but won't stay so.
-    fn note(&mut self, line: usize, note: String) {
+    pub(in super::super) fn note(&mut self, line: usize, note: String) {
         self.notes.push(json!({ "line": line, "note": note }));
     }
 
@@ -875,6 +875,9 @@ impl Runner<'_> {
         // (A window's room side, too.)
         let left = swing_in.unwrap_or(true) == on.left;
         o["swing"] = json!(if left { "left" } else { "right" });
+        if self.layer_said {
+            o["layer"] = json!(self.doc().current_layer().to_string());
+        }
         let v = self
             .exec("add_openings", json!({ "openings": [o] }))
             .map_err(|e| e.trim_start_matches("openings[0]: ").to_owned())?;

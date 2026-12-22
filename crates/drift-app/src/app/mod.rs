@@ -52,6 +52,7 @@ pub(crate) mod select_pie;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod session;
 pub(crate) mod shape_ui;
+pub(crate) mod sheet_align;
 pub(crate) mod sheet_annot_ui;
 pub(crate) mod sheet_editor;
 pub(crate) mod sheet_fields;

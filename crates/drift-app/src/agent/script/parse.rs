@@ -155,6 +155,11 @@ pub(super) enum VarKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Stmt {
+    /// `scale 1:50`: the drawing's scale, for the size of dimensions and text.
+    Scale {
+        n: f64,
+        text: String,
+    },
     Let {
         name: String,
         value: Expr,
@@ -433,6 +438,7 @@ pub(super) fn is_keyword(w: &str) -> bool {
 /// Every statement's keyword, for errors and help.
 pub(super) const STATEMENTS: &[&str] = &[
     "let",
+    "scale",
     "layer",
     "on",
     "point",
@@ -1004,6 +1010,21 @@ fn statement(line: &Line) -> R<Statement> {
                 hidden,
                 locked,
             }
+        }
+        "scale" => {
+            let takes = "write it as: scale 1:50, or scale 1/4\" = 1'-0\"";
+            let (Some(first), Some(last)) = (p.toks.get(1), p.toks.last()) else {
+                return Err(p.expected("a scale").hint(takes));
+            };
+            if layer.is_some() {
+                return Err(p
+                    .err("a scale is the whole drawing's, not a layer's")
+                    .hint(takes));
+            }
+            let text = line.text[first.start..last.end].to_owned();
+            let n = drift_core::sheets::parse_scale(&text)
+                .map_err(|e| ScriptError::new(line.number, &line.text, e.0).hint(takes))?;
+            Stmt::Scale { n, text }
         }
         "on" if p.toks.len() == 2 => Stmt::On(p.name_or_text("a layer name")?),
         "point" => {

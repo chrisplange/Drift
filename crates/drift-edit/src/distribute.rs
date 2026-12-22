@@ -257,6 +257,54 @@ fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
     out
 }
 
+/// What spacing some boxes comes to.
+enum Spaced {
+    /// They are spaced so already.
+    Already,
+    /// They would pass each other, and never come out even.
+    Pass,
+    /// How far each goes along the axis.
+    By(Vec<f64>),
+}
+
+/// How far each of `boxes` goes along `axis` to be spaced as `spacing` has it, if they can be.
+fn spaced(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Spaced {
+    let near = slack(extent(boxes));
+    let Some(by) = beyond(near, shifts(boxes, axis, spacing)) else {
+        return Spaced::Already;
+    };
+    // Gaps that overlap them by more than their sizes (as inside a frame picked with its
+    // contents) would turn their order round, and they would never come out even.
+    let placed = shifted(boxes, &by, axis);
+    if beyond(near, shifts(&placed, axis, spacing)).is_some() {
+        return Spaced::Pass;
+    }
+    Spaced::By(by)
+}
+
+/// Why `what` can't be spaced (to `verb` them) when they would pass each other.
+fn passing(spacing: Spacing, verb: &str, what: &str) -> String {
+    match spacing {
+        Spacing::Gap(_) => format!("Can't {verb}: with that gap {what} would pass each other"),
+        _ => format!(
+            "Can't {verb}: with equal gaps {what} would pass each other. Space their centers \
+             instead"
+        ),
+    }
+}
+
+/// How far each of `boxes` moves so that they are spaced along `axis`, as [`Spacing`] has it
+/// (for what isn't the model's geometry: the views and notes on a sheet), by the rules
+/// [`Editor::distribute`] goes by. All zero if they are spaced so already; why not, if they
+/// would pass each other.
+pub fn spaced_boxes(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Result<Vec<DVec2>, String> {
+    match spaced(boxes, axis, spacing) {
+        Spaced::Already => Ok(vec![DVec2::ZERO; boxes.len()]),
+        Spaced::Pass => Err(passing(spacing, "space them", "they")),
+        Spaced::By(by) => Ok(by.iter().map(|s| axis.along(*s)).collect()),
+    }
+}
+
 /// Where `boxes` are after `shifts` along the axis.
 fn shifted(boxes: &[Bounds], shifts: &[f64], axis: Axis) -> Vec<Bounds> {
     let moved = boxes.iter().zip(shifts).map(|(b, s)| {
@@ -381,23 +429,15 @@ impl Editor {
         }
         let boxes: Vec<Bounds> = objects.iter().map(|o| o.bounds).collect();
         let near = slack(extent(&boxes));
-        let Some(mut by) = beyond(near, shifts(&boxes, axis, spacing)) else {
-            return Ok(Distributed::Already);
+        let mut by = match spaced(&boxes, axis, spacing) {
+            Spaced::Already => return Ok(Distributed::Already),
+            Spaced::Pass => {
+                return Err(passing(spacing, "distribute", "the objects")
+                    .as_str()
+                    .into());
+            }
+            Spaced::By(by) => by,
         };
-        // Gaps that overlap them by more than their sizes (as inside a frame picked with its
-        // contents) would turn their order round, and they would never come out even.
-        let placed = shifted(&boxes, &by, axis);
-        if beyond(near, shifts(&placed, axis, spacing)).is_some() {
-            let why = match spacing {
-                Spacing::Gap(_) => {
-                    "Can't distribute: with that gap the objects would pass each other"
-                }
-                _ => {
-                    "Can't distribute: with equal gaps the objects would pass each other. Space their centers instead"
-                }
-            };
-            return Err(why.into());
-        }
         let moving = objects.iter().zip(&by).filter(|(_, s)| **s != 0.0);
         self.unlocked(moving.map(|(o, _)| o))?;
 

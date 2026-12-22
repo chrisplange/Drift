@@ -119,6 +119,8 @@ pub(super) struct Runner<'s> {
     trimmed_into: HashMap<String, Vec<EntityId>>,
     /// Copies exploded by name: their curves are listed `name[1]` … even when there is one.
     exploded: BTreeSet<String>,
+    /// A layer was said for what is made now (`on`), so openings go on it, not their wall's.
+    layer_said: bool,
 }
 
 fn eid(v: &Value) -> R<EntityId> {
@@ -214,7 +216,11 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             out.push(copy);
         }
         Stmt::Save { block, .. } => out.push(block),
-        Stmt::Let { .. } | Stmt::Layer { .. } | Stmt::On(_) | Stmt::Insert { .. } => {}
+        Stmt::Let { .. }
+        | Stmt::Scale { .. }
+        | Stmt::Layer { .. }
+        | Stmt::On(_)
+        | Stmt::Insert { .. } => {}
     }
     out
 }
@@ -251,6 +257,7 @@ pub(super) fn meant(st: &Stmt) -> String {
     };
     match st {
         Stmt::Let { name, value, .. } => format!("set the variable {name} to {}", value.text),
+        Stmt::Scale { text, .. } => format!("draw for a scale of {text}"),
         Stmt::Layer { name, .. } => format!("make or change the layer {name}"),
         Stmt::On(l) => format!("put new geometry on the layer {l}"),
         Stmt::Point { name, at, fixed } => format!(
@@ -624,11 +631,35 @@ impl<'s> Runner<'s> {
             trim_areas: HashMap::new(),
             trimmed_into: HashMap::new(),
             exploded: BTreeSet::new(),
+            layer_said: false,
         }
     }
 
     fn doc(&self) -> &Document {
         &self.s.editor.doc
+    }
+
+    /// The extent of what is drawn.
+    pub fn size(&self) -> drift_core::Bounds {
+        let mut b = self.s.editor.bounds();
+        for (_, t) in self.doc().texts() {
+            b.include(t.at);
+        }
+        b
+    }
+
+    /// The drawing's scale as it is written.
+    pub fn scale_label(&self) -> String {
+        let doc = self.doc();
+        drift_core::sheets::scale_label(doc.draft_style().scale, !doc.units().length.is_metric())
+    }
+
+    /// The scale that would suit the drawing, where its own leaves text too small to read.
+    pub fn too_small(&self) -> Option<String> {
+        let doc = self.doc();
+        let n = super::suiting(self.size(), doc);
+        (n >= 2.0 * doc.draft_style().scale)
+            .then(|| drift_core::sheets::scale_label(n, !doc.units().length.is_metric()))
     }
 
     fn at(&self, id: EntityId) -> DVec2 {
@@ -1120,6 +1151,26 @@ impl<'s> Runner<'s> {
         self.relations(line, vec![json!({ "type": "fix", "point": s(p) })])
     }
 
+    /// The drawing's scale, saying what it does to what was drawn before.
+    pub fn scale(&mut self, ln: usize, n: f64, text: &str) -> R<()> {
+        let doc = self.doc();
+        let was = doc.draft_style().scale;
+        let drawn = doc.texts().next().is_some()
+            || doc.constraints().any(|(_, c)| c.is_dimension())
+            || doc.sheets().next().is_some();
+        self.exec("set_scale", json!({ "scale": n }))?;
+        if drawn && was != n {
+            self.note(
+                ln,
+                format!(
+                    "the whole drawing is now at {text}: dimensions already there change size \
+                     with it, text already there doesn't"
+                ),
+            );
+        }
+        Ok(())
+    }
+
     /// Run a statement. Errors are plain messages; the caller adds the line.
     pub fn statement(&mut self, st: &Statement) -> R<()> {
         let previous = if let Some(l) = &st.layer {
@@ -1129,7 +1180,12 @@ impl<'s> Runner<'s> {
         } else {
             None
         };
+        let said = self.layer_said;
+        self.layer_said |= previous.is_some();
         self.lower(st)?;
+        if previous.is_some() {
+            self.layer_said = said;
+        }
         if let Some(prev) = previous {
             self.exec("layers", json!({ "current": prev.to_string() }))?;
         }
@@ -1203,7 +1259,9 @@ impl<'s> Runner<'s> {
                     self.exec("layers", json!({ "create": [props] }))?;
                 }
             }
+            Stmt::Scale { n, text } => self.scale(ln, *n, text)?,
             Stmt::On(l) => {
+                self.layer_said = true;
                 self.exec("layers", json!({ "current": l }))?;
             }
             Stmt::Point { name, at, fixed } => {

@@ -482,6 +482,57 @@ fn rooms_that_share_a_side_picked_by_their_curves() {
     refuses(&mut ed, Op::Add, "runs on past it");
 }
 
+/// A filled square picked by its fill alone, one side of it an edge of a room picked by its
+/// curves: the square is a shape too.
+#[test]
+fn a_fill_that_shares_a_side_with_a_picked_shape_is_not_passed_over() {
+    let far = std::f64::consts::PI * 25.0 / 2.0;
+    // The room as one closed chain, and as two with a line across it.
+    for across in [false, true] {
+        for (op, area) in [(Op::Add, 800.0 + far), (Op::Divide, 800.0 + far)] {
+            let mut ed = editor();
+            let a = rect(&mut ed, 0.0, 0.0, 20.0, 20.0);
+            let red = fill(&mut ed, &a, [255, 0, 0]);
+            let mut b = lines(
+                &mut ed,
+                &[
+                    (v(20.0, 0.0), v(40.0, 0.0)),
+                    (v(40.0, 0.0), v(40.0, 20.0)),
+                    (v(40.0, 20.0), v(20.0, 20.0)),
+                ],
+            );
+            b.push(a[1]);
+            if across {
+                b.extend(lines(&mut ed, &[(v(30.0, 0.0), v(30.0, 20.0))]));
+            }
+            let c = circle(&mut ed, 40.0, 10.0, 5.0);
+            pick(&mut ed, &[&b, &c]);
+            ed.selected_fills = [red].into();
+            assert_eq!(ed.can_combine(), Ok(()));
+            // (It is the bottom one, and the others only touch it.)
+            refuses(&mut ed, Op::Subtract, "Nothing overlaps the bottom shape");
+            let report = run(&mut ed, op);
+            assert_eq!(report.shapes, 3 + usize::from(across), "{op:?}");
+            assert!(near(check(&ed), area), "{op:?}: {}", check(&ed));
+            assert!(ed.doc.fill(red).is_some());
+        }
+    }
+}
+
+/// A filled rectangle all picked, fill and curves, with a line across it: its halves, not
+/// itself once more.
+#[test]
+fn the_fill_of_a_divided_shape_is_no_shape_more() {
+    let mut ed = editor();
+    let r = rect(&mut ed, 0.0, 0.0, 20.0, 10.0);
+    let f = fill(&mut ed, &r, [255, 0, 0]);
+    let l = lines(&mut ed, &[(v(8.0, 0.0), v(8.0, 10.0))]);
+    pick(&mut ed, &[&r, &l]);
+    ed.selected_fills = [f].into();
+    assert_eq!(run(&mut ed, Op::Add).shapes, 2);
+    assert!(near(check(&ed), 200.0));
+}
+
 #[test]
 fn the_halves_of_a_rectangle_picked_by_their_curves() {
     // A line right across, its ends on the sides: the sides are cut, and none is left over.
@@ -1005,6 +1056,162 @@ fn the_inside_of_an_offset_picked_by_its_fill_or_a_click_leaves_the_offset_alone
         combines_beside(&mut ed, op, [6400.0, 2000.0, 800.0], !click, |ed| {
             ed.set_offset_distance(&[x], "5").unwrap();
         });
+    }
+}
+
+/// Put `curves` on a new layer, locked.
+fn on_locked_layer(ed: &mut Editor, curves: &[EntityId]) -> LayerId {
+    ed.doc.begin();
+    let layer = ed.doc.add_layer(Layer {
+        locked: true,
+        ..Layer::new("Locked")
+    });
+    for c in curves {
+        ed.doc.set_entity_layer(*c, layer).unwrap();
+    }
+    ed.history.push(ed.doc.commit("Lock"));
+    ed.sync();
+    layer
+}
+
+/// Lock layer `id`.
+fn lock(ed: &mut Editor, id: LayerId) {
+    let layer = Layer {
+        locked: true,
+        ..ed.doc.layer(id).unwrap().clone()
+    };
+    ed.update_layer(id, layer);
+}
+
+/// A room or the inside of an offset, its walls or offset on a locked layer: they don't
+/// change, so it can be combined, and the result goes on the layer of its fill, or with none
+/// on the current one; never on the locked one.
+#[test]
+fn walls_and_offsets_on_a_locked_layer_bound_areas_all_the_same() {
+    for (op, offset, click) in OPS.iter().flat_map(|op| {
+        [
+            (*op, false, false),
+            (*op, false, true),
+            (*op, true, false),
+            (*op, true, true),
+        ]
+    }) {
+        let mut ed = editor();
+        ed.prefs.wall_thickness = 100.0;
+        let walls = ed.add_layer("Walls");
+        let rooms = ed.add_layer("Rooms");
+        ed.doc.set_current_layer(walls).unwrap();
+        let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+        if offset {
+            ed.offset(r[0], 50.0, v(2000.0, 1500.0)).unwrap();
+        } else {
+            ed.walls_from_curves(&r).unwrap();
+        }
+        ed.doc.set_current_layer(rooms).unwrap();
+        let picks: BTreeSet<FillId> = if click {
+            BTreeSet::new()
+        } else {
+            [ed.add_fill_at(v(500.0, 500.0)).unwrap()].into()
+        };
+        ed.doc.set_current_layer(LayerId::DEFAULT).unwrap();
+        let b = rect(&mut ed, 1000.0, 1000.0, 1000.0, 5000.0);
+        if click {
+            construction(&mut ed, &b);
+            ed.selected_region = Some(v(500.0, 500.0));
+        }
+        lock(&mut ed, walls);
+        ed.reorder_layer(walls, 0);
+        ed.reorder_layer(rooms, 1);
+        pick(&mut ed, &[&b]);
+        ed.selected_fills = picks;
+        assert_eq!(ed.can_combine(), Ok(()));
+        let was = followed(&ed);
+        run(&mut ed, op);
+        assert_eq!(followed(&ed), was);
+        let want = match op {
+            Op::Add | Op::Divide => 3900.0 * 2900.0 + 5.0e6 - 1000.0 * 1950.0,
+            Op::Subtract => 3900.0 * 2900.0 - 1000.0 * 1950.0,
+            Op::Intersect => 1000.0 * 1950.0,
+        };
+        let got = result(&ed);
+        assert!(near(got, want), "{op:?} {offset} {click}: {got}");
+        let layer = if click { LayerId::DEFAULT } else { rooms };
+        for c in &ed.selection {
+            let e = ed.doc.get(*c).unwrap();
+            assert_eq!(e.layer, layer, "{op:?} {offset} {click}");
+            for p in e.kind.points() {
+                assert_eq!(ed.doc.get(p).unwrap().layer, layer);
+            }
+        }
+    }
+}
+
+/// With nowhere to put the result but a locked or hidden layer, it is refused.
+#[test]
+fn a_result_with_no_open_layer_to_go_on_is_refused() {
+    let mut ed = editor();
+    ed.prefs.wall_thickness = 100.0;
+    let walls = ed.add_layer("Walls");
+    ed.doc.set_current_layer(walls).unwrap();
+    let r = rect(&mut ed, 0.0, 0.0, 4000.0, 3000.0);
+    ed.walls_from_curves(&r).unwrap();
+    ed.doc.set_current_layer(LayerId::DEFAULT).unwrap();
+    let b = rect(&mut ed, 1000.0, 1000.0, 1000.0, 5000.0);
+    construction(&mut ed, &b);
+    lock(&mut ed, walls);
+    ed.reorder_layer(walls, 0);
+    pick(&mut ed, &[&b]);
+    ed.selected_region = Some(v(500.0, 500.0));
+    ed.doc.set_current_layer(walls).unwrap();
+    refuses(&mut ed, Op::Add, "The result would go on a locked layer");
+    let hidden = ed.add_layer("Hidden");
+    ed.set_layers_visible(&[(hidden, false)], "Hide");
+    ed.doc.set_current_layer(hidden).unwrap();
+    pick(&mut ed, &[&b]);
+    ed.selected_region = Some(v(500.0, 500.0));
+    refuses(&mut ed, Op::Add, "The result would go on a locked layer");
+    ed.doc.set_current_layer(LayerId::DEFAULT).unwrap();
+    run(&mut ed, Op::Add);
+}
+
+/// A locked line, or a guide, that only partly bounds a picked area stays; one that is an
+/// edge of it from end to end would go, so it is refused.
+#[test]
+fn a_locked_line_or_guide_is_refused_only_if_it_would_go() {
+    for (guide, long) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut ed = editor();
+        let on = if long { 20.0 } else { 0.0 };
+        let sides = lines(
+            &mut ed,
+            &[
+                (v(0.0, 0.0), v(20.0, 0.0)),
+                (v(20.0, 0.0), v(20.0, 20.0)),
+                (v(20.0, 20.0), v(0.0, 20.0)),
+                (v(0.0, 20.0 + on), v(0.0, -on)),
+            ],
+        );
+        let f = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+        let c = circle(&mut ed, 20.0, 10.0, 5.0);
+        if guide {
+            ed.doc.set_constants([sides[3]]);
+        } else {
+            on_locked_layer(&mut ed, &sides[3..]);
+        }
+        pick(&mut ed, &[&c]);
+        ed.selected_fills = [f].into();
+        if long {
+            assert_eq!(ed.can_combine(), Ok(()));
+            let was = *ed.doc.get(sides[3]).unwrap();
+            run(&mut ed, Op::Add);
+            assert_eq!(ed.doc.get(sides[3]), Some(&was));
+            let want = 400.0 + std::f64::consts::PI * 25.0 / 2.0;
+            assert!(near(result(&ed), want), "{}", result(&ed));
+            assert!(ed.selection.iter().all(|c| !ed.is_locked(*c)));
+        } else if guide {
+            refuses(&mut ed, Op::Add, "A guide can't be combined");
+        } else {
+            refuses(&mut ed, Op::Add, "locked layer");
+        }
     }
 }
 

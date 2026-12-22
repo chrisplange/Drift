@@ -1,0 +1,664 @@
+//! Find and replace in the drawing's words: texts, notes, hole callouts' suffixes and the
+//! text around dimensions' values, in the model and on every sheet. Finding reads only; a
+//! replace is one undoable step however many places it changes.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use drift_core::{
+    Annotation, AnnotationId, AnnotationRef, ConstraintId, DimNote, Document, SheetAnnotation,
+    SheetAnnotationId, SheetId, TextId,
+};
+
+use crate::editor::Editor;
+
+/// What to look for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Find {
+    pub words: String,
+    /// `Wall` doesn't find `wall`.
+    pub match_case: bool,
+    /// `EQ` doesn't find the `EQ` in `EQUAL`.
+    pub whole_word: bool,
+}
+
+impl Find {
+    /// Where `text` has the words, first to last, none overlapping another (byte ranges).
+    pub fn matches(&self, text: &str) -> Vec<Range<usize>> {
+        let want: Vec<char> = self.words.chars().collect();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let has: Vec<(usize, char)> = text.char_indices().collect();
+        let same = |a: char, b: char| {
+            a == b || !self.match_case && a.to_lowercase().eq(b.to_lowercase())
+        };
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + want.len() <= has.len() {
+            let end = i + want.len();
+            let here = want.iter().zip(&has[i..end]).all(|(w, (_, c))| same(*w, *c));
+            let whole = !self.whole_word
+                || !(i > 0 && word(has[i - 1].1) && word(want[0])
+                    || end < has.len() && word(has[end].1) && word(want[want.len() - 1]));
+            if here && whole {
+                let to = has.get(end).map_or(text.len(), |(at, _)| *at);
+                out.push(has[i].0..to);
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// `text` with each place it has the words replaced by `with`, and how many there were.
+    /// `None`: it has none.
+    pub fn replaced(&self, text: &str, with: &str) -> Option<(String, usize)> {
+        let found = self.matches(text);
+        if found.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for r in &found {
+            out.push_str(&text[from..r.start]);
+            out.push_str(with);
+            from = r.end;
+        }
+        out.push_str(&text[from..]);
+        Some((out, found.len()))
+    }
+}
+
+/// Which of the texts around a dimension's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DimPart {
+    Prefix,
+    Suffix,
+    /// The line under the dimension line.
+    Below,
+    /// The text shown instead of the value.
+    Value,
+}
+
+impl DimPart {
+    pub const ALL: [DimPart; 4] = [
+        DimPart::Prefix,
+        DimPart::Suffix,
+        DimPart::Below,
+        DimPart::Value,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DimPart::Prefix => "prefix",
+            DimPart::Suffix => "suffix",
+            DimPart::Below => "text below",
+            DimPart::Value => "replaced value",
+        }
+    }
+
+    fn of(self, note: &DimNote) -> &String {
+        match self {
+            DimPart::Prefix => &note.prefix,
+            DimPart::Suffix => &note.suffix,
+            DimPart::Below => &note.below,
+            DimPart::Value => &note.text,
+        }
+    }
+
+    fn of_mut(self, note: &mut DimNote) -> &mut String {
+        match self {
+            DimPart::Prefix => &mut note.prefix,
+            DimPart::Suffix => &mut note.suffix,
+            DimPart::Below => &mut note.below,
+            DimPart::Value => &mut note.text,
+        }
+    }
+}
+
+/// Where some words are kept in the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TextSpot {
+    Text(TextId),
+    Note(AnnotationId),
+    /// A hole callout's suffix (`THRU`).
+    HoleSuffix(AnnotationId),
+    Dimension(ConstraintId, DimPart),
+    SheetNote(SheetId, SheetAnnotationId),
+    SheetDimension(SheetId, SheetAnnotationId, DimPart),
+}
+
+impl TextSpot {
+    /// The sheet it is on (`None`: in the model).
+    pub fn sheet(self) -> Option<SheetId> {
+        match self {
+            TextSpot::SheetNote(s, _) | TextSpot::SheetDimension(s, _, _) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// What it is, in a word or two: "Note", "Dimension suffix".
+    pub fn kind(self) -> String {
+        match self {
+            TextSpot::Text(_) => "Text".into(),
+            TextSpot::Note(_) | TextSpot::SheetNote(..) => "Note".into(),
+            TextSpot::HoleSuffix(_) => "Hole callout suffix".into(),
+            TextSpot::Dimension(_, part) | TextSpot::SheetDimension(_, _, part) => {
+                format!("Dimension {}", part.label())
+            }
+        }
+    }
+}
+
+/// What is picked, for a search of only that.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picked {
+    pub texts: BTreeSet<TextId>,
+    pub annotations: Vec<AnnotationRef>,
+    /// A sheet's own annotations.
+    pub on_sheet: Option<(SheetId, BTreeSet<SheetAnnotationId>)>,
+}
+
+/// Where to look.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scope {
+    Picked(Picked),
+    Sheet(SheetId),
+    Model,
+    /// The model and every sheet.
+    Drawing,
+}
+
+impl Scope {
+    fn has(&self, spot: TextSpot) -> bool {
+        match (self, spot) {
+            (Scope::Drawing, _) => true,
+            (Scope::Model, spot) => spot.sheet().is_none(),
+            (Scope::Sheet(s), spot) => spot.sheet() == Some(*s),
+            (Scope::Picked(p), TextSpot::Text(id)) => p.texts.contains(&id),
+            (Scope::Picked(p), TextSpot::Note(id) | TextSpot::HoleSuffix(id)) => {
+                p.annotations.contains(&AnnotationRef::Annotation(id))
+            }
+            (Scope::Picked(p), TextSpot::Dimension(id, _)) => {
+                p.annotations.contains(&AnnotationRef::Dimension(id))
+            }
+            (
+                Scope::Picked(p),
+                TextSpot::SheetNote(s, id) | TextSpot::SheetDimension(s, id, _),
+            ) => p
+                .on_sheet
+                .as_ref()
+                .is_some_and(|(sheet, ids)| *sheet == s && ids.contains(&id)),
+        }
+    }
+}
+
+/// Somewhere the words were found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub spot: TextSpot,
+    /// All of the text there.
+    pub text: String,
+    /// How many times it has the words.
+    pub count: usize,
+}
+
+/// Every place in `scope` with words of its own, and those words: the model's texts, notes,
+/// hole callouts' suffixes and dimension texts, then each sheet's notes and dimension texts.
+fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
+    let mut out = Vec::new();
+    for (id, t) in doc.texts() {
+        out.push((TextSpot::Text(id), t.text.clone()));
+    }
+    for (id, a) in doc.annotations() {
+        match a {
+            Annotation::Note { text, .. } => out.push((TextSpot::Note(id), text.clone())),
+            Annotation::HoleCallout { suffix, .. } => {
+                out.push((TextSpot::HoleSuffix(id), suffix.clone()));
+            }
+            _ => {}
+        }
+    }
+    for (id, note) in doc.dim_notes() {
+        if doc.constraint(id).is_some_and(|c| c.is_dimension()) {
+            for part in DimPart::ALL {
+                out.push((TextSpot::Dimension(id, part), part.of(note).clone()));
+            }
+        }
+    }
+    for (sheet, s) in doc.sheets() {
+        for (id, a) in &s.annotations {
+            match a {
+                SheetAnnotation::Note { text, .. } => {
+                    out.push((TextSpot::SheetNote(sheet, *id), text.clone()));
+                }
+                SheetAnnotation::Dimension { note, .. } => {
+                    for part in DimPart::ALL {
+                        let spot = TextSpot::SheetDimension(sheet, *id, part);
+                        out.push((spot, part.of(note).clone()));
+                    }
+                }
+            }
+        }
+    }
+    out.retain(|(spot, text)| !text.is_empty() && scope.has(*spot));
+    out
+}
+
+/// Where `find`'s words are in `scope`: the model first, then each sheet.
+pub fn find_text(doc: &Document, find: &Find, scope: &Scope) -> Vec<Hit> {
+    spots(doc, scope)
+        .into_iter()
+        .filter_map(|(spot, text)| {
+            let count = find.matches(&text).len();
+            (count > 0).then_some(Hit { spot, text, count })
+        })
+        .collect()
+}
+
+/// The dimensions in `scope` that show text instead of their value (`EQ`): a value that no
+/// longer says what is measured, so worth a look before a drawing goes out.
+pub fn replaced_values(doc: &Document, scope: &Scope) -> Vec<Hit> {
+    spots(doc, scope)
+        .into_iter()
+        .filter(|(spot, _)| {
+            matches!(
+                spot,
+                TextSpot::Dimension(_, DimPart::Value)
+                    | TextSpot::SheetDimension(_, _, DimPart::Value)
+            )
+        })
+        .map(|(spot, text)| Hit {
+            spot,
+            text,
+            count: 1,
+        })
+        .collect()
+}
+
+/// What a replace did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Replaced {
+    /// How many times the words were replaced.
+    pub count: usize,
+    /// In how many texts, notes and dimensions.
+    pub places: usize,
+    /// Texts on locked layers: left as they were.
+    pub locked: usize,
+    /// Texts and notes that would have had no words left, or more than a text holds: left as
+    /// they were.
+    pub left: usize,
+}
+
+impl Replaced {
+    /// What happened, for the status line.
+    pub fn summary(&self) -> String {
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let mut text = if self.count == 0 {
+            "Nothing replaced".to_owned()
+        } else {
+            format!(
+                "Replaced {} time{} in {} place{}",
+                self.count,
+                s(self.count),
+                self.places,
+                s(self.places)
+            )
+        };
+        if self.locked > 0 {
+            text.push_str(&format!(
+                " · {} on locked layers left as {}",
+                self.locked,
+                if self.locked == 1 { "it was" } else { "they were" }
+            ));
+        }
+        if self.left > 0 {
+            text.push_str(&format!(
+                " · {} left as {}: no words would be left, or too many",
+                self.left,
+                if self.left == 1 { "it was" } else { "they were" }
+            ));
+        }
+        text
+    }
+}
+
+impl Editor {
+    /// Replace `find`'s words by `with` everywhere in `scope`, as one undoable step (none if
+    /// nothing changes). A text on a locked layer is left as it is, and so is a text or note
+    /// the replace would leave empty (it would no longer be there to see) or longer than a
+    /// text may be.
+    pub fn replace_text(&mut self, find: &Find, with: &str, scope: &Scope) -> Replaced {
+        let mut done = Replaced::default();
+        let mut changes: Vec<(TextSpot, String)> = Vec::new();
+        for (spot, text) in spots(&self.doc, scope) {
+            let Some((new, count)) = find.replaced(&text, with) else {
+                continue;
+            };
+            if new == text {
+                continue;
+            }
+            let locked = match spot {
+                TextSpot::Text(id) => self
+                    .doc
+                    .text(id)
+                    .and_then(|t| self.doc.layer(t.layer))
+                    .is_some_and(|l| l.locked),
+                _ => false,
+            };
+            let whole = matches!(
+                spot,
+                TextSpot::Text(_) | TextSpot::Note(_) | TextSpot::SheetNote(..)
+            );
+            if locked {
+                done.locked += 1;
+            } else if whole && new.trim().is_empty()
+                || matches!(spot, TextSpot::Text(_))
+                    && new.chars().count() > crate::texts::MAX_TEXT_CHARS
+            {
+                done.left += 1;
+            } else {
+                done.count += count;
+                changes.push((spot, new));
+            }
+        }
+        if changes.is_empty() {
+            return done;
+        }
+        self.doc.begin();
+        let mut places = BTreeSet::new();
+        for (spot, new) in changes {
+            self.put_text(spot, new);
+            // (A dimension's prefix and suffix are one place.)
+            places.insert(match spot {
+                TextSpot::Dimension(id, _) => TextSpot::Dimension(id, DimPart::Prefix),
+                TextSpot::SheetDimension(s, id, _) => {
+                    TextSpot::SheetDimension(s, id, DimPart::Prefix)
+                }
+                other => other,
+            });
+        }
+        done.places = places.len();
+        self.commit("Replace text");
+        done
+    }
+
+    /// Put `new` where `spot` says, inside the open step.
+    fn put_text(&mut self, spot: TextSpot, new: String) {
+        match spot {
+            TextSpot::Text(id) => {
+                if let Some(mut t) = self.doc.text(id).cloned() {
+                    t.text = new;
+                    self.doc.set_text(id, t);
+                }
+            }
+            TextSpot::Note(id) | TextSpot::HoleSuffix(id) => {
+                let Some(mut a) = self.doc.annotation(id).cloned() else {
+                    return;
+                };
+                match &mut a {
+                    Annotation::Note { text, .. } => *text = new,
+                    Annotation::HoleCallout { suffix, .. } => *suffix = new,
+                    _ => return,
+                }
+                let _ = self.doc.set_annotation(id, a);
+            }
+            TextSpot::Dimension(id, part) => {
+                if let Some(mut note) = self.doc.dim_note(id).cloned() {
+                    *part.of_mut(&mut note) = new;
+                    self.doc.set_dim_note(id, Some(note));
+                }
+            }
+            TextSpot::SheetNote(sheet, id) | TextSpot::SheetDimension(sheet, id, _) => {
+                let Some(mut a) = self.doc.sheet_annotation(sheet, id).cloned() else {
+                    return;
+                };
+                match (&mut a, spot) {
+                    (SheetAnnotation::Note { text, .. }, TextSpot::SheetNote(..)) => *text = new,
+                    (
+                        SheetAnnotation::Dimension { note, .. },
+                        TextSpot::SheetDimension(_, _, part),
+                    ) => *part.of_mut(note) = new,
+                    _ => return,
+                }
+                let _ = self.doc.set_sheet_annotation(sheet, id, a);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drift_core::{Bounds, Constraint, DVec2, Sheet, SketchText, View, Viewport};
+
+    const V: fn(f64, f64) -> DVec2 = DVec2::new;
+
+    fn find(words: &str) -> Find {
+        Find {
+            words: words.into(),
+            ..Find::default()
+        }
+    }
+
+    struct Fixture {
+        ed: Editor,
+        text: TextId,
+        note: AnnotationId,
+        dim: ConstraintId,
+        sheet: SheetId,
+        sheet_note: SheetAnnotationId,
+        sheet_dim: SheetAnnotationId,
+    }
+
+    /// A line with a dimension (`2× … TYP`), a text and a note in the model, and a sheet with
+    /// a view of them, a note and a dimension (`… TYP`, shown as `EQ`).
+    fn fixture() -> Fixture {
+        let mut doc = Document::new();
+        let a = doc.add_point(V(0.0, 0.0));
+        let b = doc.add_point(V(1000.0, 0.0));
+        doc.add_line(a, b).unwrap();
+        let measure = Constraint::Distance {
+            a,
+            b,
+            value: 1000.0,
+        };
+        let dim = doc.add_constraint(measure.clone()).unwrap();
+        doc.set_dim_note(
+            dim,
+            Some(DimNote {
+                prefix: "2×".into(),
+                suffix: "TYP".into(),
+                ..DimNote::default()
+            }),
+        );
+        let text = doc.add_text(SketchText::new("Stud wall, typ", V(0.0, 200.0), 50.0));
+        let note = doc
+            .add_annotation(Annotation::Note {
+                text: "STUD WALL".into(),
+                at: V(100.0, 100.0),
+                leaders: Vec::new(),
+                style: drift_core::NoteStyle::default(),
+            })
+            .unwrap();
+        let crop = Bounds {
+            min: V(-500.0, -500.0),
+            max: V(1500.0, 500.0),
+        };
+        let view = doc.add_view(View::new("Plan", crop, 10.0));
+        let mut s = Sheet::new("A-101");
+        s.viewports.push(Viewport::new(view, V(200.0, 150.0)));
+        let sheet = doc.add_sheet(s);
+        let port = doc.tie_viewport(sheet, 0).unwrap();
+        let sheet_note = doc
+            .add_sheet_annotation(sheet, SheetAnnotation::note("Stud wall", V(50.0, 50.0)))
+            .unwrap();
+        let mut d = SheetAnnotation::dimension(port, measure, None);
+        if let SheetAnnotation::Dimension { note, .. } = &mut d {
+            note.suffix = "TYP".into();
+            note.text = "EQ".into();
+        }
+        let sheet_dim = doc.add_sheet_annotation(sheet, d).unwrap();
+        Fixture {
+            ed: Editor::new(doc),
+            text,
+            note,
+            dim,
+            sheet,
+            sheet_note,
+            sheet_dim,
+        }
+    }
+
+    #[test]
+    fn words_are_found_by_case_and_whole_word() {
+        let f = find("eq");
+        assert_eq!(f.matches("EQ and EQUAL, eq."), vec![0..2, 7..9, 14..16]);
+        let case = Find {
+            match_case: true,
+            ..f.clone()
+        };
+        assert_eq!(case.matches("EQ and EQUAL, eq."), vec![14..16]);
+        let whole = Find {
+            whole_word: true,
+            ..f
+        };
+        assert_eq!(whole.matches("EQ and EQUAL, eq."), vec![0..2, 14..16]);
+        // Nothing to look for finds nothing; matches don't overlap; letters beyond ASCII.
+        assert!(find("").matches("anything").is_empty());
+        assert_eq!(find("aa").matches("aaaaa"), vec![0..2, 2..4]);
+        assert_eq!(find("ø6").matches("4× Ø6 THRU"), vec![4..7]);
+        assert_eq!(
+            find("ø6").replaced("4× Ø6 THRU", "Ø8"),
+            Some(("4× Ø8 THRU".into(), 1))
+        );
+        // Words that aren't a word (`2×`) are whole wherever they are.
+        let times = Find {
+            whole_word: true,
+            ..find("×")
+        };
+        assert_eq!(times.matches("2×4").len(), 1);
+    }
+
+    #[test]
+    fn a_search_looks_where_it_is_told() {
+        let f = fixture();
+        let hits = |find: &Find, scope: &Scope| -> Vec<TextSpot> {
+            find_text(&f.ed.doc, find, scope)
+                .into_iter()
+                .map(|h| h.spot)
+                .collect()
+        };
+        let stud = find("stud");
+        assert_eq!(
+            hits(&stud, &Scope::Drawing),
+            vec![
+                TextSpot::Text(f.text),
+                TextSpot::Note(f.note),
+                TextSpot::SheetNote(f.sheet, f.sheet_note),
+            ]
+        );
+        assert_eq!(
+            hits(&stud, &Scope::Model),
+            vec![TextSpot::Text(f.text), TextSpot::Note(f.note)]
+        );
+        assert_eq!(
+            hits(&stud, &Scope::Sheet(f.sheet)),
+            vec![TextSpot::SheetNote(f.sheet, f.sheet_note)]
+        );
+        let picked = Scope::Picked(Picked {
+            annotations: vec![AnnotationRef::Annotation(f.note)],
+            ..Picked::default()
+        });
+        assert_eq!(hits(&stud, &picked), vec![TextSpot::Note(f.note)]);
+        // A dimension's texts, each its own.
+        assert_eq!(
+            hits(&find("typ"), &Scope::Drawing),
+            vec![
+                TextSpot::Text(f.text),
+                TextSpot::Dimension(f.dim, DimPart::Suffix),
+                TextSpot::SheetDimension(f.sheet, f.sheet_dim, DimPart::Suffix),
+            ]
+        );
+        // The dimensions whose value is replaced, whatever is typed.
+        let replaced = replaced_values(&f.ed.doc, &Scope::Drawing);
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(
+            replaced[0].spot,
+            TextSpot::SheetDimension(f.sheet, f.sheet_dim, DimPart::Value)
+        );
+        assert_eq!(replaced[0].text, "EQ");
+        assert!(replaced_values(&f.ed.doc, &Scope::Model).is_empty());
+    }
+
+    #[test]
+    fn replace_all_is_one_step_and_undoes_whole() {
+        let mut f = fixture();
+        let before = f.ed.doc.clone();
+        let depth = f.ed.history.undo_depth();
+        let done = f.ed.replace_text(&find("typ"), "TYPICAL", &Scope::Drawing);
+        assert_eq!(
+            done,
+            Replaced {
+                count: 3,
+                places: 3,
+                ..Replaced::default()
+            }
+        );
+        assert_eq!(done.summary(), "Replaced 3 times in 3 places");
+        assert_eq!(f.ed.history.undo_depth(), depth + 1);
+        assert_eq!(f.ed.doc.text(f.text).unwrap().text, "Stud wall, TYPICAL");
+        assert_eq!(f.ed.doc.dim_note(f.dim).unwrap().suffix, "TYPICAL");
+        assert_eq!(f.ed.doc.dim_note(f.dim).unwrap().prefix, "2×");
+        match f.ed.doc.sheet_annotation(f.sheet, f.sheet_dim) {
+            Some(SheetAnnotation::Dimension { note, .. }) => {
+                assert_eq!((note.suffix.as_str(), note.text.as_str()), ("TYPICAL", "EQ"));
+            }
+            other => panic!("a dimension: {other:?}"),
+        }
+        // Again finds nothing to change (TYPICAL has typ in it, replaced by the same).
+        let again = f.ed.replace_text(&find("TYPICAL"), "TYPICAL", &Scope::Drawing);
+        assert_eq!(again.count, 0);
+        assert_eq!(f.ed.history.undo_depth(), depth + 1);
+        f.ed.undo();
+        assert_eq!(f.ed.history.undo_depth(), depth);
+        assert_eq!(f.ed.doc.text(f.text), before.text(f.text));
+        assert_eq!(f.ed.doc.dim_note(f.dim), before.dim_note(f.dim));
+        assert_eq!(f.ed.doc.sheet(f.sheet), before.sheet(f.sheet));
+    }
+
+    #[test]
+    fn a_replace_leaves_locked_texts_and_notes_it_would_empty() {
+        let mut f = fixture();
+        let layer = f.ed.doc.text(f.text).unwrap().layer;
+        let mut locked = f.ed.doc.layer(layer).unwrap().clone();
+        locked.locked = true;
+        f.ed.update_layers(&[(layer, locked)], "Lock");
+        let depth = f.ed.history.undo_depth();
+        // The model's note and the sheet's are all of what is looked for.
+        let whole = Find {
+            words: "stud wall".into(),
+            ..Find::default()
+        };
+        let done = f.ed.replace_text(&whole, "", &Scope::Drawing);
+        assert_eq!(
+            done,
+            Replaced {
+                count: 0,
+                places: 0,
+                locked: 1,
+                left: 2,
+            }
+        );
+        assert_eq!(f.ed.history.undo_depth(), depth, "no step for nothing");
+        assert_eq!(f.ed.doc.text(f.text).unwrap().text, "Stud wall, typ");
+        // A dimension's suffix may go altogether.
+        let done = f.ed.replace_text(&find("typ"), "", &Scope::Model);
+        assert_eq!((done.count, done.places, done.locked), (1, 1, 1));
+        assert_eq!(f.ed.doc.dim_note(f.dim).unwrap().suffix, "");
+        assert_eq!(f.ed.history.undo_depth(), depth + 1);
+    }
+}

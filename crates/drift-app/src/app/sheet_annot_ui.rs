@@ -40,9 +40,38 @@ pub(crate) struct AnnoDrag {
     pub alone: Option<([egui::Pos2; 2], egui::Pos2, f32)>,
     /// A note's text on the paper when the drag began (mm): what lines up as it moves.
     pub text: Option<drift_core::Bounds>,
+    /// Whether `annos` is its chain, taken along by a drag of its line (not what is
+    /// picked).
+    pub chain: bool,
 }
 
 impl DriftApp {
+    /// `by` (paper mm) for a chain dragged by one of its dimensions, snapped so that
+    /// dimension's line comes level with a parallel dimension's that isn't of the chain;
+    /// the guide is set to match.
+    fn snap_chain_move(&mut self, drag: &AnnoDrag, by: DVec2, rect: egui::Rect) -> DVec2 {
+        self.drawing.view.sheet_dim_guide = None;
+        let doc = &self.drawing.editor.doc;
+        let (Some(from), Some(sheet)) = (drag.label, doc.sheet(drag.sheet)) else {
+            return by;
+        };
+        if !matches!(drag.was, SheetAnnotation::Dimension { .. }) {
+            return by;
+        }
+        let moving: Vec<SheetAnnotationId> = drag.annos.iter().map(AnnoMove::id).collect();
+        let paper = self.paper_map(rect);
+        let (snapped, guide) = crate::app::dim_align::snap_sheet_label(
+            doc,
+            sheet,
+            drag.id,
+            &moving,
+            from + by,
+            &paper,
+        );
+        self.drawing.view.sheet_dim_guide = guide;
+        snapped - from
+    }
+
     /// A row of the sheet's dimensions just finished by the Dimension tool, picked together
     /// so a drag of one moves them all (#782).
     pub(crate) fn pick_sheet_row(&mut self) {
@@ -306,10 +335,35 @@ impl DriftApp {
                 // (A note's double-click is its text, typed: see the pick above.)
                 return false;
             };
-            match self.drawing.editor.doc.driving_dimension_measuring(measure) {
+            let doc = &self.drawing.editor.doc;
+            let chain = crate::app::dim_chain::sheet_chain_of(doc, sheet, layouts, hit);
+            // (A radius shown as a diameter, or the other way, is still driven by the
+            // model's dimension of that circle.)
+            let other = match *measure {
+                drift_core::Constraint::Radius { curve, value } => {
+                    Some(drift_core::Constraint::Diameter { curve, value })
+                }
+                drift_core::Constraint::Diameter { curve, value } => {
+                    Some(drift_core::Constraint::Radius { curve, value })
+                }
+                _ => None,
+            };
+            let driving = doc
+                .driving_dimension_measuring(measure)
+                .or_else(|| doc.driving_dimension_measuring(&other?));
+            match driving {
                 // (Its value only: the text round it is the sheet dimension's own, in the
                 // Inspector, not the model's.)
                 Some(c) => self.open_dimension_edit_at(c, pos, false),
+                // One of a chain that drives nothing: the chain is picked.
+                None if chain.len() > 1 => {
+                    self.status_next = Some(format!(
+                        "{} dimensions of the chain picked (they only measure: nothing in \
+                         the model drives them)",
+                        chain.len()
+                    ));
+                    self.pick_sheet_chain(hit, chain);
+                }
                 None => {
                     self.status_next = Some(
                         "This sheet dimension only measures: the model has no dimension \
@@ -398,6 +452,7 @@ impl DriftApp {
     /// in progress.
     pub(crate) fn cancel_sheet_annotation_drag(&mut self) -> bool {
         if self.drawing.view.sheet_grab.take().is_some()
+            || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
         {
@@ -495,6 +550,24 @@ impl DriftApp {
                 .find(|l| l.id == hit && matches!(l.shape, sheet_notes::SheetShape::Note(_)))
                 .and_then(SheetLayout::text_rect)
                 .map(|r| paper_box(&paper, r));
+            // By its line, a dimension of a chain takes the chain along (Alt: it alone).
+            let mut chain_drag = false;
+            if alone.is_none()
+                && annos.is_empty()
+                && views.is_empty()
+                && !ui.input(|i| i.modifiers.alt)
+                && let Some(sheet) = self.drawing.editor.doc.sheet(id)
+            {
+                let doc = &self.drawing.editor.doc;
+                let chain = crate::app::dim_chain::sheet_chain_of(doc, sheet, layouts, hit);
+                if chain.len() > 1 {
+                    chain_drag = true;
+                    annos = chain
+                        .into_iter()
+                        .filter_map(|c| AnnoMove::of(doc, sheet, layouts, c))
+                        .collect();
+                }
+            }
             self.drawing.view.sheet_anno_drag = Some(AnnoDrag {
                 sheet: id,
                 id: hit,
@@ -505,6 +578,7 @@ impl DriftApp {
                 views,
                 alone,
                 text,
+                chain: chain_drag,
             });
             self.drawing.editor.doc.begin();
         }
@@ -534,6 +608,7 @@ impl DriftApp {
                             &self.drawing.editor.doc,
                             sheet,
                             drag.id,
+                            &[],
                             *l,
                             &paper,
                         );
@@ -585,6 +660,14 @@ impl DriftApp {
                         Some(sheet) if !free => Self::contained_move(sheet, &drag.views, by),
                         _ => by,
                     };
+                    // A chain dragged by one of its dimensions snaps as that one would
+                    // alone: level with another row's line (Ctrl: freely).
+                    let by = if drag.chain && !free {
+                        self.snap_chain_move(&drag, by, response.rect)
+                    } else {
+                        self.drawing.view.sheet_dim_guide = None;
+                        by
+                    };
                     self.place_moved(drag.sheet, &drag.annos, &drag.views, by);
                 }
             }
@@ -594,6 +677,7 @@ impl DriftApp {
                 self.drawing.view.view_guides.clear();
                 let label = match drag.was {
                     _ if !drag.views.is_empty() => "Move on sheet",
+                    _ if drag.chain => "Move dimension chain",
                     _ if drag.annos.len() > 1 => "Move sheet annotations",
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
@@ -1344,6 +1428,24 @@ impl DriftApp {
                 spot,
                 ..
             } => {
+                // A circle's or an arc's: its radius or its diameter.
+                if let drift_core::Constraint::Radius { curve, value }
+                | drift_core::Constraint::Diameter { curve, value } = *measure
+                {
+                    let radius = matches!(measure, drift_core::Constraint::Radius { .. });
+                    // (A sheet dimension keeps no number of its own: it reads what it
+                    // measures.)
+                    ui.horizontal(|ui| {
+                        ui.label("Shows");
+                        if ui.selectable_label(radius, "Radius").clicked() && !radius {
+                            *measure = drift_core::Constraint::Radius { curve, value };
+                        }
+                        if ui.selectable_label(!radius, "Diameter").clicked() && radius {
+                            *measure = drift_core::Constraint::Diameter { curve, value };
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 // Its label dragged off its line (#780).
                 if let Some(s) = spot {
                     crate::theme::checkbox(ui, &mut s.leader, "Leader")

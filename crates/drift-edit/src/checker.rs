@@ -364,6 +364,7 @@ impl Editor {
             return false;
         }
         self.cut_ties();
+        self.refresh_driven();
         self.follow_fills();
         let tx = self.doc.commit("Fix sketch");
         if merge {
@@ -449,6 +450,39 @@ mod tests {
         ed.undo();
         assert!(ed.doc.contains(c2));
         assert_eq!(ed.check_sketch(DEFAULT_TOLERANCE).len(), 2);
+    }
+
+    /// Reference dimensions read the true distance straight after Fix and Fix all (#798), and
+    /// undo puts back what they read before.
+    #[test]
+    fn reference_dimensions_follow_a_fix() {
+        for all in [false, true] {
+            let mut ed = Editor::default();
+            let [c, c2, f, _, a] = nearly_closed(&mut ed);
+            // (To both ends at the gap: the older one stays.)
+            let ids = [f, c2, c].map(|b| {
+                let across = Constraint::Distance { a, b, value: 0.0 };
+                ed.add_driven_dimension(across, None).unwrap()
+            });
+            let read = |ed: &Editor| ids.map(|id| ed.doc.constraint(id).unwrap().value().unwrap());
+            let before = read(&ed);
+            let issues = ed.check_sketch(DEFAULT_TOLERANCE);
+            assert_eq!(issues.len(), 2, "{issues:?}");
+            if all {
+                assert_eq!(ed.fix_issues(&issues), (2, 0));
+            } else {
+                assert!(issues.iter().all(|i| ed.fix_issue(i)));
+            }
+            // The short end is on the side now, and the corner is the older end's.
+            let true_to = [v(10.0, 5.0), v(10.0, 10.0), v(10.0, 10.0)].map(|p| p.length());
+            for (now, want) in read(&ed).into_iter().zip(true_to) {
+                assert!((now - want).abs() < 1e-6, "{now} for {want}, all: {all}");
+            }
+            for _ in 0..if all { 1 } else { 2 } {
+                assert!(ed.undo());
+            }
+            assert_eq!(read(&ed), before, "all: {all}");
+        }
     }
 
     #[test]

@@ -388,6 +388,42 @@ fn check_sketch_brings_a_line_to_a_wall_without_a_tie() {
     assert_eq!(ed.doc.point(near).unwrap(), v(50.0, 5.5));
 }
 
+/// A reference dimension between the wall and the line reads the true distance straight after
+/// that fix, one by one or all at once, and the old one after undo (#798).
+#[test]
+fn a_dimension_to_a_wall_follows_check_sketchs_fix() {
+    for all in [false, true] {
+        let mut doc = Document::default();
+        let a = doc.add_point(v(0.0, 0.0));
+        let b = doc.add_point(v(100.0, 0.0));
+        wall(&mut doc, a, b);
+        let near = doc.add_point(v(50.0, 5.5));
+        let far = doc.add_point(v(50.0, 60.0));
+        doc.add_line(near, far).unwrap();
+        let mut ed = Editor::new(doc);
+        let across = Constraint::Distance {
+            a,
+            b: near,
+            value: 0.0,
+        };
+        let id = ed.add_dimension(across, None).unwrap();
+        assert!(ed.doc.is_driven(id));
+        let read = |ed: &Editor| ed.doc.constraint(id).unwrap().value().unwrap();
+        let before = read(&ed);
+        assert!((before - v(50.0, 5.5).length()).abs() < 1e-9, "{before}");
+        let issues = ed.check_sketch(1.0);
+        if all {
+            assert_eq!(ed.fix_issues(&issues), (1, 0));
+        } else {
+            assert!(ed.fix_issue(&issues[0]));
+        }
+        let now = read(&ed);
+        assert!((now - v(50.0, 5.0).length()).abs() < 1e-9, "{now}");
+        assert!(ed.undo());
+        assert_eq!(read(&ed), before);
+    }
+}
+
 /// A line held short of a wall by its dimension isn't pulled there.
 #[test]
 fn check_sketch_leaves_a_line_its_dimension_holds() {

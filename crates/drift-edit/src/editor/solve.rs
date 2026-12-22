@@ -684,7 +684,7 @@ impl Editor {
     }
 
     /// Update driven dimensions to the geometry's current measurements (inside a transaction).
-    pub(super) fn refresh_driven(&mut self) {
+    pub(crate) fn refresh_driven(&mut self) {
         let driven: Vec<_> = self
             .doc
             .constraints()

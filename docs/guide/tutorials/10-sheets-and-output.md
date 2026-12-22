@@ -306,6 +306,25 @@ height, alignment, frame, bold and italic, mask and leader end, and a dimension'
 suffix, the line below, text in place of the value, text height and arrows. Each change is
 one undo step.
 
+A sheet note can name the sheet's fields, and reads them wherever it is drawn: write
+`SEE {number}` and the note reads the sheet's drawing number, on the sheet, in the PDF and
+in the SVG, and reads the new one when the sheet is renumbered. Under the note's text in
+the Inspector, **Insert field** lists them and writes the one you choose where the caret
+is; you can also type one yourself, in the Inspector or on the sheet.
+
+- The fields are the ones a title block template has: `{title}`, `{name}`, `{number}`,
+  `{company}`, `{author}`, `{checked}`, `{date}`, `{material}`, `{status}`, `{project}`,
+  `{project_number}`, `{client}`, `{address}`, `{rev}`, `{scale}`, `{sheet}` (this sheet's
+  place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
+  `{client|TBC}` reads `TBC` while the client is empty.
+- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
+  and `{view_number}`, from the view its first such leader points into.
+- The note keeps the field as you wrote it. While you type in a note on the sheet it shows
+  what you wrote, braces and all, and what the fields read when you finish.
+- Anything else in braces is left as written.
+- A version of Drift from before this shows and prints the braces as written; the note
+  itself opens unchanged.
+
 When what one is tied to goes, it goes the way the model's own do, in the same undo step:
 
 - Delete the geometry, and a dimension on it is deleted with it. A note loses the leaders

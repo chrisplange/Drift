@@ -3,9 +3,11 @@
 //! ([`crate::annotations::layout_dimension_own`], [`crate::notes::layout_note`]); what is
 //! new here is where the points come from.
 
+use std::borrow::Cow;
+
 use drift_core::{
     AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId,
+    SheetAnnotation, SheetAnnotationId, SheetLeader,
 };
 use eframe::egui::{self, Pos2};
 
@@ -210,8 +212,52 @@ pub fn layout_sheet_dimension(
     Some((crate::dim_crop::crop(layout, frame)?, space))
 }
 
+/// The fields a sheet note's text can name beside the sheet's own
+/// ([`drift_core::title_template::TOKENS`]), as `{token}`, and what each is. They read the
+/// view the note's first leader into a view points into; a note with no such leader keeps
+/// them as written.
+pub const VIEW_TOKENS: [(&str, &str); 3] = [
+    ("view", "The name of the view its leader points into"),
+    ("view_scale", "That view's scale"),
+    ("view_number", "That view's number on the sheet"),
+];
+
+/// A sheet note's `text` as it is drawn and printed: each `{token}` filled from `sheet`'s
+/// fields as its title block reads them (`{number}`, `{rev}`, `{scale}`, `{project}`, ...),
+/// and `{view}`, `{view_scale}` and `{view_number}` from the view the first of `leaders`
+/// into a view points into. Anything else in braces stays as written, as do the view's
+/// fields in a note with no leader into a view. The note itself keeps `text`.
+pub fn filled_note_text<'a>(
+    doc: &Document,
+    sheet: &Sheet,
+    text: &'a str,
+    leaders: &[SheetLeader],
+) -> Cow<'a, str> {
+    if !text.contains('{') {
+        return Cow::Borrowed(text);
+    }
+    let project = doc.project();
+    let fields = sheet.fields_with(project);
+    let scale = doc.sheet_scale_text(sheet);
+    let place = doc.sheet_place(sheet);
+    let port = leaders.iter().find_map(|l| l.port);
+    let view = port.and_then(|p| doc.port_view(sheet, p));
+    let imperial = !doc.units().length.is_metric();
+    let value = |token: &str| match (token, &view) {
+        ("view", Some(v)) => Some(v.title().to_owned()),
+        ("view_scale", Some(v)) => Some(drift_core::sheets::scale_label(v.scale, imperial)),
+        ("view_number", Some(_)) => {
+            let (i, _) = sheet.port(port?)?;
+            Some((i + 1).to_string())
+        }
+        _ => drift_draft::sheet::sheet_token(token, sheet, &fields, project, &scale, place),
+    };
+    Cow::Owned(drift_core::title_template::fill_tokens(text, value))
+}
+
 /// One annotation of `sheet` laid out on `paper` (`None` for one that can't be drawn: its
-/// view or geometry is missing, which a document never keeps).
+/// view or geometry is missing, which a document never keeps). A note's fields are filled
+/// ([`filled_note_text`]).
 pub fn layout_sheet_annotation(
     painter: &egui::Painter,
     doc: &Document,
@@ -219,6 +265,20 @@ pub fn layout_sheet_annotation(
     paper: &ScreenMap,
     id: SheetAnnotationId,
     a: &SheetAnnotation,
+) -> Option<SheetLayout> {
+    layout_sheet_annotation_as(painter, doc, sheet, paper, id, a, false)
+}
+
+/// [`layout_sheet_annotation`], a note's text as it is written (its `{fields}` not filled)
+/// if `written`: how the note being typed is laid out, so the caret is where the typing goes.
+pub fn layout_sheet_annotation_as(
+    painter: &egui::Painter,
+    doc: &Document,
+    sheet: &Sheet,
+    paper: &ScreenMap,
+    id: SheetAnnotationId,
+    a: &SheetAnnotation,
+    written: bool,
 ) -> Option<SheetLayout> {
     let style = a.look().apply(&doc.draft_style());
     match a {
@@ -276,10 +336,15 @@ pub fn layout_sheet_annotation(
                 })
                 .collect();
             let font = space.style(&style).text;
+            let text = if written {
+                Cow::Borrowed(text.as_str())
+            } else {
+                filled_note_text(doc, sheet, text, leaders)
+            };
             let layout = notes::layout_note(
                 painter,
                 AnnotationId(id.0),
-                text,
+                &text,
                 s(*at),
                 &tips,
                 note_style,
@@ -296,17 +361,32 @@ pub fn layout_sheet_annotation(
     }
 }
 
-/// Every annotation of `sheet` laid out on `paper`, in drawing order.
+/// Every annotation of `sheet` laid out on `paper`, in drawing order, as it prints.
 pub fn layout_sheet_annotations(
     painter: &egui::Painter,
     doc: &Document,
     sheet: &Sheet,
     paper: &ScreenMap,
 ) -> Vec<SheetLayout> {
+    layout_sheet_annotations_typing(painter, doc, sheet, paper, None)
+}
+
+/// [`layout_sheet_annotations`] with note `typing` as it is written
+/// ([`layout_sheet_annotation_as`]).
+pub fn layout_sheet_annotations_typing(
+    painter: &egui::Painter,
+    doc: &Document,
+    sheet: &Sheet,
+    paper: &ScreenMap,
+    typing: Option<SheetAnnotationId>,
+) -> Vec<SheetLayout> {
     let mut out: Vec<SheetLayout> = sheet
         .annotations
         .iter()
-        .filter_map(|(id, a)| layout_sheet_annotation(painter, doc, sheet, paper, *id, a))
+        .filter_map(|(id, a)| {
+            let written = typing == Some(*id);
+            layout_sheet_annotation_as(painter, doc, sheet, paper, *id, a, written)
+        })
         .collect();
     merge_sheet_chains(&mut out);
     out
@@ -514,6 +594,134 @@ pub(crate) mod tests {
             ((right - left - len).abs() < 0.05)
                 .then(|| (DVec2::new(left, a.y), DVec2::new(right, a.y)))
         })
+    }
+
+    /// The plan's note with `text` for its words.
+    fn worded(p: &mut Plan, text: &str) -> SheetAnnotationId {
+        let id = p.note();
+        let mut a = p.ed.doc.sheet_annotation(p.sheet, id).unwrap().clone();
+        let SheetAnnotation::Note { text: words, .. } = &mut a else {
+            panic!("a note");
+        };
+        *words = text.to_owned();
+        p.ed.doc.set_sheet_annotation(p.sheet, id, a).unwrap();
+        id
+    }
+
+    /// The annotation layer's words, in the order they are written.
+    fn words(d: &Drawing) -> Vec<String> {
+        texts(d).into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn a_sheet_note_writes_the_sheets_number_for_its_token() {
+        let mut p = plan();
+        let number = |p: &mut Plan, n: &str| {
+            let mut s = p.ed.doc.sheet(p.sheet).unwrap().clone();
+            s.fields.number = n.to_owned();
+            p.ed.doc.set_sheet(p.sheet, s);
+        };
+        number(&mut p, "A-101");
+        let id = worded(&mut p, "SEE {number}");
+        assert_eq!(words(&p.page(p.sheet)), ["SEE A-101"]);
+        // The note keeps the field, so it follows the sheet: renumbered, it prints the new
+        // number with nothing done to the note.
+        number(&mut p, "A-201");
+        assert_eq!(words(&p.page(p.sheet)), ["SEE A-201"]);
+        let Some(SheetAnnotation::Note { text, .. }) = p.ed.doc.sheet_annotation(p.sheet, id)
+        else {
+            panic!("a note");
+        };
+        assert_eq!(text, "SEE {number}");
+    }
+
+    #[test]
+    fn a_sheet_note_reads_the_sheet_the_project_and_the_view_it_points_into() {
+        let mut p = plan();
+        let mut project = p.ed.doc.project().clone();
+        project.name = "Mill House".into();
+        p.ed.doc.set_project(project);
+        let mut s = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        s.revisions.push(drift_core::Revision {
+            rev: "B".into(),
+            date: String::new(),
+            description: String::new(),
+            by: String::new(),
+        });
+        p.ed.doc.set_sheet(p.sheet, s);
+        let id = worded(&mut p, "x");
+        let read = |p: &Plan, sheet: SheetId, text: &str| {
+            let s = p.ed.doc.sheet(sheet).unwrap();
+            let leaders = match s.annotations.get(&id) {
+                Some(SheetAnnotation::Note { leaders, .. }) => leaders.clone(),
+                _ => Vec::new(),
+            };
+            filled_note_text(&p.ed.doc, s, text, &leaders).into_owned()
+        };
+        // The sheet's fields as its title block reads them, and its place among the sheets.
+        assert_eq!(
+            read(&p, p.sheet, "{project} / {name}"),
+            "Mill House / A-101"
+        );
+        assert_eq!(read(&p, p.sheet, "REV {rev}, {scale}"), "REV B, 1:10");
+        assert_eq!(read(&p, p.sheet, "{sheet}"), "1 / 2");
+        assert_eq!(
+            read(&p, p.other, "{sheet} {sheet_no}/{sheets}"),
+            "2 / 2 02/02"
+        );
+        // A sheet with no revision reads "-", an empty field its stand-in.
+        assert_eq!(read(&p, p.other, "{rev} {client|TBC}"), "- TBC");
+        // The view its leader points into: its name, scale and number on the sheet.
+        assert_eq!(
+            read(&p, p.sheet, "{view} {view_scale} ({view_number})"),
+            "Plan 1:10 (1)"
+        );
+        // With no leader into a view those stay as written, as does anything else in
+        // braces; text with no braces is the note's own.
+        assert_eq!(
+            read(&p, p.other, "{view} {view_scale}"),
+            "{view} {view_scale}"
+        );
+        assert_eq!(read(&p, p.sheet, "{x} {} {number"), "{x} {} {number");
+        assert!(matches!(
+            filled_note_text(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap(), "DOOR", &[]),
+            Cow::Borrowed("DOOR")
+        ));
+        // A copy of the sheet being changed is still that sheet: it keeps its place.
+        let mut moved = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        moved.name = "A-109".into();
+        assert_eq!(p.ed.doc.sheet_place(&moved), (1, 2));
+        assert_eq!(
+            p.ed.doc.sheet_place(p.ed.doc.sheet(p.other).unwrap()),
+            (2, 2)
+        );
+        assert_eq!(Document::new().sheet_place(&Sheet::new("S")), (1, 1));
+    }
+
+    #[test]
+    fn the_note_being_typed_is_laid_out_as_written() {
+        let mut p = plan();
+        let id = worded(&mut p, "SEE {name}");
+        let paper = ScreenMap {
+            rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: f64::from(annotations::PT_PER_MM),
+            },
+        };
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+        let text = |typing| {
+            layout_sheet_annotations_typing(&painter(), &p.ed.doc, sheet, &paper, typing)
+                .into_iter()
+                .find(|l| l.id == id)
+                .and_then(|l| match l.shape {
+                    SheetShape::Note(n) => n.text.map(|t| t.text),
+                    SheetShape::Dimension(_) => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(text(None), "SEE A-101");
+        assert_eq!(text(Some(id)), "SEE {name}");
     }
 
     #[test]

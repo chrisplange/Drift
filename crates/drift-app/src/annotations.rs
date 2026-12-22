@@ -84,6 +84,21 @@ impl AnnotationColors {
         }
     }
 
+    /// Black on white: a sheet's annotations as they print, drawn on its paper.
+    pub fn paper() -> Self {
+        let black = Color32::BLACK;
+        Self {
+            normal: black,
+            hovered: black,
+            selected: black,
+            conflict: black,
+            preview: black,
+            driven: black,
+            text_background: Color32::WHITE,
+            glyph_background: Color32::WHITE,
+        }
+    }
+
     /// The colours dimensions and notes are drawn in: the drawing's own colour if it has one
     /// that shows against the canvas, otherwise white on the dark canvas and charcoal on the
     /// light one. (Relation glyphs keep the theme's colours.)

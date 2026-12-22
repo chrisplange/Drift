@@ -2350,11 +2350,12 @@ impl DriftApp {
         // annotation under it, or the views.
         let paper = self.paper_map(rect);
         let laid_out_at = self.drawing.editor.doc.revision();
-        let layouts = crate::sheet_notes::layout_sheet_annotations(
+        let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
             &self.drawing.editor.doc,
             &sheet,
             &paper,
+            self.typed_sheet_note(id),
         );
         self.drawing.view.field_hover = None;
         if self.sheet_grab_input(ui, &response, rect, id)
@@ -2407,11 +2408,12 @@ impl DriftApp {
         if self.drawing.editor.doc.revision() == laid_out_at {
             self.paint_sheet_annotations(&painter, rect, &sheet, &layouts, ui.visuals().dark_mode);
         } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
-            let layouts = crate::sheet_notes::layout_sheet_annotations(
+            let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
                 &self.drawing.editor.doc,
                 &now,
                 &paper,
+                self.typed_sheet_note(id),
             );
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
@@ -2426,9 +2428,34 @@ impl DriftApp {
     fn refresh_preview_cache(&mut self, painter: &egui::Painter, id: SheetId, sheet: &Sheet) {
         // Build the page (cached while the document doesn't change).
         let revision = self.drawing.editor.doc.revision();
-        let stale =
-            !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
+        // The note being typed in place is left off the page while its fields would read
+        // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
+        let written = self.typed_sheet_note(id).filter(|n| {
+            matches!(
+                sheet.annotations.get(n),
+                Some(drift_core::SheetAnnotation::Note { text, leaders, .. })
+                    if crate::sheet_notes::filled_note_text(
+                        &self.drawing.editor.doc,
+                        sheet,
+                        text,
+                        leaders,
+                    ) != text.as_str()
+            )
+        });
+        let stale = self.drawing.view.sheet_note_written != written
+            || !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
+        let without;
+        let sheet = match written {
+            Some(note) if stale => {
+                let mut s = sheet.clone();
+                s.annotations.remove(&note);
+                without = s;
+                &without
+            }
+            _ => sheet,
+        };
         if stale {
+            self.drawing.view.sheet_note_written = written;
             let number = self
                 .drawing
                 .editor

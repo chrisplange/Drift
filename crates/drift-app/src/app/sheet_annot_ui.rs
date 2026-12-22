@@ -764,6 +764,11 @@ impl DriftApp {
             } else if Some(l.id) == hovered {
                 AnnotationState::Hovered
             } else {
+                // The note being typed, which the page leaves to this while its fields
+                // would read filled there: as it is written, in the paper's ink.
+                if Some(l.id) == self.drawing.view.sheet_note_written {
+                    l.paint(painter, AnnotationState::Normal, &AnnotationColors::paper());
+                }
                 continue;
             };
             // What it measures or points at, seen through its views.
@@ -1016,6 +1021,58 @@ impl DriftApp {
         self.drawing.editor.sync();
     }
 
+    /// Insert field, under a sheet note's text box (`field`): a menu of the fields a note can
+    /// name. The one chosen goes into `text` as its `{token}` where the caret was last (at
+    /// the end, if the box was never typed in), and the caret after it. The note keeps the
+    /// token; the sheet and its prints show what the field reads.
+    fn insert_field_menu(ui: &mut egui::Ui, field: egui::Id, text: &mut String) {
+        let mut chosen = None;
+        ui.menu_button("Insert field", |ui| {
+            let mut row = |ui: &mut egui::Ui, (token, what): (&'static str, &str)| {
+                let name = format!("{{{token}}}");
+                if ui
+                    .add(egui::Button::new(what).shortcut_text(name))
+                    .clicked()
+                {
+                    chosen = Some(token);
+                    ui.close();
+                }
+            };
+            for field in drift_core::title_template::TOKENS {
+                row(ui, field);
+            }
+            ui.separator();
+            for field in sheet_notes::VIEW_TOKENS {
+                row(ui, field);
+            }
+        })
+        .response
+        .on_hover_text(
+            "A field of the sheet, the project or the view the note points into, written \
+             where the caret is. The note follows it: change the sheet's number and the note \
+             reads the new one, here and in print",
+        );
+        let Some(token) = chosen else {
+            return;
+        };
+        let mut state = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
+        let count = text.chars().count();
+        let at = state
+            .cursor
+            .char_range()
+            .map_or(count, |r| r.primary.index.0.min(r.secondary.index.0))
+            .min(count);
+        let byte = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+        let token = format!("{{{token}}}");
+        text.insert_str(byte, &token);
+        let after = egui::text::CCursor::new(at + token.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(after)));
+        state.store(ui.ctx(), field);
+        ui.memory_mut(|m| m.request_focus(field));
+    }
+
     /// The Inspector for the picked sheet annotation: its text, how it is set, and Delete.
     pub(crate) fn sheet_annotation_inspector(&mut self, ui: &mut egui::Ui, label: &str) {
         let Some((sheet, id)) = self.picked_sheet_annotation() else {
@@ -1056,10 +1113,11 @@ impl DriftApp {
                 style,
                 ..
             } => {
+                // (The caret is each note's own, for Insert field.)
                 let field = crate::theme::field(
                     ui,
                     egui::TextEdit::multiline(text)
-                        .id_salt("sheet-note-text")
+                        .id_salt(("sheet-note-text", id))
                         .hint_text("Type the note")
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
@@ -1068,6 +1126,7 @@ impl DriftApp {
                     field.request_focus();
                 }
                 typing |= field.changed();
+                Self::insert_field_menu(ui, field.id, text);
                 ui.add_space(6.0);
                 egui::Grid::new("sheet-note-style")
                     .num_columns(2)

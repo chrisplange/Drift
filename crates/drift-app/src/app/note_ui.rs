@@ -741,6 +741,17 @@ impl DriftApp {
         )
     }
 
+    /// The note of sheet `sheet` being typed in place, if one is.
+    pub(crate) fn typed_sheet_note(
+        &self,
+        sheet: drift_core::SheetId,
+    ) -> Option<drift_core::SheetAnnotationId> {
+        match self.drawing.note_edit.as_ref().map(|e| e.target) {
+            Some(NoteTarget::Sheet(s, id)) if s == sheet => Some(id),
+            _ => None,
+        }
+    }
+
     /// The words and the style of a note.
     fn note_words(&self, target: NoteTarget) -> Option<(String, NoteStyle)> {
         let doc = &self.drawing.editor.doc;

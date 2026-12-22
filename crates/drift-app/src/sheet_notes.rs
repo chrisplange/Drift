@@ -593,23 +593,23 @@ fn merge_sheet_chains(out: &mut [SheetLayout]) {
 /// the rest in drawing order: just itself for one drawn on its own. Empty if `id` isn't a
 /// dimension laid out.
 pub fn chain_of(layouts: &[SheetLayout], id: SheetAnnotationId) -> Vec<SheetAnnotationId> {
-    let dims: Vec<(SheetAnnotationId, DimLayout, _)> = layouts
+    let (keys, laid): (Vec<_>, Vec<DimLayout>) = layouts
         .iter()
         .filter_map(|l| match &l.shape {
-            SheetShape::Dimension(d) => Some((l.id, d.clone(), l.style.color)),
+            SheetShape::Dimension(d) => Some(((l.id, l.style.color), d.clone())),
             SheetShape::Note(_) => None,
         })
-        .collect();
-    let Some(at) = dims.iter().position(|d| d.0 == id) else {
+        .unzip();
+    let Some(at) = keys.iter().position(|k| k.0 == id) else {
         return Vec::new();
     };
-    let laid: Vec<DimLayout> = dims.iter().map(|d| d.1.clone()).collect();
-    let group = crate::dim_merge::lined_up(&laid, |i, _| dims[i].2)
+    let group = crate::dim_merge::lined_up(&laid, |i, _| keys.get(i).map(|k| k.1))
         .into_iter()
         .find(|g| g.members.contains(&at));
     let rest = group
         .iter()
-        .flat_map(|g| g.members.iter().filter(|i| **i != at).map(|i| dims[*i].0));
+        .flat_map(|g| g.members.iter().filter(|i| **i != at))
+        .filter_map(|i| Some(keys.get(*i)?.0));
     std::iter::once(id).chain(rest).collect()
 }
 

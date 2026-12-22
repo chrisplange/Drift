@@ -2357,6 +2357,10 @@ impl DriftApp {
             self.typed_sheet_note(id),
         );
         self.drawing.view.field_hover = None;
+        // While a chain takes clicks (Add point, Remove point), this frame's clicks are
+        // its own: a right-click that stops it opens no menu, and two quick clicks on one
+        // of its extension lines are two points, not a double-click on the dimension.
+        let chain_aiming = self.drawing.view.sheet_chain_aim.is_some();
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
@@ -2394,6 +2398,7 @@ impl DriftApp {
         // sheet dimension measuring what one drives: its value, typed on the sheet (#426).
         // (Where the button came up, as the canvas takes it.)
         if !self.sheet_tool()
+            && !chain_aiming
             && self.double_clicked(&response)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
@@ -2401,7 +2406,9 @@ impl DriftApp {
             self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);
-        self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
+        if !chain_aiming {
+            self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
+        }
 
         self.paint_page(&painter, rect, size);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
@@ -2421,9 +2428,9 @@ impl DriftApp {
         self.paint_sheet_tool_hint(&painter, rect);
         if let Some(aim) = self.drawing.view.sheet_chain_aim {
             let text = if aim.remove {
-                "Click a point of the chain to take it out · Esc or right-click to stop"
+                crate::app::dim_chain::REMOVE_HINT
             } else {
-                "Click a point in the view to add it to the chain · Esc or right-click to stop"
+                crate::app::dim_chain::ADD_HINT
             };
             Self::paint_sheet_hint(&painter, rect, text);
         }
@@ -2602,9 +2609,7 @@ impl DriftApp {
                     );
                 }
             });
-        } else if !self.sheet_tool()
-            && self.drawing.view.sheet_chain_aim.is_none()
-            && self.picked_sheet_dimension().is_some()
+        } else if !self.sheet_tool() && self.picked_sheet_dimension().is_some()
         {
             // A dimension picked (others may be, with it): its chain, and lining up.
             response.context_menu(|ui| {

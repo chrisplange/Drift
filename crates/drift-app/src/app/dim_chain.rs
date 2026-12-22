@@ -26,6 +26,12 @@ const EQ: &str = "EQ";
 /// How near (screen points, along the chain) a click is to a chain's point to take it out.
 const POINT_REACH: f64 = 12.0;
 
+/// What is said while a chain takes clicks: in the status line and across the sheet.
+pub(crate) const ADD_HINT: &str =
+    "Click a point in the view to add it to the chain · Esc or right-click to stop";
+pub(crate) const REMOVE_HINT: &str =
+    "Click a point of the chain to take it out · Esc or right-click to stop";
+
 /// A sheet's chain taking clicks: each adds a point to it, or takes one out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ChainAim {
@@ -71,6 +77,75 @@ fn overall_of(
         .copied()
 }
 
+/// The chain sheet dimension `id` is in, itself first: the dimensions drawn as one chain
+/// with it (#781) through its own viewport that reach it end to end. Ones on the same
+/// paper line under another view, or past a gap, are not of its chain. Just itself for one
+/// on its own.
+pub(crate) fn sheet_chain_of(
+    doc: &drift_core::Document,
+    sheet: &Sheet,
+    layouts: &[SheetLayout],
+    id: SheetAnnotationId,
+) -> Vec<SheetAnnotationId> {
+    let part = |id: &SheetAnnotationId| match sheet.annotations.get(id)? {
+        SheetAnnotation::Dimension { port, measure, .. } => Some((*port, *measure)),
+        SheetAnnotation::Note { .. } => None,
+    };
+    let Some((port, first)) = part(&id) else {
+        return vec![id];
+    };
+    let drawn = sheet_notes::chain_of(layouts, id);
+    let through = drawn
+        .iter()
+        .filter(|other| **other != id)
+        .filter_map(|other| part(other).filter(|(p, _)| *p == port).map(|(_, m)| (*other, m)));
+    let all: Vec<_> = std::iter::once((id, first)).chain(through).collect();
+    drift_edit::dimension_rows::joined(doc, &all)
+}
+
+/// Whether every one of `values` is the same (and there is one).
+fn all_same(values: &[String]) -> bool {
+    values.first().is_some_and(|v| values.iter().all(|w| w == v))
+}
+
+/// What EQ on a chain did.
+struct EqDone {
+    /// How many dimensions were changed.
+    n: usize,
+    /// Whether they read EQ now (else their values again).
+    on: bool,
+    /// What the overall now reads below, if that was written.
+    overall: Option<String>,
+    /// Whether they read EQ though they are not all the same.
+    unequal: bool,
+    /// How many were left as they were: text of their own is written on them.
+    kept: usize,
+}
+
+impl EqDone {
+    fn status(&self) -> (String, bool) {
+        let EqDone { n, on, kept, .. } = *self;
+        let mut text = match (on, n) {
+            (true, 1) => "1 dimension reads EQ (its value still holds)".to_owned(),
+            (true, _) => format!("{n} dimensions read EQ (the values still hold)"),
+            (false, 1) => "1 dimension reads its value again".to_owned(),
+            (false, _) => format!("{n} dimensions read their values again"),
+        };
+        if let Some(below) = &self.overall {
+            text.push_str(&format!(" · the overall reads {below} below"));
+        }
+        if self.unequal {
+            text.push_str(" · they are not all the same length");
+        }
+        if kept == 1 {
+            text.push_str(" · 1 with text of its own left as it is");
+        } else if kept > 1 {
+            text.push_str(&format!(" · {kept} with text of their own left as they are"));
+        }
+        (text, self.unequal)
+    }
+}
+
 impl DriftApp {
     /// The dimension picked on the sheet shown: the one the Inspector shows.
     pub(crate) fn picked_sheet_dimension(&self) -> Option<(SheetId, SheetAnnotationId)> {
@@ -100,7 +175,8 @@ impl DriftApp {
         })
     }
 
-    /// The model's dimensions drawn as one chain with `id`, itself first.
+    /// The model's chain dimension `id` is in, itself first: the dimensions drawn as one
+    /// chain with it that reach it end to end.
     fn model_chain(&self, painter: &egui::Painter, id: ConstraintId) -> Vec<ConstraintId> {
         let doc = &self.drawing.editor.doc;
         let laid = self.layout_dimensions(painter, &self.canvas_map());
@@ -110,23 +186,40 @@ impl DriftApp {
         let group = crate::dim_merge::lined_up(&laid, |_, l| Self::chain_key(doc, l))
             .into_iter()
             .find(|g| g.members.contains(&at));
-        let rest = group
+        let drawn = group
             .iter()
             .flat_map(|g| g.members.iter().filter(|i| **i != at))
-            .filter_map(|i| laid[*i].id);
-        std::iter::once(id).chain(rest).collect()
+            .filter_map(|i| laid.get(*i)?.id);
+        // Of those, the ones that reach it end to end: one past a gap is another chain.
+        let all: Vec<(ConstraintId, Constraint)> = std::iter::once(id)
+            .chain(drawn)
+            .filter_map(|id| Some((id, *doc.constraint(id)?)))
+            .collect();
+        match all.first() {
+            Some((first, _)) if *first == id => drift_edit::dimension_rows::joined(doc, &all),
+            _ => vec![id],
+        }
     }
 
-    /// The sheet dimensions a chain command works on: those picked, if several are, else
-    /// the chain the picked one is drawn in.
+    /// The sheet dimensions a chain command works on: those picked, if several are (but
+    /// not one that spans the rest: that is their overall), else the chain of the picked
+    /// one.
     fn sheet_chain(&self, ctx: &egui::Context) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
         let (sheet, ids) = self.picked_sheet_dimensions()?;
+        let doc = &self.drawing.editor.doc;
+        let s = doc.sheet(sheet)?;
+        if ids.len() > 2 {
+            let overall = ids.iter().copied().find(|id| {
+                let rest: Vec<_> = ids.iter().copied().filter(|o| o != id).collect();
+                overall_of(doc, s, &rest) == Some(*id)
+            });
+            return Some((sheet, ids.into_iter().filter(|id| Some(*id) != overall).collect()));
+        }
         if ids.len() > 1 {
             return Some((sheet, ids));
         }
-        let s = self.drawing.editor.doc.sheet(sheet)?;
         let layouts = self.sheet_layouts(ctx, s);
-        Some((sheet, sheet_notes::chain_of(&layouts, *ids.first()?)))
+        Some((sheet, sheet_chain_of(doc, s, &layouts, *ids.first()?)))
     }
 
     /// The model's dimensions a chain command works on, as for a sheet's.
@@ -147,7 +240,8 @@ impl DriftApp {
             else {
                 return;
             };
-            let chain = sheet_notes::chain_of(&self.sheet_layouts(ctx, &s), *first);
+            let layouts = self.sheet_layouts(ctx, &s);
+            let chain = sheet_chain_of(&self.drawing.editor.doc, &s, &layouts, *first);
             let n = chain.len();
             if n > 1 {
                 self.pick_sheet_chain(*first, chain);
@@ -168,7 +262,7 @@ impl DriftApp {
         if n > 1 {
             self.set_status(format!("{n} dimensions of the chain picked"), false, now);
         } else {
-            let why = "This dimension is on its own: no other is on its line in the same style";
+            let why = "This dimension is on its own: no other meets it on its line in the same style";
             self.set_status(why.into(), true, now);
         }
     }
@@ -188,100 +282,125 @@ impl DriftApp {
     }
 
     /// EQ on the picked dimension's chain: "EQ" in place of every one's value, or (when
-    /// every one reads it already) their values again. One undo step. On a sheet, an
-    /// overall dimension of a chain whose dimensions are all the same gets "n × value"
-    /// below it, if nothing is written there, and loses it again with the EQ.
+    /// every one reads it already) their values again. One undo step. Only dimensions
+    /// along a line, and one with text of its own written in place of its value keeps it.
+    /// On a sheet, an overall dimension of a chain whose dimensions are all the same gets
+    /// "n × value" below it, if nothing is written there, and loses it again with the EQ.
     pub(crate) fn toggle_chain_eq(&mut self, ctx: &egui::Context, now: f64) {
-        let (n, on, overall) = if let Some((sheet, chain)) = self.sheet_chain(ctx) {
-            let Some(done) = self.toggle_sheet_chain_eq(sheet, &chain) else {
-                return;
-            };
-            done
+        let done = if let Some((sheet, chain)) = self.sheet_chain(ctx) {
+            self.toggle_sheet_chain_eq(sheet, &chain)
         } else {
             let chain = self.picked_model_chain(ctx);
-            if chain.is_empty() {
-                return;
-            }
-            let ed = &mut self.drawing.editor;
-            let note = |ed: &drift_edit::editor::Editor, id| {
-                ed.doc.dim_note(id).cloned().unwrap_or_default()
-            };
-            let on = !chain.iter().all(|id| note(ed, *id).text == EQ);
-            ed.doc.begin();
-            for id in &chain {
-                let mut note = note(ed, *id);
-                note.text = if on { EQ.to_owned() } else { String::new() };
-                ed.doc.set_dim_note(*id, (!note.is_empty()).then_some(note));
-            }
-            ed.commit("Equal dimensions");
-            (chain.len(), on, None)
+            self.toggle_model_chain_eq(&chain)
         };
-        let s = if n == 1 { "" } else { "s" };
-        let mut text = if on {
-            format!("{n} dimension{s} read EQ (the values still hold)")
-        } else {
-            format!("{n} dimension{s} read their values again")
+        let (text, warn) = match done {
+            Some(done) => done.status(),
+            None => (
+                "EQ is for dimensions along a line that have no text of their own".to_owned(),
+                true,
+            ),
         };
-        if let Some(below) = overall {
-            text.push_str(&format!(" · the overall reads {below} below"));
-        }
-        self.set_status(text, false, now);
+        self.set_status(text, warn, now);
     }
 
-    /// [`toggle_chain_eq`](Self::toggle_chain_eq) for a sheet's `chain`: how many were
-    /// changed, whether to EQ, and what the overall now reads below.
+    /// [`toggle_chain_eq`](Self::toggle_chain_eq) for the model's `chain`.
+    fn toggle_model_chain_eq(&mut self, chain: &[ConstraintId]) -> Option<EqDone> {
+        use drift_edit::dimension_rows::measure_dir;
+        let ed = &mut self.drawing.editor;
+        let (units, style) = (ed.doc.units(), ed.doc.draft_style());
+        // (id, its note, what it reads) of each along a line.
+        let linear: Vec<_> = chain
+            .iter()
+            .filter_map(|id| {
+                let c = ed.doc.constraint(*id)?;
+                measure_dir(&ed.doc, c)?;
+                let value = style.length(&units, c.value()?);
+                Some((*id, ed.doc.dim_note(*id).cloned().unwrap_or_default(), value))
+            })
+            .collect();
+        let own = |text: &str| !text.is_empty() && text != EQ;
+        let kept = linear.iter().filter(|(_, n, _)| own(&n.text)).count();
+        let dims: Vec<_> = linear.into_iter().filter(|(_, n, _)| !own(&n.text)).collect();
+        if dims.is_empty() {
+            return None;
+        }
+        let on = !dims.iter().all(|(_, n, _)| n.text == EQ);
+        let values: Vec<String> = dims.iter().map(|(.., v)| v.clone()).collect();
+        ed.doc.begin();
+        for (id, mut note, _) in dims {
+            note.text = if on { EQ.to_owned() } else { String::new() };
+            ed.doc.set_dim_note(id, (!note.is_empty()).then_some(note));
+        }
+        ed.commit("Equal dimensions");
+        Some(EqDone {
+            n: values.len(),
+            on,
+            overall: None,
+            unequal: on && !all_same(&values),
+            kept,
+        })
+    }
+
+    /// [`toggle_chain_eq`](Self::toggle_chain_eq) for a sheet's `chain`.
     fn toggle_sheet_chain_eq(
         &mut self,
         sheet: SheetId,
         chain: &[SheetAnnotationId],
-    ) -> Option<(usize, bool, Option<String>)> {
+    ) -> Option<EqDone> {
+        use drift_edit::dimension_rows::measure_dir;
         let doc = &self.drawing.editor.doc;
         let s = doc.sheet(sheet)?;
-        let dims: Vec<(SheetAnnotationId, SheetAnnotation)> = chain
+        let (units, style) = (doc.units(), doc.draft_style());
+        // (id, as it is, what it reads) of each along a line.
+        let linear: Vec<(SheetAnnotationId, SheetAnnotation, String)> = chain
             .iter()
-            .filter_map(|id| Some((*id, s.annotations.get(id)?.clone())))
-            .filter(|(_, a)| matches!(a, SheetAnnotation::Dimension { .. }))
+            .filter_map(|id| {
+                let a = s.annotations.get(id)?;
+                let SheetAnnotation::Dimension { measure, .. } = a else {
+                    return None;
+                };
+                measure_dir(doc, measure)?;
+                let value = sheet_notes::measured(doc, measure)?.value()?;
+                Some((*id, a.clone(), style.length(&units, value)))
+            })
             .collect();
+        let text = |a: &SheetAnnotation| match a {
+            SheetAnnotation::Dimension { note, .. } => note.text.clone(),
+            SheetAnnotation::Note { .. } => String::new(),
+        };
+        let own = |a: &SheetAnnotation| !text(a).is_empty() && text(a) != EQ;
+        let kept = linear.iter().filter(|(_, a, _)| own(a)).count();
+        let dims: Vec<_> = linear.into_iter().filter(|(_, a, _)| !own(a)).collect();
         if dims.is_empty() {
             return None;
         }
-        let reads_eq = |a: &SheetAnnotation| matches!(a, SheetAnnotation::Dimension { note, .. } if note.text == EQ);
-        let on = !dims.iter().all(|(_, a)| reads_eq(a));
-        // "4 × 1200" for the overall, where every one of the chain reads the same.
-        let (units, style) = (doc.units(), doc.draft_style());
-        let values: Vec<String> = dims
-            .iter()
-            .filter_map(|(_, a)| match a {
-                SheetAnnotation::Dimension { measure, .. } => {
-                    let c = sheet_notes::measured(doc, measure)?;
-                    Some(style.length(&units, c.value()?))
-                }
-                SheetAnnotation::Note { .. } => None,
-            })
-            .collect();
-        let count = (values.len() == dims.len()
-            && dims.len() > 1
-            && values.iter().all(|v| *v == values[0]))
-        .then(|| format!("{} × {}", dims.len(), values[0]));
-        let overall = count.and_then(|count| {
-            let id = overall_of(doc, s, chain)?;
+        let on = !dims.iter().all(|(_, a, _)| text(a) == EQ);
+        let values: Vec<String> = dims.iter().map(|(.., v)| v.clone()).collect();
+        let same = all_same(&values);
+        let ids: Vec<SheetAnnotationId> = dims.iter().map(|(id, ..)| *id).collect();
+        // "4 × 1200" below the overall, where every one of the chain reads the same.
+        let times = format!("{} × ", dims.len());
+        let overall = overall_of(doc, s, &ids).and_then(|id| {
             let mut a = s.annotations.get(&id)?.clone();
             let SheetAnnotation::Dimension { note, .. } = &mut a else {
                 return None;
             };
-            // Only its own writing: anything else below the overall is left as it is.
-            if on && note.below.is_empty() {
-                note.below.clone_from(&count);
-            } else if !on && note.below == count {
+            // Only its own writing: anything else below the overall is left as it is. What
+            // it wrote may be out of date by now (the geometry has changed since), so off
+            // takes away whatever count of this many is there.
+            if on && same && dims.len() > 1 && note.below.is_empty() {
+                note.below = format!("{times}{}", values.first()?);
+            } else if !on && note.below.starts_with(&times) {
                 note.below.clear();
             } else {
                 return None;
             }
-            Some((id, a, on.then_some(count)))
+            let reads = on.then(|| note.below.clone());
+            Some((id, a, reads))
         });
         let doc = &mut self.drawing.editor.doc;
         doc.begin();
-        for (id, a) in &dims {
+        for (id, a, _) in &dims {
             let mut a = a.clone();
             if let SheetAnnotation::Dimension { note, .. } = &mut a {
                 note.text = if on { EQ.to_owned() } else { String::new() };
@@ -294,7 +413,13 @@ impl DriftApp {
             below = reads;
         }
         self.drawing.editor.commit("Equal dimensions");
-        Some((dims.len(), on, below))
+        Some(EqDone {
+            n: dims.len(),
+            on,
+            overall: below,
+            unequal: on && !same,
+            kept,
+        })
     }
 
     /// Add point to chain, or Remove point: the next clicks on the sheet say where.
@@ -311,9 +436,9 @@ impl DriftApp {
         self.cancel_sheet_leader();
         self.drawing.view.sheet_chain_aim = Some(ChainAim { sheet, id, remove });
         let text = if remove {
-            "Click a point of the chain to take it out · Esc to stop"
+            REMOVE_HINT
         } else {
-            "Click a point in the view to add it to the chain · Esc to stop"
+            ADD_HINT
         };
         self.set_status(text.into(), false, now);
     }
@@ -354,7 +479,10 @@ impl DriftApp {
             && let Some(label) = label_now(doc, &was, layouts.iter().find(|l| l.id == aim.id))
         {
             let paper = self.paper_map(rect).to_world(pos);
-            let chain = sheet_notes::chain_of(layouts, aim.id);
+            let chain = match doc.sheet(aim.sheet) {
+                Some(s) => sheet_chain_of(doc, s, layouts, aim.id),
+                None => vec![aim.id],
+            };
             self.chain_click(aim, &was, &chain, label, paper, now);
         }
         true
@@ -388,7 +516,7 @@ impl DriftApp {
                 } else {
                     "Click a point in the chain's view"
                 };
-                self.set_status(format!("{what} · Esc to stop"), true, now);
+                self.set_status(format!("{what} · Esc or right-click to stop"), true, now);
                 return;
             };
             match ed.add_row_point(aim.sheet, chain, label, pick) {

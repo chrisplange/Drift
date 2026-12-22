@@ -553,6 +553,7 @@ fn removing_a_point_merges_two_links() {
     assert_eq!(lengths(&h, &p), vec![400.0, 300.0, 300.0]);
 }
 
+/// (By its dimension line: by its text, a label slides alone, as #780 made it.)
 #[test]
 fn dragging_one_label_moves_the_whole_chain() {
     let Some((mut h, p, _, ids)) = sheet_chain(&[400.0, 700.0]) else {
@@ -727,6 +728,7 @@ fn a_sheet_radius_switches_to_a_diameter() {
     );
     assert_eq!(kept, label, "its label stays where it was");
     assert_eq!(text, "\u{d8}400");
+    assert_eq!(now.value(), Some(400.0), "the number kept is the diameter");
     assert_eq!(undo_depth(&h), depth + 1, "one undo step");
     assert_eq!(
         h.state().picked_sheet_annotation().map(|(_, a)| a),
@@ -738,6 +740,7 @@ fn a_sheet_radius_switches_to_a_diameter() {
     h.run();
     h.run();
     assert!(matches!(read(&h).0, Constraint::Radius { .. }));
+    assert_eq!(read(&h).0.value(), Some(200.0));
     assert_eq!(undo_depth(&h), depth + 2);
     h.state_mut().undo();
     h.state_mut().undo();
@@ -854,4 +857,191 @@ fn select_chain_and_eq_work_on_the_models_chain() {
     }
     // The sheet's Add point has nothing to work on in the model.
     assert!(!enabled(&mut h, Command::AddChainPoint));
+}
+
+fn status(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
+fn sheet_note(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> drift_core::DimNote {
+    match h.state().drawing.editor.doc.sheet_annotation(p.sheet, id) {
+        Some(SheetAnnotation::Dimension { note, .. }) => note.clone(),
+        other => panic!("a dimension, not {other:?}"),
+    }
+}
+
+/// A horizontal sheet dimension between two new points at `x` (model mm), its line where
+/// [`sheet_chain`]'s is.
+fn loose(h: &mut Harness<'_, DriftApp>, p: &Plan, x: [f64; 2]) -> SheetAnnotationId {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let [a, b] = x.map(|x| ed.doc.add_point(V(x, 0.0)));
+    let c = Constraint::HorizontalDistance { a, b, value: 0.0 };
+    let dim = SheetAnnotation::dimension(p.port, c, Some(V(0.0, -10.0)));
+    let id = ed.doc.add_sheet_annotation(p.sheet, dim).unwrap();
+    ed.commit("Loose");
+    h.run();
+    id
+}
+
+/// A dimension on the chain's line that doesn't meet it (a gap between) is not of the
+/// chain: it stays when the chain is dragged, and Select dimension chain leaves it.
+#[test]
+fn a_dimension_past_a_gap_on_the_line_is_not_of_the_chain() {
+    let Some((mut h, p, _, ids)) = sheet_chain(&[400.0, 700.0]) else {
+        return;
+    };
+    let far = loose(&mut h, &p, [1150.0, 1350.0]);
+    let doc = &h.state().drawing.editor.doc;
+    let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
+    assert_eq!(
+        crate::sheet_notes::chain_of(&layouts, ids[0]).len(),
+        4,
+        "drawn as one chain with the rest"
+    );
+    let zoom = f64::from(h.state().drawing.view.preview.zoom);
+    let from = on_line(&h, &p, ids[1]);
+    drag(&mut h, from, from + egui::vec2(0.0, 30.0));
+    let ys: Vec<f64> = links(&h, &p).into_iter().map(|l| l.1).collect();
+    let want = 140.0 - 30.0 / zoom;
+    for y in &ys[..3] {
+        assert!((y - want).abs() < 1e-6, "the chain moved: {ys:?}");
+    }
+    assert!((ys[3] - 140.0).abs() < 1e-9, "the far one stayed: {ys:?}");
+    h.state_mut().undo();
+    h.run();
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.run();
+    run_command(&mut h, Command::SelectDimensionChain);
+    assert_eq!(
+        h.state().picked_sheet_annotations(),
+        ids.iter().copied().collect()
+    );
+    // The far one is on its own.
+    h.state_mut().pick_sheet_annotation(Some(far));
+    h.run();
+    run_command(&mut h, Command::SelectDimensionChain);
+    assert_eq!(h.state().picked_sheet_annotations().len(), 1);
+    assert!(status(&h).contains("on its own"), "{}", status(&h));
+}
+
+/// EQ's count under the overall goes with the EQ even after the geometry has changed, a
+/// chain that isn't equal says so, and text written on a dimension is not written over.
+#[test]
+fn eq_keeps_text_of_its_own_and_takes_its_count_off_a_changed_chain() {
+    let Some((mut h, p, along, ids)) = sheet_chain(&[250.0, 500.0, 750.0]) else {
+        return;
+    };
+    let overall = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let c = Constraint::HorizontalDistance {
+            a: along[0],
+            b: along[4],
+            value: 0.0,
+        };
+        let dim = SheetAnnotation::dimension(p.port, c, Some(V(0.0, -20.0)));
+        let id = ed.doc.add_sheet_annotation(p.sheet, dim).unwrap();
+        ed.commit("Overall");
+        id
+    };
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.run();
+    run_command(&mut h, Command::ChainEq);
+    assert_eq!(sheet_note(&h, &p, overall).below, "4 \u{d7} 250");
+    assert!(!status(&h).contains("not all the same"), "{}", status(&h));
+    // A point of the chain moves in the model: 250, 250, 300, 200.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        ed.doc.set_point(along[3], V(800.0, 0.0)).unwrap();
+        ed.commit("Move");
+    }
+    h.run();
+    assert_eq!(lengths(&h, &p)[..4], [250.0, 250.0, 300.0, 200.0]);
+    // Off: the values again, and the count under the overall goes though it is out of date.
+    run_command(&mut h, Command::ChainEq);
+    for id in ids.iter().chain([&overall]) {
+        let note = sheet_note(&h, &p, *id);
+        assert!(note.is_empty(), "{note:?}");
+    }
+    // One of them has text of its own. On again: it keeps it, the rest read EQ, nothing is
+    // counted under the overall, and the status line says they differ.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut a = ed.doc.sheet_annotation(p.sheet, ids[1]).unwrap().clone();
+        if let SheetAnnotation::Dimension { note, .. } = &mut a {
+            note.text = "TYP".into();
+        }
+        ed.set_sheet_annotation(p.sheet, ids[1], a, "Text").unwrap();
+    }
+    h.run();
+    run_command(&mut h, Command::ChainEq);
+    let texts = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        ids.iter().map(|id| sheet_note(h, &p, *id).text).collect()
+    };
+    assert_eq!(texts(&h), ["EQ", "TYP", "EQ", "EQ"]);
+    assert_eq!(sheet_note(&h, &p, overall).below, "");
+    assert!(status(&h).contains("3 dimensions read EQ"), "{}", status(&h));
+    assert!(status(&h).contains("not all the same"), "{}", status(&h));
+    assert!(status(&h).contains("1 with text of its own"), "{}", status(&h));
+    run_command(&mut h, Command::ChainEq);
+    assert_eq!(texts(&h), ["", "TYP", "", ""]);
+    // Picked together with their overall: the overall is not one of the equal ones.
+    let all: std::collections::BTreeSet<_> = ids.iter().copied().chain([overall]).collect();
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.state_mut().pick_sheet_annotations(all);
+    h.run();
+    run_command(&mut h, Command::ChainEq);
+    assert_eq!(texts(&h), ["EQ", "TYP", "EQ", "EQ"]);
+    assert_eq!(sheet_note(&h, &p, overall).text, "");
+}
+
+/// While Remove point takes clicks they are the chain's: a right-click stops it and opens
+/// no menu, and two quick clicks are no double-click on the dimension.
+#[test]
+fn a_right_click_stops_a_chain_taking_clicks_and_opens_no_menu() {
+    let Some((mut h, p, _, ids)) = sheet_chain(&[400.0, 700.0]) else {
+        return;
+    };
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.run();
+    run_command(&mut h, Command::RemoveChainPoint);
+    assert!(status(&h).contains("Esc or right-click to stop"));
+    // Two quick clicks on the extension line of the point at 400 mm, by the chain's line:
+    // the point goes, and the second click neither picks the chain nor says anything else.
+    let at = on_paper(&h, V(190.0, 140.5));
+    h.hover_at(at);
+    h.run();
+    for _ in 0..2 {
+        button(&h, at, true);
+        h.step();
+        button(&h, at, false);
+        h.step();
+    }
+    h.run();
+    assert_eq!(lengths(&h, &p), vec![700.0, 300.0]);
+    assert_eq!(h.state().picked_sheet_annotations().len(), 1);
+    assert!(!status(&h).contains("only measure"), "{}", status(&h));
+    assert!(h.state().drawing.view.sheet_chain_aim.is_some());
+    // A right-click on bare paper stops it; the dimension's menu does not open.
+    let bare = on_paper(&h, V(205.0, 120.0));
+    h.hover_at(bare);
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: bare,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: EguiModifiers::NONE,
+        });
+        h.run();
+    }
+    h.run();
+    assert!(h.state().drawing.view.sheet_chain_aim.is_none());
+    assert!(h.query_by_label("EQ on chain").is_none(), "no menu");
+    assert_eq!(lengths(&h, &p), vec![700.0, 300.0]);
 }

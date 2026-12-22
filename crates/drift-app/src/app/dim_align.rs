@@ -241,12 +241,14 @@ pub(crate) fn sheet_dim_line(
 }
 
 /// Snap a sheet dimension's label `offset` (paper mm from its anchor) while it is dragged:
-/// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen. The
-/// offset to use, and a guide (paper) from its label to the other's.
+/// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen
+/// (not one of `with`: those move with it). The offset to use, and a guide (paper) from
+/// its label to the other's.
 pub(crate) fn snap_sheet_label(
     doc: &Document,
     sheet: &Sheet,
     id: SheetAnnotationId,
+    with: &[SheetAnnotationId],
     offset: DVec2,
     paper: &crate::overlay::ScreenMap,
 ) -> (DVec2, Option<[DVec2; 2]>) {
@@ -256,7 +258,7 @@ pub(crate) fn snap_sheet_label(
     let others = sheet
         .annotations
         .keys()
-        .filter(|other| **other != id)
+        .filter(|other| **other != id && !with.contains(other))
         .filter_map(|other| sheet_dim_line(doc, sheet, *other, None, paper))
         .map(|l| (l.label, l.u));
     snap_offset(ours.anchor, offset, ours.u, others, paper.camera.scale)

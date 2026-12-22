@@ -17,6 +17,9 @@ use crate::labels::{dimension_anchor, foot};
 /// How near (mm in the model, along the row) two of a row's points are to be the same one.
 const SAME: f64 = 1e-6;
 
+/// How far from parallel (the sine of the angle) two directions are still the same one.
+const ON_LINE: f64 = 1e-6;
+
 /// Lines within this of parallel run alongside each other (as the Dimension tool takes them).
 const ALONGSIDE_DEGREES: f64 = 1.0;
 
@@ -77,6 +80,35 @@ pub fn span(doc: &Document, c: &Constraint) -> Option<(f64, f64)> {
     Some((ta.min(tb), ta.max(tb)))
 }
 
+/// Of the linear dimensions `all`, drawn on one line, those that reach the first end to
+/// end, through each other: the first, and every one whose ends touch (or overlap) what is
+/// reached so far. One past a gap is another chain. The first is always among them.
+pub fn joined<K: Copy>(doc: &Document, all: &[(K, Constraint)]) -> Vec<K> {
+    let spans: Vec<(K, Option<(f64, f64)>)> =
+        all.iter().map(|(k, c)| (*k, span(doc, c))).collect();
+    let Some((first, Some((mut low, mut high)))) = spans.first().copied() else {
+        return all.first().map(|(k, _)| *k).into_iter().collect();
+    };
+    let slack = |low: f64, high: f64| 1e-6 * (1.0 + low.abs().max(high.abs()));
+    let mut taken = vec![false; spans.len()];
+    let mut out = vec![first];
+    loop {
+        let mut grew = false;
+        for ((k, s), took) in spans.iter().zip(taken.iter_mut()).skip(1) {
+            let Some((a, b)) = *s else { continue };
+            let e = slack(low, high);
+            if !*took && a <= high + e && b >= low - e {
+                (*took, grew) = (true, true);
+                (low, high) = (low.min(a), high.max(b));
+                out.push(*k);
+            }
+        }
+        if !grew {
+            return out;
+        }
+    }
+}
+
 fn line_points(doc: &Document, line: EntityId) -> Option<(EntityId, EntityId)> {
     match doc.get(line)?.kind {
         EntityKind::Line { a, b } => Some((a, b)),
@@ -111,8 +143,14 @@ fn link(
 ) -> Option<Constraint> {
     let value = 0.0;
     let c = match (*like, from, to) {
+        // An aligned one measures along the line between its points: only points on the
+        // row's line make one that runs along the row.
         (Constraint::Distance { .. }, RowEnd::Point(a), RowEnd::Point(b)) => {
-            Constraint::Distance { a, b, value }
+            let c = Constraint::Distance { a, b, value };
+            if !measure_dir(doc, &c).is_some_and(|v| u.perp_dot(v).abs() <= ON_LINE) {
+                return None;
+            }
+            c
         }
         (Constraint::HorizontalDistance { .. }, RowEnd::Point(a), RowEnd::Point(b)) => {
             Constraint::HorizontalDistance { a, b, value }
@@ -186,6 +224,30 @@ impl Row {
         }
     }
 
+    /// Whether `end` is on the line through the row's own points (for a row between points).
+    fn on_line(&self, doc: &Document, end: RowEnd) -> bool {
+        let RowEnd::Point(p) = end else {
+            return false;
+        };
+        let at = |e: RowEnd| match e {
+            RowEnd::Point(q) => doc.ref_point(q),
+            RowEnd::Line(_) => None,
+        };
+        let (Some(p), Some(first)) = (
+            doc.ref_point(p),
+            self.links.first().and_then(|l| at(l.ends[0])),
+        ) else {
+            return false;
+        };
+        let reach = self
+            .links
+            .iter()
+            .flat_map(|l| l.t)
+            .chain([p.dot(self.u)])
+            .fold(1.0_f64, |m, t| m.max((t - first.dot(self.u)).abs()));
+        (p - first).perp_dot(self.u).abs() <= ON_LINE * reach
+    }
+
     /// `was` measuring `measure` instead, on the row's line.
     fn remeasured(
         &self,
@@ -236,7 +298,7 @@ impl Editor {
         };
         let (port, like) = (*port, *measure);
         let u = measure_dir(doc, &like).ok_or_else(|| {
-            EditError::Invalid("only a dimension along a line has a row of points".into())
+            EditError::Invalid("only a dimension along a line has a chain of points".into())
         })?;
         let view = doc.port_view(s, port).ok_or_else(gone)?;
         let anchor = dimension_anchor(doc, &like).ok_or_else(gone)?;
@@ -253,7 +315,7 @@ impl Editor {
                 };
                 let alike = *p == port
                     && std::mem::discriminant(measure) == std::mem::discriminant(&like)
-                    && measure_dir(doc, measure).is_some_and(|v| u.perp_dot(v).abs() <= 1e-6);
+                    && measure_dir(doc, measure).is_some_and(|v| u.perp_dot(v).abs() <= ON_LINE);
                 let [a, b] = ends(doc, measure).filter(|_| alike)?;
                 let (ta, tb) = (a.1.dot(u), b.1.dot(u));
                 Some(if ta <= tb {
@@ -321,7 +383,7 @@ impl Editor {
             && !(matches!(row.like, Constraint::PointLineDistance { .. })
                 && square_to(doc, l, row.u))
         {
-            return refuse("click a point, or a line alongside the row's lines");
+            return refuse("click a point, or a line alongside the chain's lines");
         }
         let Some(t) = row.along(doc, pick) else {
             return refuse("that can't be dimensioned to");
@@ -331,21 +393,31 @@ impl Editor {
             .clone()
             .any(|(e, at)| e == pick || (at - t).abs() <= SAME)
         {
-            return refuse("the row already has a point there");
+            return refuse("the chain already has a point there");
         }
-        let unmade = "no dimension can be made to there along the row";
+        let unmade = "no dimension can be made to there along the chain";
+        // An aligned chain measures between its points: one off its line would make
+        // dimensions that run askew of it.
+        if matches!(row.like, Constraint::Distance { .. }) && !row.on_line(doc, pick) {
+            return refuse(
+                "that point is off the chain's line: an aligned chain takes points on its line",
+            );
+        }
         // The dimension that spans it becomes two; else the nearest end reaches it.
-        let spans = row.links.iter().position(|l| l.t[0] < t && t < l.t[1]);
+        let spans = row
+            .links
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.t[0] < t && t < l.t[1]);
         let (changed, added) = match spans {
-            Some(k) => {
-                let l = &row.links[k];
+            Some((k, l)) => {
                 let (Some(low), Some(high)) = (
                     link(doc, &row.like, row.u, l.ends[0], pick),
                     link(doc, &row.like, row.u, pick, l.ends[1]),
                 ) else {
                     return refuse(unmade);
                 };
-                (Some((k, low)), high)
+                (Some((k, l, low)), high)
             }
             None => {
                 let Some((end, at)) =
@@ -361,8 +433,8 @@ impl Editor {
             }
         };
         // The new one looks as the one it came from (or the one clicked) does.
-        let source = &row.links[changed.as_ref().map_or(0, |(k, _)| *k)].was;
-        let SheetAnnotation::Dimension { look, .. } = source else {
+        let source = changed.as_ref().map(|(_, l, _)| *l).or(row.links.first());
+        let Some(SheetAnnotation::Dimension { look, .. }) = source.map(|l| &l.was) else {
             return refuse(GONE);
         };
         let Some(at) = row.label(doc, &added) else {
@@ -373,22 +445,23 @@ impl Editor {
             *l = *look;
         }
         let change = match &changed {
-            Some((k, low)) => match row.remeasured(doc, &row.links[*k].was, *low) {
-                Some(a) => Some((row.links[*k].id, a)),
+            Some((_, l, low)) => match row.remeasured(doc, &l.was, *low) {
+                Some(a) => Some((l.id, a)),
                 None => return refuse(unmade),
             },
             None => None,
         };
         let mut after = row.ids();
-        let made = self.sheet_step("Add point to dimension row", |ed| {
+        let split = changed.as_ref().map(|(k, ..)| *k);
+        let made = self.sheet_step("Add point to dimension chain", |ed| {
             if let Some((id, a)) = change {
                 ed.doc.set_sheet_annotation(sheet, id, a)?;
             }
             ed.doc.add_sheet_annotation(sheet, new)
         })?;
         // In order along the row: after the one it was split from, else at the end it grew.
-        let place = match changed {
-            Some((k, _)) => k + 1,
+        let place = match split {
+            Some(k) => k + 1,
             None if row.links.first().is_some_and(|l| t < l.t[0]) => 0,
             None => after.len(),
         };
@@ -419,18 +492,18 @@ impl Editor {
             .filter(|p| (p - t).abs() <= reach)
             .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
         else {
-            return refuse("click one of the row's points");
+            return refuse("click one of the chain's points");
         };
-        let meets = |l: &Link, k: usize| (l.t[k] - point).abs() <= SAME;
-        let below: Vec<usize> = (0..row.links.len())
-            .filter(|i| meets(&row.links[*i], 1))
-            .collect();
-        let above: Vec<usize> = (0..row.links.len())
-            .filter(|i| meets(&row.links[*i], 0))
-            .collect();
+        let meeting = |end: bool| -> Vec<&Link> {
+            let at = |l: &Link| if end { l.t[1] } else { l.t[0] };
+            row.links
+                .iter()
+                .filter(|l| (at(l) - point).abs() <= SAME)
+                .collect()
+        };
+        let (below, above) = (meeting(true), meeting(false));
         let (keep, drop) = match (below.as_slice(), above.as_slice()) {
-            (&[a], &[b]) => {
-                let (la, lb) = (&row.links[a], &row.links[b]);
+            (&[la], &[lb]) => {
                 let merged = link(doc, &row.like, row.u, la.ends[0], lb.ends[1])
                     .and_then(|m| row.remeasured(doc, &la.was, m));
                 let Some(merged) = merged else {
@@ -438,13 +511,13 @@ impl Editor {
                 };
                 (Some((la.id, merged)), lb.id)
             }
-            (&[end], &[]) | (&[], &[end]) if row.links.len() > 1 => (None, row.links[end].id),
+            (&[end], &[]) | (&[], &[end]) if row.links.len() > 1 => (None, end.id),
             (&[_], &[]) | (&[], &[_]) => {
-                return refuse("that would leave no row: delete the dimension instead");
+                return refuse("that would leave no chain: delete the dimension instead");
             }
             _ => return refuse("more than two dimensions meet there"),
         };
-        self.sheet_step("Remove point from dimension row", |ed| {
+        self.sheet_step("Remove point from dimension chain", |ed| {
             if let Some((id, a)) = keep {
                 ed.doc.set_sheet_annotation(sheet, id, a)?;
             }
@@ -718,5 +791,61 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_aligned_row_takes_only_points_on_its_line() {
+        let mut p = plan();
+        // Along a sloping line (3 : 4): its ends 200 apart, a point midway, and one off it
+        // whose foot on the line is 100 along.
+        let [a, mid, b, off] = [V(0.0, 0.0), V(80.0, 60.0), V(160.0, 120.0), V(50.0, 100.0)]
+            .map(|at| p.ed.doc.add_point(at));
+        let c = Constraint::Distance { a, b, value: 0.0 };
+        let d =
+            p.ed.add_sheet_dimension(p.sheet, p.port, c, Some(V(-6.0, 8.0)))
+                .unwrap();
+        let (count, depth) = (p.count(), p.ed.history.undo_depth());
+        let label = V(-6.0, 8.0);
+        let refused =
+            p.ed.add_row_point(p.sheet, &[d], label, RowEnd::Point(off))
+                .unwrap_err();
+        assert!(refused.to_string().contains("off the chain's line"), "{refused}");
+        assert_eq!((p.count(), p.ed.history.undo_depth()), (count, depth));
+        // On the line: two that run along it, and add up.
+        let row =
+            p.ed.add_row_point(p.sheet, &[d], label, RowEnd::Point(mid))
+                .unwrap();
+        let got: Vec<_> = row
+            .iter()
+            .map(|id| match p.measure(*id) {
+                Constraint::Distance { a, b, value } => (a, b, value),
+                other => panic!("aligned, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(got, vec![(a, mid, 100.0), (mid, b, 100.0)]);
+        assert!((p.level(row[0]) - p.level(row[1])).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dimensions_that_meet_end_to_end_are_joined_and_one_past_a_gap_is_not() {
+        let mut p = plan();
+        let far = p.ed.doc.add_point(V(600.0, 600.0));
+        let h = |a, b| Constraint::HorizontalDistance { a, b, value: 0.0 };
+        let (c01, c12, c23) = (
+            h(p.points[0], p.points[1]),
+            h(p.points[1], p.points[2]),
+            h(p.points[2], p.points[3]),
+        );
+        let gap = h(p.points[3], far);
+        let doc = &p.ed.doc;
+        // 0-100 and 100-250 meet; 400-600 is past a gap.
+        assert_eq!(joined(doc, &[(0, c01), (2, gap), (1, c12)]), vec![0, 1]);
+        // With 250-400 between, they are all one (found through each other).
+        assert_eq!(
+            joined(doc, &[(2, gap), (0, c01), (3, c23), (1, c12)]),
+            vec![2, 3, 1, 0]
+        );
+        // One alone is itself.
+        assert_eq!(joined(doc, &[(7, gap)]), vec![7]);
     }
 }

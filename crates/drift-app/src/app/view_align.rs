@@ -2,7 +2,10 @@
 //! middle to other frames' and to the drawing area's), drawings at the same scale lining
 //! up (so the floors of side-by-side elevations meet), and align commands.
 
-use drift_core::{DVec2, PlacedView, Sheet};
+use drift_core::{Bounds, DVec2, PlacedView, Sheet};
+use drift_edit::distribute::{Axis, Spacing};
+
+use crate::commands::Even;
 
 use super::sheets_ui::{ViewGrip, dragged_view};
 
@@ -153,6 +156,56 @@ pub(crate) fn snap_drag(
     (paper, guides)
 }
 
+/// How far a box at `mine` goes to line up with one at `theirs`: an edge or the middle, on
+/// one axis. `None` for lining drawings up, which boxes alone can't say.
+fn box_shift(theirs: Bounds, mine: Bounds, how: AlignTo) -> Option<DVec2> {
+    Some(match how {
+        AlignTo::Left => DVec2::new(theirs.min.x - mine.min.x, 0.0),
+        AlignTo::Centre => DVec2::new(theirs.center().x - mine.center().x, 0.0),
+        AlignTo::Right => DVec2::new(theirs.max.x - mine.max.x, 0.0),
+        AlignTo::Top => DVec2::new(0.0, theirs.max.y - mine.max.y),
+        AlignTo::Middle => DVec2::new(0.0, theirs.center().y - mine.center().y),
+        AlignTo::Bottom => DVec2::new(0.0, theirs.min.y - mine.min.y),
+        AlignTo::DrawingsAcross | AlignTo::DrawingsDown => return None,
+    })
+}
+
+/// How far each of `boxes` (on the paper) goes to line up with the one at `anchor`, which
+/// stays: edges or middles, as [`AlignTo::FRAMES`] has them. (Lining drawings up is between
+/// two views: nothing moves for it here.)
+pub(crate) fn align_boxes(boxes: &[Bounds], anchor: usize, how: AlignTo) -> Vec<DVec2> {
+    let Some(theirs) = boxes.get(anchor) else {
+        return vec![DVec2::ZERO; boxes.len()];
+    };
+    boxes
+        .iter()
+        .enumerate()
+        .map(|(i, mine)| {
+            if i == anchor {
+                DVec2::ZERO
+            } else {
+                box_shift(*theirs, *mine, how).unwrap_or(DVec2::ZERO)
+            }
+        })
+        .collect()
+}
+
+/// How far each of `boxes` (on the paper) goes to be spaced evenly along `axis`, the two
+/// outermost staying: by their middles, or with equal gaps between them, as the model's
+/// Distribute has it. All zero if they are even already; why not, if equal gaps would make
+/// them pass each other.
+pub(crate) fn distribute_boxes(
+    boxes: &[Bounds],
+    axis: Axis,
+    even: Even,
+) -> Result<Vec<DVec2>, String> {
+    let spacing = match even {
+        Even::Centers => Spacing::Centers,
+        Even::Gaps => Spacing::Gaps,
+    };
+    drift_edit::distribute::spaced_boxes(boxes, axis, spacing)
+}
+
 /// Align view `index` of `views` with view `other`: its frame moves, and its drawing with it.
 /// False if it can't (drawings at different scales).
 pub(crate) fn align_view(
@@ -165,15 +218,9 @@ pub(crate) fn align_view(
         return false;
     }
     let (target, view) = (&views[other], &views[index]);
-    let (theirs, mine) = (target.frame.bounds(), view.frame.bounds());
-    let shift = match how {
-        AlignTo::Left => DVec2::new(theirs.min.x - mine.min.x, 0.0),
-        AlignTo::Centre => DVec2::new(theirs.center().x - mine.center().x, 0.0),
-        AlignTo::Right => DVec2::new(theirs.max.x - mine.max.x, 0.0),
-        AlignTo::Top => DVec2::new(0.0, theirs.max.y - mine.max.y),
-        AlignTo::Middle => DVec2::new(0.0, theirs.center().y - mine.center().y),
-        AlignTo::Bottom => DVec2::new(0.0, theirs.min.y - mine.min.y),
-        AlignTo::DrawingsAcross | AlignTo::DrawingsDown => {
+    let shift = match box_shift(target.frame.bounds(), view.frame.bounds(), how) {
+        Some(shift) => shift,
+        None => {
             if !same_scale(view, target) {
                 return false;
             }
@@ -279,5 +326,77 @@ mod tests {
             !align_view(&mut views, 0, 0, AlignTo::Left),
             "not with itself"
         );
+    }
+
+    fn boxed(min: DVec2, max: DVec2) -> Bounds {
+        Bounds { min, max }
+    }
+
+    #[test]
+    fn align_boxes_puts_left_edges_on_the_anchors() {
+        let boxes = [
+            boxed(v(40.0, 100.0), v(90.0, 140.0)),
+            boxed(v(20.0, 30.0), v(120.0, 80.0)),
+            boxed(v(75.0, 200.0), v(80.0, 204.0)),
+        ];
+        let by = align_boxes(&boxes, 1, AlignTo::Left);
+        assert_eq!(by, vec![v(-20.0, 0.0), v(0.0, 0.0), v(-55.0, 0.0)]);
+        for (b, d) in boxes.iter().zip(&by) {
+            assert_eq!(b.min.x + d.x, 20.0);
+        }
+        // Each of the others, by its own edge or middle; never across the other axis.
+        let by = align_boxes(&boxes, 0, AlignTo::Right);
+        assert_eq!(by, vec![v(0.0, 0.0), v(-30.0, 0.0), v(10.0, 0.0)]);
+        let by = align_boxes(&boxes, 0, AlignTo::Centre);
+        assert_eq!(by, vec![v(0.0, 0.0), v(-5.0, 0.0), v(-12.5, 0.0)]);
+        let by = align_boxes(&boxes, 2, AlignTo::Top);
+        assert_eq!(by, vec![v(0.0, 64.0), v(0.0, 124.0), v(0.0, 0.0)]);
+        let by = align_boxes(&boxes, 2, AlignTo::Middle);
+        assert_eq!(by, vec![v(0.0, 82.0), v(0.0, 147.0), v(0.0, 0.0)]);
+        let by = align_boxes(&boxes, 2, AlignTo::Bottom);
+        assert_eq!(by, vec![v(0.0, 100.0), v(0.0, 170.0), v(0.0, 0.0)]);
+        // Drawings line up between two views, not between boxes; no anchor, nothing moves.
+        let still = vec![DVec2::ZERO; 3];
+        assert_eq!(align_boxes(&boxes, 0, AlignTo::DrawingsAcross), still);
+        assert_eq!(align_boxes(&boxes, 7, AlignTo::Left), still);
+    }
+
+    #[test]
+    fn distribute_boxes_evens_the_gaps() {
+        // Widths 20, 40 and 10 between x = 0 and x = 130: 60 of room, so gaps of 30.
+        let boxes = [
+            boxed(v(0.0, 0.0), v(20.0, 10.0)),
+            boxed(v(120.0, 50.0), v(130.0, 60.0)),
+            boxed(v(25.0, 20.0), v(65.0, 30.0)),
+        ];
+        let by = distribute_boxes(&boxes, Axis::Horizontal, Even::Gaps).expect("room");
+        assert_eq!(by, vec![v(0.0, 0.0), v(0.0, 0.0), v(25.0, 0.0)]);
+        // By their middles: 10, 125 and 45, so the one between goes to 67.5.
+        let by = distribute_boxes(&boxes, Axis::Horizontal, Even::Centers).expect("room");
+        assert_eq!(by, vec![v(0.0, 0.0), v(0.0, 0.0), v(22.5, 0.0)]);
+        // Down the page: heights 10 each from y = 60 down to y = 0, gaps of 15.
+        let by = distribute_boxes(&boxes, Axis::Vertical, Even::Gaps).expect("room");
+        assert_eq!(by, vec![v(0.0, 0.0), v(0.0, 0.0), v(0.0, 5.0)]);
+        // Even already: nothing moves. Too few to have a gap between: nothing moves.
+        let placed: Vec<Bounds> = boxes
+            .iter()
+            .zip(&by)
+            .map(|(b, d)| boxed(b.min + *d, b.max + *d))
+            .collect();
+        let still = Ok(vec![DVec2::ZERO; 3]);
+        assert_eq!(distribute_boxes(&placed, Axis::Vertical, Even::Gaps), still);
+        assert_eq!(
+            distribute_boxes(&boxes[..2], Axis::Horizontal, Even::Gaps),
+            Ok(vec![DVec2::ZERO; 2])
+        );
+        // A wide one between two narrow ones that it reaches past: with equal gaps it would
+        // pass them, and the reason is the model's Distribute's own.
+        let crossing = [
+            boxed(v(0.0, 0.0), v(10.0, 10.0)),
+            boxed(v(-40.0, 0.0), v(60.0, 10.0)),
+            boxed(v(20.0, 0.0), v(30.0, 10.0)),
+        ];
+        let why = distribute_boxes(&crossing, Axis::Horizontal, Even::Gaps).expect_err("passes");
+        assert!(why.contains("would pass each other"), "{why}");
     }
 }

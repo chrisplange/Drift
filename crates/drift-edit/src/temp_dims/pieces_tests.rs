@@ -465,6 +465,14 @@ fn along_wall_takes_more_walls_by_shift_click_and_those_picked_first() {
     use_tool(&mut ed, &mut *tool, below.raw);
     assert_eq!(row(&ed).len(), 9);
     ed.undo();
+    // A click on another wall than those found picked takes it in their place.
+    click(&mut ed, v(300.0, 20.0));
+    let mut tool = ToolKind::Dimension.create();
+    use_tool(&mut ed, &mut *tool, v(2500.0, 0.0));
+    assert_eq!(ed.highlight, [curves[1]].into());
+    use_tool(&mut ed, &mut *tool, below.raw);
+    assert_eq!(row(&ed), [1000.0, 900.0, 1100.0, 3000.0]);
+    ed.undo();
 
     // With no row ticked nothing is placed, and the walls stay taken.
     ed.prefs.dim_wall_rows = WallRows {

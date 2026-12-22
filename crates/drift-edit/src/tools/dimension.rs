@@ -96,6 +96,9 @@ pub struct DimensionTool {
     /// Wall mode: the wall segments taken, in the order taken, whose rows the next click
     /// beside them places along the first.
     pub(super) wall: Vec<(drift_core::WallId, u16)>,
+    /// They are the walls that were picked when the tool came to Wall mode, none clicked
+    /// with it yet: a click on another wall takes that one in their place.
+    found: bool,
     /// Whether the tool was last used in Wall mode.
     walls: bool,
 }
@@ -682,6 +685,7 @@ impl DimensionTool {
         self.run = None;
         self.second = None;
         self.wall.clear();
+        self.found = false;
         ed.highlight.clear();
         ed.selected_midpoints.clear();
     }
@@ -714,6 +718,7 @@ impl DimensionTool {
             }
         }
         segs.retain(|(wall, seg)| ed.is_straight_seg(*wall, *seg));
+        self.found = !segs.is_empty();
         self.wall = segs;
         self.show_walls(ed);
     }
@@ -733,6 +738,10 @@ impl DimensionTool {
     /// that side, in one undo step, and leaves them picked.
     fn click_wall(&mut self, ed: &mut Editor, p: &Pointer, mods: Modifiers) {
         let on = ed.wall_seg_at(p.raw, p.tolerance);
+        // (A plain click on another wall than those found picked is on the wall wanted.)
+        if self.found && !mods.shift && on.is_some_and(|at| !self.wall.contains(&at)) {
+            self.wall.clear();
+        }
         if self.wall.is_empty() || (mods.shift && on.is_some()) {
             if self.wall.is_empty() {
                 self.reset(ed);
@@ -741,6 +750,7 @@ impl DimensionTool {
                 ed.out.notice = Some("Dimension: click a straight wall".into());
                 return;
             };
+            self.found = false;
             match self.wall.iter().position(|s| *s == at) {
                 Some(k) => {
                     self.wall.remove(k);

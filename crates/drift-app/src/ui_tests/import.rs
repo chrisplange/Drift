@@ -506,7 +506,7 @@ pub(super) const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" vi
 #[test]
 fn an_svg_chosen_for_the_logo_becomes_the_logo_not_an_import() {
     let Some(mut h) = harness() else { return };
-    // A sheet's Logo → Choose SVG… (#151).
+    // Drawing settings → Project → Logo → Choose SVG… (#151).
     h.state_mut().pick_file(crate::app::document::Picking::Logo);
     let path = temp_file("logo", "logo.svg", LOGO_SVG.as_bytes());
     h.state().files.open_path(&path);

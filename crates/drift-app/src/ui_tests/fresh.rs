@@ -536,6 +536,8 @@ const SCENES: &[Scene] = &[
         open_example(h);
         h.state_mut().new_sheet_shown();
         whole_view(h);
+        h.state_mut().show_sheet_setup = true;
+        h.run();
         h.get_by_label("Add revision").click();
         h.event(Event::PointerGone);
         h.run();
@@ -544,7 +546,6 @@ const SCENES: &[Scene] = &[
         open_example(h);
         h.state_mut().new_sheet_shown();
         whole_view(h);
-        h.get_by_label("Add revision").click();
         narrow_dock(h);
     }),
 ];

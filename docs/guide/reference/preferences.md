@@ -151,7 +151,7 @@ Also in the menus:
 drawing rather than as a preference:
 
 - **Project:** the **Name**, **Number**, **Client**, **Address** and **Company** every
-  sheet's title block shares, and the **Title block fields** (**Mechanical** or
+  sheet's title block shares, its **Logo**, and the **Title block fields** (**Mechanical** or
   **Architectural**). See [The project](../tutorials/10-sheets-and-output.md#the-project).
 - **Units:** **Metric** or **Imperial**, the **Format**, **Decimals** or the fraction to
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).

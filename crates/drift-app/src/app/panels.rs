@@ -993,6 +993,7 @@ impl DriftApp {
                     Some(C::SaveAs),
                     None,
                     Some(C::DrawingSettings),
+                    Some(C::SheetSetup),
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
@@ -2181,7 +2182,7 @@ impl DriftApp {
             )
             .clicked()
         {
-            self.show_drawing_settings = true;
+            self.open_drawing_settings(ui.ctx());
         }
         theme::bar_divider(ui);
     }

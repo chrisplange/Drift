@@ -710,7 +710,7 @@ impl DriftApp {
             self.drawing.editor.commit("Annotation style");
         }
         if open_settings {
-            self.show_drawing_settings = true;
+            self.open_drawing_settings(ui.ctx());
         }
     }
 }

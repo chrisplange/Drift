@@ -2074,8 +2074,8 @@ fn a_drags_step_limit_counts_how_far_a_circle_reaches() {
         doc.add_point(at + v(-0.5, 0.0) * scale);
         let sys = System::build(&doc, &[], None);
         let values: Vec<f64> = sys.groups.iter().map(|g| g.value).collect();
-        let points = drawing_across(&sys, &values, false);
-        let reach = drawing_across(&sys, &values, true);
+        let points = drawing_across(&sys, &values, false, &[]);
+        let reach = drawing_across(&sys, &values, true, &[]);
         assert!(
             (points - 0.5 * scale).abs() <= 1e-9 * scale,
             "{scale}× about {at}: {points}"
@@ -2261,6 +2261,93 @@ fn merged_equal_members_start_from_their_value() {
     let mean = |c: [f64; 3]| c.iter().sum::<f64>() / 3.0;
     assert_eq!(x.to_bits(), mean(places.map(|q| q.x)).to_bits());
     assert_eq!(y.to_bits(), mean(places.map(|q| q.y)).to_bits());
+}
+
+/// A solve of one part of a drawing, given the points of the rest ([`SolveOptions::rest`]),
+/// is the solve of the whole drawing to the bit while the rest is at rest (#351): its steps
+/// are bounded by the same size, summed in the same order (the two parts' points are made
+/// in turn, so their ids alternate), and only its own part is built.
+#[test]
+fn a_part_solved_with_the_rest_given_is_the_whole_drawings_solve() {
+    let mut doc = Document::new();
+    doc.begin();
+    // A skewed quadrilateral to be made a rectangle, and loose lines far off, one of them
+    // ending at three points held together.
+    let corners = [v(0.0, 0.0), v(31.0, 1.5), v(29.0, 22.0), v(-1.0, 19.0)];
+    let mut p = Vec::new();
+    let mut loose = Vec::new();
+    for (k, c) in corners.into_iter().enumerate() {
+        p.push(doc.add_point(c));
+        loose.push(doc.add_point(v(5_000.3 + 7.7 * k as f64, -2_000.1 + 3.1 * k as f64)));
+        loose.push(doc.add_point(v(-10.842000000000002, 15.353999999999996)));
+    }
+    let p: [EntityId; 4] = p.try_into().unwrap();
+    let l = [0, 1, 2, 3].map(|i| doc.add_line(p[i], p[(i + 1) % 4]).unwrap());
+    for pair in loose.chunks(2) {
+        doc.add_line(pair[0], pair[1]).unwrap();
+    }
+    let part = connected(&doc, l);
+    for k in [1, 3, 5] {
+        doc.add_constraint(Constraint::Coincident {
+            a: loose[k],
+            b: loose[k + 2],
+        })
+        .unwrap();
+    }
+    constrain_rectangle(&mut doc, p, l, v(0.0, 0.0));
+    assert!(loose.iter().all(|q| !part.contains(q)));
+    let rest: Vec<(EntityId, DVec2)> = doc
+        .iter()
+        .filter(|(id, _)| !part.contains(id))
+        .filter_map(|(id, e)| match e.kind {
+            EntityKind::Point(q) => Some((id, q)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rest.len(), loose.len());
+    // The size the steps are bounded by.
+    let whole = System::build(&doc, &[], None);
+    let values = |sys: &System| sys.groups.iter().map(|g| g.value).collect::<Vec<f64>>();
+    let own = System::build_in(
+        &doc,
+        &[],
+        &[],
+        Some(&part),
+        &HashMap::new(),
+        None,
+        None,
+        None,
+    );
+    assert!(own.params.len() < whole.params.len());
+    assert_eq!(
+        drawing_across(&whole, &values(&whole), false, &[]).to_bits(),
+        drawing_across(&own, &values(&own), false, &rest).to_bits()
+    );
+    assert_ne!(
+        drawing_across(&whole, &values(&whole), false, &[]).to_bits(),
+        drawing_across(&own, &values(&own), false, &[]).to_bits()
+    );
+    // And the solves.
+    let places = |doc: &Document| -> Vec<(u64, u64)> {
+        doc.iter()
+            .filter_map(|(id, e)| e.kind.is_point().then(|| doc.point(id).unwrap()))
+            .map(|q| (q.x.to_bits(), q.y.to_bits()))
+            .collect()
+    };
+    let before = places(&doc);
+    let mut alone = doc.clone();
+    assert!(solved(&mut doc).converged);
+    let report = solve(
+        &mut alone,
+        &SolveOptions {
+            scope: Some(std::rc::Rc::new(part)),
+            rest: Some(std::rc::Rc::new(rest)),
+            ..Default::default()
+        },
+    );
+    assert!(report.converged && report.iterations > 0);
+    assert_ne!(places(&doc), before);
+    assert_eq!(places(&doc), places(&alone));
 }
 
 /// The frame is exact: values a kilometre out translated into a component's frame and back,

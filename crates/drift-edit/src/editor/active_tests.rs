@@ -379,6 +379,58 @@ fn a_relation_the_even_split_cannot_finish_may_be_added_keeping_the_active_one()
     assert!((at(&ed, far).y - line[1].y).abs() < 1e-9, "on b's line");
 }
 
+/// The try that keeps the active element is solved over the part the relations reach alone,
+/// the rest of the drawing giving only its size (#351), and comes out to the bit as the try
+/// over the whole drawing does: each try here is taken both ways and compared, where the
+/// active element is kept and where it can't be. (The rest: loose lines far off, and three
+/// points held together at coordinates whose mean would round, #352.)
+#[test]
+fn a_keeping_try_is_solved_over_its_part_alone() {
+    use super::constraints::{CHECK_TRIES, TRIES_OVER_A_PART};
+    CHECK_TRIES.with(|c| c.set(true));
+    for (label, stays) in [("Perpendicular", true), ("Parallel", false)] {
+        let (mut ed, a, b) = two_lines();
+        ed.doc.begin();
+        let p = ed.doc.add_point(v(30.0, -5.0));
+        let q = ed.doc.add_point(v(15.0, 18.0));
+        ed.doc.add_line(b[1], p).unwrap();
+        ed.doc.add_line(b[2], q).unwrap();
+        for k in 0..6 {
+            let k = k as f64;
+            line(
+                &mut ed,
+                v(900.0 + 13.0 * k, -400.0),
+                v(950.0, -380.0 + 7.0 * k),
+            );
+        }
+        let merged = [0; 3].map(|_| {
+            ed.doc
+                .add_point(v(-10.842000000000002, 615.353999999999996))
+        });
+        ed.commit("The rest");
+        relate(&mut ed, &merged, false, "Coincident").unwrap();
+        if !stays {
+            ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: a[0] }])
+                .unwrap();
+        }
+        let rest: Vec<(EntityId, DVec2)> = points(&ed)
+            .into_iter()
+            .filter(|(id, _)| ![a[1], a[2], b[1], b[2], p, q].contains(id))
+            .collect();
+        let tries = TRIES_OVER_A_PART.with(|n| n.get());
+        relate(&mut ed, &[a[0], b[0]], true, label).unwrap();
+        assert_eq!(ed.relation_kept.map(|k| k.0), Some(stays), "{label}");
+        // (Twice each: the comparison takes the try again over the whole drawing, which
+        // isn't counted. Where the active line can't stay, the relation is solved as
+        // before, and that keeping try is over the part too.)
+        assert!(TRIES_OVER_A_PART.with(|n| n.get()) > tries, "{label}");
+        for (id, was) in rest {
+            assert_eq!(at(&ed, id), was, "{label}: the rest stays");
+        }
+    }
+    CHECK_TRIES.with(|c| c.set(false));
+}
+
 /// A chain of `bars` bars held at their lengths from a fixed end, zigzagging: (editor, its
 /// lines).
 fn held_chain(bars: usize) -> (Editor, Vec<EntityId>) {

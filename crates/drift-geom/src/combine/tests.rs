@@ -552,6 +552,244 @@ fn many_sides() {
     assert!((add - cut - both - back).abs() < 1e-6 * add);
 }
 
+/// The area an ellipse round the origin (`a` along x, `b` along y) shares with a circle centred
+/// on its x axis, in strips along x.
+fn shared_area(a: f64, b: f64, x: f64, r: f64) -> f64 {
+    const STRIPS: usize = 40_000;
+    let h = b.min(r);
+    (0..STRIPS)
+        .map(|k| {
+            let y = h * (2.0 * (k as f64 + 0.5) / STRIPS as f64 - 1.0);
+            let (e, c) = (a * (1.0 - y * y / (b * b)).sqrt(), (r * r - y * y).sqrt());
+            (e.min(x + c) - (-e).max(x - c)).max(0.0) * 2.0 * h / STRIPS as f64
+        })
+        .sum()
+}
+
+/// A circle inside an ellipse's tip, touching it, about as curved as the tip is: they stay so
+/// close there that the search for crossings says nothing, or says a touch many times over.
+#[test]
+fn a_circle_in_the_tip_of_an_ellipse() {
+    for (a, b) in [(20.0, 10.0), (30.0, 12.0), (8.0, 7.0), (200.0, 60.0)] {
+        for ratio in [0.8, 0.95, 0.99, 1.0, 1.01, 1.05, 1.2, 1.5] {
+            let r = b * b / a * ratio;
+            let common = shared_area(a, b, a - r, r);
+            let (whole, disc) = (PI * a * b, PI * r * r);
+            for (tip, turn) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 0.4), (-1.0, 2.0)] {
+                let x = DVec2::from_angle(turn);
+                let c = x * (tip * (a - r));
+                let e = ellipse(v(0.0, 0.0), x * a, b);
+                let shapes = [e.clone(), circle(c.x, c.y, r)];
+                let swapped = [shapes[1].clone(), e];
+                for (shapes, op, want) in [
+                    (&shapes, Op::Add, whole + disc - common),
+                    (&shapes, Op::Subtract, whole - common),
+                    (&shapes, Op::Intersect, common),
+                    (&shapes, Op::Divide, whole + disc - common),
+                    (&swapped, Op::Subtract, disc - common),
+                ] {
+                    let at = format!("{op:?} {a} x {b}, {ratio} at {tip}, turned {turn}");
+                    let c = combine(shapes, op);
+                    if let Ok(c) = &c {
+                        check(c);
+                    } else {
+                        assert_eq!(c, Err(Refusal::Empty), "{at}");
+                    }
+                    let got = total(&c);
+                    assert!((got - want).abs() < 1e-5 * whole, "{at}: {got}, not {want}");
+                }
+            }
+        }
+    }
+}
+
+/// The length of the shortest piece.
+fn shortest(c: &Combined) -> f64 {
+    c.areas
+        .iter()
+        .flat_map(|a| std::iter::once(&a.outer).chain(&a.holes))
+        .flat_map(|r| &r.pieces)
+        .map(|p| p.shape.length())
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_touch_is_one_place() {
+    for (at, size) in [
+        (v(0.0, 0.0), 1.0),
+        (v(0.0, 0.0), 1e-3),
+        (v(3.0e5, -2.0e5), 1.0),
+    ] {
+        for turn in [0.0, 0.3, 1.0, 2.5] {
+            let x = DVec2::from_angle(turn) * size;
+            let c = at - x * 10.0;
+            let shapes = [
+                ellipse(at, x * 20.0, 10.0 * size),
+                circle(c.x, c.y, 10.0 * size),
+            ];
+            for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
+                let short = shortest(&done(&shapes, op));
+                assert!(
+                    short > 0.1 * size,
+                    "{op:?} at {at}, size {size}, turned {turn}: {short}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the circle and a Bézier's joint touch, the touch is the joint.
+#[test]
+fn a_touch_beside_a_joint_is_the_joint() {
+    let turn = DVec2::from_angle(0.7);
+    let round = |s: &Shape| match *s {
+        Shape::Bezier { p } => Shape::Bezier {
+            p: p.map(|q| turn.rotate(q)),
+        },
+        other => other,
+    };
+    for k in [0.45, 0.55, 0.6] {
+        let pen: Vec<Shape> = blob(v(0.0, 0.0), 15.0, [k; 4]).iter().map(round).collect();
+        let c = turn * 10.0;
+        let shapes = [pen, circle(c.x, c.y, 5.0)];
+        for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
+            let short = shortest(&done(&shapes, op));
+            assert!(short > 0.1, "{op:?} {k}: {short}");
+        }
+    }
+}
+
+/// Two crossings close together, but with something between them, stay two.
+#[test]
+fn crossings_close_together_stay_two() {
+    for (at, size) in [
+        (v(0.0, 0.0), 1.0),
+        (v(0.0, 0.0), 1e-3),
+        (v(2.0e4, 7.0e4), 1.0),
+    ] {
+        // A box over the very tip of an ellipse, this deep.
+        for deep in [1e-2, 1e-3, 3e-4] {
+            let shapes = [
+                ellipse(at, v(20.0, 0.0) * size, 10.0 * size),
+                rect(
+                    at.x + (20.0 - deep) * size,
+                    at.y - 5.0 * size,
+                    5.0 * size,
+                    10.0 * size,
+                ),
+            ];
+            let c = done(&shapes, Op::Subtract);
+            assert_eq!(kinds(&c), [1, 0, 0, 1, 0], "{deep} at {at}, size {size}");
+            let across = 2.0 * 10.0 * (1.0 - (1.0 - deep / 20.0f64).powi(2)).sqrt() * size;
+            let cut = shortest(&c);
+            assert!((cut - across).abs() < 1e-2 * across, "{cut}, not {across}");
+        }
+    }
+}
+
+/// Sides a file's six decimals put a hair apart are one: no strip as thin as that is left.
+#[test]
+fn sides_rounded_apart_are_one() {
+    let notch = |d: f64| {
+        let shapes = [
+            rect(0.0, 0.0, 100.0, 100.0),
+            rect(50.0, 50.0, 100.0, 50.0 - d),
+        ];
+        [Op::Add, Op::Subtract, Op::Intersect, Op::Divide].map(|op| done(&shapes, op))
+    };
+    for d in [0.0, 1e-8, 1e-7, 1e-6, -1e-6, 1.4e-6] {
+        let [add, cut, both, parts] = notch(d);
+        assert_eq!(kinds(&cut), [6, 0, 0, 0, 0], "{d}");
+        assert_eq!(kinds(&both), [4, 0, 0, 0, 0], "{d}");
+        assert_eq!(parts.areas.len(), 3, "{d}");
+        assert!(shortest(&add) > 1.0, "{d}");
+        assert!((total(&Ok(cut)) - 7500.0).abs() < 1e-3);
+    }
+    // One wider than that was drawn.
+    for d in [1e-5, 1e-3] {
+        let [_, cut, ..] = notch(d);
+        assert_eq!(kinds(&cut), [8, 0, 0, 0, 0], "{d}");
+        assert!((shortest(&cut) - d).abs() < 1e-8, "{d}");
+    }
+    // So was one as thin in a drawing as small.
+    let small = [rect(0.0, 0.0, 0.1, 0.1), rect(0.05, 0.05, 0.1, 0.05 - 1e-6)];
+    let cut = done(&small, Op::Subtract);
+    assert_eq!(kinds(&cut), [8, 0, 0, 0, 0]);
+    assert!((shortest(&cut) - 1e-6).abs() < 1e-9);
+}
+
+/// Small shapes a hair apart along a row: the hairs don't add up to ends that don't meet.
+#[test]
+fn a_row_of_small_shapes_rounded_apart_still_closes() {
+    let shapes = [
+        rect(10.000_001, 0.0, 5.0, 5.0),
+        rect(-9.117e-7, 4.108e-7, 10.0, 5.0),
+        ellipse(v(0.0, 0.0), v(2.0, 0.0), 2.0),
+    ];
+    let add = done(&shapes, Op::Add);
+    assert!((total(&Ok(add)) - 75.0 - 3.0 * PI).abs() < 1e-4);
+    for op in [Op::Subtract, Op::Intersect, Op::Divide] {
+        if let Ok(c) = combine(&shapes, op) {
+            check(&c);
+        }
+    }
+}
+
+/// Turned, every corner is rounded its own way; arcs stay the circle they were.
+#[test]
+fn turned_sides_rounded_apart_are_one() {
+    let written = |p: DVec2| (p * 1e6).round() / 1e6;
+    for turn in 1..40 {
+        let x = DVec2::from_angle(f64::from(turn) * 0.16);
+        let turned = |p: &[(f64, f64)]| -> Vec<Shape> {
+            let p: Vec<DVec2> = p.iter().map(|p| written(x.rotate(v(p.0, p.1)))).collect();
+            polygon(&p)
+        };
+        let a = turned(&[(0.0, 0.0), (90.0, 0.0), (90.0, 60.0), (0.0, 60.0)]);
+        let b = turned(&[(30.0, 20.0), (120.0, 20.0), (120.0, 60.0), (30.0, 60.0)]);
+        let cut = done(&[a.clone(), b.clone()], Op::Subtract);
+        assert_eq!(kinds(&cut), [6, 0, 0, 0, 0], "turned {turn}");
+        assert_eq!(
+            kinds(&done(&[a.clone(), b], Op::Intersect)),
+            [4, 0, 0, 0, 0]
+        );
+        let c = written(x.rotate(v(45.0, 60.0)));
+        let bite = done(&[a, circle(c.x, c.y, 20.0)], Op::Subtract);
+        assert_eq!(kinds(&bite), [5, 1, 0, 0, 0], "turned {turn}");
+        for p in &bite.areas[0].outer.pieces {
+            if let Shape::Arc { center, radius, .. } = p.shape {
+                assert_eq!((center, radius), (c, 20.0));
+            }
+        }
+    }
+}
+
+/// Dividing goes over the edges once, however many parts there are: each edge is handed to
+/// the part on either side of it and to no other.
+#[test]
+fn dividing_a_grid() {
+    let shapes: Vec<Vec<Shape>> = (0..144)
+        .map(|k| {
+            rect(
+                f64::from(k % 12) * 10.0,
+                f64::from(k / 12) * 10.0,
+                13.0,
+                13.0,
+            )
+        })
+        .collect();
+    let input = Input::new(&shapes).unwrap();
+    let plan = input.plan(input.snap).unwrap();
+    let parts = plan.parts();
+    // Each square's own part, where two overlap, and where four do.
+    assert_eq!(parts.len(), 144 + 2 * 12 * 11 + 11 * 11);
+    let handed: usize = parts.iter().map(Vec::len).sum();
+    assert!(handed <= 2 * plan.edges.len());
+    let divided = done(&shapes, Op::Divide);
+    assert_eq!(divided.areas.len(), parts.len());
+    assert!(close(total(&Ok(divided)), 123.0 * 123.0));
+}
+
 /// A shape: on a coarse grid, so sides and corners often fall together, or anywhere.
 fn any_shape() -> impl Strategy<Value = Vec<Shape>> {
     let on_grid = (-4i32..5, -4i32..5, 1i32..6, 1i32..6);

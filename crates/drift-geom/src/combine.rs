@@ -20,7 +20,7 @@ use drift_core::{Bounds, DVec2, Shape, tolerance};
 
 use crate::intersect::intersect;
 use crate::regions::{RegionTolerance, lines_along};
-use crate::{distance, param_of, same_shape};
+use crate::{param_of, same_shape};
 
 /// What to make of the shapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +93,31 @@ pub struct Combined {
     pub areas: Vec<Area>,
 }
 
+impl Combined {
+    /// Whether every piece ends where it says, as near as outlines that a solve left are
+    /// taken to meet (the last of [`SNAPS`]).
+    fn meets(&self) -> bool {
+        let size = self
+            .points
+            .iter()
+            .fold(0.0f64, |m, p| m.max(p.abs().max_element()));
+        let near = tolerance::same(size) * SNAPS[2];
+        self.areas
+            .iter()
+            .flat_map(|a| std::iter::once(&a.outer).chain(&a.holes))
+            .flat_map(|r| &r.pieces)
+            .all(|p| {
+                let [from, to] = [p.from, p.to].map(|v| self.points[v]);
+                if p.shape.is_closed() {
+                    return distance(&p.shape, from) <= near;
+                }
+                let [a, b] = [0.0, end_of(&p.shape)].map(|t| p.shape.point_at(t));
+                let (a, b) = if p.reversed { (b, a) } else { (a, b) };
+                a.distance(from) <= near && b.distance(to) <= near
+            })
+    }
+}
+
 /// How much wider than the regions' snap outlines are taken as one, tried in turn, when they
 /// don't come out closed: ends a solve left as close as it comes. The last is no more than a
 /// trim allows at a curve's own end.
@@ -106,6 +131,20 @@ const NUMERIC_END: f64 = 10.0;
 /// relative to the coordinates' size: a crossing found there is the joint.
 const AT_JOINT: f64 = 1e-7;
 
+/// Sides of different shapes this close (mm) were meant to lie together: a file's coordinates,
+/// written to six decimals, put one drawn on another up to a diagonal step of the last off it.
+const ROUNDED: f64 = 2e-6;
+
+/// And no more than this share of the smallest shape's size, so that nothing drawn small is
+/// taken for rounding.
+const ROUNDED_SHARE: f64 = tolerance::NEAR;
+
+/// Where along an edge its sides are told, in turn, until one is [`CLEAR`] of the others.
+const PLACES: [f64; 7] = [0.5, 0.3, 0.7, 0.15, 0.85, 0.4, 0.6];
+
+/// How far from the nearest other edge, in snaps, the sides at a place can't be mistaken.
+const CLEAR: f64 = 100.0;
+
 /// Parameters this close (along a curve, or round one) are one.
 const SAME_PARAM: f64 = 1e-9;
 
@@ -113,6 +152,14 @@ const SAME_PARAM: f64 = 1e-9;
 pub fn combine(shapes: &[Vec<Shape>], op: Op) -> Result<Combined, Refusal> {
     let input = Input::new(shapes)?;
     let mut why = None;
+    if let Some(snap) = input.rounded_apart(shapes) {
+        match input.combine(op, snap) {
+            Ok(c) if c.meets() => return Ok(c),
+            Err(e @ (Refusal::Apart | Refusal::Empty)) => return Err(e),
+            // (As drawn, then.)
+            _ => {}
+        }
+    }
     for wider in SNAPS {
         match input.combine(op, input.snap * wider) {
             Err(e @ (Refusal::Open(_) | Refusal::Unclear)) => {
@@ -260,6 +307,242 @@ pub fn param_at(shape: &Shape, p: DVec2) -> f64 {
     t
 }
 
+/// How far `p` is off a curve, by the side it is on (positive to the left). None past an open
+/// curve's end, where there is no side.
+fn off(shape: &Shape, p: DVec2) -> Option<f64> {
+    let (end, t) = (end_of(shape), param_beside(shape, p));
+    let at = shape.point_at(t);
+    let far = p.distance(at);
+    if !shape.is_closed() && (t <= SAME_PARAM * end || t >= end * (1.0 - SAME_PARAM)) {
+        return (far <= tolerance::NONE).then_some(0.0);
+    }
+    let h = 1e-6 * end;
+    let left = (shape.point_at(t + h) - shape.point_at(t - h)).perp();
+    Some(if left.dot(p - at) < 0.0 { -far } else { far })
+}
+
+/// The parameter of the point of a curve nearest to `p`, which may be well off it (an
+/// ellipse's [`param_of`] is of a point on it).
+fn param_beside(shape: &Shape, p: DVec2) -> f64 {
+    let Shape::Ellipse {
+        center,
+        major,
+        minor,
+        start,
+        sweep,
+    } = *shape
+    else {
+        return param_of(shape, p);
+    };
+    // (A whole one is searched from the side away from `p`: the search doesn't look past
+    // where it starts.)
+    let from = if shape.is_closed() {
+        drift_core::shape::ellipse_angle(center, major, minor, p) - PI
+    } else {
+        start
+    };
+    let t = crate::nearest_on_ellipse(center, major, minor, from, sweep.min(TAU), p).1 - start;
+    if shape.is_closed() {
+        t.rem_euclid(TAU)
+    } else {
+        t.clamp(0.0, end_of(shape))
+    }
+}
+
+/// How far `p` is from a curve.
+fn distance(shape: &Shape, p: DVec2) -> f64 {
+    match shape {
+        Shape::Ellipse { .. } => shape.point_at(param_beside(shape, p)).distance(p),
+        _ => crate::distance(shape, p),
+    }
+}
+
+/// Where curve `a` meets `b`, one of them an ellipse or a Bézier, as a parameter along each,
+/// told by the side of `b` it is on: for two that [`intersect`] says nothing of, because
+/// they are apart or because it found them so close for so long (an ellipse's tip and a
+/// circle that curves the same there) that it took them to run along each other. Stretches
+/// closer than `snap` come as several places ([`one_touch`] makes one of them).
+fn meetings(a: &Shape, b: &Shape, snap: f64) -> Vec<[f64; 2]> {
+    /// The pieces each is taken in, to pass over what is clear of the other, and the places
+    /// looked at along each of those.
+    const PIECES: usize = 16;
+    const EACH: usize = 4;
+    const N: usize = PIECES * EACH;
+    // (All along each other: they share an edge, and cut each other nowhere.)
+    let all_along = |a: &Shape, b: &Shape| {
+        [0.5, 0.25, 0.75, 0.1, 0.9]
+            .iter()
+            .all(|f| distance(b, a.point_at(end_of(a) * f)) <= 2.0 * snap)
+    };
+    if all_along(a, b) || all_along(b, a) {
+        return Vec::new();
+    }
+    let boxes = |s: &Shape| -> Vec<Bounds> {
+        let step = end_of(s) / PIECES as f64;
+        (0..PIECES)
+            .map(|k| part(s, step * k as f64, step * (k + 1) as f64).bounds())
+            .map(|b| Bounds {
+                min: b.min - DVec2::splat(snap),
+                max: b.max + DVec2::splat(snap),
+            })
+            .collect()
+    };
+    let (of_a, of_b) = (boxes(a), boxes(b));
+    let step = end_of(a) / N as f64;
+    let mut gaps: Vec<Option<f64>> = vec![None; N + 1];
+    let gap = |t: f64| off(b, a.point_at(t));
+    let mut looked = [false; N + 1];
+    for (k, box_a) in of_a.iter().enumerate() {
+        if of_b.iter().any(|b| b.intersects(box_a)) {
+            for i in k * EACH..=(k + 1) * EACH {
+                if !std::mem::replace(&mut looked[i], true) {
+                    gaps[i] = gap(step * i as f64);
+                }
+            }
+        }
+    }
+    // Where the side changes between two places, if it does by crossing (and not by another
+    // part of `b` being the nearer).
+    let crossing = |mut lo: f64, mut hi: f64, from: f64| {
+        for _ in 0..60 {
+            let t = (lo + hi) / 2.0;
+            if gap(t)? * from > 0.0 {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        let t = (lo + hi) / 2.0;
+        (gap(t)?.abs() <= snap).then_some(t)
+    };
+    let mut out: Vec<f64> = Vec::new();
+    for i in 0..=N {
+        let Some(g) = gaps[i] else { continue };
+        let t = step * i as f64;
+        if g.abs() <= snap {
+            out.push(t);
+            continue;
+        }
+        if let Some(Some(next)) = gaps.get(i + 1)
+            && next.abs() > snap
+            && g * next < 0.0
+        {
+            out.extend(crossing(t, t + step, g));
+            continue;
+        }
+        // The nearest of its neighbours, and near enough to come to `b` between them: how
+        // near it comes there.
+        let beside = |j: Option<usize>| j.and_then(|j| *gaps.get(j)?);
+        let before = if i == 0 && a.is_closed() {
+            Some(N - 1)
+        } else {
+            i.checked_sub(1)
+        };
+        let nearer = |x: Option<f64>| x.is_some_and(|x| x * g < 0.0 || x.abs() < g.abs());
+        let (mut lo, mut hi) = (t - step, t + step);
+        if !a.is_closed() {
+            (lo, hi) = (lo.max(0.0), hi.min(end_of(a)));
+        }
+        let at = a.point_at(t);
+        let reach = a.point_at(lo).distance(at).max(a.point_at(hi).distance(at));
+        if nearer(beside(before)) || nearer(beside(Some(i + 1))) || g.abs() > 1.5 * reach {
+            continue;
+        }
+        let ends = (lo, hi);
+        let golden = (5f64.sqrt() - 1.0) / 2.0;
+        // (To the other side of `b` counts as nearer still.)
+        let height = |t: f64| gap(t).map_or(f64::INFINITY, |x| x * g.signum());
+        for _ in 0..50 {
+            let (x, y) = (hi - golden * (hi - lo), lo + golden * (hi - lo));
+            if height(x) < height(y) {
+                hi = y;
+            } else {
+                lo = x;
+            }
+        }
+        let low = (lo + hi) / 2.0;
+        let h = height(low);
+        if h.abs() <= snap {
+            out.push(low);
+        } else if h < 0.0 {
+            out.extend(crossing(ends.0, low, g));
+            out.extend(crossing(ends.1, low, g));
+        }
+    }
+    out.into_iter()
+        .map(|t| {
+            let t = if a.is_closed() { t.rem_euclid(TAU) } else { t };
+            [t, param_beside(b, a.point_at(t))]
+        })
+        .collect()
+}
+
+/// Meetings of two curves with those between which the curves stay within `near` made one:
+/// a touch that the search found from either side, or a strip too thin to be told from one.
+/// It is put halfway; or at the curves' own ends, if any of them is one.
+fn one_touch(
+    a: &Shape,
+    b: &Shape,
+    mut hits: Vec<(DVec2, [f64; 2])>,
+    near: f64,
+) -> Vec<(DVec2, [f64; 2])> {
+    if hits.len() < 2 {
+        return hits;
+    }
+    hits.sort_by(|x, y| x.1[0].total_cmp(&y.1[0]));
+    let n = hits.len();
+    // How far on along `a` the next one is.
+    let on = |i: usize| {
+        let far = hits[(i + 1) % n].1[0] - hits[i].1[0];
+        if i + 1 == n { far + TAU } else { far }
+    };
+    let runs_on = |i: usize| {
+        (i + 1 < n || a.is_closed())
+            && [0.5, 0.25, 0.75, 0.125, 0.875]
+                .iter()
+                .all(|f| distance(b, a.point_at(hits[i].1[0] + on(i) * f)) <= near)
+    };
+    let runs: Vec<bool> = (0..n).map(runs_on).collect();
+    if !runs.contains(&true) {
+        return hits;
+    }
+    let at_end = |s: &Shape, t: f64| !s.is_closed() && (t == 0.0 || t == end_of(s));
+    // From after a gap (round a closed curve that has none, from anywhere).
+    let start = runs.iter().position(|r| !r).map_or(0, |i| i + 1);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < n {
+        let first = (start + k) % n;
+        let mut long = 0.0;
+        let mut of = vec![first];
+        while k + of.len() < n && runs[(start + k + of.len() - 1) % n] {
+            long += on((start + k + of.len() - 1) % n);
+            of.push((start + k + of.len()) % n);
+        }
+        k += of.len();
+        let ends = of
+            .iter()
+            .map(|&i| hits[i])
+            .filter(|(_, t)| at_end(a, t[0]) || at_end(b, t[1]));
+        let before = out.len();
+        out.extend(ends);
+        if out.len() > before {
+            continue;
+        }
+        if of.len() == 1 {
+            out.push(hits[first]);
+            continue;
+        }
+        let mut t = hits[first].1[0] + long / 2.0;
+        if a.is_closed() {
+            t = t.rem_euclid(TAU);
+        }
+        let p = a.point_at(t);
+        out.push((p, [t, param_beside(b, p)]));
+    }
+    out
+}
+
 /// A stretch of an input curve along an edge.
 #[derive(Clone, Copy, Debug)]
 struct Along {
@@ -286,6 +569,8 @@ struct Edge {
     /// A circle it lies in, for passing it over quickly.
     middle: DVec2,
     reach: f64,
+    /// Where along it (as a share) it is clear of the others.
+    clear: f64,
 }
 
 impl Edge {
@@ -345,6 +630,86 @@ impl Input {
         })
     }
 
+    /// The snap that takes sides of two shapes as one that a file's rounding put apart, if
+    /// there are any: left as they are, they make a strip as thin as that rounding.
+    fn rounded_apart(&self, shapes: &[Vec<Shape>]) -> Option<f64> {
+        let size = shapes
+            .iter()
+            .map(|s| {
+                let b = s.iter().fold(Bounds::EMPTY, |b, c| b.union(c.bounds()));
+                (b.max - b.min).max_element()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let wide = ROUNDED.min(ROUNDED_SHARE * size);
+        if wide <= self.snap {
+            return None;
+        }
+        // How far off a curve a point is, if within `wide`.
+        let near = |shape: &Shape, p: DVec2| {
+            let b = shape.bounds();
+            let (from, to) = (b.min - DVec2::splat(wide), b.max + DVec2::splat(wide));
+            if p.cmplt(from).any() || p.cmpgt(to).any() {
+                return None;
+            }
+            Some(distance(shape, p)).filter(|far| *far <= wide)
+        };
+        // (An end of one that all but lies on the other.)
+        let end_off = |a: &Shape, b: &Shape| {
+            !a.is_closed()
+                && [0.0, end_of(a)]
+                    .iter()
+                    .any(|t| near(b, a.point_at(*t)).is_some_and(|far| far > self.snap))
+        };
+        let apart = |a: &Shape, b: &Shape| match (a, b) {
+            (Shape::Line { .. }, Shape::Line { .. }) => {
+                lines_along(a, b, wide) && !lines_along(a, b, self.snap)
+            }
+            (
+                Shape::Circle { center, radius } | Shape::Arc { center, radius, .. },
+                Shape::Circle {
+                    center: c,
+                    radius: r,
+                }
+                | Shape::Arc {
+                    center: c,
+                    radius: r,
+                    ..
+                },
+            ) => {
+                let off = center.distance(*c).max((radius - r).abs());
+                off <= wide && off > self.snap
+            }
+            _ if is_free(a) && is_free(b) => {
+                let off = |a: &Shape, b: &Shape| {
+                    let mut most = 0.0f64;
+                    for f in [0.5, 0.25, 0.75] {
+                        match near(b, a.point_at(end_of(a) * f)) {
+                            Some(far) => most = most.max(far),
+                            None => return false,
+                        }
+                    }
+                    most > self.snap
+                };
+                off(a, b) || off(b, a)
+            }
+            _ => false,
+        };
+        let close = |a: &Shape, b: &Shape| apart(a, b) || end_off(a, b) || end_off(b, a);
+        let boxes = crate::BoxIndex::new(self.curves.iter().map(Shape::bounds));
+        let found = self.curves.iter().enumerate().any(|(i, a)| {
+            let b = a.bounds();
+            let near = Bounds {
+                min: b.min - DVec2::splat(wide),
+                max: b.max + DVec2::splat(wide),
+            };
+            boxes
+                .near(&near)
+                .into_iter()
+                .any(|j| j > i && self.of[i].0 != self.of[j].0 && close(a, &self.curves[j]))
+        });
+        found.then_some(wide)
+    }
+
     fn combine(&self, op: Op, snap: f64) -> Result<Combined, Refusal> {
         let plan = self.plan(snap)?;
         let sides = || plan.edges.iter().flat_map(|e| [&e.left, &e.right]);
@@ -361,25 +726,16 @@ impl Input {
         // What is kept: the sides inside these shapes, together or (divided) each on its own.
         let mut areas = Vec::new();
         let mut points = plan.points.clone();
+        let mut keep = |kept: &dyn Fn(&[bool]) -> bool| {
+            self.areas(&plan, &plan.outline(kept), &mut points, &mut areas)
+        };
         match op {
-            Op::Add => self.areas(&plan, &|m| count(m) > 0, &mut points, &mut areas)?,
-            Op::Subtract => {
-                let kept = |m: &[bool]| m[0] && count(m) == 1;
-                self.areas(&plan, &kept, &mut points, &mut areas)?;
-            }
-            Op::Intersect => {
-                let kept = |m: &[bool]| m.iter().all(|x| *x);
-                self.areas(&plan, &kept, &mut points, &mut areas)?;
-            }
+            Op::Add => keep(&|m| count(m) > 0)?,
+            Op::Subtract => keep(&|m| m[0] && count(m) == 1)?,
+            Op::Intersect => keep(&|m| m.iter().all(|x| *x))?,
             Op::Divide => {
-                let mut parts: Vec<&Vec<bool>> = Vec::new();
-                for m in sides().filter(|m| count(m) > 0) {
-                    if !parts.contains(&m) {
-                        parts.push(m);
-                    }
-                }
-                for part in parts {
-                    self.areas(&plan, &|m| m == &part[..], &mut points, &mut areas)?;
+                for part in plan.parts() {
+                    self.areas(&plan, &part, &mut points, &mut areas)?;
                 }
             }
         }
@@ -403,14 +759,11 @@ impl Input {
         if let Some(i) = ends.iter().position(|n| n % 2 == 1) {
             return Err(Refusal::Open(i % self.shapes));
         }
-        let sides: Vec<Vec<bool>> = (0..plan.edges.len())
-            .map(|i| {
-                let e = &plan.edges[i];
-                let all = 0..plan.edges.len();
-                plan.inside(e.at(0.5), e.heading(0.5).perp(), Some(i), all, self.shapes)
-            })
+        let sides: Vec<(f64, Vec<bool>)> = (0..plan.edges.len())
+            .map(|i| plan.left_of(i, self.shapes))
             .collect();
-        for (e, left) in plan.edges.iter_mut().zip(sides) {
+        for (e, (clear, left)) in plan.edges.iter_mut().zip(sides) {
+            e.clear = clear;
             e.right = left.iter().zip(&e.on).map(|(l, on)| l ^ on).collect();
             e.left = left;
         }
@@ -458,14 +811,43 @@ impl Input {
                     continue;
                 }
                 let free = is_free(a) || is_free(b);
-                for hit in intersect(a, b) {
-                    let (mut at, mut t) = (hit.at, hit.t);
+                let mut hits: Vec<(DVec2, [f64; 2])> =
+                    intersect(a, b).into_iter().map(|h| (h.at, h.t)).collect();
+                if free {
+                    if hits.is_empty() {
+                        // (The sides of a line or a circle are told at once.)
+                        let swap = !is_free(a);
+                        let (x, y) = if swap { (b, a) } else { (a, b) };
+                        hits = meetings(x, y, snap)
+                            .into_iter()
+                            .map(|[t, u]| (x.point_at(t), if swap { [u, t] } else { [t, u] }))
+                            .collect();
+                    }
+                    // (An end on the other curve is one of them: a touch beside it is it.)
+                    if !hits.is_empty() && self.of[i].0 != self.of[j].0 {
+                        for (k, (c, d)) in [(i, j), (j, i)].into_iter().enumerate() {
+                            let other = &self.curves[d];
+                            for (e, p) in ends(c).into_iter().flatten() {
+                                if bounds[d].contains(&Bounds::from_point(p))
+                                    && distance(other, p) <= snap
+                                {
+                                    let u = param_beside(other, p);
+                                    hits.push((p, if k == 0 { [e, u] } else { [u, e] }));
+                                }
+                            }
+                        }
+                    }
+                    // (Closer than this, the stretches between them would be one edge.)
+                    hits = one_touch(a, b, hits, 2.0 * snap);
+                }
+                for (found, mut t) in hits {
+                    let mut at = found;
                     if free {
                         let near = |c: usize, reach: f64| {
                             ends(c)
                                 .into_iter()
                                 .flatten()
-                                .find(|(_, p)| p.distance(hit.at) <= reach)
+                                .find(|(_, p)| p.distance(found) <= reach)
                         };
                         if self.of[i].0 == self.of[j].0
                             && let (Some((_, p)), Some((_, q))) = (near(i, joint), near(j, joint))
@@ -604,6 +986,7 @@ impl Input {
                     right: Vec::new(),
                     middle: b.center(),
                     reach: (b.max - b.min).length() / 2.0 + 4.0 * snap,
+                    clear: PLACES[0],
                 });
             }
         }
@@ -614,28 +997,18 @@ impl Input {
         }
     }
 
-    /// The areas `kept` keeps, onto `out` (`points` takes the points curves are parted at).
+    /// The areas `halves` bound, onto `out` (`points` takes the points curves are parted at).
     fn areas(
         &self,
         plan: &Plan,
-        kept: &dyn Fn(&[bool]) -> bool,
+        halves: &[Half],
         points: &mut Vec<DVec2>,
         out: &mut Vec<Area>,
     ) -> Result<(), Refusal> {
-        let halves: Vec<Half> = plan
-            .edges
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| match (kept(&e.left), kept(&e.right)) {
-                (true, false) => Some((i, false)),
-                (false, true) => Some((i, true)),
-                _ => None,
-            })
-            .collect();
         // (Its halves and the area each loop encloses: negative round a hole.)
         let mut outers: Vec<(Vec<Half>, f64)> = Vec::new();
         let mut holes: Vec<(Vec<Half>, f64)> = Vec::new();
-        for lp in plan.loops(&halves).ok_or(Refusal::Unclear)? {
+        for lp in plan.loops(halves).ok_or(Refusal::Unclear)? {
             let (area, length) = plan.measure(&lp);
             if is_sliver(area.abs(), length, plan.snap) {
                 continue;
@@ -649,11 +1022,11 @@ impl Input {
         let mut of: Vec<Vec<usize>> = vec![Vec::new(); outers.len()];
         for (h, (lp, _)) in holes.iter().enumerate() {
             let e = &plan.edges[lp[0].0];
-            let (at, way) = (e.at(0.5), e.heading(0.5).perp());
+            let (at, way) = (e.at(e.clear), e.heading(e.clear).perp());
             let host = (0..outers.len())
                 .filter(|&i| {
                     let own = outers[i].0.iter().map(|x| x.0);
-                    plan.crossings(at, way, None, own).len() % 2 == 1
+                    plan.crossings(at, way, None, own).0.len() % 2 == 1
                 })
                 .min_by(|&i, &j| outers[i].1.total_cmp(&outers[j].1));
             of[host.ok_or(Refusal::Unclear)?].push(h);
@@ -944,26 +1317,69 @@ impl Plan {
         if back { (e.to, e.from) } else { (e.from, e.to) }
     }
 
-    /// Which shapes the points just off `at` in direction `way` are inside.
-    fn inside(
-        &self,
-        at: DVec2,
-        way: DVec2,
-        own: Option<usize>,
-        among: impl Iterator<Item = usize>,
-        shapes: usize,
-    ) -> Vec<bool> {
+    /// The edges with what is kept on one side only, run with it on their left.
+    fn outline(&self, kept: &dyn Fn(&[bool]) -> bool) -> Vec<Half> {
+        self.edges
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match (kept(&e.left), kept(&e.right)) {
+                (true, false) => Some((i, false)),
+                (false, true) => Some((i, true)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The outline of what is inside each set of shapes that anything is inside, all in one
+    /// pass over the edges: each bounds the part on either side of it.
+    fn parts(&self) -> Vec<Vec<Half>> {
+        let mut of: HashMap<&[bool], usize> = HashMap::new();
+        let mut out: Vec<Vec<Half>> = Vec::new();
+        for (i, e) in self.edges.iter().enumerate() {
+            if e.left == e.right {
+                continue;
+            }
+            for (side, back) in [(&e.left, false), (&e.right, true)] {
+                if side.contains(&true) {
+                    let part = *of.entry(side).or_insert_with(|| {
+                        out.push(Vec::new());
+                        out.len() - 1
+                    });
+                    out[part].push((i, back));
+                }
+            }
+        }
+        out
+    }
+
+    /// Which shapes the left of edge `i` is inside, and where along it that was told: where
+    /// no other edge is too near to say which side of it that is (two that touch, or nearly
+    /// curve the same).
+    fn left_of(&self, i: usize, shapes: usize) -> (f64, Vec<bool>) {
+        let e = &self.edges[i];
+        let mut best = (f64::NEG_INFINITY, PLACES[0], Vec::new());
+        for f in PLACES {
+            let all = 0..self.edges.len();
+            let (crossed, clear) = self.crossings(e.at(f), e.heading(f).perp(), Some(i), all);
+            if clear > best.0 {
+                best = (clear, f, crossed);
+            }
+            if clear >= CLEAR * self.snap {
+                break;
+            }
+        }
         let mut inside = vec![false; shapes];
-        for (_, e) in self.crossings(at, way, own, among) {
+        for (_, e) in best.2 {
             for (x, on) in inside.iter_mut().zip(&self.edges[e].on) {
                 *x ^= on;
             }
         }
-        inside
+        (best.1, inside)
     }
 
     /// Where a ray from `at` in direction `way` crosses the edges `among`: how far along,
     /// and which edge. `own` is the edge `at` is on: the ray's start there isn't a crossing.
+    /// Also how far the nearest of them is from `at`, behind it too.
     ///
     /// Each edge is taken in stretches that rise or fall across the ray; one crosses it when
     /// its ends are on different sides, a side being told by the vertex itself at an edge's
@@ -975,8 +1391,9 @@ impl Plan {
         way: DVec2,
         own: Option<usize>,
         among: impl Iterator<Item = usize>,
-    ) -> Vec<(f64, usize)> {
+    ) -> (Vec<(f64, usize)>, f64) {
         let up = way.perp();
+        let mut nearest = f64::INFINITY;
         let mut out = Vec::new();
         let mut of_own: Vec<f64> = Vec::new();
         for i in among {
@@ -1014,8 +1431,11 @@ impl Plan {
                     };
                     if own == Some(i) {
                         of_own.push(far);
-                    } else if far > 0.0 {
-                        out.push((far, i));
+                    } else {
+                        nearest = nearest.min(far.abs());
+                        if far > 0.0 {
+                            out.push((far, i));
+                        }
                     }
                 }
                 from = to;
@@ -1023,6 +1443,7 @@ impl Plan {
         }
         if let Some(i) = own {
             of_own.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+            nearest = of_own.get(1).map_or(nearest, |f| nearest.min(f.abs()));
             out.extend(
                 of_own
                     .into_iter()
@@ -1031,22 +1452,23 @@ impl Plan {
                     .map(|f| (f, i)),
             );
         }
-        out
+        (out, nearest)
     }
 
     /// Follow `halves` (each with what is kept on its left) round into loops that meet
     /// themselves nowhere. None if they don't close.
     fn loops(&self, halves: &[Half]) -> Option<Vec<Vec<Half>>> {
         // At each vertex, the halves that leave it (true) and that end there.
-        let mut at: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.points.len()];
+        // (Only those they run between: dividing asks this of every part.)
+        let mut at: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
         for (k, &h) in halves.iter().enumerate() {
             let (from, to) = self.ends(h);
-            at[from].push((k, true));
-            at[to].push((k, false));
+            at.entry(from).or_default().push((k, true));
+            at.entry(to).or_default().push((k, false));
         }
-        for (v, list) in at.iter_mut().enumerate() {
+        for (v, list) in &mut at {
             if list.len() > 2 {
-                self.round(v, halves, list);
+                self.round(*v, halves, list);
             }
         }
         let mut used = vec![false; halves.len()];
@@ -1064,7 +1486,7 @@ impl Plan {
                 walk.push(k);
                 // The next edge clockwise from the one arrived by: what is kept lies
                 // between them.
-                let list = &at[self.ends(halves[k]).1];
+                let list = &at[&self.ends(halves[k]).1];
                 let i = list.iter().position(|x| *x == (k, false))?;
                 let (next, leaves) = list[(i + list.len() - 1) % list.len()];
                 if !leaves {
@@ -1192,6 +1614,7 @@ impl Plan {
                 let way = if back { -left } else { left };
                 let across = self
                     .crossings(at, way, Some(i), all.iter().copied())
+                    .0
                     .into_iter()
                     .map(|(far, _)| far)
                     .fold(f64::INFINITY, f64::min);

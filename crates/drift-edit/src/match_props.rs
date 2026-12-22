@@ -286,11 +286,7 @@ mod tests {
         let b = doc.add_point(V(100.0, 0.0));
         doc.add_line(a, b).unwrap();
         let dim = doc
-            .add_constraint(Constraint::Distance {
-                a,
-                b,
-                value: 100.0,
-            })
+            .add_constraint(Constraint::Distance { a, b, value: 100.0 })
             .unwrap();
         let mut lead = Leader::to(Anchor::Free(V(0.0, 0.0)));
         lead.end = LeaderEnd::Dot;
@@ -337,7 +333,11 @@ mod tests {
                         .iter()
                         .all(|l| l.end == LeaderEnd::Dot && !l.shoulder)
                 );
-                assert_eq!(leaders[0].to, Anchor::Point(a), "still pointing where it did");
+                assert_eq!(
+                    leaders[0].to,
+                    Anchor::Point(a),
+                    "still pointing where it did"
+                );
             }
             other => panic!("a note: {other:?}"),
         }
@@ -356,7 +356,11 @@ mod tests {
         );
         assert_eq!(ed.history.undo_depth(), depth + 2);
         ed.undo();
-        assert!(ed.doc.style_override(AnnotationRef::Dimension(dim)).is_empty());
+        assert!(
+            ed.doc
+                .style_override(AnnotationRef::Dimension(dim))
+                .is_empty()
+        );
         // The two notes and nothing else are alike now.
         let like = similar(&ed.doc, Annotated::Model(AnnotationRef::Annotation(to)));
         assert_eq!(
@@ -413,7 +417,10 @@ mod tests {
             .add_sheet_annotation(sheet, SheetAnnotation::dimension(port, measure, None))
             .unwrap();
         let on = |id| Annotated::Sheet(sheet, id);
-        assert_eq!(similar(&doc, on(box_a)), vec![on(box_a), on(box_b), on(box_c)]);
+        assert_eq!(
+            similar(&doc, on(box_a)),
+            vec![on(box_a), on(box_b), on(box_c)]
+        );
         assert_eq!(similar(&doc, on(plain)), vec![on(plain)]);
         assert_eq!(similar(&doc, on(tall)), vec![on(tall)]);
         assert_eq!(similar(&doc, on(dim)), vec![on(dim)]);

@@ -20,6 +20,7 @@ pub(crate) mod document;
 pub(crate) mod drafting_ui;
 mod edit;
 mod fill_ui;
+pub(crate) mod find_replace;
 mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
@@ -30,6 +31,7 @@ mod layer_guard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
 pub(crate) mod mark_views;
+pub(crate) mod match_props;
 mod measure_ui;
 pub(crate) mod new_drawing;
 pub(crate) mod note_ui;

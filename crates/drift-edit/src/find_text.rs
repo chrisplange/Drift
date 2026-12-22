@@ -30,15 +30,17 @@ impl Find {
             return Vec::new();
         }
         let has: Vec<(usize, char)> = text.char_indices().collect();
-        let same = |a: char, b: char| {
-            a == b || !self.match_case && a.to_lowercase().eq(b.to_lowercase())
-        };
+        let same =
+            |a: char, b: char| a == b || !self.match_case && a.to_lowercase().eq(b.to_lowercase());
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let mut out = Vec::new();
         let mut i = 0;
         while i + want.len() <= has.len() {
             let end = i + want.len();
-            let here = want.iter().zip(&has[i..end]).all(|(w, (_, c))| same(*w, *c));
+            let here = want
+                .iter()
+                .zip(&has[i..end])
+                .all(|(w, (_, c))| same(*w, *c));
             let whole = !self.whole_word
                 || !(i > 0 && word(has[i - 1].1) && word(want[0])
                     || end < has.len() && word(has[end].1) && word(want[want.len() - 1]));
@@ -185,13 +187,11 @@ impl Scope {
             (Scope::Picked(p), TextSpot::Dimension(id, _)) => {
                 p.annotations.contains(&AnnotationRef::Dimension(id))
             }
-            (
-                Scope::Picked(p),
-                TextSpot::SheetNote(s, id) | TextSpot::SheetDimension(s, id, _),
-            ) => p
-                .on_sheet
-                .as_ref()
-                .is_some_and(|(sheet, ids)| *sheet == s && ids.contains(&id)),
+            (Scope::Picked(p), TextSpot::SheetNote(s, id) | TextSpot::SheetDimension(s, id, _)) => {
+                p.on_sheet
+                    .as_ref()
+                    .is_some_and(|(sheet, ids)| *sheet == s && ids.contains(&id))
+            }
         }
     }
 }
@@ -312,14 +312,22 @@ impl Replaced {
             text.push_str(&format!(
                 " · {} on locked layers left as {}",
                 self.locked,
-                if self.locked == 1 { "it was" } else { "they were" }
+                if self.locked == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                }
             ));
         }
         if self.left > 0 {
             text.push_str(&format!(
                 " · {} left as {}: no words would be left, or too many",
                 self.left,
-                if self.left == 1 { "it was" } else { "they were" }
+                if self.left == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                }
             ));
         }
         text
@@ -466,7 +474,7 @@ mod tests {
             b,
             value: 1000.0,
         };
-        let dim = doc.add_constraint(measure.clone()).unwrap();
+        let dim = doc.add_constraint(measure).unwrap();
         doc.set_dim_note(
             dim,
             Some(DimNote {
@@ -615,12 +623,16 @@ mod tests {
         assert_eq!(f.ed.doc.dim_note(f.dim).unwrap().prefix, "2×");
         match f.ed.doc.sheet_annotation(f.sheet, f.sheet_dim) {
             Some(SheetAnnotation::Dimension { note, .. }) => {
-                assert_eq!((note.suffix.as_str(), note.text.as_str()), ("TYPICAL", "EQ"));
+                assert_eq!(
+                    (note.suffix.as_str(), note.text.as_str()),
+                    ("TYPICAL", "EQ")
+                );
             }
             other => panic!("a dimension: {other:?}"),
         }
         // Again finds nothing to change (TYPICAL has typ in it, replaced by the same).
-        let again = f.ed.replace_text(&find("TYPICAL"), "TYPICAL", &Scope::Drawing);
+        let again =
+            f.ed.replace_text(&find("TYPICAL"), "TYPICAL", &Scope::Drawing);
         assert_eq!(again.count, 0);
         assert_eq!(f.ed.history.undo_depth(), depth + 1);
         f.ed.undo();

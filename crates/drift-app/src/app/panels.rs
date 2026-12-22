@@ -1048,6 +1048,10 @@ impl DriftApp {
                     Some(C::Delete),
                     None,
                     Some(C::SelectAll),
+                    Some(C::SelectSimilar),
+                    None,
+                    Some(C::FindReplace),
+                    Some(C::MatchProperties),
                     None,
                     Some(C::Preferences),
                 ],
@@ -2392,6 +2396,16 @@ impl DriftApp {
                                      it with Y. Click to go back to global coordinates";
                         if pill_button(ui, "coordinate_base", &text, color, hover) {
                             self.drawing.coordinate_base = None;
+                        }
+                    }
+                    // Match properties in hand until this is clicked (or Esc).
+                    if self.matching_properties() {
+                        let text = "Matching properties · End";
+                        let color = theme::accent(ui.visuals().dark_mode);
+                        let hover = "Each note or dimension you click is given the look of \
+                                     the one that was picked. Click here (or press Esc) to end";
+                        if pill_button(ui, "match_properties", text, color, hover) {
+                            self.end_match_properties(_now);
                         }
                     }
                     // Dimensions or relations switched off for now: say so, and show them

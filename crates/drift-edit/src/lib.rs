@@ -24,7 +24,6 @@ pub mod clipboard;
 pub mod combine;
 pub mod curves;
 pub mod distribute;
-pub mod find_text;
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -40,6 +39,7 @@ pub mod editor;
 #[cfg(test)]
 mod fill_tests;
 pub mod fills;
+pub mod find_text;
 pub mod fonts;
 pub mod frame_items;
 pub mod guides;

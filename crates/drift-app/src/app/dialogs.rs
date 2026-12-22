@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 17] = [
+const WINDOWS: [&str; 18] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -20,6 +20,7 @@ const WINDOWS: [&str; 17] = [
     "import_report",
     "sketch_check",
     "distribute",
+    "find_replace",
     "Drawing settings",
     "Sheet setup",
     "Preferences",
@@ -105,6 +106,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
             "distribute" => self.drawing.distribute.is_open(),
+            "find_replace" => self.drawing.find.is_open(),
             "Drawing settings" => self.show_drawing_settings,
             "Sheet setup" => self.show_sheet_setup,
             "Preferences" => self.show_settings,
@@ -128,6 +130,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
             "distribute" => self.drawing.distribute.close(),
+            "find_replace" => self.drawing.find.close(),
             "Drawing settings" => self.show_drawing_settings = false,
             "Sheet setup" => self.show_sheet_setup = false,
             "Preferences" => self.show_settings = false,
@@ -241,6 +244,7 @@ impl DriftApp {
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);
         self.distribute_window(ctx);
+        self.find_replace_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         self.picker_notice(ctx);

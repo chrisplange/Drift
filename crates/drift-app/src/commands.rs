@@ -73,6 +73,12 @@ pub(crate) enum Command {
     Redo,
     SelectAll,
     SelectOverlapping,
+    /// Pick everything that looks like the one note, dimension or text picked.
+    SelectSimilar,
+    /// The window that finds words in texts, notes and dimensions, and replaces them.
+    FindReplace,
+    /// The picked note's or dimension's look, given to the ones clicked next.
+    MatchProperties,
     MakePickedLayerCurrent,
     CheckSketch,
     HideAnnotations,
@@ -392,6 +398,11 @@ pub(crate) enum When {
     /// Three or more of them.
     SpaceableOnSheet,
     PickedAnnotations,
+    /// One note or dimension picked, in the model or on the sheet shown: or Match properties
+    /// in hand (the command then lets it go).
+    MatchSource,
+    /// One note or dimension picked, in the model or on the sheet shown, or one text.
+    SimilarSource,
     /// Walls picked.
     Walls,
     /// An offset is picked (all of its pieces).
@@ -461,6 +472,8 @@ impl When {
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
+            When::MatchSource => app.matching_properties() || app.one_annotated().is_some(),
+            When::SimilarSource => app.can_select_similar(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
             When::PickedView => {
@@ -521,6 +534,8 @@ impl When {
             When::AlignableOnSheet => "Pick two or more views or notes on a sheet",
             When::SpaceableOnSheet => "Pick three or more views or notes on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
+            When::MatchSource => "Pick one note or dimension first",
+            When::SimilarSource => "Pick one note, dimension or text first",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
             When::PickedView => "Pick a view's crop, or a view on a sheet",
@@ -1668,6 +1683,46 @@ fn table() -> Vec<Spec> {
             "Pick the curves that lie on top of others; Delete removes them",
         )
         .aliases(&["OVERKILL"]),
+        Spec::new(
+            "edit.select_similar",
+            C::Edit,
+            K::SelectSimilar,
+            "Select similar",
+            "Pick every note or dimension that looks like the one picked: the same text \
+             height and, for notes, frame, bold and italic; for dimensions, arrows. On a \
+             sheet, the sheet's own; in the model, a picked text finds the texts set the same.",
+        )
+        .guard(Guard::Idle)
+        .when(When::SimilarSource)
+        .aliases(&["SELECTSIMILAR"])
+        .words("same alike all instances type style notes dimensions texts"),
+        Spec::new(
+            "edit.find_replace",
+            C::Edit,
+            K::FindReplace,
+            "Find and replace…",
+            "Find words in texts, notes and the text around dimensions' values, in the model \
+             and on every sheet, and replace them in one step. Also lists the dimensions \
+             whose value is replaced by text.",
+        )
+        .keys(const { &[cmd(Key::F)] })
+        .global()
+        .guard(Guard::Idle)
+        .aliases(&["FIND"])
+        .words("search text notes dimensions prefix suffix replaced value override eq"),
+        Spec::new(
+            "edit.match_properties",
+            C::Edit,
+            K::MatchProperties,
+            "Match properties",
+            "Give the look of the picked note or dimension to the ones you click next, one \
+             undo step each, until Esc: its drafting settings, a note's text settings and \
+             how its leaders end. Never its words.",
+        )
+        .guard(Guard::Idle)
+        .when(When::MatchSource)
+        .aliases(&["MATCHPROP", "MA", "PAINTER"])
+        .words("copy style format painter eyedropper look notes dimensions"),
         Spec::new(
             "edit.clear_relations",
             C::Edit,

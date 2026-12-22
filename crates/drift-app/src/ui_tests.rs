@@ -18,6 +18,8 @@ mod align;
 mod audit;
 /// The sheets and views workflow, step by step.
 mod audit_sheets;
+/// Back to sheet, after Zoom to view on a sheet.
+mod back_to_sheet;
 mod block_files;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;

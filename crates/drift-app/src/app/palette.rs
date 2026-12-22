@@ -493,6 +493,7 @@ impl DriftApp {
                 self.drawing.view.sheet_preview = !self.drawing.view.sheet_preview;
                 self.drawing.view.preview.zoom = 0.0;
             }
+            Command::BackToSheet => self.back_to_sheet(),
             Command::Palette => self.open_palette(),
             Command::Shortcuts => self.show_shortcuts = true,
             Command::Preferences => self.show_settings = true,

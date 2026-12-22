@@ -338,6 +338,18 @@ relation_kinds![
     Angle,
 ];
 
+/// Plans whose walls their scripts drew as lines, before scripts made real walls (#314).
+/// Their drawings stay as they are, for the relations those lines have; the scripts say
+/// what they are of.
+const DRAWN_BEFORE_WALLS: [&str; 6] = [
+    "plan-bedroom",
+    "plan-corridor",
+    "plan-free-walls",
+    "plan-studio",
+    "plan-three-rooms",
+    "plan-two-rooms",
+];
+
 /// The curves the corpus must draw, besides lines.
 const CURVE_KINDS: [&str; 3] = ["(circle)", "(ellipse)", "(arc)"];
 
@@ -359,6 +371,9 @@ fn corpus_build() {
     let mut drawings = 0;
     for path in &scripts {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if DRAWN_BEFORE_WALLS.contains(&name.as_str()) {
+            continue; // (A fixture: see below.)
+        }
         let script = std::fs::read_to_string(path).unwrap();
         let (built, s) = match build(&script) {
             Ok(built) => built,
@@ -403,12 +418,16 @@ fn corpus_build() {
             Err(e) => failures.push(format!("{name}: its drawing doesn't load: {e:?}")),
         }
     }
-    // (The drawings with no script: real drawings kept as fixtures.)
+    // (The drawings not made from a script: real drawings kept as fixtures.)
     let fixtures = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|f| Some(f.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "drift"))
-        .filter(|p| !p.with_extension("driftscript").exists());
+        .filter(|p| {
+            !p.with_extension("driftscript").exists()
+                || p.file_stem()
+                    .is_some_and(|n| DRAWN_BEFORE_WALLS.iter().any(|d| n == *d))
+        });
     for path in fixtures {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         match drift_io::load(&std::fs::read_to_string(&path).unwrap()) {

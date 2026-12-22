@@ -190,6 +190,8 @@ pub(super) enum AnyId {
     Constraint(ConstraintId),
     Fill(FillId),
     Text(TextId),
+    Wall(drift_core::WallId),
+    Opening(drift_core::OpeningId),
 }
 
 pub(super) fn any_id(doc: &Document, v: &Value) -> Result<AnyId, String> {
@@ -209,6 +211,8 @@ pub(super) fn any_id(doc: &Document, v: &Value) -> Result<AnyId, String> {
                 .ok_or(format!("{id} does not exist"))
         }
         Some('i') => instance(doc, v).map(AnyId::Instance),
+        Some('w') => super::walls::wall_id(doc, v).map(AnyId::Wall),
+        Some('o') => super::walls::opening_id(doc, v).map(AnyId::Opening),
         _ => entity(doc, v).map(AnyId::Entity),
     }
 }

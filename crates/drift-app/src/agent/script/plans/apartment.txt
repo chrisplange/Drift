@@ -1,0 +1,19 @@
+# A one-bedroom apartment in feet and inches.
+let E = 6 1/2"
+let P = 4 1/2"
+room living 16' x 14' at 0,0 walls E fixed
+room bed 12' x 12' right of living walls E
+room hall 16' x 5' above living walls P
+room bath 8' x 5' right of hall walls P
+door entry 36" in hall.west centred hinge left
+door d1 32" in bed.west offset 6" from bed.nw
+door d2 28" in bath.west centred swing in
+opening arch 5' in living.north centred
+window w1 6' in living.south centred
+window w2 4' in bed.south centred
+window w3 4' in bed.east centred
+window w4 2' in bath.north centred
+label living "LIVING" height 8"
+label bed "BEDROOM" height 8"
+label hall "HALL" height 8"
+label bath "BATH" height 8"

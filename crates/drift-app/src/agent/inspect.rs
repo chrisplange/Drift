@@ -262,6 +262,7 @@ pub(super) fn info(s: &mut Session) -> Res {
         .groups()
         .map(|(id, g)| json!({ "id": id.to_string(), "name": g.name, "members": g.members.len() }))
         .collect();
+    let (walls, openings) = super::walls::list(&s.editor);
     let b = s.editor.bounds();
     let bounds =
         (!b.is_empty()).then(|| json!([num(b.min.x), num(b.min.y), num(b.max.x), num(b.max.y)]));
@@ -278,7 +279,7 @@ pub(super) fn info(s: &mut Session) -> Res {
         "texts": doc.texts().count(),
         "blocks": blocks,
         "block_copies": doc.instances().count(),
-        "groups": groups,
+        "groups": groups, "walls": walls, "openings": openings,
         "sheets": doc.sheets().map(|(id, sh)| json!({"id": id.to_string(), "name": sh.name})).collect::<Vec<_>>(),
         "underlays": doc.underlays().map(|(id, u)| json!({"id": id.to_string(), "name": u.name})).collect::<Vec<_>>(),
         "layers": layers,

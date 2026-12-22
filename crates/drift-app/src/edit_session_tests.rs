@@ -72,12 +72,43 @@ fn poche_area(doc: &Document) -> f64 {
 
 #[test]
 fn old_script_walls_become_walls() {
+    // As scripts drew a wall before #314: a centre line, a face each side held to it by a
+    // relation and a distance, and a cap across each end.
     let mut s = Session::new();
-    let out = s.call(
-        "run_script",
-        &json!({ "script": "wall w1 from 0,0 to 6000,0 thick 200\nwall w2 from 3000,0 to 3000,4000 thick 200\n" }),
-    );
-    assert!(!out.is_error, "{}", out.json);
+    for (a, b, out) in [
+        ([0, 0], [6000, 0], [0, 100]),
+        ([3000, 0], [3000, 4000], [100, 0]),
+    ] {
+        let side = |p: [i32; 2], k: i32| json!([p[0] + k * out[0], p[1] + k * out[1]]);
+        let line = |a, b| json!({ "type": "line", "from": a, "to": b });
+        let mut call = |tool: &str, args: serde_json::Value| {
+            let out = s.call(tool, &args);
+            assert!(!out.is_error, "{tool}: {}", out.json);
+            out.json
+        };
+        let v = call(
+            "add_geometry",
+            json!({ "join": false, "items": [
+                line(json!(a), json!(b)),
+                line(side(a, 1), side(b, 1)), line(side(a, -1), side(b, -1)),
+                line(side(a, 1), side(a, -1)), line(side(b, 1), side(b, -1))
+            ] }),
+        );
+        let made = &v["created"];
+        let axis = &made[0]["id"];
+        call(
+            "set_construction",
+            json!({ "ids": [axis], "style": "centre_line" }),
+        );
+        for face in [&made[1], &made[2]] {
+            call(
+                "add_dimensions",
+                json!({ "dimensions": [{
+                    "type": "point_line", "point": face["a"], "line": axis, "value": 100
+                }] }),
+            );
+        }
+    }
     let all = curves(&s.editor.doc);
     let r = s.editor.walls_from_lines(&all).unwrap();
     assert_eq!(r.walls.len(), 2, "{}", r.summary());

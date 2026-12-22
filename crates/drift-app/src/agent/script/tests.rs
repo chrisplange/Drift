@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::parse::{Along, ArrayKind, DimKind, Part, Place, Pos, Side, Spacing, Stmt, WallSide};
 use super::*;
+use drift_core::{Hand, Justify, OpeningAt, SegEnd, Symbol, WallId};
 
 fn stmt(line: &str) -> Stmt {
     match parse::parse(line) {
@@ -71,6 +72,19 @@ fn line_len(s: &Session, l: &str) -> f64 {
             .distance(s.editor.doc.point(b).unwrap()),
         other => panic!("{l} is {other:?}"),
     }
+}
+
+/// The wall a name stands for.
+fn wall(s: &Session, v: &Value, name: &str) -> WallId {
+    let w = WallId(id(v, name)[1..].parse().unwrap());
+    assert!(s.editor.doc.wall(w).is_some(), "{name}: {w}");
+    w
+}
+
+/// The opening a name stands for.
+fn opening(s: &Session, v: &Value, name: &str) -> drift_core::Opening {
+    let o = drift_core::OpeningId(id(v, name)[1..].parse().unwrap());
+    s.editor.doc.opening(o).unwrap().clone()
 }
 
 fn close(a: f64, b: f64) -> bool {
@@ -456,14 +470,21 @@ fn a_room_with_walls_a_door_and_a_window_is_fully_defined() {
         "{}",
         v["rooms"]
     );
-    // The door is 900 and centred: equal pieces of wall either side.
+    // The door is 900 in a cut 70 wider, for its frame, and centred: equal pieces of wall
+    // either side.
+    let door = opening(&s, &v, "d1");
+    assert_eq!((door.leaf, door.width), (900.0, 970.0));
+    let wall = s.editor.doc.wall(door.wall).unwrap();
+    assert_eq!((wall.thickness, wall.justify), (200.0, Justify::Left));
+    assert_eq!(s.editor.doc.walls().count(), 1);
+    assert_eq!(s.editor.doc.openings().count(), 2);
     let (l, r) = (id(&v, "bed.south[1]"), id(&v, "bed.south[2]"));
     assert!(
-        close(line_len(&s, &l), (3600.0 - 900.0) / 2.0),
+        close(line_len(&s, &l), (3600.0 - 970.0) / 2.0),
         "{}",
         line_len(&s, &l)
     );
-    assert!(close(line_len(&s, &r), (3600.0 - 900.0) / 2.0));
+    assert!(close(line_len(&s, &r), (3600.0 - 970.0) / 2.0));
     // The jambs run through the wall.
     let j = id(&v, "d1.start");
     assert!(close(line_len(&s, &j), 200.0));
@@ -490,11 +511,11 @@ fn a_room_with_walls_a_door_and_a_window_is_fully_defined() {
     // A second script changes the width; the door stays centred.
     run(&mut s, "let W = 4 m");
     assert!(
-        close(line_len(&s, &l), (4000.0 - 900.0) / 2.0),
+        close(line_len(&s, &l), (4000.0 - 970.0) / 2.0),
         "{}",
         line_len(&s, &l)
     );
-    assert!(close(line_len(&s, &r), (4000.0 - 900.0) / 2.0));
+    assert!(close(line_len(&s, &r), (4000.0 - 970.0) / 2.0));
     let a = ok(&mut s, "analyze", json!({}));
     assert_eq!(a["fully_defined"], true, "{a}");
 }
@@ -550,7 +571,7 @@ fn check_keeps_nothing_and_explain_replays_as_a_batch() {
     let mut s = Session::new();
     let out = s.call("run_script", &json!({ "script": FLAT, "explain": true }));
     let calls = out.json["calls"].clone();
-    assert!(calls.as_array().unwrap().len() > 10, "{calls}");
+    assert!(calls.as_array().unwrap().len() > 6, "{calls}");
     let mut replay = Session::new();
     let b = replay.call("batch", &json!({ "calls": calls }));
     assert!(!b.is_error, "{}", b.json);
@@ -568,8 +589,17 @@ fn rooms_side_by_side_share_a_wall() {
         "room bed 3600 x 4500 at 0,0 walls 200 fixed\nroom bath 2400 x 3000 right of bed walls 200\nlabel bath \"Bath\"\nhatch bed.walls ANSI31\nhatch bath.walls ANSI31",
     );
     assert_eq!(v["sketch"]["fully_defined"], true, "{}", v["sketch"]);
-    // bath's inside west face is bed's outside east face.
-    assert_eq!(id(&v, "bath.west"), id(&v, "bed.outer.east"));
+    // bath's inside west face is bed's outside east face: one wall between them, which
+    // bath's end on.
+    assert_eq!(id(&v, "bath.west[1]"), id(&v, "bed.outer.east[1]"));
+    assert_eq!(s.editor.doc.walls().count(), 2);
+    let bath = wall(&s, &v, "bath.walls");
+    assert_eq!(s.editor.wall_curves(bath).len(), 3);
+    let ends = &s.editor.doc.wall(bath).unwrap().ends;
+    assert!(ends[0].tee.is_none(), "at bed's corner they share a point");
+    assert_eq!(ends[1].tee, Some((wall(&s, &v, "bed.walls"), 1)));
+    let style = |s: &Session, w| s.editor.doc.wall(w).unwrap().poche.clone().unwrap().kind;
+    assert!(matches!(style(&s, bath), drift_core::FillKind::Hatch(h) if h.pattern == "ANSI31"));
     let sw = at(&s, &id(&v, "bath.sw"));
     assert!(close(sw.x, 3800.0) && close(sw.y, 0.0), "{sw}");
     let rooms = &v["rooms"];
@@ -911,8 +941,8 @@ fn bare_numbers_are_in_the_drawings_units() {
         "6\" walls"
     );
     assert!(
-        close(line_len(&s, &id(&v, "bed.south[1]")), 54.0 * inch),
-        "a 36\" door, centred"
+        close(line_len(&s, &id(&v, "bed.south[1]")), 53.0 * inch),
+        "a 36\" door in a 38\" cut, centred"
     );
     assert!(close(line_len(&s, &id(&v, "r.south")), 10.0 * inch));
     assert!(
@@ -1634,4 +1664,366 @@ fn blocks_are_saved_to_files_and_inserted() {
         other => panic!("{other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No wall lies along another: no two parallel centrelines closer than the walls are thick,
+/// one beside the other.
+fn assert_no_doubled_walls(s: &Session) {
+    let ed = &s.editor;
+    let mut lines = Vec::new();
+    for (w, wall) in ed.doc.walls() {
+        for c in ed.wall_curves(w) {
+            if let Some(drift_core::Shape::Line { a, b }) = ed.doc.shape(c) {
+                lines.push((c, a, b, wall.thickness));
+            }
+        }
+    }
+    for (i, (c, a, b, t)) in lines.iter().enumerate() {
+        let u = (*b - *a).normalize();
+        for (e, p, q, _) in &lines[i + 1..] {
+            let along = |x: drift_core::DVec2| (x - *a).dot(u);
+            let (lo, hi) = (along(*p).min(along(*q)), along(*p).max(along(*q)));
+            let beside = hi.min(a.distance(*b)) - lo.max(0.0) > t + 1e-6;
+            let off = (*p - *a).perp_dot(u).abs().max((*q - *a).perp_dot(u).abs());
+            assert!(
+                !(beside && off < t - 1e-6),
+                "{c} and {e} are one wall drawn twice"
+            );
+        }
+    }
+}
+
+/// A room shares every wall it lies against, not only the one it is placed against.
+#[test]
+fn a_room_shares_every_wall_it_lies_against() {
+    for script in [
+        include_str!("plans/cottage.txt"),
+        include_str!("plans/apartment.txt"),
+        // Walls inside the outlines, and centred on them.
+        "room a 4 m x 4 m at 0,0 walls 200 inside fixed\nroom b 3 m x 4 m right of a walls 200 inside\n\
+         room c 4 m x 3 m above a walls 200 inside",
+        "room a 4 m x 4 m at 0,0 walls 200 centre fixed\nroom b 3 m x 4 m left of a walls 200 centre\n\
+         room c 4 m x 3 m below a walls 200 centre",
+        // Round a corner, back to the first room.
+        "room a 3 m x 3 m at 0,0 walls 100 fixed\nroom b 3 m x 6.1 m right of a walls 100\n\
+         room c 3 m x 3 m above a walls 100",
+    ] {
+        let mut s = Session::new();
+        if script.contains('\'') {
+            ok(&mut s, "new_drawing", json!({ "units": "ft-in" }));
+        }
+        let v = run(&mut s, script);
+        assert_eq!(
+            v["sketch"]["fully_defined"], true,
+            "{script}\n{}",
+            v["sketch"]
+        );
+        assert_eq!(v["sketch"]["conflicts"], json!([]));
+        assert_no_doubled_walls(&s);
+    }
+}
+
+/// The rooms of a plan keep the inside sizes asked for.
+#[test]
+fn rooms_that_share_walls_keep_their_sizes() {
+    let mut s = Session::new();
+    let v = run(&mut s, include_str!("plans/cottage.txt"));
+    let want = [5.4 * 4.8, 3.6 * 4.8, 3.6 * 3.6, 1.65 * 3.6, 3.6 * 3.6];
+    for (room, want) in v["rooms"].as_array().unwrap().iter().zip(want) {
+        assert!(close(room["area_m2"].as_f64().unwrap(), want), "{room}");
+    }
+    // Thicker walls: still one plan, held, with the door and window counts it had.
+    let v = run(&mut s, "let T = 200 mm");
+    assert_eq!(v["sketch"]["fully_defined"], true, "{}", v["sketch"]);
+    assert_no_doubled_walls(&s);
+    assert!(s.editor.doc.walls().all(|(_, w)| w.thickness == 200.0));
+    assert_eq!(s.editor.doc.openings().count(), 12);
+}
+
+/// A room deeper than the one beside it carries the wall between them on.
+#[test]
+fn a_shared_wall_is_carried_on_past_a_shorter_room() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room a 3 m x 3 m at 0,0 walls 200 fixed\nroom b 4 m x 5 m right of a walls 200",
+    );
+    assert_eq!(v["sketch"]["fully_defined"], true, "{}", v["sketch"]);
+    assert!(
+        close(v["rooms"][1]["area_m2"].as_f64().unwrap(), 20.0),
+        "{v}"
+    );
+    assert_eq!(
+        s.editor.doc.walls().count(),
+        3,
+        "a, b, and the wall carried on"
+    );
+    assert_no_doubled_walls(&s);
+    // One that only meets the other's corner shares nothing.
+    let e = run_err(
+        &mut Session::new(),
+        "room a 3 m x 3 m at 0,0 walls 200 fixed\nroom b 4 m x 5 m\\\n right of c walls 200",
+    );
+    assert!(e["error"].as_str().unwrap().contains("`c`"), "{e}");
+}
+
+/// Doors swing into the room named and hinge on the side nearer a corner, unless told.
+#[test]
+fn doors_hinge_and_swing_as_asked() {
+    // Where the leaf stands open: its hinge and its tip, from the symbol's quarter turn.
+    let door = |clause: &str| {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!("room bed 4 m x 3 m at 0,0 walls 200 fixed\ndoor d 900 in {clause}"),
+        );
+        let o = opening(&s, &v, "d");
+        let arc = o
+            .made
+            .curves
+            .values()
+            .find_map(|c| match s.editor.doc.shape(*c)? {
+                drift_core::Shape::Arc { center, .. } => Some(center),
+                _ => None,
+            });
+        (arc.expect("a swing"), o)
+    };
+    let (hinge, _) = door("bed.south offset 100 from bed.sw");
+    assert!(
+        hinge.x < 300.0 && hinge.y >= -1e-6,
+        "by the corner, inside: {hinge}"
+    );
+    let (hinge, _) = door("bed.south offset 100 from bed.se");
+    assert!(hinge.x > 3700.0 && hinge.y >= -1e-6, "{hinge}");
+    // Looking at the south wall from the room, its left is the east.
+    let (hinge, _) = door("bed.south centred hinge left");
+    assert!(hinge.x > 2000.0, "{hinge}");
+    let (hinge, _) = door("bed.south centred hinge right");
+    assert!(hinge.x < 2000.0, "{hinge}");
+    let (hinge, o) = door("bed.south centred hinge right swing out");
+    assert!(
+        hinge.x < 2000.0 && hinge.y <= -200.0 + 1e-6,
+        "the same jamb, outside: {hinge}"
+    );
+    assert_eq!(o.hand, Hand::Left, "as seen from outside");
+    let (hinge, _) = door("bed.north centred hinge left");
+    assert!(hinge.x < 2000.0 && hinge.y <= 3000.0 + 1e-6, "{hinge}");
+    // From outside, in is out.
+    let (hinge, _) = door("bed.outer.south centred");
+    assert!(hinge.y <= -200.0 + 1e-6, "{hinge}");
+    let e = parse_err("window w 900 in bed.south centred hinge left");
+    assert!(e.message.contains("hinge"), "{}", e.message);
+}
+
+/// What an opening is measured from holds it when it is a corner of its own wall, whatever
+/// side of the outline the walls are; a grid line only places it, and that is said.
+#[test]
+fn openings_follow_their_walls_corners_and_say_when_they_cannot() {
+    for (side, inset) in [("outside", 0.0), ("inside", 1.0), ("centre", 0.5)] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "let T = 200 mm\nlet X = 600 mm\nroom bed 4 m x 3 m at 0,0 walls T {side} fixed\n\
+                 door d 900 in bed.south offset X from bed.sw\n\
+                 window w 900 in bed.outer.north offset 500 mm from bed.outer.nw"
+            ),
+        );
+        assert!(v.get("notes").is_none(), "{side}: {v}");
+        let gap = |s: &Session| {
+            let o = opening(s, &v, "d");
+            let (u0, _) = s
+                .editor
+                .opening_span(drift_core::OpeningId(id(&v, "d")[1..].parse().unwrap()))
+                .unwrap();
+            (u0, o.leaf)
+        };
+        assert!(
+            close(gap(&s).0, 600.0 + inset * 200.0),
+            "{side}: {:?}",
+            gap(&s)
+        );
+        run(&mut s, "let T = 300 mm\nlet X = 700 mm");
+        assert!(
+            close(gap(&s).0, 700.0 + inset * 300.0),
+            "{side}: {:?}",
+            gap(&s)
+        );
+        assert_eq!(gap(&s).1, 900.0, "the door itself keeps its size");
+    }
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "grid cols A..B every 2 m length 9 m at 1 m,-1 m fixed\n\
+         room bed 6 m x 3 m at 0,0 walls 200 fixed\ndoor d 900 in bed.south offset 1 m from grid.B",
+    );
+    let note = v["notes"][0].to_string();
+    assert!(
+        note.contains("won't follow it") && note.contains("grid.B"),
+        "{v}"
+    );
+    assert_eq!(v["notes"][0]["line"], 3);
+    let o = opening(&s, &v, "d");
+    assert!(
+        matches!(o.at, OpeningAt::From { end: SegEnd::Start, offset, expr: None } if close(offset, 4000.0)),
+        "its near jamb is 1 m past B: {:?}",
+        o.at
+    );
+    assert_eq!(v["sketch"]["fully_defined"], true, "{v}");
+}
+
+/// Walls join walls drawn to the same place, and a relation to the sketch is refused with
+/// the reason.
+#[test]
+fn walls_join_and_keep_to_walls() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "let T = 150 mm\nwall a from 0,0 to 6 m,0 thick T fixed length 6 m\n\
+         wall b from a.end to 6 m,4 m thick T length 4 m\nwall c from 3 m,0 to 3 m,3 m thick 100",
+    );
+    let (a, b, c) = (wall(&s, &v, "a"), wall(&s, &v, "b"), wall(&s, &v, "c"));
+    assert_eq!(id(&v, "a.end"), id(&v, "b.start"));
+    assert_eq!(s.editor.doc.wall(c).unwrap().ends[0].tee, Some((a, 0)));
+    assert!(s.editor.wall_fill(a).is_some() && s.editor.doc.wall(b).is_some());
+    run(&mut s, "let T = 200 mm");
+    assert_eq!(s.editor.doc.wall(a).unwrap().thickness, 200.0);
+
+    let e = run_err(
+        &mut Session::new(),
+        "line l from 0,1 m to 5 m,1 m\nwall a from 0,0 to 5 m,0 thick 200\nparallel a.left l",
+    );
+    let text = e["error"].as_str().unwrap();
+    assert!(text.contains("relate only to other walls"), "{text}");
+    assert_eq!(e["line"], 3);
+}
+
+/// Wide doors are double, `opening` is a plain cut, and one that doesn't fit is refused.
+#[test]
+fn openings_get_the_symbol_they_should() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room den 8 m x 4 m at 0,0 walls 200 fixed\ndoor a 1.6 m in den.south centred\n\
+         opening b 2 m in den.north centred\nwindow c 1.2 m in den.east centred",
+    );
+    let family = |name: &str| match opening(&s, &v, name).symbol {
+        Symbol::Library { family, .. } => family,
+        Symbol::Void => "none".into(),
+    };
+    assert_eq!(family("a"), "door.double");
+    assert_eq!(family("b"), "none");
+    assert_eq!(opening(&s, &v, "b").width, 2000.0, "no frame to allow for");
+    assert!(family("c").starts_with("window."));
+    let before = s.editor.doc.clone();
+    for bad in ["door d 900 in e1 centred", "door d 9 m in den.south"] {
+        run_err(&mut s, bad);
+        assert_eq!(s.editor.doc, before);
+    }
+    let e = run_err(
+        &mut s,
+        "let W = 8 m\nroom q 3 m x 3 m at 20 m,0 walls 200\ndoor d 3 m in q.south",
+    );
+    assert!(e["error"].as_str().unwrap().contains("doesn't fit"), "{e}");
+    // A later script puts one in by the face's id.
+    let west = id(&v, "den.west");
+    run(&mut s, &format!("door late 800 in {west} centred"));
+    assert_eq!(s.editor.doc.openings().count(), 4);
+}
+
+/// The dimensions a script writes on a room's sides hold the room.
+#[test]
+fn a_rooms_side_can_be_dimensioned() {
+    for side in ["outside", "inside", "centre"] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "room bed 4 m x 3 m at 0,0 walls 200 {side} fixed\ndim bed.north ref\ndim bed.sw to bed.ne ref"
+            ),
+        );
+        assert_eq!(v["sketch"]["fully_defined"], true, "{side}: {v}");
+        let e = run_err(
+            &mut Session::new(),
+            &format!("room bed 4 m x 3 m at 0,0 walls 200 {side} fixed\ndim bed.south = 5 m"),
+        );
+        assert!(
+            e["error"].as_str().unwrap().contains("add `ref`"),
+            "{side}: {e}"
+        );
+    }
+}
+
+/// Rooms and walls against ones without walls are placed, and it is said they aren't held.
+#[test]
+fn rooms_with_and_without_walls_side_by_side_say_so() {
+    for script in [
+        "room a 3 m x 3 m at 0,0 fixed\nroom b 3 m x 3 m right of a walls 200",
+        "room a 3 m x 3 m at 0,0 walls 200 fixed\nroom b 3 m x 3 m right of a",
+        "point p at 1 m,1 m fixed\nroom a 3 m x 3 m at p walls 200",
+        "point p at 1 m,1 m fixed\nwall a from p to 5 m,1 m thick 200",
+    ] {
+        let v = run(&mut Session::new(), script);
+        assert!(
+            v["notes"].to_string().contains("won't follow it"),
+            "{script}: {v}"
+        );
+    }
+    // Neither with walls: they share the line between them, as ever.
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room a 3 m x 3 m at 0,0 fixed\nroom b 3 m x 3 m right of a",
+    );
+    assert!(v.get("notes").is_none(), "{v}");
+    assert_eq!(v["sketch"]["fully_defined"], true, "{v}");
+}
+
+/// The guide's clauses for doors, and a door put in a wall a later script names.
+#[test]
+fn the_documented_openings_run() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "let W = 3 m\nroom bed 4 m x 4 m at 0,0 walls 200 fixed\n\
+         grid cols A..B every 6 m length 30 m at 0,0 fixed\nwall w1 from 0,10 m to 12 m,10 m thick 200\n\
+         door d1 900 in bed.south centred\nwindow win 1200 in bed.north offset 600 from bed.nw\n\
+         opening o1 W/3 in w1.left offset 1 m from grid.B\n\
+         door d2 800 in bed.west centred hinge left swing out\n\
+         room bath 2400 x 4 m right of bed walls 200\nhatch bed.walls ANSI31 scale 2 angle 45\n\
+         dim bed.north ref\ndim w1.start to grid.B ref",
+    );
+}
+
+/// A wall that ends at another's face, or inside it, joins it, and the walls stay filled.
+#[test]
+fn a_wall_ending_at_a_face_or_inside_a_wall_joins_it() {
+    // (The wall across is 200 thick on y = 0; the last is short of it.)
+    for (y, joins) in [
+        (0, true),
+        (60, true),
+        (100, true),
+        (-100, true),
+        (140, false),
+    ] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "wall a from 0,0 to 6 m,0 thick 200 fixed\nwall b from 3 m,{y} to 3 m,3 m thick 100"
+            ),
+        );
+        let b = s.editor.doc.wall(wall(&s, &v, "b")).unwrap();
+        assert_eq!(b.ends[0].tee.is_some(), joins, "from y = {y}");
+        let start = at(&s, &id(&v, "b.start"));
+        let want = if joins { 0.0 } else { f64::from(y) };
+        assert!(close(start.y, want), "from y = {y}: {start}");
+    }
+    let mut s = Session::new();
+    run(&mut s, include_str!("plans/office.txt"));
+    assert_no_doubled_walls(&s);
+    // Every stretch of wall between the openings is filled.
+    let shapes = s.editor.fill_shapes();
+    assert_eq!(shapes.len(), 5);
+    assert!(shapes.values().all(|f| !f.lost && f.region.area > 1e5));
 }

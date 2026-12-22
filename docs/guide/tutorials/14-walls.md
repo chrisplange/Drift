@@ -124,7 +124,7 @@ The lines that became walls are **Removed** by default: the walls' faces lie whe
 and **Undo** brings them back (the whole command is one step). In the Inspector's **Lines
 used** list you can choose **Kept** (left over the walls) or **Moved to a hidden layer**
 ("Wall lines") instead; changing it does the command again that way, and Drift remembers the
-choice. It also turns walls a Drift script drew (as face lines, centrelines included) into walls.
+choice. It also turns walls that Drift scripts drew as face lines, in drawings from before scripts made real walls.
 
 ## 6. Change a wall
 

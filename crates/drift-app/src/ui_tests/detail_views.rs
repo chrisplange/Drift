@@ -248,3 +248,34 @@ fn a_rectangular_detail_is_drawn_resized_by_a_side_and_made_round() {
     assert!(round.is_round());
     assert!((round.size.x - wide.size.x).abs() < 1e-6 && round.size.x == round.size.y);
 }
+
+#[test]
+fn a_round_details_diameter_is_typed_in_the_inspector() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = detail(&mut h);
+    // Picked on its sheet, with the Inspector showing it.
+    let app = h.state_mut();
+    let doc = &app.drawing.editor.doc;
+    let views = doc.placed_views(doc.sheet(p.sheet).expect("the sheet"));
+    let index = views.iter().position(|v| v.id == id).expect("placed");
+    app.pick_views(p.sheet, &views, [index].into(), index);
+    app.show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let was = views[index].clone();
+    assert!(was.is_round());
+    let before = h.state().drawing.editor.history.undo_depth();
+    // In the model's units: 150 mm across, round still, about the same middle.
+    super::sheet_align::type_on_row(&mut h, "Diameter", "150");
+    let doc = &h.state().drawing.editor.doc;
+    let now = doc.placed_views(doc.sheet(p.sheet).unwrap())[index].clone();
+    assert!(now.is_round());
+    assert!(
+        (now.frame.size * now.scale - V(150.0, 150.0)).length() < 1e-9,
+        "{now:?}"
+    );
+    assert_eq!((now.frame.at, now.center), (was.frame.at, was.center));
+    let history = &h.state().drawing.editor.history;
+    assert_eq!(history.undo_depth(), before + 1);
+    assert_eq!(history.undo_label(), Some("Resize view"));
+}

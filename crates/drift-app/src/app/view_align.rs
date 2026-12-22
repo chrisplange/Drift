@@ -25,6 +25,22 @@ pub(crate) struct AlignGuide {
     pub gaps: Option<[(f64, f64); 2]>,
 }
 
+impl AlignGuide {
+    /// The marks of two gaps made equal, on the paper: each from one end of its gap to the
+    /// other. `None` for a line.
+    pub(crate) fn gap_marks(&self) -> Option<[(DVec2, DVec2); 2]> {
+        let end = |t: f64| {
+            if self.vertical {
+                DVec2::new(t, self.at)
+            } else {
+                DVec2::new(self.at, t)
+            }
+        };
+        self.gaps
+            .map(|gaps| gaps.map(|(from, to)| (end(from), end(to))))
+    }
+}
+
 /// How to align a view with another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AlignTo {
@@ -153,10 +169,14 @@ fn offer_gaps(near: &mut Nearest, k: usize, moving: Bounds, targets: &[Bounds]) 
             );
         }
     }
-    // (The next one on must be clear of the nearest: a gap, not an overlap.)
-    if let [a, b, ..] = before[..]
-        && a.min[k] - b.max[k] > 0.0
-    {
+    // The next one on in the row: level with the nearest (they are a row, not a stagger),
+    // and clear of it (a gap, not an overlap).
+    let next_on = |row: &[&Bounds], clear: &dyn Fn(&Bounds, &Bounds) -> bool| {
+        let (&a, rest) = row.split_first()?;
+        let b = rest.iter().copied().find(|b| level(a, b) && clear(a, b))?;
+        Some((*a, *b))
+    };
+    if let Some((a, b)) = next_on(&before, &|a, b| a.min[k] > b.max[k]) {
         let gap = a.min[k] - b.max[k];
         let min = a.max[k] + gap;
         near.consider(
@@ -164,9 +184,7 @@ fn offer_gaps(near: &mut Nearest, k: usize, moving: Bounds, targets: &[Bounds]) 
             guide([(b.max[k], a.min[k]), (a.max[k], min)]),
         );
     }
-    if let [a, b, ..] = after[..]
-        && b.min[k] - a.max[k] > 0.0
-    {
+    if let Some((a, b)) = next_on(&after, &|a, b| b.min[k] > a.max[k]) {
         let gap = b.min[k] - a.max[k];
         let max = a.min[k] - gap;
         near.consider(
@@ -487,6 +505,58 @@ mod tests {
             1.0,
         );
         assert!(!guides.iter().any(|g| g.gaps.is_some()));
+    }
+
+    #[test]
+    fn a_row_is_continued_only_past_frames_level_with_each_other() {
+        let area = boxed(v(0.0, 0.0), v(1000.0, 1000.0));
+        // Two to the left, each level with the tall moving box but not with each other
+        // (one high, one low): they aren't a row, so nothing is evened.
+        let stagger = [
+            boxed(v(203.0, 520.0), v(243.0, 560.0)),
+            boxed(v(123.0, 403.0), v(163.0, 443.0)),
+        ];
+        let moving = boxed(v(283.7, 400.0), v(323.7, 600.0));
+        let (by, guides) = snap_box(moving, &stagger, area, 1.0);
+        assert_eq!(
+            (by.x, guides.iter().any(|g| g.gaps.is_some())),
+            (0.0, false)
+        );
+        // Two stacked in a column beside it, and a third further on, level with the
+        // nearest: the row is the nearest and that third (40 apart).
+        let column = [
+            boxed(v(203.0, 520.0), v(243.0, 560.0)),
+            boxed(v(201.0, 403.0), v(241.0, 443.0)),
+            boxed(v(123.0, 517.0), v(163.0, 557.0)),
+        ];
+        let (by, guides) = snap_box(moving, &column, area, 1.0);
+        assert!((by.x + 0.7).abs() < 1e-9, "{by:?}");
+        let g = guides.iter().find(|g| g.gaps.is_some()).expect("a gap");
+        assert_eq!(g.gaps.unwrap()[0], (163.0, 203.0));
+        // Its marks run along the row (x), at the moving box's middle (y).
+        let marks = g.gap_marks().unwrap();
+        assert_eq!(marks[0], (v(163.0, 500.0), v(203.0, 500.0)));
+        assert!((marks[1].0 - v(243.0, 500.0)).length() < 1e-9);
+        assert!((marks[1].1 - v(283.0, 500.0)).length() < 1e-9);
+        // One above the other: the marks run up the page, and a line has none.
+        let above = AlignGuide {
+            vertical: false,
+            at: 50.0,
+            drawings: false,
+            gaps: Some([(10.0, 20.0), (60.0, 70.0)]),
+        };
+        assert_eq!(
+            above.gap_marks().unwrap()[1],
+            (v(50.0, 60.0), v(50.0, 70.0))
+        );
+        assert!(
+            AlignGuide {
+                gaps: None,
+                ..above
+            }
+            .gap_marks()
+            .is_none()
+        );
     }
 
     #[test]

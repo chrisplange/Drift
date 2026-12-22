@@ -406,6 +406,9 @@ impl DriftApp {
         if self.drawing.view.sheet_anno_drag.take().is_none() {
             return false;
         }
+        // (What it had snapped to goes with it.)
+        self.drawing.view.sheet_dim_guide = None;
+        self.drawing.view.view_guides.clear();
         self.drawing.editor.doc.rollback();
         self.drawing.editor.sync();
         true
@@ -1228,10 +1231,11 @@ impl DriftApp {
                 if let Some(edit) = sheet_note_rows(ui, &[*style], &draft, unit) {
                     edit(style);
                 }
-                // Where its text is, typed: from the drawing area's lower left.
+                // Where its text's middle is, typed: from the drawing area's lower left (as
+                // a view's X and Y are its frame's middle).
                 if let Some(area) = area {
-                    let tip = "Where its text is, from the lower left corner of the sheet's \
-                               drawing area";
+                    let tip = "The middle of its text, from the lower left corner of the \
+                               sheet's drawing area";
                     egui::Grid::new("sheet-note-place")
                         .num_columns(2)
                         .spacing([10.0, 6.0])

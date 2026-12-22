@@ -2430,6 +2430,10 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
                  right-click ends; Ctrl+Z takes back the last",
             ),
             (
+                "Along wall mode: click a wall, then beside it",
+                "A row of dimensions along that side of the wall, through every jamb",
+            ),
+            (
                 "Shift+click (after a horizontal or vertical dimension)",
                 "Chain dimensions along the row; B switches to baseline",
             ),

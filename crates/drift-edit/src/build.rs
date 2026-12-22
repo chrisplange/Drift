@@ -238,6 +238,8 @@ pub(crate) struct SegPick {
     /// The click picked more than the segment (its wall is in a closed group).
     whole: bool,
     chain: CentreChain,
+    /// Which piece of its faces was clicked, where openings split it.
+    pub(crate) piece: Option<crate::temp_dims::Piece>,
 }
 
 impl Editor {
@@ -266,6 +268,12 @@ impl Editor {
     pub fn picked_seg(&self) -> Option<(WallId, u16)> {
         let pick = self.seg_pick.last()?;
         self.seg_holds(pick).then_some((pick.wall, pick.seg))
+    }
+
+    /// The piece of [`picked_seg`](Self::picked_seg)'s face clicked, where openings split it.
+    pub(crate) fn picked_piece(&self) -> Option<crate::temp_dims::Piece> {
+        let pick = self.seg_pick.last()?;
+        pick.piece.filter(|_| self.seg_holds(pick))
     }
 
     /// The wall segments picked by clicks, in the order clicked.
@@ -467,6 +475,7 @@ impl Editor {
                 seg,
                 whole,
                 chain,
+                piece: None,
             });
         }
     }

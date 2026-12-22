@@ -769,6 +769,16 @@ pub trait Tool {
         None
     }
 
+    /// Every dimension a click would place (each with its label offset), for the overlay to
+    /// preview: [`pending_dimension`](Self::pending_dimension), or a whole row.
+    fn pending_dimensions(
+        &self,
+        ed: &Editor,
+        pointer: Option<&Pointer>,
+    ) -> Vec<(Constraint, DVec2)> {
+        self.pending_dimension(ed, pointer).into_iter().collect()
+    }
+
     /// While a sheet is shown ([`Editor::on_sheet`]): what a sheet note being placed points
     /// at so far, for the sheet to preview its leaders.
     fn sheet_targets(&self) -> Vec<crate::sheet_annotations::SheetTarget> {

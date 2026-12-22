@@ -2,7 +2,8 @@
 //! segment. Click the value to type a new one (what's picked moves to suit), the lock beside it to make
 //! it a real dimension, and drag the square at its far end onto other geometry to measure to
 //! that instead. At a wall or an opening, a click on the square at either end steps it
-//! between near face, centreline and far face, or near jamb, middle and far jamb.
+//! between near face, centreline and far face, or near jamb, middle and far jamb. The piece
+//! of a wall between openings under the pointer shows its length too, only to read.
 
 use crate::annotations::{AnnotationColors, AnnotationState, DimLayout, Pen};
 use crate::*;
@@ -39,6 +40,8 @@ pub(crate) struct TempDims {
     hover: Option<(usize, TempPart)>,
     /// Where each one's value showed last frame (screen; by index).
     pub(crate) values: Vec<(usize, egui::Pos2)>,
+    /// The length of the piece of wall under the pointer, between openings: only read.
+    pub(crate) piece: Option<DimLayout>,
 }
 
 /// A temporary dimension as laid out this frame.
@@ -177,6 +180,7 @@ impl DriftApp {
             };
         }
         self.drawing.temp_dims.values.clear();
+        self.drawing.temp_dims.piece = None;
         let doc = &self.drawing.editor.doc;
         let out = LENGTH_OUT_PT / map.camera.scale;
         let mut layouts = Vec::new();
@@ -218,6 +222,20 @@ impl DriftApp {
                 end,
                 own,
             });
+        }
+        // (Not while a value is typed or an end is dragged.)
+        let still = self.drawing.temp_dims.edit.is_none() && self.drawing.temp_dims.drag.is_none();
+        if idle
+            && still
+            && let Some(p) = self.drawing.view.pointer
+        {
+            let ed = &self.drawing.editor;
+            let gap = ed
+                .hovered_piece_dim(p.raw)
+                .and_then(|t| t.gap(ed, LENGTH_OUT_PT / map.camera.scale));
+            let space = annotations::AnnoSpace::screen(map, 1.0);
+            self.drawing.temp_dims.piece =
+                gap.and_then(|gap| annotations::layout_gap(painter, &ed.doc, &gap, &space));
         }
         layouts
     }
@@ -274,6 +292,9 @@ impl DriftApp {
                     egui::StrokeKind::Inside,
                 );
             }
+        }
+        if let Some(piece) = &self.drawing.temp_dims.piece {
+            annotations::paint_dimension(&pen, piece, AnnotationState::Normal, &colors);
         }
         // A far end being dragged: a line to where it would go.
         if let Some((i, TempPart::End)) = self.drawing.temp_dims.drag

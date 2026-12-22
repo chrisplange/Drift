@@ -113,6 +113,24 @@ What to expect:
 
 ![A door picked: the arrows to flip it, and its Offset, Width, Height, Leaf and Opens in the Inspector](../images/opening.png)
 
+## Dimension a wall with openings
+
+One row, corner to jamb to jamb to corner:
+
+1. Press D and choose **Along wall** in the top bar. Tick **Overall** to add the whole length
+   outside the row.
+2. Click the wall.
+3. Move to the side you want to measure and click where the row goes.
+
+The row runs along the face on that side: inside a room it stops at the inner corners, outside
+at the outer ones. A wall that meets that face splits the row too. It's one undo step, and the
+row stays picked, so dragging one of its lines moves them all. On a sheet it works the same,
+through the view you click in.
+
+These dimensions only measure: they follow the wall and its openings, and don't move them. To
+move an opening, pick it or the piece of wall beside it and type into its
+[temporary dimensions](05-temporary-dimensions.md). Curved walls can't be dimensioned this way.
+
 ## When the wall changes
 
 - **Moved, stretched or re-thickened:** the opening keeps its place along the wall, measured

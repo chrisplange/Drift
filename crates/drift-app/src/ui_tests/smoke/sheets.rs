@@ -150,7 +150,9 @@ fn smoke_sheet_with_a_view_title_block_and_export() {
     // A view of the model on it, which the page draws.
     assert_eq!(placed(&h, id).len(), 1, "a view of the model");
     assert!(drawn(&mut h, 0) > 0, "the rectangle is on the page");
-    // The title block, from its menu.
+    // The title block, from its menu in Sheet setup, opened from the Inspector.
+    h.get_by_label("Sheet setup…").click();
+    h.run();
     h.get_by_value("Modern").click();
     h.run();
     h.get_by_label("Border only").click();
@@ -161,6 +163,9 @@ fn smoke_sheet_with_a_view_title_block_and_export() {
     h.run();
     assert_eq!(sheet(&h).title_block, drift_core::TitleBlock::Modern);
     save_png("drift_smoke_sheet.png", &mut h);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().show_sheet_setup, "Esc closes it");
     // PDF and SVG of it (what print sends to the viewer is the PDF).
     let painter = painter(&h);
     let pdf = h.state_mut().pdf_bytes(&painter);
@@ -194,12 +199,15 @@ fn smoke_sheet_with_a_view_title_block_and_export() {
     assert!(h.state().drawing.output_dialog.is_none());
 }
 
-/// #151: an SVG chosen with a sheet's Logo → Choose SVG… is the logo, not a drawing to import.
+/// #151: an SVG chosen with Drawing settings → Project → Logo → Choose SVG… is the logo, not a
+/// drawing to import.
 #[test]
 fn smoke_sheet_logo_chosen_as_svg_is_the_logo() {
     let Some(mut h) = harness() else { return };
     a_sheet(&mut h);
     let entities = h.state().drawing.editor.doc.iter().count();
+    h.state_mut().show_drawing_settings = true;
+    h.run();
     h.get_by_label("Choose SVG…").click();
     h.run();
     // (The file dialog is the system's: hand over the file it would.)

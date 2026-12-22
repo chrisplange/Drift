@@ -154,6 +154,7 @@ pub(crate) enum Command {
     Shortcuts,
     Preferences,
     DrawingSettings,
+    SheetSetup,
     About,
     UserGuide,
     ReportProblem,
@@ -398,6 +399,8 @@ pub(crate) enum When {
     FilledShape,
     /// The model on the canvas, not a sheet.
     Model,
+    /// A sheet on the canvas.
+    Sheet,
     /// Only in development builds (and hidden elsewhere).
     Debug,
     /// Only on the desktop (hidden in the browser).
@@ -467,6 +470,7 @@ impl When {
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
             When::FilledShape => app.drawing.editor.picked_shape_fill().is_some(),
             When::Model => !app.drawing.view.sheet_preview,
+            When::Sheet => app.drawing.view.sheet_preview && app.current_sheet().is_some(),
             When::Desktop => cfg!(not(target_arch = "wasm32")),
             When::Debug => cfg!(debug_assertions),
         }
@@ -505,6 +509,7 @@ impl When {
             When::WeldPoints => "Pick two or more points",
             When::FilledShape => "Pick a shape that has a fill",
             When::Model => "Only on the model, not on a sheet",
+            When::Sheet => "Show a sheet first",
         }
     }
 
@@ -1049,6 +1054,17 @@ fn table() -> Vec<Spec> {
             "Units, how areas and fills behave, and drafting style: saved with this drawing",
         )
         .aliases(&["UNITS", "UN"]),
+        Spec::new(
+            "file.sheet_setup",
+            C::File,
+            K::SheetSetup,
+            "Sheet setup…",
+            "The sheet's number and name, paper size, orientation, plot style, title block and \
+             revisions",
+        )
+        .when(When::Sheet)
+        .aliases(&["PAGESETUP"])
+        .words("page paper size orientation landscape portrait plot style title block revision"),
         Spec::new(
             "file.import",
             C::File,

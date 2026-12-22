@@ -37,6 +37,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets
+      # The test-only switches the heuristic ledger turns off one at a time (#187). Nothing else
+      # builds them, so without this an edit beside one could break them unseen (#538).
+      - name: Clippy (ablate switches)
+        run: cargo clippy -p drift-edit -p drift-solver --all-targets --features drift-edit/ablate
       # One crate at a time: built together, the crates' features unify (drift-app turns on
       # drift-io's `dwg`), which hides warnings a crate gives with its own defaults (#320).
       - name: Clippy (wasm32)

@@ -1561,11 +1561,11 @@ fn a_view_at_another_scale_offers_to_bring_the_models_annotations_onto_the_sheet
 }
 
 #[test]
-fn the_annotation_scale_is_in_the_status_bar_and_the_sheets_inspector() {
+fn the_annotation_scale_is_in_the_status_bar_on_a_sheet_and_the_model() {
     let Some((mut h, _)) = on_sheet() else {
         return;
     };
-    // On a sheet: the status bar and the sheet's own settings both have it.
+    // On a sheet: the status bar has it, and a click opens Drawing settings, where it is set.
     h.state_mut().drawing.view.sheet_pick = SheetPick::Paper;
     h.run();
     h.run();
@@ -1573,11 +1573,11 @@ fn the_annotation_scale_is_in_the_status_bar_and_the_sheets_inspector() {
         h.query_by_label("Annotations 1:1").is_some(),
         "the status bar"
     );
-    assert!(
-        h.query_by_label("Annotation scale").is_some(),
-        "the Inspector"
-    );
-    // On the model too; a click opens Drawing settings.
+    h.get_by_label("Annotations 1:1").click();
+    h.run();
+    assert!(h.state().show_drawing_settings);
+    h.state_mut().show_drawing_settings = false;
+    // On the model too.
     h.state_mut().show_sheet(None);
     h.run();
     h.run();

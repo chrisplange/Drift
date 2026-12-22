@@ -687,6 +687,264 @@ fn crossings_close_together_stay_two() {
     }
 }
 
+/// The box right of `x` across an ellipse round the origin, and the area it cuts off there.
+fn grazing(major: DVec2, minor: f64, deep: f64) -> ([Vec<Shape>; 2], f64) {
+    let a = major.length();
+    let side = major.perp() / a * minor;
+    let half = major.x.hypot(side.x);
+    let tip = (major.y * major.x + side.y * side.x) / half;
+    let x = half - deep;
+    let share = x / half;
+    let shapes = [
+        ellipse(v(0.0, 0.0), major, minor),
+        rect(x, tip - 0.4 * a, 0.2 * a, 1.1 * a),
+    ];
+    let area = a * minor * (share.acos() - share * (1.0 - share * share).sqrt());
+    (shapes, area)
+}
+
+/// Two crossings so close that the search for crossings finds one of them, or none.
+#[test]
+fn a_box_grazing_an_ellipse() {
+    // As reported: a corner of the box's side among the ellipse's far reaches.
+    let x = DVec2::from_angle(PI / 6.0);
+    let shapes = [
+        ellipse(v(0.0, 0.0), x * 1000.0, 400.0),
+        rect(888.719_441_731_559, -500.0, 200.0, 1200.0),
+        circle(0.0, 0.0, 50.0),
+    ];
+    let strip = total(&Ok(done(&shapes[..2], Op::Intersect)));
+    assert!((strip - 0.9).abs() < 1e-3, "{strip}");
+    let add = done(&shapes, Op::Add);
+    assert_eq!(add.areas.len(), 1);
+    let want = PI * 400_000.0 + 240_000.0 - strip;
+    assert!((total(&Ok(add)) - want).abs() < 1e-3);
+    for (a, b, deep) in [
+        (450.0, 170.0, 0.1),
+        (450.0, 170.0, 0.01),
+        (100.0, 60.0, 0.01),
+        (20.0, 10.0, 0.001),
+    ] {
+        for k in 0..50 {
+            let major = DVec2::from_angle(0.1 + 0.027 * f64::from(k)) * a;
+            let (shapes, want) = grazing(major, b, deep);
+            let at = format!("{a} x {b}, {deep} deep, {k}");
+            let both = total(&combine(&shapes, Op::Intersect));
+            assert!(
+                (both - want).abs() < 1e-3 * want,
+                "{at}: {both}, not {want}"
+            );
+            let cut = done(&shapes, Op::Subtract);
+            assert_eq!(kinds(&cut), [1, 0, 0, 1, 0], "{at}");
+        }
+    }
+}
+
+/// A short side across the bow of a long ellipse: both its ends lie along one of the chords
+/// the ellipse is searched in, and so do both crossings.
+#[test]
+fn a_short_side_across_an_ellipse() {
+    for turn in [0.0, 0.3, 0.77, 1.4] {
+        let x = DVec2::from_angle(turn);
+        let e = ellipse(v(0.0, 0.0), x * 1000.0, 1000.0);
+        for middle in [0.0, 0.013, 0.027, 0.041] {
+            // A box standing on the rim, its near side a little in at the middle only.
+            let n = DVec2::from_angle(middle);
+            let (p, along) = (n * (1000.0 - 5e-3), n.perp() * 6.0);
+            let shapes = [
+                e.clone(),
+                polygon(&[
+                    p - along,
+                    p + n * 10.0 - along,
+                    p + n * 10.0 + along,
+                    p + along,
+                ]),
+            ];
+            let share: f64 = 1.0 - 5e-6;
+            let want = 1e6 * (share.acos() - share * (1.0 - share * share).sqrt());
+            let both = total(&combine(&shapes, Op::Intersect));
+            assert!(
+                (both - want).abs() < 1e-3 * want,
+                "{turn}, {middle}: {both}, not {want}"
+            );
+        }
+    }
+}
+
+/// A pie of a thin ellipse whose sharp tip is over a box's corner: it crosses one side of the
+/// box a hair from the corner and again a little on.
+#[test]
+fn a_tip_across_a_corner() {
+    let center = v(-197.098_802_211_553_53, 68.220_002_936_809_98);
+    let bow = Shape::Ellipse {
+        center,
+        major: v(25.789_827_037_835_803, 57.940_508_236_269_81),
+        minor: 394.117_760_518_383_1,
+        start: 1.150_557_998_735_912_7,
+        sweep: 1.779_332_372_850_626,
+    };
+    let (from, to) = (bow.point_at(0.0), bow.point_at(end_of(&bow)));
+    let pie = vec![
+        bow,
+        Shape::Line { a: to, b: center },
+        Shape::Line { a: center, b: from },
+    ];
+    let side = polygon(&[
+        v(-441.917_501_255_457_4, 122.939_937_416_712_98),
+        v(-266.723_789_275_418_3, 16.957_076_330_876_93),
+        v(-60.790_726_602_177_1, 357.372_284_030_575_3),
+        v(-235.984_438_582_216_2, 463.355_145_116_411_34),
+    ]);
+    let shapes = [pie.clone(), side];
+    let [add, cut, both, parts] =
+        [Op::Add, Op::Subtract, Op::Intersect, Op::Divide].map(|op| total(&Ok(done(&shapes, op))));
+    let whole = total(&combine(&[pie.clone(), pie], Op::Add));
+    assert!((cut + both - whole).abs() < 1e-5);
+    assert!((add - parts).abs() < 1e-5);
+}
+
+/// A side that crosses a pen curve twice right by its joint, the side's end farther on being
+/// nearest to that joint.
+#[test]
+fn a_side_crossing_by_a_joint() {
+    let c = v(247.514_370_368_946_63, -18.037_709_776_890_95);
+    let mut ring = circle(c.x, c.y, 164.480_509_547_395_77);
+    ring.extend(blob(c, 98.688_305_728_437_47, [0.55; 4]));
+    let side = polygon(&[
+        v(144.518_426_814_050_06, 331.927_106_718_367_8),
+        v(153.598_656_027_873_8, -406.588_679_818_823_4),
+        v(-311.397_095_751_390_7, -412.305_914_421_766_26),
+        v(-320.477_324_965_214_4, 326.209_872_115_424_9),
+    ]);
+    let shapes = [ring.clone(), side];
+    let [add, cut, both, parts] =
+        [Op::Add, Op::Subtract, Op::Intersect, Op::Divide].map(|op| total(&Ok(done(&shapes, op))));
+    let whole = total(&combine(&[ring.clone(), ring], Op::Add));
+    assert!((cut + both - whole).abs() < 1e-6);
+    assert!((add - parts).abs() < 1e-6);
+}
+
+/// Curves near each other that don't meet are told apart by their chords: nested outlines
+/// ask for no closer look.
+#[test]
+fn nested_curves_are_told_apart_at_once() {
+    let nested = |k: usize| {
+        let r = 10.0 * k as f64;
+        [
+            ellipse(v(0.0, 0.0), v(r, 0.2 * r), 0.6 * r),
+            blob(v(0.0, 0.0), r, [0.5523; 4]),
+        ]
+    };
+    for (a, b) in (1..100).map(|k| (nested(k), nested(k + 1))) {
+        for (a, b) in a.iter().zip(&b) {
+            for (x, y) in a.iter().flat_map(|x| b.iter().map(move |y| (x, y))) {
+                let near = Chords::new(x).near(&Chords::new(y), 1e-6, false);
+                assert!(!near.contains(&true), "{x:?} and {y:?}");
+            }
+        }
+    }
+}
+
+/// The chords a curve is taken in say how far off and how much turned it runs.
+#[test]
+fn chords_bound_their_curve() {
+    let mut curves = vec![
+        ellipse(v(3.0, 4.0), v(20.0, 5.0), 0.3)[0],
+        ellipse(v(3.0, 4.0), v(2.0, 5.0), 30.0)[0],
+        circle(1.0, 2.0, 30.0)[0],
+        Shape::Ellipse {
+            center: v(0.0, 0.0),
+            major: v(9.0, 1.0),
+            minor: 2.0,
+            start: 1.0,
+            sweep: 0.4,
+        },
+        Shape::Bezier {
+            p: [v(0.0, 0.0), v(30.0, 30.0), v(-20.0, 30.0), v(10.0, 0.0)],
+        },
+    ];
+    curves.extend(blob(v(1.0, 2.0), 10.0, [0.3, 0.7, 1.5, 0.1]));
+    for c in curves {
+        let chords = Chords::new(&c);
+        let step = end_of(&c) / chords.fine.len() as f64;
+        for (list, step) in [
+            (&chords.fine, step),
+            (&chords.coarse, step * Chords::EACH as f64),
+        ] {
+            for (k, chord) in list.iter().enumerate() {
+                for f in [0.01, 0.2, 0.5, 0.8, 0.99] {
+                    let t = step * (k as f64 + f);
+                    let p = c.point_at(t.min(end_of(&c)));
+                    assert!(
+                        chord.off(p) <= chord.sag * (1.0 + 1e-6) + 1e-12,
+                        "{c:?} {k}"
+                    );
+                    let way = c.point_at(t + 1e-6 * step) - c.point_at(t - 1e-6 * step);
+                    let turn = way.angle_to(chord.way).abs();
+                    assert!(
+                        turn <= chord.turn * (1.0 + 1e-6) + 1e-4,
+                        "{c:?} {k}: {turn}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A half disc and a circle all but on its arc: along the stretch where they are taken as one,
+/// the piece stays the curve it goes on as.
+#[test]
+fn a_piece_that_leaves_a_shared_stretch_is_the_curve_it_goes_on_as() {
+    let arc = Shape::Arc {
+        center: v(-518.557_482_104_924_6, 153.616_853_740_078_97),
+        radius: 150.0,
+        start: 0.3,
+        sweep: PI,
+    };
+    let half = vec![
+        arc,
+        Shape::Line {
+            a: arc.point_at(PI),
+            b: arc.point_at(0.0),
+        },
+    ];
+    let disc = circle(
+        -519.962_324_977_480_3,
+        153.082_644_370_104_22,
+        151.499_997_228_588_43,
+    );
+    let shapes = [half, disc];
+    for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
+        match combine(&shapes, op) {
+            Ok(c) => check(&c),
+            Err(e) => assert_eq!(e, Refusal::Empty, "{op:?}"),
+        }
+    }
+}
+
+/// An ellipse that all but touches a circle about it from inside, far from the origin beside
+/// the touch: no nearer to it than the search leaves one, and that is near enough.
+#[test]
+fn an_all_but_touch_is_no_gap() {
+    let shapes = [
+        ellipse(
+            v(-165.277_258_831_803_04, -141.790_621_597_964_45),
+            v(-32.660_097_468_440_43, -244.301_279_164_009_7),
+            208.943_767_840_589_71,
+        ),
+        circle(
+            -400.013_475_295_706_14,
+            -358.162_990_331_193_2,
+            553.046_320_759_474_6,
+        ),
+    ];
+    let disc = PI * 553.046_320_759_474_6f64.powi(2);
+    for op in [Op::Add, Op::Divide] {
+        let got = total(&combine(&shapes, op));
+        assert!((got - disc).abs() < 1e-3, "{op:?}: {got}, not {disc}");
+    }
+}
+
 /// Sides a file's six decimals put a hair apart are one: no strip as thin as that is left.
 #[test]
 fn sides_rounded_apart_are_one() {

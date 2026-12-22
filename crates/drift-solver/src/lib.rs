@@ -3132,6 +3132,10 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// past the centre, decided by the cut, not by the geometry. Other solves count points only,
 /// as they always have.
 fn drawing_across(sys: &System, values: &[f64], circles: bool, rest: &[(EntityId, DVec2)]) -> f64 {
+    debug_assert!(
+        rest.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "the rest's points come in id order, each once"
+    );
     let mut points: BTreeMap<EntityId, [Option<f64>; 2]> = BTreeMap::new();
     for (i, p) in sys.params.iter().enumerate() {
         match *p {

@@ -427,6 +427,40 @@ fn a_keeping_try_is_solved_over_its_part_alone() {
     CHECK_TRIES.with(|c| c.set(false));
 }
 
+/// The step a try may take is bounded by how far the whole drawing is across, not its part:
+/// two circles a millimetre apart, one made the size of the other 500 mm larger, with a line
+/// a kilometre away that no relation names. (Solved over its part with the rest's points left
+/// out, the step is cut short and the try ends elsewhere.)
+#[test]
+fn a_keeping_try_over_its_part_is_bounded_by_the_whole_drawing() {
+    use super::constraints::{CHECK_TRIES, TRIES_OVER_A_PART};
+    CHECK_TRIES.with(|c| c.set(true));
+    for large_active in [true, false] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let c1 = ed.doc.add_point(v(0.0, 0.0));
+        let c2 = ed.doc.add_point(v(1.0, 0.5));
+        let small = ed.doc.add_circle(c1, 1.0).unwrap();
+        let large = ed.doc.add_circle(c2, 500.0).unwrap();
+        line(&mut ed, v(1.0e6, 3.0e5), v(1.0e6 + 40.0, 3.0e5 + 7.0));
+        ed.commit("Circles");
+        let tries = TRIES_OVER_A_PART.with(|n| n.get());
+        let picked = if large_active {
+            [small, large]
+        } else {
+            [large, small]
+        };
+        // (The try is taken both ways and compared inside: see `CHECK_TRIES`.)
+        relate(&mut ed, &picked, true, "Equal").unwrap();
+        assert!(kept(&ed), "{large_active}");
+        assert!(
+            TRIES_OVER_A_PART.with(|n| n.get()) > tries,
+            "{large_active}"
+        );
+    }
+    CHECK_TRIES.with(|c| c.set(false));
+}
+
 /// A chain of `bars` bars held at their lengths from a fixed end, zigzagging: (editor, its
 /// lines).
 fn held_chain(bars: usize) -> (Editor, Vec<EntityId>) {

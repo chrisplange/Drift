@@ -212,6 +212,85 @@ fn smoke_openings_offset_and_width_typed_on_the_canvas() {
     assert_eq!(h.state().drawing.editor.selected_openings(), [o].into());
 }
 
+/// A wall with openings reads as pieces (#777): each shows its length under the pointer and
+/// picked, and the Dimension tool's Along wall mode dimensions them all at once.
+#[test]
+fn smoke_openings_split_their_wall_into_pieces() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-30.0, -50.0), DVec2::new(140.0, 80.0));
+    room(&mut h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.set_opening_family("opening.cased");
+    ed.prefs.opening.width = 20.0;
+    ed.prefs.opening.leaf = 20.0;
+    let w = ed.doc.walls().next().unwrap().0;
+    for u in [20.0, 60.0] {
+        ed.place_opening(w, 0, u).unwrap();
+    }
+    h.run();
+    // Under the pointer: read only, nothing picked.
+    let at = screen(&h, DVec2::new(50.0, -4.0));
+    h.hover_at(at);
+    h.run();
+    assert!(h.state().drawing.temp_dims.piece.is_some());
+    assert!(h.state().drawing.temp_dims.dims.is_empty());
+    save_png("drift_ui_wall_piece_hover.png", &mut h);
+    // Picked: with the wall's own dimensions, and typed.
+    click_world(&mut h, DVec2::new(10.0, -4.0));
+    h.run();
+    let piece = |h: &Harness<'_, DriftApp>| {
+        let app = h.state();
+        let dims = &app.drawing.temp_dims.dims;
+        let k = dims.iter().position(|t| t.face.is_some()).expect("a piece");
+        (k, dims[k].value(&app.drawing.editor).unwrap().round())
+    };
+    assert_eq!(piece(&h).1, 25.0);
+    save_png("drift_ui_wall_piece_picked.png", &mut h);
+    let index = piece(&h).0;
+    let values = &h.state().drawing.temp_dims.values;
+    let at = values.iter().find(|(k, _)| *k == index).unwrap().1;
+    h.hover_at(at);
+    h.run();
+    for down in [true, false] {
+        button(&h, at, down);
+        h.run();
+    }
+    h.run();
+    h.event(egui::Event::Text("30".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(piece(&h).1, 30.0);
+    // The whole row: D, Along wall, the wall, and where it goes.
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::D);
+    h.run();
+    h.get_by_label("Along wall").click();
+    h.run();
+    click_world(&mut h, DVec2::new(50.0, 0.0));
+    let at = screen(&h, DVec2::new(50.0, -25.0));
+    h.hover_at(at);
+    h.run();
+    save_png("drift_ui_wall_row_preview.png", &mut h);
+    click_world(&mut h, DVec2::new(50.0, -25.0));
+    h.run();
+    let app = h.state();
+    let doc = &app.drawing.editor.doc;
+    let row: Vec<f64> = (doc.constraints())
+        .filter(|(id, _)| doc.is_driven(*id))
+        .map(|(_, c)| c.value().unwrap().round())
+        .collect();
+    let overall = app.drawing.editor.prefs.dim_overall;
+    assert_eq!(row[..5], [30.0, 20.0, 15.0, 20.0, 25.0]);
+    assert_eq!(row.get(5).copied(), overall.then_some(110.0));
+    assert_eq!(app.tool.kind(), ToolKind::Dimension);
+    save_png("drift_ui_wall_row.png", &mut h);
+    undo(&mut h);
+    let doc = &h.state().drawing.editor.doc;
+    assert!(!doc.constraints().any(|(id, _)| doc.is_driven(id)));
+}
+
 /// A harness whose frames are 20 ms apart: several to a solve easing into place.
 fn easing_harness() -> Option<Harness<'static, DriftApp>> {
     if !crate::test_gpu::available() {

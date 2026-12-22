@@ -26,6 +26,9 @@ pub(crate) struct AnnoSet {
     sheet: SheetId,
     with: PickKey,
     ids: BTreeSet<SheetAnnotationId>,
+    /// The note among them that was picked first (of several picked at once, the oldest):
+    /// what Align on sheet lines the others up with.
+    first_note: Option<SheetAnnotationId>,
 }
 
 /// An annotation moving with others, as it was when the move began.
@@ -66,6 +69,18 @@ pub(crate) fn label_now(
     }
 }
 
+/// The views a note's leaders point through, if every one of them points through a view (and
+/// it has one): the note belongs to those views, and goes where they all go. The one rule
+/// for a drag, a nudge and Align on sheet.
+pub(crate) fn note_views(sheet: &Sheet, a: &SheetAnnotation) -> Option<Vec<usize>> {
+    let SheetAnnotation::Note { leaders, .. } = a else {
+        return None;
+    };
+    let through = |l: &drift_core::SheetLeader| Some(sheet.port(l.port?)?.0);
+    let views: Option<Vec<usize>> = leaders.iter().map(through).collect();
+    views.filter(|v| !v.is_empty())
+}
+
 impl DriftApp {
     /// Every annotation picked on the sheet shown.
     pub(crate) fn picked_sheet_annotations(&self) -> BTreeSet<SheetAnnotationId> {
@@ -100,6 +115,27 @@ impl DriftApp {
 
     /// Pick exactly `ids`, with the views picked (if any are).
     pub(crate) fn pick_sheet_annotations(&mut self, ids: BTreeSet<SheetAnnotationId>) {
+        // The note picked first stays the first while it is picked: else the one shown, if
+        // it is a note, else the first of those picked now.
+        let had = self.picked_sheet_annotations();
+        let shown = self.picked_sheet_annotation().map(|(_, id)| id);
+        let first_note = {
+            let sheet = self.current_sheet();
+            let doc = &self.drawing.editor.doc;
+            let is_note = |id: &&SheetAnnotationId| {
+                let a = sheet.and_then(|s| doc.sheet_annotation(s, **id));
+                matches!(a, Some(SheetAnnotation::Note { .. }))
+            };
+            let still = |id: &&SheetAnnotationId| ids.contains(*id) && is_note(id);
+            let first = self.first_picked_note();
+            first
+                .as_ref()
+                .filter(still)
+                .or_else(|| shown.as_ref().filter(still))
+                .or_else(|| ids.iter().filter(|id| !had.contains(*id)).find(is_note))
+                .or_else(|| ids.iter().find(is_note))
+                .copied()
+        };
         if self.drawing.view.sheet_pick != SheetPick::View {
             let keep = self
                 .drawing
@@ -116,7 +152,23 @@ impl DriftApp {
             sheet,
             with: self.sheet_pick_key(),
             ids,
+            first_note,
         });
+    }
+
+    /// The note picked first of the annotations picked, while they are.
+    pub(crate) fn first_picked_note(&self) -> Option<SheetAnnotationId> {
+        let set = self.drawing.view.anno_set.as_ref()?;
+        let picked = Some(set.sheet) == self.current_sheet() && set.with == self.sheet_pick_key();
+        set.first_note.filter(|id| {
+            picked
+                && self
+                    .drawing
+                    .editor
+                    .doc
+                    .sheet_annotation(set.sheet, *id)
+                    .is_some()
+        })
     }
 
     /// Shift or Ctrl/⌘+click: in or out of what is picked.
@@ -148,13 +200,12 @@ impl DriftApp {
         views: &[usize],
     ) -> Vec<AnnoMove> {
         let doc = &self.drawing.editor.doc;
-        let moves = |port| sheet.port(port).is_some_and(|(i, _)| views.contains(&i));
         let mut ids = self.picked_sheet_annotations();
         ids.extend(sheet.annotations.iter().filter_map(|(id, a)| {
             match a {
-                SheetAnnotation::Note { leaders, .. } => (!leaders.is_empty()
-                    && leaders.iter().all(|l| l.port.is_some_and(moves)))
-                .then_some(*id),
+                SheetAnnotation::Note { .. } => note_views(sheet, a)
+                    .is_some_and(|through| through.iter().all(|i| views.contains(i)))
+                    .then_some(*id),
                 SheetAnnotation::Dimension { .. } => None,
             }
         }));
@@ -560,6 +611,10 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        if let Some(command) = self.sheet_align_rows(ui) {
+            let ctx = ui.ctx().clone();
+            self.run_command(&ctx, command);
+        }
         ui.add_space(16.0);
         if theme::danger_button(ui, "Delete")
             .on_hover_text("Delete them from this sheet (Delete)")

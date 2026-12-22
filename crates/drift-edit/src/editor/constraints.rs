@@ -2,8 +2,12 @@
 
 use super::*;
 
-/// The entities a keeping try is solved over (see `Editor::try_scope`).
-type TryScope = std::rc::Rc<HashSet<EntityId>>;
+/// The entities a keeping try is solved over, and the points of the rest of the drawing
+/// (see `Editor::try_scope`).
+type TryScope = (
+    std::rc::Rc<HashSet<EntityId>>,
+    std::rc::Rc<Vec<(EntityId, DVec2)>>,
+);
 
 #[cfg(test)]
 thread_local! {
@@ -862,11 +866,7 @@ impl Editor {
     /// one the same edit broke before this, is left to the solve that follows every try (over
     /// the whole drawing, with no `keep`), where the whole drawing's try would have moved it
     /// or failed on it first.
-    fn try_scope(
-        &self,
-        keep: EntityId,
-        named: &HashSet<EntityId>,
-    ) -> Option<(TryScope, std::rc::Rc<Vec<(EntityId, DVec2)>>)> {
+    fn try_scope(&self, keep: EntityId, named: &HashSet<EntityId>) -> Option<TryScope> {
         if !self.doc.generated_entities().is_empty() || !self.analysis().converged {
             return None;
         }

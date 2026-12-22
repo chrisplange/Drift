@@ -317,6 +317,11 @@ fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
     h.run();
     assert!(driven(&h).is_empty());
     assert_eq!(depth(&h), before);
+    // And one step back again: all nine.
+    h.key_press_modifiers(EguiModifiers::COMMAND | EguiModifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(driven(&h), rows);
+    assert_eq!(depth(&h), before + 1);
 
     // On a sheet: Shift+click takes the second wall, and the rows are the sheet's own,
     // through the one view.
@@ -325,8 +330,7 @@ fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
     two_walls_in_line(&mut p.ed, -200.0, 10.0);
     let mut editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     editor.prefs.dim_mode = drift_edit::editor::DimMode::Wall;
-    editor.prefs.dim_wall_rows.faces = true;
-    editor.prefs.dim_overall = true;
+    editor.prefs.dim_overall = false;
     h.state_mut().drawing.editor = editor;
     h.state_mut().show_sheet(Some(p.sheet));
     h.run();
@@ -334,6 +338,13 @@ fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
     h.state_mut().set_tool(ToolKind::Dimension);
     h.run();
     assert!(h.state().drawing.view.sheet_preview);
+    // The rows are ticked in the bar here too.
+    h.get_by_label("Wall faces").click();
+    h.run();
+    h.get_by_label("Overall").click();
+    h.run();
+    let prefs = &h.state().drawing.editor.prefs;
+    assert!(prefs.dim_wall_rows.openings && prefs.dim_wall_rows.faces && prefs.dim_overall);
     // (The view is 1:10 with the model's (500, 0) at (200, 150) on the paper.)
     let on_paper = |h: &Harness<'_, DriftApp>, x: f64, y: f64| {
         let view = &h.state().drawing.view;
@@ -357,6 +368,12 @@ fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
     shift_click(&mut h, second);
     assert_eq!(depth(&h), before, "nothing placed yet");
     let beside = on_paper(&h, 200.0, 118.0);
+    // Shift+click takes walls and lets them go only: off every wall it places nothing.
+    shift_click(&mut h, beside);
+    assert_eq!(depth(&h), before, "Shift+click never places");
+    assert!(h.state().tool.is_busy(), "and the walls stay taken");
+    let doc = &h.state().drawing.editor.doc;
+    assert!(doc.sheet(p.sheet).unwrap().annotations.is_empty());
     click(&mut h, beside);
     let made: Vec<f64> = {
         let doc = &h.state().drawing.editor.doc;
@@ -380,4 +397,8 @@ fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
     let doc = &h.state().drawing.editor.doc;
     assert!(doc.sheet(p.sheet).unwrap().annotations.is_empty());
     assert_eq!(depth(&h), before);
+    h.key_press_modifiers(EguiModifiers::COMMAND | EguiModifiers::SHIFT, Key::Z);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.sheet(p.sheet).unwrap().annotations.len(), rows.len());
 }

@@ -97,7 +97,7 @@ pub struct DimensionTool {
     /// beside them places along the first.
     pub(super) wall: Vec<(drift_core::WallId, u16)>,
     /// They are the walls that were picked when the tool came to Wall mode, none clicked
-    /// with it yet: a click on another wall takes that one in their place.
+    /// with it yet: a click on a wall takes that one alone in their place.
     found: bool,
     /// Whether the tool was last used in Wall mode.
     walls: bool,
@@ -697,9 +697,11 @@ impl DimensionTool {
         ed.wall_rows(&self.wall, at, which, ed.prefs.dim_overall, self.step)
     }
 
-    /// Wall mode, as the tool comes to it: the straight wall segments picked already are
-    /// taken, those clicked first (a wall picked whole otherwise by all its segments), so
-    /// that one click beside them places their rows.
+    /// Wall mode, as the tool comes to it: with several straight wall segments picked
+    /// already they are taken, those clicked first (a wall picked whole otherwise by all its
+    /// segments), so that one click beside them places their rows. Curved ones picked with
+    /// them come along to be counted as left out. One wall picked alone is not taken: the
+    /// click that follows says which wall, as it always did.
     fn enter_wall_mode(&mut self, ed: &mut Editor) {
         let walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
         let entered = walls && !self.walls;
@@ -717,8 +719,11 @@ impl DimensionTool {
                 );
             }
         }
-        segs.retain(|(wall, seg)| ed.is_straight_seg(*wall, *seg));
-        self.found = !segs.is_empty();
+        let straight = segs.iter().filter(|(w, s)| ed.is_straight_seg(*w, *s));
+        if straight.count() < 2 {
+            return;
+        }
+        self.found = true;
         self.wall = segs;
         self.show_walls(ed);
     }
@@ -726,7 +731,7 @@ impl DimensionTool {
     /// Highlight the wall segments taken.
     fn show_walls(&self, ed: &mut Editor) {
         ed.highlight.clear();
-        let curves = self.wall.iter();
+        let curves = (self.wall.iter()).filter(|(wall, seg)| ed.is_straight_seg(*wall, *seg));
         let curves: Vec<_> = curves
             .filter_map(|(wall, seg)| ed.seg_curve(*wall, *seg))
             .collect();
@@ -735,19 +740,30 @@ impl DimensionTool {
 
     /// A click in Wall mode: on a wall, it takes that segment (with Shift, as well as those
     /// taken, or no longer if it was one of them); then, beside them, it places their rows on
-    /// that side, in one undo step, and leaves them picked.
+    /// that side, in one undo step, and leaves them picked. A Shift+click never places.
     fn click_wall(&mut self, ed: &mut Editor, p: &Pointer, mods: Modifiers) {
         let on = ed.wall_seg_at(p.raw, p.tolerance);
-        // (A plain click on another wall than those found picked is on the wall wanted.)
-        if self.found && !mods.shift && on.is_some_and(|at| !self.wall.contains(&at)) {
+        // (A plain click on a wall, with those found picked, is on the one wall wanted.)
+        if self.found && !mods.shift && on.is_some() {
             self.wall.clear();
         }
-        if self.wall.is_empty() || (mods.shift && on.is_some()) {
-            if self.wall.is_empty() {
-                self.reset(ed);
-            }
+        if self.wall.is_empty() {
+            self.reset(ed);
             let Some(at) = on else {
                 ed.out.notice = Some("Dimension: click a straight wall".into());
+                return;
+            };
+            self.wall.push(at);
+            self.show_walls(ed);
+            return;
+        }
+        if mods.shift {
+            let Some(at) = on else {
+                ed.out.notice = Some(
+                    "Dimension: no straight wall there to add; click without Shift to place \
+                     the rows"
+                        .into(),
+                );
                 return;
             };
             self.found = false;
@@ -775,7 +791,11 @@ impl DimensionTool {
         let taken = std::mem::take(&mut self.wall);
         self.reset(ed);
         if set.dims.is_empty() {
-            ed.out.notice = Some("Dimension: that wall has no face to dimension".into());
+            let none = match taken.len() {
+                1 => "that wall has no face to dimension",
+                _ => "those walls have no face to dimension",
+            };
+            ed.out.notice = Some(format!("Dimension: {none}"));
             return;
         }
         let failed = if let Some(on) = ed.on_sheet {
@@ -807,14 +827,8 @@ impl DimensionTool {
         };
         if let Some(e) = failed {
             ed.out.notice = Some(format!("Dimension: {e}"));
-        } else if set.left_out > 0 {
-            let segments = match set.left_out {
-                1 => "1 wall segment".to_owned(),
-                n => format!("{n} wall segments"),
-            };
-            ed.out.notice = Some(format!(
-                "Dimension: left out {segments} not parallel to or in line with the first"
-            ));
+        } else if let Some(left_out) = set.left_out.describe() {
+            ed.out.notice = Some(format!("Dimension: {left_out}"));
         }
     }
 
@@ -964,6 +978,17 @@ impl Tool for DimensionTool {
     }
 
     fn hint(&self) -> String {
+        if self.found {
+            return "The walls that were picked are taken: click beside them to place their \
+                    rows of dimensions, or click a wall to dimension it alone · Shift+click \
+                    a wall in line to add it or take it out"
+                .into();
+        }
+        if let [_] = self.wall[..] {
+            return "Click beside the wall to place its row of dimensions, on the side they \
+                    measure · Shift+click another wall in line to dimension them together"
+                .into();
+        }
         if !self.wall.is_empty() {
             return "Click beside the walls to place their rows of dimensions, on the side \
                     they measure · Shift+click a wall in line to add it or take it out"

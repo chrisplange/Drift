@@ -132,13 +132,19 @@ To dimension several walls together, in rows as on a plan's outside:
 1. In **Along wall**, tick the rows you want: **Openings** (every jamb), **Wall faces** (the
    walls' corners and the walls that meet them, past the openings) and **Overall**.
 2. Click the first wall, then Shift+click the others in line with it. Shift+click one again to
-   leave it out. Walls you picked before pressing D are taken already.
-3. Click beside them. The rows step outwards from where you click, the overall last.
+   leave it out. Shift+click only takes walls and lets them go; it never places the rows.
+3. Click beside them, without Shift. The rows step outwards from where you click, the overall
+   last.
 
-The rows run along the first wall. Walls beside it count too when the rows are horizontal or
-vertical; a wall across it, a curved one, or on a slant one whose face isn't in line with the
-first's, is left out, and the status bar says how many. A row that would only repeat the one
-before isn't made. All the rows are one undo step.
+If two or more walls are picked when you take the tool, they are taken already, and the status
+bar says so: click beside them to place their rows, or click one wall to dimension it alone.
+
+The rows run along the first wall. When they are horizontal or vertical, a wall that carries
+on from them off their line counts too: one of another thickness, or one past a step. Some
+walls are left out, and the status bar says how many and why: a wall across the first, a
+curved one picked with the rest, a wall alongside the row (the far side of a room, which
+wants rows of its own), and on a slant one whose face isn't in line with the first's. A row
+that would only repeat the one before isn't made. All the rows are one undo step.
 
 These dimensions only measure: they follow the wall and its openings, and don't move them. To
 move an opening, pick it or the piece of wall beside it and type into its

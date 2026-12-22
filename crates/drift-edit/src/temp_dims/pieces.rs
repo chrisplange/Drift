@@ -23,8 +23,10 @@ pub struct Piece {
 /// Where a stop along a face is (mm along its segment), and the corner there.
 type Stop = (f64, EntityId);
 
-/// Wall segments within this (the sine of the angle between them) run the same way.
-const PARALLEL: f64 = 1e-9;
+/// Wall segments within this (the sine of the angle between them) run the same way, and a
+/// row within it of level or upright is that: as loose as [`SAME`], for walls that are so
+/// only as nearly as they were solved or brought in.
+const PARALLEL: f64 = 1e-6;
 
 /// Which rows of dimensions go along walls, besides the overall (which chains share).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +53,55 @@ pub struct WallRowSet {
     pub dims: Vec<(Constraint, DVec2)>,
     /// How many rows they are in.
     pub rows: usize,
-    /// How many of the segments asked for are in none: curved, or not in line with the first.
-    pub left_out: usize,
+    /// The segments asked for that are in none.
+    pub left_out: LeftOut,
+}
+
+/// How many wall segments are in no row along the first of them, by why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Curved.
+    pub curved: usize,
+    /// Not parallel to the first.
+    pub across: usize,
+    /// On a slant, with a face that is not in line with the first's.
+    pub off_line: usize,
+    /// Alongside a wall of the row, off its line: the other side of a room, say.
+    pub beside: usize,
+}
+
+impl LeftOut {
+    /// How many in all.
+    pub fn total(&self) -> usize {
+        self.curved + self.across + self.off_line + self.beside
+    }
+
+    /// What to tell the user: how many, and why. None with none left out.
+    pub fn describe(&self) -> Option<String> {
+        let why = [
+            (self.curved, "curved"),
+            (self.across, "not parallel to the first"),
+            (self.off_line, "with a face out of line on a slanted row"),
+            (self.beside, "alongside another, off its line"),
+        ];
+        let why: Vec<String> = (why.iter().filter(|(n, _)| *n > 0))
+            .map(|(n, why)| format!("{n} {why}"))
+            .collect();
+        let segments = match self.total() {
+            0 => return None,
+            1 => "1 wall segment".to_owned(),
+            n => format!("{n} wall segments"),
+        };
+        Some(format!("left out {segments}: {}", why.join(", ")))
+    }
+}
+
+/// Why a wall segment has no stations along a row.
+enum NoStations {
+    /// It is no longer there.
+    Gone,
+    Curved,
+    Across,
 }
 
 /// A stop of a row along walls.
@@ -276,43 +325,23 @@ impl Editor {
         stops
     }
 
-    /// A row of dimensions along the face of a wall segment on the side of `at`, through
-    /// every jamb, their labels in line with `at`; and, `overall` further out, one of its
-    /// whole length. Each with its label's offset. Empty for a curved segment.
-    pub fn wall_row(
-        &self,
-        wall: WallId,
-        seg: u16,
-        at: DVec2,
-        overall: Option<f64>,
-    ) -> Vec<(Constraint, DVec2)> {
-        let step = overall.unwrap_or(0.0);
-        let rows = self.wall_rows(
-            &[(wall, seg)],
-            at,
-            WallRows::default(),
-            overall.is_some(),
-            step,
-        );
-        rows.dims
-    }
-
     /// Where the face of a straight wall segment on the side of `at` stops, along `dir` from
-    /// `origin` and `out` from it. None for a curved segment, or one not parallel to `dir`.
+    /// `origin` and `out` from it; or why it has none.
     fn stations(
         &self,
         (wall, seg): (WallId, u16),
         at: DVec2,
         [origin, dir, out]: [DVec2; 3],
-    ) -> Option<Vec<Station>> {
-        let s = self
-            .wall_seg(wall, seg)
-            .filter(|s| matches!(s, Seg::Line { .. }))?;
+    ) -> Result<Vec<Station>, NoStations> {
+        let s = self.wall_seg(wall, seg).ok_or(NoStations::Gone)?;
+        if !matches!(s, Seg::Line { .. }) {
+            return Err(NoStations::Curved);
+        }
         let along = s.tangent(0.0);
         if along.perp_dot(dir).abs() > PARALLEL {
-            return None;
+            return Err(NoStations::Across);
         }
-        let (l, r) = self.doc.wall(wall)?.offsets();
+        let (l, r) = self.doc.wall(wall).ok_or(NoStations::Gone)?.offsets();
         let off = along.perp().dot(at - s.start());
         let part = if off >= (l + r) / 2.0 {
             Part::Left
@@ -337,16 +366,19 @@ impl Editor {
                 jamb,
             })
         };
-        stops.iter().enumerate().map(station).collect()
+        let stations: Option<Vec<Station>> = stops.iter().enumerate().map(station).collect();
+        stations.ok_or(NoStations::Gone)
     }
 
     /// Rows of dimensions along the faces of straight wall segments on the side of `at`,
     /// measured along the first of them: through every jamb, then through the walls' corners
     /// and the walls that meet them only, then the `overall`, each `step` further out than
     /// the one before, the first in line with `at`. A row that would repeat the one before
-    /// is left out, as is a segment that is curved or not parallel to the first; so is one
-    /// whose face is not in line with the first's where the row is neither horizontal nor
-    /// vertical, since only those measure between points that are not in line.
+    /// is left out, as is a segment that is curved or not parallel to the first. One whose
+    /// face is not in line with the first's is in a horizontal or vertical row only, since
+    /// only those measure between points that are not in line, and only where it goes on
+    /// from the walls of the row: alongside one of them (across a room from it, say) it is
+    /// another row's, and left out. [`WallRowSet::left_out`] counts each.
     pub fn wall_rows(
         &self,
         segs: &[(WallId, u16)],
@@ -361,7 +393,9 @@ impl Editor {
             matches!(s, Seg::Line { .. }).then_some((s, self.doc.wall(wall)?))
         };
         let Some((s, w)) = segs.iter().find_map(straight) else {
-            set.left_out = segs.len();
+            set.left_out.curved = (segs.iter())
+                .filter(|(wall, seg)| self.wall_seg(*wall, *seg).is_some())
+                .count();
             return set;
         };
         let dir = s.tangent(0.0);
@@ -378,17 +412,45 @@ impl Editor {
         let upright = dir.x.abs() <= PARALLEL;
         let in_line = |a: f64, b: f64| (a - b).abs() <= SAME * (1.0 + a.abs().max(b.abs()));
         let mut stations: Vec<Station> = Vec::new();
+        // How far along the row each wall in it reaches, and how thick it is.
+        let mut spans: Vec<[f64; 3]> = Vec::new();
         for (k, at_seg) in segs.iter().enumerate() {
             // (Picked twice, a segment is still one.)
             if segs[..k].contains(at_seg) {
                 continue;
             }
-            match self.stations(*at_seg, at, frame) {
-                Some(stops) if level || upright || stops.iter().all(|s| in_line(s.v, face)) => {
-                    stations.extend(stops);
+            let stops = match self.stations(*at_seg, at, frame) {
+                Ok(stops) => stops,
+                Err(NoStations::Gone) => continue,
+                Err(NoStations::Curved) => {
+                    set.left_out.curved += 1;
+                    continue;
                 }
-                _ => set.left_out += 1,
+                Err(NoStations::Across) => {
+                    set.left_out.across += 1;
+                    continue;
+                }
+            };
+            let from = stops.iter().map(|s| s.u).fold(f64::INFINITY, f64::min);
+            let to = stops.iter().map(|s| s.u).fold(f64::NEG_INFINITY, f64::max);
+            let thick = (self.doc.wall(at_seg.0)).map_or(0.0, |w| {
+                let (l, r) = w.offsets();
+                (l - r).abs()
+            });
+            if !stops.iter().all(|s| in_line(s.v, face)) {
+                if !(level || upright) {
+                    set.left_out.off_line += 1;
+                    continue;
+                }
+                // (Walls that go on from each other past a step lap by a thickness at most.)
+                let laps = |[a, b, t]: &[f64; 3]| to.min(*b) - from.max(*a) > thick.max(*t) + SAME;
+                if spans.iter().any(laps) {
+                    set.left_out.beside += 1;
+                    continue;
+                }
             }
+            spans.push([from, to, thick]);
+            stations.extend(stops);
         }
         stations.sort_by(|a, b| a.u.total_cmp(&b.u));
         // (Two walls end to end share the station between them: a corner if either's is.)
@@ -441,7 +503,7 @@ impl Editor {
         set
     }
 
-    /// Add a row of dimensions (from [`wall_row`](Self::wall_row)) as references, one undo
+    /// Add a row of dimensions (from [`wall_rows`](Self::wall_rows)) as references, one undo
     /// step: a wall's corners and jambs only measure.
     pub fn add_wall_row(
         &mut self,

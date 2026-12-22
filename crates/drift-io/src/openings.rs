@@ -37,7 +37,7 @@ pub(crate) struct SymbolRecord {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct OpeningRecord {
-    id: String,
+    pub(crate) id: String,
     wall: String,
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     seg: u16,
@@ -70,7 +70,7 @@ pub(crate) struct OpeningRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jamb_depth: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<String>,
+    pub(crate) layer: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     curves: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -199,12 +199,12 @@ pub(crate) fn insert_all(
                 expr: r.offset_expr.clone(),
             },
         };
-        let mut layer = r.layer.as_deref().map(parse_layer_id).transpose()?;
-        if layer.is_some_and(|l| doc.layer(l).is_none()) {
-            // Older builds deleted a layer from under its openings (as for walls).
-            layer = Some(drift_core::LayerId::DEFAULT);
-            notes.push(format!(
-                "the layer of opening {id} (it is on the first layer now)"
+        let layer = r.layer.as_deref().map(parse_layer_id).transpose()?;
+        if let Some(l) = layer
+            && doc.layer(l).is_none()
+        {
+            return Err(LoadError::Document(
+                drift_core::DocumentError::MissingLayer(l),
             ));
         }
         let mut made = OpeningMade::default();

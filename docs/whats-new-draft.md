@@ -1,3 +1,64 @@
+# What's new in Beta 2.0.6
+
+Walls and openings get a big step forward, sheets get more editing tools, and there are new ways
+to combine shapes, space objects and share blocks.
+
+**Before you update:** drawings are now file format 51. Beta 2.0 through 2.0.5 can still open
+them. Walls and openings now solve only with each other, so on opening an older drawing, any
+relation between a wall and sketch geometry is removed, a driving dimension between them becomes
+a reference, and Drift says how many.
+
+## Walls and openings
+
+- **Walls and sketch geometry are kept apart.** You can still snap to sketch geometry,
+  construction and grid lines included, but a wall never shares a point or a relation with it.
+- **Temporary dimensions on openings.** Pick a door, window or opening to see its width and the
+  distance each way along the wall, and type a value to slide or resize it. Walls now measure
+  face to face by default (change it in Preferences › Editing).
+- **Driving dimensions on openings.** A dimension from a jamb to a corner, a wall face or another
+  opening holds the opening that far away. One across both jambs holds its width.
+- **Walls read as split by their openings.** Each piece shows its length. The Dimension tool's
+  **Along wall** mode places a whole row through every jamb in one step.
+- **Deleting a layer takes its walls and openings with it** (they move to the first layer).
+  Before, this could save a drawing that wouldn't open again; those drawings now open.
+
+## Sheets
+
+- **Copy, cut, paste and duplicate views**, with their sheet dimensions and notes. **Move to
+  sheet** now takes them along too.
+- **Align and space** views and sheet notes together.
+- **Fields in sheet notes**: `{number}`, `{rev}`, `{scale}`, `{project}`, `{view}` and the other
+  title block fields fill themselves in and follow changes.
+- **Sheet setup is now a dialog** instead of a long Inspector. Annotation scale is in Drawing
+  settings and the status bar.
+
+## Drawing
+
+- **Combine shapes:** Add, Subtract, Intersect and Divide closed shapes. Arcs stay arcs.
+- **Distribute:** space picked objects evenly, by centers, equal gaps or a typed gap.
+
+## Blocks
+
+- **Save a block to a file** and **insert blocks from files** (drift files keep their relations
+  and types).
+- **Library folders** list your own blocks in the Blocks panel, and the built-in library can be
+  exported.
+- **End chairs** on the 2, 4, 6 and 8 Top dining tables: tick either end or both.
+
+## AI link and scripts
+
+- Rooms, walls, doors and windows made by a script are now real walls and openings.
+- Assistants and scripts can furnish a plan from the built-in block library by name.
+- Scripts can set the drawing's scale, and the assistant's pictures put dimension labels where
+  the drawing has them.
+
+## Known issues
+
+- Where two walls meet a third at one shared point, the third wall's faces stay closed.
+- Check sketch's Fix can leave reference dimensions showing old values until the next edit.
+
+<!-- PRs: #789 #790 #791 #793 #794 #795 #796 #800 #801 #802 #803 #804 #806 #808 #809 #810 #811 #812 (#313, #314, #662, #754, #757, #775, #777, #805) -->
+
 # What's new in Beta 2.0.5
 
 Another quick update (Beta 2.0.4's notes are below). Drawings are still file format 50, so Beta 2.0

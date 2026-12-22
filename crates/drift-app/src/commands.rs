@@ -24,6 +24,7 @@ use std::sync::LazyLock;
 use eframe::egui::Key;
 
 use crate::DriftApp;
+use crate::app::view_align::AlignTo;
 use crate::dock::Panel;
 use crate::icons::Glyph;
 use drift_edit::distribute::Axis;
@@ -82,6 +83,10 @@ pub(crate) enum Command {
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
     DistributeGap,
+    /// On a sheet: the picked views' and notes' edges or middles put in line.
+    AlignOnSheet(AlignTo),
+    /// On a sheet: the picked views and notes spaced evenly, across or down the page.
+    SpaceOnSheet(Axis, Even),
     ClearRelations,
     ClearDimensions,
     PickFilter(PickFilter),
@@ -358,8 +363,10 @@ pub(crate) enum When {
     Selection,
     /// Geometry picked.
     Curves,
-    /// Something Duplicate copies: geometry, or on a sheet its notes and dimensions.
+    /// Something Duplicate copies: geometry, or on a sheet its views, notes and dimensions.
     Duplicable,
+    /// Something Copy and Cut take: what [`When::Picked`] is, or on a sheet a view too.
+    Copyable,
     /// Geometry picked, or a drawing tool in hand (it then draws construction geometry).
     ConstructionTarget,
     TwoCurves,
@@ -380,6 +387,10 @@ pub(crate) enum When {
     SpaceableDimensions,
     /// Three or more objects picked.
     Distributable,
+    /// Two or more views and notes picked on the sheet shown.
+    AlignableOnSheet,
+    /// Three or more of them.
+    SpaceableOnSheet,
     PickedAnnotations,
     /// Walls picked.
     Walls,
@@ -419,14 +430,13 @@ impl When {
         let selection = curves || !ed.selected_instances.is_empty();
         match self {
             When::Always => true,
-            When::Duplicable if app.drawing.view.sheet_preview => {
-                !app.picked_sheet_annotations().is_empty()
-            }
+            When::Duplicable if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Duplicable => selection,
+            When::Copyable if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Picked if app.drawing.view.sheet_preview => {
                 !app.picked_sheet_annotations().is_empty()
             }
-            When::Picked => selection || ed.picks_annotations(),
+            When::Picked | When::Copyable => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,
             When::ConstructionTarget => curves || app.tool.kind().draws_curves(),
@@ -448,6 +458,8 @@ impl When {
             When::AlignableDimensions => app.can_align_dimensions().0,
             When::SpaceableDimensions => app.can_align_dimensions().1,
             When::Distributable => app.can_distribute(),
+            When::AlignableOnSheet => app.can_align_on_sheet().0,
+            When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
@@ -486,7 +498,9 @@ impl When {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             When::Always | When::Debug | When::Desktop => "",
-            When::Picked | When::Duplicable | When::Selection => "Pick something first",
+            When::Picked | When::Duplicable | When::Copyable | When::Selection => {
+                "Pick something first"
+            }
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
             When::TwoCurves => "Pick two or more curves",
@@ -504,6 +518,8 @@ impl When {
             When::AlignableDimensions => "Pick two or more parallel dimensions",
             When::SpaceableDimensions => "Pick three or more stacked parallel dimensions",
             When::Distributable => "Pick three or more objects on the model",
+            When::AlignableOnSheet => "Pick two or more views or notes on a sheet",
+            When::SpaceableOnSheet => "Pick three or more views or notes on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
@@ -1190,7 +1206,7 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[cmd(Key::X)] })
         .clipboard()
-        .when(When::Picked)
+        .when(When::Copyable)
         .aliases(&["CUTCLIP"]),
         Spec::new(
             "edit.copy",
@@ -1201,7 +1217,7 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[cmd(Key::C)] })
         .clipboard()
-        .when(When::Picked)
+        .when(When::Copyable)
         .aliases(&["COPYCLIP"]),
         Spec::new(
             "edit.copy_png",
@@ -1375,6 +1391,126 @@ fn table() -> Vec<Spec> {
         .when(When::Distributable)
         .aliases(&["DISTRIBUTE"])
         .words("space spacing typed distance"),
+        Spec::new(
+            "edit.align_on_sheet_left",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Left),
+            "Align left edges on sheet",
+            "Put the left edges of the picked views and notes in line. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Left")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.align_on_sheet_center",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Centre),
+            "Align centers on sheet",
+            "Put the middles of the picked views and notes in line, one above the other. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Center")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.align_on_sheet_right",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Right),
+            "Align right edges on sheet",
+            "Put the right edges of the picked views and notes in line. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Right")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.align_on_sheet_top",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Top),
+            "Align top edges on sheet",
+            "Put the top edges of the picked views and notes level. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Top")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.align_on_sheet_middle",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Middle),
+            "Align middles on sheet",
+            "Put the middles of the picked views and notes level, side by side. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Middle")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.align_on_sheet_bottom",
+            C::Edit,
+            K::AlignOnSheet(AlignTo::Bottom),
+            "Align bottom edges on sheet",
+            "Put the bottom edges of the picked views and notes level. The view clicked last \
+             stays (with only notes picked, the first one picked).",
+        )
+        .menu("Bottom")
+        .guard(Guard::Idle)
+        .when(When::AlignableOnSheet)
+        .words("line up views notes viewports"),
+        Spec::new(
+            "edit.space_on_sheet_centers_across",
+            C::Edit,
+            K::SpaceOnSheet(Axis::Horizontal, Even::Centers),
+            "Space centers across the sheet",
+            "Space the picked views and notes between the leftmost and the rightmost, their \
+             middles evenly apart.",
+        )
+        .menu("Centers across")
+        .guard(Guard::Idle)
+        .when(When::SpaceableOnSheet)
+        .words("distribute spread spacing equal views notes viewports"),
+        Spec::new(
+            "edit.space_on_sheet_centers_down",
+            C::Edit,
+            K::SpaceOnSheet(Axis::Vertical, Even::Centers),
+            "Space centers down the sheet",
+            "Space the picked views and notes between the topmost and the bottommost, their \
+             middles evenly apart.",
+        )
+        .menu("Centers down")
+        .guard(Guard::Idle)
+        .when(When::SpaceableOnSheet)
+        .words("distribute spread spacing equal views notes viewports"),
+        Spec::new(
+            "edit.space_on_sheet_gaps_across",
+            C::Edit,
+            K::SpaceOnSheet(Axis::Horizontal, Even::Gaps),
+            "Space gaps across the sheet",
+            "Space the picked views and notes between the leftmost and the rightmost, with \
+             equal gaps between them.",
+        )
+        .menu("Gaps across")
+        .guard(Guard::Idle)
+        .when(When::SpaceableOnSheet)
+        .words("distribute spread spacing equal views notes viewports"),
+        Spec::new(
+            "edit.space_on_sheet_gaps_down",
+            C::Edit,
+            K::SpaceOnSheet(Axis::Vertical, Even::Gaps),
+            "Space gaps down the sheet",
+            "Space the picked views and notes between the topmost and the bottommost, with \
+             equal gaps between them.",
+        )
+        .menu("Gaps down")
+        .guard(Guard::Idle)
+        .when(When::SpaceableOnSheet)
+        .words("distribute spread spacing equal views notes viewports"),
         Spec::new(
             "edit.edit_fill",
             C::Edit,

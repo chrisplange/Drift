@@ -1,4 +1,5 @@
 # A two-bedroom cottage: rooms share their walls, doors swing into the rooms.
+scale 1:50
 let T = 150 mm
 room living 5.4 m x 4.8 m at 0,0 walls T fixed
 room kitchen 3.6 m x 4.8 m right of living walls T
@@ -17,11 +18,11 @@ window w3 1500 mm in kitchen.south centred
 window w4 1500 mm in bed1.north centred
 window w5 600 mm in bath.north centred
 window w6 1500 mm in bed2.north centred
-label living "LIVING" height 200 mm
-text "KITCHEN" at 8.45 m,3.1 m height 200 mm align centre
-text "BED 1" at 2.8 m,6.7 m height 200 mm align centre
-text "BATH" at 4.2 m,6.95 m height 200 mm align centre
-text "BED 2" at 6.3 m,6.7 m height 200 mm align centre
+label living "LIVING"
+text "KITCHEN" at 8.45 m,3.1 m align centre
+text "BED 1" at 2.8 m,6.7 m align centre
+text "BATH" at 4.2 m,6.95 m align centre
+text "BED 2" at 6.3 m,6.7 m align centre
 
 # Furnished from the library: `against` turns each piece to face the room.
 place bed_1 "Bed 160 x 200 cm" against bed1.west centred

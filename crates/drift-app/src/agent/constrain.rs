@@ -299,6 +299,7 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
         let c = dimension(&s.editor, d).map_err(at)?;
         let value = wanted(d.get("value")).map_err(at)?;
         let driven = args::opt_bool(d, "driven").map_err(at)?.unwrap_or(false);
+        let hidden = args::opt_bool(d, "hidden").map_err(at)?;
         let placement = match args::opt_vec2(d, "label_offset").map_err(at)? {
             Some(p) => Some(p),
             None => outside(s, &c),
@@ -326,9 +327,31 @@ pub(super) fn dimensions(s: &mut Session, a: &Value) -> Res {
         if let (Some(w), false) = (&value, driven) {
             set_value(s, id, w).map_err(at)?;
         }
+        if let Some(hidden) = hidden {
+            show(s, id, !hidden);
+        }
         added.push(super::inspect::describe_constraint(&s.editor.doc, id));
     }
     Ok(json!({ "added": added }))
+}
+
+/// Show or hide a dimension, on the canvas and on sheets.
+fn show(s: &mut Session, id: ConstraintId, shown: bool) {
+    let r = drift_core::AnnotationRef::Dimension(id);
+    let to = drift_core::Shown {
+        canvas: shown,
+        sheets: shown,
+    };
+    let ed = &mut s.editor;
+    if ed.doc.shown(r) != to {
+        ed.doc.begin();
+        ed.doc.set_shown(r, to);
+        ed.commit(if shown {
+            "Show dimension"
+        } else {
+            "Hide dimension"
+        });
+    }
 }
 
 pub(super) fn set_dimension(s: &mut Session, a: &Value) -> Res {
@@ -346,6 +369,9 @@ pub(super) fn set_dimension(s: &mut Session, a: &Value) -> Res {
     }
     if let Some(w) = wanted(a.get("value"))? {
         set_value(s, id, &w)?;
+    }
+    if let Some(hidden) = args::opt_bool(a, "hidden")? {
+        show(s, id, !hidden);
     }
     Ok(json!({ "dimension": super::inspect::describe_constraint(&s.editor.doc, id) }))
 }

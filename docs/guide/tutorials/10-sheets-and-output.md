@@ -251,6 +251,17 @@ See [Annotation](09-annotation.md) for **Make view**.
 **Align with** lines the picked view up with another one: **Left**, **Centre**, **Right**,
 **Top**, **Middle**, **Bottom**, **Drawings level** or **Drawings in line**.
 
+With several views picked (Shift-click, or drag a box on the paper), the Inspector, the
+right-click menu and **Object → Align on sheet** line them all up at once: their left,
+center or right in line, or their top, middle or bottom level. The view you clicked last
+stays where it is and the others go to it. With three or more picked, **Space on sheet**
+spaces them evenly across or down the sheet, between the outermost two, by their centers
+or with equal gaps. Sheet notes picked along with the views line up and space with them,
+by their text; with only notes picked, the first one you picked stays (of notes picked
+together with a box, the oldest). The status line names what the others were lined up
+with. A view stops at the sheet's border, as it does when you drag it, and a view that
+fills the sheet stays where it is. Each is one undo step.
+
 **Remove from sheet** (in the Inspector's **⋯** menu, or Delete on the sheet) takes the
 picked view off
 the sheet. The view
@@ -318,6 +329,16 @@ text is set and their leader ends, several dimensions their tolerance, and any o
 drafting style. A row says **Mixed** where they differ, and a change goes to them all as
 one undo step.
 
+Views, notes and dimensions on a sheet copy like anything else. Pick them (Shift+click for
+several, or drag a box), then Ctrl+C or Ctrl+X. Ctrl+V holds the copies on the pointer
+until a click puts them down, on this sheet or another one; Ctrl+Shift+V puts them at the
+same spot on the paper they were copied from, which keeps a view in the same place from
+sheet to sheet. Shift+D does both at once: the copies are on the pointer, and Esc lets
+them go. A copied view is the same view placed again (**Duplicate with contents** on its
+right-click menu makes a new view with its own geometry). The dimensions placed on it, and
+the notes that point only into it, come with it, tied to the copy. Views stay inside the
+sheet's border. Copies stay on sheets, in the drawing they were made in: pasting one into
+the model does nothing.
 A sheet note can name the sheet's fields, and reads them wherever it is drawn: write
 `SEE {number}` and the note reads the sheet's drawing number, on the sheet, in the PDF and
 in the SVG, and reads the new one when the sheet is renumbered. Under the note's text in
@@ -355,6 +376,9 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
   point at.
 - Take the view off the sheet, or delete the view, and the same happens to what was tied
   to the model through it.
+- **Move to sheet** takes a view's dimensions, and the notes that point only into it, to
+  the other sheet with it. A note that also points elsewhere stays, without its leaders
+  into the view.
 - **Duplicate sheet** with its views copies them onto the copy, tied to the copy's views.
   Without views, only notes on the paper alone come along.
 

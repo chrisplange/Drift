@@ -361,6 +361,9 @@ impl DriftApp {
                 }
             }
         }
+        // Align and Space on sheet: run after this Inspector has written the sheet, which
+        // would otherwise put back what they moved.
+        let lined_up = self.sheet_align_rows(ui);
         ui.add_space(16.0);
         if theme::danger_button(ui, "Delete")
             .on_hover_text("Delete them from this sheet (Delete)")
@@ -369,6 +372,10 @@ impl DriftApp {
             self.delete_picked_on_sheet();
         } else {
             self.update_sheet_annotations(sheet, after, label, typing);
+            if let Some(command) = lined_up {
+                let ctx = ui.ctx().clone();
+                self.run_command(&ctx, command);
+            }
         }
         if change.open_settings {
             self.open_drawing_settings(ui.ctx());

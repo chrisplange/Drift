@@ -593,6 +593,35 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
     Ok(out)
 }
 
+/// The drawing's scale (1 : n), for the size of dimensions and new text.
+pub(super) fn set_scale(s: &mut Session, a: &Value) -> Res {
+    let n = match a.get("scale") {
+        Some(Value::String(t)) => drift_core::sheets::parse_scale(t).map_err(|e| e.0)?,
+        Some(Value::Number(n)) => {
+            drift_core::sheets::parse_scale(&n.to_string()).map_err(|e| e.0)?
+        }
+        _ => return Err("`scale` is required: \"1:50\", or the n of 1:n".into()),
+    };
+    // (1/4" = 1'-0" is 1:48, not 1:47.99999999999999.)
+    let n = if (n - n.round()).abs() < 1e-9 * n {
+        n.round()
+    } else {
+        n
+    };
+    let ed = &mut s.editor;
+    let mut style = ed.doc.draft_style();
+    if style.scale != n {
+        style.scale = n;
+        ed.doc.begin();
+        ed.doc.set_draft_style(style);
+        ed.commit("Drawing scale");
+    }
+    let imperial = !ed.doc.units().length.is_metric();
+    Ok(
+        json!({ "scale": drift_core::sheets::scale_label(n, imperial), "text_height": args::num(style.text_world_height()) }),
+    )
+}
+
 pub(super) fn add_text(s: &mut Session, a: &Value) -> Res {
     let text = args::str_(a, "text")?;
     let at = args::vec2_at(a, "at")?;

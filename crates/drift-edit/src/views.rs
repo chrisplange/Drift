@@ -3,6 +3,9 @@
 //! everything else in the model, and a new view of the copy. Placed on a sheet, the copy goes
 //! on the same sheet with copies of the sheet's own notes and dimensions through it. All of it
 //! is one undo step.
+//!
+//! Also a second view of the same part of the model ([`Editor::copy_view`]): nothing in the
+//! model is copied, only the view and, if asked, what is drawn in it alone.
 
 use std::collections::BTreeSet;
 
@@ -21,6 +24,15 @@ pub struct DuplicatedView {
     pub offset: DVec2,
     /// The copies of the geometry and annotations.
     pub copied: Copied,
+}
+
+/// What [`Editor::copy_view`] made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopiedView {
+    /// The new view, of the same part of the model.
+    pub view: ViewId,
+    /// Its place among the sheet's viewports, if it was placed on one.
+    pub index: Option<usize>,
 }
 
 /// The gap left between the copy and the rest of the model, as a share of the crop's width.
@@ -119,7 +131,8 @@ impl Editor {
         b
     }
 
-    /// Duplicate view `id` with what it shows, as one undo step ("Duplicate view"): the
+    /// Duplicate view `id` with what it shows, as one undo step ("Duplicate with contents"):
+    /// the
     /// geometry, text, block copies and notes in its crop (see [`Self::view_contents`]) are
     /// copied to the right of everything in the model, level with the original, and a new
     /// view with the original's settings frames the copy. With `on` (a sheet, the index of
@@ -165,7 +178,7 @@ impl Editor {
         let index = on.and_then(|(sheet, index, at)| {
             self.place_duplicate(sheet, index, at, new, offset, &copied)
         });
-        if !self.commit("Duplicate view") {
+        if !self.commit("Duplicate with contents") {
             return None;
         }
         Some(DuplicatedView {
@@ -174,6 +187,90 @@ impl Editor {
             offset,
             copied,
         })
+    }
+
+    /// A second view of what view `id` shows, as one undo step ("Duplicate view"): the same
+    /// crop, scale, layers and switches under a new name, with nothing in the model copied.
+    /// With `detailing`, the dimensions and notes drawn in the original alone are drawn in
+    /// the copy too. With `on` (a sheet, the index of the original's viewport on it, and a
+    /// spot on the paper), the new view is placed there, looking as the original does, and
+    /// with `detailing` the sheet's dimensions through the original viewport, and its notes
+    /// that point only into it, are copied onto the new one (they stay on the same
+    /// geometry). Returns `None`, changing nothing, if there is no such view (or if the step
+    /// can't be solved: it is rolled back, and the editor's notice says why).
+    pub fn copy_view(
+        &mut self,
+        id: ViewId,
+        detailing: bool,
+        on: Option<(SheetId, usize, DVec2)>,
+    ) -> Option<CopiedView> {
+        let original = self.doc.view(id)?.clone();
+        let mut view = original.clone();
+        // (A detail's outline and letter in the view it was called out from stay the
+        // original's: the copy is a view of its own.)
+        if let Some(d) = &mut view.detail {
+            d.parent = None;
+        }
+        view.name = copy_name(
+            original.title(),
+            self.doc.views().map(|(_, v)| v.name.as_str()),
+        );
+        self.doc.begin();
+        let new = self.doc.add_view(view);
+        if detailing {
+            let only: Vec<(drift_core::AnnotationRef, BTreeSet<ViewId>)> = self
+                .doc
+                .only_in_settings()
+                .filter(|(_, views)| views.contains(&id))
+                .map(|(r, views)| (r, views.clone()))
+                .collect();
+            for (r, mut views) in only {
+                views.insert(new);
+                self.doc.set_only_in(r, views);
+            }
+        }
+        let index = on
+            .and_then(|(sheet, index, at)| self.place_view_copy(sheet, index, at, new, detailing));
+        if !self.commit("Duplicate view") {
+            return None;
+        }
+        Some(CopiedView { view: new, index })
+    }
+
+    /// Place view `new`, of the same part of the model as the view of `sheet`'s viewport
+    /// `index`, at `at`, looking as that viewport does; with `detailing`, with copies of the
+    /// sheet annotations that belong to that viewport (see
+    /// [`annotations_of_views`](crate::sheet_copies::annotations_of_views)), moved as far
+    /// as the frame is. Returns the new viewport's index.
+    fn place_view_copy(
+        &mut self,
+        sheet: SheetId,
+        index: usize,
+        at: DVec2,
+        new: ViewId,
+        detailing: bool,
+    ) -> Option<usize> {
+        let mut s = self.doc.sheet(sheet)?.clone();
+        let (from, placed) = viewport_like(&mut s, index, new, at)?;
+        let theirs: Vec<SheetAnnotation> = if detailing {
+            crate::sheet_copies::annotations_of_views(&s, &[index])
+                .iter()
+                .filter_map(|a| s.annotations.get(a).cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.doc.set_sheet(sheet, s);
+        let Some(old) = from.id.filter(|_| !theirs.is_empty()) else {
+            return Some(placed);
+        };
+        let port = self.doc.tie_viewport(sheet, placed)?;
+        for a in theirs {
+            let a = crate::sheet_copies::moved_whole(&a, at - from.at, None);
+            let a = crate::sheet_copies::with_ports(a, &|p| if p == old { port } else { p });
+            let _ = self.doc.add_sheet_annotation(sheet, a);
+        }
+        Some(placed)
     }
 
     /// Place view `new` on `sheet` at `at`, looking as the viewport at `index` does, with
@@ -189,12 +286,7 @@ impl Editor {
         copied: &Copied,
     ) -> Option<usize> {
         let mut s = self.doc.sheet(sheet)?.clone();
-        let from = s.viewports.get(index)?.clone();
-        let mut port = Viewport::new(new, at);
-        port.title = from.title;
-        port.border = from.border;
-        s.viewports.push(port);
-        let placed = s.viewports.len() - 1;
+        let (from, placed) = viewport_like(&mut s, index, new, at)?;
         // What is tied to the original viewport, and to it alone.
         let tied: Vec<SheetAnnotation> = from
             .id
@@ -280,6 +372,22 @@ impl Editor {
         }
         Some(placed)
     }
+}
+
+/// Add to sheet `s` a viewport of view `new` at `at`, looking (title, border) as its
+/// viewport `index` does. Returns that viewport as it was, and the new one's index.
+fn viewport_like(
+    s: &mut drift_core::Sheet,
+    index: usize,
+    new: ViewId,
+    at: DVec2,
+) -> Option<(Viewport, usize)> {
+    let from = s.viewports.get(index)?.clone();
+    let mut port = Viewport::new(new, at);
+    port.title = from.title;
+    port.border = from.border;
+    s.viewports.push(port);
+    Some((from, s.viewports.len() - 1))
 }
 
 #[cfg(test)]
@@ -466,6 +574,98 @@ mod tests {
         );
         assert!(!ca.intersects(&cb));
         assert!(p.ed.duplicate_view(ViewId(9999), None).is_none());
+    }
+
+    #[test]
+    fn copy_view_is_a_second_view_of_the_same_region_and_copies_nothing_in_the_model() {
+        let mut p = plan();
+        let curves = p.ed.doc.iter().count();
+        let before = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let old = p.ed.doc.view(p.view).unwrap().clone();
+        let depth = p.ed.history.undo_depth();
+        let made = p.ed.copy_view(p.view, false, None).unwrap();
+        assert_eq!(made.index, None);
+        let new = p.ed.doc.view(made.view).unwrap().clone();
+        assert_eq!(new.name, "Plan copy");
+        assert_eq!(
+            drift_core::View {
+                name: old.name.clone(),
+                ..new
+            },
+            old,
+            "the same but for its name"
+        );
+        assert_eq!(p.ed.doc.iter().count(), curves, "no geometry copied");
+        assert_eq!(p.ed.doc.sheet(p.sheet).unwrap(), &before);
+        assert_eq!(p.ed.history.undo_depth(), depth + 1);
+        assert!(p.ed.undo());
+        assert_eq!(p.ed.doc.views().count(), 1);
+        assert!(p.ed.copy_view(ViewId(9999), true, None).is_none());
+        assert_eq!(
+            p.ed.history.undo_depth(),
+            depth,
+            "no step for a view that is gone"
+        );
+    }
+
+    #[test]
+    fn copy_view_with_detailing_takes_what_is_drawn_in_it_alone_and_its_sheet_annotations() {
+        let mut p = plan();
+        let (width, _) = p.ed.doc.constraints().next().unwrap();
+        let r = drift_core::AnnotationRef::Dimension(width);
+        p.ed.doc.begin();
+        p.ed.doc.set_only_in(r, BTreeSet::from([p.view]));
+        p.ed.commit("Only in the plan");
+        let before = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let depth = p.ed.history.undo_depth();
+
+        // Without detailing, placed: the view alone, looking as the original does.
+        let plain =
+            p.ed.copy_view(p.view, false, Some((p.sheet, 0, V(320.0, 150.0))))
+                .unwrap();
+        assert_eq!(plain.index, Some(1));
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        assert_eq!(sheet.annotations.len(), before.annotations.len());
+        assert_eq!(sheet.viewports[1].at, V(320.0, 150.0));
+        assert_eq!(sheet.viewports[1].id, None);
+        assert!(!p.ed.doc.in_view(r, plain.view));
+        assert!(p.ed.undo());
+
+        let made =
+            p.ed.copy_view(p.view, true, Some((p.sheet, 0, V(320.0, 150.0))))
+                .unwrap();
+        assert_eq!(p.ed.history.undo_depth(), depth + 1, "one step");
+        assert!(p.ed.doc.in_view(r, made.view) && p.ed.doc.in_view(r, p.view));
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let new_port = sheet.viewports[1].id.expect("tied to its annotations");
+        // The dimension and the leader note come along, through the new viewport and on the
+        // same geometry; the untied note doesn't.
+        assert_eq!(sheet.annotations.len(), before.annotations.len() + 2);
+        let old_port = sheet.viewports[0].id.unwrap();
+        let through = |port| -> Vec<&SheetAnnotation> {
+            sheet
+                .annotations
+                .values()
+                .filter(|a| a.ports() == vec![port])
+                .collect()
+        };
+        let (was, now) = (through(old_port), through(new_port));
+        assert_eq!((was.len(), now.len()), (2, 2));
+        for (a, b) in was.iter().zip(&now) {
+            assert_eq!(a.entities(), b.entities());
+            if let (SheetAnnotation::Note { at: a, .. }, SheetAnnotation::Note { at: b, .. }) =
+                (a, b)
+            {
+                assert_eq!(*b, *a + V(120.0, 0.0), "moved as far as the frame");
+            }
+        }
+        assert!(p.ed.undo());
+        assert_eq!(p.ed.doc.sheet(p.sheet).unwrap(), &before);
+        assert_eq!(
+            p.ed.doc.only_in(r),
+            Some(&BTreeSet::from([p.view])),
+            "and what was drawn in it alone is again"
+        );
     }
 
     #[test]

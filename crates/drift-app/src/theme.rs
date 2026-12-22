@@ -1739,6 +1739,44 @@ pub const FIELD_MARGIN: Margin = Margin {
     bottom: 2,
 };
 
+/// A list's filter field, filling the row: `hint` in it while empty, how many of the list
+/// match (`count`: matched and total, shown with `count_tip` while something narrows the
+/// list), and a button (or Escape) to clear it.
+pub fn filter_field(
+    ui: &mut egui::Ui,
+    filter: &mut String,
+    id_salt: &str,
+    hint: &str,
+    count: Option<(usize, usize)>,
+    count_tip: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some((matched, total)) = count {
+                ui.label(
+                    egui::RichText::new(format!("{matched} of {total}"))
+                        .small()
+                        .weak(),
+                )
+                .on_hover_text(count_tip);
+            }
+            if !filter.is_empty() && delete_button(ui, "\u{d7}", "Clear the filter").clicked() {
+                filter.clear();
+            }
+            let r = field(
+                ui,
+                egui::TextEdit::singleline(filter)
+                    .id_salt(id_salt)
+                    .hint_text(hint)
+                    .desired_width(ui.available_width()),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                filter.clear();
+            }
+        });
+    });
+}
+
 /// A text field: its text as far in as a menu's is, its hint in the tertiary tone.
 pub fn field(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let weak = ui.visuals().weak_text_color;

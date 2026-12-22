@@ -142,13 +142,27 @@ The **Views** section of the Sheets panel lists every view in the drawing, with 
 and the sheets it's on (or **not placed**). Each sheet in the list above also shows the
 views on it, under its name.
 
-- **Click** a view to pick it. Its crop shows on the canvas with its grips.
+- **Filter views** narrows the list to the names containing what you type (any case; the
+  **×** or Esc clears it). **Not placed** lists only the views on no sheet yet.
+- **Click** a view to pick it. Its crop shows on the canvas with its grips. **Ctrl-click**
+  adds another, **Shift-click** picks the run between.
+- **Drag** a view onto a sheet (its row above, or the paper) to place it. Several picked
+  views go together, each on free paper clear of the others, as one undo step (dropped on
+  the paper, the first goes at the pointer). Views that no free paper is left for stay off
+  the sheet, and the status bar says how many. Their right-click menu has **Place N views
+  on** the open sheet, **New sheet for each view** and **Delete views**; the Delete key
+  deletes them all too, asking first if any is on a sheet.
 - **Double-click** it, or right-click it for **Zoom to view**, to see its crop in the model.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit
   scale to frame**, **Fill drawing area**, **Zoom to view**, **Move to sheet**, **Remove
   from sheet** and **Delete view…**. Dragging it onto another sheet's row moves it too.
+- **Duplicate view** (same menus) makes a second view of the same part of the model, with
+  the same scale, layers and switches, named "… copy"; nothing in the model is copied.
+  **Duplicate view with notes and dimensions** also draws in the copy what is drawn in
+  this view alone, and on a sheet copies the sheet's notes and dimensions through it.
+  **Duplicate with contents** is the one that copies the geometry too.
 - **Referenced by** lists the section and elevation marks that point at the view. Click
   one to pick it in the model.
 - **Delete view** (on its right-click menu) deletes it. If it's on sheets, the item reads
@@ -232,6 +246,10 @@ from sheet** and **Delete view…**. Below are two sections.
 
 **On this sheet** is how this sheet shows it:
 
+- **Shows:** which view this placement shows. Pick another and it takes this one's place,
+  where it is on the paper, with the same title and border settings; the sheet's notes and
+  dimensions through it stay on what they point at. The menu marks the views already **on
+  this sheet**, and with many views has a search.
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
 

@@ -11,6 +11,7 @@ line fails, nothing changes, and the error says which line it was and how Drift 
 
 ```
 # A bedroom with a door and a window
+scale 1:50
 let W = 3.6 m
 let D = 1.25 * W
 room bed W x D at 0,0 walls 200 fixed
@@ -60,6 +61,20 @@ also be a named point, like `bed.ne`, and then the shapes share that point.
 
 ## Statements
 
+### Scale
+
+```
+scale 1:50                 # or scale 1/4" = 1'-0"
+```
+
+The scale the drawing is to be read at, written first, before anything is drawn. Dimensions, arrows and text are sized for
+it, so they are readable on paper and beside each other; the drawing itself stays full size.
+
+A new drawing is at 1:1, where a house plan's text is far too small to read. If a script with
+text or sizes starts a new drawing and sets no scale, Drift takes the standard one at which the
+drawing fits a letter or A4 page, and the result says which (`scale`). In a drawing that has
+anything in it, it only warns.
+
 ### Variables and layers
 
 ```
@@ -71,6 +86,9 @@ on Walls                   # new geometry goes on Walls from here on
 ```
 
 `let` of a variable that exists changes it.
+
+A door or window goes on its wall's layer unless `on` says otherwise. The cut in the wall is
+always on the wall's.
 
 ### Rooms
 
@@ -203,8 +221,9 @@ dim bed.north ref                          # shows the size; doesn't drive it
 ### Text, fills and hatches
 
 ```
-label bed "Bedroom 1" height 250   # in the middle of the room
-text "N" at 0,12 m height 250 align centre angle 90
+label bed "BEDROOM 1"              # in the middle of the room
+text "N" at 0,12 m align centre angle 90
+text "PLAN" at 0,-2 m height 400   # a size of its own, full size
 hatch bed.walls ANSI31 scale 2 angle 45   # what the room's own walls are filled with
 fill bed #f0f0f0 opacity 0.5
 ```
@@ -392,7 +411,7 @@ Nothing was changed.
 | `explain` | Also return the tool calls it made, as `batch` takes them. |
 | `render` | Attach a picture of the result. |
 
-The result lists every name's id, how each line was read, any relations skipped as already
+The result lists every name's id, the drawing's scale, how each line was read, any relations skipped as already
 true, warnings (such as a door only millimetres wide, or a bed in a door's swing), notes on what is placed but not held,
 each room's area, and the sketch's
 degrees of freedom.

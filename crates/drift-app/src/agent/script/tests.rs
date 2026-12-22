@@ -2600,3 +2600,185 @@ fn the_documented_furniture_runs() {
     assert_eq!(warnings(&v), Vec::<String>::new());
     assert_eq!(v["from_library"]["queen"], "Bed – Queen");
 }
+
+/// `scale` is written as on a drawing, and comes before the text it sizes.
+#[test]
+fn a_script_sets_the_drawings_scale() {
+    for (line, n) in [
+        ("scale 1:50", 50.0),
+        ("scale 1/4\" = 1'-0\"", 48.0),
+        ("scale 1\" = 20'", 240.0),
+        ("scale 100", 100.0),
+    ] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!("{line}\nroom r 4 m x 3 m at 0,0 walls 200\nlabel r \"R\""),
+        );
+        let doc = &s.editor.doc;
+        assert_eq!(doc.draft_style().scale, n, "{line}");
+        assert!(
+            close(doc.texts().next().unwrap().1.height, 3.5 * n),
+            "{line}"
+        );
+        assert!(v.get("notes").is_none(), "{v}");
+        s.editor.undo();
+        assert_eq!(s.editor.doc.draft_style().scale, 1.0, "one undo step");
+    }
+    for (script, why) in [
+        ("scale", "expected a scale"),
+        ("scale big", "Not a scale"),
+        ("scale 0", "more than zero"),
+        (
+            "rect r 4 m x 3 m at 0,0\nlabel r \"R\"\nscale 1:50",
+            "goes first",
+        ),
+        (
+            "line l from 0,0 to 600,0\ndim l = 600\nscale 1:50",
+            "line 1 draws already",
+        ),
+        ("scale 1:50 on Walls", "not a layer's"),
+    ] {
+        let mut s = Session::new();
+        let e = run_err(&mut s, script);
+        assert!(e["error"].as_str().unwrap().contains(why), "{script}: {e}");
+    }
+    // What draws nothing may come before it.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "let W = 4 m\nlayer Walls\non Walls\nscale 1:50\nrect r W x 3 m at 0,0",
+    );
+    assert_eq!(s.editor.doc.draft_style().scale, 50.0);
+}
+
+/// A new drawing gets the scale that suits what a script draws, if it sets none and has
+/// text or dimensions; a drawing with something in it keeps its own.
+#[test]
+fn a_new_drawing_gets_a_scale_that_suits() {
+    let plan = "room r 9 m x 8 m at 0,0 walls 200 fixed\nlabel r \"R\"";
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "run_script",
+        json!({ "script": plan, "explain": true }),
+    );
+    assert_eq!(v["scale"], "1:50", "{v}");
+    assert!(
+        v["notes"][0].to_string().contains("no `scale` was given"),
+        "{v}"
+    );
+    assert!(close(s.editor.doc.texts().next().unwrap().1.height, 175.0));
+    assert_eq!(s.editor.history.undo_depth(), 1);
+    let mut replay = Session::new();
+    ok(&mut replay, "batch", json!({ "calls": v["calls"] }));
+    assert_eq!(replay.editor.doc.draft_style().scale, 50.0);
+    assert_eq!(
+        replay.editor.doc.texts().next().unwrap().1,
+        s.editor.doc.texts().next().unwrap().1
+    );
+
+    // As it is without text, when it is small, and when it is told.
+    for (script, n) in [
+        ("rect r about 9 m x 8 m at 0,0", 1.0),
+        ("line l from 0,0 to 9 m,0", 1.0),
+        // Its sizes are dimensions; and a page may be either way up.
+        ("room r 9 m x 8 m at 0,0 walls 200 fixed", 50.0),
+        ("rect r 8 m x 12 m at 0,0", 50.0),
+        ("rect r 12 m x 8 m at 0,0", 50.0),
+        ("text \"A\" at 0,0\ntext \"B\" at 12 m,8 m", 50.0),
+        ("rect r 100 x 60 at 0,0\ndim r.south ref", 1.0),
+    ] {
+        let mut s = Session::new();
+        run(&mut s, script);
+        assert_eq!(s.editor.doc.draft_style().scale, n, "{script}");
+    }
+    let mut s = Session::new();
+    ok(&mut s, "new_drawing", json!({ "scale": 100 }));
+    run(&mut s, plan);
+    assert_eq!(s.editor.doc.draft_style().scale, 100.0);
+    let mut s = Session::new();
+    ok(&mut s, "new_drawing", json!({ "units": "ft-in" }));
+    let v = run(&mut s, "room r 28' x 20' at 0,0 walls 6\"\nlabel r \"R\"");
+    assert_eq!(v["scale"], "1/4\" = 1'-0\"");
+
+    // Anything in the drawing counts, not only curves.
+    let text = ("add_text", json!({ "text": "T", "at": [0, 0] }));
+    let bed = (
+        "blocks",
+        json!({ "op": "place", "library": "Bed Queen", "at": [0, 0] }),
+    );
+    for (tool, args) in [text, bed] {
+        let mut s = Session::new();
+        ok(&mut s, tool, args);
+        let v = run(&mut s, plan);
+        assert_eq!(s.editor.doc.draft_style().scale, 1.0, "{tool}");
+        assert!(v.get("notes").is_none(), "{v}");
+        assert!(warnings(&v)[0].contains("is at 1:1, so text"), "{v}");
+    }
+    let mut s = Session::new();
+    let traced = drift_core::Underlay::new("p", "p.pdf", Vec::new());
+    s.editor.doc.begin();
+    s.editor.doc.add_underlay(traced);
+    s.editor.commit("Underlay");
+    run(&mut s, plan);
+    assert_eq!(s.editor.doc.draft_style().scale, 1.0);
+
+    // A drawing with something in it is only told.
+    let mut s = Session::new();
+    run(&mut s, "scale 1:1\nroom r 9 m x 8 m at 0,0 walls 200 fixed");
+    let v = run(&mut s, "text \"A\" at 1 m,1 m");
+    assert_eq!(s.editor.doc.draft_style().scale, 1.0);
+    assert!(warnings(&v)[0].contains("`scale 1:50` first"), "{v}");
+    let v = run(&mut s, "scale 1:50\ntext \"B\" at 1 m,2 m");
+    assert!(
+        v["notes"][0].to_string().contains("the whole drawing"),
+        "{v}"
+    );
+
+    // A dry run keeps nothing, and a script that fails changes nothing.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "run_script",
+        json!({ "script": plan, "check": true }),
+    );
+    assert!(s.editor.doc.is_empty() && s.editor.doc.draft_style().scale == 1.0);
+    run_err(&mut s, &format!("{plan}\nequal r.south r.west"));
+    assert!(s.editor.doc.is_empty() && s.editor.doc.draft_style().scale == 1.0);
+}
+
+/// `on` puts openings on a layer as it does all else; without it they are on their wall's.
+#[test]
+fn openings_go_on_the_layer_said() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "layer Walls\nlayer Doors\nlayer Glass\non Walls\nroom den 5 m x 4 m at 0,0 walls 200 fixed\n\
+         door a 900 in den.south centred\ndoor b 900 in den.east centred on Doors\n\
+         window c 900 in den.west centred\non Glass\nwindow d 900 in den.north centred",
+    );
+    let doc = &s.editor.doc;
+    let named = |n: &str| doc.layers().find(|(_, l)| l.name == n).unwrap().0;
+    let on = |n: &str| opening(&s, &v, n).layer;
+    assert_eq!((on("a"), on("c")), (None, None));
+    assert_eq!(
+        (on("b"), on("d")),
+        (Some(named("Doors")), Some(named("Glass")))
+    );
+    // Its symbol is there; the cut's jambs are the wall's.
+    let made = &opening(&s, &v, "b").made;
+    assert!(!made.curves.is_empty());
+    assert!(
+        made.curves
+            .values()
+            .all(|e| doc.layer_of(*e).name == "Doors")
+    );
+    assert!(doc.walls().all(|(_, w)| w.layer == named("Walls")));
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room den 5 m x 4 m at 0,0 walls 200 fixed\ndoor a 900 in den.south centred",
+    );
+    assert_eq!(opening(&s, &v, "a").layer, None);
+}

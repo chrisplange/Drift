@@ -2261,6 +2261,9 @@ fn script_floor_plans_render() {
         let out = s.call("render", &json!({ "width": 1600, "labels": "none", "relations": false, "dimensions": false, "dof_colors": false, "points": false }));
         assert!(!out.is_error, "{}", out.json);
         save_png(&format!("plan_{name}.png"), out.image.as_deref());
+        let out = s.call("render", &json!({ "width": 1600, "labels": "none", "relations": false, "dof_colors": false, "points": false }));
+        assert!(!out.is_error, "{}", out.json);
+        save_png(&format!("plan_{name}_dims.png"), out.image.as_deref());
     }
 }
 
@@ -2411,4 +2414,127 @@ fn the_library_is_listed_and_placed_from() {
     assert!(e.contains("several things"), "{e}");
     let e = err(&mut s, "blocks", json!({ "op": "place", "at": [0, 0] }));
     assert!(e.contains("`library`"), "{e}");
+}
+
+/// A picture shows a dimension's label where the drawing has it, whatever the picture's
+/// size and the drawing's scale.
+#[test]
+fn a_render_has_labels_where_they_are() {
+    for n in [1, 50] {
+        let mut s = Session::new();
+        ok(&mut s, "new_drawing", json!({ "scale": n }));
+        let made = ok(
+            &mut s,
+            "add_geometry",
+            json!({ "items": [{ "type": "rectangle", "corner": [0, 0], "width": 9000, "height": 6000 }] }),
+        );
+        let bottom = str_at(&made["created"][0], &["sides", "bottom"]).to_owned();
+        ok(
+            &mut s,
+            "add_dimensions",
+            json!({ "dimensions": [{ "type": "length", "line": bottom, "driven": true, "label_offset": [0, -1000] }] }),
+        );
+        let painter = s.painter();
+        for picture in [20.0, 51.0, 130.0] {
+            let own = f64::from(n);
+            let d = crate::output::view_drawing(
+                &mut s.editor,
+                &s.patterns,
+                &painter,
+                drift_core::DVec2::new(4500.0, 3000.0),
+                picture,
+                super::render::sized_for(own, picture),
+                drift_core::DVec2::splat(1000.0),
+                true,
+            );
+            // The dimension line, 1 m below the rectangle.
+            let want = 500.0 - 4000.0 / picture;
+            let line = d.items.iter().any(|i| match &i.prim {
+                drift_draft::page::Prim::Line(p, q) if i.layer == "ANNOTATIONS" => {
+                    (p.y - want).abs() < 0.5 && (q.y - want).abs() < 0.5 && (p.x - q.x).abs() > 5.0
+                }
+                _ => false,
+            });
+            assert!(line, "1:{n} in a picture at 1:{picture}");
+        }
+    }
+}
+
+/// A dimension can be hidden and shown; hidden, it still drives.
+#[test]
+fn a_dimension_can_be_hidden() {
+    let mut s = Session::new();
+    let made = rough_room(&mut s);
+    let bottom = str_at(&made["created"][0], &["sides", "bottom"]).to_owned();
+    let v = ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "length", "line": bottom, "value": 3600, "hidden": true }] }),
+    );
+    let c = v["added"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["added"][0]["hidden"], true, "{v}");
+    let r = drift_core::AnnotationRef::Dimension(drift_core::ConstraintId(c[1..].parse().unwrap()));
+    assert!(!s.editor.doc.shown(r).canvas && !s.editor.doc.shown(r).sheets);
+    ok(&mut s, "set_dimension", json!({ "id": c, "value": 4000 }));
+    let m = ok(&mut s, "measure", json!({ "a": bottom }));
+    assert!(
+        (m["length"]["mm"].as_f64().unwrap() - 4000.0).abs() < 1e-6,
+        "{m}"
+    );
+    assert!(!s.editor.doc.shown(r).canvas, "a new value doesn't show it");
+    let v = ok(&mut s, "set_dimension", json!({ "id": c, "hidden": false }));
+    assert!(v["dimension"].get("hidden").is_none(), "{v}");
+    assert!(s.editor.doc.shown(r).is_default());
+}
+
+/// One whose label was never placed stays where it is too, as the picture closes in on it.
+#[test]
+fn a_render_has_unplaced_labels_where_they_are() {
+    let mut s = Session::new();
+    ok(&mut s, "new_drawing", json!({ "scale": 50 }));
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "circle", "center": [0, 0], "radius": 1000 }] }),
+    );
+    let circle = str_at(&made["created"][0], &["id"]).to_owned();
+    ok(
+        &mut s,
+        "add_dimensions",
+        json!({ "dimensions": [{ "type": "radius", "curve": circle, "driven": true }] }),
+    );
+    let painter = s.painter();
+    // How far from the centre the dimension's lines go, in the model.
+    let mut reach = |picture: f64| {
+        let d = crate::output::view_drawing(
+            &mut s.editor,
+            &s.patterns,
+            &painter,
+            drift_core::DVec2::ZERO,
+            picture,
+            super::render::sized_for(50.0, picture),
+            drift_core::DVec2::splat(2000.0),
+            true,
+        );
+        let middle = drift_core::DVec2::splat(1000.0);
+        d.items
+            .iter()
+            .filter(|i| i.layer == "ANNOTATIONS")
+            .filter_map(|i| match &i.prim {
+                drift_draft::page::Prim::Line(p, q) => {
+                    Some((*p - middle).length().max((*q - middle).length()) * picture)
+                }
+                _ => None,
+            })
+            .fold(0.0, f64::max)
+    };
+    let whole = reach(50.0);
+    assert!(whole > 1000.0, "{whole}");
+    for picture in [5.0, 10.0, 20.0] {
+        let near = reach(picture);
+        assert!(
+            (near - 1000.0) > 0.5 * (whole - 1000.0),
+            "1:{picture}: {near}, not {whole}"
+        );
+    }
 }

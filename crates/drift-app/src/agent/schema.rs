@@ -236,6 +236,15 @@ fn unsealed() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "set_scale",
+            description: "Set the drawing's scale, which dimension text, arrows and new text are sized for (a new drawing is at 1:1, where a house plan's are too small to read: 1:50 or 1/4\" = 1'-0\" suits one). The geometry stays full size, and so does text already there. One undo step. In a script, write `scale 1:50` first.",
+            schema: object(
+                json!({ "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }], "description": "\"1:50\", \"1/4\\\" = 1'-0\\\"\", or the n of 1:n" } }),
+                &["scale"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
             name: "open_drawing",
             description: "Open a .drift file. Returns the same summary as drawing_info.",
             schema: object(json!({ "path": { "type": "string" } }), &["path"]),
@@ -396,7 +405,8 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
                         }), &[])] },
                         "hinge": { "type": "string", "enum": ["start", "end"] },
                         "swing": { "type": "string", "enum": ["left", "right"] },
-                        "family": { "type": "string", "description": "A library family, such as door.pocket or window.fixed (default: a single door, or a double one when too wide for that; a window of the usual kind)" }
+                        "family": { "type": "string", "description": "A library family, such as door.pocket or window.fixed (default: a single door, or a double one when too wide for that; a window of the usual kind)" },
+                        "layer": { "type": "string", "description": "Layer id (\"l2\") or name for its symbol (default: the wall's; the cut itself is the wall's)" }
                     }, "required": ["kind", "wall", "width"] } }
                 }),
                 &["openings"],
@@ -435,6 +445,7 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
                         "point": { "type": "string" }, "curve": { "type": "string" },
                         "value": value(),
                         "driven": { "type": "boolean" },
+                        "hidden": { "type": "boolean", "description": "Not drawn, on the canvas or in print; it still drives (default false)" },
                         "label_offset": { "description": "Where the label sits, as an offset in mm from the measured thing", "type": "array", "items": { "type": "number" } }
                     }, "required": ["type"] } }
                 }),
@@ -444,9 +455,9 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         },
         ToolSpec {
             name: "set_dimension",
-            description: "Change a dimension's value (or expression), or make it driven/driving.",
+            description: "Change a dimension's value (or expression), make it driven/driving, or hide or show it (a hidden one still drives).",
             schema: object(
-                json!({ "id": id("Dimension id, e.g. c7"), "value": value(), "driven": { "type": "boolean" } }),
+                json!({ "id": id("Dimension id, e.g. c7"), "value": value(), "driven": { "type": "boolean" }, "hidden": { "type": "boolean" } }),
                 &["id"],
             ),
             read_only: false,

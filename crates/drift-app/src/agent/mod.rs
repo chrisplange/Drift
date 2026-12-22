@@ -289,6 +289,7 @@ impl Session {
             "remove_constraints" => {
                 self.step(&step("remove constraints"), |s| constrain::remove(s, a))
             }
+            "set_scale" => self.step(&step("scale"), |s| edit::set_scale(s, a)),
             "set_variables" => self.step(&step("set variables"), |s| constrain::variables(s, a)),
             "move_point" => self.step(&step("move point"), |s| edit::move_point(s, a)),
             "transform" => self.step(&step("transform"), |s| edit::transform(s, a)),

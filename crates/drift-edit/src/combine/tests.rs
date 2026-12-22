@@ -519,6 +519,39 @@ fn a_fill_that_shares_a_side_with_a_picked_shape_is_not_passed_over() {
     }
 }
 
+/// The fill of a shape that isn't the bottom one goes with it, also where a side of the shape
+/// is kept for the filled area beside it.
+#[test]
+fn a_fill_goes_with_its_shape_though_a_side_is_kept_for_a_neighbour() {
+    for neighbour in [false, true] {
+        for op in [Op::Add, Op::Divide] {
+            let mut ed = editor();
+            let c = circle(&mut ed, 0.0, 10.0, 5.0);
+            let a = rect(&mut ed, 0.0, 0.0, 20.0, 20.0);
+            let blue = fill(&mut ed, &a, [0, 0, 255]);
+            lines(
+                &mut ed,
+                &[
+                    (v(20.0, 0.0), v(40.0, 0.0)),
+                    (v(40.0, 0.0), v(40.0, 20.0)),
+                    (v(40.0, 20.0), v(20.0, 20.0)),
+                ],
+            );
+            let beside = neighbour.then(|| ed.add_fill_at(v(30.0, 10.0)).unwrap());
+            pick(&mut ed, &[&c]);
+            assert!(ed.arrange(crate::stack::Arrange::ToBack));
+            ed.selected_fills = [blue].into();
+            run(&mut ed, op);
+            let left: Vec<FillId> = ed.doc.fills().map(|(id, _)| id).collect();
+            assert_eq!(left, Vec::from_iter(beside), "{op:?}, {neighbour}");
+            if let Some(f) = beside {
+                assert!(ed.doc.get(a[1]).is_some());
+                assert!(near(ed.fill_shapes()[&f].region.area, 400.0));
+            }
+        }
+    }
+}
+
 /// A filled rectangle all picked, fill and curves, with a line across it: its halves, not
 /// itself once more.
 #[test]

@@ -1118,6 +1118,12 @@ impl Replacing {
             .filter(|(id, f)| !picked.contains(id) && !ed.outlined_by(f, &curves))
             .flat_map(|(_, f)| f.boundary.iter().copied())
             .collect();
+        // (Whose a fill is goes by the shapes as picked, before a shared curve is let go.)
+        let whole = WholeCurves::of(&shapes);
+        let fills: BTreeSet<FillId> = (ed.doc.fills())
+            .filter(|(id, f)| picked.contains(id) || ed.outlined_by(f, &curves))
+            .map(|(id, _)| id)
+            .collect();
         let mut shapes = shapes;
         let by_curves: BTreeSet<EntityId> = ed.selection.iter().copied().collect();
         for part in shapes.iter_mut().flat_map(|s| &mut s.parts) {
@@ -1134,14 +1140,8 @@ impl Replacing {
             return Err("An offset follows a picked shape: detach the offset first".into());
         }
         let found = ed.fill_shapes();
-        let whole = WholeCurves::of(&shapes);
-        let mut fills: BTreeSet<FillId> = picked;
         let mut areas = Vec::new();
-        for (id, f) in ed.doc.fills() {
-            if !fills.contains(&id) && !ed.outlined_by(f, &curves) {
-                continue;
-            }
-            fills.insert(id);
+        for (id, f) in ed.doc.fills().filter(|(id, _)| fills.contains(id)) {
             if whole.holding(ed.outline(f)).next().is_none()
                 && let Some(shape) = found.get(&id)
             {

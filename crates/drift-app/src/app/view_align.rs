@@ -1,6 +1,7 @@
 //! Lining views up on a sheet: smart guides while a view is dragged (its frame's edges and
-//! middle to other frames' and to the drawing area's), drawings at the same scale lining
-//! up (so the floors of side-by-side elevations meet), and align commands.
+//! middle to other frames' and to the drawing area's, and the spots that even the gaps
+//! between frames), drawings at the same scale lining up (so the floors of side-by-side
+//! elevations meet), and align commands. A sheet note's text, dragged, lines up the same way.
 
 use drift_core::{Bounds, DVec2, PlacedView, Sheet};
 use drift_edit::distribute::{Axis, Spacing};
@@ -9,15 +10,19 @@ use crate::commands::Even;
 
 use super::sheets_ui::{ViewGrip, dragged_view};
 
-/// A line a view snapped to, on the paper.
+/// What a view or a sheet note being dragged snapped to, on the paper: a line, or the spot
+/// that evens two gaps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AlignGuide {
-    /// Up the page (x is fixed), or across it.
+    /// Up the page (x is fixed), or across it. For even gaps: they are side by side (the
+    /// box moved along x), or one above the other.
     pub vertical: bool,
-    /// Where on the paper (mm).
+    /// Where on the paper (mm). For even gaps: where across them their marks are drawn.
     pub at: f64,
     /// The drawings line up here (rather than frames' edges).
     pub drawings: bool,
+    /// The two gaps made equal: each one's ends along the axis moved on (mm).
+    pub gaps: Option<[(f64, f64); 2]>,
 }
 
 /// How to align a view with another.
@@ -60,10 +65,146 @@ pub(crate) fn same_scale(a: &PlacedView, b: &PlacedView) -> bool {
     (a.scale - b.scale).abs() <= 1e-9 * a.scale.max(1.0)
 }
 
+/// The nearest thing to snap to on one axis, so far: how far to go, and what to show.
+struct Nearest {
+    tol: f64,
+    best: Option<(f64, AlignGuide)>,
+}
+
+impl Nearest {
+    /// Drawings lining up count as twice as near as frame lines: they're what matters most
+    /// between views at one scale (frames line up with the align buttons too).
+    fn reach(shift: f64, g: &AlignGuide) -> f64 {
+        shift.abs() * if g.drawings { 0.5 } else { 1.0 }
+    }
+
+    /// Offer going `shift` to `guide`: taken if within reach and nearer than the best so far
+    /// (of two as near, the one offered first stays).
+    fn consider(&mut self, shift: f64, guide: AlignGuide) {
+        let nearer = self
+            .best
+            .is_none_or(|(s, g)| Self::reach(shift, &guide) < Self::reach(s, &g));
+        if shift.abs() <= self.tol && nearer {
+            self.best = Some((shift, guide));
+        }
+    }
+}
+
+/// A box's lower edge, middle and upper edge on axis `k`.
+fn side(b: Bounds, k: usize) -> [f64; 3] {
+    [b.min[k], b.center()[k], b.max[k]]
+}
+
+/// Offer each of `lines` (on axis `k`) the edges and middles of `targets` and of `area`.
+fn offer_lines(near: &mut Nearest, k: usize, lines: &[f64], targets: &[Bounds], area: Bounds) {
+    for m in lines {
+        for t in std::iter::once(&area)
+            .chain(targets)
+            .flat_map(|b| side(*b, k))
+        {
+            near.consider(
+                t - m,
+                AlignGuide {
+                    vertical: k == 0,
+                    at: t,
+                    drawings: false,
+                    gaps: None,
+                },
+            );
+        }
+    }
+}
+
+/// Offer `moving` the spots on axis `k` that even two gaps: midway between its nearest
+/// neighbours either side, and as far from its nearest neighbour as that one is from the
+/// next one on. Neighbours are the `targets` beside it on that axis (level with it, for
+/// gaps side by side).
+fn offer_gaps(near: &mut Nearest, k: usize, moving: Bounds, targets: &[Bounds]) {
+    let j = 1 - k;
+    let level = |a: &Bounds, b: &Bounds| a.min[j] < b.max[j] && b.min[j] < a.max[j];
+    let tol = near.tol;
+    // Those before it and after it on the axis (it may reach into one by as much as it
+    // would snap), nearest first.
+    let mut before: Vec<&Bounds> = targets
+        .iter()
+        .filter(|t| level(t, &moving) && t.max[k] <= moving.min[k] + tol)
+        .collect();
+    before.sort_by(|a, b| b.max[k].total_cmp(&a.max[k]));
+    let mut after: Vec<&Bounds> = targets
+        .iter()
+        .filter(|t| level(t, &moving) && t.min[k] >= moving.max[k] - tol)
+        .collect();
+    after.sort_by(|a, b| a.min[k].total_cmp(&b.min[k]));
+    // Where across the gaps their marks go: the middle of the moving box.
+    let guide = |gaps| AlignGuide {
+        vertical: k == 0,
+        at: moving.center()[j],
+        drawings: false,
+        gaps: Some(gaps),
+    };
+    let size = moving.size()[k];
+    if let (Some(a), Some(b)) = (before.first(), after.first()) {
+        let gap = (b.min[k] - a.max[k] - size) * 0.5;
+        if gap > 0.0 {
+            let min = a.max[k] + gap;
+            near.consider(
+                min - moving.min[k],
+                guide([(a.max[k], min), (min + size, b.min[k])]),
+            );
+        }
+    }
+    // (The next one on must be clear of the nearest: a gap, not an overlap.)
+    if let [a, b, ..] = before[..]
+        && a.min[k] - b.max[k] > 0.0
+    {
+        let gap = a.min[k] - b.max[k];
+        let min = a.max[k] + gap;
+        near.consider(
+            min - moving.min[k],
+            guide([(b.max[k], a.min[k]), (a.max[k], min)]),
+        );
+    }
+    if let [a, b, ..] = after[..]
+        && b.min[k] - a.max[k] > 0.0
+    {
+        let gap = b.min[k] - a.max[k];
+        let max = a.min[k] - gap;
+        near.consider(
+            max - moving.max[k],
+            guide([(max, a.min[k]), (a.max[k], b.min[k])]),
+        );
+    }
+}
+
+/// Snap a box being moved on the paper (a sheet note's text): whichever of its edges and
+/// middle comes within `tol` of one of `targets`' or of `area`'s goes to it, and so does the
+/// box to a spot that evens two gaps (see [`offer_gaps`]). Returns how far it goes, and what
+/// it snapped to.
+pub(crate) fn snap_box(
+    moving: Bounds,
+    targets: &[Bounds],
+    area: Bounds,
+    tol: f64,
+) -> (DVec2, Vec<AlignGuide>) {
+    let mut shift = DVec2::ZERO;
+    let mut guides = Vec::new();
+    for k in 0..2 {
+        let mut near = Nearest { tol, best: None };
+        offer_lines(&mut near, k, &side(moving, k), targets, area);
+        offer_gaps(&mut near, k, moving, targets);
+        if let Some((by, guide)) = near.best {
+            shift[k] = by;
+            guides.push(guide);
+        }
+    }
+    (shift, guides)
+}
+
 /// Snap a drag of view `index` of `views` (on `sheet`; as it `was`) by `paper` mm: whichever
 /// of its frame's edges and middle (or, panning, its drawing) comes within `tol` of another
-/// view's, or of the drawing area's, goes to it. Returns the drag snapped, and the lines it
-/// snapped to.
+/// view's, or of the drawing area's, goes to it; moved, it also goes to a spot that evens two
+/// gaps between frames (see [`offer_gaps`]). Returns the drag snapped, and what it snapped
+/// to.
 pub(crate) fn snap_drag(
     sheet: &Sheet,
     views: &[PlacedView],
@@ -83,16 +224,16 @@ pub(crate) fn snap_drag(
         .filter(|(i, _)| *i != index)
         .map(|(_, v)| v)
         .collect();
+    let frames: Vec<Bounds> = others.iter().map(|o| o.frame.bounds()).collect();
     let mut paper = paper;
     let mut guides = Vec::new();
     for k in 0..2 {
-        let side = |b: drift_core::Bounds| [b.min[k], b.center()[k], b.max[k]];
         // What moves on this axis: frame lines, and the drawing.
         let mut lines: Vec<f64> = Vec::new();
         let mut drawing = false;
         match grip {
             ViewGrip::Move => {
-                lines.extend(side(frame));
+                lines.extend(side(frame, k));
                 drawing = true;
             }
             ViewGrip::Pan => drawing = true,
@@ -106,49 +247,31 @@ pub(crate) fn snap_drag(
             }
             ViewGrip::Fixed => {}
         }
-        // What it can go to: other frames and the drawing area; other drawings at its scale.
-        let mut best: Option<(f64, AlignGuide)> = None;
-        // Drawings lining up count as twice as near as frame lines: they're what matters
-        // most between views at one scale (frames line up with the align buttons too).
-        let reach = |shift: f64, g: &AlignGuide| shift.abs() * if g.drawings { 0.5 } else { 1.0 };
-        let mut consider = |shift: f64, guide: AlignGuide| {
-            if shift.abs() <= tol && best.is_none_or(|(s, g)| reach(shift, &guide) < reach(s, &g)) {
-                best = Some((shift, guide));
-            }
-        };
-        let mut targets: Vec<f64> = side(area).to_vec();
-        for o in &others {
-            targets.extend(side(o.frame.bounds()));
-        }
+        // What it can go to: other drawings at its scale; other frames and the drawing
+        // area; a spot that evens the gaps between frames.
+        let mut near = Nearest { tol, best: None };
         // Drawings first: where a frame and a drawing would line up alike, the drawing's
         // guide is the one shown.
         if drawing {
             for o in others.iter().filter(|o| same_scale(o, &moved)) {
                 let theirs = offset(o);
-                consider(
+                near.consider(
                     theirs[k] - mine[k],
                     AlignGuide {
                         vertical: k == 0,
                         // Through the other view's middle: the model is the same there.
                         at: o.frame.at[k],
                         drawings: true,
+                        gaps: None,
                     },
                 );
             }
         }
-        for m in &lines {
-            for t in &targets {
-                consider(
-                    t - m,
-                    AlignGuide {
-                        vertical: k == 0,
-                        at: *t,
-                        drawings: false,
-                    },
-                );
-            }
+        offer_lines(&mut near, k, &lines, &frames, area);
+        if grip == ViewGrip::Move {
+            offer_gaps(&mut near, k, frame, &frames);
         }
-        if let Some((shift, guide)) = best {
+        if let Some((shift, guide)) = near.best {
             paper[k] += shift;
             guides.push(guide);
         }
@@ -305,6 +428,85 @@ mod tests {
         let (snapped, guides) = snap(&other, &was, ViewGrip::Move, v(0.0, -2.5));
         assert!(!guides.iter().any(|g| g.drawings));
         assert_eq!(snapped.y, -3.0, "the frames' middles still level");
+    }
+
+    /// Three frames 40 wide and 30 tall in a row, their tops level: the first two 20 apart.
+    fn row_of_three(third: f64) -> (Sheet, Vec<PlacedView>) {
+        let size = v(40.0, 30.0);
+        let frame = |left: f64| placed(10.0, v(0.0, 0.0), v(left + 20.0, 200.0), size);
+        // (At different scales, so drawings lining up are out of it.)
+        let mut views = vec![frame(60.0), frame(120.0), frame(third)];
+        views[1].scale = 20.0;
+        views[2].scale = 50.0;
+        (Sheet::new("A-101"), views)
+    }
+
+    #[test]
+    fn snap_drag_offers_the_spot_that_evens_two_gaps() {
+        // The third, 23.7 from the second: 20 from it is what the first two are apart.
+        let (sheet, views) = row_of_three(183.7);
+        let was = views[2].clone();
+        let (snapped, guides) =
+            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(-3.0, 0.0), 1.0);
+        let left = 183.7 + snapped.x;
+        assert!((left - 180.0).abs() < 1e-9, "{snapped:?}");
+        let gaps = guides.iter().find_map(|g| g.gaps).expect("a gap guide");
+        assert_eq!(gaps[0], (100.0, 120.0), "the gap it matches");
+        assert!((gaps[1].0 - 160.0).abs() < 1e-9 && (gaps[1].1 - 180.0).abs() < 1e-9);
+        assert!(guides.iter().any(|g| g.gaps.is_some() && g.vertical));
+        // Between the other two (the second out of the way, the third at 200): midway
+        // leaves 30 either side, and no edge or middle of theirs is near.
+        let (sheet, mut views) = row_of_three(200.0);
+        views.swap(1, 2);
+        let was = views[2].clone();
+        let (snapped, guides) =
+            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(9.4, 0.0), 1.0);
+        let left = 120.0 + snapped.x;
+        assert!((left - 130.0).abs() < 1e-9, "{snapped:?}");
+        let gaps = guides.iter().find_map(|g| g.gaps).expect("a gap guide");
+        assert!((gaps[0].1 - gaps[0].0 - 30.0).abs() < 1e-9, "{gaps:?}");
+        assert!((gaps[1].1 - gaps[1].0 - 30.0).abs() < 1e-9, "{gaps:?}");
+        // Out of reach: as dragged. Not level with them: they aren't its neighbours.
+        let (snapped, guides) =
+            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(4.3, 0.0), 1.0);
+        assert_eq!(
+            (snapped.x, guides.iter().any(|g| g.gaps.is_some())),
+            (4.3, false)
+        );
+        let (snapped, guides) =
+            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(9.4, -63.3), 1.0);
+        assert_eq!(snapped.x, 9.4, "{guides:?}");
+        // Resizing evens nothing: only the edge dragged lines up.
+        let (_, guides) = snap_drag(
+            &sheet,
+            &views,
+            2,
+            &was,
+            ViewGrip::Resize(1, 0),
+            v(-10.6, 0.0),
+            1.0,
+        );
+        assert!(!guides.iter().any(|g| g.gaps.is_some()));
+    }
+
+    #[test]
+    fn snap_box_lines_a_box_up_with_others_and_the_area() {
+        let area = boxed(v(10.0, 10.0), v(410.0, 287.0));
+        let targets = [
+            boxed(v(50.0, 200.0), v(90.0, 210.0)),
+            boxed(v(150.0, 100.0), v(250.0, 180.0)),
+        ];
+        // Its left edge 0.6 from the first's, its top 0.4 under the second's bottom.
+        let moving = boxed(v(50.6, 92.6), v(80.6, 99.6));
+        let (by, guides) = snap_box(moving, &targets, area, 1.0);
+        assert!((by - v(-0.6, 0.4)).length() < 1e-9, "{by:?}");
+        assert!(guides.iter().any(|g| g.vertical && g.at == 50.0));
+        assert!(guides.iter().any(|g| !g.vertical && g.at == 100.0));
+        // The drawing area's edges count; far from everything, it stays.
+        let (by, _) = snap_box(boxed(v(10.5, 30.0), v(30.5, 37.0)), &targets, area, 1.0);
+        assert!((by.x + 0.5).abs() < 1e-9, "{by:?}");
+        let (by, guides) = snap_box(boxed(v(300.3, 30.0), v(320.3, 37.0)), &targets, area, 1.0);
+        assert_eq!((by, guides.len()), (DVec2::ZERO, 0));
     }
 
     #[test]

@@ -123,6 +123,8 @@ pub(crate) fn contain_set(frames: drift_core::Bounds, sheet: &Sheet, paper: DVec
 /// The smallest a view's frame can be made (paper mm), and how near a handle counts (points).
 const MIN_FRAME: f64 = 10.0;
 const HANDLE_REACH: f32 = 8.0;
+/// The room Fit frame to drawing leaves around the drawing (paper mm).
+const FIT_MARGIN: f64 = 5.0;
 /// What a view's Construction switch does.
 const CONSTRUCTION_TIP: &str = "Construction geometry, as thin dashed lines, in this view on \
                                 sheets (points and an import's fill edges stay out)";
@@ -492,6 +494,65 @@ fn view_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
     typing
 }
 
+/// A place on the paper (`mm`, from `origin`) as a number of `width`: in mm, or in inches in
+/// an imperial drawing. True if it was changed.
+pub(crate) fn paper_place(
+    ui: &mut egui::Ui,
+    width: f32,
+    mm: &mut f64,
+    origin: f64,
+    imperial: bool,
+    tip: &str,
+) -> bool {
+    let (per, suffix, speed) = if imperial {
+        (25.4, " in", 0.0625)
+    } else {
+        (1.0, " mm", 1.0)
+    };
+    let mut shown = (*mm - origin) / per;
+    let field = egui::DragValue::new(&mut shown)
+        .speed(speed)
+        .max_decimals(4)
+        .suffix(suffix);
+    let changed = theme::drag_sized(ui, width, field)
+        .on_hover_text(tip)
+        .changed();
+    if changed && shown.is_finite() {
+        *mm = origin + shown * per;
+    }
+    changed
+}
+
+/// A size in the model (`mm`, at least `least`) as a number row in the drawing's units. True
+/// if it was changed.
+fn model_size_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    mm: &mut f64,
+    least: f64,
+    units: drift_core::Units,
+    tip: &str,
+) -> bool {
+    let per = units.length.mm_per_unit();
+    let mut shown = *mm / per;
+    let mut changed = false;
+    theme::row(ui, label, |ui| {
+        changed = theme::drag(
+            ui,
+            egui::DragValue::new(&mut shown)
+                .speed(1.0)
+                .max_decimals(4)
+                .suffix(format!(" {}", units.length.symbol())),
+        )
+        .on_hover_text(tip)
+        .changed();
+    });
+    if changed && shown.is_finite() {
+        *mm = (shown * per).max(least);
+    }
+    changed
+}
+
 /// One of a view's actions, as its menus offer them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ViewAction {
@@ -503,6 +564,8 @@ pub(crate) enum ViewAction {
     Fit,
     /// Fill drawing area.
     Fill,
+    /// Fit frame to drawing.
+    FitFrame,
     Zoom,
     /// Copy it with the geometry in its crop and its notes and dimensions (on the sheet it is
     /// picked on, it is placed there too).
@@ -568,6 +631,16 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             .clicked()
         {
             chose = Some(ViewAction::Fit);
+        }
+        if ui
+            .button("Fit frame to drawing")
+            .on_hover_text(
+                "Crop it to what it draws, with a little room around; the drawing stays \
+                 where it is on the sheet, at its scale",
+            )
+            .clicked()
+        {
+            chose = Some(ViewAction::FitFrame);
         }
         if ui
             .button("Fill drawing area")
@@ -1991,6 +2064,11 @@ impl DriftApp {
                     self.frame_picked_view(id, a == ViewAction::Fill);
                 }
             }
+            ViewAction::FitFrame => {
+                if let Some(id) = on {
+                    self.fit_frame_to_drawing(id);
+                }
+            }
             ViewAction::MoveTo(to) => {
                 if let Some(id) = on
                     && let Some(sheet) = self.drawing.editor.doc.sheet(id)
@@ -2072,6 +2150,52 @@ impl DriftApp {
             };
         } else {
             crate::output::fit_view(self.fit_bounds(), &mut view, self.imperial());
+        }
+        self.update_sheet(id, sheet, Some((index, view)), false);
+    }
+
+    /// Crop the picked view on sheet `id` to what it draws (see
+    /// [`drift_edit::editor::Editor::view_drawing_bounds`]) with [`FIT_MARGIN`] around: the
+    /// drawing stays where it is on the paper, at its scale, and the frame closes in on it
+    /// (or opens out, where the crop cut through it). The crop is the view's, so every sheet
+    /// showing it follows, as when a handle is dragged. One undo step.
+    pub(crate) fn fit_frame_to_drawing(&mut self, id: SheetId) {
+        let Some(sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
+            return;
+        };
+        let index = self.current_view(&sheet);
+        let placed = self.drawing.editor.doc.placed_views(&sheet);
+        let Some(was) = placed.get(index) else {
+            return;
+        };
+        let crop = Bounds {
+            min: was.center - was.frame.size * was.scale * 0.5,
+            max: was.center + was.frame.size * was.scale * 0.5,
+        };
+        let drawn =
+            self.drawing
+                .editor
+                .view_drawing_bounds(crop, &was.hidden_layers, was.construction);
+        if drawn.is_empty() {
+            self.status_next = Some("Nothing is drawn in this view to fit its frame to".into());
+            return;
+        }
+        let mut view = was.clone();
+        let size = (drawn.size() / was.scale + DVec2::splat(2.0 * FIT_MARGIN))
+            .max(DVec2::splat(MIN_FRAME));
+        view.center = drawn.center();
+        view.frame = ViewFrame {
+            at: was.frame.at + (view.center - was.center) / was.scale,
+            size,
+        };
+        // (Opened out past the border, it slides back in, as a dragged view does; one put
+        // outside it on purpose stays where it is.)
+        if drift_draft::sheet::drawing_area(&sheet).contains(&was.frame.bounds()) {
+            contain(&mut view, &sheet, ViewGrip::Move);
+        }
+        if view == *was {
+            self.status_next = Some("Its frame fits the drawing already".into());
+            return;
         }
         self.update_sheet(id, sheet, Some((index, view)), false);
     }
@@ -3318,10 +3442,35 @@ impl DriftApp {
             .filter(|p| rect.contains(*p))
             .and_then(|p| self.view_grip_at(rect, sheet, views, p, false))
             .map(|(i, _)| i);
-        // The lines a dragged view snapped to, across the sheet: frames in the accent, drawings
-        // lining up in magenta.
+        // The lines a dragged view or note snapped to, across the sheet: frames in the accent,
+        // drawings lining up in magenta. Two gaps made equal: a dashed mark across each.
         let paper = sheet.size();
         for g in &self.drawing.view.view_guides {
+            if let Some(gaps) = g.gaps {
+                let stroke = egui::Stroke::new(1.0, accent);
+                for (from, to) in gaps {
+                    let across = if g.vertical {
+                        egui::vec2(0.0, 1.0)
+                    } else {
+                        egui::vec2(1.0, 0.0)
+                    };
+                    let end = |t: f64| {
+                        let p = if g.vertical {
+                            DVec2::new(t, g.at)
+                        } else {
+                            DVec2::new(g.at, t)
+                        };
+                        self.paper_to_preview(rect, p)
+                    };
+                    let (a, b) = (end(from), end(to));
+                    crate::overlay::dashed(painter, &[a, b], stroke, 4.0, 3.0);
+                    // (Its ends, where the gap meets what it is between.)
+                    for p in [a, b] {
+                        painter.line_segment([p - across * 4.0, p + across * 4.0], stroke);
+                    }
+                }
+                continue;
+            }
             let (a, b) = if g.vertical {
                 (DVec2::new(g.at, 0.0), DVec2::new(g.at, paper.y))
             } else {
@@ -3618,6 +3767,25 @@ impl DriftApp {
             if view.scale != original.scale {
                 view.frame.size = original.frame.size * original.scale / view.scale;
             }
+            // Its crop's size in the model, typed: the frame grows or shrinks about its middle.
+            let units = self.drawing.editor.doc.units();
+            let mut crop = view.frame.size * view.scale;
+            let least = MIN_FRAME * view.scale;
+            if view.is_round() {
+                let tip = "How wide a circle of the model this detail shows";
+                if model_size_row(ui, "Diameter", &mut crop.x, least, units, tip) {
+                    view.frame.size = DVec2::splat(crop.x / view.scale);
+                    typing = true;
+                }
+            } else {
+                let tip = "How much of the model its crop takes in";
+                let wide = model_size_row(ui, "Width", &mut crop.x, least, units, tip);
+                let high = model_size_row(ui, "Height", &mut crop.y, least, units, tip);
+                if wide || high {
+                    view.frame.size = crop / view.scale;
+                    typing = true;
+                }
+            }
             // What the view draws, in two even columns.
             theme::row(ui, "Shows", |ui| {
                 egui::Grid::new("view_show")
@@ -3662,6 +3830,17 @@ impl DriftApp {
                         ui.end_row();
                     });
             });
+            // Where it is, typed: the middle of its frame, from the drawing area's lower left.
+            let origin = drift_draft::sheet::drawing_area(sheet).min;
+            let imperial = self.imperial();
+            let tip = "The middle of its frame, from the lower left corner of the sheet's \
+                       drawing area";
+            for (label, k) in [("X", 0), ("Y", 1)] {
+                theme::row(ui, label, |ui| {
+                    let (width, at) = (ui.available_width(), &mut view.frame.at[k]);
+                    typing |= paper_place(ui, width, at, origin[k], imperial, tip);
+                });
+            }
             if views.len() > 1 {
                 let mut all = views.clone();
                 all[picked] = view.clone();

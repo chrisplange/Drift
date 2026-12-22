@@ -6,7 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{Anchor, Bounds, DVec2, EntityId, SheetAnnotation, SheetId, ViewId, Viewport};
+use drift_core::{
+    Anchor, Bounds, DVec2, EntityId, LayerId, LineKind, SheetAnnotation, SheetId, ViewId, Viewport,
+};
 
 use crate::clipboard::{Copied, Picked};
 use crate::editor::Editor;
@@ -90,6 +92,59 @@ impl Editor {
             fills: BTreeSet::new(),
             annotations,
         })
+    }
+
+    /// The extent of what a view with this `crop` draws on a sheet: the curves that touch the
+    /// crop, the block copies and the text that reach into it, each whole (not cut off at the
+    /// crop), on layers that are shown and printed and that the view doesn't leave out
+    /// (`hidden`); construction curves only where the view shows them. Empty if it draws
+    /// nothing. (Dimensions and notes go where their geometry is, and aren't measured.)
+    pub fn view_drawing_bounds(
+        &self,
+        crop: Bounds,
+        hidden: &BTreeSet<LayerId>,
+        construction: bool,
+    ) -> Bounds {
+        let draws = |layer: LayerId| {
+            !hidden.contains(&layer)
+                && self
+                    .doc
+                    .layer(layer)
+                    .is_some_and(|l| l.visible && l.printable)
+        };
+        let mut b = Bounds::EMPTY;
+        let mut take = |x: Bounds| {
+            if !x.is_empty() && x.min.is_finite() && x.max.is_finite() && x.intersects(&crop) {
+                b = b.union(x);
+            }
+        };
+        for id in self.index.select_in_rect(&crop, true) {
+            let Some(e) = self.doc.get(id) else {
+                continue;
+            };
+            if e.kind.is_point()
+                || !draws(e.layer)
+                || (e.style == LineKind::Construction && !construction)
+            {
+                continue;
+            }
+            if let Some(shape) = self.index.shape(id) {
+                take(shape.bounds());
+            }
+        }
+        for (id, i) in self.doc.instances() {
+            if draws(i.layer) {
+                take(self.instance_bounds(id));
+            }
+        }
+        for (id, t) in self.doc.texts() {
+            if draws(t.layer)
+                && let Some(outline) = self.text_outline(id)
+            {
+                take(outline.bounds);
+            }
+        }
+        b
     }
 
     /// The extent of everything in the model: geometry, text, block copies, note labels and
@@ -378,6 +433,40 @@ mod tests {
             view,
             sheet,
         }
+    }
+
+    #[test]
+    fn view_drawing_bounds_are_what_touches_the_crop_on_drawn_layers() {
+        let p = plan();
+        let none = BTreeSet::new();
+        let ends = |b: Bounds| (b.min, b.max);
+        // The view's own crop, with room around the rectangle: just the rectangle.
+        let crop = p.ed.doc.view(p.view).unwrap().crop();
+        let b = p.ed.view_drawing_bounds(crop, &none, false);
+        assert_eq!(ends(b), (V(0.0, 0.0), V(1000.0, 500.0)));
+        // A crop over one corner: the two sides it touches, whole.
+        let corner = Bounds {
+            min: V(900.0, -100.0),
+            max: V(1100.0, 100.0),
+        };
+        let b = p.ed.view_drawing_bounds(corner, &none, false);
+        assert_eq!(ends(b), (V(0.0, 0.0), V(1000.0, 500.0)));
+        // One that reaches the line far off takes it in; one over nothing is empty.
+        let wide = Bounds {
+            min: V(-250.0, -250.0),
+            max: V(6000.0, 750.0),
+        };
+        let b = p.ed.view_drawing_bounds(wide, &none, false);
+        assert_eq!(ends(b), (V(0.0, 0.0), V(5200.0, 500.0)));
+        let bare = Bounds {
+            min: V(2000.0, 2000.0),
+            max: V(3000.0, 3000.0),
+        };
+        assert!(p.ed.view_drawing_bounds(bare, &none, false).is_empty());
+        // A layer the view leaves out isn't measured.
+        let layer = p.ed.doc.get(p.lines[0]).unwrap().layer;
+        let hidden: BTreeSet<LayerId> = [layer].into();
+        assert!(p.ed.view_drawing_bounds(crop, &hidden, false).is_empty());
     }
 
     #[test]

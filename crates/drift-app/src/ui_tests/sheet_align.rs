@@ -6,6 +6,7 @@ use drift_edit::distribute::Axis;
 
 use super::*;
 use crate::app::sheet_editor::SheetPick;
+use crate::app::sheets_ui::ViewAction;
 use crate::app::view_align::AlignTo;
 use crate::commands::{Command, Even, When};
 
@@ -562,4 +563,261 @@ fn the_first_note_picked_leads_and_a_drag_in_hand_is_left_alone() {
     h.state_mut().undo();
     h.run();
     assert_eq!(frames(&h, sheet), was);
+}
+
+fn click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        button(h, at, pressed);
+        h.run();
+    }
+}
+
+/// Type `text` into the number field on the Inspector row named `row`, and press Enter.
+fn type_on_row(h: &mut Harness<'_, DriftApp>, row: &str, text: &str) {
+    h.get_by_label(row).scroll_to_me();
+    h.run();
+    let label = h.get_by_label(row).rect();
+    let field = h
+        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::SpinButton))
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - label.center().y).abs() < 8.0 && r.left() > label.left())
+        .unwrap_or_else(|| panic!("the {row} number"));
+    click(h, field.center());
+    h.event(Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: EguiModifiers::COMMAND,
+    });
+    h.event(Event::Text(text.into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+}
+
+#[test]
+fn typing_x_moves_a_view_on_the_sheet() {
+    let Some((mut h, sheet)) = three_views() else {
+        return;
+    };
+    pick(&mut h, sheet, &[1], 1);
+    let was = frames(&h, sheet);
+    let area = {
+        let doc = &h.state().drawing.editor.doc;
+        drift_draft::sheet::drawing_area(doc.sheet(sheet).expect("the sheet"))
+    };
+    let before = depth(&h);
+    // X is its frame's middle from the drawing area's lower left: 100 mm puts it there, and
+    // nothing else of it changes.
+    type_on_row(&mut h, "X", "100");
+    let now = frames(&h, sheet);
+    assert!(
+        (now[1].center().x - (area.min.x + 100.0)).abs() < 1e-9,
+        "{:?}",
+        now[1]
+    );
+    assert_eq!(
+        (now[1].center().y, now[1].size()),
+        (was[1].center().y, was[1].size())
+    );
+    assert_eq!((now[0], now[2]), (was[0], was[2]), "the others stay");
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    // Y, a step of its own.
+    type_on_row(&mut h, "Y", "62.5");
+    let now = frames(&h, sheet);
+    assert!((now[1].center().y - (area.min.y + 62.5)).abs() < 1e-9);
+    assert!((now[1].center().x - (area.min.x + 100.0)).abs() < 1e-9);
+    assert_eq!(depth(&h), before + 2);
+    // The crop's width, in the model's units: 500 mm at 1:10 is 50 mm of paper, about its
+    // middle; the view itself changes, so its crop in the model does.
+    type_on_row(&mut h, "Width", "500");
+    let now = frames(&h, sheet);
+    assert!((now[1].size().x - 50.0).abs() < 1e-9, "{:?}", now[1]);
+    assert!((now[1].size().y - was[1].size().y).abs() < 1e-9);
+    assert!((now[1].center().x - (area.min.x + 100.0)).abs() < 1e-9);
+    let doc = &h.state().drawing.editor.doc;
+    let view = doc.sheet(sheet).unwrap().viewports[1].view;
+    assert!((doc.view(view).unwrap().crop().size().x - 500.0).abs() < 1e-9);
+    assert_eq!(depth(&h), before + 3);
+    // Each undo takes one field back.
+    h.state_mut().undo();
+    h.run();
+    assert!((frames(&h, sheet)[1].size().x - was[1].size().x).abs() < 1e-9);
+    h.state_mut().undo();
+    h.state_mut().undo();
+    h.run();
+    assert_eq!((frames(&h, sheet), depth(&h)), (was, before));
+}
+
+#[test]
+fn typing_x_moves_a_sheet_note() {
+    let Some((mut h, sheet)) = three_views() else {
+        return;
+    };
+    let note = add_note(&mut h, sheet, "SEE A", V(60.0, 60.0));
+    h.state_mut().pick_sheet_annotations([note].into());
+    h.run();
+    h.run();
+    let area = {
+        let doc = &h.state().drawing.editor.doc;
+        drift_draft::sheet::drawing_area(doc.sheet(sheet).expect("the sheet"))
+    };
+    let before = depth(&h);
+    type_on_row(&mut h, "X", "120");
+    let at = note_at(&h, sheet, note);
+    assert!((at.x - (area.min.x + 120.0)).abs() < 1e-9, "{at:?}");
+    assert_eq!(at.y, 60.0);
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(note_at(&h, sheet, note), V(60.0, 60.0));
+}
+
+#[test]
+fn fit_frame_to_drawing_shrinks_the_crop_to_the_geometry() {
+    let Some(mut h) = harness() else { return };
+    // A 1000 × 500 rectangle, and a view at 1:10 whose crop has room around it, more on the
+    // right than on the left.
+    let mut doc = Document::new();
+    let corners = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 500.0), (0.0, 500.0)];
+    let points: Vec<_> = corners
+        .iter()
+        .map(|(x, y)| doc.add_point(V(*x, *y)))
+        .collect();
+    for k in 0..4 {
+        doc.add_line(points[k], points[(k + 1) % 4]).unwrap();
+    }
+    let crop = Bounds {
+        min: V(-300.0, -500.0),
+        max: V(1500.0, 1000.0),
+    };
+    let view = doc.add_view(drift_core::View::new("Plan", crop, 10.0));
+    let mut s = Sheet::new("A-101");
+    s.title_block = drift_core::TitleBlock::None;
+    s.viewports
+        .push(drift_core::Viewport::new(view, V(200.0, 150.0)));
+    let sheet = doc.add_sheet(s);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(doc);
+    h.state_mut().show_sheet(Some(sheet));
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    pick(&mut h, sheet, &[0], 0);
+    let placed = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.placed_views(doc.sheet(sheet).expect("the sheet"))[0].clone()
+    };
+    // Where the model's origin is on the paper.
+    let origin = |v: &drift_core::PlacedView| v.frame.at - v.center / v.scale;
+    let was = placed(&h);
+    assert_eq!(was.frame.size, V(180.0, 150.0));
+    let before = depth(&h);
+    // From the view's menu in the Inspector.
+    h.get_by_label("View actions").click();
+    h.run();
+    h.get_by_label("Fit frame to drawing").click();
+    h.run();
+    h.run();
+    let now = placed(&h);
+    // The rectangle with 5 mm of paper around it: 110 × 60 mm, and in the model the crop is
+    // the rectangle and 50 mm each way.
+    assert!((now.frame.size - V(110.0, 60.0)).length() < 1e-9, "{now:?}");
+    let crop = h.state().drawing.editor.doc.view(view).unwrap().crop();
+    assert!((crop.min - V(-50.0, -50.0)).length() < 1e-9, "{crop:?}");
+    assert!((crop.max - V(1050.0, 550.0)).length() < 1e-9, "{crop:?}");
+    // The drawing hasn't moved on the paper, nor changed scale: the frame closed in on it.
+    assert!((origin(&now) - origin(&was)).length() < 1e-9);
+    assert_eq!(now.scale, was.scale);
+    assert!((now.frame.at - V(190.0, 150.0)).length() < 1e-9, "{now:?}");
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    // Again: it fits already, and no step is made for it.
+    h.state_mut()
+        .run_view_action(view, Some(sheet), ViewAction::FitFrame);
+    h.run();
+    assert_eq!((placed(&h), depth(&h)), (now.clone(), before + 1));
+    assert!(
+        status(&h).contains("fits the drawing already"),
+        "{}",
+        status(&h)
+    );
+    // With its only layer left out, there is nothing to fit to: it says so and stays.
+    let layer = h.state().drawing.editor.doc.layers().next().unwrap().0;
+    let mut hides = now.clone();
+    hides.hidden_layers.insert(layer);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_placed_view(sheet, 0, &hides);
+    ed.commit("Hide layer");
+    h.run();
+    h.state_mut()
+        .run_view_action(view, Some(sheet), ViewAction::FitFrame);
+    h.run();
+    assert_eq!((placed(&h), depth(&h)), (hides, before + 2));
+    assert!(status(&h).contains("Nothing is drawn"), "{}", status(&h));
+    // Undo, twice: the crop it had.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    h.run();
+    assert_eq!((placed(&h), depth(&h)), (was, before));
+}
+
+#[test]
+fn a_dragged_sheet_note_snaps_to_another_notes_left_edge() {
+    let Some((mut h, sheet)) = three_views() else {
+        return;
+    };
+    // Two notes clear of the views, the second (the longer) under the first and starting
+    // some way to its right.
+    let first = add_note(&mut h, sheet, "SEE A", V(180.0, 60.0));
+    let second = add_note(&mut h, sheet, "CHECK ALL SIZES ON SITE", V(215.0, 40.0));
+    let (a, b) = (note_box(&h, sheet, first), note_box(&h, sheet, second));
+    let apart = b.min.x - a.min.x;
+    assert!(apart > 5.0, "{a:?} {b:?}");
+    let zoom = h.state().drawing.view.preview.zoom;
+    let rect = h.state().drawing.view.canvas_rect;
+    let from = h.state().paper_to_preview(rect, b.center());
+    let before = depth(&h);
+    // Dragged left to within two points of the first's left edge, and down a little.
+    let by = egui::vec2(-(apart as f32) * zoom + 2.0, 9.0);
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + by * (k as f32 / 6.0));
+        h.run();
+    }
+    // Its left edge is on the first's, and a guide shows it.
+    let guides = h.state().drawing.view.view_guides.clone();
+    assert!(
+        guides
+            .iter()
+            .any(|g| g.vertical && g.gaps.is_none() && (g.at - a.min.x).abs() < 0.05),
+        "{guides:?}"
+    );
+    button(&h, from + by, false);
+    h.run();
+    h.run();
+    let now = note_box(&h, sheet, second);
+    assert!((now.min.x - a.min.x).abs() < 0.05, "{now:?} {a:?}");
+    // (Unsnapped, it would be two points off: far more than that.)
+    assert!(f64::from(2.0 / zoom) > 0.2);
+    let moved = note_at(&h, sheet, second);
+    assert!(
+        (moved.y - (40.0 - 9.0 / f64::from(zoom))).abs() < 1e-6,
+        "{moved:?}"
+    );
+    assert_eq!(note_at(&h, sheet, first), V(180.0, 60.0), "the other stays");
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    assert!(h.state().drawing.view.view_guides.is_empty());
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(
+        (note_at(&h, sheet, second), depth(&h)),
+        (V(215.0, 40.0), before)
+    );
 }

@@ -128,11 +128,11 @@ fn smoke_openings_place_pick_delete_and_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A picked door's offset and width on the canvas: double-click one, type, Enter sets it.
+/// A picked door's temporary dimensions (#777): its width and its distance each way along its
+/// wall. Clicking a value and typing sets it, one undo step; clicking an end's square steps
+/// what it measures to.
 #[test]
 fn smoke_openings_offset_and_width_typed_on_the_canvas() {
-    use crate::PropertyTarget;
-    use drift_edit::openings::OpeningDim;
     let Some(mut h) = harness() else { return };
     view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 80.0));
     room(&mut h);
@@ -144,57 +144,72 @@ fn smoke_openings_offset_and_width_typed_on_the_canvas() {
         ed.prefs.opening.width = 30.0;
         ed.prefs.opening.leaf = 28.0;
     }
-    click_world(&mut h, DVec2::new(50.0, 1.0));
+    click_world(&mut h, DVec2::new(40.0, 1.0));
     h.key_press(Key::Escape);
     h.run();
     h.key_press(Key::Escape);
     h.run();
-    click_world(&mut h, DVec2::new(35.0, 3.0));
-    let o = *h
-        .state()
-        .drawing
-        .editor
-        .selected_openings()
-        .iter()
-        .next()
-        .expect("the door is picked");
-    // Its dimensions stand a foot off the wall: room for them below.
-    view(&mut h, DVec2::new(-60.0, -360.0), DVec2::new(160.0, 80.0));
-    let offset = |h: &Harness<'_, DriftApp>| {
-        let ed = &h.state().drawing.editor;
-        let (a, b, start) = ed.opening_offsets(o).unwrap();
-        let (u0, u1) = ed.opening_span(o).unwrap();
-        if start { u0 - a } else { b - u1 }
+    click_world(&mut h, DVec2::new(25.0, 3.0));
+    h.run();
+    let picked = h.state().drawing.editor.selected_openings();
+    let o = *picked.iter().next().expect("the door is picked");
+    let values = |h: &Harness<'_, DriftApp>| -> Vec<f64> {
+        let app = h.state();
+        (app.drawing.temp_dims.dims.iter())
+            .map(|t| t.value(&app.drawing.editor).unwrap().round())
+            .collect()
     };
-    let label = |h: &Harness<'_, DriftApp>, which| {
-        let painter = egui::Painter::new(
-            h.ctx.clone(),
-            egui::LayerId::background(),
-            h.state().drawing.view.canvas_rect,
-        );
-        h.state()
-            .layout_dimensions(&painter, &screen_map(h))
-            .into_iter()
-            .find(|d| d.property == Some(PropertyTarget::Opening(o, which)))
-            .map(|d| d.text_rect.center())
-            .expect("the dimension is on the canvas")
+    // The room is 90 inside its 10 mm walls, the door's middle 35 from the left one.
+    assert_eq!(values(&h), [30.0, 35.0, 55.0]);
+    save_png("drift_ui_opening_temp_dims.png", &mut h);
+    let click = |h: &mut Harness<'_, DriftApp>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run();
+        for down in [true, false] {
+            button(h, at, down);
+            h.run();
+        }
     };
-    for (which, typed) in [(OpeningDim::Offset, "12"), (OpeningDim::Width, "24")] {
-        let at = label(&h, which);
-        double_click(&mut h, at);
-        assert!(
-            h.state().drawing.property_edit.is_some(),
-            "typing into the {which:?}"
-        );
-        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
-        type_text(&mut h, typed);
+    for (index, typed, now) in [(1, "25", [30.0, 25.0, 65.0]), (0, "24", [24.0, 25.0, 65.0])] {
+        let at = h.state().drawing.temp_dims.values[index].1;
+        click(&mut h, at);
+        assert!(h.state().drawing.temp_dims.edit.is_some(), "typing {typed}");
+        h.run();
+        h.event(egui::Event::Text(typed.into()));
+        h.run();
         h.key_press(Key::Enter);
         h.run();
+        assert_eq!(values(&h), now);
+        assert_eq!(h.state().drawing.editor.selected_openings(), picked);
     }
-    let width = h.state().drawing.editor.doc.opening(o).unwrap().width;
-    assert!((width - 24.0).abs() < 1e-6, "width {width}");
-    // The width grows about the middle: the offset set first moved by half the change.
-    assert!((offset(&h) - 15.0).abs() < 1e-6, "offset {}", offset(&h));
+    undo(&mut h);
+    assert_eq!(values(&h), [30.0, 25.0, 65.0], "one step");
+    // The square at the left wall: its near face, then its centreline.
+    let t = h.state().drawing.temp_dims.dims[1];
+    let at = t.grip(&h.state().drawing.editor, false).unwrap();
+    let at = screen(&h, at);
+    click(&mut h, at);
+    assert_eq!(values(&h), [30.0, 30.0, 65.0]);
+    assert!(h.state().drawing.temp_dims.edit.is_none());
+    // The door's own: its middle, then its far jamb, both ways.
+    let at = t.grip(&h.state().drawing.editor, true).unwrap();
+    let at = screen(&h, at);
+    click(&mut h, at);
+    assert_eq!(values(&h), [30.0, 45.0, 80.0]);
+    // Where they measure from is a preference, taken up at once, saved and read back.
+    use drift_edit::temp_dims::{OpeningEnds, TempDimPrefs, WallEnds};
+    let other = TempDimPrefs {
+        walls: WallEnds::Centrelines,
+        openings: OpeningEnds::Jambs,
+    };
+    h.state_mut().drawing.editor.prefs.temp_dims = other;
+    h.run();
+    assert_eq!(values(&h), [30.0, 15.0, 55.0]);
+    let saved = h.state().view_prefs();
+    h.state_mut().drawing.editor.prefs.temp_dims = TempDimPrefs::default();
+    h.state_mut().apply_view_prefs(&saved);
+    assert_eq!(h.state().drawing.editor.prefs.temp_dims, other);
+    assert_eq!(h.state().drawing.editor.selected_openings(), [o].into());
 }
 
 /// A harness whose frames are 20 ms apart: several to a solve easing into place.

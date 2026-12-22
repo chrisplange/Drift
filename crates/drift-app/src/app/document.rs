@@ -2,6 +2,7 @@
 
 use crate::*;
 use drift_edit::prefs::rules_pref;
+use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 
 /// The live link to Blender writes the profiles file at most this often (seconds).
 pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
@@ -220,6 +221,16 @@ impl DriftApp {
             ("wpoche", self.drawing.editor.prefs.wall_poche.on),
             ("wcentre", self.show_wall_centrelines),
             ("tdims", self.show_temp_dims),
+            // Where temporary dimensions measure from: walls' centrelines, openings' jambs
+            // (else walls' faces, openings' middles).
+            (
+                "tdcentre",
+                self.drawing.editor.prefs.temp_dims.walls == WallEnds::Centrelines,
+            ),
+            (
+                "tdjambs",
+                self.drawing.editor.prefs.temp_dims.openings == OpeningEnds::Jambs,
+            ),
             ("ai", self.ai_link),
         ];
         let mut prefs: Vec<String> = flags
@@ -349,6 +360,20 @@ impl DriftApp {
                     }
                 }
                 "tdims" => self.show_temp_dims = on,
+                "tdcentre" => {
+                    self.drawing.editor.prefs.temp_dims.walls = if on {
+                        WallEnds::Centrelines
+                    } else {
+                        WallEnds::Faces
+                    };
+                }
+                "tdjambs" => {
+                    self.drawing.editor.prefs.temp_dims.openings = if on {
+                        OpeningEnds::Jambs
+                    } else {
+                        OpeningEnds::Middle
+                    };
+                }
                 "quickbar" => self.show_quick_bar = on,
                 "snapoff" => {
                     if let Ok(bits) = value.parse() {

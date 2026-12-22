@@ -1,0 +1,23 @@
+# Awkward joins: a deeper room beside a shorter one, partitions meeting a wall from both
+# sides at one place, and thin partitions on thick walls.
+let T = 250 mm
+let P = 100 mm
+room open 9 m x 5 m at 0,0 walls T fixed
+room store 3 m x 7 m right of open walls T
+room a 3 m x 3 m above open walls P
+room b 2.9 m x 3 m right of a walls P
+wall p1 from 3.05 m,5.125 m to 3.05 m,3 m thick P
+wall p2 from 3.05 m,3 m to 0,3 m thick P
+door d1 900 mm in a.south centred
+door d2 900 mm in b.south centred hinge right
+door d3 1.6 m in open.south centred
+door d4 900 mm in store.west offset 400 mm from store.sw swing out
+door d5 800 mm in p2.right centred hinge left
+window w1 2 m in open.west offset 500 mm from open.sw
+window w2 1.8 m in store.east centred
+window w3 1.2 m in a.north centred
+window w4 1.2 m in b.north centred
+label open "OPEN OFFICE" height 200 mm
+label store "STORE" height 200 mm
+label a "ROOM A" height 200 mm
+label b "ROOM B" height 200 mm

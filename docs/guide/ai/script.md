@@ -85,9 +85,14 @@ outline's lower-left corner goes, and `fixed` pins it there. Write `walls T insi
 inside the outline (the room inside is then `W − 2T` by `D − 2T`), or `walls T centre`
 for walls centred on it (the outline is then drawn as a centre line).
 
-`right of`, `left of`, `above` and `below` place a room against another one. The two rooms
-share the wall between them: no second wall is drawn, and the new room is lined up with the
-other room's bottom (or left) side. The rooms should overlap along that wall.
+`right of`, `left of`, `above` and `below` place a room against another one, lined up with
+that room's bottom (or left) side. The rooms share the wall between them: no second wall is
+drawn. The new room also shares any other wall it lies against, so a bathroom to the right of
+one bedroom and above the living room uses both their walls. Where a shared wall stops short of
+the new room's corner, it is carried on.
+
+A size that already follows from the shared walls isn't set again. The result lists it under
+`skipped`.
 
 ### Walls and openings
 
@@ -98,17 +103,37 @@ wall w3 from 8 m,0 to 8 m,6 m thick 200 length 6 m fixed   # length as a dimensi
 door d1 900 in bed.south centred
 window w1 1200 in bed.north offset 600 from bed.nw
 opening o1 W/3 in w1.left offset 1 m from grid.B
+door d2 800 in bed.west centred hinge left swing out
 ```
 
-A door, window or opening cuts a gap through the wall, with a jamb at each side. `centred`
-keeps it in the middle of the wall however the wall changes. `offset X from P` keeps its
-nearer jamb `X` from a corner or a line, such as a grid line. Doors and windows are gaps with
-jambs for now: no swing arcs or glazing lines yet.
+Walls from `wall` and `room … walls` are the Wall tool's walls ([Walls](../tutorials/14-walls.md)).
+They join where they meet, take a thickness that can follow a variable, and come filled. A
+wall that starts or ends on another wall, at its face or in it, joins it (it runs on to that
+wall's centreline); so does one that starts at another's end (`from w1.end`).
 
-Walls drawn with `wall` stand alone. Their ends aren't joined to other walls.
+`door` and `window` put in the library's symbols ([Openings](../tutorials/15-openings.md)).
+`opening` is a plain cut. The width is the door or window itself: the cut in the wall is wider
+by its frame, as the sizes in the library are. A door too wide to be a single one is double.
 
-Walls drawn with `wall` or `room … walls` are pairs of face lines, not the Wall tool's walls
-([Walls](../tutorials/14-walls.md)); **Build → Walls from lines** turns them into walls.
+A door swings into the room you name and hinges on the side nearer a corner. To choose, add
+`hinge left` or `hinge right` (as seen from that room, facing the wall) and `swing in` or
+`swing out`.
+
+`centred` keeps an opening in the middle of the wall however the wall changes. `offset X from P`
+sets its nearer jamb `X` from a corner or a line. From a corner of its own wall, it follows
+that corner.
+
+#### What walls follow
+
+Walls and openings relate only to other walls and openings. So:
+
+- A door set out from a grid line, or from a corner along a shared wall, goes in the right place but doesn't follow it. The
+  same goes for a room or wall placed at a point that isn't a wall's. The result lists these
+  under `notes`.
+- A relation or a driving dimension between a wall and a grid line, a point or a drawn line
+  fails, and the error says why. `dim … ref` still measures between them.
+- `centred` in a wall shared with a longer one is centred on this room's part of it, as it is
+  now.
 
 ### Grids and arrays
 
@@ -180,7 +205,7 @@ dim bed.north ref                          # shows the size; doesn't drive it
 ```
 label bed "Bedroom 1" height 250   # in the middle of the room
 text "N" at 0,12 m height 250 align centre angle 90
-hatch bed.walls ANSI31 scale 2 angle 45   # every stretch of the room's walls
+hatch bed.walls ANSI31 scale 2 angle 45   # what the room's own walls are filled with
 fill bed #f0f0f0 opacity 0.5
 ```
 
@@ -281,7 +306,7 @@ worked, so a script that fails, or is only checked, writes none.
 | `polyline` | `[1]` … (its segments), `.start`, `.end`, `.inside` |
 | `rect`, `room` | sides `.south .east .north .west` (or `.bottom .right .top .left`), corners `.sw .se .ne .nw`, `.width` (the south side), `.depth` (the west side), `.inside` |
 | `room` with walls | also `.outer.south` … `.outer.nw` (the outside face), and `.walls` |
-| `wall` | faces `.left` and `.right`, ends `.start` and `.end`, and `.axis` when centred |
+| `wall` | faces `.left` and `.right`, the points it starts and ends at `.start` and `.end`, and `.axis` when centred |
 | `door`, `window`, `opening` | jambs `.start` and `.end` |
 | `grid` | one per axis: `grid.A`, `grid.3` |
 | `circle` | `.center` |
@@ -291,11 +316,12 @@ worked, so a script that fails, or is only checked, writes none.
 | `place` | none: the copy's name is for `explode`; once exploded, `[1]` … `[n]` are its curves |
 
 North is up (+y). A side runs from corner to corner counter-clockwise: south from `sw` to
-`se`, north from `ne` to `nw`. Once an opening cuts a side, the pieces are `bed.south[1]`,
+`se`, north from `ne` to `nw`. A side that is another room's wall runs as that wall does. Once an opening cuts a side, or another wall meets it, the pieces are `bed.south[1]`,
 `bed.south[2]` and so on. `bed.south` itself still means the whole side.
 
 Names last for one script. The result lists every name with its id (`"bed.south": "e5"`), so
-a later script can pick them up with `use e5 as bed_south`.
+a later script can pick them up with `use e5 as bed_south`, or put a door in that wall with
+`door d3 900 in e5`. Walls have ids like `w1` and openings like `o3`.
 
 ## Errors
 
@@ -328,5 +354,6 @@ Nothing was changed.
 | `render` | Attach a picture of the result. |
 
 The result lists every name's id, how each line was read, any relations skipped as already
-true, warnings (such as a door only millimetres wide), each room's area, and the sketch's
+true, warnings (such as a door only millimetres wide), notes on what is placed but not held,
+each room's area, and the sketch's
 degrees of freedom.

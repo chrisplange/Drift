@@ -2237,3 +2237,121 @@ fn open_drawing_tells_what_was_cut() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sample floor plans drawn by script, rendered to look at (target/tmp/plan_*.png).
+#[test]
+fn script_floor_plans_render() {
+    for (name, units, script) in [
+        ("cottage", "mm", include_str!("script/plans/cottage.txt")),
+        ("office", "mm", include_str!("script/plans/office.txt")),
+        (
+            "apartment",
+            "ft-in",
+            include_str!("script/plans/apartment.txt"),
+        ),
+    ] {
+        let mut s = Session::new();
+        ok(&mut s, "new_drawing", json!({ "units": units }));
+        let out = s.call("run_script", &json!({ "script": script }));
+        assert!(!out.is_error, "{name}: {}", out.json["error"]);
+        println!(
+            "{name}: {} {} {}",
+            out.json["sketch"], out.json["notes"], out.json["warnings"]
+        );
+        let out = s.call("render", &json!({ "width": 1600, "labels": "none", "relations": false, "dimensions": false, "dof_colors": false, "points": false }));
+        assert!(!out.is_error, "{}", out.json);
+        save_png(&format!("plan_{name}.png"), out.image.as_deref());
+    }
+}
+
+/// The wall tools by themselves: walls, openings, their changes and deletion.
+#[test]
+fn walls_and_openings_by_their_tools() {
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "add_walls",
+        json!({ "walls": [
+            { "points": [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], "closed": true, "thickness": 200, "side": "right" },
+            { "points": [[2000, 0], [2000, 3000]], "thickness": "100 mm" }
+        ] }),
+    );
+    assert_eq!(v["walls"][0]["id"], "w1");
+    assert_eq!(v["relations_added"], 5, "{v}");
+    let v = ok(
+        &mut s,
+        "add_openings",
+        json!({ "openings": [
+            { "kind": "door", "wall": "w2", "width": 800, "at": { "from": "end", "offset": 300 } },
+            { "kind": "window", "wall": "w1", "segment": 1, "width": 1200, "family": "window.fixed" }
+        ] }),
+    );
+    assert_eq!(
+        v["openings"][0]["jambs"].as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+    let info = ok(&mut s, "drawing_info", json!({}));
+    assert_eq!(info["walls"].as_array().unwrap().len(), 2, "{info}");
+    assert_eq!(info["openings"][0]["wall"], "w2");
+    ok(
+        &mut s,
+        "set_walls",
+        json!({ "ids": ["w1", "w2"], "thickness": 150, "fill": { "kind": "none" } }),
+    );
+    assert!(
+        s.editor
+            .doc
+            .walls()
+            .all(|(_, w)| w.thickness == 150.0 && w.poche.is_none())
+    );
+    let door = v["openings"][0]["id"].clone();
+    ok(&mut s, "delete", json!({ "ids": [door] }));
+    assert_eq!(s.editor.doc.openings().count(), 1);
+    ok(&mut s, "delete", json!({ "ids": ["w1"] }));
+    assert_eq!(
+        (
+            s.editor.doc.walls().count(),
+            s.editor.doc.openings().count()
+        ),
+        (1, 0)
+    );
+    let before = s.editor.doc.clone();
+    for (tool, args, why) in [
+        (
+            "add_walls",
+            json!({ "walls": [{ "points": [[0, 0], [0, 0]], "thickness": 100 }] }),
+            "same place",
+        ),
+        (
+            "add_walls",
+            json!({ "walls": [{ "points": [[0, 0], [9, 0]], "thickness": 0 }] }),
+            "more than 0",
+        ),
+        (
+            "add_walls",
+            json!({ "walls": [{ "points": [[0, 0], [900, 0]], "thickness": 10 }, { "points": [] , "thickness": 10 }] }),
+            "walls[1]",
+        ),
+        (
+            "add_openings",
+            json!({ "openings": [{ "kind": "door", "wall": "w9", "width": 800 }] }),
+            "w9",
+        ),
+        (
+            "add_openings",
+            json!({ "openings": [{ "kind": "door", "wall": "w2", "segment": 4, "width": 800 }] }),
+            "no segment 4",
+        ),
+        (
+            "add_openings",
+            json!({ "openings": [{ "kind": "door", "wall": "w2", "width": 9000 }] }),
+            "doesn't fit",
+        ),
+        ("set_walls", json!({ "ids": ["w2"] }), "thickness"),
+    ] {
+        let e = err(&mut s, tool, args);
+        assert!(e.contains(why), "{tool}: {e}");
+        assert_eq!(s.editor.doc, before, "{tool} changed something");
+    }
+}

@@ -61,7 +61,8 @@ Off, it opens the menu, as a right-click does. Shift+B sets it to what is picked
 
 | Setting | What it does |
 |---|---|
-| **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle, arc or wall is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
+| **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle, arc, wall or opening is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
+| **Temporary dimensions measure walls from** | **Faces** (the clear distance, as they start) or **Centerlines**; and openings from **Their middle** (as they start) or **Their jambs**. A click on the square at an end steps that one. |
 
 ## When I select an object
 

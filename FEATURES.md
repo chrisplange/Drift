@@ -90,7 +90,9 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 ## Walls and openings
 - Wall tool with thickness. `crates/drift-edit/src/tools/wall.rs`
 - Picking: a click on a wall (a face, an end, its fill, its centreline) picks the segment there; Shift adds segments, Ctrl takes them away; a double-click, or Tab then a click, picks the whole wall; a box picks whole walls. Delete, Move, Copy, relations and temporary dimensions act on the segments picked; thickness, justification, fill, layer, joins and Explode are the whole wall's. A segment copied is a wall of its own, with its doors. `crates/drift-edit/src/build.rs`
-- Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness. `crates/drift-edit/src/temp_dims.rs`
+- Temporary dimensions of the clicked wall segment: length, distance to other walls, thickness; face to face (the clear distance, lengths inside the corners), or between centrelines by preference. `crates/drift-edit/src/temp_dims.rs`
+- Temporary dimensions of a picked door, window or opening: its width, and its distance each way along the wall to the next opening, a wall's face or the wall's end; from its middle, or its jambs by preference. Typing one slides or sizes it. `crates/drift-edit/src/temp_dims/ends.rs`
+- A click on the square at an end of a wall's or opening's temporary dimension steps it: near face, centreline, far face; near jamb, middle, far jamb. The far one drags onto other geometry. `crates/drift-app/src/app/temp_dims_ui.rs`
 - Walls and openings solve only with each other: sketch geometry (construction and grid lines too) is snapped to, never shared or related; a dimension between them is a reference. A drawing from before is separated on opening, and says so. `crates/drift-edit/src/sandbox.rs`
 - Wall joins: join / unjoin with corner cleanup. `crates/drift-geom/src/walls/mod.rs`
 - Walls from lines or curves. `crates/drift-edit/src/walls_from_lines.rs`
@@ -204,6 +206,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Render to PNG with ids and status colours. `crates/drift-app/src/agent/render.rs`
 - Analyze: DOF, conflicts, open ends, closed areas. `crates/drift-app/src/agent/analyze.rs`
 - Drift script (rooms, walls, openings, grids, arrays, relations, dimensions; one undo step). `crates/drift-app/src/agent/script/run.rs`
+- Script rooms and walls are real walls, and doors, windows and openings real openings with their symbols (#314): a room shares every wall it lies against, a door takes `hinge left|right` and `swing in|out`, and what is placed but can't be held is noted. Over the AI link: `add_walls`, `set_walls`, `add_openings`. `crates/drift-app/src/agent/walls.rs`, `crates/drift-app/src/agent/script/run/walls.rs`
 - AI link (Labs): an AI client drives the open window. `crates/drift-app/src/app/link_ui.rs`
 - UI control channel (`drift --control PORT`, localhost, token file): a script works the interface (resize, inspect widgets by name, pointer, keys, typing, window stills), with input fed to egui, never the OS; for demo recordings. Runs with its own settings (`DriftControl`). `crates/drift-app/src/control/mod.rs`
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)
@@ -225,6 +228,5 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - So a library family whose sizes differ in what is drawn is one block for each count: beds by pillows and nightstands, sofa and loveseat by seats, dining tables by chairs (their end chairs are ticked on a copy, which changes its block), a track by its heads (#610).
   - The library's doors, windows, kitchen, bath, and laundry and utility blocks are still one plain block for each size. A drawing made before furniture became parametric keeps its plain furniture blocks; nothing turns them into types.
   - Restaurant dining tables come in US sizes only, 30″ deep (24 to 96 wide), squares of 36 and 42, rounds of 24 to 60, their 20 × 22 chairs flush with the edge until an Overhang tucks them under; the dining chair is one plain 20 × 22 block, and the lounge and desk chairs come in one size each (a named type, in inches); its doors, windows, kitchen, bath, and laundry and utility blocks have no metric sizes of their own in the panel's furniture sense (doors and windows follow the drawing's size set).
-- Script `room … walls` making real walls; it makes offset lines today (#314).
 - Non-PDF-compatible `.ai` files.
 - XREF palette alias target. (unverified)

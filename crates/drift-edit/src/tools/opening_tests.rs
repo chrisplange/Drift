@@ -1112,11 +1112,11 @@ fn a_wall_clicked_shows_temporary_dimensions_for_its_segment() {
         .filter_map(|c| c.value())
         .collect();
     assert!(
-        values.iter().any(|v| (v - 3000.0).abs() < 1e-6),
+        values.iter().any(|v| (v - (3000.0 - T)).abs() < 1e-6),
         "{values:?}"
     );
     assert!(
-        values.iter().any(|v| (v - 4000.0).abs() < 1e-6),
+        values.iter().any(|v| (v - (4000.0 - T)).abs() < 1e-6),
         "{values:?}"
     );
     assert!(

@@ -21,6 +21,10 @@ replaces its model.
 > **cut, not deferred**: they are the path to BIM, which is a non-goal (PLAN.md §1). W3b, W3c
 > and W5a are not scheduled. The sections below that describe the cut batches (rooms in §7,
 > wall types in §5.3, W5b in §8) are kept as a record of the design, not as plans.
+>
+> **Changed 2026-12-21 (#314):** W5a and the openings half of W5b are built. The script's
+> `wall` and `room … walls` make walls, and `door`, `window` and `opening` make openings. The
+> rest of W5b (room records) stays cut, as do W4, W6 and W7.
 
 ---
 
@@ -407,7 +411,7 @@ a bump" table. Walls are designed to be additions:
 - **Reading** validates every id in `made`, every `centre` path, every `tee`, `against` and
   opening host. It refuses what can't come from Drift with a message (rule 8: "readers
   check"), and leaves what an older build could have caused to the Load repair above.
-- Walls drawn by the script before W5a are plain lines and stay so. W1.5's **Make walls from
+- Walls drawn by the script before W5a (#314) are plain lines and stay so. W1.5's **Make walls from
   lines** can convert them, as it converts imported plans.
 
 ---
@@ -1069,7 +1073,13 @@ pub struct Room {
   D at 0,0 walls 200 outside`, `wall w1 from … thick 200 left`, `door d1 900 in bed.south
   centred`, `bed.south[2]`, `.walls`, `hatch bed.walls`). It lowers them to offset lines with
   linked `PointLineDistance` dimensions, and to faces split at jambs: the prototype's model.
-  Reconcile by **keeping the language and changing what it lowers to**, in two steps so the
+  **As built (#314):** a room's walls run along its outline as written, justified to lie outside,
+  inside or centred on it, so its corners and sizes are the centreline's. A room beside another
+  is an open run that ends on the walls it shares, found by which walls' faces lie along its
+  sides. `add_walls`, `set_walls` and `add_openings` are the tools under it. A door's width is its
+  leaf. What a wall can't relate to (#313) is placed, and noted.
+
+  The plan it was built from: reconcile by **keeping the language and changing what it lowers to**, in two steps so the
   script and the tool don't make two wall models for long:
   - **W5a (with or right after W1):**
     - `wall` → a `Wall`: the centreline from `from`/`to`, `thick` → thickness or expression,
@@ -1199,8 +1209,8 @@ solve, frames) must not regress.
 | **W3b: national size sets** (not scheduled: walls are frozen) | DIN 18101 (Germany) and BS 4787 (UK) as JSON size sets, each checked against its standard, with their thickness presets. Planned, part of the walls work. More markets are added the same way. | **S** | W3 |
 | **W3c: openings, more** (not scheduled: walls are frozen) | Re-host by dragging onto another wall; user blocks as opening symbols. | **S–M** | W3 |
 | ~~**W4: rooms**~~ **Cut 2026-10-27**, not deferred: it's the path to BIM. | `Room` record and `rooms` table (addition, fixture `v42.3`), bounding shapes with openings closed at the face plane, "Bounds rooms" and "Doesn't bound rooms" layer marks, tag, Room tool, area units and precision, lost rooms in analyze, room list panel. | **M** | W1 (W3 for closing openings) |
-| **W5a: script walls** (not scheduled: walls are frozen) | `wall` and `room … walls` → Wall records, names through `FaceKey`, `.walls` / `hatch`, script tests. | **S–M** | W1 |
-| ~~**W5b: script openings and rooms**~~ **Cut 2026-10-27**, not deferred: it's the path to BIM. | `door/window/opening` → Opening, `label` → Room, `rooms()` from §7, list/analyze/delete for `w`, `o` and `r` ids. | **S–M** | W3, W4 |
+| (done) **W5a: script walls**, #314 | `wall` and `room … walls` → Wall records, names through `FaceKey`, `.walls` / `hatch`, script tests. | **S–M** | W1 |
+| **W5b: script openings** (done, #314) ~~**and rooms**~~ (cut 2026-10-27: the path to BIM). | `door/window/opening` → Opening, `label` → Room, `rooms()` from §7, list/analyze/delete for `w`, `o` and `r` ids. | **S–M** | W3, W4 |
 | ~~**W6: wall types**~~ **Cut 2026-10-27**, not deferred: it's the path to BIM. | Named types in the drawing (thickness, poché, join priority, hatch origin), type picker on the tool bar, priority replacing "thickest runs through", angled end caps, columns merging into walls by priority. An addition (its own fixture), no bump. | **M** | W1 |
 | ~~**W7: DXF AC1015 for walls**~~ **Cut 2026-10-27**, not deferred: it's the path to BIM. | LWPOLYLINE outlines, HATCH poché, INSERT openings. Part of the audit's DXF 2000+ batch. | **S** on top of that batch | audit batch 6 |
 | Later (not scheduled: walls are frozen) | Compound walls (bands), curtain walls, columns as a type, gross areas, wall tags, free arcs skipping the solver (solver plan §1). | — | — |

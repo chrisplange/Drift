@@ -2172,3 +2172,199 @@ fn a_row_placed_on_a_sheet_stays_picked_and_moves_together() {
     }
     assert_eq!(depth(&h), undo_before + 1, "one undo step");
 }
+
+// ----- Copies of views -------------------------------------------------------------------------
+
+/// The viewports of a sheet, as `(view, middle, id)`.
+fn ports_on(
+    h: &Harness<'_, DriftApp>,
+    sheet: SheetId,
+) -> Vec<(drift_core::ViewId, DVec2, Option<drift_core::PortId>)> {
+    let doc = &h.state().drawing.editor.doc;
+    let s = doc.sheet(sheet).expect("the sheet");
+    s.viewports.iter().map(|p| (p.view, p.at, p.id)).collect()
+}
+
+/// The dimensions of a sheet, as `(viewport, label)`.
+fn dimensions_on(
+    h: &Harness<'_, DriftApp>,
+    sheet: SheetId,
+) -> Vec<(drift_core::PortId, Option<DVec2>)> {
+    annotations(h, sheet)
+        .into_iter()
+        .filter_map(|(_, a)| match a {
+            SheetAnnotation::Dimension { port, label, .. } => Some((port, label)),
+            SheetAnnotation::Note { .. } => None,
+        })
+        .collect()
+}
+
+/// Pick the plan's view alone, by a click inside its frame clear of the line.
+fn pick_view(h: &mut Harness<'_, DriftApp>, p: &Plan) {
+    let at = on_paper(h, view_at(h, p) + V(30.0, 10.0));
+    click(h, at);
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert!(h.state().picked_sheet_annotations().is_empty());
+}
+
+#[test]
+fn a_view_pasted_in_place_on_another_sheet_lands_at_the_same_spot_with_its_dimensions() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    add_dimension(&mut h, &p);
+    // A note of the sheet's own: it isn't the view's, so it stays behind.
+    add_note(&mut h, &p, V(60.0, 40.0));
+    let label = dimensions_on(&h, p.sheet)[0].1.expect("placed");
+    pick_view(&mut h, &p);
+    let before = depth(&h);
+    h.event(Event::Copy);
+    h.run();
+    assert_eq!(depth(&h), before, "copying changes nothing");
+    let (copies, text) = h
+        .state()
+        .drawing
+        .view
+        .sheet_clipboard
+        .clone()
+        .expect("held");
+    assert_eq!((copies.views(), copies.annotations()), (1, 1));
+    // Ctrl+Shift+V on the other sheet.
+    h.state_mut().show_sheet(Some(p.other));
+    h.run();
+    h.run();
+    h.event(Event::ModifiersChanged(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    ));
+    h.event(Event::Paste(text));
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none(), "put at once");
+    assert_eq!(depth(&h), before + 1);
+    let ports = ports_on(&h, p.other);
+    assert_eq!(ports.len(), 1);
+    let (view, at, id) = ports[0];
+    assert_eq!((view, at), (p.view, V(200.0, 150.0)));
+    let id = id.expect("its dimension is tied to it");
+    assert_ne!(id, p.port, "an id of its own");
+    assert_eq!(dimensions_on(&h, p.other), vec![(id, Some(label))]);
+    assert_eq!(annotations(&h, p.other).len(), 1, "the sheet's note stayed");
+    // It is picked there, with its dimension.
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert_eq!(h.state().drawing.view.sheet_view, 0);
+    assert_eq!(h.state().picked_sheet_annotations().len(), 1);
+    // The first sheet is as it was.
+    assert_eq!(
+        ports_on(&h, p.sheet),
+        vec![(p.view, V(200.0, 150.0), Some(p.port))]
+    );
+    assert_eq!(annotations(&h, p.sheet).len(), 2);
+    // One step takes the view and its dimension away again.
+    h.state_mut().undo();
+    h.run();
+    assert!(ports_on(&h, p.other).is_empty());
+    assert!(annotations(&h, p.other).is_empty());
+}
+
+#[test]
+fn a_cut_view_goes_with_its_dimensions_and_pastes_onto_another_sheet() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    add_dimension(&mut h, &p);
+    pick_view(&mut h, &p);
+    let before = depth(&h);
+    h.event(Event::Cut);
+    h.run();
+    assert_eq!(depth(&h), before + 1);
+    assert!(ports_on(&h, p.sheet).is_empty());
+    assert!(annotations(&h, p.sheet).is_empty());
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::Paper);
+    h.state_mut().show_sheet(Some(p.other));
+    h.run();
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().paste_on_sheet(&ctx, None, true);
+    h.run();
+    assert_eq!(depth(&h), before + 2);
+    let ports = ports_on(&h, p.other);
+    assert_eq!((ports.len(), ports[0].1), (1, V(200.0, 150.0)));
+    assert_eq!(dimensions_on(&h, p.other).len(), 1);
+    assert_eq!(dimensions_on(&h, p.other)[0].0, ports[0].2.unwrap());
+}
+
+#[test]
+fn shift_d_duplicates_a_placed_view() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    add_dimension(&mut h, &p);
+    let label = dimensions_on(&h, p.sheet)[0].1;
+    pick_view(&mut h, &p);
+    let before = depth(&h);
+    // Shift+D holds the copy; the sheet has nothing new until the click. Esc lets it go.
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::D);
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_some());
+    assert_eq!(ports_on(&h, p.sheet).len(), 1);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    assert_eq!((depth(&h), ports_on(&h, p.sheet).len()), (before, 1));
+    // Again, and a click 60 mm right and 40 mm up puts it there.
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::D);
+    h.run();
+    let to = on_paper(&h, view_at(&h, &p) + V(90.0, 50.0));
+    click(&mut h, to);
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    assert_eq!(depth(&h), before + 1);
+    let ports = ports_on(&h, p.sheet);
+    assert_eq!(ports.len(), 2);
+    assert_eq!(ports[0], (p.view, V(200.0, 150.0), Some(p.port)));
+    let (view, at, id) = ports[1];
+    assert_eq!(view, p.view, "the same view placed again, not a new one");
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 1);
+    assert!(at.distance(V(260.0, 190.0)) < 1.0, "{at}");
+    // The dimension on it came too, on the copy, where it was beside its view.
+    let id = id.expect("tied");
+    let mut dims = dimensions_on(&h, p.sheet);
+    dims.sort_by_key(|(port, _)| *port != p.port);
+    assert_eq!(dims, vec![(p.port, label), (id, label)]);
+    // The copy is what is picked.
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    assert_eq!(h.state().drawing.view.sheet_view, 1);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(ports_on(&h, p.sheet).len(), 1);
+    assert_eq!(dimensions_on(&h, p.sheet).len(), 1);
+}
+
+#[test]
+fn moving_a_view_to_another_sheet_takes_its_sheet_dimensions() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    add_dimension(&mut h, &p);
+    let free = add_note(&mut h, &p, V(60.0, 40.0));
+    let label = dimensions_on(&h, p.sheet)[0].1;
+    let before = depth(&h);
+    h.state_mut().move_view_to_sheet(p.sheet, 0, p.other);
+    h.run();
+    assert_eq!(depth(&h), before + 1);
+    assert_eq!(h.state().current_sheet(), Some(p.other));
+    // The old sheet keeps only its own note.
+    assert!(ports_on(&h, p.sheet).is_empty());
+    let left: Vec<_> = annotations(&h, p.sheet).into_iter().map(|a| a.0).collect();
+    assert_eq!(left, vec![free]);
+    // The new one has the view where it was, and its dimension as it was.
+    let ports = ports_on(&h, p.other);
+    assert_eq!(ports.len(), 1);
+    assert_eq!((ports[0].0, ports[0].1), (p.view, V(200.0, 150.0)));
+    let id = ports[0].2.expect("tied");
+    assert_eq!(dimensions_on(&h, p.other), vec![(id, label)]);
+    assert_eq!(h.state().drawing.view.sheet_pick, SheetPick::View);
+    // One step back: all of it where it was.
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(
+        ports_on(&h, p.sheet),
+        vec![(p.view, V(200.0, 150.0), Some(p.port))]
+    );
+    assert_eq!(dimensions_on(&h, p.sheet), vec![(p.port, label)]);
+    assert_eq!(annotations(&h, p.sheet).len(), 2);
+    assert!(ports_on(&h, p.other).is_empty());
+    assert!(annotations(&h, p.other).is_empty());
+}

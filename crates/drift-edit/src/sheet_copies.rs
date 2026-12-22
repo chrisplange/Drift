@@ -1,18 +1,34 @@
-//! Copying a sheet's own annotations (Copy, Paste and Duplicate on a sheet), and moving them
-//! along with other things picked there.
+//! Copying what is placed on a sheet (Copy, Paste and Duplicate there): its views and its own
+//! annotations. Also moving annotations along with other things picked there, and a view
+//! with its annotations to another sheet.
 
 use drift_core::{
-    Anchor, DVec2, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, ViewId,
+    Anchor, Bounds, DVec2, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader,
+    ViewId, Viewport,
 };
 
 use crate::editor::{EditError, Editor};
 use crate::sheet_leaders::{port_at, stand_in_ports};
 
-/// Annotations copied off a sheet, with the view each viewport they were tied to showed. They
-/// hold ids of the drawing they came from, so they are only good in that drawing.
+/// A view as it was placed on the sheet it was copied off.
+#[derive(Clone, Debug, PartialEq)]
+struct CopiedPort {
+    view: ViewId,
+    /// The middle of its frame on the paper (mm).
+    at: DVec2,
+    title: bool,
+    border: bool,
+    /// What the copied annotations named it by, if any did.
+    was: Option<PortId>,
+}
+
+/// Views and annotations copied off a sheet, with the view each viewport the annotations were
+/// tied to showed. They hold ids of the drawing they came from, so they are only good in that
+/// drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetCopies {
     pub from: SheetId,
+    views: Vec<CopiedPort>,
     items: Vec<SheetAnnotation>,
     ports: Vec<(PortId, ViewId)>,
     /// Where each note's leaders pointed on the paper.
@@ -20,12 +36,32 @@ pub struct SheetCopies {
 }
 
 impl SheetCopies {
-    pub fn len(&self) -> usize {
+    /// How many annotations.
+    pub fn annotations(&self) -> usize {
         self.items.len()
     }
 
+    /// How many views.
+    pub fn views(&self) -> usize {
+        self.views.len()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.is_empty() && self.views.is_empty()
+    }
+}
+
+/// What putting [`SheetCopies`] on a sheet made there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlacedCopies {
+    /// The new viewports' indices on the sheet.
+    pub views: Vec<usize>,
+    pub annotations: Vec<SheetAnnotationId>,
+}
+
+impl PlacedCopies {
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty() && self.annotations.is_empty()
     }
 }
 
@@ -35,6 +71,8 @@ impl SheetCopies {
 #[derive(Clone, Debug)]
 pub struct FittedCopies {
     pub sheet: Sheet,
+    /// The copied views, by their indices in `sheet` (they come after the ones it has).
+    pub views: Vec<usize>,
     pub items: Vec<SheetAnnotation>,
     /// Dimensions left out: the sheet doesn't show their view, or their geometry went.
     pub left: usize,
@@ -68,6 +106,24 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
     a
 }
 
+/// The annotations of `sheet` that belong to its viewports `views` (indices): the dimensions
+/// through them, and the notes whose leaders all point through them (a note with no leader,
+/// or with one to the paper or into another view, is the sheet's).
+pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotationId> {
+    let among = |port| sheet.port(port).is_some_and(|(i, _)| views.contains(&i));
+    sheet
+        .annotations
+        .iter()
+        .filter(|(_, a)| match a {
+            SheetAnnotation::Note { leaders, .. } => {
+                !leaders.is_empty() && leaders.iter().all(|l| l.port.is_some_and(among))
+            }
+            SheetAnnotation::Dimension { port, .. } => among(*port),
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 impl Editor {
     /// Copies of `items` of `sheet` (`None` if none are there). Give a dimension that hasn't
     /// been placed its label where it is now, so its copy can be moved from there.
@@ -76,8 +132,31 @@ impl Editor {
         sheet: SheetId,
         items: impl IntoIterator<Item = SheetAnnotation>,
     ) -> Option<SheetCopies> {
+        self.copy_from_sheet(sheet, &[], items)
+    }
+
+    /// Copies of the viewports `views` (indices) and of `items` of `sheet` (`None` if neither
+    /// is there). An item tied to one of those viewports is tied to its copy wherever the
+    /// copies are put. Labels as for [`Self::copy_sheet_annotations`].
+    pub fn copy_from_sheet(
+        &self,
+        sheet: SheetId,
+        views: &[usize],
+        items: impl IntoIterator<Item = SheetAnnotation>,
+    ) -> Option<SheetCopies> {
         let s = self.doc.sheet(sheet)?;
         let items: Vec<SheetAnnotation> = items.into_iter().collect();
+        let views: Vec<CopiedPort> = views
+            .iter()
+            .filter_map(|i| s.viewports.get(*i))
+            .map(|p| CopiedPort {
+                view: p.view,
+                at: p.at,
+                title: p.title,
+                border: p.border,
+                was: p.id,
+            })
+            .collect();
         let mut ports: Vec<(PortId, ViewId)> = Vec::new();
         for id in items.iter().flat_map(SheetAnnotation::ports) {
             if let Some((_, p)) = s.port(id)
@@ -96,19 +175,38 @@ impl Editor {
                 SheetAnnotation::Dimension { .. } => Vec::new(),
             })
             .collect();
-        (!items.is_empty()).then_some(SheetCopies {
+        let copies = SheetCopies {
             from: sheet,
+            views,
             items,
             ports,
             tips,
-        })
+        };
+        (!copies.is_empty()).then_some(copies)
     }
 
-    /// `copies` as they would be on `sheet`, moved by `by` (paper mm). Each stays tied through
-    /// the viewport it was tied through, or on another sheet through one of the same view. A
-    /// dimension with neither is left out. A note's leader that comes to another view (or had
-    /// its own view left behind) points at what is there instead: geometry within `reach`
-    /// (paper mm) of its tip, else that spot.
+    /// The paper the copied views of `copies` cover where they were copied (empty with none).
+    pub fn copied_frames(&self, copies: &SheetCopies) -> Bounds {
+        copies
+            .views
+            .iter()
+            .filter_map(|c| {
+                let half = self.doc.view(c.view)?.paper_size() * 0.5;
+                Some(Bounds {
+                    min: c.at - half,
+                    max: c.at + half,
+                })
+            })
+            .collect()
+    }
+
+    /// `copies` as they would be on `sheet`, moved by `by` (paper mm). A copied view is placed
+    /// again (one whose view is gone is left out), and what was tied through it is tied
+    /// through its copy. Any other annotation stays tied through the viewport it was tied
+    /// through, or on another sheet through one of the same view. A dimension with neither is
+    /// left out. A note's leader that comes to another view (or had its own view left behind)
+    /// points at what is there instead: geometry within `reach` (paper mm) of its tip, else
+    /// that spot.
     pub fn fit_sheet_copies(
         &self,
         copies: &SheetCopies,
@@ -117,9 +215,26 @@ impl Editor {
         reach: f64,
     ) -> Option<FittedCopies> {
         let now = self.doc.sheet(sheet)?;
-        let s = stand_in_ports(now);
+        let mut with = now.clone();
         let mut map: Vec<(PortId, usize)> = Vec::new();
+        let mut views = Vec::new();
+        for c in copies
+            .views
+            .iter()
+            .filter(|c| self.doc.view(c.view).is_some())
+        {
+            let mut port = Viewport::new(c.view, c.at + by);
+            port.title = c.title;
+            port.border = c.border;
+            map.extend(c.was.map(|id| (id, with.viewports.len())));
+            views.push(with.viewports.len());
+            with.viewports.push(port);
+        }
+        let s = stand_in_ports(&with);
         for (id, view) in &copies.ports {
+            if map.iter().any(|(known, _)| known == id) {
+                continue;
+            }
             let index = now
                 .viewports
                 .iter()
@@ -136,8 +251,9 @@ impl Editor {
             let tip = tip.map(|t| t + by);
             let own = place(port).filter(|_| doc.anchor_pos(&l.leader.to).is_some());
             let lands = tip.and_then(|t| port_at(doc, &s, t)).map(|(i, _)| i);
+            // (Through a copied view it stays with that view, whatever lies over it.)
             if let Some(i) = own
-                && lands.is_none_or(|at| at == i)
+                && (views.contains(&i) || lands.is_none_or(|at| at == i))
             {
                 return Some(SheetLeader {
                     port: s.viewports[i].id,
@@ -156,7 +272,10 @@ impl Editor {
             .zip(&copies.tips)
             .filter_map(|(a, tips)| match a {
                 SheetAnnotation::Dimension { port, measure, .. } => {
-                    let to = s.viewports[place(*port)?].id?;
+                    let i = place(*port)?;
+                    let to = s.viewports[i].id?;
+                    // (Its label is kept from its view, so with a copied view it has moved.)
+                    let by = if views.contains(&i) { DVec2::ZERO } else { by };
                     measure
                         .entities()
                         .all(|e| doc.contains(e))
@@ -179,6 +298,7 @@ impl Editor {
         let left = copies.items.len() - items.len();
         Some(FittedCopies {
             sheet: s,
+            views,
             items,
             left,
         })
@@ -194,19 +314,12 @@ impl Editor {
         by: DVec2,
         reach: f64,
         label: &str,
-    ) -> Result<Vec<SheetAnnotationId>, EditError> {
+    ) -> Result<PlacedCopies, EditError> {
         let fitted = self
             .fit_sheet_copies(copies, sheet, by, reach)
             .ok_or_else(|| EditError::Invalid("the sheet is gone".into()))?;
         self.doc.begin();
-        let mut made = Vec::new();
-        for a in &fitted.items {
-            let a = self.tie_stand_ins(sheet, &fitted.sheet, a.clone());
-            // (One whose geometry changed kind since it was copied is left out.)
-            if let Ok(id) = self.doc.add_sheet_annotation(sheet, a) {
-                made.push(id);
-            }
-        }
+        let made = self.place_fitted(sheet, &fitted);
         if made.is_empty() {
             self.doc.rollback();
             self.sync();
@@ -214,6 +327,65 @@ impl Editor {
             self.commit(label);
         }
         Ok(made)
+    }
+
+    /// Put `fitted` on `sheet` (the sheet it was fitted to, with the viewports it had then),
+    /// in the open step.
+    fn place_fitted(&mut self, sheet: SheetId, fitted: &FittedCopies) -> PlacedCopies {
+        let mut made = PlacedCopies::default();
+        if let Some(mut s) = self.doc.sheet(sheet).cloned()
+            && !fitted.views.is_empty()
+        {
+            for i in &fitted.views {
+                // (It gets an id of its own once an annotation is tied to it, below.)
+                let mut port = fitted.sheet.viewports[*i].clone();
+                port.id = None;
+                made.views.push(s.viewports.len());
+                s.viewports.push(port);
+            }
+            self.doc.set_sheet(sheet, s);
+        }
+        for a in &fitted.items {
+            let a = self.tie_stand_ins(sheet, &fitted.sheet, a.clone());
+            // (One whose geometry changed kind since it was copied is left out.)
+            if let Ok(id) = self.doc.add_sheet_annotation(sheet, a) {
+                made.annotations.push(id);
+            }
+        }
+        made
+    }
+
+    /// Move viewport `index` of sheet `from` onto sheet `to`, `by` (paper mm) from where it
+    /// was, with the annotations that belong to it (see [`annotations_of_views`]): one
+    /// undoable step. A note that also points elsewhere stays, without its leaders into the
+    /// view. Returns the view's index on `to`.
+    pub fn move_viewport_to_sheet(
+        &mut self,
+        from: SheetId,
+        index: usize,
+        to: SheetId,
+        by: DVec2,
+        reach: f64,
+    ) -> Option<usize> {
+        let source = self.doc.sheet(from).filter(|_| from != to)?;
+        let ids = annotations_of_views(source, &[index]);
+        let items = ids.iter().map(|id| source.annotations[id].clone());
+        let copies = self.copy_from_sheet(from, &[index], items)?;
+        let fitted = self.fit_sheet_copies(&copies, to, by, reach)?;
+        if fitted.views.is_empty() {
+            return None;
+        }
+        self.doc.begin();
+        for id in ids {
+            self.doc.remove_sheet_annotation(from, id);
+        }
+        if let Some(mut source) = self.doc.sheet(from).cloned() {
+            source.viewports.remove(index);
+            self.doc.set_sheet(from, source);
+        }
+        let made = self.place_fitted(to, &fitted);
+        self.commit("Move view to sheet");
+        made.views.first().copied()
     }
 }
 
@@ -270,7 +442,8 @@ mod tests {
         let depth = ed.history.undo_depth();
         let made = ed
             .add_sheet_copies(sheets[0], &c, V(5.0, 7.0), 1.0, "Paste")
-            .unwrap();
+            .unwrap()
+            .annotations;
         assert_eq!(made.len(), 2);
         assert_eq!(ed.history.undo_depth(), depth + 1);
         let was = ed.doc.sheet_annotation(sheets[0], ids[0]).unwrap().clone();
@@ -299,7 +472,8 @@ mod tests {
         let c = copies(&ed, sheets[0], &ids);
         let made = ed
             .add_sheet_copies(sheets[1], &c, DVec2::ZERO, 1.0, "Paste")
-            .unwrap();
+            .unwrap()
+            .annotations;
         assert_eq!(made.len(), 2);
         let s = ed.doc.sheet(sheets[1]).unwrap();
         let id = s.viewports[0].id.expect("tied now");
@@ -319,7 +493,8 @@ mod tests {
         );
         let made = ed
             .add_sheet_copies(sheets[2], &c, DVec2::ZERO, 1.0, "Paste")
-            .unwrap();
+            .unwrap()
+            .annotations;
         assert_eq!(made.len(), 1);
         let SheetAnnotation::Note { leaders, .. } =
             ed.doc.sheet_annotation(sheets[2], made[0]).unwrap()
@@ -360,7 +535,8 @@ mod tests {
         let put = |ed: &mut Editor, by| {
             let made = ed
                 .add_sheet_copies(sheets[0], &c, by, 1.0, "Paste")
-                .unwrap();
+                .unwrap()
+                .annotations;
             let s = ed.doc.sheet(sheets[0]).unwrap();
             let SheetAnnotation::Note { leaders, .. } = &s.annotations[&made[0]] else {
                 panic!("a note")
@@ -379,5 +555,158 @@ mod tests {
             panic!("{l:?}")
         };
         assert!(p.distance(V(0.0, -4950.0)) < 1e-6, "{p}");
+    }
+
+    /// The first sheet's view with what belongs to it, as Copy takes a picked view.
+    fn view_copies(ed: &Editor, sheet: SheetId) -> SheetCopies {
+        let s = ed.doc.sheet(sheet).unwrap();
+        let items = annotations_of_views(s, &[0])
+            .into_iter()
+            .map(|id| s.annotations[&id].clone());
+        ed.copy_from_sheet(sheet, &[0], items).unwrap()
+    }
+
+    #[test]
+    fn copies_of_a_view_keep_their_dimensions_tied_to_the_copy() {
+        let (mut ed, sheets, ids) = setup();
+        // The note has a leader on the paper, so it is the sheet's: the dimension alone
+        // belongs to the view.
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        assert_eq!(annotations_of_views(s, &[0]), vec![ids[0]]);
+        let c = view_copies(&ed, sheets[0]);
+        assert_eq!((c.views(), c.annotations()), (1, 1));
+        let frames = ed.copied_frames(&c);
+        assert_eq!((frames.min, frames.max), (V(140.0, 140.0), V(260.0, 160.0)));
+        // On a sheet that shows the view already: a second placement, and the dimension is
+        // through that one, not the one that was there.
+        let depth = ed.history.undo_depth();
+        let made = ed
+            .add_sheet_copies(sheets[1], &c, V(0.0, -60.0), 1.0, "Paste")
+            .unwrap();
+        assert_eq!(ed.history.undo_depth(), depth + 1);
+        assert_eq!((made.views.clone(), made.annotations.len()), (vec![1], 1));
+        let s = ed.doc.sheet(sheets[1]).unwrap();
+        assert_eq!(s.viewports.len(), 2);
+        assert_eq!(s.viewports[0].id, None, "the one there is left alone");
+        let copy = &s.viewports[1];
+        assert_eq!(copy.at, V(200.0, 90.0));
+        let id = copy.id.expect("tied");
+        assert!(id.0 < u32::MAX - 100, "a real id, not the stand-in");
+        let was = ed.doc.sheet_annotation(sheets[0], ids[0]).unwrap().clone();
+        assert_ne!(vec![id], was.ports());
+        let SheetAnnotation::Dimension { port, label, .. } = &s.annotations[&made.annotations[0]]
+        else {
+            panic!("a dimension")
+        };
+        assert_eq!(*port, id);
+        // Its label is kept from the view, which moved: not moved again.
+        assert_eq!(*label, Some(V(0.0, -8.0)));
+        // On a sheet without the view: the view comes too, so nothing is left out.
+        let fitted = ed
+            .fit_sheet_copies(&c, sheets[2], DVec2::ZERO, 1.0)
+            .unwrap();
+        assert_eq!((fitted.views.clone(), fitted.left), (vec![0], 0));
+        let made = ed
+            .add_sheet_copies(sheets[2], &c, DVec2::ZERO, 1.0, "Paste")
+            .unwrap();
+        let s = ed.doc.sheet(sheets[2]).unwrap();
+        assert_eq!(s.viewports[0].at, V(200.0, 150.0));
+        assert_eq!(
+            s.annotations[&made.annotations[0]].ports(),
+            vec![s.viewports[0].id.unwrap()]
+        );
+        ed.undo();
+        assert!(ed.doc.sheet(sheets[2]).unwrap().viewports.is_empty());
+        // The source is as it was throughout.
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        assert_eq!((s.viewports.len(), s.annotations.len()), (1, 2));
+    }
+
+    #[test]
+    fn a_copied_view_alone_is_placed_without_an_id_and_a_note_into_it_follows() {
+        let (mut ed, sheets, ids) = setup();
+        let c = ed.copy_from_sheet(sheets[0], &[0], []).unwrap();
+        let made = ed
+            .add_sheet_copies(sheets[2], &c, V(10.0, 0.0), 1.0, "Paste")
+            .unwrap();
+        assert_eq!((made.views.len(), made.annotations.len()), (1, 0));
+        let port = &ed.doc.sheet(sheets[2]).unwrap().viewports[0];
+        assert_eq!((port.at, port.id), (V(210.0, 150.0), None));
+        // The note, copied with its view: its tied leader is through the copy, on the same
+        // point, and its paper leader moved with it.
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        let c = ed
+            .copy_from_sheet(sheets[0], &[0], [s.annotations[&ids[1]].clone()])
+            .unwrap();
+        let made = ed
+            .add_sheet_copies(sheets[0], &c, V(0.0, 100.0), 1.0, "Duplicate")
+            .unwrap();
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        let SheetAnnotation::Note { at, leaders, .. } = &s.annotations[&made.annotations[0]] else {
+            panic!("a note")
+        };
+        assert_eq!(*at, V(100.0, 160.0));
+        assert_eq!(leaders[0].port, s.viewports[1].id);
+        assert_ne!(leaders[0].port, s.viewports[0].id);
+        assert!(matches!(leaders[0].leader.to, Anchor::Point(_)));
+        assert_eq!(leaders[1].leader.to, Anchor::Free(V(90.0, 150.0)));
+    }
+
+    #[test]
+    fn a_view_moved_to_another_sheet_takes_what_belongs_to_it_in_one_step() {
+        let (mut ed, sheets, ids) = setup();
+        // A second note, all of whose leaders point into the view: it belongs to it.
+        let port = ed.doc.sheet(sheets[0]).unwrap().viewports[0].id.unwrap();
+        let a = ed
+            .doc
+            .sheet_annotation(sheets[0], ids[0])
+            .unwrap()
+            .entities()[0];
+        let mut own = SheetAnnotation::note("END", V(120.0, 170.0));
+        if let SheetAnnotation::Note { leaders, .. } = &mut own {
+            leaders.push(SheetLeader::through(port, Anchor::Point(a)));
+        }
+        let own = ed.doc.add_sheet_annotation(sheets[0], own).unwrap();
+        ed.sync();
+        let depth = ed.history.undo_depth();
+        let index = ed.move_viewport_to_sheet(sheets[0], 0, sheets[2], V(-20.0, 5.0), 1.0);
+        assert_eq!(index, Some(0));
+        assert_eq!(ed.history.undo_depth(), depth + 1);
+        // The old sheet keeps the note that also points at the paper, without its leader
+        // into the view.
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        assert!(s.viewports.is_empty());
+        assert_eq!(s.annotations.keys().copied().collect::<Vec<_>>(), [ids[1]]);
+        let SheetAnnotation::Note { leaders, .. } = &s.annotations[&ids[1]] else {
+            panic!("a note")
+        };
+        assert_eq!(leaders.len(), 1);
+        // The new one has the view, its dimension and its note, tied through a fresh id.
+        let s = ed.doc.sheet(sheets[2]).unwrap();
+        assert_eq!(s.viewports[0].at, V(180.0, 155.0));
+        let id = s.viewports[0].id.expect("tied");
+        assert_ne!(id, port);
+        assert_eq!(s.annotations.len(), 2);
+        assert!(s.annotations.values().all(|a| a.ports() == vec![id]));
+        assert!(s.annotations.values().any(|a| matches!(
+            a,
+            SheetAnnotation::Note { at, .. } if *at == V(100.0, 175.0)
+        )));
+        ed.undo();
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        assert_eq!((s.viewports.len(), s.annotations.len()), (1, 3));
+        assert!(s.annotations.contains_key(&own));
+        assert!(ed.doc.sheet(sheets[2]).unwrap().viewports.is_empty());
+        // Onto itself, or a view that isn't there: nothing, no step.
+        let depth = ed.history.undo_depth();
+        assert_eq!(
+            ed.move_viewport_to_sheet(sheets[0], 0, sheets[0], DVec2::ZERO, 1.0),
+            None
+        );
+        assert_eq!(
+            ed.move_viewport_to_sheet(sheets[0], 7, sheets[2], DVec2::ZERO, 1.0),
+            None
+        );
+        assert_eq!(ed.history.undo_depth(), depth);
     }
 }

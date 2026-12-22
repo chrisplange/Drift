@@ -414,13 +414,9 @@ impl When {
         let selection = curves || !ed.selected_instances.is_empty();
         match self {
             When::Always => true,
-            When::Duplicable if app.drawing.view.sheet_preview => {
-                !app.picked_sheet_annotations().is_empty()
-            }
+            When::Duplicable if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Duplicable => selection,
-            When::Picked if app.drawing.view.sheet_preview => {
-                !app.picked_sheet_annotations().is_empty()
-            }
+            When::Picked if app.drawing.view.sheet_preview => app.picks_on_sheet(),
             When::Picked => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,

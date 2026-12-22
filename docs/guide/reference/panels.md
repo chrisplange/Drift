@@ -152,7 +152,7 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
   The views on a sheet are listed under it, with their scale: click one to pick it on the
   sheet, and the chevron at the sheet's left to show or hide them. To move a view to
   another sheet, drag it onto that sheet's row, or right-click it for **Move to sheet**; it
-  keeps its spot on the paper. Dragging a view from the **Views** list onto a sheet's row
+  keeps its spot on the paper, and the sheet dimensions and notes placed on it go along. Dragging a view from the **Views** list onto a sheet's row
   places it there.
 - **Views:** every view in the drawing and the sheets it's on, and **Add view** (drag its crop in
   the model; it joins this list, to drag onto a sheet). Drag one onto the sheet, or use **Place on** (it names the open sheet),

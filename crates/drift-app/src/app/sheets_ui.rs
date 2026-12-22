@@ -3368,33 +3368,28 @@ impl DriftApp {
 
     /// Move the view at `index` on sheet `from` to sheet `to`, as one undo step: same view,
     /// scale and settings, at the same spot on the paper (slid inside the new sheet's drawing
-    /// area if it falls outside it). Notes and dimensions placed on the old sheet stay there,
-    /// as when a view is removed from a sheet. The new sheet is shown, with the view picked.
+    /// area if it falls outside it). The dimensions placed on it on the old sheet, and the
+    /// notes that point only into it, go with it; any other note stays. The new sheet is
+    /// shown, with the view picked.
     pub(crate) fn move_view_to_sheet(&mut self, from: SheetId, index: usize, to: SheetId) {
         let doc = &self.drawing.editor.doc;
-        let (Some(mut source), Some(mut target)) =
-            (doc.sheet(from).cloned(), doc.sheet(to).cloned())
-        else {
+        let (Some(source), Some(target)) = (doc.sheet(from), doc.sheet(to)) else {
             return;
         };
-        if from == to || index >= source.viewports.len() {
+        let Some(port) = source.viewports.get(index).filter(|_| from != to) else {
             return;
-        }
-        let mut port = source.viewports.remove(index);
-        // (Its id named it to the old sheet's annotations.)
-        port.id = None;
-        if let Some(size) = doc.view(port.view).map(|v| v.paper_size()) {
-            let area = drift_draft::sheet::drawing_area(&target);
-            let half = size.min(area.size()) * 0.5;
-            port.at = port.at.max(area.min + half).min(area.max - half);
-        }
+        };
         let view = port.view;
-        target.viewports.push(port);
-        let index = target.viewports.len() - 1;
-        self.drawing.editor.doc.begin();
-        self.drawing.editor.doc.set_sheet(from, source);
-        self.drawing.editor.doc.set_sheet(to, target);
-        self.drawing.editor.commit("Move view to sheet");
+        let by = doc.view(view).map_or(DVec2::ZERO, |v| {
+            let area = drift_draft::sheet::drawing_area(target);
+            let half = v.paper_size().min(area.size()) * 0.5;
+            port.at.max(area.min + half).min(area.max - half) - port.at
+        });
+        let reach = self.sheet_reach();
+        let ed = &mut self.drawing.editor;
+        let Some(index) = ed.move_viewport_to_sheet(from, index, to, by, reach) else {
+            return;
+        };
         self.show_sheet(Some(to));
         self.drawing.view.sheet_view = index;
         self.drawing.picked_view = Some(view);

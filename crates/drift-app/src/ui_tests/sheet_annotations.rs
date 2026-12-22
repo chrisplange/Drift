@@ -317,6 +317,9 @@ fn a_sheet_note_is_picked_dragged_and_deleted_and_an_empty_one_is_not_left_behin
     ));
     assert_eq!(depth(&h), before + 1);
     // The Inspector's Delete.
+    // (Below the note's rows, it can be off the foot of a short window.)
+    h.get_by_label("Delete").scroll_to_me();
+    h.run();
     h.get_by_label("Delete").click();
     h.run();
     assert!(annotations(&h, p.sheet).is_empty());

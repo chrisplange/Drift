@@ -509,6 +509,8 @@ struct CanvasView {
     active_sheet: Option<drift_core::SheetId>,
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
+    /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
+    left_sheet: Option<app::sheets_ui::LeftSheet>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
     /// The lines a view being dragged has snapped to.
@@ -536,6 +538,9 @@ struct CanvasView {
     /// A sheet dimension's dragged label snapped level with another's: a guide between
     /// them (paper mm).
     sheet_dim_guide: Option<[DVec2; 2]>,
+    /// Fit frame to drawing was chosen for this view of this sheet (its index): done at the
+    /// start of the next frame, where there is a painter to lay the view out with.
+    fit_frame: Option<(drift_core::SheetId, usize)>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -630,6 +635,7 @@ impl Default for CanvasView {
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
             sheet_preview: false,
+            left_sheet: None,
             preview: Default::default(),
             view_drag: None,
             view_guides: Vec::new(),
@@ -643,6 +649,7 @@ impl Default for CanvasView {
             field_edit: None,
             sheet_anno_drag: None,
             sheet_dim_guide: None,
+            fit_frame: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,
@@ -1425,6 +1432,10 @@ impl eframe::App for DriftApp {
         }
         let before = self.ui_signature();
         self.end_stale_typing(&ctx);
+        if let Some((sheet, index)) = self.drawing.view.fit_frame.take() {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            self.fit_frame_to_drawing(&painter, sheet, index);
+        }
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1553,6 +1564,10 @@ impl eframe::App for DriftApp {
             // Between the model and a sheet a tool starts afresh: a pick made in one means
             // nothing in the other. And nothing made in the model is ever the sheet's.
             let on_sheet = self.drawing.view.sheet_preview;
+            // (A sheet shown, however it was got to, is nothing to go back to.)
+            if on_sheet {
+                self.drawing.view.left_sheet = None;
+            }
             // (Another sheet counts as much as the model: what was picked through a view of
             // one sheet is not finished on another.)
             let shown = self.current_sheet().filter(|_| on_sheet);

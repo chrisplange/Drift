@@ -1,4 +1,5 @@
 # A one-bedroom apartment in feet and inches.
+scale 1/4" = 1'-0"
 let E = 6 1/2"
 let P = 4 1/2"
 room living 16' x 14' at 0,0 walls E fixed
@@ -13,10 +14,10 @@ window w1 6' in living.south centred
 window w2 4' in bed.south centred
 window w3 4' in bed.east centred
 window w4 2' in bath.north centred
-text "LIVING" at 8',11' height 8" align centre
-text "BEDROOM" at 23' 6",8' height 8" align centre
-label hall "HALL" height 8"
-label bath "BATH" height 8"
+text "LIVING" at 8',11' align centre
+text "BEDROOM" at 23' 6",8' align centre
+label hall "HALL"
+label bath "BATH"
 
 # Furnished from the library.
 place queen "Bed Queen" against bed.south centred

@@ -1,5 +1,6 @@
 # Awkward joins: a deeper room beside a shorter one, partitions meeting a wall from both
 # sides at one place, and thin partitions on thick walls.
+scale 1:50
 let T = 250 mm
 let P = 100 mm
 room open 9 m x 5 m at 0,0 walls T fixed
@@ -17,10 +18,10 @@ window w1 2 m in open.west offset 500 mm from open.sw
 window w2 1.8 m in store.east centred
 window w3 1.2 m in a.north centred
 window w4 1.2 m in b.north centred
-text "OPEN OFFICE" at 2.2 m,2.35 m height 200 mm align centre
-text "STORE" at 10.4 m,3.2 m height 200 mm align centre
-text "ROOM A" at 0.85 m,6.6 m height 200 mm align centre
-text "ROOM B" at 5.2 m,6.6 m height 200 mm align centre
+text "OPEN OFFICE" at 2.2 m,2.35 m align centre
+text "STORE" at 10.4 m,3.2 m align centre
+text "ROOM A" at 0.85 m,6.6 m align centre
+text "ROOM B" at 5.2 m,6.6 m align centre
 
 # Furnished from the library.
 place desk1 "Desk with task chair 140" against a.north offset 100 mm from a.ne

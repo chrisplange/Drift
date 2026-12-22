@@ -46,6 +46,8 @@ struct Space<'a> {
     k: f64,
     /// The drawing scale annotations are sized for (1 : n).
     n: f64,
+    /// The scale labels' distances are kept at, where that isn't `n`.
+    labels: Option<f64>,
     /// The window the view is seen through (a view's frame on a sheet).
     clip: Option<Bounds>,
     /// Copies of blocks as block definitions and inserts (DXF), rather than their curves.
@@ -866,6 +868,9 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     };
     // Laid out as on paper: text at its cap height, labels at their paper distance.
     let mut space = annotations::AnnoSpace::sheet(&map, s.n);
+    if let Some(n) = s.labels {
+        space.world_per_paper = n;
+    }
     // CAD model space (written with inserts) has no paper to cut text out of.
     space.knockout = !s.inserts;
     let recorder = Recorder::new(painter);
@@ -893,7 +898,12 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             doc,
             Some(id),
             c,
-            space.placement(doc, id),
+            space.placement(doc, id).or_else(|| {
+                // One that isn't placed is as far off as its text's size asks, but never
+                // nearer than on the drawing for text drawn smaller here.
+                let pt = f64::from(PT_PER_MM) / s.labels?.max(s.n);
+                Some(annotations::default_offset(doc, c, pt))
+            }),
             &space,
         ) {
             dims.push(layout);
@@ -1216,6 +1226,7 @@ pub(crate) fn uncropped_sheet(
             page: frame.center(),
             k: 1.0 / v.scale,
             n: v.scale,
+            labels: None,
             clip: Some(frame),
             inserts: false,
             cad: false,
@@ -1294,6 +1305,7 @@ fn full_size(
         page: DVec2::ZERO,
         k: 1.0,
         n,
+        labels: None,
         clip: None,
         inserts: true,
         cad,
@@ -1423,6 +1435,7 @@ fn model_page_for(
         page: DVec2::ZERO,
         k: 1.0,
         n,
+        labels: None,
         clip: None,
         inserts: false,
         cad: false,
@@ -1441,14 +1454,16 @@ fn model_page_for(
 }
 
 /// A window onto the sketch as a page of `size` mm: world point `center` at the page's
-/// centre, at 1 : `scale`, with annotations sized for that scale (for pictures of the
-/// drawing, such as the assistant's renders).
+/// centre, at 1 : `scale`, with annotations sized for 1 : `n` and labels where they are in
+/// the model (for pictures of the drawing, such as the assistant's renders).
+#[allow(clippy::too_many_arguments)]
 pub fn view_drawing(
     ed: &mut Editor,
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     center: DVec2,
     scale: f64,
+    n: f64,
     size: DVec2,
     dimensions: bool,
 ) -> Drawing {
@@ -1459,7 +1474,8 @@ pub fn view_drawing(
         world: center,
         page: size / 2.0,
         k: 1.0 / scale,
-        n: scale,
+        n,
+        labels: Some(ed.doc.draft_style().scale),
         clip: None,
         inserts: false,
         cad: false,

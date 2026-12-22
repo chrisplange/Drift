@@ -245,7 +245,7 @@ impl Editor {
     /// Fix one issue as one undo step. False (and nothing changed) if it can't be fixed
     /// without breaking a relation or dimension; the notice says why.
     pub fn fix_issue(&mut self, issue: &Issue) -> bool {
-        let fixed = self.try_fix(issue, false);
+        let fixed = self.try_fix(issue, false, &mut Vec::new());
         if !fixed {
             self.out.notice = Some(format!(
                 "Couldn't fix the {}: it conflicts with the relations or dimensions there",
@@ -259,8 +259,9 @@ impl Editor {
     /// were left (those that would break a relation or dimension, or were already gone).
     pub fn fix_issues(&mut self, issues: &[Issue]) -> (usize, usize) {
         let mut fixed = 0;
+        let mut on_walls = Vec::new();
         for issue in issues {
-            if self.try_fix(issue, fixed > 0) {
+            if self.try_fix(issue, fixed > 0, &mut on_walls) {
                 fixed += 1;
             }
         }
@@ -268,8 +269,14 @@ impl Editor {
     }
 
     /// Apply a fix in its own transaction and keep it if the sketch still solves; `merge`
-    /// folds it into the last undo step.
-    fn try_fix(&mut self, issue: &Issue, merge: bool) -> bool {
+    /// folds it into the last undo step. `on_walls` is the ends this run has moved onto
+    /// walls, and where: no relation holds them there, so a later fix mustn't move them.
+    fn try_fix(
+        &mut self,
+        issue: &Issue,
+        merge: bool,
+        on_walls: &mut Vec<(EntityId, DVec2)>,
+    ) -> bool {
         self.doc.begin();
         // The end a gap closes on, and the one moved onto a wall.
         let mut kept = None;
@@ -336,18 +343,22 @@ impl Editor {
         {
             hold.push(Param::Radius(curve));
         }
+        let before = on_walls.len();
+        if let (Issue::Short { point, .. }, Some(at)) = (*issue, placed) {
+            on_walls.push((point, at));
+        }
+        hold.extend(on_walls.iter().flat_map(|(p, _)| Param::point(*p)));
         let report = self.solve(&hold);
+        // (An end that something holds goes back where it was, and one brought to a wall
+        // before may be pulled off it: not fixed.)
+        let off_wall = on_walls.iter().any(|(p, at)| {
+            let near = drift_geom::intersect::tolerance(at.abs().max_element());
+            self.doc.point(*p).is_ok_and(|p| p.distance(*at) > near)
+        });
         // (Nor does a fix move what is on a locked layer: see `Editor::commit`.)
-        // (An end that something holds goes back where it was: not fixed.)
-        let put_back = match (*issue, placed) {
-            (Issue::Short { point, .. }, Some(at)) => {
-                let near = drift_geom::intersect::tolerance(at.abs().max_element());
-                self.doc.point(point).is_ok_and(|p| p.distance(at) > near)
-            }
-            _ => false,
-        };
-        if self.new_conflicts(&report) || put_back || self.doc.held_moved_in_transaction().is_some()
+        if self.new_conflicts(&report) || off_wall || self.doc.held_moved_in_transaction().is_some()
         {
+            on_walls.truncate(before);
             self.doc.rollback();
             self.sync();
             return false;

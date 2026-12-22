@@ -2753,8 +2753,9 @@ impl Editor {
             .doc
             .paths()
             .filter(|(_, p)| p.curves.iter().all(|c| curves(*c).is_some()))
-            // (One wholly on a mirror's axis is its own image: a copy would take its curves.)
-            .filter(|(_, p)| !p.curves.iter().all(|c| curves(*c) == Some(*c)))
+            // (A curve on a mirror's axis is its own image: a copy would take it from the
+            // path it is in, such as a wall's centreline.)
+            .filter(|(_, p)| !p.curves.iter().any(|c| curves(*c) == Some(*c)))
             .map(|(id, p)| (id, p.clone()))
             .collect();
         let mut copied_paths: HashMap<PathId, PathId> = HashMap::new();

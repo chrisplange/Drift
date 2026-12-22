@@ -498,3 +498,85 @@ fn a_value_for_a_dimension_across_says_why_not() {
         assert!(e.contains(SANDBOX) && !e.contains("make it driving"), "{e}");
     }
 }
+
+/// A run of walls along lines through `at`, 10 thick.
+fn run(at: &[(f64, f64)], closed: bool) -> (Editor, WallId, Vec<EntityId>) {
+    let mut doc = Document::default();
+    let p: Vec<EntityId> = at.iter().map(|(x, y)| doc.add_point(v(*x, *y))).collect();
+    let n = if closed { p.len() } else { p.len() - 1 };
+    let curves: Vec<EntityId> = (0..n)
+        .map(|i| doc.add_line(p[i], p[(i + 1) % p.len()]).unwrap())
+        .collect();
+    let path = doc
+        .add_path(Path {
+            curves: curves.clone(),
+            closed,
+        })
+        .unwrap();
+    let id = doc
+        .add_wall(Wall::new(path, 10.0, doc.current_layer()))
+        .unwrap();
+    (Editor::new(doc), id, curves)
+}
+
+/// Mirrored about one of its own segments, an L of walls or a room keeps that segment, and
+/// the others are copied.
+#[test]
+fn a_wall_mirrored_about_its_own_segment_stays_whole() {
+    let l = [(0.0, 0.0), (100.0, 0.0), (100.0, 80.0)];
+    let room = [(0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0)];
+    for (at, closed) in [(&l[..], false), (&room[..], true)] {
+        let (mut ed, id, curves) = run(at, closed);
+        let segments = |ed: &Editor, w: WallId| {
+            let path = ed.doc.wall(w).unwrap().centre;
+            ed.doc.path(path).unwrap().curves.clone()
+        };
+        let made = ed.doc.wall(id).unwrap().made.curves.len();
+        ed.mirror(&curves, curves[0]).unwrap();
+        assert_eq!(segments(&ed, id), curves, "closed: {closed}");
+        assert_eq!(ed.doc.wall(id).unwrap().made.curves.len(), made);
+        let copies: Vec<WallId> = ed
+            .doc
+            .walls()
+            .map(|(w, _)| w)
+            .filter(|w| *w != id)
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(segments(&ed, copies[0]).len(), curves.len() - 1);
+        assert_eq!((&ed.out.info, &ed.out.notice), (&None, &None));
+        assert_apart(&ed);
+    }
+}
+
+/// Fixing everything found, an end brought to a wall isn't pulled off it by a later fix:
+/// that one is left.
+#[test]
+fn fixing_all_keeps_an_end_on_its_wall() {
+    let mut doc = Document::default();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(100.0, 0.0));
+    wall(&mut doc, a, b);
+    // 0.3 off the face at y = 5, and 0.4 short of a fixed line above.
+    let low = doc.add_point(v(50.0, 5.3));
+    let high = doc.add_point(v(50.0, 60.0));
+    let line = doc.add_line(low, high).unwrap();
+    doc.add_constraint(Constraint::Vertical { line }).unwrap();
+    doc.add_constraint(Constraint::Distance {
+        a: low,
+        b: high,
+        value: 54.7,
+    })
+    .unwrap();
+    let ends = [(0.0, 60.4), (100.0, 60.4)].map(|(x, y)| (doc.add_point(v(x, y)), v(x, y)));
+    doc.add_line(ends[0].0, ends[1].0).unwrap();
+    for (point, at) in ends {
+        doc.add_constraint(Constraint::Fix { point, at }).unwrap();
+    }
+    let mut ed = Editor::new(doc);
+    let issues = ed.check_sketch(1.0);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(ed.fix_issues(&issues), (1, 1));
+    assert!(ed.doc.point(low).unwrap().distance(v(50.0, 5.0)) < 1e-6);
+    assert!(ed.undo());
+    assert_eq!(ed.doc.point(low).unwrap(), v(50.0, 5.3), "one step");
+}

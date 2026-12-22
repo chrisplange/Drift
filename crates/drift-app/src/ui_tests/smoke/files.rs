@@ -972,3 +972,44 @@ fn smoke_files_opening_says_what_was_cut() {
         assert_eq!(status.contains("save to keep them"), rules, "{status}");
     }
 }
+
+/// Opened after the question about unsaved changes, a drawing that lost something and had
+/// ties cut says each once.
+#[test]
+fn smoke_files_opening_after_the_question_says_each_thing_once() {
+    let Some(mut h) = harness() else { return };
+    let picker = h.state().files.picker();
+    h.state_mut().request(crate::Pending::Open);
+    h.run();
+    edit_from_link(&mut h);
+    let mut old = h.state().new_document();
+    let [a, b, c] =
+        [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0)].map(|(x, y)| old.add_point(DVec2::new(x, y)));
+    let line = old.add_line(a, b).unwrap();
+    let path = old.add_path(drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    });
+    let wall = drift_core::Wall::new(path.unwrap(), 10.0, old.current_layer());
+    old.add_wall(wall).unwrap();
+    old.add_line(b, c).unwrap();
+    let text = drift_io::save(&old, &drift_io::Metadata::default());
+    // The wall's first end stopped against a line, as before 51.
+    let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    file["walls"][0]["start"] = serde_json::json!({ "against": line.to_string() });
+    h.state().files.deliver(drift_platform::FileEvent::Opened {
+        name: "Old.drift".into(),
+        path: None,
+        contents: file.to_string().into_bytes(),
+    });
+    drop(picker);
+    h.run_steps(2);
+    assert_eq!(h.state().pending, Some(crate::Pending::Opened));
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    let status = status.unwrap_or_default();
+    for once in ["leaving out", "1 shared point split"] {
+        assert_eq!(status.matches(once).count(), 1, "{status}");
+    }
+}

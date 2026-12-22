@@ -8,27 +8,31 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use drift_core::LayerId;
+
 use crate::{FileRecord, parse_layer_id};
 
 /// The layer the file has for each record put on the first one, by the record's id.
 #[derive(Default)]
 pub(crate) struct LostLayers(BTreeMap<String, String>);
 
-/// The first layer, which every drawing has.
-const FIRST: &str = "l0";
-
 impl LostLayers {
     /// Put what is on a layer the file doesn't have on its first layer. Returns what was, and
     /// a note on it.
     pub(crate) fn mend(file: &mut FileRecord) -> (Self, Option<String>) {
-        let have: HashSet<String> = file.layers.iter().map(|l| l.id.clone()).collect();
-        // (A layer's name that isn't one is refused as it is read.)
-        let gone = |l: &str| l != FIRST && !have.contains(l) && parse_layer_id(l).is_ok();
+        let mut have: HashSet<LayerId> = file
+            .layers
+            .iter()
+            .filter_map(|l| parse_layer_id(&l.id).ok())
+            .collect();
+        have.insert(LayerId::DEFAULT);
+        // (An id that isn't a layer's is refused as it is read.)
+        let gone = |l: &str| parse_layer_id(l).is_ok_and(|l| !have.contains(&l));
         let mut lost = BTreeMap::new();
         let mut put = |id: &str, layer: &mut String| {
             let is = gone(layer);
             if is {
-                let was = std::mem::replace(layer, FIRST.to_owned());
+                let was = std::mem::replace(layer, LayerId::DEFAULT.to_string());
                 lost.insert(id.to_owned(), was);
             }
             usize::from(is)

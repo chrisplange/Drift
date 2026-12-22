@@ -1572,7 +1572,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
                 same: Vec::new(),
             };
             if let Some(sketch) = &v.sketch {
-                let sections = sections.get_or_insert_with(|| shareable_sections(doc));
+                let sections = sections.get_or_insert_with(|| shareable_sections(doc, as_read));
                 let mut value = layout::record_value(&file_out(sketch, &Metadata::default()));
                 if let Some(map) = value.as_object_mut() {
                     for key in SHAREABLE {
@@ -1730,8 +1730,11 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
     }
 }
 
-/// The drawing's [`SHAREABLE`] sections as [`save`] writes them.
-fn shareable_sections(doc: &Document) -> serde_json::Map<String, serde_json::Value> {
+/// The drawing's [`SHAREABLE`] sections as [`file_out_as_read`] writes them.
+fn shareable_sections(
+    doc: &Document,
+    as_read: &AsRead,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
     if !doc.custom_patterns().is_empty() {
         map.insert("patterns".into(), doc.custom_patterns().into());
@@ -1751,7 +1754,13 @@ fn shareable_sections(doc: &Document) -> serde_json::Map<String, serde_json::Val
     }
     let underlays: Vec<_> = doc
         .underlays()
-        .map(|(id, u)| layout::record_value(&underlays::underlay_record(id, u)))
+        .map(|(id, u)| {
+            let mut r = underlays::underlay_record(id, u);
+            if let Some(l) = as_read.layers.of(&r.id) {
+                r.layer = Some(l.clone());
+            }
+            layout::record_value(&r)
+        })
         .collect();
     if !underlays.is_empty() {
         map.insert("underlays".into(), underlays.into());
@@ -3294,6 +3303,51 @@ mod tests {
         let sketch = loaded.variant(whole).unwrap().sketch.as_ref().unwrap();
         assert_eq!(sketch.fonts().drawing.as_deref(), Some("Big"));
         assert_eq!(loaded.fonts().drawing, None);
+    }
+
+    /// A picture whose layer an older build deleted goes to the first layer; the same picture
+    /// in an option that still has that layer stays on it, saved and opened again.
+    #[test]
+    fn a_mended_layer_leaves_an_options_picture_on_its_own() {
+        let mut doc = Document::new();
+        let walls = doc.add_layer(Layer::new("Walls"));
+        let mut picture = drift_core::Underlay::new("p", "p.png", Vec::new());
+        picture.layer = Some(walls);
+        let id = doc.add_underlay(picture.clone());
+        let whole = doc.add_variant(Variant::sketch("Before", &doc));
+        // As such a build left it.
+        doc.remove_layer(walls).unwrap();
+        doc.set_underlay(id, picture);
+        let text = save(&doc, &Metadata::default());
+        assert!(text.contains(r#""same":["underlays"]"#), "{text}");
+
+        let mut text = text;
+        for notes_wanted in [1, 0] {
+            let (read, meta, notes) = load_with_notes(&text).unwrap();
+            assert_eq!(notes.len(), notes_wanted, "{notes:?}");
+            assert_eq!(read.underlay(id).unwrap().layer, Some(LayerId::DEFAULT));
+            let option = read.variant(whole).unwrap().sketch.as_ref().unwrap();
+            assert_eq!(option.underlay(id).unwrap().layer, Some(walls));
+            assert!(!meta.carried.any(), "nothing in it is a newer build's");
+            text = save(&read, &meta);
+        }
+    }
+
+    /// A layer is the one its number says, however that is written.
+    #[test]
+    fn a_layer_id_written_another_way_is_not_a_deleted_layer() {
+        let mut doc = Document::new();
+        let walls = doc.add_layer(Layer::new("Walls"));
+        let mut picture = drift_core::Underlay::new("p", "p.png", Vec::new());
+        picture.layer = Some(walls);
+        let id = doc.add_underlay(picture);
+        let text = save(&doc, &Metadata::default());
+        let at = format!(r#""layer":"{walls}""#);
+        assert_eq!(text.matches(&at).count(), 1, "{text}");
+        let text = text.replace(&at, &format!(r#""layer":"l0{}""#, walls.0));
+        let (read, _, notes) = load_with_notes(&text).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(read.underlay(id).unwrap().layer, Some(walls));
     }
 
     #[test]

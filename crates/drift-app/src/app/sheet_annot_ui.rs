@@ -304,6 +304,16 @@ impl DriftApp {
                 // (Its value only: the text round it is the sheet dimension's own, in the
                 // Inspector, not the model's.)
                 Some(c) => self.open_dimension_edit_at(c, pos, false),
+                // One of a chain that drives nothing: the chain is picked.
+                None if sheet_notes::chain_of(layouts, hit).len() > 1 => {
+                    let chain = sheet_notes::chain_of(layouts, hit);
+                    self.status_next = Some(format!(
+                        "{} dimensions of the chain picked (they only measure: nothing in \
+                         the model drives them)",
+                        chain.len()
+                    ));
+                    self.pick_sheet_chain(hit, chain);
+                }
                 None => {
                     self.status_next = Some(
                         "This sheet dimension only measures: the model has no dimension \
@@ -392,6 +402,7 @@ impl DriftApp {
     /// in progress.
     pub(crate) fn cancel_sheet_annotation_drag(&mut self) -> bool {
         if self.drawing.view.sheet_grab.take().is_some()
+            || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
         {
@@ -480,6 +491,23 @@ impl DriftApp {
                     _ => None,
                 })
                 .filter(|_| annos.is_empty() && views.is_empty());
+            // By its line, a dimension drawn in a chain takes the chain along (Alt: it
+            // alone).
+            if alone.is_none()
+                && annos.is_empty()
+                && views.is_empty()
+                && !ui.input(|i| i.modifiers.alt)
+                && let Some(sheet) = self.drawing.editor.doc.sheet(id)
+            {
+                let chain = sheet_notes::chain_of(layouts, hit);
+                if chain.len() > 1 {
+                    let doc = &self.drawing.editor.doc;
+                    annos = chain
+                        .into_iter()
+                        .filter_map(|c| AnnoMove::of(doc, sheet, layouts, c))
+                        .collect();
+                }
+            }
             self.drawing.view.sheet_anno_drag = Some(AnnoDrag {
                 sheet: id,
                 id: hit,
@@ -545,6 +573,9 @@ impl DriftApp {
                 self.drawing.view.sheet_dim_guide = None;
                 let label = match drag.was {
                     _ if !drag.views.is_empty() => "Move on sheet",
+                    _ if drag.annos.len() > 1 && self.picked_sheet_annotations().len() < 2 => {
+                        "Move dimension chain"
+                    }
                     _ if drag.annos.len() > 1 => "Move sheet annotations",
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
@@ -1274,8 +1305,28 @@ impl DriftApp {
                 );
             }
             SheetAnnotation::Dimension {
-                note, look, spot, ..
+                measure,
+                note,
+                look,
+                spot,
+                ..
             } => {
+                // A circle's or an arc's: its radius or its diameter.
+                if let drift_core::Constraint::Radius { curve, value }
+                | drift_core::Constraint::Diameter { curve, value } = *measure
+                {
+                    let radius = matches!(measure, drift_core::Constraint::Radius { .. });
+                    ui.horizontal(|ui| {
+                        ui.label("Shows");
+                        if ui.selectable_label(radius, "Radius").clicked() {
+                            *measure = drift_core::Constraint::Radius { curve, value };
+                        }
+                        if ui.selectable_label(!radius, "Diameter").clicked() {
+                            *measure = drift_core::Constraint::Diameter { curve, value };
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 // Its label dragged off its line (#780).
                 if let Some(s) = spot {
                     crate::theme::checkbox(ui, &mut s.leader, "Leader")

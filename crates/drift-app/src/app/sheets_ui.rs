@@ -2378,8 +2378,11 @@ impl DriftApp {
         } else if self.sheet_tool() {
             self.drawing.view.sheet_anno_hover = None;
             self.drawing.view.sheet_leader_aim = None;
+            self.drawing.view.sheet_chain_aim = None;
             self.sheet_tool_input(ui, &response, rect, id, &sheet);
-        } else if self.sheet_leader_input(ui, &response, rect, id, &layouts) {
+        } else if self.sheet_chain_input(ui, &response, rect, id, &layouts)
+            || self.sheet_leader_input(ui, &response, rect, id, &layouts)
+        {
             self.drawing.view.sheet_anno_hover = None;
         } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
             && !self.callout_input(ui, &response, rect, id, &sheet, &views)
@@ -2416,6 +2419,14 @@ impl DriftApp {
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
         self.paint_sheet_tool_hint(&painter, rect);
+        if let Some(aim) = self.drawing.view.sheet_chain_aim {
+            let text = if aim.remove {
+                "Click a point of the chain to take it out · Esc or right-click to stop"
+            } else {
+                "Click a point in the view to add it to the chain · Esc or right-click to stop"
+            };
+            Self::paint_sheet_hint(&painter, rect, text);
+        }
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
         self.sheet_field_editor(ui, &response, rect, id);
@@ -2590,6 +2601,15 @@ impl DriftApp {
                         ],
                     );
                 }
+            });
+        } else if !self.sheet_tool()
+            && self.drawing.view.sheet_chain_aim.is_none()
+            && self.picked_sheet_dimension().is_some()
+        {
+            // A dimension picked (others may be, with it): its chain, and lining up.
+            response.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                self.sheet_dimension_menu(ui);
             });
         } else if !self.sheet_tool() && self.can_align_dimensions().0 {
             // Several parallel dimensions picked: line them up, or space them evenly.

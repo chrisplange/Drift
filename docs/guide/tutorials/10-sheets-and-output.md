@@ -302,6 +302,25 @@ sheet dimension with nothing driving it in the model says so in the status bar.
 
 Double-clicking a driving dimension of the model's where a view shows it does the same.
 
+Sheet dimensions on one line are drawn as one chain, and can be worked on as one. Drag one
+by its line and the whole chain moves (hold Alt to move it alone; dragging by its text
+slides its label). Right-click a picked dimension for the rest:
+
+- **Select dimension chain** picks every dimension of the chain. A double-click on one that
+  drives nothing does the same.
+- **Add point to chain**, then click a point inside the view: the dimension across it
+  becomes two, or the chain grows at its end. For a chain square to lines (between walls,
+  say), a line alongside them can be clicked too.
+- **Remove point from chain**, then click a point of the chain, anywhere along its
+  extension line: the two dimensions that meet there become one.
+- **EQ on chain** writes EQ in place of every value. Choose it again for the values. When
+  the dimensions are all the same and an overall runs across them, the overall gets the
+  count and size below it (4 × 250).
+
+Add and Remove keep taking clicks until Esc or a right-click, and each click is one undo
+step. A radius dimension on a sheet has **Radius** and **Diameter** in the Inspector, to
+switch it after it is placed.
+
 A dimension's two ends and a leader's tip
 follow the model: change the geometry, move the view on the sheet, pan its crop or change
 its scale, and they go along. A note's text stays where you put it on the paper.

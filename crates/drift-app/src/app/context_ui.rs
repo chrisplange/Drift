@@ -1029,6 +1029,13 @@ impl DriftApp {
                     ui.close();
                 }
             }
+            if !self.picked_dimensions().is_empty() {
+                ui.separator();
+                self.command_items(
+                    ui,
+                    &[Some(Command::SelectDimensionChain), Some(Command::ChainEq)],
+                );
+            }
             let (align, space) = self.can_align_dimensions();
             if align || space {
                 ui.separator();

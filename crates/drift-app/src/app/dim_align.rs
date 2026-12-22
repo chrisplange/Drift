@@ -22,26 +22,7 @@ use crate::*;
 /// How close (screen points) a dragged dimension's line comes to another's before it snaps.
 const SNAP_PT: f64 = 6.0;
 
-/// Which way a linear dimension measures (unit, pointing right or up, so opposite
-/// directions compare equal), or `None` for radii, angles and the like.
-pub(crate) fn measure_dir(doc: &Document, c: &Constraint) -> Option<DVec2> {
-    let p = |id| doc.ref_point(id);
-    let u = match *c {
-        Constraint::HorizontalDistance { .. } => DVec2::X,
-        Constraint::VerticalDistance { .. } => DVec2::Y,
-        Constraint::Distance { a, b, .. } => (p(b)? - p(a)?).try_normalize()?,
-        Constraint::PointLineDistance { point, line, .. } => {
-            let q = p(point)?;
-            (q - drift_edit::labels::foot(doc, q, line)?).try_normalize()?
-        }
-        _ => return None,
-    };
-    Some(if u.x < -1e-12 || (u.x.abs() <= 1e-12 && u.y < 0.0) {
-        -u
-    } else {
-        u
-    })
-}
+pub(crate) use drift_edit::dimension_rows::measure_dir;
 
 fn parallel(u: DVec2, v: DVec2) -> bool {
     u.perp_dot(v).abs() <= 1e-6
@@ -296,7 +277,7 @@ fn sheet_parallel(
 
 impl DriftApp {
     /// The picked dimensions, the primary first.
-    fn picked_dimensions(&self) -> Vec<ConstraintId> {
+    pub(crate) fn picked_dimensions(&self) -> Vec<ConstraintId> {
         self.picked_annotations()
             .into_iter()
             .filter_map(|r| match r {
@@ -307,7 +288,7 @@ impl DriftApp {
     }
 
     /// On a sheet: the sheet and its picked dimensions, the primary first.
-    fn picked_sheet_dimensions(&self) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
+    pub(crate) fn picked_sheet_dimensions(&self) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
         if !self.drawing.view.sheet_preview {
             return None;
         }

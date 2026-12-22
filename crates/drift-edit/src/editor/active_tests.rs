@@ -47,16 +47,6 @@ fn relate(ed: &mut Editor, ids: &[EntityId], active: bool, label: &str) -> Resul
         .map(|_| ())
 }
 
-/// `a` and `b` alike to within one unit of floating-point rounding: for a point merged with
-/// two or more others (a three-way Coincident, level or plumb points), which the confirming
-/// solve and every commit's rebuild from the mean of its members, as every commit does today.
-/// (Follow-up draft: a merged group whose members are all equal starts from that value, not
-/// their mean; then this returns to `==`.)
-fn same_to_rounding(a: DVec2, b: DVec2) -> bool {
-    let near = |x: f64, y: f64| (x - y).abs() <= f64::EPSILON * x.abs().max(1.0);
-    near(a.x, b.x) && near(a.y, b.y)
-}
-
 /// The active element was kept, and the solve the relation was checked with took no step.
 fn kept(ed: &Editor) -> bool {
     ed.relation_kept == Some((true, 0))
@@ -152,7 +142,8 @@ fn coincident_points_come_to_the_active_one() {
     ed.doc.begin();
     let l1 = line(&mut ed, v(16.686, 1.6499999999999986), v(6.0, 0.0));
     let l2 = line(&mut ed, v(19.182000000000002, -27.504), v(30.0, -20.0));
-    // (Values whose mean of three doesn't round back: the active point keeps its own.)
+    // (Values whose mean of three doesn't round back: the active point keeps its own, to
+    // the bit, as merged points that agree start from their value, #352.)
     let l3 = line(
         &mut ed,
         v(-10.842000000000002, -3.0420000000000016),
@@ -162,18 +153,15 @@ fn coincident_points_come_to_the_active_one() {
     let target = at(&ed, l3.1);
     relate(&mut ed, &[l1.1, l2.1, l3.1], true, "Coincident").unwrap();
     assert!(kept(&ed));
-    // (Three points merged: to within rounding, see `same_to_rounding`.)
     for p in [l1.1, l2.1, l3.1] {
-        assert!(same_to_rounding(at(&ed, p), target), "{:?}", at(&ed, p));
-        assert_eq!(at(&ed, p), at(&ed, l3.1), "one point");
+        assert_eq!(at(&ed, p), target);
     }
 }
 
 #[test]
 fn points_merged_onto_the_active_one_keep_its_coordinates() {
     // Three free points merged onto the last (plumb, then coincident): the active point is
-    // kept to within rounding, as the mean of three equal coordinates can round
-    // (`same_to_rounding`).
+    // kept to the bit, with coordinates whose mean of three would round (#352).
     for label in ["Vertical", "Coincident"] {
         let (pa, pb, pc) = if label == "Vertical" {
             (
@@ -194,11 +182,7 @@ fn points_merged_onto_the_active_one_keep_its_coordinates() {
         ed.commit("Points");
         relate(&mut ed, &[a, b, c], true, label).unwrap();
         assert!(kept(&ed), "{label}");
-        assert!(
-            same_to_rounding(at(&ed, c), pc),
-            "{label}: {:?}",
-            at(&ed, c)
-        );
+        assert_eq!(at(&ed, c), pc, "{label}");
     }
 }
 
@@ -395,6 +379,88 @@ fn a_relation_the_even_split_cannot_finish_may_be_added_keeping_the_active_one()
     assert!((at(&ed, far).y - line[1].y).abs() < 1e-9, "on b's line");
 }
 
+/// The try that keeps the active element is solved over the part the relations reach alone,
+/// the rest of the drawing giving only its size (#351), and comes out to the bit as the try
+/// over the whole drawing does: each try here is taken both ways and compared, where the
+/// active element is kept and where it can't be. (The rest: loose lines far off. Three
+/// points held together where a mean of three would round, #352, are in the part too: a
+/// relation names them.)
+#[test]
+fn a_keeping_try_is_solved_over_its_part_alone() {
+    use super::constraints::{CHECK_TRIES, TRIES_OVER_A_PART};
+    CHECK_TRIES.with(|c| c.set(true));
+    for (label, stays) in [("Perpendicular", true), ("Parallel", false)] {
+        let (mut ed, a, b) = two_lines();
+        ed.doc.begin();
+        let p = ed.doc.add_point(v(30.0, -5.0));
+        let q = ed.doc.add_point(v(15.0, 18.0));
+        ed.doc.add_line(b[1], p).unwrap();
+        ed.doc.add_line(b[2], q).unwrap();
+        for k in 0..6 {
+            let k = k as f64;
+            line(
+                &mut ed,
+                v(900.0 + 13.0 * k, -400.0),
+                v(950.0, -380.0 + 7.0 * k),
+            );
+        }
+        let merged = [0; 3].map(|_| ed.doc.add_point(v(-10.842000000000002, 15.353999999999996)));
+        ed.commit("The rest");
+        relate(&mut ed, &merged, false, "Coincident").unwrap();
+        if !stays {
+            ed.add_constraints("Horizontal", &[Constraint::Horizontal { line: a[0] }])
+                .unwrap();
+        }
+        let rest: Vec<(EntityId, DVec2)> = points(&ed)
+            .into_iter()
+            .filter(|(id, _)| ![a[1], a[2], b[1], b[2], p, q].contains(id))
+            .collect();
+        let tries = TRIES_OVER_A_PART.with(|n| n.get());
+        relate(&mut ed, &[a[0], b[0]], true, label).unwrap();
+        assert_eq!(ed.relation_kept.map(|k| k.0), Some(stays), "{label}");
+        // (The comparison's try over the whole drawing isn't counted.)
+        assert!(TRIES_OVER_A_PART.with(|n| n.get()) > tries, "{label}");
+        for (id, was) in rest {
+            assert_eq!(at(&ed, id), was, "{label}: the rest stays");
+        }
+    }
+    CHECK_TRIES.with(|c| c.set(false));
+}
+
+/// The step a try may take is bounded by how far the whole drawing is across, not its part:
+/// two circles a millimetre apart, one made the size of the other 500 mm larger, with a line
+/// a kilometre away that no relation names. (Solved over its part with the rest's points left
+/// out, the step is cut short and the try ends elsewhere.)
+#[test]
+fn a_keeping_try_over_its_part_is_bounded_by_the_whole_drawing() {
+    use super::constraints::{CHECK_TRIES, TRIES_OVER_A_PART};
+    CHECK_TRIES.with(|c| c.set(true));
+    for large_active in [true, false] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let c1 = ed.doc.add_point(v(0.0, 0.0));
+        let c2 = ed.doc.add_point(v(1.0, 0.5));
+        let small = ed.doc.add_circle(c1, 1.0).unwrap();
+        let large = ed.doc.add_circle(c2, 500.0).unwrap();
+        line(&mut ed, v(1.0e6, 3.0e5), v(1.0e6 + 40.0, 3.0e5 + 7.0));
+        ed.commit("Circles");
+        let tries = TRIES_OVER_A_PART.with(|n| n.get());
+        let picked = if large_active {
+            [small, large]
+        } else {
+            [large, small]
+        };
+        // (The try is taken both ways and compared inside: see `CHECK_TRIES`.)
+        relate(&mut ed, &picked, true, "Equal").unwrap();
+        assert!(kept(&ed), "{large_active}");
+        assert!(
+            TRIES_OVER_A_PART.with(|n| n.get()) > tries,
+            "{large_active}"
+        );
+    }
+    CHECK_TRIES.with(|c| c.set(false));
+}
+
 /// A chain of `bars` bars held at their lengths from a fixed end, zigzagging: (editor, its
 /// lines).
 fn held_chain(bars: usize) -> (Editor, Vec<EntityId>) {
@@ -558,9 +624,9 @@ fn perf_add_relation_active() {
 }
 
 /// Perpendicular between two picked lines of the big drawing `DRIFT_BIG` names (a PDF,
-/// imported as geometry), at ten places across it: how long adding it takes (and undoing,
-/// where it was added) with no active element and with the second picked active, whether
-/// each was added, and whether the active one was kept.
+/// imported as geometry), at ten places across it: how long adding it takes (the median of
+/// five adds, each undone) with no active element and with the second picked active,
+/// whether each was added, and whether the active one was kept.
 #[test]
 #[ignore = "big-drawing probe: needs DRIFT_BIG; run with --release --ignored --nocapture"]
 fn perf_big_add_relation_active() {
@@ -610,15 +676,24 @@ fn perf_big_add_relation_active() {
         let c = Constraint::Perpendicular { a, b };
         let mut line = format!("place {k}");
         for active in [false, true] {
-            ed.selection = [a, b].into();
-            ed.set_active(active.then_some(b));
-            let t = std::time::Instant::now();
-            let added = ed.add_picked_constraints("Perpendicular", &[c]).is_ok();
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            let kept = ed.relation_kept.is_some_and(|k| k.0);
-            if added {
-                ed.undo();
-            }
+            // (The median of five adds, each undone untimed: one alone varies by half.)
+            let (mut added, mut kept) = (false, false);
+            let mut each: Vec<f64> = (0..5)
+                .map(|_| {
+                    ed.selection = [a, b].into();
+                    ed.set_active(active.then_some(b));
+                    let t = std::time::Instant::now();
+                    added = ed.add_picked_constraints("Perpendicular", &[c]).is_ok();
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    kept = ed.relation_kept.is_some_and(|k| k.0);
+                    if added {
+                        ed.undo();
+                    }
+                    ms
+                })
+                .collect();
+            each.sort_by(f64::total_cmp);
+            let ms = each[2];
             let who = if active { "active" } else { "none" };
             line += &format!("   {who} {ms:>6.0} ms, added {added:<5} kept {kept:<5}");
         }

@@ -147,8 +147,11 @@ views on it, under its name.
 - **Click** a view to pick it. Its crop shows on the canvas with its grips. **Ctrl-click**
   adds another, **Shift-click** picks the run between.
 - **Drag** a view onto a sheet (its row above, or the paper) to place it. Several picked
-  views go together, each on free paper clear of the others, as one undo step. Their
-  right-click menu has **Place N views on** the open sheet and **New sheet for each view**.
+  views go together, each on free paper clear of the others, as one undo step (dropped on
+  the paper, the first goes at the pointer). Views that no free paper is left for stay off
+  the sheet, and the status bar says how many. Their right-click menu has **Place N views
+  on** the open sheet, **New sheet for each view** and **Delete views**; the Delete key
+  deletes them all too, asking first if any is on a sheet.
 - **Double-click** it, or right-click it for **Zoom to view**, to see its crop in the model.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
@@ -243,9 +246,10 @@ from sheet** and **Delete view…**. Below are two sections.
 
 **On this sheet** is how this sheet shows it:
 
-- **View:** which view this placement shows. Pick another and it takes this one's place,
+- **Shows:** which view this placement shows. Pick another and it takes this one's place,
   where it is on the paper, with the same title and border settings; the sheet's notes and
-  dimensions through it stay on what they point at.
+  dimensions through it stay on what they point at. The menu marks the views already **on
+  this sheet**, and with many views has a search.
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
 

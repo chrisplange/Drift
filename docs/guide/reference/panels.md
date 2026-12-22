@@ -176,7 +176,7 @@ model), less what doesn't apply there: **Place on** the open sheet, **Fit scale 
 dimensions), **Duplicate with contents**, **Move to sheet**, then **Remove from sheet** and
 **Delete view**. The Views list has a filter and a **Not placed** switch; several views
 picked there (Shift/Ctrl-click) are dragged onto a sheet together, or placed from their
-menu (**Place N views on**, **New sheet for each view**). An item ending in **…** asks first: deleting a view that's on a sheet, or
+menu (**Place N views on**, **New sheet for each view**, **Delete views**). An item ending in **…** asks first: deleting a view that's on a sheet, or
 a sheet with views on it, opens one small dialog (Esc or **Cancel** keeps it). Undo brings
 either back.
 

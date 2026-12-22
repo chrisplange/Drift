@@ -703,6 +703,19 @@ fn typing_in_the_views_filter_narrows_the_list() {
     h.run();
     assert!(h.state().drawing.views_list.filter.is_empty());
     assert_eq!(h.get_all_by_label(&title).count(), 2);
+    // And by Escape, typing in it.
+    let field =
+        egui_kittest::kittest::By::new().predicate(|n| n.placeholder() == Some("Filter views"));
+    h.get(field).click();
+    h.run();
+    type_text(&mut h, "south");
+    h.run();
+    assert!(h.query_by_label("North elevation").is_none());
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert!(h.state().drawing.views_list.filter.is_empty());
+    assert!(h.query_by_label("North elevation").is_some());
 
     // Not placed: only the views on no sheet.
     h.get_by_label("Not placed").click();
@@ -722,6 +735,8 @@ fn typing_in_the_views_filter_narrows_the_list() {
     h.run();
     h.run();
     assert_eq!(h.state().drawing.views_list.picked.len(), 1);
+    h.state_mut().drawing.views_list.filter.clear();
+    h.run();
     // Filtering changes nothing in the drawing.
     assert_eq!(undo_depth(&h), depth);
 }
@@ -802,7 +817,8 @@ fn several_picked_views_are_placed_from_the_menu_or_get_a_sheet_each() {
     // The menu of one of them is the menu of both.
     right_click(&mut h, south);
     save_png("drift_ui_sheets_views_menu.png", &mut h);
-    assert!(menu_item(&h, "Delete view", south).is_none());
+    assert!(menu_item(&h, "Zoom to view", south).is_none());
+    assert!(menu_item(&h, "Delete views", south).is_some());
     let item = menu_item(&h, "Place 2 views on ", south).expect("Place 2 views on the sheet");
     click_at(&mut h, item);
     assert_eq!(views_on(&h, two), 2);
@@ -944,15 +960,15 @@ fn swapping_a_placements_view_keeps_its_place_and_title() {
     let before = h.state().drawing.editor.doc.sheet(one).unwrap().clone();
     let depth = undo_depth(&h);
     view_inspector(&mut h, one);
-    // (The menu on the Inspector's View row, under On this sheet.)
-    let rows: Vec<egui::Rect> = h.get_all_by_label("View").map(|n| n.rect()).collect();
+    // (The menu on the Inspector's Shows row, under On this sheet.)
+    let rows: Vec<egui::Rect> = h.get_all_by_label("Shows").map(|n| n.rect()).collect();
     h.query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox))
         .find(|n| {
             let r = n.rect();
             rows.iter()
                 .any(|row| (r.center().y - row.center().y).abs() < 6.0 && r.left() > row.right())
         })
-        .expect("the View row's menu")
+        .expect("the Shows row's menu")
         .click();
     h.run();
     h.run();
@@ -975,4 +991,329 @@ fn swapping_a_placements_view_keeps_its_place_and_title() {
     assert_eq!(undo_depth(&h), depth + 1);
     h.state_mut().undo();
     assert_eq!(h.state().drawing.editor.doc.sheet(one).unwrap(), &before);
+}
+
+/// The view named `name`.
+fn view_named(h: &Harness<'_, DriftApp>, name: &str) -> drift_core::ViewId {
+    let doc = &h.state().drawing.editor.doc;
+    doc.views().find(|(_, v)| v.title() == name).unwrap().0
+}
+
+#[test]
+fn a_picked_view_filtered_away_is_let_go_of_in_the_drawing_too() {
+    let Some(mut h) = harness() else { return };
+    sheet_with_a_view(&mut h);
+    let views = loose_views(&mut h, &["North elevation", "South elevation"]);
+    let (north, south) = (views[0], views[1]);
+    // (On the model: Delete is the model's there.)
+    h.state_mut().show_sheet(None);
+    h.run();
+    h.run();
+    // North, then South with Ctrl: South is the drawing's picked view.
+    let at = listed(&h, "North elevation");
+    click_at(&mut h, at);
+    let at = listed(&h, "South elevation");
+    click_with(&mut h, at, EguiModifiers::COMMAND);
+    assert_eq!(h.state().drawing.picked_view, Some(south));
+    let views_before = h.state().drawing.editor.doc.views().count();
+
+    // Filtered to North: South isn't listed, so it isn't picked anywhere; North, still
+    // listed and picked, is the drawing's picked view and reads as picked.
+    h.state_mut().drawing.views_list.filter = "north".into();
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.views_list.picked, [north].into());
+    assert_eq!(h.state().drawing.picked_view, Some(north));
+    assert_eq!(selected_rows(&h, "North elevation"), 1);
+    // Delete takes the view that is listed, never the hidden one.
+    h.key_press(Key::Delete);
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.views().count(), views_before - 1);
+    assert!(doc.view(south).is_some(), "the hidden view is kept");
+    assert!(doc.view(north).is_none());
+    h.state_mut().undo();
+    h.run();
+
+    // One picked alone and filtered away: nothing is picked.
+    h.state_mut().drawing.views_list.filter.clear();
+    h.run();
+    h.run();
+    let at = listed(&h, "South elevation");
+    click_at(&mut h, at);
+    assert_eq!(h.state().drawing.picked_view, Some(south));
+    h.state_mut().drawing.views_list.filter = "north".into();
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.picked_view, None);
+    assert!(h.state().drawing.views_list.picked.is_empty());
+    assert_eq!(selected_rows(&h, "North elevation"), 0);
+}
+
+#[test]
+fn a_view_picked_elsewhere_lets_go_of_the_lists_picks_and_starts_the_next_run() {
+    let Some(mut h) = harness() else { return };
+    sheet_with_a_view(&mut h);
+    let names = ["Elevation A", "Elevation B", "Elevation C", "Elevation D"];
+    let v = loose_views(&mut h, &names);
+    // A is clicked in the list; then C is picked on the canvas.
+    let at = listed(&h, "Elevation A");
+    click_at(&mut h, at);
+    h.state_mut().pick_view_alone(v[2]);
+    h.run();
+    h.run();
+    assert!(h.state().drawing.views_list.picked.is_empty());
+    assert_eq!(h.state().drawing.views_list.anchor, None);
+    assert_eq!(selected_rows(&h, "Elevation C"), 1);
+    // Shift-click D: the run is from C, the picked view, not from A.
+    let at = listed(&h, "Elevation D");
+    click_with(&mut h, at, EguiModifiers::SHIFT);
+    assert_eq!(h.state().drawing.views_list.picked, [v[2], v[3]].into());
+    assert_eq!(selected_rows(&h, "Elevation A"), 0);
+    assert_eq!(selected_rows(&h, "Elevation B"), 0);
+
+    // One of the picked ones picked on the canvas: it alone is picked, in the list too.
+    h.state_mut().pick_view_alone(v[3]);
+    h.run();
+    h.run();
+    assert!(h.state().drawing.views_list.picked.is_empty());
+    assert_eq!(selected_rows(&h, "Elevation C"), 0);
+    assert_eq!(selected_rows(&h, "Elevation D"), 1);
+    assert_eq!(view_named(&h, "Elevation D"), v[3]);
+}
+
+#[test]
+fn delete_takes_every_view_picked_in_the_list() {
+    let Some(mut h) = harness() else { return };
+    let (_, two, _) = two_sheets(&mut h);
+    let names = ["Elevation A", "Elevation B", "Elevation C"];
+    let v = loose_views(&mut h, &names);
+    let all = h.state().drawing.editor.doc.views().count();
+    let at = listed(&h, "Elevation A");
+    click_at(&mut h, at);
+    let at = listed(&h, "Elevation C");
+    click_with(&mut h, at, EguiModifiers::SHIFT);
+    assert_eq!(h.state().drawing.views_list.picked.len(), 3);
+    let depth = undo_depth(&h);
+    assert!(h.state().drawing.view.sheet_preview, "a sheet shows");
+    // None is on a sheet: the Delete key takes all three at once, as one step.
+    h.key_press(Key::Delete);
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.editor.doc.views().count(), all - 3);
+    assert_eq!(undo_depth(&h), depth + 1);
+    assert_eq!(h.state().drawing.picked_view, None);
+    h.state_mut().undo();
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.editor.doc.views().count(), all);
+
+    // One of them on a sheet: the menu's item asks first, for them all.
+    h.state_mut().place_view(two, v[0], None);
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.run();
+    let at = listed(&h, "Elevation A");
+    click_at(&mut h, at);
+    let at = listed(&h, "Elevation B");
+    click_with(&mut h, at, EguiModifiers::COMMAND);
+    assert_eq!(h.state().drawing.views_list.picked.len(), 2);
+    let depth = undo_depth(&h);
+    right_click(&mut h, at);
+    let item = menu_item(&h, "Delete views\u{2026}", at).expect("Delete views…");
+    click_at(&mut h, item);
+    assert!(h.query_by_label("Delete 2 views?").is_some());
+    assert_eq!(h.state().drawing.editor.doc.views().count(), all, "asked");
+    h.get_by_label("Delete views").click();
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.views().count(), all - 2);
+    assert!(doc.view(v[2]).is_some());
+    assert_eq!(views_on(&h, two), 0);
+    assert_eq!(undo_depth(&h), depth + 1);
+}
+
+#[test]
+fn views_dropped_on_the_paper_go_at_the_pointer_and_then_on_free_paper() {
+    let Some(mut h) = harness() else { return };
+    let (_, two, _) = two_sheets(&mut h);
+    let names = ["Elevation A", "Elevation B", "Elevation C"];
+    let v = loose_views(&mut h, &names);
+    assert_eq!(h.state().current_sheet(), Some(two));
+    assert!(h.state().drawing.view.sheet_preview);
+    let at = listed(&h, "Elevation A");
+    click_at(&mut h, at);
+    let from = listed(&h, "Elevation C");
+    click_with(&mut h, from, EguiModifiers::SHIFT);
+    assert_eq!(h.state().drawing.views_list.picked.len(), 3);
+    let depth = undo_depth(&h);
+
+    // Dragged onto the paper: a point well inside the drawing area.
+    let area = {
+        let doc = &h.state().drawing.editor.doc;
+        drift_draft::sheet::view_area(doc.sheet(two).unwrap())
+    };
+    let spot = area.min + DVec2::new(70.0, 60.0);
+    let rect = h.state().drawing.view.canvas_rect;
+    let to = h.state().paper_to_preview(rect, spot);
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=8 {
+        h.hover_at(from + (to - from) * (k as f32 / 8.0));
+        h.run();
+    }
+    button(&h, to, false);
+    h.run();
+    h.run();
+
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(two).unwrap();
+    let on: Vec<drift_core::ViewId> = sheet.viewports.iter().map(|p| p.view).collect();
+    assert_eq!(on, v, "all three, in the list's order");
+    // The first at the pointer (to a screen pixel), the others not.
+    let px = 1.5 / f64::from(h.state().drawing.view.preview.zoom);
+    assert!(
+        sheet.viewports[0].at.distance(spot) <= px,
+        "the first at the pointer: {:?} {spot:?}",
+        sheet.viewports[0].at
+    );
+    let frames: Vec<drift_core::Bounds> = doc
+        .placed_views(sheet)
+        .iter()
+        .map(|p| p.frame.bounds())
+        .collect();
+    for (i, a) in frames.iter().enumerate() {
+        for b in &frames[i + 1..] {
+            assert!(!a.intersects(b), "clear of each other: {a:?} {b:?}");
+        }
+        assert!(
+            a.min.x >= area.min.x
+                && a.min.y >= area.min.y
+                && a.max.x <= area.max.x
+                && a.max.y <= area.max.y,
+            "inside the drawing area"
+        );
+    }
+    assert_eq!(undo_depth(&h), depth + 1, "one step");
+    h.state_mut().undo();
+    assert_eq!(views_on(&h, two), 0);
+}
+
+#[test]
+fn views_with_no_free_paper_left_are_not_piled_on_one_spot() {
+    let Some(mut h) = harness() else { return };
+    let (_, two, _) = two_sheets(&mut h);
+    // Three views, each about as large as the sheet's drawing area.
+    let area = {
+        let doc = &h.state().drawing.editor.doc;
+        drift_draft::sheet::view_area(doc.sheet(two).unwrap()).size()
+    };
+    let big: Vec<drift_core::ViewId> = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let ids = ["Plan A", "Plan B", "Plan C"]
+            .iter()
+            .map(|name| {
+                let crop = drift_core::Bounds {
+                    min: DVec2::ZERO,
+                    max: area * 0.9 * 10.0,
+                };
+                ed.doc.add_view(drift_core::View::new(*name, crop, 10.0))
+            })
+            .collect();
+        ed.commit("Views");
+        ids
+    };
+    h.run();
+    h.run();
+    let at = listed(&h, "Plan A");
+    click_at(&mut h, at);
+    let at = listed(&h, "Plan C");
+    click_with(&mut h, at, EguiModifiers::SHIFT);
+    let depth = undo_depth(&h);
+    h.state_mut().status = None;
+    right_click(&mut h, at);
+    let item = menu_item(&h, "Place 3 views on ", at).expect("Place 3 views on the sheet");
+    click_at(&mut h, item);
+    // The first takes the paper; the others are left off, and the status bar says so.
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(two).unwrap();
+    assert_eq!(sheet.viewports.len(), 1);
+    assert_eq!(sheet.viewports[0].view, big[0]);
+    assert_eq!(undo_depth(&h), depth + 1);
+    h.run();
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert!(
+        status
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Placed 1 of 3 views: no free paper on ")),
+        "{status:?}"
+    );
+    // A view alone still goes on, as it always did.
+    let n = h.state_mut().place_views(two, &[big[1]], None).len();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn duplicate_view_with_notes_and_dimensions_copies_the_sheets_note_through_it() {
+    let Some(mut h) = harness() else { return };
+    sheet_with_a_view(&mut h);
+    let one = h.state().current_sheet().unwrap();
+    // A sheet note points into the view.
+    let port = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let port = ed.doc.tie_viewport(one, 0).unwrap();
+        ed.doc
+            .add_sheet_annotation(
+                one,
+                drift_core::SheetAnnotation::Note {
+                    text: "See spec".into(),
+                    at: DVec2::new(40.0, 40.0),
+                    leaders: vec![drift_core::SheetLeader {
+                        leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
+                            100.0, 100.0,
+                        ))),
+                        port: Some(port),
+                    }],
+                    style: Default::default(),
+                    look: Default::default(),
+                },
+            )
+            .unwrap();
+        ed.commit("Set up");
+        port
+    };
+    let depth = undo_depth(&h);
+    view_inspector(&mut h, one);
+    h.get_by_label("View actions").click();
+    h.run();
+    h.get_by_label("Duplicate view with notes and dimensions")
+        .click();
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.views().count(), 2);
+    let sheet = doc.sheet(one).unwrap();
+    assert_eq!(sheet.viewports.len(), 2);
+    let new_port = sheet.viewports[1].id.expect("the copy's viewport is tied");
+    assert_ne!(new_port, port);
+    let ports: Vec<Option<_>> = sheet
+        .annotations
+        .values()
+        .filter_map(|a| match a {
+            drift_core::SheetAnnotation::Note { leaders, .. } => leaders.first().map(|l| l.port),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ports.len(), 2, "the note is copied");
+    assert!(ports.contains(&Some(port)) && ports.contains(&Some(new_port)));
+    assert_eq!(undo_depth(&h), depth + 1, "one step");
+    h.state_mut().undo();
+    let sheet = h.state().drawing.editor.doc.sheet(one).unwrap();
+    assert_eq!((sheet.viewports.len(), sheet.annotations.len()), (1, 1));
 }

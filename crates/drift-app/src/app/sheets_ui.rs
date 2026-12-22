@@ -675,15 +675,17 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
     }
     if let Some(asks) = a.delete {
         let label = match (a.several, asks) {
-            (true, _) => "Delete views\u{2026}",
+            (true, true) => "Delete views\u{2026}",
+            (true, false) => "Delete views",
             (false, true) => "Delete view\u{2026}",
             (false, false) => "Delete view",
         };
-        if ui
-            .button(label)
-            .on_hover_text("Delete it from the model, and so from every sheet it is on")
-            .clicked()
-        {
+        let tip = if a.several {
+            "Delete them from the model, and so from every sheet they are on"
+        } else {
+            "Delete it from the model, and so from every sheet it is on"
+        };
+        if ui.button(label).on_hover_text(tip).clicked() {
             chose = Some(ViewAction::Delete);
         }
     }
@@ -715,6 +717,18 @@ pub(crate) struct ViewsList {
     pub(crate) picked: std::collections::BTreeSet<ViewId>,
     /// Where a Shift-click's run starts: the view last clicked without Shift.
     pub(crate) anchor: Option<ViewId>,
+    /// Deleting the picked ones is waiting for a yes (some are on sheets).
+    pub(crate) confirm_delete: bool,
+}
+
+impl ViewsList {
+    /// Let go of the views picked in the list: the drawing's picked view was picked
+    /// somewhere else (on the canvas, on a sheet), alone.
+    pub(crate) fn let_go(&mut self) {
+        self.picked.clear();
+        self.anchor = None;
+        self.confirm_delete = false;
+    }
 }
 
 /// What the rows of the Sheets list asked for in a frame, done once they are all drawn.
@@ -2055,6 +2069,7 @@ impl DriftApp {
         self.show_sheet(Some(sheet));
         self.drawing.view.sheet_view = index;
         self.drawing.picked_view = Some(view);
+        self.drawing.views_list.let_go();
         self.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
         self.drawing.view.view_set = None;
     }
@@ -2249,6 +2264,53 @@ impl DriftApp {
         }
     }
 
+    /// The views picked together in the Views list, if several are: what Delete takes there.
+    pub(crate) fn listed_views_picked(&self) -> Option<Vec<ViewId>> {
+        let doc = &self.drawing.editor.doc;
+        let list = &self.drawing.views_list;
+        let views: Vec<ViewId> = list
+            .picked
+            .iter()
+            .copied()
+            .filter(|v| doc.view(*v).is_some())
+            .collect();
+        let current = self.drawing.picked_view?;
+        (views.len() > 1 && views.contains(&current)).then_some(views)
+    }
+
+    /// Delete the views picked together in the Views list, asking first (in the one
+    /// confirmation) if any is on a sheet.
+    pub(crate) fn request_delete_listed_views(&mut self) {
+        let Some(views) = self.listed_views_picked() else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        if views.iter().all(|v| doc.sheets_showing(*v).is_empty()) {
+            self.delete_listed_views();
+        } else {
+            self.drawing.views_list.confirm_delete = true;
+        }
+    }
+
+    /// Delete the views picked together in the Views list from the model (and so from every
+    /// sheet): one undo step.
+    pub(crate) fn delete_listed_views(&mut self) {
+        let Some(views) = self.listed_views_picked() else {
+            return;
+        };
+        self.drawing.editor.doc.begin();
+        for v in &views {
+            self.drawing.editor.doc.remove_view(*v);
+        }
+        self.drawing.editor.commit("Delete views");
+        self.drawing.picked_view = None;
+        self.drawing.views_list.let_go();
+        self.drawing.view.view_set = None;
+        if self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View {
+            self.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::Paper;
+        }
+    }
+
     /// Delete a sheet, asking first if views are on it.
     pub(crate) fn request_delete_sheet(&mut self, id: SheetId) {
         if self
@@ -2270,6 +2332,7 @@ impl DriftApp {
         enum What {
             View(ViewId),
             Views,
+            Listed(usize),
             Sheet(SheetId),
             Block(drift_core::BlockId),
         }
@@ -2277,6 +2340,8 @@ impl DriftApp {
             What::View(v)
         } else if self.drawing.confirm_delete_set {
             What::Views
+        } else if self.drawing.views_list.confirm_delete {
+            What::Listed(self.listed_views_picked().map_or(0, |v| v.len()))
         } else if let Some(s) = self.drawing.confirm_delete_sheet {
             What::Sheet(s)
         } else if let Some(b) = self.drawing.confirm_delete_block {
@@ -2311,11 +2376,14 @@ impl DriftApp {
                     "Delete view",
                 )
             }
-            What::Views => {
-                let n = self
-                    .current_sheet()
-                    .and_then(|id| doc.sheet(id))
-                    .map_or(0, |s| self.picked_views(s).len());
+            What::Views | What::Listed(_) => {
+                let n = match &what {
+                    What::Listed(n) => *n,
+                    _ => self
+                        .current_sheet()
+                        .and_then(|id| doc.sheet(id))
+                        .map_or(0, |s| self.picked_views(s).len()),
+                };
                 (
                     format!("Delete {n} views?"),
                     "Deleting them takes them out of the model and off every sheet they\u{2019}re \
@@ -2374,6 +2442,7 @@ impl DriftApp {
             match what {
                 What::View(v) => self.delete_view(v),
                 What::Views => self.delete_picked_views(),
+                What::Listed(_) => self.delete_listed_views(),
                 What::Sheet(s) => self.delete_sheet(s),
                 What::Block(b) => self.delete_block(b, ctx.input(|i| i.time)),
             }
@@ -2381,6 +2450,7 @@ impl DriftApp {
         if yes || no {
             self.drawing.confirm_delete_view = None;
             self.drawing.confirm_delete_set = false;
+            self.drawing.views_list.confirm_delete = false;
             self.drawing.confirm_delete_sheet = None;
             self.drawing.confirm_delete_block = None;
         }
@@ -2835,6 +2905,8 @@ impl DriftApp {
         use crate::app::sheet_editor::SheetPick;
         self.drawing.confirm_delete_set = false;
         self.drawing.view.anno_set = None;
+        // (Picked on the sheet, or its bare paper: the Views list's picks are let go of.)
+        self.drawing.views_list.let_go();
         let Some(&first) = set.first() else {
             self.drawing.view.view_set = None;
             self.drawing.view.sheet_pick = SheetPick::Paper;
@@ -3566,9 +3638,11 @@ impl DriftApp {
     }
 
     /// Put model views on a sheet, in order, as one undo step: each at the scale it has, on
-    /// free paper clear of the views there and of the ones just placed (failing that, where
-    /// `place_frame` puts it). With `at`, the first goes with its middle there instead.
-    /// Returns their indices on the sheet; the last placed is picked.
+    /// free paper clear of the views there and of the ones just placed. With `at`, the first
+    /// goes with its middle there instead. When no free paper is left, one view alone still
+    /// goes on (where `place_frame` puts it); of several, the ones that fit nowhere are left
+    /// off, and the status bar says how many (they would only pile up on one spot).
+    /// Returns the indices on the sheet of the ones placed; the last placed is picked.
     pub(crate) fn place_views(
         &mut self,
         id: SheetId,
@@ -3583,18 +3657,24 @@ impl DriftApp {
         let mut made = Vec::new();
         let mut at = at;
         let mut last = None;
+        let mut left_off = 0_usize;
         for view in views {
             let Some(size) = doc.view(*view).map(|v| v.paper_size()) else {
                 continue;
             };
             // (With the ones placed so far in this loop: they take up paper too.)
             let placed = doc.placed_views(&sheet);
-            let spot = at
-                .take()
-                .or_else(|| {
-                    crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size)
-                })
-                .unwrap_or_else(|| crate::output::place_frame(&sheet, &placed, size));
+            let free = at.take().or_else(|| {
+                crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size)
+            });
+            let spot = match free {
+                Some(spot) => spot,
+                None if made.is_empty() => crate::output::place_frame(&sheet, &placed, size),
+                None => {
+                    left_off += 1;
+                    continue;
+                }
+            };
             let mut port = Viewport::new(*view, spot);
             port.title = true;
             sheet.viewports.push(port);
@@ -3609,9 +3689,16 @@ impl DriftApp {
         } else {
             "Place views on sheet"
         };
+        let on = crate::app::sheet_editor::sheet_label(&sheet);
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         self.drawing.editor.commit(label);
+        if left_off > 0 {
+            let (n, all) = (made.len(), made.len() + left_off);
+            self.status_next = Some(format!(
+                "Placed {n} of {all} views: no free paper on {on} for the rest"
+            ));
+        }
         self.drawing.view.active_sheet = Some(id);
         self.drawing.view.sheet_view = index;
         self.drawing.picked_view = Some(view);
@@ -3696,36 +3783,28 @@ impl DriftApp {
     /// a button (or Escape) to clear it, and a switch for the views on no sheet.
     fn views_filter(&mut self, ui: &mut egui::Ui, matched: usize, total: usize) {
         let list = &mut self.drawing.views_list;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !list.filter.is_empty() || list.not_placed {
-                    ui.label(
-                        egui::RichText::new(format!("{matched} of {total}"))
-                            .small()
-                            .weak(),
-                    )
-                    .on_hover_text("Views matching the filter");
-                }
-                if !list.filter.is_empty()
-                    && crate::theme::delete_button(ui, "×", "Clear the filter").clicked()
-                {
-                    list.filter.clear();
-                }
-                let r = crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(&mut list.filter)
-                        .id_salt("views_filter")
-                        .hint_text("Filter views")
-                        .desired_width(ui.available_width()),
-                );
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    list.filter.clear();
-                }
-            });
-        });
+        let narrowed = !list.filter.is_empty() || list.not_placed;
+        crate::theme::filter_field(
+            ui,
+            &mut list.filter,
+            "views_filter",
+            "Filter views",
+            narrowed.then_some((matched, total)),
+            "Views matching the filter",
+        );
         crate::theme::checkbox(ui, &mut list.not_placed, "Not placed")
             .on_hover_text("List only the views on no sheet");
         ui.add_space(2.0);
+    }
+
+    /// The views picked in the Views list, in the order of its rows (`shown`).
+    fn listed_picks(&self, shown: &[ViewId]) -> Vec<ViewId> {
+        let picked = &self.drawing.views_list.picked;
+        shown
+            .iter()
+            .copied()
+            .filter(|v| picked.contains(v))
+            .collect()
     }
 
     /// A click on `id`'s row in the Views list, whose rows are `shown` in order: alone it
@@ -3738,17 +3817,17 @@ impl DriftApp {
             && let Some(one) = self.drawing.picked_view.filter(|v| shown.contains(v))
         {
             list.picked.insert(one);
-            list.anchor.get_or_insert(one);
+            list.anchor = Some(one);
         }
         let spot = |v: ViewId| shown.iter().position(|s| *s == v);
         if modifiers.shift
             && let Some((a, b)) = list.anchor.and_then(spot).zip(spot(id))
+            && let Some(run) = shown.get(a.min(b)..=a.max(b))
         {
             if !modifiers.command {
                 list.picked.clear();
             }
-            list.picked
-                .extend(shown[a.min(b)..=a.max(b)].iter().copied());
+            list.picked.extend(run.iter().copied());
         } else if modifiers.command {
             if !list.picked.remove(&id) {
                 list.picked.insert(id);
@@ -3809,16 +3888,24 @@ impl DriftApp {
         if rows.is_empty() && total > 0 {
             ui.label(egui::RichText::new("No views match the filter.").weak());
         }
-        // What is picked here is among the rows shown, and, when the drawing's picked view
-        // changed elsewhere (on the canvas, under a sheet), is let go of.
+        // What is picked here is among the rows shown: a view picked here and then filtered
+        // away is let go of, in the drawing too (another still picked takes its place, so
+        // Delete never takes a view that isn't listed). And when the drawing's picked view
+        // changed elsewhere (on the canvas, under a sheet), the list's are let go of, with
+        // where a Shift-click's run would start.
         let list = &mut self.drawing.views_list;
+        let is_picked =
+            |list: &ViewsList, v: Option<ViewId>| v.is_some_and(|v| list.picked.contains(&v));
+        let held = is_picked(list, self.drawing.picked_view);
         list.picked.retain(|v| shown.contains(v));
-        if self
-            .drawing
-            .picked_view
-            .is_none_or(|v| !list.picked.contains(&v))
-        {
-            list.picked.clear();
+        if held && !is_picked(list, self.drawing.picked_view) {
+            self.drawing.picked_view = shown.iter().copied().find(|v| list.picked.contains(v));
+        }
+        if !is_picked(list, self.drawing.picked_view) {
+            list.let_go();
+        }
+        if list.anchor.is_some_and(|a| !shown.contains(&a)) {
+            list.anchor = None;
         }
         let several = list.picked.len() > 1;
         let mut zoom = None;
@@ -3832,16 +3919,14 @@ impl DriftApp {
             let picked = among || (self.drawing.picked_view == Some(*id) && !on_sheet);
             let response = view_row(ui, picked, false, name, detail);
             // Dragged, a picked view takes the others picked with it, in the list's order.
-            let carried = if among {
-                shown
-                    .iter()
-                    .copied()
-                    .filter(|v| self.drawing.views_list.picked.contains(v))
-                    .collect()
-            } else {
-                vec![*id]
-            };
-            response.dnd_set_drag_payload(ViewsDrag(carried));
+            if response.drag_started() {
+                let carried = if among {
+                    self.listed_picks(&shown)
+                } else {
+                    vec![*id]
+                };
+                egui::DragAndDrop::set_payload(ui.ctx(), ViewsDrag(carried));
+            }
             if response.clicked() {
                 clicked = Some((*id, ui.input(|i| i.modifiers)));
             } else if response.drag_started() && !among {
@@ -3851,10 +3936,14 @@ impl DriftApp {
                 zoom = Some(*id);
             }
             let actions = if among {
+                let picked = &self.drawing.views_list.picked;
+                let doc = &self.drawing.editor.doc;
                 ViewActions {
                     place: self.place_target(*id),
-                    count: self.drawing.views_list.picked.len(),
+                    count: picked.len(),
                     each_sheet: true,
+                    delete: Some(picked.iter().any(|v| !doc.sheets_showing(*v).is_empty())),
+                    several: true,
                     ..Default::default()
                 }
             } else {
@@ -3881,17 +3970,14 @@ impl DriftApp {
         match chose {
             // Several picked: placing and making sheets take them all, in the list's order.
             Some((_, true, a)) => {
-                let views: Vec<ViewId> = shown
-                    .iter()
-                    .copied()
-                    .filter(|v| self.drawing.views_list.picked.contains(v))
-                    .collect();
+                let views = self.listed_picks(&shown);
                 match a {
                     ViewAction::Place(sheet) => {
                         self.place_views(sheet, &views, None);
                         self.drawing.view.sheet_preview = true;
                     }
                     ViewAction::SheetEach => self.sheet_for_each(&views),
+                    ViewAction::Delete => self.request_delete_listed_views(),
                     _ => {}
                 }
             }
@@ -4009,7 +4095,7 @@ impl DriftApp {
             }
             // How this sheet shows it.
             theme::section(ui, "On this sheet");
-            self.placed_view_row(ui, original.id, swap);
+            self.placed_view_row(ui, sheet, original.id, swap);
             theme::row(ui, "Prints", |ui| {
                 egui::Grid::new("placed_view_show")
                     .num_columns(2)
@@ -4044,34 +4130,73 @@ impl DriftApp {
         typing
     }
 
-    /// Which view a placement shows, as a menu of the model's views: another chosen (it
-    /// comes back in `swap`) takes this one's place on the sheet, where it is, with its
-    /// title and border as they are.
-    fn placed_view_row(&self, ui: &mut egui::Ui, shows: ViewId, swap: &mut Option<ViewId>) {
+    /// Which view a placement on `sheet` shows, as a menu of the model's views (the ones
+    /// already on the sheet say so; past a handful, a search): another chosen (it comes back
+    /// in `swap`) takes this one's place on the sheet, where it is, with its title and border
+    /// as they are.
+    fn placed_view_row(
+        &self,
+        ui: &mut egui::Ui,
+        sheet: &Sheet,
+        shows: ViewId,
+        swap: &mut Option<ViewId>,
+    ) {
         let doc = &self.drawing.editor.doc;
-        let views: Vec<(ViewId, String)> = doc
+        let views: Vec<(ViewId, String, String)> = doc
             .views()
             .map(|(id, v)| {
                 let scale = scale_label(v.scale, self.imperial());
-                (id, format!("{} \u{b7} {scale}", v.title()))
+                let here = sheet.viewports.iter().any(|p| p.view == id);
+                let label = if here && id != shows {
+                    format!("{} \u{b7} {scale} \u{b7} on this sheet", v.title())
+                } else {
+                    format!("{} \u{b7} {scale}", v.title())
+                };
+                (id, v.title().to_lowercase(), label)
             })
             .collect();
         if views.len() < 2 {
             return;
         }
         let now = doc.view(shows).map_or("", |v| v.title());
-        theme::row(ui, "View", |ui| {
-            egui::ComboBox::from_id_salt("placed_view_shows")
+        theme::row(ui, "Shows", |ui| {
+            let id = ui.id().with("placed_view_shows");
+            let search_id = id.with("search");
+            egui::ComboBox::from_id_salt(id)
                 .icon(crate::theme::combo_icon)
                 .selected_text(now)
                 .width(ui.available_width())
                 .height(420.0)
+                // (Typing in the search keeps it open; choosing a view closes it.)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
-                    for (id, label) in &views {
-                        if ui.selectable_label(*id == shows, label).clicked() && *id != shows {
-                            *swap = Some(*id);
+                    ui.set_min_width(200.0);
+                    let mut search: String = ui
+                        .data(|d| d.get_temp::<String>(search_id))
+                        .unwrap_or_default();
+                    if views.len() > 8 {
+                        crate::theme::field(
+                            ui,
+                            egui::TextEdit::singleline(&mut search)
+                                .hint_text("Find a view")
+                                .desired_width(ui.available_width()),
+                        );
+                        ui.separator();
+                    }
+                    let needle = search.trim().to_lowercase();
+                    for (id, name, label) in &views {
+                        if !needle.is_empty() && !name.contains(&needle) {
+                            continue;
+                        }
+                        if ui.selectable_label(*id == shows, label).clicked() {
+                            if *id != shows {
+                                *swap = Some(*id);
+                            }
+                            search.clear();
+                            ui.close();
                         }
                     }
+                    ui.data_mut(|d| d.insert_temp(search_id, search));
                 })
                 .response
                 .on_hover_text(

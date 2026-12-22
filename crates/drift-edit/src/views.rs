@@ -131,7 +131,8 @@ impl Editor {
         b
     }
 
-    /// Duplicate view `id` with what it shows, as one undo step ("Duplicate view"): the
+    /// Duplicate view `id` with what it shows, as one undo step ("Duplicate with contents"):
+    /// the
     /// geometry, text, block copies and notes in its crop (see [`Self::view_contents`]) are
     /// copied to the right of everything in the model, level with the original, and a new
     /// view with the original's settings frames the copy. With `on` (a sheet, the index of
@@ -177,7 +178,7 @@ impl Editor {
         let index = on.and_then(|(sheet, index, at)| {
             self.place_duplicate(sheet, index, at, new, offset, &copied)
         });
-        if !self.commit("Duplicate view") {
+        if !self.commit("Duplicate with contents") {
             return None;
         }
         Some(DuplicatedView {
@@ -195,7 +196,8 @@ impl Editor {
     /// spot on the paper), the new view is placed there, looking as the original does, and
     /// with `detailing` the sheet's dimensions through the original viewport, and its notes
     /// that point only into it, are copied onto the new one (they stay on the same
-    /// geometry). Returns `None`, changing nothing, if there is no such view.
+    /// geometry). Returns `None`, changing nothing, if there is no such view (or if the step
+    /// can't be solved: it is rolled back, and the editor's notice says why).
     pub fn copy_view(
         &mut self,
         id: ViewId,
@@ -229,7 +231,9 @@ impl Editor {
         }
         let index = on
             .and_then(|(sheet, index, at)| self.place_view_copy(sheet, index, at, new, detailing));
-        self.commit("Duplicate view");
+        if !self.commit("Duplicate view") {
+            return None;
+        }
         Some(CopiedView { view: new, index })
     }
 
@@ -247,12 +251,7 @@ impl Editor {
         detailing: bool,
     ) -> Option<usize> {
         let mut s = self.doc.sheet(sheet)?.clone();
-        let from = s.viewports.get(index)?.clone();
-        let mut port = Viewport::new(new, at);
-        port.title = from.title;
-        port.border = from.border;
-        s.viewports.push(port);
-        let placed = s.viewports.len() - 1;
+        let (from, placed) = viewport_like(&mut s, index, new, at)?;
         let theirs: Vec<SheetAnnotation> = if detailing {
             crate::sheet_copies::annotations_of_views(&s, &[index])
                 .iter()
@@ -287,12 +286,7 @@ impl Editor {
         copied: &Copied,
     ) -> Option<usize> {
         let mut s = self.doc.sheet(sheet)?.clone();
-        let from = s.viewports.get(index)?.clone();
-        let mut port = Viewport::new(new, at);
-        port.title = from.title;
-        port.border = from.border;
-        s.viewports.push(port);
-        let placed = s.viewports.len() - 1;
+        let (from, placed) = viewport_like(&mut s, index, new, at)?;
         // What is tied to the original viewport, and to it alone.
         let tied: Vec<SheetAnnotation> = from
             .id
@@ -378,6 +372,22 @@ impl Editor {
         }
         Some(placed)
     }
+}
+
+/// Add to sheet `s` a viewport of view `new` at `at`, looking (title, border) as its
+/// viewport `index` does. Returns that viewport as it was, and the new one's index.
+fn viewport_like(
+    s: &mut drift_core::Sheet,
+    index: usize,
+    new: ViewId,
+    at: DVec2,
+) -> Option<(Viewport, usize)> {
+    let from = s.viewports.get(index)?.clone();
+    let mut port = Viewport::new(new, at);
+    port.title = from.title;
+    port.border = from.border;
+    s.viewports.push(port);
+    Some((from, s.viewports.len() - 1))
 }
 
 #[cfg(test)]

@@ -696,34 +696,4 @@ impl DriftApp {
             }
         }
     }
-
-    /// The Inspector with several annotations picked.
-    pub(crate) fn sheet_annotations_inspector(&mut self, ui: &mut egui::Ui, n: usize, on: &str) {
-        crate::app::panels::title(
-            ui,
-            None,
-            &format!("{n} sheet annotations"),
-            &format!("On {on}"),
-        );
-        ui.label(
-            egui::RichText::new(
-                "Drag one to move them all. Shift-click one to leave it out, or a view to \
-                 move it with them.",
-            )
-            .small()
-            .weak(),
-        );
-        if let Some(command) = self.sheet_align_rows(ui) {
-            let ctx = ui.ctx().clone();
-            self.run_command(&ctx, command);
-        }
-        ui.add_space(16.0);
-        if theme::danger_button(ui, "Delete")
-            .on_hover_text("Delete them from this sheet (Delete)")
-            .clicked()
-        {
-            self.delete_picked_on_sheet();
-        }
-        ui.add_space(10.0);
-    }
 }

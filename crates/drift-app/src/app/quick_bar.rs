@@ -6,7 +6,8 @@
 //! idle; at the foot of the canvas when what is picked is out of view. Each relation is a
 //! button showing the symbol the canvas shows once it is applied; each dimension is a chip.
 //! They do what the Inspector's chips do. With a line picked last, "Once" puts the other picks
-//! flush with it or parallel, leaving no relation. The bar gives way to the drawing: it is gone while
+//! flush with it or parallel, leaving no relation. With three or more objects picked,
+//! "Distribute" spaces them evenly (with nothing else to offer, it is all the bar has). The bar gives way to the drawing: it is gone while
 //! the pointer is down on the canvas, and it is never over what is picked.
 
 use crate::annotations;
@@ -64,8 +65,16 @@ impl Item {
 pub(crate) struct QuickBar {
     pub(crate) rect: egui::Rect,
     items: Vec<Item>,
+    last: Last,
+}
+
+/// What the bar ends with, which leaves no relation.
+#[derive(Clone, Copy)]
+struct Last {
     /// Lining up once is offered.
     once: bool,
+    /// Spacing evenly is offered.
+    distribute: bool,
 }
 
 /// What shows on the bar and what goes under "More".
@@ -91,6 +100,8 @@ enum Step<'a> {
     Once {
         parallel: bool,
     },
+    /// Spacing evenly, in a menu.
+    Distribute,
 }
 
 fn once_label(parallel: bool) -> &'static str {
@@ -98,10 +109,13 @@ fn once_label(parallel: bool) -> &'static str {
 }
 
 /// The bar's row: the caption, the relations' tiles, a hairline, the dimensions' chips, and
-/// "More" for what found no room, then lining up `once`. The one description of the row: it is measured from this
-/// before the bar is placed, and drawn from this.
-fn steps(shown: &[Item], more: bool, once: bool) -> Vec<Step<'_>> {
-    let mut row = vec![Step::Caption, Step::Gap(CAPTION_GAP)];
+/// "More" for what found no room, then the `last`. The one description of the row: it is
+/// measured from this before the bar is placed, and drawn from this.
+fn steps(shown: &[Item], more: bool, last: Last) -> Vec<Step<'_>> {
+    let mut row = Vec::new();
+    if !shown.is_empty() {
+        row.extend([Step::Caption, Step::Gap(CAPTION_GAP)]);
+    }
     // (Whether the one before was a dimension.)
     let mut before: Option<bool> = None;
     for item in shown {
@@ -122,7 +136,7 @@ fn steps(shown: &[Item], more: bool, once: bool) -> Vec<Step<'_>> {
         row.push(Step::Gap(CHIP_GAP));
         row.push(Step::More);
     }
-    if once {
+    if last.once {
         row.extend([
             Step::Divider,
             Step::OnceCaption,
@@ -131,6 +145,12 @@ fn steps(shown: &[Item], more: bool, once: bool) -> Vec<Step<'_>> {
             Step::Gap(CHIP_GAP),
             Step::Once { parallel: true },
         ]);
+    }
+    if last.distribute {
+        if !row.is_empty() {
+            row.push(Step::Divider);
+        }
+        row.push(Step::Distribute);
     }
     row
 }
@@ -163,12 +183,13 @@ fn step_width(painter: &egui::Painter, step: &Step<'_>) -> f32 {
         Step::More => text_width(painter, "More", chip_font()) + 30.0,
         Step::OnceCaption => text_width(painter, "Once", caption_font()),
         Step::Once { parallel } => text_width(painter, once_label(*parallel), chip_font()) + 18.0,
+        Step::Distribute => text_width(painter, "Distribute", chip_font()) + 30.0,
     }
 }
 
 /// How wide the bar is with these on it.
-fn bar_width(painter: &egui::Painter, shown: &[Item], more: bool, once: bool) -> f32 {
-    let row: f32 = steps(shown, more, once)
+fn bar_width(painter: &egui::Painter, shown: &[Item], more: bool, last: Last) -> f32 {
+    let row: f32 = steps(shown, more, last)
         .iter()
         .map(|step| step_width(painter, step))
         .sum();
@@ -304,7 +325,7 @@ impl DriftApp {
     }
 
     /// The quick-constrain bar, if it shows this frame: the Select tool idle on the model,
-    /// something picked that relations or dimensions fit, and nothing else going on (the
+    /// something picked that relations, dimensions or Distribute fit, and nothing else going on (the
     /// start panel included). `canvas` is the canvas's own response: while the pointer is
     /// down on the canvas (a click, a drag, a pan) the bar is out of the way. Where it goes
     /// is worked out here, from what it holds and where the picks show: nothing of the
@@ -325,23 +346,42 @@ impl DriftApp {
             || self.drawing.view.sheet_preview
             || map.rect.width() < MIN_CANVAS
             || map.rect.height() < 4.0 * (HEIGHT + MARGIN)
-            || (ed.selection.is_empty() && ed.selected_midpoints.is_empty())
+            || (ed.selection.is_empty()
+                && ed.selected_midpoints.is_empty()
+                && ed.selected_instances.is_empty()
+                && ed.selected_texts.is_empty())
             || canvas.is_pointer_button_down_on()
             || canvas.dragged()
             || self.canvas_occupied()
         {
             return None;
         }
-        let items = self.quick_bar_items();
-        if items.is_empty() {
+        // (Only once the bar could show: finding it out goes through every pick, and a move
+        // changes the drawing on every frame.)
+        let distribute = self.can_distribute();
+        let items = if self.drawing.editor.selection.is_empty()
+            && self.drawing.editor.selected_midpoints.is_empty()
+        {
+            Vec::new()
+        } else {
+            self.quick_bar_items()
+        };
+        if items.is_empty() && !distribute {
             return None;
         }
         let (shown, more) = split(&items);
-        let width = |once| bar_width(painter, shown, !more.is_empty(), once);
-        // (Left off where the canvas is too narrow for it: the canvas menu has it too.)
-        let once = self.drawing.pick_memo.aligns(&self.drawing.editor)
-            && width(true) <= map.rect.width() - 2.0 * MARGIN;
-        let size = egui::vec2(width(once), HEIGHT);
+        let width = |last| bar_width(painter, shown, !more.is_empty(), last);
+        let fits = |last| width(last) <= map.rect.width() - 2.0 * MARGIN;
+        // (Each left off where the canvas is too narrow for it: the canvas menu has them too.)
+        let mut last = Last {
+            once: !items.is_empty() && self.drawing.pick_memo.aligns(&self.drawing.editor),
+            distribute,
+        };
+        if !items.is_empty() {
+            last.distribute = distribute && fits(last);
+            last.once = last.once && fits(last);
+        }
+        let size = egui::vec2(width(last), HEIGHT);
         let ed = &self.drawing.editor;
         let picks: Vec<egui::Rect> = ed
             .selection
@@ -351,16 +391,26 @@ impl DriftApp {
             .take(2000)
             .filter_map(|id| ed.doc.shape(*id))
             .map(|shape| shape.bounds())
+            .chain(
+                ed.selected_instances
+                    .iter()
+                    .map(|id| ed.instance_bounds(*id)),
+            )
+            .chain(
+                ed.selected_texts
+                    .iter()
+                    .filter_map(|id| Some(ed.text_outline(*id)?.bounds)),
+            )
             .filter(|b| !b.is_empty())
             .map(|b| egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max)))
             .collect();
         let rect = place(map.rect, size, &picks, keep_clear, &self.floating_windows());
-        Some(QuickBar { rect, items, once })
+        Some(QuickBar { rect, items, last })
     }
 
     /// Draw the quick-constrain bar on the canvas, and do what is clicked on it.
     pub(crate) fn quick_bar(&mut self, ctx: &egui::Context, canvas: egui::Rect, bar: QuickBar) {
-        let QuickBar { rect, items, once } = bar;
+        let QuickBar { rect, items, last } = bar;
         let dark = ctx.theme() == egui::Theme::Dark;
         let n = theme::neutrals(dark);
         let (shown, more) = split(&items);
@@ -391,7 +441,7 @@ impl DriftApp {
                         ui.horizontal(|ui| {
                             ui.set_height(ROW);
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for step in steps(shown, !more.is_empty(), once) {
+                            for step in steps(shown, !more.is_empty(), last) {
                                 let width = step_width(ui.painter(), &step);
                                 let (item, response) = match step {
                                     Step::Gap(_) => {
@@ -410,6 +460,10 @@ impl DriftApp {
                                         if once_button(ui, parallel, width).clicked() {
                                             line_up = Some(parallel);
                                         }
+                                        continue;
+                                    }
+                                    Step::Distribute => {
+                                        self.distribute_menu(ui, width);
                                         continue;
                                     }
                                     Step::Divider => {
@@ -590,16 +644,14 @@ fn chip(ui: &mut egui::Ui, text: &str, name: &str, width: f32) -> egui::Response
     response
 }
 
-/// What didn't fit on the bar, in a menu. Returns the one chosen.
-fn more_menu(ui: &mut egui::Ui, items: &[Item], width: f32) -> Option<Item> {
+/// A button on the bar that opens a menu: `text` and a chevron, called `name`.
+pub(super) fn menu_chip(ui: &mut egui::Ui, text: &str, name: &str, width: f32) -> egui::Response {
     let n = theme::neutrals(ui.visuals().dark_mode);
     let galley = ui
         .painter()
-        .layout_no_wrap("More".to_owned(), chip_font(), n.text);
+        .layout_no_wrap(text.to_owned(), chip_font(), n.text);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CHIP), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "More constraints")
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     if let Some(fill) = button_fill(ui, &response) {
         ui.painter().rect_filled(rect, theme::radius::CONTROL, fill);
     }
@@ -615,6 +667,13 @@ fn more_menu(ui: &mut egui::Ui, items: &[Item], width: f32) -> Option<Item> {
         true,
         n.secondary,
     );
+    response
+}
+
+/// What didn't fit on the bar, in a menu. Returns the one chosen.
+fn more_menu(ui: &mut egui::Ui, items: &[Item], width: f32) -> Option<Item> {
+    let n = theme::neutrals(ui.visuals().dark_mode);
+    let response = menu_chip(ui, "More", "More constraints", width);
     let mut chosen = None;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(170.0);

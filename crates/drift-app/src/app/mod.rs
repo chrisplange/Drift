@@ -57,6 +57,7 @@ pub(crate) mod sheet_editor;
 pub(crate) mod sheet_fields;
 pub(crate) mod sheet_leaders;
 pub(crate) mod sheet_select;
+pub(crate) mod sheet_setup;
 pub(crate) mod sheets_ui;
 pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;

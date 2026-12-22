@@ -252,7 +252,25 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
 /// The Block tool: a copy of `block` at `at`, turned, mirrored and scaled.
 fn place(s: &mut Session, a: &Value) -> Res {
     let doc = &s.editor.doc;
-    let block = args::block(doc, a.get("block").ok_or("`block` is required")?)?;
+    // A block of the drawing, or a piece of the built-in library.
+    let entry = match args::opt_str(a, "library")? {
+        Some(_) if a.get("block").is_some() => {
+            return Err("give `block` or `library`, not both".into());
+        }
+        Some(name) => {
+            let e = super::library::find(name, doc.units().length.is_metric())?;
+            super::library::is_the_librarys(doc, e)?;
+            Some(e)
+        }
+        None => None,
+    };
+    let block = match &entry {
+        Some(_) => None,
+        None => Some(args::block(
+            doc,
+            a.get("block").ok_or("`block` or `library` is required")?,
+        )?),
+    };
     let at = args::vec2_at(a, "at")?;
     let angle = args::opt_f64(a, "angle")?.unwrap_or(0.0);
     let mirror = args::opt_bool(a, "mirror")?.unwrap_or(false);
@@ -263,7 +281,13 @@ fn place(s: &mut Session, a: &Value) -> Res {
     let layer = args::opt_layer(doc, a, "layer")?;
     let before: BTreeSet<InstanceId> = doc.instances().map(|(id, _)| id).collect();
     let ed = &mut s.editor;
-    ed.place_instance(block, at, angle, mirror);
+    match (block, entry) {
+        (Some(block), _) => ed.place_instance(block, at, angle, mirror),
+        (None, Some(entry)) => {
+            ed.place_library(entry, at, angle, mirror);
+        }
+        (None, None) => {}
+    }
     let Some(copy) = ed
         .doc
         .instances()
@@ -295,7 +319,21 @@ fn place(s: &mut Session, a: &Value) -> Res {
     if a.get("values").is_some() {
         give_values(ed, [copy].into(), a)?;
     }
-    Ok(json!({ "copy": describe_copy(ed, copy) }))
+    let mut v = json!({ "copy": describe_copy(ed, copy) });
+    if let Some(e) = entry {
+        v["library"] = json!(e.name);
+    }
+    let clashes: Vec<Value> = super::layout::clashes(ed, &[copy])
+        .into_iter()
+        .map(|(id, with)| {
+            let text = with.text(|i| i.to_string(), |o| o.to_string());
+            json!(format!("{id} {text}"))
+        })
+        .collect();
+    if !clashes.is_empty() {
+        v["warnings"] = json!(clashes);
+    }
+    Ok(v)
 }
 
 /// The copies `a.copies` names (of one block, none on a locked layer).

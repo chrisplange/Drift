@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// The entities a keeping try is solved over, and the points of the rest of the drawing
+/// (see `Editor::try_scope`).
+type TryScope = (
+    std::rc::Rc<HashSet<EntityId>>,
+    std::rc::Rc<Vec<(EntityId, DVec2)>>,
+);
+
+#[cfg(test)]
+thread_local! {
+    /// Take every keeping try twice, over the whole drawing and as it is taken, and compare
+    /// (see `Editor::keep_in_place`): set by a test, or for a whole run with
+    /// `DRIFT_CHECK_TRIES`.
+    pub(crate) static CHECK_TRIES: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var_os("DRIFT_CHECK_TRIES").is_some());
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many keeping tries were solved over their part alone (`Editor::try_scope`).
+    pub(crate) static TRIES_OVER_A_PART: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn check_tries() -> bool {
+    CHECK_TRIES.with(|c| c.get())
+}
+
 /// How far a typed radius may move any point of the sketch, as a multiple of the radius's
 /// change, and still keep its round's centre where it is ([`Editor::went_past_the_change`]).
 /// Kept, what is tangent to the round moves by the change itself, and a corner between two
@@ -457,10 +484,7 @@ impl Editor {
         // measured from where the geometry already is. Its analysis is what the checks below
         // read (the keeping solve's own, with the active element pinned as it landed, would
         // count too little left free). If it ever did take a step, its result is today's
-        // solve from a met state, and stands. (A point merged with two or more others, by
-        // Coincident or level or plumb points, can end one unit of rounding off: this solve
-        // and the commit's rebuild it from the mean of its members, as every commit does
-        // today.)
+        // solve from a met state, and stands.
         let report = self.solve_new_constraints(ids, named.clone(), None, shapes);
         self.relation_kept = Some((kept, report.iterations));
         if self.new_conflicts(&report) {
@@ -491,12 +515,59 @@ impl Editor {
         saved: &Geometry,
         shapes: Shapes,
     ) -> bool {
+        #[cfg(test)]
+        if check_tries() {
+            // The try over the whole drawing, then (from the same geometry) the try as it
+            // is taken: the same verdict and the same geometry, to the bit.
+            let from = self.points_and_circles();
+            let whole =
+                self.keep_in_place_in(ids, named, keep, degenerate_before, saved, shapes, true);
+            let whole_left = self.points_and_circles();
+            self.restore_geometry(&from);
+            let taken =
+                self.keep_in_place_in(ids, named, keep, degenerate_before, saved, shapes, false);
+            let left = self.points_and_circles();
+            let bits = |g: &Geometry| {
+                let points: Vec<_> = g
+                    .points
+                    .iter()
+                    .map(|(id, p)| (*id, p.x.to_bits(), p.y.to_bits()))
+                    .collect();
+                let circles: Vec<_> = g.circles.iter().map(|(id, r)| (*id, r.to_bits())).collect();
+                (points, circles)
+            };
+            assert_eq!(
+                whole, taken,
+                "the keeping try's verdict, whole drawing and its part"
+            );
+            assert!(
+                bits(&whole_left) == bits(&left),
+                "the keeping try's geometry, whole drawing and its part"
+            );
+            return taken;
+        }
+        self.keep_in_place_in(ids, named, keep, degenerate_before, saved, shapes, false)
+    }
+
+    /// [`keep_in_place`](Self::keep_in_place); `whole`: solved over the whole drawing, as
+    /// every try was before #351 (see [`try_scope`](Self::try_scope)).
+    #[allow(clippy::too_many_arguments)]
+    fn keep_in_place_in(
+        &mut self,
+        ids: &[ConstraintId],
+        named: &HashSet<EntityId>,
+        keep: EntityId,
+        degenerate_before: &[EntityId],
+        saved: &Geometry,
+        shapes: Shapes,
+        whole: bool,
+    ) -> bool {
         let held = self.doc.defining_points([keep]);
         let at = |doc: &Document| -> Vec<Option<DVec2>> {
             held.iter().map(|p| doc.point(*p).ok()).collect()
         };
         let start = at(&self.doc);
-        let report = self.solve_new_constraints(ids, named.clone(), Some(keep), shapes);
+        let report = self.solve_new_constraints_in(ids, named.clone(), Some(keep), shapes, whole);
         // Kept only where it landed exactly (`==`, no tolerance): the solver's landing goes
         // on only from groups already exactly on their targets, solves again with them
         // pinned (written back as they were), and puts the weighted values back where that
@@ -504,10 +575,12 @@ impl Editor {
         // land at all. A tolerance would let a near miss through: the weighted result, which
         // can push the rest of the sketch aside to spare the active element. (A point of it
         // that is fully defined isn't among the targets, and doesn't move either.)
+        // (Whether it stayed comes before what reads the whole drawing: a try that moved
+        // it is over.)
         let landed = !self.new_conflicts(&report)
             && !self.unfinished(&report)
-            && !self.new_degeneracy(degenerate_before)
             && at(&self.doc) == start
+            && !self.new_degeneracy(degenerate_before)
             && !self.went_past_the_change(ids, saved);
         if !landed {
             self.restore_geometry(saved);
@@ -696,6 +769,28 @@ impl Editor {
         keep: Option<EntityId>,
         shapes: Shapes,
     ) -> SolveReport {
+        self.solve_new_constraints_in(ids, named, keep, shapes, false)
+    }
+
+    /// [`solve_new_constraints`](Self::solve_new_constraints); `whole`: a try with `keep`
+    /// solved over the whole drawing too, not over its part alone
+    /// ([`try_scope`](Self::try_scope)).
+    fn solve_new_constraints_in(
+        &mut self,
+        ids: &[ConstraintId],
+        named: HashSet<EntityId>,
+        keep: Option<EntityId>,
+        shapes: Shapes,
+        whole: bool,
+    ) -> SolveReport {
+        // (Before `keep` leaves `named`: the try's part holds all the relations name.)
+        let scope = keep
+            .filter(|_| !whole)
+            .and_then(|k| self.try_scope(k, &named));
+        #[cfg(test)]
+        if scope.is_some() {
+            TRIES_OVER_A_PART.with(|n| n.set(n.get() + 1));
+        }
         // The geometry the new constraints name takes up the change, by moving and turning:
         // it keeps its size where it can (#350). The rest of the sketch moves only where it
         // has to, and keeps its lines' lengths and directions and its arcs' radii where it
@@ -756,9 +851,55 @@ impl Editor {
                 directions: kept.directions,
                 radii: kept.radii,
                 lowering,
+                scope: scope.as_ref().map(|(scope, _)| scope.clone()),
+                rest: scope.map(|(_, rest)| rest),
                 ..Default::default()
             },
         )
+    }
+
+    /// The part of the drawing a try that keeps `keep` in place is solved over (see
+    /// [`solve_new_constraints`](Self::solve_new_constraints)), with the points of the rest
+    /// of the drawing: all the driving relations reach
+    /// ([`related_reach`](Self::related_reach), which every relation's solve finds anyway).
+    /// The solver splits a drawing into the parts its relations join and solves each on its
+    /// own, so the try's result is the same solved over that reach alone, with its steps
+    /// bounded by the whole drawing's size ([`SolveOptions::rest`]). But building the whole
+    /// drawing's system, measuring it and writing it back took a quarter of a second on a
+    /// drawing of 67,000 curves, for a try that then failed and was solved again without
+    /// `keep` (#351).
+    ///
+    /// None, and the try is solved over the whole drawing as it always was, where the rest
+    /// may not be at rest (the drawing's analysis found something unmet: a part that fails
+    /// elsewhere fails the try too, and one that moves changes the drawing's size as the
+    /// try's steps are bounded by it), and in a drawing with walls or offsets (their
+    /// geometry is generated: no system holds it, and relations on walls' faces are lowered).
+    ///
+    /// The rest is what no driving relation names, so all of it a solve could move is a
+    /// loose arc or ellipse off its own shape. The analysis is the one the edit began with,
+    /// and it gives a row four times the room a solve does: such a curve between the two, or
+    /// one the same edit broke before this, is left to the solve that follows every try (over
+    /// the whole drawing, with no `keep`), where the whole drawing's try would have moved it
+    /// or failed on it first.
+    fn try_scope(&self, keep: EntityId, named: &HashSet<EntityId>) -> Option<TryScope> {
+        if !self.doc.generated_entities().is_empty() || !self.analysis().converged {
+            return None;
+        }
+        let reach = self.related_reach();
+        if !reach.contains(&keep) || !named.iter().all(|e| reach.contains(e)) {
+            return None;
+        }
+        let mut rest: Vec<(EntityId, DVec2)> = self
+            .doc
+            .iter()
+            .filter(|(id, _)| !reach.contains(id))
+            .filter_map(|(id, e)| match e.kind {
+                EntityKind::Point(p) => Some((id, p)),
+                _ => None,
+            })
+            .collect();
+        rest.sort_unstable_by_key(|&(id, _)| id);
+        Some((reach, std::rc::Rc::new(rest)))
     }
 
     /// The active element `keep` as new constraints `ids` keep it: only when they name it and

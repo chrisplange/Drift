@@ -183,6 +183,13 @@ pub struct SolveOptions {
     /// would make a part metres across) is never held looser than the part as the frame began.
     /// A component's own finer bar stands. `None`: each component's own.
     pub bar_cap: Option<f64>,
+    /// With a [`scope`](Self::scope): the drawing's points outside it, in id order, where
+    /// they are (those a system of the whole drawing would hold: none generated, as an
+    /// offset's are). The solve then bounds its steps by the size of the whole drawing, to
+    /// the bit as a solve of the whole drawing does while the rest of it is at rest, and
+    /// still builds and writes only the scope: an edit's try on a part of a big drawing then costs
+    /// what the part costs (#351). `None`: the size of what is built, as a drag has it.
+    pub rest: Option<std::rc::Rc<Vec<(EntityId, DVec2)>>>,
 }
 
 /// How completely an entity's position is determined by constraints.
@@ -3124,7 +3131,11 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// crosses the centre, where a crushed circle refuses it: the drag stopped for a stretch
 /// past the centre, decided by the cut, not by the geometry. Other solves count points only,
 /// as they always have.
-fn drawing_across(sys: &System, values: &[f64], circles: bool) -> f64 {
+fn drawing_across(sys: &System, values: &[f64], circles: bool, rest: &[(EntityId, DVec2)]) -> f64 {
+    debug_assert!(
+        rest.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "the rest's points come in id order, each once"
+    );
     let mut points: BTreeMap<EntityId, [Option<f64>; 2]> = BTreeMap::new();
     for (i, p) in sys.params.iter().enumerate() {
         match *p {
@@ -3133,15 +3144,31 @@ fn drawing_across(sys: &System, values: &[f64], circles: bool) -> f64 {
             _ => {}
         }
     }
-    let points: Vec<DVec2> = points
-        .into_values()
-        .filter_map(|[x, y]| Some(DVec2::new(x?, y?)))
+    let points: Vec<(EntityId, DVec2)> = points
+        .into_iter()
+        .filter_map(|(id, [x, y])| Some((id, DVec2::new(x?, y?))))
         .collect();
-    let middle = points.iter().sum::<DVec2>() / points.len().max(1) as f64;
-    let mut size = points
-        .iter()
-        .map(|p| p.distance(middle))
-        .fold(0.0, f64::max);
+    // The system's points and `rest` together, in id order: summed in the order a system of
+    // the whole drawing has them in, so the two agree to the bit. (A point in both is the
+    // system's.)
+    let all = || {
+        let (mut own, mut other) = (points.iter().peekable(), rest.iter().peekable());
+        std::iter::from_fn(move || {
+            while let (Some((a, _)), Some((b, _))) = (own.peek(), other.peek())
+                && a == b
+            {
+                other.next();
+            }
+            match (own.peek(), other.peek()) {
+                (Some((a, _)), Some((b, _))) if b < a => other.next(),
+                (Some(_), _) => own.next(),
+                (None, _) => other.next(),
+            }
+            .map(|&(_, p)| p)
+        })
+    };
+    let middle = all().sum::<DVec2>() / all().count().max(1) as f64;
+    let mut size = all().map(|p| p.distance(middle)).fold(0.0, f64::max);
     if circles {
         let value = |p: &Param| sys.param_index.get(p).map(|&i| values[sys.group_of[i]]);
         for (id, shape) in &sys.entities {
@@ -3217,7 +3244,12 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
     // Drag components whose rows hold but that left a kept radius off that their free
     // geometry could change (see `newton`).
     let mut unkept = 0;
-    let across = drawing_across(sys, &values, !options.dragged.is_empty());
+    let across = drawing_across(
+        sys,
+        &values,
+        !options.dragged.is_empty(),
+        options.rest.as_deref().map_or(&[], Vec::as_slice),
+    );
     let mut grad = Vec::new();
     // (An analysis, which solves nothing, leaves its rows room: see `ANALYSIS_MARGIN`.)
     let margin = if iterate { 1.0 } else { ANALYSIS_MARGIN };

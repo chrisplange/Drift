@@ -432,6 +432,7 @@ impl DriftApp {
                     self.drawing.editor.out.notice = Some(why);
                 }
             }
+            Command::Combine(op) => self.combine_picked(op),
             Command::JoinCorners => {
                 if let Some(f) = self.drawing.editor.joinable_fill()
                     && let Err(why) = self.drawing.editor.join_corners(f)

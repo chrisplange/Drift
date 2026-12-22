@@ -844,7 +844,7 @@ fn same_curves(curves: &[Shape]) -> Vec<usize> {
 
 /// Whether two lines lie along each other: the shorter's ends within `snap` of the longer's
 /// line (#296).
-fn lines_along(a: &Shape, b: &Shape, snap: f64) -> bool {
+pub(crate) fn lines_along(a: &Shape, b: &Shape, snap: f64) -> bool {
     let (&Shape::Line { a: p, b: q }, &Shape::Line { a: r, b: s }) = (a, b) else {
         return false;
     };

@@ -6,7 +6,7 @@ room bed1 3.6 m x 3.6 m above living walls T
 room bath 1.65 m x 3.6 m right of bed1 walls T
 room bed2 3.6 m x 3.6 m right of bath walls T
 door front 1000 mm in living.south offset 600 mm from living.sw
-door back 900 mm in kitchen.east offset 500 mm from kitchen.se
+door back 900 mm in kitchen.east offset 900 mm from kitchen.se
 opening pass 1800 mm in living.east centred
 door d1 800 mm in bed1.south offset 300 mm from bed1.se
 door d2 700 mm in bath.west offset 200 mm from bath.nw
@@ -18,7 +18,29 @@ window w4 1500 mm in bed1.north centred
 window w5 600 mm in bath.north centred
 window w6 1500 mm in bed2.north centred
 label living "LIVING" height 200 mm
-label kitchen "KITCHEN" height 200 mm
-label bed1 "BED 1" height 200 mm
-label bath "BATH" height 200 mm
-label bed2 "BED 2" height 200 mm
+text "KITCHEN" at 8.45 m,3.1 m height 200 mm align centre
+text "BED 1" at 2.8 m,6.7 m height 200 mm align centre
+text "BATH" at 4.2 m,6.95 m height 200 mm align centre
+text "BED 2" at 6.3 m,6.7 m height 200 mm align centre
+
+# Furnished from the library: `against` turns each piece to face the room.
+place bed_1 "Bed 160 x 200 cm" against bed1.west centred
+place night1 "Nightstand" left of bed_1
+place night2 "Nightstand" right of bed_1
+place dress1 "Dresser 120" against bed1.north offset 500 mm from bed1.ne
+place bed_2 "Bed 160 x 200 cm" against bed2.east centred
+place night3 "Nightstand" left of bed_2
+place night4 "Nightstand" right of bed_2
+place tub "Tub 60 x 30" against bath.south centred
+place wc "Toilet" against bath.east offset 1200 mm from bath.se
+place vanity "Vanity 24" against bath.east offset 1850 mm from bath.se
+place sofa1 "Sofa 210" against living.west centred
+place coffee "Coffee table" at 1.7 m,2.4 m angle 90
+place sink "Sink base 36" against kitchen.south centred
+place dw "Dishwasher" right of sink
+place base1 "Base cabinet 24" left of sink
+place stove "Range 30" against kitchen.north offset 1690 mm from kitchen.nw
+place base2 "Base cabinet 18" left of stove
+place base3 "Base cabinet 15" right of stove
+place fridge "Refrigerator 30" right of base3
+place dine "Dining table 4 seats 48 x 30" at 7.1 m,2.5 m

@@ -8,6 +8,7 @@ pub(crate) mod block_files_ui;
 pub(crate) mod block_folders;
 pub(crate) mod blocks_ui;
 pub(crate) mod checker_ui;
+pub(crate) mod combine_ui;
 mod context_ui;
 pub(crate) mod crosshair;
 pub(crate) mod detail_ui;

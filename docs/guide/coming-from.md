@@ -40,6 +40,7 @@ What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, door
 | MOVE, ROTATE with base point | G and R with the selection, B to pick the base point or pivot; type values. Or drag the selection and type a distance: it moves that far towards the pointer. |
 | COPY | Shift+D, or Ctrl+C / Ctrl+V. |
 | PEDIT join / OVERKILL | **Inspect → Check sketch…** joins gaps; the status bar finds overlapping curves. |
+| REGION with UNION / SUBTRACT / INTERSECT | Pick the closed shapes, then **Modify → Combine** or the quick bar (UNION, SUBTRACT and INTERSECT in the command palette). No region is made: the result is plain curves. |
 | DWG | **File → Import…** reads DWG (the AutoCAD 2000 to 2018 formats) as DXF is read; **File → Open…** opens one as a new drawing. **File → Export → DWG / DXF…** writes DWG or DXF for AutoCAD 2018 and later (or DXF R12). |
 
 What's different: geometry in Drift can carry constraints. With **Auto relations** on, a
@@ -78,6 +79,7 @@ moving and rotating (G, R, X / Y, B), and Revit-style temporary dimensions.
 | Direct selection of anchors and handles | Handles show on picked or hovered curves; drag anchors and handles directly. |
 | Stroke weight and colour | The top bar's **Stroke** colour, weight and line type; **Fill** colour. A filled shape is one object in the **Inspector**, with a **Stroke** (or none) and a **Fill**. |
 | Arrange (bring to front, send backward) | **Object → Arrange**: Ctrl+] and Ctrl+[ move a fill or shape one step, with Shift all the way. |
+| Pathfinder (Illustrator), or Add, Subtract, Intersect and Divide (Affinity) | Pick the closed shapes, then **Modify → Combine** or the quick bar: **Add**, **Subtract** (the others cut out of the bottom one), **Intersect** and **Divide**. |
 | Artboards | Sheets, at real paper sizes and true scale. |
 | Align and distribute | **Align** (Shift+A) puts edges flush or parallel, and **Object → Distribute** spaces three or more objects evenly, by centers, by equal gaps or by a set gap. Relations (horizontal, vertical, symmetric, equal) keep things aligned as you edit. |
 | Transform box | Corner and side handles scale and stretch; just outside a corner turns. Shift keeps the shape, Ctrl scales about the middle. |

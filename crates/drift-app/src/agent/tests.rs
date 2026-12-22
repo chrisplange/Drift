@@ -2355,3 +2355,60 @@ fn walls_and_openings_by_their_tools() {
         assert_eq!(s.editor.doc, before, "{tool} changed something");
     }
 }
+
+/// The library is listed by search, in the drawing's sizes, and placed by its names.
+#[test]
+fn the_library_is_listed_and_placed_from() {
+    let mut s = Session::new();
+    let all = ok(&mut s, "library", json!({}));
+    let names = |v: &Value| -> Vec<String> {
+        let families = v["families"].as_array().unwrap().iter();
+        families
+            .flat_map(|f| f["sizes"].as_array().unwrap().clone())
+            .map(|z| z["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let everything = names(&all);
+    assert!(everything.len() > 100, "{}", everything.len());
+    assert!(
+        !everything
+            .iter()
+            .any(|n| n.starts_with("Door") || n.starts_with("Window"))
+    );
+    assert!(everything.contains(&"Bed – 160 × 200 cm".to_owned()));
+    assert!(!everything.contains(&"Bed – Queen".to_owned()), "a US size");
+    let bath = ok(&mut s, "library", json!({ "search": "bath" }));
+    let wc = &bath["families"][0];
+    assert_eq!(
+        (&wc["family"], &wc["stands"]),
+        (&json!("Toilet"), &json!("against a wall"))
+    );
+    let none = ok(&mut s, "library", json!({ "search": "spaceship" }));
+    assert!(none["note"].is_string());
+    assert_eq!(s.editor.history.undo_depth(), 0, "looking changes nothing");
+
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "library": "Toilet", "at": [0, 0] }),
+    );
+    assert_eq!(v["library"], "Toilet – Elongated");
+    assert!(v.get("warnings").is_none(), "{v}");
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "library": "Vanity 24", "at": [100, 0] }),
+    );
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("overlaps i"),
+        "{v}"
+    );
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "library": "sink", "at": [0, 0] }),
+    );
+    assert!(e.contains("several things"), "{e}");
+    let e = err(&mut s, "blocks", json!({ "op": "place", "at": [0, 0] }));
+    assert!(e.contains("`library`"), "{e}");
+}

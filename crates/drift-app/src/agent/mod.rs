@@ -21,6 +21,8 @@ mod edit;
 mod files;
 mod geometry;
 mod inspect;
+mod layout;
+mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
 pub(crate) mod raster;
@@ -267,6 +269,7 @@ impl Session {
             "undo" => self.undo_redo(a, true),
             "redo" => self.undo_redo(a, false),
             // Looking.
+            "library" => library::list(self, a),
             "list_entities" => inspect::list_entities(self, a),
             "list_constraints" => inspect::list_constraints(self, a),
             "measure" => inspect::measure(self, a),

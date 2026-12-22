@@ -457,6 +457,9 @@ impl DriftApp {
                      doesn't move it"
                 } else if driven {
                     "Added as a driven (reference) dimension: the sketch already holds this"
+                } else if opening {
+                    "Dimension added: it holds the opening, and typing into it moves or \
+                     resizes it"
                 } else {
                     "Dimension added"
                 };

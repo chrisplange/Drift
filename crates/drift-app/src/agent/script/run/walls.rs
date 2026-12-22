@@ -716,7 +716,7 @@ impl Runner<'_> {
     }
 
     /// The wall face a door is asked for in: a named one, or one by its id.
-    fn host_face(&mut self, host: &Path) -> R<usize> {
+    pub(super) fn host_face(&mut self, host: &Path) -> R<usize> {
         let not_a_wall =
             || format!("{host} has no wall behind it (give the room walls, or use a wall)");
         match self.resolve(host)? {
@@ -887,7 +887,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn crossing(
+    pub(super) fn crossing(
         &self,
         p: DVec2,
         u: DVec2,

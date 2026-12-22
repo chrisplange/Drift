@@ -190,9 +190,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             49 => 2,
             _ => 4,
         };
+        // (From 51.1 a dimension across the door's jambs, which holds its width: #777.)
+        let door_width = usize::from((version, addition) >= (51, 1));
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair,
+            CONSTRAINTS + fixes + sides + collar + on_chair + door_width,
             "{}",
             at("constraints")
         );
@@ -593,6 +595,22 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let jamb_depth = ((version, addition) >= (47, 1)).then_some(5.5 * 25.4);
             assert_eq!(door.jamb_depth, jamb_depth, "{}", at("jamb depth"));
             assert_eq!(door.jamb_width, None, "{}", at("jamb width"));
+            // (51.1) A driving dimension between the door's two jambs: its width.
+            let corners = door_jamb_corners(&doc);
+            let held: Vec<_> = doc
+                .constraints()
+                .filter(|(_, c)| c.entities().all(|e| corners.contains(&e)))
+                .collect();
+            assert_eq!(
+                held.len(),
+                door_width,
+                "{}",
+                at("the door's width dimension")
+            );
+            for (id, c) in held {
+                assert!(!doc.is_driven(id), "{}", at("driving"));
+                assert_eq!(c.value(), Some(door.width), "{}", at("the door's width"));
+            }
         }
         // Offsets (44.1): a rectangle offset outward with its distance shown, and a circle
         // offset inward; regenerating them changes nothing.
@@ -1598,6 +1616,35 @@ fn add_walls(doc: &mut Document, layer: drift_core::LayerId) {
     let curved = doc.walls().map(|(id, _)| id).max().unwrap();
     add_openings(doc, l, curved);
     drift_geom::walls::regenerate(doc);
+    // A dimension across the door's jambs (51.1): driving, it holds the door's width (#777).
+    let [a, b] = door_jamb_corners(doc)[..] else {
+        panic!("the door's jambs");
+    };
+    let value = doc.openings().next().unwrap().1.width;
+    let width = doc
+        .add_constraint(Constraint::Distance { a, b, value })
+        .unwrap();
+    doc.set_placement(width, DVec2::new(-8.0, 0.0)).unwrap();
+}
+
+/// The corners of the door's two jambs on its wall's left face: where its cut starts, then
+/// where it ends.
+fn door_jamb_corners(doc: &Document) -> Vec<EntityId> {
+    use drift_core::{CornerKey, Station};
+    let door = doc.openings().next().unwrap().0;
+    let mut found: Vec<(u8, EntityId)> = doc
+        .walls()
+        .flat_map(|(_, w)| w.made.points.iter())
+        .filter_map(|(k, e)| match k {
+            CornerKey::Own(end, ccw) => match end.at {
+                Station::Jamb(o, n) if o == door && (n == 1) == *ccw => Some((n, *e)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, e)| e).collect()
 }
 
 /// Openings (42.2): a door in the L's second segment, centred, with a leaf and a swing as its

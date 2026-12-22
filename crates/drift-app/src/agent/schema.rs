@@ -272,6 +272,15 @@ fn unsealed() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "library",
+            description: "What the built-in block library has to furnish a plan with: kitchen, bath, furniture, lighting, laundry and utility pieces, drawn to real sizes. Lists each family with its sizes (the drawing's, metric or US), and whether it stands against a wall or free. Place one with the script's `place queen \"Bed Queen\" against bed.north`, which turns it to face the room. Doors and windows aren't here: they are openings in walls.",
+            schema: object(
+                json!({ "search": { "type": "string", "description": "Words of a name or category, such as \"bath\" or \"sink base\" (default: everything)" } }),
+                &[],
+            ),
+            read_only: true,
+        },
+        ToolSpec {
             name: "list_entities",
             description: "List curves (and optionally points) with their ids, defining point ids, coordinates, lengths, radii, layers and the group they are in. When the drawing has block copies they are listed too, as `block_copies` (id, block, name, at, angle, scale, mirror, layer, bounds): they are not entities, so they follow `layer` and `within` but are left out when `ids` or a curve `kind` is given (`kind: block_copy` lists only them).",
             schema: object(
@@ -602,7 +611,7 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
             name: "blocks",
             description: "Blocks: a part drawn once and placed many times. ops: \
 make {ids, name?, base?}: the curves `ids` (with the fills they enclose) become a block, and one copy of it takes their place; `base` is the block's base point ([x, y], default the middle of the curves), the point a copy is placed by. Curves with relations or dimensions among them make a parametric block (`parametric`: true): it keeps them, with the variables their formulas use (`variables`), and those leave the drawing; its copies can then be drawn with other values. To make a size a value copies can change, give its dimension a variable first (set_variables, then add_dimensions with the variable's name as the value). Curves with nothing relating them make a plain block. Either way a copy is rigid on the drawing. Returns the block (b..) and its copy (i..). \
-place {block, at, angle?, mirror?, scale?, layer?}: put a copy of `block` (id or name) with its base point at `at`, turned `angle` degrees counter-clockwise, mirrored left to right (before turning), `scale` times its size (default 1); it goes on the current layer unless `layer` is given. `values` draws a parametric block's copy with values of its own, as set_values does. \
+place {block or library, at, angle?, mirror?, scale?, layer?}: put a copy of `block` (id or name), or of a piece of the built-in library (`library`: its name, see the `library` tool), with its base point at `at`, turned `angle` degrees counter-clockwise, mirrored left to right (before turning), `scale` times its size (default 1); it goes on the current layer unless `layer` is given. `values` draws a parametric block's copy with values of its own, as set_values does. \
 set_values {copies, values}: draw copies (i..) of one parametric block with their own values for its variables: `values` is {name: value}, a value a number (mm, or degrees for an angle) or text with units (\"900 mm\", \"3'6\\\"\"); variables left out keep what the copy has. Only those copies change; the block and its other copies don't. A value the block can't be drawn with (its relations can't hold, a curve collapses or the shape flips) is refused and nothing changes. \
 reset_values {copies}: the copies lose their own values and show their type (or, with none, the block as drawn) again. \
 A parametric block can have types: named sets of values (a bed's Twin, Queen, King). A copy is of a type, or of none (the block as drawn), and its own values are changes on top of that. save_type {copies, name}: the first copy's values become a new type of its block, which the copies are then of. set_type {copies, type}: the copies become of that type (its name; null for none), without values of their own. place takes `type` too. Changing the block as drawn doesn't change its types. \
@@ -618,12 +627,14 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
                     "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken. save_type: the new type's name. insert_file: the block to take from the file" },
                     "base": coord(),
                     "block": id("place, save_file: block id (\"b1\") or name"),
+                    "library": { "type": "string", "description": "place: a piece of the built-in library by name, in place of `block` (\"Bed Queen\", \"Sink Base 36\")" },
                     "at": coord(),
                     "angle": { "type": "number", "description": "place: degrees counter-clockwise (default 0)" },
                     "mirror": { "type": "boolean", "description": "place: mirrored left to right, before turning (default false)" },
                     "scale": { "type": "number", "description": "place: times the block's size (default 1)" },
                     "layer": layer,
                     "values": { "type": "object", "description": "place, set_values: a parametric block's variables and the values this copy is drawn with, like {\"Width\": \"900 mm\", \"Depth\": 450}", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
+                    "plain_lengths_mm": { "type": "number", "description": "place, set_values: what a plain number for a length in `values` is in millimetres (default 1; a script's calls give the drawing's unit)" },
                     "type": { "type": ["string", "null"], "description": "place, set_type, save_file: the name of a type of the block (null: none, the block as drawn)" },
                     "path": { "type": "string", "description": "save_file, insert_file: the file (.drift, .dwg or .dxf)" },
                     "overwrite": { "type": "boolean", "description": "save_file: replace a .dwg or .dxf file that is there without keeping it as .bak" },

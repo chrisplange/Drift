@@ -1,7 +1,9 @@
 //! The Sheets tab's layout: views nest under the sheet they are on, a view's right-click menu
 //! places, zooms to and deletes it, Add view sits with the Views, there is no Output section
 //! (Export and Print are in the File menu), a sheet's right-click menu exports or prints
-//! just that sheet, and a view under one sheet moves to another (its menu, or a drag).
+//! just that sheet, and a view under one sheet moves to another (its menu, or a drag). The
+//! Views list filters, picks several views to place together, duplicates a view, and a
+//! placement's view is swapped in the Inspector.
 
 use super::*;
 
@@ -616,4 +618,361 @@ fn add_view_from_the_model_stays_on_the_model() {
         "the canvas stays on the model"
     );
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
+}
+
+/// Views of the model on no sheet, 60 by 40 mm on paper at 1:10, named `names`.
+fn loose_views(h: &mut Harness<'_, DriftApp>, names: &[&str]) -> Vec<drift_core::ViewId> {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ids = names
+        .iter()
+        .map(|name| {
+            let crop = drift_core::Bounds {
+                min: DVec2::new(0.0, 0.0),
+                max: DVec2::new(600.0, 400.0),
+            };
+            ed.doc.add_view(drift_core::View::new(*name, crop, 10.0))
+        })
+        .collect();
+    ed.commit("Views");
+    h.run();
+    h.run();
+    ids
+}
+
+fn undo_depth(h: &Harness<'_, DriftApp>) -> usize {
+    h.state().drawing.editor.history.undo_depth()
+}
+
+/// Click at `at` with `modifiers` held.
+fn click_with(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event_modifiers(
+            Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            },
+            modifiers,
+        );
+        h.run();
+    }
+    h.run();
+}
+
+/// Where the Views list's row named `name` is (a placed view's row under its sheet comes
+/// first).
+fn listed(h: &Harness<'_, DriftApp>, name: &str) -> Pos2 {
+    h.get_all_by_label(name).last().unwrap().rect().center()
+}
+
+#[test]
+fn typing_in_the_views_filter_narrows_the_list() {
+    let Some(mut h) = harness() else { return };
+    let title = sheet_with_a_view(&mut h);
+    loose_views(&mut h, &["North elevation", "South elevation"]);
+    assert_eq!(h.get_all_by_label(&title).count(), 2, "nested and listed");
+    let depth = undo_depth(&h);
+    let field =
+        egui_kittest::kittest::By::new().predicate(|n| n.placeholder() == Some("Filter views"));
+    h.get(field).click();
+    h.run();
+    type_text(&mut h, "ELEV");
+    h.run();
+    save_png("drift_ui_views_filter.png", &mut h);
+    // Any case; the placed view is still under its sheet, but not listed.
+    assert!(h.query_by_label("2 of 3").is_some());
+    assert!(h.query_by_label("North elevation").is_some());
+    assert!(h.query_by_label("South elevation").is_some());
+    assert_eq!(
+        h.get_all_by_label(&title).count(),
+        1,
+        "only under its sheet"
+    );
+    type_text(&mut h, " no");
+    h.run();
+    assert!(h.query_by_label("North elevation").is_none());
+    assert!(h.query_by_label("South elevation").is_none());
+    assert!(h.query_by_label("No views match the filter.").is_some());
+    // Cleared by its button.
+    h.get_by_label("\u{d7}").click();
+    h.run();
+    h.run();
+    assert!(h.state().drawing.views_list.filter.is_empty());
+    assert_eq!(h.get_all_by_label(&title).count(), 2);
+
+    // Not placed: only the views on no sheet.
+    h.get_by_label("Not placed").click();
+    h.run();
+    h.run();
+    assert!(h.state().drawing.views_list.not_placed);
+    assert!(h.query_by_label("2 of 3").is_some());
+    assert_eq!(h.get_all_by_label(&title).count(), 1);
+    assert!(h.query_by_label("North elevation").is_some());
+    // A view picked in the list and then filtered away is let go of.
+    let at = listed(&h, "North elevation");
+    click_at(&mut h, at);
+    let at = listed(&h, "South elevation");
+    click_with(&mut h, at, EguiModifiers::COMMAND);
+    assert_eq!(h.state().drawing.views_list.picked.len(), 2);
+    h.state_mut().drawing.views_list.filter = "south".into();
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.views_list.picked.len(), 1);
+    // Filtering changes nothing in the drawing.
+    assert_eq!(undo_depth(&h), depth);
+}
+
+#[test]
+fn two_views_dropped_on_a_sheet_land_clear_of_each_other_in_one_undo_step() {
+    let Some(mut h) = harness() else { return };
+    let (one, two, _) = two_sheets(&mut h);
+    let views = loose_views(&mut h, &["North elevation", "South elevation"]);
+    // Click the first, Shift-click the second: both picked.
+    let north = listed(&h, "North elevation");
+    click_at(&mut h, north);
+    let south = listed(&h, "South elevation");
+    click_with(&mut h, south, EguiModifiers::SHIFT);
+    assert_eq!(
+        h.state().drawing.views_list.picked,
+        views.iter().copied().collect()
+    );
+    assert_eq!(selected_rows(&h, "North elevation"), 1);
+    assert_eq!(selected_rows(&h, "South elevation"), 1);
+    let depth = undo_depth(&h);
+
+    // Dragged by one of them onto the empty sheet's row: both go.
+    let to = sheet_row_at(&h, two);
+    h.hover_at(south);
+    h.run();
+    button(&h, south, true);
+    h.run();
+    for k in 1..=8 {
+        h.hover_at(south + (to - south) * (k as f32 / 8.0));
+        h.run();
+    }
+    let held = egui::DragAndDrop::payload::<crate::app::sheets_ui::ViewsDrag>(&h.ctx)
+        .expect("the picked views are carried");
+    assert_eq!(held.0, views, "both, in the list's order");
+    save_png("drift_ui_sheets_views_drag.png", &mut h);
+    button(&h, to, false);
+    h.run();
+    h.run();
+
+    assert_eq!(views_on(&h, one), 1, "the other sheet is as it was");
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(two).unwrap();
+    let on: Vec<drift_core::ViewId> = sheet.viewports.iter().map(|p| p.view).collect();
+    assert_eq!(on, views, "placed in order");
+    let placed = doc.placed_views(sheet);
+    let (a, b) = (placed[0].frame.bounds(), placed[1].frame.bounds());
+    assert!(!a.intersects(&b), "clear of each other: {a:?} {b:?}");
+    let area = drift_draft::sheet::view_area(sheet);
+    for f in [a, b] {
+        assert!(
+            f.min.x >= area.min.x
+                && f.min.y >= area.min.y
+                && f.max.x <= area.max.x
+                && f.max.y <= area.max.y,
+            "inside the drawing area"
+        );
+    }
+    assert_eq!(h.state().current_sheet(), Some(two), "that sheet shows");
+    // One undo step for both.
+    assert_eq!(undo_depth(&h), depth + 1);
+    h.state_mut().undo();
+    assert_eq!(views_on(&h, two), 0);
+}
+
+#[test]
+fn several_picked_views_are_placed_from_the_menu_or_get_a_sheet_each() {
+    let Some(mut h) = harness() else { return };
+    let (_, two, _) = two_sheets(&mut h);
+    let views = loose_views(&mut h, &["North elevation", "South elevation"]);
+    let north = listed(&h, "North elevation");
+    click_at(&mut h, north);
+    let south = listed(&h, "South elevation");
+    click_with(&mut h, south, EguiModifiers::COMMAND);
+    assert_eq!(h.state().drawing.views_list.picked.len(), 2);
+    let depth = undo_depth(&h);
+
+    // The menu of one of them is the menu of both.
+    right_click(&mut h, south);
+    save_png("drift_ui_sheets_views_menu.png", &mut h);
+    assert!(menu_item(&h, "Delete view", south).is_none());
+    let item = menu_item(&h, "Place 2 views on ", south).expect("Place 2 views on the sheet");
+    click_at(&mut h, item);
+    assert_eq!(views_on(&h, two), 2);
+    assert_eq!(undo_depth(&h), depth + 1, "one step");
+    h.state_mut().undo();
+    assert_eq!(views_on(&h, two), 0);
+
+    // New sheet for each view: two more sheets, a view in the middle of each.
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.run();
+    let south = listed(&h, "South elevation");
+    assert_eq!(h.state().drawing.views_list.picked.len(), 2, "still picked");
+    right_click(&mut h, south);
+    let item = menu_item(&h, "New sheet for each view", south).unwrap();
+    click_at(&mut h, item);
+    let doc = &h.state().drawing.editor.doc;
+    let sheets: Vec<&drift_core::Sheet> = doc.sheets().map(|(_, s)| s).collect();
+    assert_eq!(sheets.len(), 4);
+    for (sheet, view) in sheets[2..].iter().zip(&views) {
+        assert_eq!(sheet.viewports.len(), 1);
+        assert_eq!(sheet.viewports[0].view, *view);
+        let middle = drift_draft::sheet::view_area(sheet).center();
+        assert!(sheet.viewports[0].at.distance(middle) < 1e-9);
+    }
+    assert_ne!(sheets[2].fields.number, sheets[3].fields.number);
+    assert_eq!(undo_depth(&h), depth + 1, "one step for all of them");
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.editor.doc.sheets().count(), 2);
+}
+
+#[test]
+fn duplicate_view_makes_a_second_view_of_the_same_region() {
+    let Some(mut h) = harness() else { return };
+    let title = sheet_with_a_view(&mut h);
+    let (view, original) = {
+        let doc = &h.state().drawing.editor.doc;
+        let (id, v) = doc.views().next().unwrap();
+        (id, v.clone())
+    };
+    let curves = h.state().drawing.editor.doc.iter().count();
+    let depth = undo_depth(&h);
+    // From the Views list: the copy is a view on no sheet, picked in the list.
+    let at = listed(&h, &title);
+    right_click(&mut h, at);
+    save_png("drift_ui_sheets_duplicate_view.png", &mut h);
+    assert!(
+        h.query_by_label("Duplicate view with notes and dimensions")
+            .is_some()
+    );
+    assert!(h.query_by_label("Duplicate with contents").is_some());
+    h.get_by_label("Duplicate view").click();
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.views().count(), 2);
+    let (copy, new) = doc.views().find(|(id, _)| *id != view).unwrap();
+    assert_eq!(new.name, format!("{title} copy"));
+    assert_eq!(
+        (new.center, new.size, new.scale),
+        (original.center, original.size, original.scale),
+        "the same region at the same scale"
+    );
+    assert_eq!(
+        (new.dimensions, new.notes, new.construction),
+        (original.dimensions, original.notes, original.construction)
+    );
+    assert_eq!(new.hidden_layers, original.hidden_layers);
+    assert!(doc.sheets_showing(copy).is_empty(), "on no sheet");
+    assert_eq!(doc.iter().count(), curves, "nothing in the model is copied");
+    assert_eq!(
+        h.state().drawing.picked_view,
+        Some(copy),
+        "the copy is picked"
+    );
+    assert_eq!(undo_depth(&h), depth + 1);
+
+    // From the sheet it is picked on (the Inspector's menu): the copy goes on the sheet too.
+    let one = h.state().current_sheet().unwrap();
+    view_inspector(&mut h, one);
+    h.get_by_label("View actions").click();
+    h.run();
+    h.get_by_label("Duplicate view").click();
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.views().count(), 3);
+    let sheet = doc.sheet(one).unwrap();
+    assert_eq!(sheet.viewports.len(), 2);
+    let placed = doc.view(sheet.viewports[1].view).unwrap();
+    assert_eq!(placed.name, format!("{title} copy 2"));
+    assert_eq!(placed.center, original.center);
+    assert_eq!(
+        (sheet.viewports[1].title, sheet.viewports[1].border),
+        (sheet.viewports[0].title, sheet.viewports[0].border),
+        "looking as the original does"
+    );
+    assert_eq!(undo_depth(&h), depth + 2);
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 1);
+    assert_eq!(views_on(&h, one), 1);
+}
+
+#[test]
+fn swapping_a_placements_view_keeps_its_place_and_title() {
+    let Some(mut h) = harness() else { return };
+    sheet_with_a_view(&mut h);
+    let one = h.state().current_sheet().unwrap();
+    let other = loose_views(&mut h, &["North elevation"])[0];
+    // The placement prints its border, and a sheet note points into it.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut sheet = ed.doc.sheet(one).unwrap().clone();
+        sheet.viewports[0].border = true;
+        sheet.viewports[0].title = true;
+        ed.doc.begin();
+        ed.doc.set_sheet(one, sheet);
+        let port = ed.doc.tie_viewport(one, 0).unwrap();
+        ed.doc
+            .add_sheet_annotation(
+                one,
+                drift_core::SheetAnnotation::Note {
+                    text: "See spec".into(),
+                    at: DVec2::new(40.0, 40.0),
+                    leaders: vec![drift_core::SheetLeader {
+                        leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
+                            100.0, 100.0,
+                        ))),
+                        port: Some(port),
+                    }],
+                    style: Default::default(),
+                    look: Default::default(),
+                },
+            )
+            .unwrap();
+        ed.commit("Set up");
+    }
+    let before = h.state().drawing.editor.doc.sheet(one).unwrap().clone();
+    let depth = undo_depth(&h);
+    view_inspector(&mut h, one);
+    // (The menu on the Inspector's View row, under On this sheet.)
+    let rows: Vec<egui::Rect> = h.get_all_by_label("View").map(|n| n.rect()).collect();
+    h.query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox))
+        .find(|n| {
+            let r = n.rect();
+            rows.iter()
+                .any(|row| (r.center().y - row.center().y).abs() < 6.0 && r.left() > row.right())
+        })
+        .expect("the View row's menu")
+        .click();
+    h.run();
+    h.run();
+    save_png("drift_ui_view_swap.png", &mut h);
+    h.get_by_label_contains("North elevation \u{b7}").click();
+    h.run();
+    h.run();
+    let sheet = h.state().drawing.editor.doc.sheet(one).unwrap().clone();
+    assert_eq!(sheet.viewports.len(), 1);
+    let (was, now) = (&before.viewports[0], &sheet.viewports[0]);
+    assert_eq!(now.view, other, "it shows the other view");
+    assert_eq!(now.at, was.at, "where it was");
+    assert_eq!((now.title, now.border), (true, true));
+    assert_eq!(now.id, was.id);
+    assert_eq!(
+        sheet.annotations, before.annotations,
+        "the sheet's note through it is kept"
+    );
+    assert_eq!(h.state().drawing.picked_view, Some(other));
+    assert_eq!(undo_depth(&h), depth + 1);
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.editor.doc.sheet(one).unwrap(), &before);
 }

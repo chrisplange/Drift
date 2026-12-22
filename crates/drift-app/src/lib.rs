@@ -434,6 +434,8 @@ struct Drawing {
     output_dialog: Option<app::sheets_ui::Output>,
     /// The model view picked in the Views list or on the canvas (its crop shows grips).
     picked_view: Option<drift_core::ViewId>,
+    /// The Sheets panel's Views list: its filter, and the views picked in it.
+    views_list: app::sheets_ui::ViewsList,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.

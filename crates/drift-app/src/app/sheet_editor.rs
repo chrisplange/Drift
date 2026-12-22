@@ -918,6 +918,7 @@ impl DriftApp {
         let mut lined_up = None;
         // (What the picked view's title menu chose: it, the action.)
         let mut view_action = None;
+        let mut swap = None;
         let placed = self.drawing.editor.doc.placed_views(&sheet);
         let pick = if placed.is_empty() {
             SheetPick::Paper
@@ -1022,7 +1023,7 @@ impl DriftApp {
                     },
                 );
                 view_action = chose.map(|a| (v.id, a));
-                typing |= self.views_section(ui, &sheet, &mut view);
+                typing |= self.views_section(ui, &sheet, &mut view, &mut swap);
                 // (With notes picked too: line them up with it, space them with it.)
                 lined_up = self.sheet_align_rows(ui);
                 // The model's notes and dimensions this view shows, onto the sheet. They
@@ -1162,6 +1163,17 @@ impl DriftApp {
         if let Some(command) = lined_up {
             let ctx = ui.ctx().clone();
             self.run_command(&ctx, command);
+        }
+        // (After the view's own edits are written: this changes which view the sheet shows.)
+        if let Some(to) = swap
+            && let Some(index) = self
+                .drawing
+                .editor
+                .doc
+                .sheet(id)
+                .map(|s| self.current_view(s))
+        {
+            self.swap_placed_view(id, index, to);
         }
         if remove_view {
             self.remove_picked_views(id);

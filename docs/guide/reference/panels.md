@@ -172,8 +172,11 @@ a view or the paper picked on the sheet brings the **Inspector** forward.
 A view has one list of actions, in the same order wherever you open it (under its sheet,
 in the Views list, in the Inspector's **⋯** menu, or right-clicking it on a sheet or in the
 model), less what doesn't apply there: **Place on** the open sheet, **Fit scale to frame**,
-**Fill drawing area**, **Zoom to view**, **Move to sheet**, then **Remove from sheet** and
-**Delete view**. An item ending in **…** asks first: deleting a view that's on a sheet, or
+**Fill drawing area**, **Zoom to view**, **Duplicate view** (with or without its notes and
+dimensions), **Duplicate with contents**, **Move to sheet**, then **Remove from sheet** and
+**Delete view**. The Views list has a filter and a **Not placed** switch; several views
+picked there (Shift/Ctrl-click) are dragged onto a sheet together, or placed from their
+menu (**Place N views on**, **New sheet for each view**). An item ending in **…** asks first: deleting a view that's on a sheet, or
 a sheet with views on it, opens one small dialog (Esc or **Cancel** keeps it). Undo brings
 either back.
 
@@ -182,8 +185,8 @@ With bare paper picked on the sheet, the **Inspector** has a line on how the she
 you right-click the sheet, its tab or its bare paper) opens its number, name, status, paper,
 plot style, title block and revisions. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
-layers and crop, shared by every sheet it's on) and **On this sheet** (title, border,
-alignment). Its actions (**Fit scale to frame**, **Fill drawing area**, **Move to sheet**,
+layers and crop, shared by every sheet it's on) and **On this sheet** (which view it
+shows, title, border, alignment). Its actions (**Fit scale to frame**, **Fill drawing area**, **Move to sheet**,
 **Remove from sheet**, **Delete view…**) are in the **⋯** menu by its name. See
 [Sheets and output](../tutorials/10-sheets-and-output.md).
 

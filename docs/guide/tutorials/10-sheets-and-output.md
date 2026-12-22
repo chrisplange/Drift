@@ -147,7 +147,7 @@ views on it, under its name.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit
-  scale to frame**, **Fill drawing area**, **Zoom to view**, **Move to sheet**, **Remove
+  scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Zoom to view**, **Move to sheet**, **Remove
   from sheet** and **Delete view…**. Dragging it onto another sheet's row moves it too.
 - **Referenced by** lists the section and elevation marks that point at the view. Click
   one to pick it in the model.
@@ -196,16 +196,18 @@ On the sheet:
 Cropping or sliding a view changes it on every sheet it's on, and on the canvas.
 
 Views snap as you drag them: their edges and middles line up with other frames and the
-drawing area, and drawings at the same scale line up level or in line with each other.
-Dashed guides show what lined up. Hold Ctrl to place freely.
+drawing area, and drawings at the same scale line up level or in line with each other. A
+view moved in beside others also stops where two gaps come out equal: midway between its
+neighbours, or as far from the next view as that one is from the one after, and a dashed
+mark across each gap shows it. Dashed guides show what lined up. Hold Ctrl to place freely.
 
 ### The views on a sheet
 
 Pick a view by clicking it on the sheet, or under its sheet in the **Sheets** panel. The
 **Inspector**'s title names it and the sheets it's on ("A-101  Ground floor · also on
 A-104"). Its **⋯** menu holds what you can do with it, the same list as its right-click menu:
-**Fit scale to frame**, **Fill drawing area**, **Zoom to view**, **Move to sheet**, **Remove
-from sheet** and **Delete view…**. Below are two sections.
+**Fit scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Zoom to view**,
+**Move to sheet**, **Remove from sheet** and **Delete view…**. Below are two sections.
 **View** is the view itself, shared by every sheet it's on:
 
 - **Name:** its name, as the canvas and the marks show it.
@@ -216,6 +218,8 @@ from sheet** and **Delete view…**. Below are two sections.
   (1" = 1") through 6" = 1'-0" down to 1/32" = 1'-0", and engineering scales (1" = 10' to
   1" = 200'), with your drawing's units first. See
   [Sheet scales](../reference/units.md#sheet-scales).
+- **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
+  one and the frame grows or shrinks about its middle (a round detail has a **Diameter**).
 - **Shows:** **Dimensions**, **Notes** and **Construction**. **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
@@ -234,11 +238,16 @@ from sheet** and **Delete view…**. Below are two sections.
 
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
+- **X** and **Y:** where the middle of its frame is, measured from the lower left corner of
+  the sheet's drawing area (in mm, or in inches in an imperial drawing). Type the same
+  numbers for a view on another sheet and it sits in the same place there.
 
 In the **⋯** menu, **Fit scale to frame** picks the largest scale at which the whole drawing
 fits the frame, centred (the frame stays as it is on the paper, and the crop changes to
-suit), and **Fill drawing area** frames the view to the sheet's whole drawing area, after a
-change of paper size, say.
+suit). **Fit frame to drawing** does the opposite: the drawing stays where it is, at its
+scale, and the crop closes in on what the view draws, with a little room around it (it opens
+out instead where the crop cut through a line). **Fill drawing area** frames the view to
+the sheet's whole drawing area, after a change of paper size, say.
 
 If the views on a sheet have different scales, the title block's scale reads **As shown**.
 
@@ -308,8 +317,11 @@ its scale, and they go along. A note's text stays where you put it on the paper.
 
 With **Select**, click one to pick it. Drag a note's text or a dimension's label to move
 it (Esc during the drag puts it back); double-click a note to type in it; Delete deletes
-it. A dimension's label dragged near another parallel dimension's line snaps level with it,
-and a dashed guide shows which (hold Ctrl to place it freely). Shift+click several parallel
+it. A note's text lines up as a view does: its edges and middle with the other notes', the
+views' frames and the drawing area, and evenly between its neighbours (hold Ctrl to place it
+freely); its **X** and **Y** in the Inspector place it by typing, from the lower left corner
+of the drawing area. A dimension's label dragged near another parallel dimension's line snaps
+level with it, and a dashed guide shows which (hold Ctrl to place it freely). Shift+click several parallel
 dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
 dimensions evenly** (three or more, between the outermost two); they line up on the paper,
 from one view or several. The Inspector has a note's text,

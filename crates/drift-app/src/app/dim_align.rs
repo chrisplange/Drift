@@ -22,26 +22,7 @@ use crate::*;
 /// How close (screen points) a dragged dimension's line comes to another's before it snaps.
 const SNAP_PT: f64 = 6.0;
 
-/// Which way a linear dimension measures (unit, pointing right or up, so opposite
-/// directions compare equal), or `None` for radii, angles and the like.
-pub(crate) fn measure_dir(doc: &Document, c: &Constraint) -> Option<DVec2> {
-    let p = |id| doc.ref_point(id);
-    let u = match *c {
-        Constraint::HorizontalDistance { .. } => DVec2::X,
-        Constraint::VerticalDistance { .. } => DVec2::Y,
-        Constraint::Distance { a, b, .. } => (p(b)? - p(a)?).try_normalize()?,
-        Constraint::PointLineDistance { point, line, .. } => {
-            let q = p(point)?;
-            (q - drift_edit::labels::foot(doc, q, line)?).try_normalize()?
-        }
-        _ => return None,
-    };
-    Some(if u.x < -1e-12 || (u.x.abs() <= 1e-12 && u.y < 0.0) {
-        -u
-    } else {
-        u
-    })
-}
+pub(crate) use drift_edit::dimension_rows::measure_dir;
 
 fn parallel(u: DVec2, v: DVec2) -> bool {
     u.perp_dot(v).abs() <= 1e-6
@@ -260,12 +241,14 @@ pub(crate) fn sheet_dim_line(
 }
 
 /// Snap a sheet dimension's label `offset` (paper mm from its anchor) while it is dragged:
-/// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen. The
-/// offset to use, and a guide (paper) from its label to the other's.
+/// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen
+/// (not one of `with`: those move with it). The offset to use, and a guide (paper) from
+/// its label to the other's.
 pub(crate) fn snap_sheet_label(
     doc: &Document,
     sheet: &Sheet,
     id: SheetAnnotationId,
+    with: &[SheetAnnotationId],
     offset: DVec2,
     paper: &crate::overlay::ScreenMap,
 ) -> (DVec2, Option<[DVec2; 2]>) {
@@ -275,7 +258,7 @@ pub(crate) fn snap_sheet_label(
     let others = sheet
         .annotations
         .keys()
-        .filter(|other| **other != id)
+        .filter(|other| **other != id && !with.contains(other))
         .filter_map(|other| sheet_dim_line(doc, sheet, *other, None, paper))
         .map(|l| (l.label, l.u));
     snap_offset(ours.anchor, offset, ours.u, others, paper.camera.scale)
@@ -296,7 +279,7 @@ fn sheet_parallel(
 
 impl DriftApp {
     /// The picked dimensions, the primary first.
-    fn picked_dimensions(&self) -> Vec<ConstraintId> {
+    pub(crate) fn picked_dimensions(&self) -> Vec<ConstraintId> {
         self.picked_annotations()
             .into_iter()
             .filter_map(|r| match r {
@@ -307,7 +290,7 @@ impl DriftApp {
     }
 
     /// On a sheet: the sheet and its picked dimensions, the primary first.
-    fn picked_sheet_dimensions(&self) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
+    pub(crate) fn picked_sheet_dimensions(&self) -> Option<(SheetId, Vec<SheetAnnotationId>)> {
         if !self.drawing.view.sheet_preview {
             return None;
         }

@@ -79,6 +79,14 @@ pub(crate) enum Command {
     AnnotationsOffSheets,
     AlignDimensions,
     SpaceDimensions,
+    /// Every dimension drawn in one chain with the picked one, picked.
+    SelectDimensionChain,
+    /// On a sheet: the next clicks add a point to the picked dimension's chain.
+    AddChainPoint,
+    /// On a sheet: the next clicks take a point out of it.
+    RemoveChainPoint,
+    /// "EQ" in place of the value of every dimension of the chain, or off again.
+    ChainEq,
     /// The picked objects spaced evenly, once: which way, by their centers or their gaps.
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
@@ -385,6 +393,10 @@ pub(crate) enum When {
     DimensionsOnSelection,
     AlignableDimensions,
     SpaceableDimensions,
+    /// A dimension picked: the model's, or on a sheet the sheet's own.
+    PickedDimension,
+    /// A sheet's own dimension along a line picked.
+    SheetChain,
     /// Three or more objects picked.
     Distributable,
     /// Two or more views and notes picked on the sheet shown.
@@ -457,6 +469,8 @@ impl When {
             When::DimensionsOnSelection => !ed.selection_constraints().1.is_empty(),
             When::AlignableDimensions => app.can_align_dimensions().0,
             When::SpaceableDimensions => app.can_align_dimensions().1,
+            When::PickedDimension => app.dimension_picked(),
+            When::SheetChain => app.sheet_chain_picked(),
             When::Distributable => app.can_distribute(),
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
@@ -517,6 +531,8 @@ impl When {
             When::DimensionsOnSelection => "The selection has no dimensions",
             When::AlignableDimensions => "Pick two or more parallel dimensions",
             When::SpaceableDimensions => "Pick three or more stacked parallel dimensions",
+            When::PickedDimension => "Pick a dimension",
+            When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
             When::AlignableOnSheet => "Pick two or more views or notes on a sheet",
             When::SpaceableOnSheet => "Pick three or more views or notes on a sheet",
@@ -2392,6 +2408,49 @@ fn table() -> Vec<Spec> {
         .menu("Space dimensions evenly")
         .when(When::SpaceableDimensions)
         .aliases(&["DIMSPACE"]),
+        Spec::new(
+            "annotate.select_chain",
+            C::Annotate,
+            K::SelectDimensionChain,
+            "Select the dimension's chain",
+            "Pick every dimension on the picked one's line, drawn with it as one chain",
+        )
+        .menu("Select dimension chain")
+        .when(When::PickedDimension)
+        .words("row string witness continuous"),
+        Spec::new(
+            "annotate.chain_add_point",
+            C::Annotate,
+            K::AddChainPoint,
+            "Add a point to the dimension chain",
+            "On a sheet: click a point in the view. The dimension across it becomes two, \
+             or the chain grows at its end",
+        )
+        .menu("Add point to chain")
+        .when(When::SheetChain)
+        .words("row string witness extension line split"),
+        Spec::new(
+            "annotate.chain_remove_point",
+            C::Annotate,
+            K::RemoveChainPoint,
+            "Remove a point from the dimension chain",
+            "On a sheet: click one of the chain's points. The two dimensions that meet \
+             there become one",
+        )
+        .menu("Remove point from chain")
+        .when(When::SheetChain)
+        .words("row string witness extension line join merge"),
+        Spec::new(
+            "annotate.chain_eq",
+            C::Annotate,
+            K::ChainEq,
+            "Mark the dimension chain equal (EQ)",
+            "Every dimension of the chain reads EQ in place of its value, which still \
+             holds. Again: the values",
+        )
+        .menu("EQ on chain")
+        .when(When::PickedDimension)
+        .words("equal equality equidistant"),
         Spec::new(
             "annotate.hide",
             C::Annotate,

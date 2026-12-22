@@ -79,14 +79,21 @@ fn roomy(len: f32, style: &DimStyle) -> bool {
     len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick
 }
 
-/// Give every linear dimension in `dims` that lines up with another a [`ChainPlan`] (and
-/// clear any other's). `key` tells apart dimensions that must not share parts though their
-/// style is the same (their colour, whether driven, whether shown); it is given each one's
-/// index in `dims`.
-pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, &DimLayout) -> K) {
-    for d in dims.iter_mut() {
-        d.chain = None;
-    }
+/// Dimensions on one line, drawn as one chain: their places in the slice given (in that
+/// order), and the line's canonical direction and the side square to it.
+pub struct LinedUp {
+    pub members: Vec<usize>,
+    u: Vec2,
+    n: Vec2,
+}
+
+/// The linear dimensions of `dims` that line up, two or more to a group. `key` tells apart
+/// dimensions that must not share parts though their style is the same (their colour,
+/// whether driven, whether shown); it is given each one's index in `dims`.
+pub fn lined_up<K: PartialEq>(
+    dims: &[DimLayout],
+    key: impl Fn(usize, &DimLayout) -> K,
+) -> Vec<LinedUp> {
     let mut lines: Vec<Line> = dims
         .iter()
         .enumerate()
@@ -108,8 +115,9 @@ pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, 
             })
         })
         .collect();
+    let mut out = Vec::new();
     if lines.len() < 2 {
-        return;
+        return out;
     }
     lines.sort_by(|a, b| {
         a.angle
@@ -143,12 +151,27 @@ pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, 
             });
             left = rest;
             if group.len() > 1 {
-                let members: Vec<usize> = group.iter().map(|l| l.index).collect();
-                let plans = plan_group(dims, &members, first.u, first.n);
-                for (i, plan) in members.into_iter().zip(plans) {
-                    dims[i].chain = Some(Box::new(plan));
-                }
+                out.push(LinedUp {
+                    members: group.iter().map(|l| l.index).collect(),
+                    u: first.u,
+                    n: first.n,
+                });
             }
+        }
+    }
+    out
+}
+
+/// Give every linear dimension in `dims` that lines up with another a [`ChainPlan`] (and
+/// clear any other's). `key` is as for [`lined_up`].
+pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, &DimLayout) -> K) {
+    for d in dims.iter_mut() {
+        d.chain = None;
+    }
+    for group in lined_up(dims, key) {
+        let plans = plan_group(dims, &group.members, group.u, group.n);
+        for (i, plan) in group.members.into_iter().zip(plans) {
+            dims[i].chain = Some(Box::new(plan));
         }
     }
 }

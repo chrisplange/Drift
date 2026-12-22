@@ -2329,7 +2329,8 @@ fn a_part_solved_with_the_rest_given_is_the_whole_drawings_solve() {
     // And the solves.
     let places = |doc: &Document| -> Vec<(u64, u64)> {
         doc.iter()
-            .filter_map(|(id, e)| e.kind.is_point().then(|| doc.point(id).unwrap()))
+            .filter(|(_, e)| e.kind.is_point())
+            .map(|(id, _)| doc.point(id).unwrap())
             .map(|q| (q.x.to_bits(), q.y.to_bits()))
             .collect()
     };

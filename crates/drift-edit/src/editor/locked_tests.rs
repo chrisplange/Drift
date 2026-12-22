@@ -440,9 +440,10 @@ fn a_fillet_does_not_use_up_a_locked_side() {
     }
 }
 
-/// A wall made again thicker would take along a locked line drawn from its corner: undone.
+/// A line drawn from a wall's corner by an older build has a point of its own once opened
+/// (#313): the wall made again thicker leaves it where it is, locked or not.
 #[test]
-fn a_wall_does_not_take_a_locked_line_with_its_corner() {
+fn a_wall_does_not_take_a_line_with_its_corner() {
     for is_locked in [true, false] {
         let mut doc = Document::new();
         let [centre, ..] = line(&mut doc, v(0.0, 0.0), v(100.0, 0.0));
@@ -473,14 +474,14 @@ fn a_wall_does_not_take_a_locked_line_with_its_corner() {
         ed.prefs.auto_relations = false;
         let before = ed.doc.shape(drawn);
         let _ = ed.set_wall_thickness(&[wall], "20 mm");
-        assert_eq!(ed.doc.shape(drawn) == before, is_locked);
+        assert_eq!(ed.doc.shape(drawn), before);
         let t = ed.doc.wall(wall).unwrap().thickness;
-        assert_eq!(t, if is_locked { 10.0 } else { 20.0 });
+        assert_eq!(t, 20.0);
         // (The edit after finds the walls as they are.)
         ed.doc.begin();
         ed.doc.add_point(v(-50.0, -50.0));
         assert!(ed.commit("Point"));
-        assert_eq!(ed.doc.shape(drawn) == before, is_locked);
+        assert_eq!(ed.doc.shape(drawn), before);
     }
 }
 

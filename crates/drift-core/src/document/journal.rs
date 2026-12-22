@@ -644,6 +644,18 @@ impl Document {
         }
     }
 
+    /// Whether relation or dimension `id` was there before the open transaction.
+    pub fn constraint_was_before_transaction(&self, id: ConstraintId) -> bool {
+        match self
+            .journal
+            .as_ref()
+            .and_then(|j| j.get(&Key::Constraint(id)))
+        {
+            Some(was) => was.is_some(),
+            None => self.constraints.contains_key(&id),
+        }
+    }
+
     /// Entities created in the open transaction (that still exist).
     pub fn created_in_transaction(&self) -> Vec<EntityId> {
         let Some(journal) = &self.journal else {

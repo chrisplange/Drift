@@ -87,8 +87,8 @@ fn newer_file(version: u32) -> String {
     );
     t = edit(
         &t,
-        r#""title_block":"modern","fields":{},"annotations":["#,
-        r#""title_block":"modern","fields":{"reviewer":"CL"},"stamp":true,"annotations":["#,
+        r#""fields":{},"annotations":["#,
+        r#""fields":{"reviewer":"CL"},"stamp":true,"annotations":["#,
     );
     // A sheet's own annotations (45), and the viewport one is tied to.
     t = edit(

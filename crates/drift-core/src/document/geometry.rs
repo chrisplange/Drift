@@ -768,9 +768,6 @@ impl Document {
                     {
                         end.tee = None;
                     }
-                    if end.against.is_some_and(|c| !self.entities.contains_key(&c)) {
-                        end.against = None;
-                    }
                 }
                 (w2 != *w).then_some((*id, w2))
             })

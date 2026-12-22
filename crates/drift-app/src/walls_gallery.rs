@@ -650,6 +650,28 @@ fn fix_all(ed: &mut drift_edit::editor::Editor, points: &[EntityId]) {
     ed.add_constraints("Fix", &fixes).unwrap();
 }
 
+/// A point to dimension from, held where it is: a short wall's (walls relate only to walls,
+/// #313), going up from `at`.
+fn wall_mark(ed: &mut drift_edit::editor::Editor, at: DVec2) -> EntityId {
+    ed.doc.begin();
+    let (a, b) = (ed.doc.add_point(at), ed.doc.add_point(at + v(0.0, 600.0)));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.doc.set_style(line, LineKind::Construction);
+    let path = ed
+        .doc
+        .add_path(Path {
+            curves: vec![line],
+            closed: false,
+        })
+        .unwrap();
+    ed.doc
+        .add_wall(Wall::new(path, T, LayerId::DEFAULT))
+        .unwrap();
+    assert!(ed.commit("Mark"));
+    fix_all(ed, &[a, b]);
+    a
+}
+
 /// A driving dimension, added as the Dimension tool does, then typed.
 fn dimension(
     ed: &mut drift_edit::editor::Editor,
@@ -844,9 +866,7 @@ fn walls_gallery_a_face_dimension_on_an_l() {
         ],
     )
     .unwrap();
-    let mark = ed.doc.add_point(v(0.0, 1000.0));
-    ed.sync();
-    fix_all(&mut ed, &[mark]);
+    let mark = wall_mark(&mut ed, v(0.0, 1000.0));
     // The second leg's inside face (on the left, turning left) from the mark: 2500.
     let inside = face(&ed, w, 1, true, v(2900.0, 1000.0));
     let c = drift_core::Constraint::PointLineDistance {
@@ -857,7 +877,7 @@ fn walls_gallery_a_face_dimension_on_an_l() {
     let id = dimension(&mut ed, c, "2500");
     assert!(holds(&ed, id));
     assert!((ed.doc.point(p[1]).unwrap().x - 2600.0).abs() < 1e-6);
-    assert_eq!(outlines(&ed), 1);
+    assert_eq!(outlines(&ed), 2, "the L and the mark");
 }
 
 #[test]
@@ -909,9 +929,7 @@ fn walls_gallery_a_t_arriving_keeps_a_face_dimension_on_its_piece() {
         None,
     ));
     let host = nth(&ed, 0);
-    let mark = ed.doc.add_point(v(2500.0, 1000.0));
-    ed.sync();
-    fix_all(&mut ed, &[mark]);
+    let mark = wall_mark(&mut ed, v(2500.0, 1000.0));
     let upper = face(&ed, host, 0, true, v(2500.0, 100.0));
     let c = drift_core::Constraint::PointLineDistance {
         point: mark,
@@ -936,7 +954,7 @@ fn walls_gallery_a_t_arriving_keeps_a_face_dimension_on_its_piece() {
         .add_wall(Wall::new(path, T, LayerId::DEFAULT))
         .unwrap();
     assert!(ed.commit("Wall"));
-    assert_eq!(outlines(&ed), 1, "a T");
+    assert_eq!(outlines(&ed), 2, "a T, and the mark");
     let pieces = ed
         .doc
         .wall(host)

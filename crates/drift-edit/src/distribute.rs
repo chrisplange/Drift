@@ -414,8 +414,8 @@ impl Editor {
             }
             // (As the commit does: ends that meet where they went are joined.)
             self.follow_walls();
-            if let Some(on) = self.join_lost(&joins) {
-                refused = Some(format!("Can't distribute: held by {on}").as_str().into());
+            if self.join_lost(&joins) {
+                refused = Some("Can't distribute: held by the walls it joins".into());
                 break;
             }
             for (gone, s) in gone.iter_mut().zip(&by) {
@@ -528,40 +528,24 @@ impl Editor {
         left.max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
     }
 
-    /// The wall ends that meet another wall, or stop against a curve, as (wall, which end,
-    /// whether it is a wall).
-    fn wall_joins(&self) -> Vec<(WallId, usize, bool)> {
+    /// The wall ends that meet another wall, as (wall, which end).
+    fn wall_joins(&self) -> Vec<(WallId, usize)> {
         let mut out = Vec::new();
         for (id, wall) in self.doc.walls() {
             for (k, end) in wall.ends.iter().enumerate() {
                 if end.tee.is_some() {
-                    out.push((id, k, true));
-                }
-                if end.against.is_some() {
-                    out.push((id, k, false));
+                    out.push((id, k));
                 }
             }
         }
         out
     }
 
-    /// What one of `joins` met, if the move pulled it off.
-    fn join_lost(&self, joins: &[(WallId, usize, bool)]) -> Option<&'static str> {
-        let lost = |(id, k, tee): &(WallId, usize, bool)| {
+    /// Whether the move pulled one of `joins` off the wall it met.
+    fn join_lost(&self, joins: &[(WallId, usize)]) -> bool {
+        joins.iter().any(|(id, k)| {
             let end = self.doc.wall(*id).and_then(|w| w.ends.get(*k));
-            end.is_none_or(|e| {
-                if *tee {
-                    e.tee.is_none()
-                } else {
-                    e.against.is_none()
-                }
-            })
-        };
-        let (.., tee) = joins.iter().find(|j| lost(j))?;
-        Some(if *tee {
-            "the walls it joins"
-        } else {
-            "what a wall ends against"
+            end.is_none_or(|e| e.tee.is_none())
         })
     }
 

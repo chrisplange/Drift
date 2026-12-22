@@ -1191,7 +1191,10 @@ impl Editor {
             let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
             self.doc.set_point(end, at).map_err(doc_err)?;
             self.doc.normalize_arcs_using(&BTreeSet::from([end]));
+            // (A wall reaching the sketch, or the sketch a wall, only stops there: #313.)
+            let apart = self.is_build(id) != self.is_build(other);
             match existing {
+                _ if apart => {}
                 Some(q) => self.doc.merge_points(end, q).map_err(doc_err)?,
                 None => {
                     self.relate(Constraint::PointOnCurve {

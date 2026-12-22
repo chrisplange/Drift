@@ -382,10 +382,10 @@ impl Editor {
             let Some(wall) = self.doc.wall(*w) else {
                 continue;
             };
-            let free = wall.ends.iter().all(|e| {
-                e.tee.is_none_or(|(on, _)| walls.contains(&on))
-                    && e.against.is_none_or(|c| ids.contains(&c))
-            });
+            let free = wall
+                .ends
+                .iter()
+                .all(|e| e.tee.is_none_or(|(on, _)| walls.contains(&on)));
             if !free {
                 return Err(JOINED);
             }

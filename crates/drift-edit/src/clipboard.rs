@@ -313,9 +313,6 @@ pub fn copy_into(
         copy.centre = centre;
         copy.made = Default::default();
         copy.layer = layer(dst, w.layer);
-        for e in &mut copy.ends {
-            e.against = e.against.and_then(|c| map.get(&c).copied());
-        }
         if let Ok(new) = dst.add_wall(copy) {
             walls.insert(id, new);
         }

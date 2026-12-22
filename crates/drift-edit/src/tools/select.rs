@@ -944,6 +944,7 @@ impl SelectTool {
                 }
             } else if p.relations
                 && !ed.is_made(into)
+                && ed.is_build(from) == ed.is_build(into)
                 && ed.doc.constraints_on(from).all(|c| {
                     !matches!(
                         ed.doc.constraint(c),

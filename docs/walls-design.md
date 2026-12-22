@@ -41,6 +41,19 @@ replaces its model.
 | Tool settings | Thickness (with presets), justify and poché sit on the tool bar and remember themselves across drawings, as the Fill switch does. Named **wall types** in the drawing come later (W6). |
 | Other generated geometry | Walls set the protocol any generated geometry follows, and offsets follow it since #247 (`drift_core::Offset`, `drift_geom::offsets`, `Editor::follow_offsets`, `Owner::Offset`): a record in drift-core, a generator in drift-geom, a `follow_*` hook in `Editor::commit`, ownership through `Owners`. The checklist is [editor-split-design.md](editor-split-design.md) §6. |
 
+**Build Geometry (#313, 2026-12-21).** Walls and openings solve only with each other, and are
+apart from sketch geometry (every other entity, construction and grid lines included). This
+replaces what the sections below say of the two together:
+
+- An end no longer stops against a sketch curve: `WallEnd::against` and its lowering and
+  regeneration are gone (§3.2, §3.3 rule 4, §4.2).
+- A centreline is made of ordinary entities, but shares no point with sketch geometry, and no
+  driving relation or dimension names both (§2.2, §4.2's rows with a line or a point: another
+  wall's centreline only). Driven dimensions may measure between them.
+- Offsets (#247) are sketch geometry, whatever they offset.
+- `drift-edit/src/sandbox.rs` holds the rule: the gate (`refused_on_walls`), and `cut_ties`,
+  which every commit and `Editor::new` run for what gets past it.
+
 ---
 
 ## 1. Goals and non-goals
@@ -51,7 +64,7 @@ An architect drawing a 2D plan should be able to:
   typing lengths and angles, and closing back on the start for a room.
 - **Join them cleanly.** L corners mitre. A wall ending on another makes a T and the host's
   face opens. Crossing walls make an X. Three or more walls meeting at one point clean up as one
-  node. A wall can end against a column, a slab edge or a grid line. Joins re-clean when
+  node. Joins re-clean when
   anything moves.
 - **Draw curved walls:** arcs through a third point, or bent by dragging, mixed with straight
   runs and joined into them.
@@ -61,7 +74,7 @@ An architect drawing a 2D plan should be able to:
   the library in US sizes by default, with metric and national size sets (DIN 18101, BS 4787)
   as options, and slide along the wall.
 - **Tag rooms** with a name, a number and a live area that follows the walls.
-- **Stay parametric only where wanted:** dimension a wall's face to a grid, set a thickness by
+- **Stay parametric only where wanted:** dimension one wall's face to another's, set a thickness by
   a variable, and leave everything else free.
 - **Print and export** what is on screen: print, PDF, SVG and DXF.
 - **Turn an imported plan's wall lines into walls** (pairs of parallel lines, broken at every
@@ -376,7 +389,7 @@ a bump" table. Walls are designed to be additions:
   (`follow_walls` over every wall in `Editor::new`'s Load transaction, §2.4):
   - a `made` id that is missing, or no longer a line or arc, is regenerated;
   - faces an older build moved or trimmed are regenerated from the centreline, and the notice
-    says "Walls were repaired: N faces edited outside the wall were rebuilt";
+    says "Walls were brought up to date: N faces or corners rebuilt";
   - a wall whose centreline path is gone is dropped, and its faces are left as plain geometry,
     so nothing visible is lost;
   - an opening on a missing wall, a tee or against pointing at something gone, and a room or

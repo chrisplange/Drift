@@ -946,6 +946,15 @@ impl Editor {
 
     // ----- Regions ---------------------------------------------------------------------------
 
+    /// Why a driven dimension on `c` takes no value: what keeps it from driving, or that it
+    /// can be made to.
+    fn why_not_set(&self, c: &Constraint) -> String {
+        match self.refused_on_walls(c) {
+            Some(why) => format!("{why} (it is a reference dimension)"),
+            None => "a driven dimension follows the geometry; make it driving to set it".into(),
+        }
+    }
+
     /// Set a dimension from typed text: a constant sets the value; an expression that uses
     /// variables links the dimension to it.
     pub fn set_dimension_text(&mut self, id: ConstraintId, text: &str) -> Result<(), EditError> {
@@ -956,9 +965,7 @@ impl Editor {
             return Err(EditError::Invalid(MEASURES_COPY.into()));
         }
         if self.doc.is_driven(id) {
-            return Err(EditError::Invalid(
-                "a driven dimension follows the geometry; make it driving to set it".into(),
-            ));
+            return Err(EditError::Invalid(self.why_not_set(&c)));
         }
         let evaluated = self.evaluate_text(text, dimension_kind(&c))?;
         // An offset's distance: all its sides take the new value (or expression).
@@ -1195,9 +1202,7 @@ impl Editor {
             return Err(EditError::Invalid(MEASURES_COPY.into()));
         }
         if self.doc.is_driven(id) {
-            return Err(EditError::Invalid(
-                "a driven dimension follows the geometry; make it driving to set it".into(),
-            ));
+            return Err(EditError::Invalid(self.why_not_set(&current)));
         }
         if current.value() == Some(value) {
             return Ok(());
@@ -2401,10 +2406,13 @@ impl Editor {
         }
     }
 
-    /// Why a relation (or driving dimension) on walls' generated geometry can't hold it: on
-    /// a corner or an end edge, or of a kind a face can't take (see
-    /// `drift_geom::walls::lower`). None when it can, or names none.
+    /// Why a relation (or driving dimension) on walls can't hold them: between a wall and
+    /// sketch geometry (see [`crate::sandbox`]), on a corner or an end edge, or of a kind a
+    /// face can't take (see `drift_geom::walls::lower`). None when it can, or names none.
     pub(crate) fn refused_on_walls(&self, c: &Constraint) -> Option<String> {
+        if self.crosses_sandbox(c) {
+            return Some(crate::sandbox::SANDBOX.to_owned());
+        }
         if !self.on_wall_faces(c) {
             return None;
         }

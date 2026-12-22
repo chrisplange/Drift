@@ -492,6 +492,9 @@ impl Editor {
         // check the walls: a file stores what they made, so nothing should change unless an
         // older build edited it.
         editor.doc.begin();
+        // (Before the solve, which mustn't move what an older build tied to a wall.)
+        let cut = editor.cut_ties();
+        let in_options = editor.cut_ties_in_options();
         if editor.apply_parameters().is_ok() {
             editor.solve_commit();
         }
@@ -499,9 +502,15 @@ impl Editor {
         let offsets_repaired = editor.repair_offsets();
         editor.doc.commit("Load");
         let mut notices = Vec::new();
+        if !cut.is_empty() {
+            notices.push(cut.notice());
+        }
+        if !in_options.is_empty() {
+            notices.push(format!("In saved options: {}", in_options.notice()));
+        }
         if repaired > 0 {
             notices.push(format!(
-                "Walls were repaired: {repaired} faces edited outside the wall were rebuilt"
+                "Walls were brought up to date: {repaired} faces or corners rebuilt"
             ));
         }
         if offsets_repaired > 0 {

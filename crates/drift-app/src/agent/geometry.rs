@@ -1,6 +1,8 @@
 //! `add_geometry`: points, lines, polylines, rectangles, polygons, circles, arcs, ellipses
 //! and Bézier curves, joined where they share points.
 
+use std::collections::HashSet;
+
 use drift_core::{Constraint, DVec2, Document, EntityId, EntityKind, LineKind};
 use serde_json::{Map, Value, json};
 
@@ -12,14 +14,31 @@ use super::{Res, Session};
 struct Points {
     made: Vec<(DVec2, EntityId)>,
     existing: Vec<(DVec2, EntityId)>,
+    /// The points of walls and openings, which sketch geometry never shares (#313): it gets
+    /// one of its own in the same place.
+    build: HashSet<EntityId>,
 }
 
 impl Points {
     fn new(doc: &Document, join: bool) -> Self {
+        let build: HashSet<EntityId> = if doc.has_walls() {
+            let owners = doc.wall_owners();
+            let points = doc.iter().filter(|(_, e)| e.kind.is_point());
+            points
+                .map(|(id, _)| id)
+                .filter(|id| owners.build(*id))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let existing = if join {
             doc.iter()
                 .filter_map(|(id, e)| match e.kind {
-                    EntityKind::Point(p) if doc.users_of(id).next().is_some() => Some((p, id)),
+                    EntityKind::Point(p)
+                        if doc.users_of(id).next().is_some() && !build.contains(&id) =>
+                    {
+                        Some((p, id))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -29,19 +48,24 @@ impl Points {
         Self {
             made: Vec::new(),
             existing,
+            build,
         }
     }
 
     /// A point from a coordinate (shared with any point already there) or a point id.
     fn get(&mut self, doc: &mut Document, v: &Value) -> Result<EntityId, String> {
-        if v.is_string() || v.is_u64() {
+        let p = if v.is_string() || v.is_u64() {
             let id = args::entity(doc, v)?;
-            if !doc.get(id).is_some_and(|e| e.kind.is_point()) {
+            let Some(EntityKind::Point(p)) = doc.get(id).map(|e| e.kind) else {
                 return Err(format!("{id} is not a point"));
+            };
+            if !self.build.contains(&id) {
+                return Ok(id);
             }
-            return Ok(id);
-        }
-        let p = args::vec2(v)?;
+            p
+        } else {
+            args::vec2(v)?
+        };
         let tol = 1e-6 * p.abs().max_element().max(1.0);
         if let Some((_, id)) = self
             .made

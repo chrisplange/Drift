@@ -28,8 +28,9 @@ hit the exact spot:
   near another wall's free end makes an L instead: a stub shorter than the wall is thick is
   taken back to the corner.
 - **X:** walls that cross clean up as an X.
-- **Against:** a wall ended on another curve (a column, a slab edge, a grid line) stops
-  square on it, with no cap.
+- On anything that isn't a wall (a column, a slab edge, a grid line) a wall's end is only
+  placed: snap to it, and the wall ends there with a cap. It isn't held there (see
+  [Walls and sketch geometry](#walls-and-sketch-geometry)).
 - A run that comes back to its own start, or into its own side, joins itself (a room, a P).
 
 Joined walls of the same **fill** on the same layer are one area, with no line between
@@ -177,11 +178,10 @@ drives the wall.
 3. Place the label and type the clear width, for example `3600` or `11'10"`.
 
 The walls move so the faces are that far apart, and each keeps its thickness: the dimension
-holds the face, and the centreline moves. The same works from a point or a line to a face
-(a column's centre to a wall's face, a grid line to a finished face), and relations work on
-faces too: a face **Horizontal**, **Vertical**, **Parallel**, **Perpendicular** or at an
-**Angle** to a line, **Collinear** with a line, a point **On** a face, the **Radius** of a
-curved wall's face, or **Concentric** with it.
+holds the face, and the centreline moves. The same works from another wall's centreline to
+a face, and relations work on faces too: a face **Horizontal** or **Vertical**; **Parallel**,
+**Perpendicular**, **Collinear** or at an **Angle** to another wall's face or centreline; the
+**Radius** of a curved wall's face, or **Concentric** with another's.
 
 Things to know:
 
@@ -202,6 +202,19 @@ Things to know:
 - While you drag, walls keep the joins they had when the drag began (only an end you drag
   yourself joins or lets go as it goes), so a dimension never flips an L into a T mid-drag.
   Joins are worked out again when you let go.
+
+### Walls and sketch geometry
+
+Walls, and the doors and windows in them, solve only with each other. Lines, circles and
+other sketch geometry, construction and grid lines included, never move a wall, and a wall
+never moves them:
+
+- You can snap either to the other, but they don't share a point there.
+- A relation between a wall and sketch geometry is refused. A dimension between them is
+  added as a reference dimension: it shows the distance and follows it, and doesn't hold it.
+- In a drawing from an earlier version that tied them, opening it lets them go: nothing
+  moves, driving dimensions between them become reference dimensions, and Drift says how many
+  ties it cut.
 
 ## What's next
 

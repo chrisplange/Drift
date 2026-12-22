@@ -19,8 +19,8 @@
 //! | Concentric with an arc face | concentric with the centreline arc |
 //! | Anything on a corner or end edge, or else on a face | refused ([`lower_constraint`]) |
 //!
-//! Teed ends and ends against curves of walls that relations hold are lowered too, as the
-//! end's point on the host's centreline segment (or the curve): see [`Lowering::extra`].
+//! Teed ends of walls that relations hold are lowered too, as the end's point on the host's
+//! centreline segment: see [`Lowering::extra`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -371,7 +371,7 @@ pub fn face_of(doc: &Document, id: EntityId) -> Option<(WallId, u16, bool)> {
 }
 
 /// Every driving relation on walls' generated geometry, lowered (those that can't be: to
-/// nothing), and the teed and against ends of walls that relations hold.
+/// nothing), and the teed ends of walls that relations hold.
 pub fn lower(doc: &Document) -> Lowering {
     let mut out = Lowering::default();
     if !doc.has_walls() {
@@ -436,20 +436,6 @@ pub fn lower(doc: &Document) -> Lowering {
             if let Some((host, k)) = end.tee
                 && (is_held(*id) || is_held(host))
                 && let Some(&(curve, _)) = w.centre(host).and_then(|c| c.get(usize::from(k)))
-            {
-                out.extra
-                    .push(Lowered::Relation(Constraint::PointOnCurve { point, curve }));
-            }
-            if let Some(curve) = end.against
-                && is_held(*id)
-                && matches!(
-                    doc.get(curve).map(|e| e.kind),
-                    Some(
-                        EntityKind::Line { .. }
-                            | EntityKind::Arc { .. }
-                            | EntityKind::Circle { .. }
-                    )
-                )
             {
                 out.extra
                     .push(Lowered::Relation(Constraint::PointOnCurve { point, curve }));

@@ -2160,3 +2160,80 @@ fn a_block_is_saved_to_a_file_and_inserted_from_it() {
     assert!(dir.join("late.drift").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A drawing with a wall from (0, 0) to (1000, 0) and, joined to its end, a line up to
+/// (1000, 500), as an older build saved it. Also the wall's end.
+fn tied_drawing() -> (drift_core::Document, drift_core::EntityId) {
+    let mut doc = drift_core::Document::default();
+    let [a, b, c] = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 500.0)]
+        .map(|(x, y)| doc.add_point(drift_core::DVec2::new(x, y)));
+    let line = doc.add_line(a, b).unwrap();
+    let centre = doc.add_path(drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    });
+    let wall = drift_core::Wall::new(centre.unwrap(), 100.0, doc.current_layer());
+    doc.add_wall(wall).unwrap();
+    doc.add_line(b, c).unwrap();
+    (doc, b)
+}
+
+/// #313: a line drawn from a wall's end, by place or by the point's id, has a point of its
+/// own there, and the reply names that one.
+#[test]
+fn a_line_from_a_walls_end_reports_its_own_point() {
+    let (doc, end) = tied_drawing();
+    for from in [json!([1000, 0]), json!(end.to_string())] {
+        let mut s = Session::new();
+        s.editor = drift_edit::editor::Editor::new(doc.clone());
+        let v = ok(
+            &mut s,
+            "add_geometry",
+            json!({ "join": false, "items": [{ "type": "line", "from": from, "to": [1500, 300] }] }),
+        );
+        let made = &v["created"][0];
+        assert_ne!(made["a"], json!(end.to_string()), "{v}");
+        let line = super::args::entity(&s.editor.doc, &made["id"]).unwrap();
+        let ends = s.editor.doc.get(line).unwrap().kind.ends().unwrap();
+        assert_eq!(made["a"], json!(ends[0].to_string()), "{v}");
+    }
+}
+
+/// #313: a dimension with a value between a wall and the sketch is refused with the reason;
+/// without one it is a reference.
+#[test]
+fn a_valued_dimension_from_a_wall_to_the_sketch_says_why_not() {
+    let (doc, end) = tied_drawing();
+    let mut s = Session::new();
+    s.editor = drift_edit::editor::Editor::new(doc);
+    let v = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "line", "from": [2200, 0], "to": [2200, 900] }] }),
+    );
+    let dim = |value: serde_json::Value| {
+        json!({ "dimensions": [{
+            "type": "distance", "a": end.to_string(), "b": v["created"][0]["a"], "value": value
+        }] })
+    };
+    let e = err(&mut s, "add_dimensions", dim(json!(1500)));
+    assert!(e.contains("Walls and openings relate only"), "{e}");
+    assert!(!e.contains("make it driving"), "{e}");
+    ok(&mut s, "add_dimensions", dim(serde_json::Value::Null));
+}
+
+/// #313: opening a drawing whose ties are cut says so in the reply.
+#[test]
+fn open_drawing_tells_what_was_cut() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-ties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = drift_io::save(&tied_drawing().0, &drift_io::Metadata::default());
+    std::fs::write(dir.join("old.drift"), text).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(&mut s, "open_drawing", json!({ "path": "old.drift" }));
+    assert!(
+        v["notes"].to_string().contains("1 shared point split"),
+        "{v}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

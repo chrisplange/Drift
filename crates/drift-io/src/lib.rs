@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 50,
+//!   "version": 51,
 //!   "reader": 50,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
@@ -164,8 +164,12 @@ pub const EXTENSION: &str = "drift";
 /// `reader` is 50 too. An addition at 50 (fixture v50.1): the drafting style's `mark` (how
 /// section and elevation marks are drawn); an older build passes over it and draws its own.
 /// Another at 50 (fixture v50.2): a parametric block's `limits` (what each of its values may
-/// be: `min`, `max`, `step`, #607); an older build passes over them and keeps them.
-pub const FORMAT_VERSION: u32 = 50;
+/// be: `min`, `max`, `step`, #607); an older build passes over them and keeps them; 51 =
+/// walls and openings solve only with each other (#313): a wall's end has no `against` (a
+/// sketch curve it stopped on), and no point or driving relation is a wall's and the sketch's
+/// both. An older build reads such a file as it is, so `reader` stays 50; what it ties again
+/// is cut when the drawing is next opened (drift-edit's `sandbox`).
+pub const FORMAT_VERSION: u32 = 51;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -2864,7 +2868,7 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 50,
+  "version": 51,
   "reader": 50,
   "meta": {"units":"mm"},
   "layers": [

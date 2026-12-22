@@ -152,7 +152,6 @@ pub fn wall_inputs(doc: &Document) -> (Vec<WallIn>, Vec<String>) {
         let end = |e: &drift_core::WallEnd| EndIn {
             join: e.join,
             tee: e.tee,
-            against: e.against.and_then(|c| doc.shape(c)),
         };
         out.push(WallIn {
             id,

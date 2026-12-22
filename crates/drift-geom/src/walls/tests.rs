@@ -418,20 +418,6 @@ fn a_wall_runs_straight_through_an_n_way_node() {
 }
 
 #[test]
-fn a_wall_can_end_against_a_curve() {
-    let mut w = wall(1, &[v(0.0, 0.0), v(0.0, 47.0)], &[1, 2], false, 10.0);
-    w.ends[1].against = Some(Shape::Line {
-        a: v(-100.0, 50.0),
-        b: v(100.0, 50.0),
-    });
-    let g = generate(&[w], 0.25);
-    let pts: Vec<DVec2> = g.points.values().map(|(_, p)| *p).collect();
-    assert!(pts.iter().any(|p| close(*p, v(-5.0, 50.0))));
-    assert!(pts.iter().any(|p| close(*p, v(5.0, 50.0))));
-    assert!((area(&g) - 500.0).abs() < 1e-6);
-}
-
-#[test]
 fn joins_are_symmetric_and_order_independent() {
     let a = wall(1, &[v(0.0, 0.0), v(100.0, 0.0)], &[1, 2], false, 10.0);
     let b = wall(2, &[v(100.0, 0.0), v(130.0, 70.0)], &[2, 3], false, 16.0);

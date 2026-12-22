@@ -993,32 +993,16 @@ impl DriftApp {
     /// The filter field: names containing the text (any case), how many match, and a
     /// button (or Escape) to clear it.
     fn layer_filter(&mut self, ui: &mut egui::Ui, matched: usize, total: usize) {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let filter = &mut self.drawing.layer_list.filter;
-                if !filter.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("{matched} of {total}"))
-                            .small()
-                            .weak(),
-                    )
-                    .on_hover_text("Layers matching the filter");
-                    if crate::theme::delete_button(ui, "×", "Clear the filter").clicked() {
-                        filter.clear();
-                    }
-                }
-                let r = crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(filter)
-                        .id_salt("layer_filter")
-                        .hint_text("Filter layers")
-                        .desired_width(ui.available_width()),
-                );
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    filter.clear();
-                }
-            });
-        });
+        let filter = &mut self.drawing.layer_list.filter;
+        let count = (!filter.is_empty()).then_some((matched, total));
+        crate::theme::filter_field(
+            ui,
+            filter,
+            "layer_filter",
+            "Filter layers",
+            count,
+            "Layers matching the filter",
+        );
         ui.add_space(2.0);
     }
 

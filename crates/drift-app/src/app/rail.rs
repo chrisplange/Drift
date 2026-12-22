@@ -117,6 +117,60 @@ fn group_line_in(ui: &mut egui::Ui, gap: f32) {
     );
 }
 
+/// The space over and under the caption of a rail's way back (Back to model, Back to sheet)
+/// on the rail with names.
+const BACK_ABOVE: f32 = 7.0;
+const BACK_BELOW: f32 = 2.0;
+
+/// How high a rail's caption is.
+fn caption_height(ui: &egui::Ui) -> f32 {
+    let font = egui::FontId::new(theme::size::CAPTION, theme::bold());
+    ui.fonts_mut(|f| f.row_height(&font))
+}
+
+/// What sets a rail's way back apart from the tools over it: a caption naming where it goes
+/// on the rail with names, a hairline on the slim one.
+pub(crate) fn back_group(ui: &mut egui::Ui, names: bool, caption: &str) {
+    if names {
+        ui.add_space(BACK_ABOVE);
+        let color = theme::neutrals(ui.visuals().dark_mode).secondary;
+        theme::caps_header_in(ui, caption, color);
+        ui.add_space(BACK_BELOW);
+    } else {
+        group_line(ui);
+    }
+}
+
+/// One of a rail's own buttons (the sheet rail's, and the ways back): a tile on the slim
+/// rail, a row with its name and key on the other, its tooltip beside the rail. Returns
+/// whether it was clicked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn own_button(
+    ui: &mut egui::Ui,
+    names: bool,
+    edge: f32,
+    selected: bool,
+    label: &str,
+    key: &str,
+    hint: &str,
+    icon: Result<icons::Glyph, ToolKind>,
+) -> bool {
+    let draw = |p: &egui::Painter, r: egui::Rect, c: egui::Color32| match icon {
+        Ok(g) => icons::glyph(p, r.shrink(1.0), g, c),
+        Err(tool) => icons::tool(p, r, tool, c),
+    };
+    let response = if names {
+        let key = Some(key).filter(|k| !k.is_empty());
+        icons::tool_row(ui, selected, label, key, draw)
+    } else {
+        icons::tool_tile(ui, egui::vec2(TILE_WIDTH, TILE), selected, label, draw)
+    };
+    tip_beside(&response, edge, |ui| {
+        theme::command_tip(ui, label, key, hint);
+    });
+    response.clicked()
+}
+
 impl DriftApp {
     /// The rail's layout in a panel `height` high: one column for as long as its tiles can
     /// be [`SHORT_TILE`] high, with the groups closer together ([`TIGHT_GAP`]) if that is
@@ -131,7 +185,7 @@ impl DriftApp {
         if self.rail_names || self.drawing.view.sheet_preview {
             return one(TILE, GROUP_GAP);
         }
-        let room = height - 2.0 * f32::from(MARGIN_Y) - FOOT - self.rail_back_room(false);
+        let room = height - 2.0 * f32::from(MARGIN_Y) - FOOT - self.rail_back_room(None);
         let groups = RAIL.len().saturating_sub(1) as f32;
         let slots = RAIL.iter().map(|g| g.slots.len()).sum::<usize>() as f32;
         for gap in [GROUP_GAP, TIGHT_GAP] {
@@ -173,7 +227,8 @@ impl DriftApp {
             return;
         }
         self.note_family_tool();
-        let room = (room - self.rail_back_room(layout.names)).max(0.0);
+        let caption = layout.names.then(|| caption_height(ui));
+        let room = (room - self.rail_back_room(caption)).max(0.0);
         let mut picked = None;
         let output = egui::ScrollArea::vertical()
             .max_height(room)
@@ -277,17 +332,18 @@ impl DriftApp {
     }
 
     /// The room Back to sheet takes on the model's rail, under its tools: none unless there
-    /// is a sheet to go back to.
-    fn rail_back_room(&self, names: bool) -> f32 {
-        match (self.back_sheet(), names) {
+    /// is a sheet to go back to. `caption` is how high the names rail's caption over it is.
+    fn rail_back_room(&self, caption: Option<f32>) -> f32 {
+        match (self.back_sheet(), caption) {
             (None, _) => 0.0,
-            (Some(_), true) => GROUP_GAP + ROW,
-            (Some(_), false) => GROUP_GAP + TILE,
+            (Some(_), Some(caption)) => BACK_ABOVE + caption + BACK_BELOW + ROW,
+            (Some(_), None) => GROUP_GAP + TILE,
         }
     }
 
-    /// Back to sheet, under the model's tools after Zoom to view on a sheet (as Back to model
-    /// ends the sheet's rail). Returns whether it was clicked.
+    /// Back to sheet, under the model's tools after Zoom to view on a sheet: the same button,
+    /// in the same place, as Back to model on the sheet's rail. Returns whether it was
+    /// clicked.
     fn rail_back(&self, ui: &mut egui::Ui, names: bool, edge: f32) -> bool {
         if self.back_sheet().is_none() {
             return false;
@@ -295,20 +351,18 @@ impl DriftApp {
         let Some(spec) = commands::spec(Command::BackToSheet) else {
             return false;
         };
-        group_line(ui);
-        let draw = |p: &egui::Painter, r: egui::Rect, c: egui::Color32| {
-            icons::glyph(p, r.shrink(1.0), icons::Glyph::Back, c);
-        };
-        let response = if names {
-            icons::tool_row_sized(ui, ROW, false, spec.title, None, draw)
-        } else {
-            let size = egui::vec2(ui.available_width(), TILE);
-            icons::tool_tile(ui, size, false, spec.title, draw)
-        };
-        tip_beside(&response, edge, |ui| {
-            theme::command_tip(ui, spec.title, "", spec.description);
-        });
-        response.clicked()
+        back_group(ui, names, "Sheet");
+        let icon = Ok(icons::Glyph::Back);
+        own_button(
+            ui,
+            names,
+            edge,
+            false,
+            spec.title,
+            "",
+            spec.description,
+            icon,
+        )
     }
 
     /// The foot of the rail: the switch between the slim rail and the one with names.

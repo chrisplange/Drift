@@ -434,6 +434,8 @@ struct Drawing {
     output_dialog: Option<app::sheets_ui::Output>,
     /// The model view picked in the Views list or on the canvas (its crop shows grips).
     picked_view: Option<drift_core::ViewId>,
+    /// The Sheets panel's Views list: its filter, and the views picked in it.
+    views_list: app::sheets_ui::ViewsList,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.
@@ -508,7 +510,7 @@ struct CanvasView {
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
     /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
-    back_to_sheet: Option<drift_core::SheetId>,
+    left_sheet: Option<app::sheets_ui::LeftSheet>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
     /// The lines a view being dragged has snapped to.
@@ -630,7 +632,7 @@ impl Default for CanvasView {
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
             sheet_preview: false,
-            back_to_sheet: None,
+            left_sheet: None,
             preview: Default::default(),
             view_drag: None,
             view_guides: Vec::new(),
@@ -1556,7 +1558,7 @@ impl eframe::App for DriftApp {
             let on_sheet = self.drawing.view.sheet_preview;
             // (A sheet shown, however it was got to, is nothing to go back to.)
             if on_sheet {
-                self.drawing.view.back_to_sheet = None;
+                self.drawing.view.left_sheet = None;
             }
             // (Another sheet counts as much as the model: what was picked through a view of
             // one sheet is not finished on another.)

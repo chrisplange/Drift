@@ -553,7 +553,7 @@ impl When {
             When::FilledShape => "Pick a shape that has a fill",
             When::Model => "Only on the model, not on a sheet",
             When::Sheet => "Show a sheet first",
-            When::BackToSheet => "Choose Zoom to view on a sheet first",
+            When::BackToSheet => "Go from a sheet to one of its views in the model first",
         }
     }
 
@@ -1865,7 +1865,7 @@ fn table() -> Vec<Spec> {
             C::View,
             K::BackToSheet,
             "Back to sheet",
-            "Back to the sheet Zoom to view was chosen on, as it was left",
+            "Back to the sheet you went to the model from, as it was left",
         )
         .when(When::BackToSheet)
         .words("return layout paper"),

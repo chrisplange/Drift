@@ -218,6 +218,7 @@ impl DriftApp {
             && let Some(was) = self.drawing.editor.doc.view(view).cloned()
         {
             self.drawing.picked_view = Some(view);
+            self.drawing.views_list.let_go();
             self.drawing.view.crop_drag = Some(CropDrag {
                 view,
                 grip,
@@ -383,6 +384,7 @@ impl DriftApp {
     /// Pick a view on the canvas, and nothing else (its bar shows in the context bar).
     pub(crate) fn pick_view_alone(&mut self, view: ViewId) {
         self.drawing.picked_view = Some(view);
+        self.drawing.views_list.let_go();
         self.drawing.editor.selection.clear();
         self.drawing.editor.selected_fills.clear();
         self.drawing.editor.selected_instances.clear();

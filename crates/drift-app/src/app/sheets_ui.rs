@@ -2591,6 +2591,10 @@ impl DriftApp {
             self.typed_sheet_note(id),
         );
         self.drawing.view.field_hover = None;
+        // While a chain takes clicks (Add point, Remove point), this frame's clicks are
+        // its own: a right-click that stops it opens no menu, and two quick clicks on one
+        // of its extension lines are two points, not a double-click on the dimension.
+        let chain_aiming = self.drawing.view.sheet_chain_aim.is_some();
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
@@ -2612,8 +2616,11 @@ impl DriftApp {
         } else if self.sheet_tool() {
             self.drawing.view.sheet_anno_hover = None;
             self.drawing.view.sheet_leader_aim = None;
+            self.drawing.view.sheet_chain_aim = None;
             self.sheet_tool_input(ui, &response, rect, id, &sheet);
-        } else if self.sheet_leader_input(ui, &response, rect, id, &layouts) {
+        } else if self.sheet_chain_input(ui, &response, rect, id, &layouts)
+            || self.sheet_leader_input(ui, &response, rect, id, &layouts)
+        {
             self.drawing.view.sheet_anno_hover = None;
         } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
             && !self.callout_input(ui, &response, rect, id, &sheet, &views)
@@ -2625,6 +2632,7 @@ impl DriftApp {
         // sheet dimension measuring what one drives: its value, typed on the sheet (#426).
         // (Where the button came up, as the canvas takes it.)
         if !self.sheet_tool()
+            && !chain_aiming
             && self.double_clicked(&response)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
@@ -2632,7 +2640,9 @@ impl DriftApp {
             self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);
-        self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
+        if !chain_aiming {
+            self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
+        }
 
         self.paint_page(&painter, rect, size);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
@@ -2650,6 +2660,14 @@ impl DriftApp {
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
         self.paint_sheet_tool_hint(&painter, rect);
+        if let Some(aim) = self.drawing.view.sheet_chain_aim {
+            let text = if aim.remove {
+                crate::app::dim_chain::REMOVE_HINT
+            } else {
+                crate::app::dim_chain::ADD_HINT
+            };
+            Self::paint_sheet_hint(&painter, rect, text);
+        }
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
         self.sheet_field_editor(ui, &response, rect, id);
@@ -2824,6 +2842,12 @@ impl DriftApp {
                         ],
                     );
                 }
+            });
+        } else if !self.sheet_tool() && self.picked_sheet_dimension().is_some() {
+            // A dimension picked (others may be, with it): its chain, and lining up.
+            response.context_menu(|ui| {
+                ui.set_min_width(210.0);
+                self.sheet_dimension_menu(ui);
             });
         } else if !self.sheet_tool() && self.can_align_dimensions().0 {
             // Several parallel dimensions picked: line them up, or space them evenly.

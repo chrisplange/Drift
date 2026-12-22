@@ -147,7 +147,10 @@ self-hosted one:
 4. Set the repository variable `MACOS_PACKAGE_RUNNER` (Settings › Secrets and variables ›
    Actions › Variables) to `drift-mac`. Delete the variable to go back to GitHub's runner.
 
-Only the Package workflow reads the variable; CI's macOS tests stay on GitHub's runners.
+CI's macOS tests move to the Mac in the same way, with the variable `MACOS_CI_RUNNER`. The runner
+then has to stay running and awake, takes one job at a time, and runs the code of every branch CI
+tests, as the account it was started from. It keeps `target` between runs; delete
+`actions-runner/_work` to free the space.
 
 ## Code signing (not set up)
 

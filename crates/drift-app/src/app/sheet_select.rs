@@ -47,6 +47,24 @@ pub(crate) struct AnnoMove {
     label: Option<DVec2>,
 }
 
+impl AnnoMove {
+    /// Annotation `id` of `sheet` as it is now, to move with others.
+    pub(crate) fn of(
+        doc: &drift_core::Document,
+        sheet: &Sheet,
+        layouts: &[SheetLayout],
+        id: SheetAnnotationId,
+    ) -> Option<Self> {
+        let was = sheet.annotations.get(&id)?.clone();
+        let label = label_now(doc, &was, layouts.iter().find(|l| l.id == id));
+        Some(AnnoMove { id, was, label })
+    }
+
+    pub(crate) fn id(&self) -> SheetAnnotationId {
+        self.id
+    }
+}
+
 /// Copies held by the pointer until a click puts them down. They aren't in the drawing yet.
 #[derive(Clone, Debug)]
 pub(crate) struct SheetGrab {
@@ -230,14 +248,12 @@ impl DriftApp {
         }));
         ids.into_iter()
             .filter_map(|id| {
-                let was = sheet.annotations.get(&id)?.clone();
-                if let SheetAnnotation::Dimension { port, .. } = &was
+                if let SheetAnnotation::Dimension { port, .. } = sheet.annotations.get(&id)?
                     && sheet.port(*port).is_some_and(|(i, _)| views.contains(&i))
                 {
                     return None;
                 }
-                let label = label_now(doc, &was, layouts.iter().find(|l| l.id == id));
-                Some(AnnoMove { id, was, label })
+                AnnoMove::of(doc, sheet, layouts, id)
             })
             .collect()
     }

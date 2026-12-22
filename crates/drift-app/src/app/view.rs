@@ -361,6 +361,17 @@ impl DriftApp {
             });
     }
 
+    /// What tells apart the model's dimensions that aren't drawn as one chain though they
+    /// line up in one style: whether driven, their own colour, whether shown.
+    pub(crate) fn chain_key(doc: &drift_core::Document, l: &DimLayout) -> impl PartialEq + use<> {
+        let r = l.id.map(drift_core::AnnotationRef::Dimension);
+        (
+            l.driven,
+            r.and_then(|r| doc.style_override(r).color),
+            r.is_none_or(|r| doc.shown(r).canvas),
+        )
+    }
+
     pub(crate) fn layout_dimensions(
         &self,
         painter: &egui::Painter,
@@ -405,14 +416,7 @@ impl DriftApp {
             }
         }
         // Dimensions on one line drawn as one chain (#781), among those drawn alike.
-        crate::dim_merge::merge_lined_up(&mut out, |_, l| {
-            let r = l.id.map(drift_core::AnnotationRef::Dimension);
-            (
-                l.driven,
-                r.and_then(|r| doc.style_override(r).color),
-                r.is_none_or(|r| doc.shown(r).canvas),
-            )
-        });
+        crate::dim_merge::merge_lined_up(&mut out, |_, l| Self::chain_key(doc, l));
         out
     }
 

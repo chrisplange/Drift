@@ -1655,6 +1655,26 @@ fn add_openings(doc: &mut Document, l: drift_core::WallId, curved: drift_core::W
     drift_geom::walls::write_symbol(doc, d, &items, wall.layer);
 }
 
+/// A wall's end that stopped on a sketch line (#313), which files before 51 could have: read
+/// without it, said, and not written again.
+#[test]
+fn a_wall_end_that_stopped_on_a_line_is_let_go() {
+    let old = std::fs::read_to_string(fixtures_dir().join("v42.1.drift")).unwrap();
+    let id = r#"{"id":"w3","centre":"p17","thickness":100.0,"#;
+    assert!(old.contains(id));
+    let old = old.replace(id, &format!(r#"{id}"start":{{"against":"e1"}},"#));
+    let (doc, meta, notes) = drift_io::load_with_notes(&old).unwrap();
+    assert_eq!(
+        notes,
+        ["a wall end's stop on a sketch line (the end is square now)"]
+    );
+    let (_, w) = doc.walls().nth(2).unwrap();
+    assert_eq!(w.ends[0], drift_core::WallEnd::default());
+    let saved = save(&doc, &meta);
+    assert!(!saved.contains("against"));
+    assert!(drift_io::load_with_notes(&saved).unwrap().2.is_empty());
+}
+
 #[test]
 fn blocks_from_before_dimensions_on_copies_open_as_they_were() {
     // A v48 file: its block's curves are known by their places, nothing is measured on its

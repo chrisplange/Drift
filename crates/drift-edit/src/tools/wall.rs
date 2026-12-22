@@ -3,9 +3,8 @@
 //! again (or A / L mid-run) switches between straight and arc segments; a click-drag bends
 //! the next segment, as the pen pulls a handle; Space steps the wall's
 //! orientation (left face, right face, centre).
-//! Starting or ending on another wall joins it (on its end: an L; along it: a T), on another
-//! curve stops against it, and back on the start closes a ring. Each segment is one undo
-//! step; Backspace takes the last one back.
+//! Starting or ending on another wall joins it (on its end: an L; along it: a T), and back on
+//! the start closes a ring. Each segment is one undo step; Backspace takes the last one back.
 
 use drift_core::{LineKind, Path, Wall, WallId};
 use drift_geom::walls::Seg;
@@ -17,8 +16,6 @@ use super::*;
 enum Join {
     /// Along another wall's centreline (a T): its segment.
     Tee(WallId, u16),
-    /// Against a curve that isn't a wall.
-    Against(EntityId),
     /// In a wall's corner, or next to the run's start: the walls join where they are (an L,
     /// or the run closes), with no record.
     Corner,
@@ -80,7 +77,8 @@ impl WallTool {
     }
 
     /// What the pointer is on: a wall's centreline point (an L or n-way join), another wall
-    /// along its length (a T), a curve to stop against, or nothing. Generous: anywhere in a
+    /// along its length (a T), or nothing (sketch geometry is only snapped to: #313).
+    /// Generous: anywhere in a
     /// wall counts as on it, and anywhere within half the new wall's thickness of one of its
     /// corners (or, at a free end, within that wall's thickness more) as in that corner, so a
     /// click there makes an L, not a T with a stub: the end goes on the centreline where it
@@ -94,6 +92,8 @@ impl WallTool {
             |ed: &Editor, pt: EntityId| crate::editor::point_on_layer(&ed.doc, pt, layer);
         if let Some(pt) = p.snapped_point()
             && !ed.is_made(pt)
+            // (A sketch point is only snapped to, and may be on a wall: see below.)
+            && ed.is_build(pt)
             && let Ok(pos) = ed.doc.point(pt)
         {
             if !on_layer(ed, pt) {
@@ -155,11 +155,6 @@ impl WallTool {
             && first.pos.distance(probe) <= half
         {
             return (Anchor::at(at), Some(Join::Corner));
-        }
-        if p.snapped_point().is_none()
-            && let Some(c) = ed.against_under(p.raw, p.tolerance)
-        {
-            return (Anchor::at(at), Some(Join::Against(c)));
         }
         (Anchor::at(at), None)
     }
@@ -232,8 +227,8 @@ impl WallTool {
         }
     }
 
-    /// Add a segment to `to` (one undo step), and finish the run if it joined another wall,
-    /// stopped against a curve or closed.
+    /// Add a segment to `to` (one undo step), and finish the run if it joined another wall
+    /// or closed.
     fn place(
         &mut self,
         ed: &mut Editor,
@@ -290,18 +285,10 @@ impl WallTool {
             return;
         };
         ed.doc.set_style(curve, LineKind::Construction);
-        if matches!(seg, Seg::Line { .. }) {
-            let onto = closes || to.existing.is_some() || held;
-            auto_relation(ed, relation, curve, onto, closes && !self.joined);
-        }
         let end = |j: Option<Join>| drift_core::WallEnd {
             join: true,
             tee: match j {
                 Some(Join::Tee(w, s)) => Some((w, s)),
-                _ => None,
-            },
-            against: match j {
-                Some(Join::Against(c)) => Some(c),
                 _ => None,
             },
         };
@@ -343,6 +330,11 @@ impl WallTool {
         {
             w.ends[1] = end(join);
             let _ = ed.doc.set_wall(wall, w);
+        }
+        // (Once it is the wall's: a wall relates only to walls, #313.)
+        if matches!(seg, Seg::Line { .. }) {
+            let onto = closes || to.existing.is_some() || held;
+            auto_relation(ed, relation, curve, onto, closes && !self.joined);
         }
         if !ed.commit("Wall") {
             return;
@@ -405,7 +397,7 @@ impl WallTool {
                 .hover
                 .as_ref()
                 .and_then(Pointer::snapped_point)
-                .filter(|p| !ed.is_made(*p)),
+                .filter(|p| !ed.is_made(*p) && ed.is_build(*p)),
         };
         let offsets = ed.prefs.wall_justify.offsets(ed.wall_thickness_now());
         Some(ed.wall_preview(next, offsets, from, to))

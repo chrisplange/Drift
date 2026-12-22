@@ -38,7 +38,8 @@ pub enum Issue {
         distance: f64,
     },
     /// An open end `distance` short of (or past) a curve. Fixed with a point-on-curve
-    /// relation, which pulls it onto the curve.
+    /// relation, which pulls it onto the curve; short of a wall, by moving it there (no
+    /// relation holds sketch geometry to a wall: see [`crate::sandbox`]).
     Short {
         point: EntityId,
         curve: EntityId,
@@ -169,6 +170,7 @@ impl Editor {
                 let d = open[i].2.distance(open[j].2);
                 if d <= tolerance
                     && open[i].1 != open[j].1
+                    && self.is_build(open[i].0) == self.is_build(open[j].0)
                     && crate::editor::points_share_layer(doc, open[i].0, open[j].0)
                 {
                     pairs.push((d, i, j));
@@ -211,6 +213,8 @@ impl Editor {
                 .index
                 .near(*at, tolerance)
                 .filter(|(id, _, d)| *id != *own && *d > 1e-9 && solid(*id))
+                // (A wall's end isn't moved onto the sketch.)
+                .filter(|(id, _, _)| !self.is_build(*p) || self.is_build(*id))
                 // Not a curve it already shares a point with (a corner).
                 .filter(|(id, _, _)| {
                     doc.get(*id).is_some_and(|e| {
@@ -267,14 +271,28 @@ impl Editor {
     /// folds it into the last undo step.
     fn try_fix(&mut self, issue: &Issue, merge: bool) -> bool {
         self.doc.begin();
-        // The end a gap closes on.
+        // The end a gap closes on, and the one moved onto a wall.
         let mut kept = None;
+        let mut placed = None;
         let applied = match *issue {
             Issue::Gap { keep, join, .. } => {
-                kept = crate::editor::points_share_layer(&self.doc, keep, join)
-                    .then(|| self.doc.join_points(join, keep).ok())
-                    .flatten();
+                kept = (crate::editor::points_share_layer(&self.doc, keep, join)
+                    && self.is_build(keep) == self.is_build(join))
+                .then(|| self.doc.join_points(join, keep).ok())
+                .flatten();
                 kept.is_some()
+            }
+            Issue::Short { point, curve, .. }
+                if self.crosses_sandbox(&Constraint::PointOnCurve { point, curve }) =>
+            {
+                placed = self
+                    .doc
+                    .point(point)
+                    .ok()
+                    .zip(self.doc.shape(curve))
+                    .filter(|_| !self.is_build(point))
+                    .map(|(at, shape)| drift_geom::nearest_point(&shape, at));
+                placed.is_some_and(|at| self.doc.set_point(point, at).is_ok())
             }
             Issue::Short { point, curve, .. } => {
                 self.doc.contains(point)
@@ -305,6 +323,7 @@ impl Editor {
         // What the fix moves onto stays where it is: the kept end, or the curve reached.
         let held: Vec<EntityId> = match *issue {
             Issue::Gap { .. } => kept.into_iter().collect(),
+            Issue::Short { point, .. } if placed.is_some() => vec![point],
             Issue::Short { curve, .. } => self.doc.defining_points([curve]).into_iter().collect(),
             Issue::ZeroLength { .. } => Vec::new(),
         };
@@ -319,11 +338,21 @@ impl Editor {
         }
         let report = self.solve(&hold);
         // (Nor does a fix move what is on a locked layer: see `Editor::commit`.)
-        if self.new_conflicts(&report) || self.doc.held_moved_in_transaction().is_some() {
+        // (An end that something holds goes back where it was: not fixed.)
+        let put_back = match (*issue, placed) {
+            (Issue::Short { point, .. }, Some(at)) => {
+                let near = drift_geom::intersect::tolerance(at.abs().max_element());
+                self.doc.point(point).is_ok_and(|p| p.distance(at) > near)
+            }
+            _ => false,
+        };
+        if self.new_conflicts(&report) || put_back || self.doc.held_moved_in_transaction().is_some()
+        {
             self.doc.rollback();
             self.sync();
             return false;
         }
+        self.cut_ties();
         self.follow_fills();
         let tx = self.doc.commit("Fix sketch");
         if merge {

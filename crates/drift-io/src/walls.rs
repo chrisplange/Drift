@@ -575,9 +575,9 @@ pub(crate) fn insert_walls(
     }
     match released.get() {
         0 => {}
-        1 => notes.push("a wall end's stop on a sketch line (it stays where it is)".into()),
+        1 => notes.push("a wall end's stop on a sketch line (the end is square now)".into()),
         n => notes.push(format!(
-            "{n} wall ends' stops on sketch lines (they stay where they are)"
+            "{n} wall ends' stops on sketch lines (the ends are square now)"
         )),
     }
     let ids: HashSet<WallId> = parsed.iter().map(|(w, _)| *w).collect();

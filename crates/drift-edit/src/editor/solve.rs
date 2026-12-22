@@ -630,8 +630,8 @@ impl Editor {
         }
         // (After the walls: a cut or rounded centreline's new pieces are the wall's now.)
         let cut = self.cut_ties();
-        if cut.relations > 0 && !self.out.has_message() {
-            self.out.inform(crate::sandbox::SANDBOX);
+        if !cut.is_empty() && !self.out.has_message() {
+            self.out.inform(cut.notice());
         }
         // (After the walls: an offset's source may be a wall's face.)
         self.follow_offsets();

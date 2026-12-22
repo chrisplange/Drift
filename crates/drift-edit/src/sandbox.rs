@@ -33,7 +33,7 @@ impl Cut {
         *self == Self::default()
     }
 
-    /// The notice on opening a drawing: "Walls no longer solve with sketch geometry: ...".
+    /// The notice, on opening a drawing or after an edit: "Walls no longer solve with sketch geometry: ...".
     pub fn notice(&self) -> String {
         let count = |n: usize, one: &str, many: &str| match n {
             0 => None,
@@ -122,6 +122,31 @@ impl Editor {
             self.doc.remove_constraint(id);
         }
         cut
+    }
+
+    /// [`cut_ties`](Self::cut_ties) in the sketches whole-sketch options hold, inside the open
+    /// transaction (opening a drawing: later ones are saved from a sketch already cut).
+    pub(crate) fn cut_ties_in_options(&mut self) -> Cut {
+        let mut all = Cut::default();
+        let options: Vec<_> = self.doc.variants().map(|(id, v)| (id, v.clone())).collect();
+        for (id, option) in options {
+            let Some(sketch) = option.sketch.as_ref().filter(|s| s.has_walls()) else {
+                continue;
+            };
+            let mut held = Editor::bare(sketch.sketch_copy(), self.prefs.clone());
+            held.doc.begin();
+            let cut = held.cut_ties();
+            held.doc.commit("Load");
+            if cut.is_empty() {
+                continue;
+            }
+            all.points += cut.points;
+            all.relations += cut.relations;
+            all.dimensions += cut.dimensions;
+            self.doc
+                .set_variant(id, drift_core::Variant::sketch(option.name, &held.doc));
+        }
+        all
     }
 
     /// The Build points that sketch curves use too, each with those curves. After an edit

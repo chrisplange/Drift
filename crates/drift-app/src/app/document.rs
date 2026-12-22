@@ -1018,8 +1018,17 @@ impl DriftApp {
         self.replace_document(o.doc, o.name, o.path, o.meta, true);
         // What opening it had to change is said after what the file lost, not in its place.
         let out = &mut self.drawing.editor.out;
-        if let (true, Some(info)) = (o.status.1, out.info.take()) {
+        if o.status.1
+            && let Some(info) = out.info.take()
+        {
             out.inform(format!("{} · {info}", o.status.0));
+        }
+        // (What is said next would replace it: an old drawing taking Drift's rules.)
+        if let Some(next) = self.status_next.take() {
+            self.status_next = Some(match out.info.take() {
+                Some(info) => format!("{info} · {next}"),
+                None => next,
+            });
         }
     }
 

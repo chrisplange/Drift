@@ -127,6 +127,8 @@ pub(super) fn open(s: &mut Session, a: &Value) -> Res {
         notes.push(crate::app::document::OLDER_RULES.into());
     }
     s.replace(doc);
+    // What opening it had to change, such as ties between walls and the sketch cut.
+    notes.extend(s.editor.out.info.clone());
     s.meta = meta;
     s.path = Some(path.clone());
     replaced(s);

@@ -1666,7 +1666,7 @@ fn a_wall_end_that_stopped_on_a_line_is_let_go() {
     let (doc, meta, notes) = drift_io::load_with_notes(&old).unwrap();
     assert_eq!(
         notes,
-        ["a wall end's stop on a sketch line (it stays where it is)"]
+        ["a wall end's stop on a sketch line (the end is square now)"]
     );
     let (_, w) = doc.walls().nth(2).unwrap();
     assert_eq!(w.ends[0], drift_core::WallEnd::default());

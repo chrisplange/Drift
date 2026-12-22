@@ -389,7 +389,7 @@ a bump" table. Walls are designed to be additions:
   (`follow_walls` over every wall in `Editor::new`'s Load transaction, §2.4):
   - a `made` id that is missing, or no longer a line or arc, is regenerated;
   - faces an older build moved or trimmed are regenerated from the centreline, and the notice
-    says "Walls were repaired: N faces edited outside the wall were rebuilt";
+    says "Walls were brought up to date: N faces or corners rebuilt";
   - a wall whose centreline path is gone is dropped, and its faces are left as plain geometry,
     so nothing visible is lost;
   - an opening on a missing wall, a tee or against pointing at something gone, and a room or

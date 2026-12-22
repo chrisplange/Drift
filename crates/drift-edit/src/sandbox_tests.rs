@@ -280,7 +280,11 @@ fn walls_made_along_part_of_a_sketch_let_the_rest_go() {
     ed.commit("Lines");
     ed.walls_from_curves(&[base]).unwrap();
     assert_apart(&ed);
-    assert_eq!(ed.out.info.as_deref(), Some(SANDBOX), "it says why");
+    let said = ed.out.info.clone().unwrap_or_default();
+    assert!(
+        said.contains("1 shared point split") && said.contains("1 relation removed"),
+        "{said}"
+    );
     assert_eq!(ed.doc.constraint_count(), 1, "the wall stays level");
     // One undo step puts the corner and its relation back.
     assert!(ed.undo());
@@ -347,4 +351,150 @@ fn a_wall_drawn_onto_a_sketch_point_at_a_walls_end_joins_the_wall() {
     let c = ed.wall_curves(new)[0];
     assert!(ends(&ed, c).contains(&o.shared), "it joined the wall's end");
     assert_apart(&ed);
+}
+
+/// Check sketch's Fix moves a line's end onto a wall without tying it there, and the wall
+/// stays where it is.
+#[test]
+fn check_sketch_brings_a_line_to_a_wall_without_a_tie() {
+    let mut doc = Document::default();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(100.0, 0.0));
+    let (_, centre) = wall(&mut doc, a, b);
+    let near = doc.add_point(v(50.0, 5.5));
+    let far = doc.add_point(v(50.0, 60.0));
+    let line = doc.add_line(near, far).unwrap();
+    let mut ed = Editor::new(doc);
+    let issues = ed.check_sketch(1.0);
+    assert!(
+        matches!(issues[..], [crate::checker::Issue::Short { point, .. }] if point == near),
+        "{issues:?}"
+    );
+    let before = ends(&ed, centre).map(|p| ed.doc.point(p).unwrap());
+    assert!(ed.fix_issue(&issues[0]));
+    assert_eq!(ed.doc.point(near).unwrap(), v(50.0, 5.0), "on the face");
+    assert_eq!(ed.doc.constraint_count(), 0, "no relation");
+    assert_apart(&ed);
+    assert!(ed.check_sketch(1.0).is_empty(), "nothing left to fix");
+    // Moving the line afterwards leaves the wall.
+    ed.doc.begin();
+    for p in ends(&ed, line) {
+        let at = ed.doc.point(p).unwrap();
+        ed.doc.set_point(p, at + v(0.0, 30.0)).unwrap();
+    }
+    assert!(ed.commit("Move"));
+    assert_eq!(ends(&ed, centre).map(|p| ed.doc.point(p).unwrap()), before);
+    assert!(ed.undo() && ed.undo());
+    assert_eq!(ed.doc.point(near).unwrap(), v(50.0, 5.5));
+}
+
+/// A line held short of a wall by its dimension isn't pulled there.
+#[test]
+fn check_sketch_leaves_a_line_its_dimension_holds() {
+    let mut doc = Document::default();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(100.0, 0.0));
+    wall(&mut doc, a, b);
+    let near = doc.add_point(v(50.0, 5.5));
+    let far = doc.add_point(v(50.0, 60.0));
+    doc.add_line(near, far).unwrap();
+    for (point, at) in [(near, v(50.0, 5.5)), (far, v(50.0, 60.0))] {
+        doc.add_constraint(Constraint::Fix { point, at }).unwrap();
+    }
+    let mut ed = Editor::new(doc);
+    let issues = ed.check_sketch(1.0);
+    assert_eq!(issues.len(), 1);
+    assert!(!ed.fix_issue(&issues[0]));
+    assert_eq!(ed.doc.point(near).unwrap(), v(50.0, 5.5));
+}
+
+/// Mirrored about a sketch line, a wall isn't held to it, and that is said; about a wall's
+/// centreline it is.
+#[test]
+fn mirroring_a_wall_about_a_sketch_line_says_it_is_not_held() {
+    let mut doc = Document::default();
+    let p =
+        [(0.0, 0.0), (100.0, 0.0), (0.0, 50.0), (100.0, 50.0)].map(|(x, y)| doc.add_point(v(x, y)));
+    let (_, centre) = wall(&mut doc, p[0], p[1]);
+    let axis = doc.add_line(p[2], p[3]).unwrap();
+    let mut on_wall = doc.clone();
+    let mut ed = Editor::new(doc);
+    ed.mirror(&[centre], axis).unwrap();
+    assert_eq!(ed.doc.walls().count(), 2);
+    assert_eq!(ed.doc.constraint_count(), 0);
+    let said = ed.out.info.clone().unwrap_or_default();
+    assert!(said.contains(SANDBOX), "{said}");
+    assert_apart(&ed);
+
+    let path = on_wall
+        .add_path(Path {
+            curves: vec![axis],
+            closed: false,
+        })
+        .unwrap();
+    let layer = on_wall.current_layer();
+    on_wall.add_wall(Wall::new(path, 10.0, layer)).unwrap();
+    let mut ed = Editor::new(on_wall);
+    ed.mirror(&[centre], axis).unwrap();
+    let held = ed.doc.constraints();
+    let held = held.filter(|(_, c)| matches!(c, Constraint::Symmetric { .. }));
+    assert_eq!(held.count(), 2, "wall to wall");
+    assert_eq!(
+        ed.doc.walls().count(),
+        3,
+        "the axis wall isn't copied onto itself"
+    );
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(ed.out.info, None);
+}
+
+/// Ties a whole-sketch option holds are cut on opening too, so applying it gives what it
+/// holds.
+#[test]
+fn opening_cuts_the_ties_in_saved_options() {
+    let o = old();
+    let mut doc = Editor::new(o.doc).doc;
+    // The option has the walls' faces, as a file does, and the ties.
+    let mut tied = doc.sketch_copy();
+    let mut kind = tied.get(o.line).unwrap().kind;
+    let [twin, _] = kind.ends().unwrap();
+    kind.replace_point(twin, o.shared);
+    tied.set_entity_kind_exact(o.line, kind).unwrap();
+    tied.delete([twin]);
+    tied.add_constraint(Constraint::Perpendicular {
+        a: o.centre,
+        b: o.line,
+    })
+    .unwrap();
+    let option = doc.add_variant(drift_core::Variant::sketch("Old", &tied));
+    let mut ed = Editor::new(doc);
+    let said = ed.out.info.clone().unwrap_or_default();
+    assert!(
+        said.contains("In saved options") && said.contains("1 relation removed"),
+        "{said}"
+    );
+    ed.out.info = None;
+    ed.apply_variant(option).unwrap();
+    assert_eq!(ed.out.info, None, "nothing left to cut");
+    assert_eq!(ed.active_variant(), Some(option));
+    assert_apart(&ed);
+}
+
+/// A value given to a dimension across is refused with the reason, not advice to make it
+/// driving.
+#[test]
+fn a_value_for_a_dimension_across_says_why_not() {
+    let o = old();
+    let mut ed = Editor::new(o.doc);
+    let a = ends(&ed, o.centre)[0];
+    let c = Constraint::Distance {
+        a,
+        b: o.top,
+        value: 1.0,
+    };
+    let id = ed.add_dimension(c, None).unwrap();
+    for r in [ed.set_dimension(id, 80.0), ed.set_dimension_text(id, "80")] {
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains(SANDBOX) && !e.contains("make it driving"), "{e}");
+    }
 }

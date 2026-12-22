@@ -30,6 +30,7 @@ Values: 3.6 m, 360 cm, 3600 mm, 12'6\", 6 1/2\", 30°, or expressions of variabl
 unit, as when typed into Drift: mm in a metric drawing, inches in a feet-and-inches one (see drawing_info), also when added to a length; \
 write units when in doubt. Dimensions keep the text, so they follow variables. \
 Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver makes them exact.
+  scale 1:50   |   scale 1/4\" = 1'-0\"    (first, in a plan: what text and dimensions are sized for. Without it a new drawing gets one that suits)
   let W = 3.6 m                               variable (add `number` or `angle` for other kinds)
   layer Walls color #333333 weight 0.5 line center   |   on Walls   |   any statement ending `on Walls`
   point p at 0,0 [fixed]
@@ -49,7 +50,7 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   parallel a b | perpendicular a b | equal a b [c…] | collinear a b | tangent a b | concentric a b | coincident p q
   horizontal l (or p q) | vertical l | symmetric p q about axis | midpoint p of l | on p curve | fix p [at 0,0]
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim x ref
-  label bed \"Bedroom 1\" [height 250]   |   text \"N\" at 0,12 m [height 250] [align centre] [angle 90]
+  label bed \"BEDROOM 1\"   |   text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
   hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
@@ -106,9 +107,138 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
         Ok(st) => st,
         Err(e) => return failed(e.json()),
     };
-    if let Err(e) = names::check(&statements, &s.editor.doc) {
+    if let Err(e) = names::check(&statements, &s.editor.doc).and(scale_first(&statements)) {
         return failed(e.json());
     }
+    // A new drawing is at 1:1, where a plan's text is too small to read: run once to see how
+    // big it comes out, then for the scale that suits.
+    if wants_scale(&statements, sizes).is_some() && untouched(&s.editor.doc) {
+        // (Apart, so that the drawing's ids are as if it ran once.)
+        let mut trial = Session::new();
+        trial.editor.doc = s.editor.doc.clone();
+        trial.editor.prefs = s.editor.prefs.clone();
+        trial.root = s.root.clone();
+        trial.path = s.path.clone();
+        let mut size = None;
+        let out = run_at(
+            &mut trial,
+            &statements,
+            None,
+            [true, false, false],
+            &mut size,
+        );
+        if !out.is_error {
+            let n = size.map_or(1.0, |b| suiting(b, &s.editor.doc));
+            let n = (n > 1.0).then_some(n);
+            return run_at(s, &statements, n, [check, explain, render], &mut None);
+        }
+    }
+    run_at(s, &statements, None, [check, explain, render], &mut None)
+}
+
+/// Whether there is nothing in a drawing yet, and it is at the scale it started at.
+fn untouched(doc: &drift_core::Document) -> bool {
+    doc.is_empty()
+        && doc.instances().next().is_none()
+        && doc.texts().next().is_none()
+        && doc.underlays().next().is_none()
+        && doc.sheets().next().is_none()
+        && doc.draft_style().scale == 1.0
+}
+
+/// Whether a statement asks for text or dimensions, sized for the drawing's scale.
+fn annotates(st: &parse::Stmt) -> bool {
+    use parse::Stmt::{Dim, Grid, Label, Text};
+    matches!(
+        st,
+        Label { height: None, .. } | Text { height: None, .. } | Grid { .. } | Dim { .. }
+    )
+}
+
+/// Whether a statement makes any, with the dimensions a shape's sizes become.
+fn sizes(st: &parse::Stmt) -> bool {
+    use parse::Stmt::{Circle, Line, Rect, Room, Wall};
+    annotates(st)
+        || matches!(
+            st,
+            Rect { about: false, .. }
+                | Room { .. }
+                | Circle { .. }
+                | Line {
+                    length: Some(_),
+                    ..
+                }
+                | Wall {
+                    length: Some(_),
+                    ..
+                }
+        )
+}
+
+/// The first line that needs a scale, by `needs`, in a script that sets none.
+fn wants_scale(
+    statements: &[parse::Statement],
+    needs: impl Fn(&parse::Stmt) -> bool,
+) -> Option<usize> {
+    let set = |st: &parse::Statement| matches!(st.stmt, parse::Stmt::Scale { .. });
+    if statements.iter().any(set) {
+        return None;
+    }
+    let first = statements.iter().find(|st| needs(&st.stmt));
+    first.map(|st| st.line)
+}
+
+/// `scale` comes before anything is drawn: text is sized for it as it is made, and
+/// dimensions' labels are set out by it.
+fn scale_first(statements: &[parse::Statement]) -> Result<(), errors::ScriptError> {
+    use parse::Stmt::{Insert, Layer, Let, On, Scale, Use};
+    let draws = |st: &parse::Statement| {
+        !matches!(
+            st.stmt,
+            Scale { .. } | Let { .. } | Layer { .. } | On(_) | Use { .. } | Insert { .. }
+        )
+    };
+    let Some(first) = statements.iter().position(draws) else {
+        return Ok(());
+    };
+    let late = statements[first..]
+        .iter()
+        .find(|st| matches!(st.stmt, Scale { .. }));
+    late.map_or(Ok(()), |st| {
+        Err(errors::ScriptError::new(
+            st.line,
+            &st.source,
+            format!(
+                "`scale` goes first, before anything is drawn for it: line {} draws already",
+                statements[first].line
+            ),
+        ))
+    })
+}
+
+/// The scale at which something of size `b` goes on a letter or A4 page, either way up.
+fn suiting(b: drift_core::Bounds, doc: &drift_core::Document) -> f64 {
+    if b.is_empty() {
+        return 1.0;
+    }
+    let imperial = !doc.units().length.is_metric();
+    [(270.0, 180.0), (180.0, 270.0)]
+        .map(|(w, h)| {
+            drift_core::sheets::fit_scale(b.size(), drift_core::DVec2::new(w, h), imperial)
+        })
+        .into_iter()
+        .fold(f64::MAX, f64::min)
+        .max(1.0)
+}
+
+/// Run a script's statements, at 1 : `scale` if given; `size` gets the drawing's extent.
+fn run_at(
+    s: &mut Session,
+    statements: &[parse::Statement],
+    scale: Option<f64>,
+    [check, explain, render]: [bool; 3],
+    size: &mut Option<drift_core::Bounds>,
+) -> ToolOutput {
     let before = s.editor.history.recorded();
     s.to_write = Some(Vec::new());
     let result = {
@@ -118,7 +248,11 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             .map(|st| (st.line, st.source.clone()))
             .collect();
         let mut outcome = Ok(());
-        for st in &statements {
+        if let Some(n) = scale {
+            // (A drawing with nothing in it takes any scale.)
+            let _ = r.scale(0, n, &drift_core::sheets::scale_label(n, false));
+        }
+        for st in statements {
             if let Err(m) = r.statement(st) {
                 outcome = Err(r.error(st, m));
                 break;
@@ -129,13 +263,26 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
         if outcome.is_ok() {
             r.check_layout();
         }
+        *size = Some(r.size());
         outcome.map(|()| {
             let mut v = json!({
                 "names": r.names(),
                 "lines": r.did,
                 "rooms": r.rooms(),
                 "plain_numbers_in": r.unit().symbol(),
+                "scale": r.scale_label(),
             });
+            if let Some(line) = wants_scale(statements, annotates) {
+                if scale.is_some() {
+                    r.note(line, format!(
+                        "no `scale` was given, so the drawing was set to {}, which suits its size: \
+                         write `scale {0}` first to choose another", r.scale_label()));
+                } else if let Some(n) = r.too_small() {
+                    r.warnings.push(json!({ "line": line, "warning": format!(
+                        "the drawing is at {}, so text and dimensions are too small to read at \
+                         this size: `scale {n}` first would suit it", r.scale_label()) }));
+                }
+            }
             if !r.skipped.is_empty() {
                 v["skipped"] = json!(r.skipped);
             }

@@ -70,6 +70,17 @@ fn middle(pts: &[DVec2]) -> Option<(DVec2, DVec2)> {
     pts.first().map(|p| (*p, DVec2::X))
 }
 
+/// The least and most dimension text is sized in a picture, as parts of its size on paper.
+const LEAST_TEXT: f64 = 0.7;
+const MOST_TEXT: f64 = 3.0;
+
+/// The scale a picture at 1 : `scale` of a drawing at 1 : `own` is sized for: its text,
+/// arrows and patterns as the drawing's scale has them, unless that is too small to read
+/// here, or so big it hides the drawing.
+pub(super) fn sized_for(own: f64, scale: f64) -> f64 {
+    own.clamp(scale * LEAST_TEXT, scale * MOST_TEXT)
+}
+
 /// What the picture should show by default: the drawing and its dimension labels, with air
 /// around it.
 fn extent(s: &mut Session) -> Bounds {
@@ -93,6 +104,9 @@ fn extent(s: &mut Session) -> Bounds {
     }
     let doc = &ed.doc;
     for (id, c) in doc.constraints() {
+        if !doc.shown(drift_core::AnnotationRef::Dimension(id)).sheets {
+            continue;
+        }
         if let (Some(anchor), Some(offset)) = (
             drift_edit::labels::dimension_anchor(doc, c),
             doc.model_placement(id),
@@ -144,6 +158,8 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         return Err("`labels` is none, curves or all".into());
     }
 
+    let sized_for = sized_for(s.editor.doc.draft_style().scale, scale);
+
     let painter = s.painter();
     s.patterns.update(s.editor.doc.custom_patterns());
     let center = region.center();
@@ -153,6 +169,7 @@ pub(super) fn render(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) ->
         &painter,
         center,
         scale,
+        sized_for,
         page,
         show_dims,
     );

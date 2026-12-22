@@ -136,7 +136,14 @@ const KNOWN_SKIPS: [(&str, u64, &str); 0] = [];
 /// Build one sketch from its script: the drawing, as saved.
 fn build(script: &str) -> Result<(String, Session), String> {
     let mut s = Session::new();
-    let out = s.call("run_script", &json!({ "script": script }));
+    // The sketches are at 1:1, in place of the scale a new drawing's dimensions are given.
+    // (Said on the line of the script's opening comment, so its lines keep their numbers.)
+    let (first, rest) = script.split_once('\n').unwrap_or((script, ""));
+    if !first.starts_with('#') || first.starts_with("#>") {
+        return Err("a script starts with a comment on what it is".into());
+    }
+    let at_full_size = format!("scale 1:1\n{rest}");
+    let out = s.call("run_script", &json!({ "script": at_full_size }));
     if out.is_error {
         return Err(out.json["error"]
             .as_str()

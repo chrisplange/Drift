@@ -172,6 +172,10 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
             o.insert("expression".into(), json!(expr));
         }
         o.insert("driven".into(), json!(doc.is_driven(id)));
+        let seen = doc.shown(drift_core::AnnotationRef::Dimension(id));
+        if !seen.canvas && !seen.sheets {
+            o.insert("hidden".into(), json!(true));
+        }
     }
     Value::Object(o)
 }

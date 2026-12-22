@@ -139,10 +139,11 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | Tools | For |
 |---|---|
 | `new_drawing`, `open_drawing`, `save_drawing`, `drawing_info` | Files and an overview: units, scale, layers, variables, degrees of freedom. |
+| `set_scale` | The scale dimensions and new text are sized for, such as `"1:50"` or `"1/4\" = 1'-0\""`. |
 | `list_entities`, `list_constraints`, `measure` | Reading the drawing: ids, coordinates, lengths, relations, dimensions, and where each block copy is. |
 | `add_geometry` | Points, lines, polylines, rectangles, regular polygons, circles, arcs, ellipses and Bézier curves. Shapes that share a point are joined. |
 | `add_relations` | Horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, coradial, collinear, coincident, symmetric, midpoint, point on curve and fix. |
-| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. |
+| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. `hidden` keeps one from being drawn; it still drives. |
 | `add_walls`, `set_walls`, `add_openings` | [Walls](../tutorials/14-walls.md) with their joins and fills, and the doors, windows and openings in them. Drift scripts use these for `room`, `wall`, `door` and `window`. |
 | `move_point`, `transform`, `offset`, `trim_extend_split`, `fillet_chamfer`, `delete`, `set_construction` | Editing: move, rotate, scale, mirror, arrays; offsets that follow their source; trim (also one shape by another), extend, split; fillets and chamfers, on several corners at once. |
 | `layers`, `add_fill`, `add_text` | Layers, solid fills and hatches, and text. |

@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 16] = [
+const WINDOWS: [&str; 17] = [
     "unrestored",
     "Licenses",
     "About Drift",

@@ -55,6 +55,9 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
   block chair of seat, back [base seat.start]    (Make block: the shapes become block `chair` and a copy, `chair.copy`, takes their place; the shapes' names are gone. Shapes with relations or dims among them make a parametric block: it keeps them and the variables their dims use, so `let W = 600 mm` then `dim top.south = W` before `block` makes W a value each copy can have its own of)
   place c1 chair at 2 m,0 [angle 90] [mirror] [scale 0.5] [type \"Queen\"] [with W = 900 mm, D = 450]    (a copy of a block made here or in the drawing, by name or id b1; copies take no relations or dimensions; `type` makes a parametric block's copy of one of its types, by name; `with` draws it with its own values)
+  place queen \"Bed Queen\" against bed.north [centred | offset 600 from bed.nw]    (a name in quotes is a piece of the built-in library, drawn to real size: beds, sofas, tables, cabinets, \
+appliances, toilets, tubs, lights …; the `library` tool lists them. `against` a room's side or a wall's face turns it to face the room, so never work out the angle yourself)
+  place dw \"Dishwasher\" right of sink [gap 20 mm]   |   place t \"Dining table 6 seats\" in kitchen [angle 90]    (beside a piece, as seen facing the wall, backs in line; or in the middle of a room. A block of yours can go there too)
   type c1 \"King\"   |   type c1 none   |   type c1 save \"Wide\"    (a parametric block's copy becomes of another of its block's types, or of none; `save` makes its values a new type of the block, which it is then of)
   values c1 W = 900 mm, D = 450   |   values c1 reset    (change the values a parametric block's copy is drawn with, or go back to the block's; also chair.copy or an id like i5; a value the block can't be drawn with fails the script)
   insert chair from \"chair.drift\" [block \"Dining chair\"]    (a .drift, .dwg or .dxf file as a block to place: its only block, the whole drawing, or the block named; its parametric blocks keep their variables, types and limits)
@@ -67,7 +70,7 @@ block .copy; an exploded copy [1] … [n]. \
 After an opening, or where another wall meets it, a face is in pieces: bed.south[2]. y is up: north is +y.
 Walls and openings are Drift's own, with joins, fills and symbols. They relate only to other walls: one placed from a grid line, a point or a line \
 goes there but doesn't follow it (the result's `notes` say so), and a relation or driving dimension between a wall and other geometry fails (`dim … ref` measures).
-The result lists every name's id, each line's reading, the unit plain numbers were read in (`plain_numbers_in`), skipped relations, warnings (such as a door only millimetres wide), notes (what is placed but not held), room areas and the sketch's degrees of freedom. \
+The result lists every name's id, each line's reading, the unit plain numbers were read in (`plain_numbers_in`), skipped relations, warnings (a door only millimetres wide, or a piece from the library that overlaps another, goes into a wall or stands in a doorway or a door's swing: move it), which piece of the library each name got (`from_library`), notes (what is placed but not held), room areas and the sketch's degrees of freedom. \
 Errors give the line, what it was read as, and change nothing.";
 
 /// The tool's arguments.
@@ -123,6 +126,9 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             r.did
                 .push(json!({ "line": st.line, "did": run::meant(&st.stmt) }));
         }
+        if outcome.is_ok() {
+            r.check_layout();
+        }
         outcome.map(|()| {
             let mut v = json!({
                 "names": r.names(),
@@ -135,6 +141,9 @@ pub(super) fn call(s: &mut Session, a: &Value) -> ToolOutput {
             }
             if !r.warnings.is_empty() {
                 v["warnings"] = json!(r.warnings);
+            }
+            if !r.placed.is_empty() {
+                v["from_library"] = json!(r.placed);
             }
             if !r.notes.is_empty() {
                 v["notes"] = json!(r.notes);

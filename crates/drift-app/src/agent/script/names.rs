@@ -7,7 +7,7 @@ use drift_core::Document;
 
 use super::errors::ScriptError;
 use super::parse::{
-    Along, ArrayKind, Expr, Part, Path, Place, Pos, Spacing, Statement, Stmt, WallSide,
+    Along, ArrayKind, Expr, Part, Path, Place, Pos, Spacing, Spot, Statement, Stmt, WallSide, What,
 };
 
 /// What a name is, for checking its parts.
@@ -763,28 +763,64 @@ impl Checker<'_> {
             }
             Stmt::Place {
                 name,
-                block,
-                at,
+                what,
+                spot,
                 angle,
                 scale,
                 ..
             } => {
                 let doc = self.doc;
-                self.named_or_existing(
-                    st,
-                    block,
-                    &Kind::Block,
-                    |b| crate::agent::args::block(doc, &serde_json::json!(b)).is_ok(),
-                    "a block",
-                )?;
-                if !block.parts.is_empty() {
-                    return Err(Self::err(
-                        st,
-                        block.span,
-                        format!("place a block by its name alone: `{}`", block.root),
-                    ));
+                match what {
+                    What::Block(block) => {
+                        self.named_or_existing(
+                            st,
+                            block,
+                            &Kind::Block,
+                            |b| crate::agent::args::block(doc, &serde_json::json!(b)).is_ok(),
+                            "a block",
+                        )?;
+                        if !block.parts.is_empty() {
+                            return Err(Self::err(
+                                st,
+                                block.span,
+                                format!("place a block by its name alone: `{}`", block.root),
+                            ));
+                        }
+                    }
+                    What::Library(text) => {
+                        crate::agent::library::find(text, doc.units().length.is_metric())
+                            .map_err(|e| ScriptError::new(st.line, &st.source, e))?;
+                    }
                 }
-                self.pos(st, at)?;
+                match spot {
+                    Spot::At(p) => self.pos(st, p)?,
+                    Spot::Against(wall, along) => {
+                        self.path(st, wall)?;
+                        if let Along::Offset(by, from) = along {
+                            self.expr(st, by)?;
+                            self.path(st, from)?;
+                        }
+                    }
+                    Spot::Beside { of, gap, .. } => {
+                        if matches!(self.kinds.get(&of.root), Some((Kind::Block, _))) {
+                            self.path(st, of)?;
+                        } else {
+                            self.named_or_existing(
+                                st,
+                                of,
+                                &Kind::Copy,
+                                |i| {
+                                    crate::agent::args::instance(doc, &serde_json::json!(i)).is_ok()
+                                },
+                                "something placed",
+                            )?;
+                        }
+                        if let Some(g) = gap {
+                            self.expr(st, g)?;
+                        }
+                    }
+                    Spot::In(room) => self.path(st, room)?,
+                }
                 for e in [angle, scale].into_iter().flatten() {
                     self.expr(st, e)?;
                 }

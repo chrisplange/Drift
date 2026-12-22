@@ -10,13 +10,15 @@ use super::errors::ScriptError;
 use super::names::is_entity_id;
 use super::parse::{
     Along, ArrayKind, Axis, DimKind, Dir, Expr, OpeningKind, Part, Path, Place, Pos, Rel, Side,
-    Spacing, Statement, Stmt, TypeWord, VarKind, WallSide,
+    Spacing, Spot, Statement, Stmt, TypeWord, VarKind, WallSide, What,
 };
 use crate::agent::Session;
 
 type R<T> = Result<T, String>;
 
+mod place;
 mod walls;
+use place::Look;
 use walls::{Ring, WallFace};
 
 /// One side of a room or face of a wall: the line pieces it is in, between its two ends. (A
@@ -104,6 +106,8 @@ pub(super) struct Runner<'s> {
     pub warnings: Vec<Value>,
     /// What is as asked now but won't stay so (a door set out from a grid line).
     pub notes: Vec<Value>,
+    /// The library's name for each piece placed from it.
+    pub placed: std::collections::BTreeMap<String, String>,
     rooms: Vec<String>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
@@ -190,9 +194,21 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
             out.extend(of);
             out.extend(base.as_ref().and_then(pos));
         }
-        Stmt::Place { block, at, .. } => {
-            out.push(block);
-            out.extend(pos(at));
+        Stmt::Place { what, spot, .. } => {
+            if let What::Block(block) = what {
+                out.push(block);
+            }
+            match spot {
+                Spot::At(p) => out.extend(pos(p)),
+                Spot::Against(wall, along) => {
+                    out.push(wall);
+                    if let Along::Offset(_, from) = along {
+                        out.push(from);
+                    }
+                }
+                Spot::Beside { of, .. } => out.push(of),
+                Spot::In(room) => out.push(room),
+            }
         }
         Stmt::Explode { copy, .. } | Stmt::Values { copy, .. } | Stmt::Type { copy, .. } => {
             out.push(copy);
@@ -503,16 +519,33 @@ pub(super) fn meant(st: &Stmt) -> String {
         ),
         Stmt::Place {
             name,
-            block,
-            at,
+            what,
+            spot,
             angle,
             mirror,
             scale,
             ty,
             values,
         } => format!(
-            "a copy {name} of block {block} with its base point at {}{}{}{}{}{}",
-            pos_text(at),
+            "a copy {name} of {}{}{}{}{}{}{}",
+            match what {
+                What::Block(block) => format!("block {block}"),
+                What::Library(text) => format!("the library's {text}"),
+            },
+            match spot {
+                Spot::At(p) => format!(" with its base point at {}", pos_text(p)),
+                Spot::Against(wall, Along::Centred) => {
+                    format!(" with its back to {wall}, centred")
+                }
+                Spot::Against(wall, Along::Offset(by, from)) =>
+                    format!(" with its back to {wall}, {} from {from}", by.text),
+                Spot::Beside { right, of, gap } => format!(
+                    " to the {} of {of}{}",
+                    if *right { "right" } else { "left" },
+                    opt(gap, "with a gap of")
+                ),
+                Spot::In(room) => format!(" in the middle of {room}"),
+            },
             opt(angle, "turned"),
             if *mirror { ", mirrored" } else { "" },
             opt(scale, "scale"),
@@ -584,6 +617,7 @@ impl<'s> Runner<'s> {
             skipped: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
+            placed: Default::default(),
             rooms: Vec::new(),
             image: None,
             sources: HashMap::new(),
@@ -1448,44 +1482,26 @@ impl<'s> Runner<'s> {
             Stmt::Block { name, of, base } => self.block(ln, name, of, base.as_ref())?,
             Stmt::Place {
                 name,
-                block,
-                at,
+                what,
+                spot,
                 angle,
                 mirror,
                 scale,
                 ty,
                 values,
-            } => {
-                let block_id = match self.objs.get(&block.root) {
-                    Some(Obj::Block { id, .. }) => id.clone(),
-                    _ => block.root.clone(),
-                };
-                let mut args = json!({
-                    "op": "place",
-                    "block": block_id,
-                    "at": xy(self.xy(at)?),
-                    "mirror": mirror,
-                });
-                if let Some(a) = angle {
-                    args["angle"] = json!(self.eval(a, VKind::Angle)?);
-                }
-                if let Some(sc) = scale {
-                    args["scale"] = json!(self.eval(sc, VKind::Number)?);
-                }
-                if let Some(ty) = ty {
-                    args["type"] = json!(ty);
-                }
-                if !values.is_empty() {
-                    args["values"] = values_arg(values);
-                    args["plain_lengths_mm"] = json!(self.unit().mm_per_unit());
-                }
-                let v = self.exec("blocks", args)?;
-                let copy = v["copy"]["id"]
-                    .as_str()
-                    .ok_or("the copy could not be placed")?
-                    .to_owned();
-                self.define(name, ln, Obj::Copy(copy));
-            }
+            } => self.place(
+                ln,
+                name,
+                what,
+                spot,
+                &Look {
+                    angle: angle.as_ref(),
+                    mirror: *mirror,
+                    scale: scale.as_ref(),
+                    ty: ty.as_deref(),
+                    values,
+                },
+            )?,
             Stmt::Insert { name, path, block } => {
                 let mut args = json!({ "op": "insert_file", "path": path });
                 if let Some(b) = block {

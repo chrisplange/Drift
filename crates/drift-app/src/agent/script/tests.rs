@@ -1076,8 +1076,8 @@ fn block_place_and_explode_parse() {
     match stmt("place c1 chair at 2 m,0 angle 90 mirror scale 0.5") {
         Stmt::Place {
             name,
-            block,
-            at,
+            what: parse::What::Block(block),
+            spot: parse::Spot::At(at),
             angle,
             mirror,
             scale,
@@ -1099,7 +1099,7 @@ fn block_place_and_explode_parse() {
             mirror: false,
             angle: None,
             scale: None,
-            at: Pos::Ref(_),
+            spot: parse::Spot::At(Pos::Ref(_)),
             ..
         }
     ));
@@ -2026,4 +2026,329 @@ fn a_wall_ending_at_a_face_or_inside_a_wall_joins_it() {
     let shapes = s.editor.fill_shapes();
     assert_eq!(shapes.len(), 5);
     assert!(shapes.values().all(|f| !f.lost && f.region.area > 1e5));
+}
+
+/// The copy a name stands for.
+fn copy(s: &Session, v: &Value, name: &str) -> drift_core::Instance {
+    instance(s, &id(v, name))
+}
+
+/// A copy's extent as placed.
+fn extent(s: &Session, v: &Value, name: &str) -> drift_core::Bounds {
+    let i = drift_core::InstanceId(id(v, name)[1..].parse().unwrap());
+    s.editor.instance_bounds(i)
+}
+
+fn warnings(v: &Value) -> Vec<String> {
+    let list = v["warnings"].as_array().cloned().unwrap_or_default();
+    list.iter()
+        .map(|w| w["warning"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn library_names_find_what_they_say() {
+    use crate::agent::library::{find, plain_name};
+    for (asked, metric, want) in [
+        ("Bed Queen", false, "Bed – Queen"),
+        ("queen bed", true, "Bed – Queen"),
+        ("Bed 160 x 200 cm", true, "Bed – 160 × 200 cm"),
+        ("Bed – Queen", false, "Bed – Queen"),
+        ("Sink base 36", false, "Sink Base – 36 Double Bowl"),
+        ("Base cabinets 24", false, "Base Cabinet – 24"),
+        ("Toilet", false, "Toilet – Elongated"),
+        ("Coffee table", false, "Table – Coffee 48 × 24"),
+        ("Coffee table", true, "Table – Coffee 120 × 60 cm"),
+        ("washer", false, "Washer – 27"),
+        ("Tub 60 x 30", true, "Tub – 60 × 30"),
+        ("Chair dining", true, "Chair – Dining"),
+    ] {
+        let e = find(asked, metric).unwrap_or_else(|e| panic!("{asked}: {e}"));
+        assert_eq!(plain_name(e), want, "{asked}");
+    }
+    let e = find("sink", false).unwrap_err();
+    assert!(e.contains("Sink Base") && e.contains("Utility Sink"), "{e}");
+    let e = find("Sink base 99", false).unwrap_err();
+    assert!(
+        e.contains("no `Sink base 99`") && e.contains("Sink Base – 30"),
+        "{e}"
+    );
+    let e = find("spaceship", false).unwrap_err();
+    assert!(e.contains("`library` tool"), "{e}");
+    let e = find("pocket door", false).unwrap_err();
+    assert!(e.contains("`door`"), "{e}");
+    // Every piece can be asked for by the name it is listed under.
+    for e in drift_edit::library::all() {
+        if !matches!(
+            e.category,
+            drift_edit::library::Category::Doors | drift_edit::library::Category::Windows
+        ) {
+            for name in [plain_name(e), e.name.clone()] {
+                assert_eq!(find(&name, true).unwrap().name, e.name);
+            }
+        }
+    }
+}
+
+/// A piece goes with its back to the wall and its front to the room, whichever wall it is,
+/// inside the room and out, and whatever side of the outline the walls are.
+#[test]
+fn a_piece_against_a_wall_faces_the_room() {
+    for walls in ["", " walls 200", " walls 200 inside", " walls 200 centre"] {
+        let inset = match walls {
+            " walls 200 inside" => 200.0,
+            " walls 200 centre" => 100.0,
+            _ => 0.0,
+        };
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "room r 5 m x 4 m at 0,0{walls} fixed\nplace n \"Sofa 210\" against r.north centred\n\
+                 place e \"Vanity 24\" against r.east offset 300 from r.se\n\
+                 place w \"Range 30\" against r.west offset 400 from r.nw\n\
+                 place o \"Refrigerator 30\" against r.south offset 500 from r.sw"
+            ),
+        );
+        assert_eq!(warnings(&v), Vec::<String>::new(), "{walls}");
+        let b = extent(&s, &v, "n");
+        assert!(
+            close(b.max.y, 4000.0 - inset) && close(b.min.y, 3100.0 - inset),
+            "{b:?}"
+        );
+        assert!(close(b.center().x, 2500.0), "{b:?}");
+        assert!(close(copy(&s, &v, "n").angle, 0.0));
+        let b = extent(&s, &v, "e");
+        assert!(
+            close(b.max.x, 5000.0 - inset) && close(b.min.y, 300.0 + inset),
+            "{b:?}"
+        );
+        let b = extent(&s, &v, "w");
+        assert!(
+            close(b.min.x, inset) && close(b.max.y, 3600.0 - inset),
+            "{b:?}"
+        );
+        let b = extent(&s, &v, "o");
+        assert!(
+            close(b.min.y, inset) && close(b.min.x, 500.0 + inset),
+            "{b:?}"
+        );
+        assert!(close(copy(&s, &v, "o").angle.abs(), 180.0));
+    }
+    // Outside a room, and against a wall by itself.
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room r 5 m x 4 m at 0,0 walls 200 fixed\nplace b \"Bookcase\" against r.outer.north\n\
+         wall w from 0,8 m to 4 m,8 m thick 200\nplace c \"Bookcase\" against w.right",
+    );
+    assert_eq!(warnings(&v), Vec::<String>::new());
+    assert!(close(extent(&s, &v, "b").min.y, 4200.0));
+    assert!(close(extent(&s, &v, "c").max.y, 7900.0));
+}
+
+/// Cabinets in a run touch, backs in line, whichever way the wall faces.
+#[test]
+fn pieces_go_beside_one_another() {
+    for (wall, across) in [
+        ("south", true),
+        ("east", false),
+        ("north", true),
+        ("west", false),
+    ] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base 36\" against k.{wall}\n\
+                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet 24\" left of sink mirror\n\
+                 place f \"Refrigerator 30\" right of dw gap 50"
+            ),
+        );
+        assert_eq!(warnings(&v), Vec::<String>::new(), "{wall}");
+        let along = |name: &str| {
+            let b = extent(&s, &v, name);
+            if across {
+                (b.min.x, b.max.x)
+            } else {
+                (b.min.y, b.max.y)
+            }
+        };
+        let (sink, dw, b, f) = (along("sink"), along("dw"), along("b"), along("f"));
+        // Facing the wall, right is +x on the north, and turns with the wall.
+        let up = matches!(wall, "north" | "west");
+        let (first, second, last) = if up { (sink, dw, f) } else { (dw, sink, b) };
+        assert!(close(first.1, second.0), "{wall}: {first:?} {second:?}");
+        let gap = if up { last.0 - dw.1 } else { last.0 - sink.1 };
+        assert!(close(gap, if up { 50.0 } else { 0.0 }), "{wall}: {gap}");
+        let back = |name: &str| {
+            let b = extent(&s, &v, name);
+            match wall {
+                "south" => b.min.y,
+                "north" => b.max.y,
+                "east" => b.max.x,
+                _ => b.min.x,
+            }
+        };
+        for name in ["dw", "b", "f"] {
+            assert!(close(back(name), back("sink")), "{wall}: {name}");
+        }
+    }
+}
+
+/// What stands where it shouldn't is said, by name and line; what belongs together isn't.
+#[test]
+fn pieces_in_the_wrong_place_are_warned_about() {
+    let room = "room den 4 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in den.south offset 200 from den.sw\n";
+    for (place, want) in [
+        (
+            "place a \"Sofa 210\" against den.north\nplace b \"Toilet\" against den.north",
+            "b overlaps a",
+        ),
+        (
+            "place a \"Dresser 80\" against den.south offset 300 from den.sw",
+            "a is in the swing of d",
+        ),
+        (
+            "place a \"Nightstand\" against den.outer.south offset 500 from den.outer.sw",
+            "a stands in the way of d",
+        ),
+        (
+            "place a \"Sofa 210\" at 100,2 m angle 270",
+            "a goes into a wall",
+        ),
+        (
+            "place a \"Sofa 240\" against den.east offset 3 m from den.se",
+            "a goes into a wall",
+        ),
+    ] {
+        let mut s = Session::new();
+        let v = run(&mut s, &format!("{room}{place}"));
+        assert!(
+            warnings(&v).iter().any(|w| w == want),
+            "{place}: {:?}",
+            warnings(&v)
+        );
+        assert_eq!(
+            v["warnings"][0]["line"].as_u64().unwrap(),
+            2 + place.lines().count() as u64
+        );
+    }
+    // Placed before the door it blocks.
+    let v = run(
+        &mut Session::new(),
+        "room den 4 m x 4 m at 0,0 walls 200 fixed\nplace a \"Toilet\" against den.south\ndoor d 900 in den.south",
+    );
+    assert_eq!(warnings(&v), ["a is in the swing of d"]);
+    // A chair under a desk, a lamp on a nightstand, a light over a bed, cabinets above a sink.
+    let v = run(
+        &mut Session::new(),
+        &format!(
+            "{room}place desk \"Desk 140\" against den.north\nplace c \"Task chair\" at 2 m,3.6 m\n\
+             place bed \"Bed 140 x 200\" against den.east\nplace n \"Nightstand\" right of bed\n\
+             place l \"Ceiling light 300\" in den\nplace p \"Pendant 300\" at 3 m,2 m"
+        ),
+    );
+    assert_eq!(warnings(&v), Vec::<String>::new());
+}
+
+#[test]
+fn placing_says_what_it_cannot_do_and_changes_nothing() {
+    let room = "room den 4 m x 4 m at 0,0 walls 200 fixed\n";
+    for (line, why) in [
+        (
+            "place a \"Sofa\" against den",
+            "isn't a wall to stand against",
+        ),
+        (
+            "place a \"Sofa\" against den.north angle 90",
+            "turned to suit",
+        ),
+        ("place a \"Sofa\" right of den", "den"),
+        ("place a \"Sofa\" near den", "`against` a wall"),
+        ("place a \"sink\" in den", "could be several things"),
+        (
+            "place a \"Dresser 80\" against den.north offset 100 from den.nw with Width = 900",
+            "values of its own",
+        ),
+    ] {
+        let mut s = Session::new();
+        let e = run_err(&mut s, &format!("{room}{line}"));
+        let text = e["error"].as_str().unwrap();
+        assert!(text.contains(why), "{line}: {text}");
+        assert_eq!(e["line"], 2, "{line}");
+        assert!(s.editor.doc.is_empty());
+    }
+    // A block of the script's own goes against a wall and beside another too.
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!(
+            "{room}rect box 500 x 300 at 9 m,0\nblock crate of box base box.nw\n\
+             place a crate against den.north\nplace b crate right of a\nplace c crate in den angle 90"
+        ),
+    );
+    let (a, b, c) = (
+        extent(&s, &v, "a"),
+        extent(&s, &v, "b"),
+        extent(&s, &v, "c"),
+    );
+    assert!(
+        close(a.max.y, 4000.0) && close(a.max.x, b.min.x),
+        "{a:?} {b:?}"
+    );
+    assert!(
+        close(c.center().x, 2000.0) && close(c.center().y, 2000.0),
+        "{c:?}"
+    );
+}
+
+/// The furnished sample plans have nothing in the wrong place, replay call for call, and
+/// are one undo step.
+#[test]
+fn the_furnished_plans_are_clean() {
+    for (units, script) in [
+        ("mm", include_str!("plans/cottage.txt")),
+        ("mm", include_str!("plans/office.txt")),
+        ("ft-in", include_str!("plans/apartment.txt")),
+    ] {
+        let mut s = Session::new();
+        ok(&mut s, "new_drawing", json!({ "units": units }));
+        let out = s.call("run_script", &json!({ "script": script, "explain": true }));
+        assert!(!out.is_error, "{}", out.json);
+        assert_eq!(warnings(&out.json), Vec::<String>::new(), "{units}");
+        assert_eq!(s.editor.history.undo_depth(), 1);
+        let mut again = Session::new();
+        ok(&mut again, "new_drawing", json!({ "units": units }));
+        let b = again.call("batch", &json!({ "calls": out.json["calls"] }));
+        assert!(!b.is_error, "{}", b.json);
+        // (The same geometry, walls and copies under the same ids. A size that already
+        // follows from shared walls is tried and dropped, so relations' ids can differ.)
+        let (x, y) = (&s.editor.doc, &again.editor.doc);
+        assert!(x.iter().eq(y.iter()));
+        assert!(x.walls().eq(y.walls()));
+        assert!(x.openings().eq(y.openings()));
+        assert!(x.instances().eq(y.instances()));
+        let relations = |d: &drift_core::Document| -> Vec<drift_core::Constraint> {
+            d.constraints().map(|(_, c)| *c).collect()
+        };
+        assert_eq!(relations(x), relations(y));
+        assert_eq!(x.constraint_count(), y.constraint_count());
+    }
+}
+
+/// The guide's lines for furniture.
+#[test]
+fn the_documented_furniture_runs() {
+    let v = run(
+        &mut Session::new(),
+        "room bed 4 m x 4 m at 0,0 walls 200 fixed\nroom bath 2 m x 3 m at 10 m,0 walls 200 fixed\n\
+         room kitchen 4 m x 4 m at 20 m,0 walls 200 fixed\nroom dining 4 m x 4 m at 30 m,0 walls 200 fixed\n\
+         place queen \"Bed Queen\" against bed.north\nplace n1 \"Nightstand\" right of queen\n\
+         place wc \"Toilet\" against bath.east offset 450 from bath.se\n\
+         place sink \"Sink base 36\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
+         place t1 \"Dining table 6 seats\" in dining\nplace sofa \"Sofa\" at 2 m,-3 m angle 90",
+    );
+    assert_eq!(warnings(&v), Vec::<String>::new());
+    assert_eq!(v["from_library"]["queen"], "Bed – Queen");
 }

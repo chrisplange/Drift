@@ -285,6 +285,44 @@ those curves, so later lines can tie them in. `explode c1 to group` makes them a
 named after the block. `explode chair.copy` explodes the copy `block` left in place, and an
 id from an earlier script (`explode i5`) works too. The block stays, for other copies.
 
+### Furniture and fixtures
+
+```
+place queen "Bed Queen" against bed.north
+place n1 "Nightstand" right of queen
+place wc "Toilet" against bath.east offset 450 from bath.se
+place sink "Sink base 36" against kitchen.south centred
+place dw "Dishwasher" right of sink
+place t1 "Dining table 6 seats" in dining
+place sofa "Sofa" at 2 m,3 m angle 90
+```
+
+A name in quotes is a piece of the built-in library ([Blocks](../tutorials/07-blocks.md)):
+kitchen, bath, furniture, lighting, laundry and utility, each to its real size. Loose names work:
+`"Bed Queen"`, `"queen bed"`. Where a family comes in metric and US sizes, you get the
+drawing's. A name without a size gives the family's first. The result says what each name
+got (`from_library`). If a name could be several things, the error lists them. Doors and windows aren't
+among them: use `door` and `window`.
+
+| Written | Puts it |
+|---|---|
+| `against bed.north` | with its back to that side of the room, facing in, in the middle (`centred`) |
+| `against bed.north offset 600 from bed.nw` | with its nearer edge 600 from the corner or line |
+| `right of queen`, `left of queen` | beside another piece, backs in line; right and left are as you face the wall. `gap 50` leaves a space |
+| `in kitchen` | in the middle of the room |
+| `at 2 m,3 m` | with its base point there |
+
+`against` also takes the face of a wall (`w1.left`), and works for blocks of your own. Only `at`
+and `in` take an `angle`.
+
+The result warns about a piece that overlaps another, goes into a wall, or stands in a doorway or a
+door's swing. The piece is placed all the same. Chairs may go under tables and desks, and lights and
+wall cabinets above anything.
+
+Pieces stay where they are put if a room changes size later.
+
+### Blocks and files
+
 Blocks go to files and come from them:
 
 ```
@@ -313,7 +351,7 @@ worked, so a script that fails, or is only checked, writes none.
 | `arc` | `.center`, `.start`, `.end` |
 | `array` | `[1]` (the original) … `[n]`; a circle's copies have `.center`: `cols[3].center` |
 | `block` | `.copy` (the copy that took the shapes' place), for `explode` only |
-| `place` | none: the copy's name is for `explode`; once exploded, `[1]` … `[n]` are its curves |
+| `place` | none: the copy's name is for `right of`, `left of` and `explode`; once exploded, `[1]` … `[n]` are its curves |
 
 North is up (+y). A side runs from corner to corner counter-clockwise: south from `sw` to
 `se`, north from `ne` to `nw`. A side that is another room's wall runs as that wall does. Once an opening cuts a side, or another wall meets it, the pieces are `bed.south[1]`,
@@ -354,6 +392,6 @@ Nothing was changed.
 | `render` | Attach a picture of the result. |
 
 The result lists every name's id, how each line was read, any relations skipped as already
-true, warnings (such as a door only millimetres wide), notes on what is placed but not held,
+true, warnings (such as a door only millimetres wide, or a bed in a door's swing), notes on what is placed but not held,
 each room's area, and the sketch's
 degrees of freedom.

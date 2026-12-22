@@ -9,21 +9,15 @@ use drift_core::{
 };
 use eframe::egui;
 
-use crate::app::drafting_ui::{StyleRows, style_rows, tolerance_rows};
+use crate::app::drafting_ui::{StyleRows, differ, style_rows, tolerance_rows};
+use crate::app::note_ui::WRAP_START;
 use crate::*;
 
 /// One change to how the picked notes' text is set.
 pub(crate) type NoteEdit = Box<dyn Fn(&mut NoteStyle)>;
 
-/// The width a new wrap starts at (paper mm), as a model note's.
-const WRAP: f64 = 40.0;
-
-/// Whether `values` aren't all the same.
-fn differ<T: PartialEq>(values: impl IntoIterator<Item = T>) -> bool {
-    let mut values = values.into_iter();
-    let first = values.next();
-    values.any(|v| Some(&v) != first.as_ref())
-}
+/// The undo step a run of typing in several dimensions' tolerance makes.
+const TYPED_TOLERANCES: &str = "Edit sheet dimension tolerances";
 
 /// How the picked sheet notes' text is set: its height, alignment, wrap width, frame, weight
 /// and background. Each row shows the first note's value, or that they differ; what is
@@ -75,7 +69,7 @@ pub(crate) fn sheet_note_rows(
                     .changed()
                 {
                     edit = Some(Box::new(move |s| {
-                        s.wrap = wraps.then(|| s.wrap.unwrap_or(WRAP));
+                        s.wrap = wraps.then(|| s.wrap.unwrap_or(WRAP_START));
                     }));
                 }
                 if let Some(mut w) = first.wrap.filter(|_| !several)
@@ -191,14 +185,18 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
 }
 
 impl DriftApp {
-    /// Write several changed annotations of `sheet` back as one undo step. One the document
+    /// Write several changed annotations of `sheet` back as one undo step, or (`typing`)
+    /// merged into the step the same ones' typing under `label` began. One the document
     /// refuses leaves them all as they were.
     pub(crate) fn update_sheet_annotations(
         &mut self,
         sheet: SheetId,
         changed: Vec<(SheetAnnotationId, SheetAnnotation)>,
         label: &'static str,
+        typing: bool,
     ) {
+        // (What is picked is known by its first: picking anything else ends the typing.)
+        let typed = changed.first().map(|(id, _)| *id).filter(|_| typing);
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
@@ -215,8 +213,16 @@ impl DriftApp {
             }
         }
         let tx = doc.commit(label);
-        self.drawing.editor.history.push(tx);
-        self.drawing.view.sheet_note_typing = None;
+        let history = &mut self.drawing.editor.history;
+        let same = typed.is_some()
+            && self.drawing.view.sheet_note_typing == typed
+            && history.undo_label() == Some(label);
+        if same {
+            history.merge_into_last(tx);
+        } else {
+            history.push(tx);
+        }
+        self.drawing.view.sheet_note_typing = typed;
         self.drawing.editor.sync();
     }
 
@@ -234,6 +240,9 @@ impl DriftApp {
             .into_iter()
             .filter_map(|id| Some((id, doc.sheet_annotation(sheet, id)?.clone())))
             .collect();
+        if picked.is_empty() {
+            return;
+        }
         let name = kind_name(&picked);
         crate::app::panels::title(
             ui,
@@ -309,17 +318,26 @@ impl DriftApp {
         if dimensions {
             label = "Edit sheet dimensions";
         }
-        if dimensions && !differ(measured.iter().map(|(angle, _)| *angle)) {
+        let mut typing = false;
+        if dimensions
+            && let Some(&(angle, was)) = measured.first()
+            && !differ(measured.iter().map(|(angle, _)| *angle))
+        {
             let mixed = differ(measured.iter().map(|(_, t)| *t));
-            let was = measured[0].1.clone();
             let mut tolerance = was.clone();
-            tolerance_rows(ui, &mut tolerance, mixed, measured[0].0, units);
-            if tolerance != was {
+            let change = tolerance_rows(ui, &mut tolerance, mixed, angle, units);
+            // A kind chosen goes to them all, even the one the first already had (they
+            // differed, and the menu said Mixed).
+            if change.chosen || tolerance != *was {
                 for (_, a) in &mut after {
                     if let SheetAnnotation::Dimension { note, .. } = a {
                         note.tolerance = tolerance.clone();
                     }
                 }
+            }
+            if change.typed {
+                typing = true;
+                label = TYPED_TOLERANCES;
             }
         }
         let own: Vec<StyleOverride> = picked.iter().map(|(_, a)| a.look()).collect();
@@ -329,6 +347,7 @@ impl DriftApp {
                 drawing: draft,
                 own: &own,
                 text_height: dimensions,
+                arrows: !notes,
                 numbers: dimensions,
                 extension: dimensions,
                 unit: units.text_size_unit(),
@@ -349,7 +368,7 @@ impl DriftApp {
         {
             self.delete_picked_on_sheet();
         } else {
-            self.update_sheet_annotations(sheet, after, label);
+            self.update_sheet_annotations(sheet, after, label, typing);
         }
         if change.open_settings {
             self.open_drawing_settings(ui.ctx());

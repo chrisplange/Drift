@@ -328,6 +328,16 @@ impl DriftApp {
     }
 }
 
+/// What the Tolerance rows were used for this frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ToleranceChange {
+    /// A kind was chosen from the menu. With several picked that differ, the one chosen may
+    /// be what `tolerance` already held: it still goes to them all.
+    pub chosen: bool,
+    /// A size or the fit was typed or dragged: a run of these is one undo step.
+    pub typed: bool,
+}
+
 /// A dimension's tolerance: a menu that starts at None, and under it the sizes of the kind
 /// chosen, in the display unit (degrees for an `angle`). `mixed`: the picked dimensions don't
 /// share one, and the menu says so until one is chosen for them all.
@@ -337,7 +347,8 @@ pub(crate) fn tolerance_rows(
     mixed: bool,
     angle: bool,
     units: drift_core::Units,
-) {
+) -> ToleranceChange {
+    let mut change = ToleranceChange::default();
     let kinds = [
         Tolerance::None,
         Tolerance::Symmetric(0.1),
@@ -362,6 +373,7 @@ pub(crate) fn tolerance_rows(
                         !mixed && std::mem::discriminant(&k) == std::mem::discriminant(tolerance);
                     if ui.selectable_label(same, k.label()).clicked() && !same {
                         *tolerance = k;
+                        change.chosen = true;
                     }
                 }
             });
@@ -369,7 +381,7 @@ pub(crate) fn tolerance_rows(
     .response
     .on_hover_text("What the size may be off by, written after the value");
     if mixed {
-        return;
+        return change;
     }
     let scale = if angle {
         1.0
@@ -377,7 +389,8 @@ pub(crate) fn tolerance_rows(
         units.length.mm_per_unit()
     };
     let unit = if angle { "°" } else { units.length.symbol() };
-    let field = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
+    let mut typed = false;
+    let mut field = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
         theme::row(ui, label, |ui| {
             let mut shown = *v / scale;
             if crate::theme::drag(
@@ -390,6 +403,7 @@ pub(crate) fn tolerance_rows(
             .changed()
             {
                 *v = shown * scale;
+                typed = true;
             }
         });
     };
@@ -402,15 +416,18 @@ pub(crate) fn tolerance_rows(
         }
         Tolerance::Fit(f) => {
             theme::row(ui, "Fit", |ui| {
-                crate::theme::field(
+                typed |= crate::theme::field(
                     ui,
                     egui::TextEdit::singleline(f)
                         .hint_text("H7, g6…")
                         .desired_width(80.0),
-                );
+                )
+                .changed();
             });
         }
     }
+    change.typed = typed;
+    change
 }
 
 /// The quick texts for a dimension: before the value (×, Ø, ±) and after it (TYP, REF,
@@ -534,6 +551,9 @@ pub(crate) struct StyleRows<'a> {
     pub own: &'a [StyleOverride],
     /// The Text height row (notes have their own, with their text).
     pub text_height: bool,
+    /// The Arrows row. Not for notes alone: a note's leaders each have an end of their own,
+    /// and only the arrow size reaches them.
+    pub arrows: bool,
     /// The rows for what shows a number: Text, Zeros and Dual units.
     pub numbers: bool,
     /// The rows for extension lines.
@@ -550,9 +570,16 @@ pub(crate) struct StyleChange {
     pub open_settings: bool,
 }
 
+/// Whether `values` aren't all the same.
+pub(crate) fn differ<T: PartialEq>(values: impl IntoIterator<Item = T>) -> bool {
+    let mut values = values.into_iter();
+    let first = values.next();
+    values.any(|v| Some(&v) != first.as_ref())
+}
+
 /// Whether the picked ones are drawn with different values of one setting.
 fn varies<T: PartialEq>(shown: &[DraftStyle], of: impl Fn(&DraftStyle) -> T) -> bool {
-    shown.windows(2).any(|w| of(&w[0]) != of(&w[1]))
+    differ(shown.iter().map(of))
 }
 
 /// The Drafting style section: each setting shows what the picked ones are drawn with (the
@@ -570,7 +597,9 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
     };
     let drawing = rows.drawing;
     let all: Vec<DraftStyle> = own.iter().map(|o| o.apply(&drawing)).collect();
-    let shown = all[0];
+    let Some(&shown) = all.first() else {
+        return change;
+    };
     let set = |f: fn(&StyleOverride) -> bool| own.iter().any(f);
     let overridden = own.iter().map(StyleOverride::count).max().unwrap_or(0);
     let standard = match drawing.standard {
@@ -604,20 +633,22 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
     }
     let own_arrow = set(|o| o.arrow.is_some());
     let mixed = varies(&all, |s| s.arrow);
-    if style_row(ui, "Arrows", own_arrow, |ui| {
-        egui::ComboBox::from_id_salt("own_arrow")
-            .icon(crate::theme::combo_icon)
-            .selected_text(if mixed { "Mixed" } else { shown.arrow.label() })
-            .width(style_menu_width(ui, own_arrow))
-            .show_ui(ui, |ui| {
-                for a in ArrowStyle::ALL {
-                    let on = !mixed && shown.arrow == a;
-                    if ui.selectable_label(on, a.label()).clicked() {
-                        *edit = Some(Box::new(move |o| o.arrow = Some(a)));
+    if rows.arrows
+        && style_row(ui, "Arrows", own_arrow, |ui| {
+            egui::ComboBox::from_id_salt("own_arrow")
+                .icon(crate::theme::combo_icon)
+                .selected_text(if mixed { "Mixed" } else { shown.arrow.label() })
+                .width(style_menu_width(ui, own_arrow))
+                .show_ui(ui, |ui| {
+                    for a in ArrowStyle::ALL {
+                        let on = !mixed && shown.arrow == a;
+                        if ui.selectable_label(on, a.label()).clicked() {
+                            *edit = Some(Box::new(move |o| o.arrow = Some(a)));
+                        }
                     }
-                }
-            });
-    }) {
+                });
+        })
+    {
         *edit = Some(Box::new(|o| o.arrow = None));
     }
     let mut v = shown.arrow_size;
@@ -739,7 +770,7 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
     }
     // Colour: the drawing's, or one of its own.
     let own_color = first.color.flatten();
-    let mixed = own.windows(2).any(|w| w[0].color != w[1].color);
+    let mixed = differ(own.iter().map(|o| o.color));
     let dark = ui.visuals().dark_mode;
     let own_colour = set(|o| o.color.is_some());
     if style_row(ui, "Color", own_colour, |ui| {
@@ -831,6 +862,15 @@ impl DriftApp {
             }
             AnnotationRef::Dimension(_) => false,
         });
+        let only_notes = refs.iter().all(|r| match r {
+            AnnotationRef::Annotation(id) => {
+                matches!(
+                    doc.annotation(*id),
+                    Some(drift_core::Annotation::Note { .. })
+                )
+            }
+            AnnotationRef::Dimension(_) => false,
+        });
         let extension = refs
             .iter()
             .all(|r| matches!(r, AnnotationRef::Dimension(_)));
@@ -840,6 +880,7 @@ impl DriftApp {
                 drawing: doc.draft_style(),
                 own: &own,
                 text_height: !notes,
+                arrows: !only_notes,
                 numbers,
                 extension,
                 unit: doc.units().text_size_unit(),

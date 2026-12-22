@@ -92,6 +92,10 @@ pub(crate) enum LeaderGrip {
     New(egui::Pos2),
 }
 
+/// The width a note first wraps at when Wrap is ticked (paper mm), in the model and on a
+/// sheet.
+pub(crate) const WRAP_START: f64 = 40.0;
+
 /// How far a "+" grip sits from the side of a note's text (points).
 const PLUS_OUT: f32 = 14.0;
 
@@ -1382,7 +1386,7 @@ impl DriftApp {
                         .on_hover_text("Wrap the text to a width")
                         .changed()
                     {
-                        style.wrap = wraps.then_some(40.0);
+                        style.wrap = wraps.then_some(WRAP_START);
                     }
                     if let Some(w) = &mut style.wrap {
                         crate::theme::drag(

@@ -120,6 +120,10 @@ Pick a dimension (click its value once) for more in the **Inspector**:
   `TO FACE OF STUD`.
 - **Show instead:** text shown in place of the value, such as `EQ`. The dimension still
   holds its value; only the text changes. (Dual units aren't shown with it.)
+- **Tolerance:** what the size may be off by, written after the value. The menu starts at
+  **None**; choose **Symmetric** (±), **Deviation** or **Limits** (an upper and a lower
+  size) or **Fit** (a class such as `H7`), and its sizes appear under the menu. Choose
+  **None** to take it off again.
 - **Driven (reference)**, as in [Constraints and dimensions](02-constraints-and-dimensions.md).
 
 ## 5. Hide annotations, on the canvas or on sheets
@@ -220,9 +224,11 @@ turns blue and a reset arrow appears beside it. Everything you leave alone keeps
 the drawing, so a later change to the drawing's style still reaches it.
 
 - The reset arrow puts one setting back to the drawing's; **Reset all** puts them all back.
-- Text height, arrows and arrow size, a dimension's extension gap and how far its lines
-  run past, aligned text, zeros, dual units and colour can be overridden. The standard and
-  the scale belong to the drawing.
+- Text height (0.5 to 100 mm), arrows and arrow size, a dimension's extension gap and how
+  far its lines run past, aligned text, zeros, dual units and colour can be overridden. The
+  standard and the scale belong to the drawing.
+- A note on its own has no **Arrows** row: each of its leaders has an end of its own. Its
+  **Arrow size** sets how big those ends are.
 - With several picked, a row says **Mixed** where they differ.
 - A note keeps its own text size in its **Style** section, as before.
 - **Drawing style…** at the foot of the section opens the drawing's settings.

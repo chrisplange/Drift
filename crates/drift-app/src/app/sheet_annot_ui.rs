@@ -1154,6 +1154,7 @@ impl DriftApp {
                         drawing: draft,
                         own: &[*look],
                         text_height: false,
+                        arrows: false,
                         numbers: false,
                         extension: false,
                         unit,
@@ -1218,13 +1219,15 @@ impl DriftApp {
                     });
                 let units = self.drawing.editor.doc.units();
                 let angle = matches!(measure, drift_core::Constraint::Angle { .. });
-                tolerance_rows(ui, &mut note.tolerance, false, angle, units);
+                // (Its sizes and fit are typed as its text is: one undo step for a run.)
+                typing |= tolerance_rows(ui, &mut note.tolerance, false, angle, units).typed;
                 style_change = style_rows(
                     ui,
                     &StyleRows {
                         drawing: draft,
                         own: &[*look],
                         text_height: true,
+                        arrows: true,
                         numbers: true,
                         extension: true,
                         unit: units.text_size_unit(),

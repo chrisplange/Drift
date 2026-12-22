@@ -496,6 +496,7 @@ impl DriftApp {
             Command::Preferences => self.show_settings = true,
             Command::DrawingSettings => self.open_drawing_settings(ctx),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
+            Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),
             Command::ReportProblem => self.show_report = true,

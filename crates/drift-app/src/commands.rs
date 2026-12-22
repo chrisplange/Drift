@@ -171,6 +171,7 @@ pub(crate) enum Command {
     Preferences,
     DrawingSettings,
     SheetSetup,
+    StopTracing,
     About,
     UserGuide,
     ReportProblem,
@@ -398,6 +399,8 @@ pub(crate) enum When {
     PickedDimension,
     /// A sheet's own dimension along a line picked.
     SheetChain,
+    /// A sheet is traced under the one shown.
+    Tracing,
     /// Three or more objects picked.
     Distributable,
     /// Two or more views and notes picked on the sheet shown.
@@ -507,6 +510,7 @@ impl When {
             When::Model => !app.drawing.view.sheet_preview,
             When::Sheet => app.drawing.view.sheet_preview && app.current_sheet().is_some(),
             When::BackToSheet => app.back_sheet().is_some(),
+            When::Tracing => app.tracing(),
             When::Desktop => cfg!(not(target_arch = "wasm32")),
             When::Debug => cfg!(debug_assertions),
         }
@@ -554,6 +558,7 @@ impl When {
             When::Model => "Only on the model, not on a sheet",
             When::Sheet => "Show a sheet first",
             When::BackToSheet => "Go from a sheet to one of its views in the model first",
+            When::Tracing => "No sheet is traced: right-click a sheet's tab to trace it",
         }
     }
 
@@ -1869,6 +1874,16 @@ fn table() -> Vec<Spec> {
         )
         .when(When::BackToSheet)
         .words("return layout paper"),
+        Spec::new(
+            "view.stop_tracing",
+            C::View,
+            K::StopTracing,
+            "Stop tracing",
+            "Take away the sheet ghosted under the one shown (right-click a sheet's tab to \
+             trace it)",
+        )
+        .when(When::Tracing)
+        .words("trace reference onion skin ghost overlay compare sheet underneath"),
         Spec::new(
             "view.zoom_fit",
             C::View,

@@ -2045,7 +2045,8 @@ impl DriftApp {
                 self.show_panel(crate::dock::Panel::Inspector);
             }
             row.context_menu(|ui| {
-                if let Some(m) = sheet_menu(ui, k, sheets.len(), !placed.is_empty()) {
+                let trace = self.trace_offer(*id);
+                if let Some(m) = sheet_menu(ui, k, sheets.len(), !placed.is_empty(), trace) {
                     acts.chose = Some((*id, m));
                 }
             });
@@ -2165,6 +2166,8 @@ impl DriftApp {
             Some((id, SheetMenu::Move(to))) => self.move_sheet(id, to),
             Some((id, SheetMenu::Setup)) => self.open_sheet_setup(ui.ctx(), id),
             Some((id, SheetMenu::Delete)) => self.request_delete_sheet(id),
+            Some((id, SheetMenu::Trace)) => self.trace_sheet(id),
+            Some((_, SheetMenu::StopTrace)) => self.stop_tracing(),
             Some((id, SheetMenu::Output(kind))) => {
                 let painter = ui.painter().clone();
                 self.output_sheet(&painter, id, kind);
@@ -2814,6 +2817,7 @@ impl DriftApp {
         };
         let size = sheet.size();
         self.refresh_preview_cache(&painter, id, &sheet);
+        self.refresh_trace_cache(&painter);
         self.preview_zoom_pan(ui, &response, rect, size);
         let views = self.drawing.editor.doc.placed_views(&sheet);
         // The sheet's own annotations (#432), laid out where they show, for picking. The
@@ -2940,27 +2944,37 @@ impl DriftApp {
         };
         if stale {
             self.drawing.view.sheet_note_written = written;
-            let number = self
-                .drawing
-                .editor
-                .doc
-                .sheets()
-                .position(|(s, _)| s == id)
-                .map_or(1, |i| i + 1);
-            let count = self.drawing.editor.doc.sheets().count();
-            self.sync_patterns();
-            let views = self.drawing.editor.doc.placed_views(sheet);
-            let ed = self.drawing.finished_for_preview();
-            let d = crate::output::sheet_drawing(
-                ed,
-                &self.hatch_patterns,
-                painter,
-                sheet,
-                &views,
-                (number, count),
-            );
+            let d = self.sheet_page(painter, id, sheet);
             self.drawing.preview_cache = Some((revision, id, d));
         }
+    }
+
+    /// The page of `sheet` (sheet `id`, as it is here) as the preview shows it.
+    pub(crate) fn sheet_page(
+        &mut self,
+        painter: &egui::Painter,
+        id: SheetId,
+        sheet: &Sheet,
+    ) -> drift_draft::page::Drawing {
+        let number = self
+            .drawing
+            .editor
+            .doc
+            .sheets()
+            .position(|(s, _)| s == id)
+            .map_or(1, |i| i + 1);
+        let count = self.drawing.editor.doc.sheets().count();
+        self.sync_patterns();
+        let views = self.drawing.editor.doc.placed_views(sheet);
+        let ed = self.drawing.finished_for_preview();
+        crate::output::sheet_drawing(
+            ed,
+            &self.hatch_patterns,
+            painter,
+            sheet,
+            &views,
+            (number, count),
+        )
     }
 
     /// Fit the page on the first frame and on a middle double-click; zoom at the pointer and
@@ -3108,7 +3122,8 @@ impl DriftApp {
         }
     }
 
-    /// The paper with its shadow, and the page on it as it prints.
+    /// The paper with its shadow, and the page on it as it prints; between them, the sheet
+    /// traced under it.
     fn paint_page(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
         let zoom = self.drawing.view.preview.zoom;
         let to_screen = |p: DVec2| self.paper_to_preview(rect, p);
@@ -3120,13 +3135,10 @@ impl DriftApp {
             egui::Color32::from_black_alpha(60),
         );
         painter.rect_filled(page, 0.0, egui::Color32::WHITE);
+        let on_page = painter.with_clip_rect(page.intersect(rect));
+        self.paint_trace(&on_page, to_screen, zoom);
         if let Some((_, _, d)) = &self.drawing.preview_cache {
-            crate::output::paint_drawing(
-                &painter.with_clip_rect(page.intersect(rect)),
-                d,
-                to_screen,
-                zoom,
-            );
+            crate::output::paint_drawing(&on_page, d, to_screen, zoom);
         }
     }
 
@@ -3566,8 +3578,9 @@ impl DriftApp {
         let mut paper =
             DVec2::new(f64::from(d.x), -f64::from(d.y)) / f64::from(self.drawing.view.preview.zoom);
         let free = ui.input(|i| i.modifiers.command);
-        // Edges, middles and drawings line up with the other views' (Ctrl: freely);
-        // the views moving along aren't lined up with.
+        // Edges, middles and drawings line up with the other views', and with those of a
+        // sheet traced under this one (Ctrl: freely); the views moving along aren't lined
+        // up with.
         self.drawing.view.view_guides.clear();
         if !free {
             let tol = 6.0 / f64::from(self.drawing.view.preview.zoom);
@@ -3579,8 +3592,9 @@ impl DriftApp {
                 .map(|(_, v)| v.clone())
                 .collect();
             let index = (0..drag.index).filter(|i| !moving(*i)).count();
+            let traced = self.traced_views();
             let (snapped, guides) = crate::app::view_align::snap_drag(
-                sheet, &others, index, &drag.was, drag.grip, paper, tol,
+                sheet, &others, &traced, index, &drag.was, drag.grip, paper, tol,
             );
             paper = snapped;
             self.drawing.view.view_guides = guides;

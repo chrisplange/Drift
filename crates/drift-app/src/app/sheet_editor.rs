@@ -68,18 +68,24 @@ pub(crate) enum SheetMenu {
     /// Open its setup.
     Setup,
     Delete,
+    /// Trace it under the sheet shown, or stop tracing.
+    Trace,
+    StopTrace,
     /// Export just it as a PDF, or print just it.
     Output(crate::app::sheets_ui::Output),
 }
 
 /// The right-click menu of a sheet (a canvas tab or a row in the Sheets list), at position
-/// `at` of `count` sheets. `views`: views are on it (deleting it then asks first).
+/// `at` of `count` sheets. `views`: views are on it (deleting it then asks first). `trace`:
+/// what it offers about tracing, if anything.
 pub(crate) fn sheet_menu(
     ui: &mut egui::Ui,
     at: usize,
     count: usize,
     views: bool,
+    trace: Option<crate::app::sheet_trace::TraceOffer>,
 ) -> Option<SheetMenu> {
+    use crate::app::sheet_trace::TraceOffer;
     let mut chose = None;
     if ui
         .button("Duplicate with views")
@@ -115,6 +121,20 @@ pub(crate) fn sheet_menu(
         .clicked()
     {
         chose = Some(SheetMenu::Setup);
+    }
+    if trace == Some(TraceOffer::Trace)
+        && ui
+            .button("Trace under the current sheet")
+            .on_hover_text(
+                "Show it faintly under the sheet you are laying out: views line up with its \
+                 views. Nothing of it is saved or printed",
+            )
+            .clicked()
+    {
+        chose = Some(SheetMenu::Trace);
+    }
+    if trace == Some(TraceOffer::Stop) && ui.button("Stop tracing").clicked() {
+        chose = Some(SheetMenu::StopTrace);
     }
     ui.separator();
     if ui.button("Export PDF…").clicked() {
@@ -400,6 +420,8 @@ impl DriftApp {
         let mut moved = None;
         let mut output = None;
         let mut setup = None;
+        // To trace a sheet (or, `None`, to stop).
+        let mut trace: Option<Option<SheetId>> = None;
         // Sheet tabs (where each starts and ends), and a tab being dragged to a new place.
         let mut spots: Vec<(SheetId, f32, f32)> = Vec::new();
         let mut dragging = None;
@@ -498,9 +520,12 @@ impl DriftApp {
                 } else {
                     hint.to_owned()
                 };
+                let offer = self.trace_offer(sheet);
                 response.on_hover_text(hint).context_menu(|ui| {
-                    if let Some(d) = sheet_menu(ui, at, count, views) {
+                    if let Some(d) = sheet_menu(ui, at, count, views, offer) {
                         match d {
+                            SheetMenu::Trace => trace = Some(Some(sheet)),
+                            SheetMenu::StopTrace => trace = Some(None),
                             SheetMenu::Duplicate(views) => duplicate = Some((sheet, views)),
                             SheetMenu::Move(to) => moved = Some((sheet, to)),
                             SheetMenu::Setup => setup = Some(sheet),
@@ -605,6 +630,11 @@ impl DriftApp {
         if let Some(id) = delete {
             self.request_delete_sheet(id);
         }
+        match trace {
+            Some(Some(id)) => self.trace_sheet(id),
+            Some(None) => self.stop_tracing(),
+            None => {}
+        }
         if let Some((id, views)) = duplicate {
             self.duplicate_sheet(id, views);
         }
@@ -633,6 +663,7 @@ impl DriftApp {
     fn follow_sheets(&mut self, went: &std::collections::BTreeMap<SheetId, SheetId>) {
         let follow = |s: SheetId| went.get(&s).copied().unwrap_or(s);
         self.drawing.view.active_sheet = self.drawing.view.active_sheet.map(follow);
+        self.drawing.view.trace = self.drawing.view.trace.map(follow);
         self.drawing.add_view_on = self.drawing.add_view_on.map(follow);
         if let Some(left) = &mut self.drawing.view.left_sheet {
             left.sheet = follow(left.sheet);
@@ -711,6 +742,9 @@ impl DriftApp {
         self.drawing.editor.commit("Delete sheet");
         if self.drawing.view.active_sheet == Some(id) {
             self.drawing.view.active_sheet = None;
+        }
+        if self.drawing.view.trace == Some(id) {
+            self.stop_tracing();
         }
         if self.drawing.editor.doc.sheets().next().is_none() {
             self.drawing.view.sheet_preview = false;
@@ -808,6 +842,7 @@ impl DriftApp {
         ) {
             self.show_sheet(None);
         }
+        self.trace_rail(ui, names, edge);
     }
 
     /// Add view, from sheet `id`: the canvas shows the model with the View tool, to drag the

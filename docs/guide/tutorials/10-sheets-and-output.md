@@ -218,6 +218,14 @@ view moved in beside others also stops where two gaps come out equal: midway bet
 neighbours, or as far from the next view as that one is from the one after, and a dashed
 mark across each gap shows it. Dashed guides show what lined up. Hold Ctrl to place freely.
 
+To put a view where its counterpart sits on another sheet (the first floor plan where the
+ground floor plan is), trace that sheet: right-click its tab or its row in the Sheets panel
+and choose **Trace under the current sheet**. Its page shows faintly, in one blue tint,
+under the sheet you are laying out, and views you drag line up with its views as they do
+with this sheet's. The rail shows which sheet is traced: click that for a slider that sets
+how strongly it shows and a close button. **Stop tracing** is also on the sheet's menu and
+in the command palette. A traced sheet is never saved, printed or exported.
+
 ### The views on a sheet
 
 Pick a view by clicking it on the sheet, or under its sheet in the **Sheets** panel. The

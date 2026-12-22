@@ -236,6 +236,10 @@ pub(super) enum Stmt {
         width: Expr,
         host: Path,
         along: Along,
+        /// A door's hinges are on the left (or right), seen from the side named.
+        hinge_left: Option<bool>,
+        /// A door opens to the side named (or away from it).
+        swing_in: Option<bool>,
     },
     Grid {
         name: String,
@@ -1202,8 +1206,33 @@ fn statement(line: &Line) -> R<Statement> {
                 p.eat_any(&["centred", "centered"]);
                 Along::Centred
             };
+            let (mut hinge_left, mut swing_in) = (None, None);
+            while kind == OpeningKind::Door && p.k < p.toks.len() {
+                if p.eat("hinge") {
+                    hinge_left = Some(if p.eat("left") {
+                        true
+                    } else {
+                        p.expect("right", "`left` or `right`, seen from the side named")?;
+                        false
+                    });
+                } else if p.eat("swing") {
+                    swing_in = Some(if p.eat("in") {
+                        true
+                    } else {
+                        p.expect("out", "`in` (to the side named) or `out`")?;
+                        false
+                    });
+                } else {
+                    break;
+                }
+            }
             p.done(&format!(
-                "write it as: {kw} {name} 900 in bed.south centred (or `offset 600 from bed.sw`)"
+                "write it as: {kw} {name} 900 in bed.south centred (or `offset 600 from bed.sw`){}",
+                if kind == OpeningKind::Door {
+                    ", then `hinge left|right` and `swing in|out` if you want"
+                } else {
+                    ""
+                }
             ))?;
             Stmt::Opening {
                 kind,
@@ -1211,6 +1240,8 @@ fn statement(line: &Line) -> R<Statement> {
                 width,
                 host,
                 along,
+                hinge_left,
+                swing_in,
             }
         }
         "grid" => {

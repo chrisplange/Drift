@@ -22,6 +22,8 @@ pub(crate) const MENU: [Command; 4] = [
 #[derive(Default)]
 pub(crate) struct CombineMemo {
     known: Option<(Key, Result<(), NoCombine>)>,
+    /// How many times that was found out (tests).
+    pub(crate) made: usize,
 }
 
 /// What it was found for: the drawing, and everything picked that counts.
@@ -48,6 +50,7 @@ impl CombineMemo {
         {
             return found.clone();
         }
+        self.made += 1;
         let found = ed.can_combine();
         let key = Key {
             drawing,
@@ -74,6 +77,8 @@ impl DriftApp {
 
     /// Combine the picked shapes, or say why not. (What it did, the editor says.)
     pub(crate) fn combine_picked(&mut self, op: Op) {
+        // (A move in hand is given up first: its transaction is still open.)
+        self.abort_operation();
         if let Err(why) = self.drawing.editor.combine_shapes(op) {
             self.drawing.editor.out.notice = Some(why);
         }

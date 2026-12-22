@@ -801,12 +801,13 @@ fn face_and_poche_clicks_show_their_segments_temporary_dimensions() {
         let subject = TempSubject {
             curve: second,
             seg: Some((l, 1)),
+            opening: None,
         };
         assert_eq!(ed.temp_dims_subject(), Some(subject), "{at}");
-        // Its length, the neighbour's centreline (the T isn't alongside it) and its thickness:
-        // never its own faces, 50 away, or the neighbour's, at 1450.
-        assert_eq!(temp_values(&ed), [3000.0, 1500.0, T], "{at}");
-        let neighbour = temp(&ed, 1500.0);
+        // Its length inside the corner, the clear distance to the neighbour (the T isn't
+        // alongside it) and its thickness. What moves is named by centrelines.
+        assert_eq!(temp_values(&ed), [2950.0, 1400.0, T], "{at}");
+        let neighbour = temp(&ed, 1400.0);
         assert_eq!(neighbour.reference, Some(ed.wall_curves(n)[0]));
         for (_, t) in temps(&ed) {
             let thickness = matches!(t.moves, TempMove::Thickness { .. });
@@ -821,7 +822,7 @@ fn face_and_poche_clicks_show_their_segments_temporary_dimensions() {
             ed.doc.add_line(a, b).unwrap();
         }
         ed.commit("Lines");
-        assert_eq!(temp_values(&ed), [3000.0, 1000.0, 1500.0, T], "{at}");
+        assert_eq!(temp_values(&ed), [2950.0, 950.0, 1400.0, T], "{at}");
     }
 }
 
@@ -834,10 +835,10 @@ fn each_segment_clicked_shows_its_own() {
     let pts = [(0.0, 2000.0), (0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0)];
     let w = run(&mut ed, &pts.map(|(x, y)| v(x, y)));
     let clicks = [
-        (v(-50.0, 900.0), 0, vec![2000.0, 4000.0, T]),
-        (v(1500.0, 25.0), 1, vec![4000.0, T]),
-        (v(4025.0, 900.0), 2, vec![3000.0, 4000.0, T]),
-        (v(-25.0, 900.0), 0, vec![2000.0, 4000.0, T]),
+        (v(-50.0, 900.0), 0, vec![1950.0, 3900.0, T]),
+        (v(1500.0, 25.0), 1, vec![3900.0, T]),
+        (v(4025.0, 900.0), 2, vec![2950.0, 3900.0, T]),
+        (v(-25.0, 900.0), 0, vec![1950.0, 3900.0, T]),
     ];
     for (at, seg, values) in clicks {
         click(&mut ed, at, PLAIN);
@@ -857,6 +858,8 @@ fn typing_a_segments_length_moves_its_free_end() {
         let other = ed.wall_curves(l)[1 - seg];
         let before = ends(&ed, other);
         click(&mut ed, at, PLAIN);
+        // (Inside the corner: half the other segment's thickness short of its centreline.)
+        let was = was - T / 2.0;
         ed.set_temp_dim(&temp(&ed, was), was + 500.0).unwrap();
         let now = ends(&ed, ed.wall_curves(l)[seg]);
         assert!(now.iter().any(|p| p.distance(free) < 1e-6), "{now:?}");
@@ -873,10 +876,15 @@ fn typing_a_segments_length_moves_its_free_end() {
     let pts = [(0.0, 2000.0), (0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0)];
     let w = run(&mut ed, &pts.map(|(x, y)| v(x, y)));
     click(&mut ed, v(1500.0, 25.0), PLAIN);
-    ed.set_temp_dim(&temp(&ed, 4000.0), 4500.0).unwrap();
+    ed.set_temp_dim(&temp(&ed, 3900.0), 4400.0).unwrap();
     let now = ends(&ed, ed.wall_curves(w)[1]);
     assert!(now[0].distance(v(0.0, 0.0)) < 1e-6, "{now:?}");
-    assert!(now[1].distance(v(4500.0, 0.0)) < 1e-6, "{now:?}");
+    // (The wall it meets turns with its end: the corner inside is where the length is met.)
+    assert!((temps(&ed)[0].0 - 4400.0).abs() < 1e-6, "{:?}", temps(&ed));
+    assert!(
+        (4500.0..4520.0).contains(&now[1].x) && now[1].y.abs() < 1e-6,
+        "{now:?}"
+    );
 }
 
 #[test]
@@ -893,10 +901,15 @@ fn a_held_end_stays_and_the_other_moves() {
         .unwrap();
     ed.commit("Fix");
     click(&mut ed, v(1000.0, -50.0), PLAIN);
-    ed.set_temp_dim(&temp(&ed, 4000.0), 4500.0).unwrap();
+    ed.set_temp_dim(&temp(&ed, 3950.0), 4450.0).unwrap();
     let now = ends(&ed, first);
     assert!(now[0].distance(v(0.0, 0.0)) < 1e-6, "{now:?}");
-    assert!(now[1].distance(v(4500.0, 0.0)) < 1e-6, "{now:?}");
+    // (The wall it meets turns with its end: the corner inside is where the length is met.)
+    assert!((temps(&ed)[0].0 - 4450.0).abs() < 1e-6, "{:?}", temps(&ed));
+    assert!(
+        (4500.0..4520.0).contains(&now[1].x) && now[1].y.abs() < 1e-6,
+        "{now:?}"
+    );
 }
 
 #[test]
@@ -904,7 +917,7 @@ fn length_and_thickness_labels_keep_clear_of_the_faces() {
     let (mut ed, ..) = l_and_t();
     click(&mut ed, FACE, PLAIN);
     let spot = |value| crate::temp_dims::label_spot(&ed, &temp(&ed, value), 10.0).unwrap();
-    let (length, thickness) = (spot(3000.0), spot(T));
+    let (length, thickness) = (spot(2950.0), spot(T));
     assert!((length.x - 3940.0).abs() < 1e-6, "{length}");
     assert!((thickness.x - 4060.0).abs() < 1e-6, "{thickness}");
 }
@@ -914,7 +927,7 @@ fn an_end_teed_into_a_wall_is_not_free() {
     let (mut ed, _, t, _) = l_and_t();
     click(&mut ed, v(2050.0, -1500.0), PLAIN);
     assert_eq!(ed.picked_seg(), Some((t, 0)));
-    ed.set_temp_dim(&temp(&ed, 2000.0), 2500.0).unwrap();
+    ed.set_temp_dim(&temp(&ed, 1950.0), 2450.0).unwrap();
     let now = ends(&ed, ed.wall_curves(t)[0]);
     assert!(
         now.iter().any(|p| p.distance(v(2000.0, 0.0)) < 1e-6),
@@ -931,7 +944,7 @@ fn typing_a_distance_moves_the_segment_and_not_the_neighbour() {
     let (mut ed, l, n) = l_t_and_neighbour();
     click(&mut ed, POCHE, PLAIN);
     let neighbour = ends(&ed, ed.wall_curves(n)[0]);
-    ed.set_temp_dim(&temp(&ed, 1500.0), 1200.0).unwrap();
+    ed.set_temp_dim(&temp(&ed, 1400.0), 1100.0).unwrap();
     for p in ends(&ed, ed.wall_curves(l)[1]) {
         assert!((p.x - 4300.0).abs() < 1e-6, "{p}");
     }
@@ -980,14 +993,14 @@ fn a_thickness_shows_once() {
     assert!((dims[0].along - 0.25).abs() < 1e-6, "{dims:?}");
     // Not as a temporary one any more: kept ones too, and on the other segment.
     assert_eq!(t.measured(&ed), None);
-    assert_eq!(temp_values(&ed), [3000.0]);
+    assert_eq!(temp_values(&ed), [2950.0]);
     click(&mut ed, v(1000.0, -25.0), PLAIN);
-    assert_eq!(temp_values(&ed), [4000.0]);
+    assert_eq!(temp_values(&ed), [3950.0]);
     ed.undo();
-    assert_eq!(temp_values(&ed), [4000.0, T]);
+    assert_eq!(temp_values(&ed), [3950.0, T]);
     // Nor with the Inspector's dimension of it.
     assert!(ed.show_wall_thickness(l));
-    assert_eq!(temp_values(&ed), [4000.0]);
+    assert_eq!(temp_values(&ed), [3950.0]);
 }
 
 #[test]
@@ -998,7 +1011,7 @@ fn a_curved_segment_shows_its_radius_and_thickness() {
     assert_eq!(temp_values(&ed), [2000.0, T]);
     let t = temp(&ed, T);
     assert!(matches!(t.constraint, Constraint::RadialGap { .. }));
-    assert!(!t.can_keep());
+    assert!(!t.can_keep(&ed));
     assert!(ed.make_temp_dim_permanent(&t, None).is_err());
     assert!(crate::temp_dims::label_spot(&ed, &t, 10.0).is_some());
     ed.set_temp_dim(&t, 200.0).unwrap();
@@ -1050,7 +1063,7 @@ fn a_wall_picked_with_no_segment_clicked_shows_none_unless_it_has_one() {
     boxed(&mut ed, v(5500.0, -500.0), v(6500.0, 3500.0));
     assert_eq!(ed.selected_walls(), [n].into());
     assert_eq!(ed.temp_dims_subject().unwrap().seg, Some((n, 0)));
-    assert_eq!(temp_values(&ed), [2500.0, 2000.0, T]);
+    assert_eq!(temp_values(&ed), [2500.0, 1900.0, T]);
 }
 
 #[test]
@@ -1079,12 +1092,18 @@ fn a_walls_temporary_dimensions_need_it_alone_picked() {
 fn a_distance_moves_to_other_geometry_but_not_the_segments_own() {
     let (mut ed, l, n) = l_t_and_neighbour();
     click(&mut ed, FACE, PLAIN);
-    let t = temp(&ed, 1500.0);
+    let t = temp(&ed, 1400.0);
     let value = |t: TempDim| t.measured(&ed).unwrap().value().unwrap();
     // A face of the neighbour's.
     let faces = made(&ed, n, |p| p == Part::Left);
     let to_face = ed.retarget_temp_dim(&t, faces[0].1).unwrap();
-    assert!((value(to_face) - 1450.0).abs() < 1e-6 || (value(to_face) - 1550.0).abs() < 1e-6);
+    assert!(
+        (value(to_face) - 1400.0).abs() < 1e-6,
+        "its near face, from this one's"
+    );
+    let far = made(&ed, n, |p| p == Part::Right)[0].1;
+    let to_far = ed.retarget_temp_dim(&t, far).unwrap();
+    assert!((value(to_far) - 1500.0).abs() < 1e-6);
     for (seg, id) in made(&ed, l, |_| true) {
         if seg != 1 {
             continue;

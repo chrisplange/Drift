@@ -1,5 +1,9 @@
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, Shape, tolerance};
-use drift_geom::offsets::{OffsetPiece, piece_end};
+#[cfg(test)]
+use drift_core::{Constraint, ConstraintId, EntityKind, tolerance};
+use drift_core::{DVec2, EntityId, Shape};
+use drift_geom::offsets::OffsetPiece;
+#[cfg(test)]
+use drift_geom::offsets::piece_end;
 
 use super::invalid;
 use crate::editor::{EditError, Editor};
@@ -93,10 +97,10 @@ impl Editor {
     /// The offset as it was made before #247: plain curves with per-side distance dimensions
     /// (lines: Parallel and PointLineDistance each, one shown; arcs and circles share the
     /// centre; ellipses and pen curves are fitted copies), one distance to change through
-    /// [`Editor::offset_family`]. Kept for the Drift script's `room … walls` and `wall …
-    /// thick`, which relate and dimension the pieces (`agent/script/run.rs`), until the
-    /// script builds real walls; everything else makes an [`Editor::offset`] record.
-    pub fn offset_plain(
+    /// [`Editor::offset_family`]. Nothing makes them any more (#314), but drawings hold
+    /// them: for the tests that they still edit as they did.
+    #[cfg(test)]
+    pub(crate) fn offset_plain(
         &mut self,
         id: EntityId,
         distance: f64,

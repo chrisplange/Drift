@@ -915,6 +915,41 @@ impl DriftApp {
         );
     }
 
+    /// Preferences → Editing → Selection: where temporary dimensions of walls and openings
+    /// measure from.
+    fn temp_dim_prefs(&mut self, ui: &mut egui::Ui) {
+        use drift_edit::temp_dims::{OpeningEnds, WallEnds};
+        let prefs = &mut self.drawing.editor.prefs.temp_dims;
+        ui.add_enabled_ui(self.show_temp_dims, |ui| {
+            ui.label("Temporary dimensions measure walls from");
+            ui.horizontal(|ui| {
+                crate::theme::radio_value(ui, &mut prefs.walls, WallEnds::Faces, "Faces")
+                    .on_hover_text("The clear distance between walls, and lengths inside corners");
+                crate::theme::radio_value(
+                    ui,
+                    &mut prefs.walls,
+                    WallEnds::Centrelines,
+                    "Centerlines",
+                );
+            });
+            ui.label("and openings from");
+            ui.horizontal(|ui| {
+                crate::theme::radio_value(
+                    ui,
+                    &mut prefs.openings,
+                    OpeningEnds::Middle,
+                    "Their middle",
+                );
+                crate::theme::radio_value(
+                    ui,
+                    &mut prefs.openings,
+                    OpeningEnds::Jambs,
+                    "Their jambs",
+                );
+            });
+        });
+    }
+
     /// Preferences → Editing: relations, snapping, moving and selecting.
     fn editing_prefs(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Relations");
@@ -989,11 +1024,13 @@ impl DriftApp {
             "Show temporary dimensions on the picked geometry",
         )
         .on_hover_text(
-            "Pick one line, circle or arc to see its size and how far it is from its \
-             neighbors. Click a value to type a new one (the picked geometry moves), the lock \
-             to keep it as a dimension, and drag the square at its far end onto other geometry \
-             to measure to that",
+            "Pick one line, circle, arc, wall or opening to see its size and how far it is \
+             from its neighbors. Click a value to type a new one (the picked geometry moves), \
+             the lock to keep it as a dimension, and drag the square at its far end onto other \
+             geometry to measure to that. At walls and openings, click a square to step it \
+             between faces and centerline, or jambs and middle",
         );
+        self.temp_dim_prefs(ui);
         crate::theme::checkbox(
             ui,
             &mut self.show_quick_bar,

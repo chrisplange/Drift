@@ -255,7 +255,7 @@ fn unsealed() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "drawing_info",
-            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, sheets, blocks (id, name, how many curves, fills and copies), groups, degrees of freedom.",
+            description: "Summary of the drawing: units, scale, bounds, counts, layers, variables, sheets, blocks (id, name, how many curves, fills and copies), groups, walls and openings (their ids, sizes and centrelines), degrees of freedom.",
             schema: object(json!({}), &[]),
             read_only: true,
         },
@@ -337,6 +337,60 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
                     "join": { "type": "boolean", "description": "Share points with existing points at the same coordinates (default true)" }
                 }),
                 &["items"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "add_walls",
+            description: "Add walls, as Drift's Wall tool makes them: each runs along `points` and has faces, joins and a fill of its own; one undo step. Prefer the script's `room` and `wall`, which use this. `thickness` may use variables. `side`: which side of the line the wall lies on, going along it (default centre). `closed`: a ring, as round a room. An end on another wall's centreline joins it. Returns each wall's id (w..), its centreline curves and points: relate and dimension those, or the wall's faces, to other walls only.",
+            schema: object(
+                json!({
+                    "walls": { "type": "array", "items": { "type": "object", "properties": {
+                        "points": { "type": "array", "items": point_ref() }, "closed": { "type": "boolean" },
+                        "thickness": value(), "side": { "type": "string", "enum": ["centre", "left", "right"] },
+                        "layer": layer, "auto_relations": { "type": "boolean", "description": "Level or plumb relations for lines within 3 degrees (default true)" }
+                    }, "required": ["points", "thickness"] } }
+                }),
+                &["walls"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "set_walls",
+            description: "Change walls' thickness, which side of their line they lie on, or their fill; one undo step.",
+            schema: object(
+                json!({
+                    "ids": ids("Wall ids (w..)"), "thickness": value(),
+                    "side": { "type": "string", "enum": ["centre", "left", "right"] },
+                    "fill": object(json!({
+                        "kind": { "type": "string", "enum": ["solid", "paper", "hatch", "none"] },
+                        "pattern": { "type": "string" }, "scale": { "type": "number" }, "angle": { "type": "number" },
+                        "color": { "type": "string", "description": "#rrggbb" }, "opacity": { "type": "number" }
+                    }), &[])
+                }),
+                &["ids"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "add_openings",
+            description: "Add doors, windows and plain openings in walls, drawn with their symbols; one undo step. Prefer the script's `door`, `window` and `opening`, which use this. `width` is the door or window itself: the cut is wider by its frame. `at`: \"centred\" on the segment (the default), or {from: start|end of the segment, offset: to the nearer jamb}, or {from, between: [a, b]} to centre it between two distances from that end. `hinge`: the jamb a door turns on, nearer the segment's start or end; `swing`: the side of the wall a door opens to (a window's room side), going along the segment. Lengths may use variables. Returns each opening's id (o..), cut and jambs.",
+            schema: object(
+                json!({
+                    "openings": { "type": "array", "items": { "type": "object", "properties": {
+                        "kind": { "type": "string", "enum": ["door", "window", "opening"] },
+                        "wall": id("Wall id (w..)"), "segment": { "type": "integer", "description": "Which segment of the wall's centreline, from 0 (the default)" },
+                        "width": value(),
+                        "at": { "anyOf": [{ "type": "string", "enum": ["centred"] }, object(json!({
+                            "from": { "type": "string", "enum": ["start", "end"] }, "offset": value(),
+                            "between": { "type": "array", "items": value() }
+                        }), &[])] },
+                        "hinge": { "type": "string", "enum": ["start", "end"] },
+                        "swing": { "type": "string", "enum": ["left", "right"] },
+                        "family": { "type": "string", "description": "A library family, such as door.pocket or window.fixed (default: a single door, or a double one when too wide for that; a window of the usual kind)" }
+                    }, "required": ["kind", "wall", "width"] } }
+                }),
+                &["openings"],
             ),
             read_only: false,
         },
@@ -437,9 +491,9 @@ mirror {axis line, keep_original (default true)}; linear_array {by, count}; circ
         },
         ToolSpec {
             name: "offset",
-            description: "Offset a curve and the chain it joins (e.g. a wall outline) by a distance towards `side`. The result is one offset object (`offset`: its id) with one distance that follows its source; Detach it (in Drift) to edit its curves. `plain: true` is the legacy form: plain curves with a distance dimension per side, which relations can be put on (the Drift script's walls use it).",
+            description: "Offset a curve and the chain it joins (e.g. a wall outline) by a distance towards `side`. The result is one offset object (`offset`: its id) with one distance that follows its source; Detach it (in Drift) to edit its curves.",
             schema: object(
-                json!({ "id": id("A curve of the chain"), "distance": { "type": "number" }, "side": coord(), "plain": { "type": "boolean" } }),
+                json!({ "id": id("A curve of the chain"), "distance": { "type": "number" }, "side": coord() }),
                 &["id", "distance", "side"],
             ),
             read_only: false,
@@ -485,9 +539,9 @@ Two filled shapes trimmed into one outline keep one fill, the top one's.",
         },
         ToolSpec {
             name: "delete",
-            description: "Delete entities (with their relations), constraints, fills, texts or block copies by id.",
+            description: "Delete entities (with their relations), constraints, fills, texts, block copies, walls or openings by id.",
             schema: object(
-                json!({ "ids": ids("Ids: e.., c.., f.., t.., i..") }),
+                json!({ "ids": ids("Ids: e.., c.., f.., t.., i.., w.., o..") }),
                 &["ids"],
             ),
             read_only: false,

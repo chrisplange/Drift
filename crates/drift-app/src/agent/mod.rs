@@ -27,6 +27,7 @@ pub(crate) mod raster;
 mod render;
 mod schema;
 mod script;
+mod walls;
 
 use std::path::PathBuf;
 
@@ -274,6 +275,9 @@ impl Session {
             "export" => files::export(self, a),
             // Changes, each one undo step.
             "add_geometry" => self.step(&step("add geometry"), |s| geometry::add(s, a)),
+            "add_walls" => self.step(&step("walls"), |s| walls::add_walls(s, a)),
+            "set_walls" => self.step(&step("walls"), |s| walls::set_walls(s, a)),
+            "add_openings" => self.step(&step("openings"), |s| walls::add_openings(s, a)),
             "add_relations" => self.step(&step("add relations"), |s| constrain::relations(s, a)),
             "add_dimensions" => self.step(&step("add dimensions"), |s| constrain::dimensions(s, a)),
             "set_dimension" => {

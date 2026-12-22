@@ -11,20 +11,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drift_core::{
-    Appearance, Constraint, DVec2, EntityId, EntityKind, Hand, Kind, LayerId, Opening, OpeningAt,
-    OpeningId, Part, SegEnd, Shape, Station, Symbol, WallFace, WallId,
+    Appearance, DVec2, EntityId, EntityKind, Hand, Kind, LayerId, Opening, OpeningAt, OpeningId,
+    Part, SegEnd, Shape, Station, Symbol, WallFace, WallId,
 };
 use drift_geom::walls::{Frame, Seg};
 
 use crate::editor::{EditError, Editor};
-
-/// Which of a picked opening's canvas dimensions: its width, or its offset from the nearer
-/// corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpeningDim {
-    Width,
-    Offset,
-}
 use crate::library::{hosted, sizes};
 
 /// How far an opening keeps from the corners either side (mm): a jamb on a corner would make
@@ -1137,13 +1129,26 @@ impl Editor {
         } else {
             hi - v.value - op.width
         };
+        self.slide_opening_typed(o, target)
+    }
+
+    /// Slide an opening so its first jamb is at `target`, a place that was typed (one undo
+    /// step).
+    pub(crate) fn slide_opening_typed(
+        &mut self,
+        o: OpeningId,
+        target: f64,
+    ) -> Result<(), EditError> {
+        let gone = || EditError::Invalid("The opening isn't in its wall".into());
+        let (lo, hi, _) = self.opening_offsets(o).ok_or_else(gone)?;
+        let width = self.doc.opening(o).ok_or_else(gone)?.width;
         // Within the stretch it is in: never onto or past a neighbour. (Short of a corner it
         // stops at the corner's clearance, as ever.)
         if let Some((a, b)) = self.opening_own_room(o) {
             let neighbour_before = a - CLEARANCE > lo + 1e-6;
             let neighbour_after = b + CLEARANCE < hi - 1e-6;
             if (neighbour_before && target < a - 1e-6)
-                || (neighbour_after && target + op.width > b + 1e-6)
+                || (neighbour_after && target + width > b + 1e-6)
             {
                 return Err(EditError::Invalid(
                     "There is no room for it there: another opening is in the way".into(),
@@ -1385,120 +1390,6 @@ impl Editor {
             .filter(|(at, ..)| at.distance(p) <= 2.0 * tol)
             .min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)))
             .map(|(.., f)| (o, f))
-    }
-
-    /// A picked opening's dimensions, as the dimension renderer draws them: its width
-    /// between its jambs on the face it swings to, and its offset from the nearer corner of
-    /// that face. Each says which it is, so typing into it sets that.
-    pub fn opening_dimensions(&self, o: OpeningId) -> Vec<(Constraint, DVec2, OpeningDim)> {
-        let mut out = Vec::new();
-        let (Some(op), Some(frame)) = (self.doc.opening(o), self.opening_frame(o)) else {
-            return out;
-        };
-        let Some(wall) = self.doc.wall(op.wall) else {
-            return out;
-        };
-        // The jamb corners on that face (see `drift_geom::walls::openings`: at the first
-        // jamb the wall leaves back along the segment, at the second forward).
-        let end = |n: u8, dir| drift_core::EndKey {
-            wall: op.wall,
-            seg: op.seg,
-            at: Station::Jamb(o, n),
-            dir,
-        };
-        let (e0, e1) = (end(0, drift_core::Dir::Back), end(1, drift_core::Dir::Fwd));
-        let (k0, k1) = match op.facing {
-            WallFace::Left => (
-                drift_core::CornerKey::Own(e0, false),
-                drift_core::CornerKey::Own(e1, true),
-            ),
-            WallFace::Right => (
-                drift_core::CornerKey::Own(e0, true),
-                drift_core::CornerKey::Own(e1, false),
-            ),
-        };
-        let (Some(&j0), Some(&j1)) = (wall.made.points.get(&k0), wall.made.points.get(&k1)) else {
-            return out;
-        };
-        let part = match op.facing {
-            WallFace::Left => Part::Left,
-            WallFace::Right => Part::Right,
-        };
-        // The corners either side: the far ends of the face pieces that end at the jambs.
-        let far_end = |j: EntityId| {
-            wall.made
-                .curves
-                .iter()
-                .filter(|(k, _)| k.seg == op.seg && k.part == part)
-                .find_map(|(_, c)| {
-                    let [a, b] = self.doc.get(*c)?.kind.ends()?;
-                    if a == j {
-                        Some(b)
-                    } else if b == j {
-                        Some(a)
-                    } else {
-                        None
-                    }
-                })
-        };
-        let at = |p: EntityId| self.doc.point(p).ok();
-        let out_by = frame.thickness * 0.5 + 12.0 * drift_core::units::MM_PER_INCH;
-        let mut push = |a: EntityId, b: EntityId, which: OpeningDim| {
-            let (Some(pa), Some(pb)) = (at(a), at(b)) else {
-                return;
-            };
-            let c = Constraint::Distance {
-                a,
-                b,
-                value: pa.distance(pb),
-            };
-            if let Some(anchor) = crate::labels::dimension_anchor(&self.doc, &c) {
-                out.push((c, (pa + pb) / 2.0 - frame.y * out_by - anchor, which));
-            }
-        };
-        push(j0, j1, OpeningDim::Width);
-        let sides: Vec<(f64, EntityId, EntityId)> = [(j0, far_end(j0)), (j1, far_end(j1))]
-            .into_iter()
-            .filter_map(|(j, c)| {
-                let c = c?;
-                Some((at(j)?.distance(at(c)?), c, j))
-            })
-            .collect();
-        if let Some(&(_, c, j)) = sides.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
-            push(c, j, OpeningDim::Offset);
-        }
-        out
-    }
-
-    /// The text an opening's width or offset is typed over with: its expression, else its
-    /// length.
-    pub fn opening_dim_text(&self, o: OpeningId, which: OpeningDim) -> Option<String> {
-        let op = self.doc.opening(o)?;
-        let units = self.doc.units();
-        Some(match which {
-            OpeningDim::Width => op
-                .width_expr
-                .clone()
-                .unwrap_or_else(|| units.format_length(op.width)),
-            OpeningDim::Offset => {
-                let (a, b, start) = self.opening_offsets(o)?;
-                let (u0, u1) = self.opening_span(o)?;
-                units.format_length(if start { u0 - a } else { b - u1 })
-            }
-        })
-    }
-
-    /// Set an opening's width or offset from typed text.
-    pub fn set_opening_dim(
-        &mut self,
-        o: OpeningId,
-        which: OpeningDim,
-        text: &str,
-    ) -> Result<(), EditError> {
-        match which {
-            OpeningDim::Width => self.set_opening_width(o, text),
-            OpeningDim::Offset => self.set_opening_offset(o, text),
-        }
     }
 }
 

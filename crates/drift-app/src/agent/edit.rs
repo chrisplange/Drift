@@ -184,14 +184,6 @@ pub(super) fn offset(s: &mut Session, a: &Value) -> Res {
     let id = args::entity_at(&s.editor.doc, a, "id")?;
     let distance = args::f64_(a, "distance")?;
     let side = args::vec2_at(a, "side")?;
-    // The legacy form (plain curves with per-side dimensions), for the Drift script's walls.
-    if a.get("plain").and_then(Value::as_bool) == Some(true) {
-        let made = s
-            .editor
-            .offset_plain(id, distance, side)
-            .map_err(|e| e.to_string())?;
-        return Ok(json!({ "created": ids_json(&made) }));
-    }
     let x = s
         .editor
         .offset(id, distance, side)
@@ -397,11 +389,24 @@ pub(super) fn delete(s: &mut Session, a: &Value) -> Res {
         .map(|v| args::any_id(doc, v))
         .collect::<Result<_, _>>()?;
     let ed = &mut s.editor;
+    // (An opening in a wall that goes too goes with it.)
+    let openings: Vec<_> = ids
+        .iter()
+        .filter_map(|id| match id {
+            AnyId::Opening(o) => Some(*o),
+            _ => None,
+        })
+        .collect();
+    if !openings.is_empty() {
+        ed.delete_openings(&openings);
+    }
     ed.doc.begin();
     let mut entities = Vec::new();
     for id in &ids {
         match *id {
             AnyId::Entity(e) => entities.push(e),
+            AnyId::Wall(w) => entities.extend(ed.wall_curves(w)),
+            AnyId::Opening(_) => {}
             AnyId::Instance(i) => ed.doc.remove_instance(i),
             AnyId::Constraint(c) => ed.doc.remove_constraint(c),
             AnyId::Fill(f) => ed.doc.remove_fill(f),
@@ -523,9 +528,8 @@ pub(super) fn layers(s: &mut Session, a: &Value) -> Res {
     )
 }
 
-pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
-    let at = args::vec2_at(a, "at")?;
-    let layer = args::opt_layer(&s.editor.doc, a, "layer")?;
+/// A fill's style from `kind`, `pattern`, `scale`, `angle`, `color` and `opacity`.
+pub(super) fn fill_style(s: &mut Session, a: &Value) -> Result<FillStyle, String> {
     let kind = match args::opt_str(a, "kind")?.unwrap_or("hatch") {
         "solid" => FillKind::Solid,
         "paper" => FillKind::Paper,
@@ -551,16 +555,20 @@ pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
         Some(c) => Some(Rgb::parse(c).ok_or(format!("colour `{c}` isn't like #rrggbb"))?),
         None => None,
     };
+    Ok(FillStyle {
+        kind,
+        color,
+        opacity: args::opt_f64(a, "opacity")?.unwrap_or(0.35).clamp(0.0, 1.0),
+        weight: None,
+    })
+}
+
+pub(super) fn add_fill(s: &mut Session, a: &Value) -> Res {
+    let at = args::vec2_at(a, "at")?;
+    let layer = args::opt_layer(&s.editor.doc, a, "layer")?;
+    let style = fill_style(s, a)?;
     let ed = &mut s.editor;
-    let style = std::mem::replace(
-        &mut ed.prefs.fill_style,
-        FillStyle {
-            kind,
-            color,
-            opacity: args::opt_f64(a, "opacity")?.unwrap_or(0.35).clamp(0.0, 1.0),
-            weight: None,
-        },
-    );
+    let style = std::mem::replace(&mut ed.prefs.fill_style, style);
     let before: Vec<FillId> = ed.doc.fills().map(|(id, _)| id).collect();
     let result = ed.add_fill_at(at);
     ed.prefs.fill_style = style;

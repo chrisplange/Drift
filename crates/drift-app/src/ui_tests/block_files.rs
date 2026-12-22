@@ -272,7 +272,8 @@ fn a_drawing_dropped_on_a_blank_one_opens() {
 /// Show the Blocks tab and wait for its folders to be read.
 fn folders_read(h: &mut Harness<'static, DriftApp>) {
     h.state_mut().show_panel(Panel::Blocks);
-    h.run();
+    // `run` waits for the UI to go quiet, which it doesn't while files are arriving.
+    h.step();
     for _ in 0..3000 {
         if !h.state().block_folders.busy() {
             h.run();
@@ -311,7 +312,7 @@ fn library_folders_are_listed_searched_and_placed_from() {
     assert_eq!(h.state().block_folders.folders, std::slice::from_ref(&dir));
     save_png("drift_ui_block_prefs.png", &mut h);
     h.key_press(Key::Escape);
-    h.run();
+    h.run_steps(2);
     folders_read(&mut h);
     h.get_by_label("bar");
     h.get_by_label("trestle");
@@ -343,7 +344,7 @@ fn library_folders_are_listed_searched_and_placed_from() {
     write(dir.join("rod.dxf"), line_dxf(50.0).as_bytes());
     h.run();
     h.get_by_label("Refresh").click();
-    h.run();
+    h.run_steps(2);
     folders_read(&mut h);
     h.get_by_label("rod");
     assert!(h.query_by_label("bar").is_none());

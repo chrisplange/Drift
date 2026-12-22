@@ -21,6 +21,7 @@ pub mod blocks;
 pub mod build;
 pub mod checker;
 pub mod clipboard;
+pub mod combine;
 pub mod curves;
 pub mod distribute;
 #[allow(

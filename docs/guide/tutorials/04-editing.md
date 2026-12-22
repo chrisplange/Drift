@@ -330,6 +330,45 @@ These work on lines, arcs, circles, ellipses and pen curves. With **Auto relatio
 the pieces stay related (a split line's parts stay collinear; trimmed ends stay on the
 cutting curve).
 
+## Combine shapes
+
+With two or more closed shapes picked, the quick bar under them has four **Combine** buttons;
+the same commands are in **Modify → Combine** and the command palette (UNION, SUBTRACT and
+INTERSECT find them too):
+
+- **Add** makes the shapes one.
+- **Subtract** cuts the others out of the bottom one, the one drawn beneath. To cut the other
+  way, send the shape to keep to the back first (**Object → Arrange → Send to back**). That
+  works within a layer. When the shapes are on different layers, the one on the lower layer in
+  the **Layers** panel is the bottom one: drag the layers there to reorder them, or put the
+  shapes on one layer (**Layer** in the **Inspector**) and then send the one to keep to the back.
+- **Intersect** keeps only what is in all of them.
+- **Divide** parts them wherever their outlines cross; each part is a closed shape of its own.
+
+A closed shape is a rectangle, a circle, an ellipse, a closed run of lines, arcs or pen curves,
+or a closed area of the sketch. Pick an area by its fill or by all of its curves. A click inside
+an area with no fill or hatch picks nothing, unless **Pick an area only where it is filled or
+hatched** is turned off (**File → Drawing settings… → Closed areas and fills**). Areas that share a side, such as two rooms and the wall line between them, can be picked
+together by their curves: every curve picked must be an edge of one of them from end to end. If
+one runs on past the area, trim it first, or fill the areas and pick the fills. The result is
+ordinary curves on the bottom shape's layer, with its look and its fill: arcs stay arcs, and
+pen curves stay pen curves. Each command is one undo step.
+
+A side the result keeps whole keeps its relations and dimensions. Those on curves that were cut
+or removed go, and the status bar says how many. Those on a corner the result still has stay with
+that corner; a dimension there that the others already imply is kept as a reference.
+
+A result with a hole is a group, so a click picks the outline and the hole together, and the two
+count as one shape when you combine them with something else. Ungroup it to work on them apart.
+
+A room between walls, or the area inside an offset, can be combined when it is picked by its fill
+or by a click inside it (see above). The result gets lines of its own, and the wall or the offset
+stays as it was, even on a locked layer. The result never goes on a locked layer: if the walls of
+the bottom shape are on one, it goes on the layer of that shape's fill, or, with no fill, on the
+current layer. The lines of a wall or an offset can't be combined themselves, as they follow
+something else, and nor can a block copy: explode the wall or the copy, or detach the offset,
+first.
+
 ## Fillet and chamfer
 
 1. Draw a rectangle (R and two clicks).

@@ -219,3 +219,165 @@ fn picking_a_wall_shows_its_inspector() {
     assert_eq!(h.state().drawing.editor.doc.property_dims().count(), 1);
     save_png("drift_walls_inspector.png", &mut h);
 }
+
+/// Two walls in line drawn into `ed`, end to end at height `y`: 40 and 60 long (times `k`),
+/// 10 thick, with an opening 10 wide from 10 along the first and from 20 along the second.
+fn two_walls_in_line(ed: &mut drift_edit::editor::Editor, y: f64, k: f64) {
+    use drift_edit::tools::{Input, Modifiers};
+    ed.prefs.auto_relations = false;
+    ed.prefs.wall_thickness = 10.0 * k;
+    ed.prefs.wall_justify = drift_core::Justify::Centre;
+    ed.prefs.wall_arc = false;
+    ed.prefs.opening.width = 10.0 * k;
+    ed.prefs.opening.leaf = 10.0 * k;
+    for (from, to, opening) in [(0.0, 40.0, 10.0), (40.0, 100.0, 20.0)] {
+        let mut tool = ToolKind::Wall.create();
+        for x in [from, to] {
+            let p = drift_edit::editor::Pointer::new(DVec2::new(x * k, y), k);
+            tool.handle(Input::Hover(p), ed);
+            tool.handle(Input::Click(p, Modifiers::default()), ed);
+        }
+        tool.handle(Input::Finish, ed);
+        let wall = ed.doc.walls().map(|(id, _)| id).max().expect("a wall");
+        ed.place_opening(wall, 0, opening * k).expect("an opening");
+    }
+    assert_eq!(ed.doc.walls().count(), 2);
+}
+
+/// A click with Shift held.
+fn shift_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run();
+    h.event(Event::ModifiersChanged(EguiModifiers::SHIFT));
+    button(h, at, true);
+    h.run();
+    button(h, at, false);
+    h.run();
+    h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+    h.run();
+}
+
+#[test]
+fn along_wall_with_two_walls_picked_makes_three_rows_in_one_undo_step() {
+    // The rows two walls in line make: every jamb, the walls, the overall.
+    let rows = [10.0, 10.0, 20.0, 20.0, 10.0, 30.0, 40.0, 60.0, 100.0];
+    let depth = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.history.undo_depth();
+
+    // In the model: the walls picked first, then the tool, its rows ticked in the bar.
+    let Some(mut h) = walls_harness() else { return };
+    two_walls_in_line(&mut h.state_mut().drawing.editor, 0.0, 1.0);
+    h.run();
+    click_world(&mut h, DVec2::new(5.0, 2.0));
+    let at = screen(&h, DVec2::new(50.0, 2.0));
+    shift_click(&mut h, at);
+    assert_eq!(h.state().drawing.editor.selected_walls().len(), 2);
+    h.key_press(Key::D);
+    h.run();
+    assert!(h.query_by_label("Wall faces").is_none(), "Along wall's own");
+    h.get_by_label("Along wall").click();
+    h.run();
+    let prefs = &h.state().drawing.editor.prefs;
+    assert!(prefs.dim_wall_rows.openings && !prefs.dim_wall_rows.faces);
+    h.get_by_label("Wall faces").click();
+    h.run();
+    if !h.state().drawing.editor.prefs.dim_overall {
+        h.get_by_label("Overall").click();
+        h.run();
+    }
+    let prefs = &h.state().drawing.editor.prefs;
+    assert!(prefs.dim_wall_rows.faces && prefs.dim_overall);
+    let before = depth(&h);
+    let beside = screen(&h, DVec2::new(50.0, -25.0));
+    h.hover_at(beside);
+    h.run();
+    assert!(h.state().tool.is_busy(), "the walls picked are taken");
+    save_png("drift_walls_rows_preview.png", &mut h);
+    click_world(&mut h, DVec2::new(50.0, -25.0));
+    let driven = |h: &Harness<'_, DriftApp>| -> Vec<f64> {
+        let doc = &h.state().drawing.editor.doc;
+        let driven = doc.constraints().filter(|(id, _)| doc.is_driven(*id));
+        driven.map(|(_, c)| c.value().unwrap().round()).collect()
+    };
+    assert_eq!(driven(&h), rows);
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    assert_eq!(h.state().tool.kind(), ToolKind::Dimension);
+    assert!(!h.state().tool.is_busy());
+    // Three lines, a step apart, stepping away from the walls.
+    let lines: Vec<f64> = {
+        let doc = &h.state().drawing.editor.doc;
+        let line = |id| doc.placement(id).unwrap().y;
+        doc.constraints().map(|(id, _)| line(id)).collect()
+    };
+    assert!(lines[..6].iter().all(|y| (y - lines[0]).abs() < 1e-9));
+    assert!((lines[6] - lines[7]).abs() < 1e-9);
+    assert!(lines[8] < lines[6] && lines[6] < lines[0], "{lines:?}");
+    assert!((lines[0] - lines[6] - (lines[6] - lines[8])).abs() < 1e-9);
+    save_png("drift_walls_rows.png", &mut h);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(driven(&h).is_empty());
+    assert_eq!(depth(&h), before);
+
+    // On a sheet: Shift+click takes the second wall, and the rows are the sheet's own,
+    // through the one view.
+    let Some(mut h) = harness() else { return };
+    let mut p = crate::sheet_notes::tests::plan();
+    two_walls_in_line(&mut p.ed, -200.0, 10.0);
+    let mut editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    editor.prefs.dim_mode = drift_edit::editor::DimMode::Wall;
+    editor.prefs.dim_wall_rows.faces = true;
+    editor.prefs.dim_overall = true;
+    h.state_mut().drawing.editor = editor;
+    h.state_mut().show_sheet(Some(p.sheet));
+    h.run();
+    h.run();
+    h.state_mut().set_tool(ToolKind::Dimension);
+    h.run();
+    assert!(h.state().drawing.view.sheet_preview);
+    // (The view is 1:10 with the model's (500, 0) at (200, 150) on the paper.)
+    let on_paper = |h: &Harness<'_, DriftApp>, x: f64, y: f64| {
+        let view = &h.state().drawing.view;
+        let d = (DVec2::new(x, y) - view.preview.center) * f64::from(view.preview.zoom);
+        view.canvas_rect.center() + egui::vec2(d.x as f32, -d.y as f32)
+    };
+    let constraints = h.state().drawing.editor.doc.constraint_count();
+    let before = depth(&h);
+    let click = |h: &mut Harness<'_, DriftApp>, at: Pos2| {
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            button(h, at, pressed);
+            h.run();
+        }
+    };
+    let first = on_paper(&h, 155.0, 130.0);
+    click(&mut h, first);
+    assert!(h.state().tool.is_busy());
+    let second = on_paper(&h, 200.0, 130.0);
+    shift_click(&mut h, second);
+    assert_eq!(depth(&h), before, "nothing placed yet");
+    let beside = on_paper(&h, 200.0, 118.0);
+    click(&mut h, beside);
+    let made: Vec<f64> = {
+        let doc = &h.state().drawing.editor.doc;
+        let sheet = doc.sheet(p.sheet).unwrap();
+        let measure = |a: &drift_core::SheetAnnotation| match a {
+            drift_core::SheetAnnotation::Dimension { measure, port, .. } => {
+                assert_eq!(*port, p.port, "through the one view");
+                drift_solver::measure(doc, measure).map(f64::round)
+            }
+            _ => None,
+        };
+        sheet.annotations.values().filter_map(measure).collect()
+    };
+    assert_eq!(made, rows.map(|v| v * 10.0));
+    assert_eq!(depth(&h), before + 1, "one undo step");
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.constraint_count(), constraints, "the model got nothing");
+    save_png("drift_walls_rows_sheet.png", &mut h);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert!(doc.sheet(p.sheet).unwrap().annotations.is_empty());
+    assert_eq!(depth(&h), before);
+}

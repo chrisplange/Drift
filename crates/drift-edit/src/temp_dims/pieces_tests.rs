@@ -2,7 +2,7 @@
 
 use drift_core::{AnnotationRef, Constraint, DVec2, OpeningId, WallId};
 
-use super::{TempDim, TempMove};
+use super::{TempDim, TempMove, WallRows};
 use crate::editor::{DimMode, Editor, Pointer};
 use crate::tools::{Input, Modifiers, Tool, ToolKind};
 
@@ -252,4 +252,239 @@ fn a_slanted_wall_is_dimensioned_along_itself_and_a_curved_one_not() {
     // The segment under the pointer, not the wall's box.
     assert_eq!(ed.wall_seg_at(v(1500.0, 2000.0), 5.0), Some((w, 0)));
     assert_eq!(ed.wall_seg_at(v(2500.0, 1000.0), 5.0), None);
+}
+
+/// Two walls in line, end to end, from 0 to 2000 and on to 5000, an opening 900 wide in
+/// each: from 500 in the first and from 1000 in the second.
+fn two_in_line() -> (Editor, [WallId; 2]) {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.prefs.wall_thickness = T;
+    ed.prefs.opening.width = 900.0;
+    ed.prefs.opening.leaf = 900.0;
+    let a = draw(&mut ed, &[(0.0, 0.0), (2000.0, 0.0)]);
+    let b = draw(&mut ed, &[(2000.0, 0.0), (5000.0, 0.0)]);
+    assert_ne!(a, b);
+    ed.place_opening(a, 0, 500.0).unwrap();
+    ed.place_opening(b, 0, 1000.0).unwrap();
+    (ed, [a, b])
+}
+
+/// Every row on.
+const ALL: WallRows = WallRows {
+    openings: true,
+    faces: true,
+};
+
+/// What a set of rows reads, and how far down each label's line is.
+fn read(ed: &Editor, set: &super::WallRowSet) -> Vec<(f64, f64)> {
+    let dims = set.dims.iter().map(|(c, offset)| {
+        let anchor = crate::labels::dimension_anchor(&ed.doc, c).unwrap();
+        let value = drift_solver::measure(&ed.doc, c).unwrap();
+        assert!((value - c.value().unwrap()).abs() < 1e-6, "{c:?}");
+        (round(value), round(-(anchor + *offset).y))
+    });
+    dims.collect()
+}
+
+#[test]
+fn three_rows_along_two_walls_in_line_share_their_end_stations() {
+    let (mut ed, [a, b]) = two_in_line();
+    let segs = [(a, 0), (b, 0)];
+    let at = v(100.0, -500.0);
+    let set = ed.wall_rows(&segs, at, ALL, true, 100.0);
+    assert_eq!((set.rows, set.left_out), (3, 0));
+    // Every jamb, with the station the walls share once; then the walls; then the overall.
+    let jambs = [500.0, 900.0, 600.0, 1000.0, 900.0, 1100.0].map(|x| (x, 500.0));
+    let faces = [(2000.0, 600.0), (3000.0, 600.0)];
+    let want = [&jambs[..], &faces[..], &[(5000.0, 700.0)]].concat();
+    assert_eq!(read(&ed, &set), want);
+    // Each row shares its ends with the next, the two walls' rows the corner between them.
+    let ends = |c: &Constraint| match *c {
+        Constraint::Distance { a, b, .. } => [a, b],
+        _ => panic!("{c:?}"),
+    };
+    let c: Vec<_> = set.dims.iter().map(|(c, _)| ends(c)).collect();
+    assert_eq!(c[2][1], c[3][0]);
+    assert_eq!((c[6][0], c[6][1], c[7][1]), (c[0][0], c[2][1], c[5][1]));
+    assert_eq!(c[8], [c[0][0], c[5][1]]);
+    // Whichever is first, and picked twice.
+    let back = ed.wall_rows(&[(b, 0), (a, 0), (b, 0)], at, ALL, true, 100.0);
+    assert_eq!(back.left_out, 0);
+    assert_eq!(read(&ed, &back), want);
+    // Only the rows asked for, the first in line with the click.
+    let faces_only = WallRows {
+        openings: false,
+        faces: true,
+    };
+    let set = ed.wall_rows(&segs, at, faces_only, true, 100.0);
+    assert_eq!(
+        read(&ed, &set),
+        [(2000.0, 500.0), (3000.0, 500.0), (5000.0, 600.0)]
+    );
+    let none = WallRows {
+        openings: false,
+        faces: false,
+    };
+    assert_eq!(ed.wall_rows(&segs, at, none, false, 100.0).rows, 0);
+    assert_eq!(
+        read(&ed, &ed.wall_rows(&segs, at, none, true, 100.0)),
+        [(5000.0, 500.0)]
+    );
+    // A wall across them isn't in the rows, and is counted.
+    let across = draw(&mut ed, &[(6000.0, 500.0), (6000.0, 2000.0)]);
+    let set = ed.wall_rows(&[(a, 0), (across, 0), (b, 0)], at, ALL, true, 100.0);
+    assert_eq!((set.rows, set.left_out), (3, 1));
+    assert_eq!(read(&ed, &set), want);
+    // In the model they are one undo step.
+    let depth = ed.history.undo_depth();
+    ed.add_wall_row(&set.dims).unwrap();
+    assert_eq!(ed.history.undo_depth(), depth + 1);
+    assert_eq!(row(&ed).len(), 9);
+    ed.undo();
+    assert!(row(&ed).is_empty());
+}
+
+#[test]
+fn a_row_that_would_repeat_the_one_before_is_left_out() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.prefs.wall_thickness = T;
+    let a = draw(&mut ed, &[(0.0, 0.0), (2000.0, 0.0)]);
+    let at = v(0.0, 400.0);
+    // No openings: the walls' row is the jambs' row, and one wall's is its overall.
+    let set = ed.wall_rows(&[(a, 0)], at, ALL, true, 100.0);
+    assert_eq!((set.rows, set.dims.len()), (1, 1));
+    let b = draw(&mut ed, &[(2500.0, 0.0), (4000.0, 0.0)]);
+    let set = ed.wall_rows(&[(a, 0), (b, 0)], at, ALL, true, 100.0);
+    assert_eq!(set.rows, 2);
+    // (Across the gap between them too.)
+    let values: Vec<f64> = read(&ed, &set).iter().map(|r| r.0).collect();
+    assert_eq!(values, [2000.0, 500.0, 1500.0, 4000.0]);
+}
+
+#[test]
+fn walls_of_other_thicknesses_share_a_level_row_and_not_a_slanted_one() {
+    let (mut ed, [a, b]) = two_in_line();
+    ed.set_wall_thickness(&[b], "300 mm").unwrap();
+    let segs = [(a, 0), (b, 0)];
+    let set = ed.wall_rows(&segs, v(100.0, -500.0), ALL, true, 100.0);
+    assert_eq!((set.rows, set.left_out), (3, 0));
+    let values: Vec<f64> = read(&ed, &set).iter().map(|r| r.0).collect();
+    assert_eq!(values[6..], [2000.0, 3000.0, 5000.0]);
+    // Between the faces, which are not in line, the dimensions are horizontal ones; and
+    // each row's labels are still on one line.
+    let level = |c: &Constraint| matches!(c, Constraint::HorizontalDistance { .. });
+    assert!(set.dims.iter().any(|(c, _)| level(c)));
+    assert!(read(&ed, &set)[..6].iter().all(|r| r.1 == 500.0));
+    // A wall beside them, parallel, is in a level row too.
+    let beside = draw(&mut ed, &[(5500.0, 1000.0), (7000.0, 1000.0)]);
+    let with = [(a, 0), (b, 0), (beside, 0)];
+    let set = ed.wall_rows(&with, v(100.0, -500.0), ALL, true, 100.0);
+    assert_eq!(set.left_out, 0);
+    assert_eq!(read(&ed, &set).last(), Some(&(7000.0, 700.0)));
+
+    // On a slant only walls whose faces are in line measure true.
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.prefs.wall_thickness = T;
+    let a = draw(&mut ed, &[(0.0, 0.0), (3000.0, 4000.0)]);
+    let b = draw(&mut ed, &[(3600.0, 4800.0), (6000.0, 8000.0)]);
+    let at = v(4000.0, 0.0);
+    let set = ed.wall_rows(&[(a, 0), (b, 0)], at, ALL, true, 100.0);
+    assert_eq!((set.rows, set.left_out), (2, 0));
+    let along = |c: &Constraint| matches!(c, Constraint::Distance { .. });
+    assert!(set.dims.iter().all(|(c, _)| along(c)));
+    let values: Vec<f64> = (set.dims.iter())
+        .map(|(c, _)| round(drift_solver::measure(&ed.doc, c).unwrap()))
+        .collect();
+    assert_eq!(values, [5000.0, 1000.0, 4000.0, 10000.0]);
+    ed.set_wall_thickness(&[b], "300 mm").unwrap();
+    let set = ed.wall_rows(&[(a, 0), (b, 0)], at, ALL, true, 100.0);
+    assert_eq!((set.rows, set.left_out, set.dims.len()), (1, 1, 1));
+}
+
+#[test]
+fn along_wall_takes_more_walls_by_shift_click_and_those_picked_first() {
+    let (mut ed, [a, b]) = two_in_line();
+    ed.prefs.dim_mode = DimMode::Wall;
+    ed.prefs.dim_wall_rows = ALL;
+    ed.prefs.dim_overall = true;
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let shift_click = |ed: &mut Editor, tool: &mut dyn Tool, at: DVec2| {
+        let p = Pointer::new(at, 5.0);
+        tool.handle(Input::Hover(p), ed);
+        tool.handle(Input::Click(p, shift), ed);
+    };
+    let mut tool = ToolKind::Dimension.create();
+    let depth = ed.history.undo_depth();
+    use_tool(&mut ed, &mut *tool, v(300.0, 0.0));
+    shift_click(&mut ed, &mut *tool, v(3000.0, 0.0));
+    let curves = [a, b].map(|w| ed.seg_curve(w, 0).unwrap());
+    assert_eq!(ed.highlight, curves.into());
+    // Shift+click on one taken lets it go, and again takes it back.
+    shift_click(&mut ed, &mut *tool, v(3000.0, 0.0));
+    assert_eq!(ed.highlight, [curves[0]].into());
+    shift_click(&mut ed, &mut *tool, v(3000.0, 0.0));
+    let below = Pointer::new(v(2000.0, -500.0), 5.0);
+    assert_eq!(tool.pending_dimensions(&ed, Some(&below)).len(), 9);
+    // On either of them there is no side yet.
+    let on = Pointer::new(v(3000.0, 0.0), 5.0);
+    assert!(tool.pending_dimensions(&ed, Some(&on)).is_empty());
+    use_tool(&mut ed, &mut *tool, on.raw);
+    assert_eq!(ed.history.undo_depth(), depth, "nothing placed yet");
+    use_tool(&mut ed, &mut *tool, below.raw);
+    let want = [
+        500.0, 900.0, 600.0, 1000.0, 900.0, 1100.0, 2000.0, 3000.0, 5000.0,
+    ];
+    assert_eq!(row(&ed), want);
+    assert_eq!(ed.history.undo_depth(), depth + 1, "one step");
+    assert_eq!(ed.annotation_picks.len(), 9);
+    assert!(!tool.is_busy() && ed.highlight.is_empty());
+    assert_eq!(ed.out.notice, None);
+    ed.undo();
+    assert!(row(&ed).is_empty());
+    assert_eq!(ed.history.undo_depth(), depth);
+
+    // Walls picked before the tool is taken up are taken with it: one click places.
+    click(&mut ed, v(300.0, 20.0));
+    let mut select = ToolKind::Select.create();
+    shift_click(&mut ed, &mut *select, v(2500.0, 20.0));
+    assert_eq!(ed.selected_walls(), [a, b].into());
+    let mut tool = ToolKind::Dimension.create();
+    tool.handle(Input::Hover(below), &mut ed);
+    assert!(tool.is_busy());
+    assert_eq!(tool.pending_dimensions(&ed, Some(&below)).len(), 9);
+    use_tool(&mut ed, &mut *tool, below.raw);
+    assert_eq!(row(&ed), want);
+    assert_eq!(ed.history.undo_depth(), depth + 1);
+    // Once: the next click beside them starts afresh.
+    use_tool(&mut ed, &mut *tool, below.raw);
+    assert_eq!(row(&ed).len(), 9);
+    ed.undo();
+
+    // With no row ticked nothing is placed, and the walls stay taken.
+    ed.prefs.dim_wall_rows = WallRows {
+        openings: false,
+        faces: false,
+    };
+    ed.prefs.dim_overall = false;
+    use_tool(&mut ed, &mut *tool, v(300.0, 0.0));
+    use_tool(&mut ed, &mut *tool, below.raw);
+    assert!(tool.is_busy() && row(&ed).is_empty());
+    assert!(ed.out.notice.take().is_some_and(|n| n.contains("tick")));
+    // A wall across the first is left out, and the status bar says so.
+    ed.prefs.dim_wall_rows = ALL;
+    let across = draw(&mut ed, &[(6000.0, 500.0), (6000.0, 2000.0)]);
+    let depth = ed.history.undo_depth();
+    shift_click(&mut ed, &mut *tool, v(6000.0, 1000.0));
+    assert!(ed.highlight.contains(&ed.seg_curve(across, 0).unwrap()));
+    use_tool(&mut ed, &mut *tool, below.raw);
+    assert_eq!(row(&ed), [500.0, 900.0, 600.0, 2000.0]);
+    assert_eq!(ed.history.undo_depth(), depth + 1);
+    let notice = ed.out.notice.take().unwrap();
+    assert!(notice.contains("left out 1 wall segment"), "{notice}");
 }

@@ -127,6 +127,19 @@ at the outer ones. A wall that meets that face splits the row too. It's one undo
 row stays picked, so dragging one of its lines moves them all. On a sheet it works the same,
 through the view you click in.
 
+To dimension several walls together, in rows as on a plan's outside:
+
+1. In **Along wall**, tick the rows you want: **Openings** (every jamb), **Wall faces** (the
+   walls' corners and the walls that meet them, past the openings) and **Overall**.
+2. Click the first wall, then Shift+click the others in line with it. Shift+click one again to
+   leave it out. Walls you picked before pressing D are taken already.
+3. Click beside them. The rows step outwards from where you click, the overall last.
+
+The rows run along the first wall. Walls beside it count too when the rows are horizontal or
+vertical; a wall across it, a curved one, or on a slant one whose face isn't in line with the
+first's, is left out, and the status bar says how many. A row that would only repeat the one
+before isn't made. All the rows are one undo step.
+
 These dimensions only measure: they follow the wall and its openings, and don't move them. To
 move an opening, pick it or the piece of wall beside it and type into its
 [temporary dimensions](05-temporary-dimensions.md). Curved walls can't be dimensioned this way.

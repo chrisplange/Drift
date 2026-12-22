@@ -32,7 +32,7 @@ mod pieces;
 #[cfg(test)]
 mod pieces_tests;
 pub use ends::{OpeningEnds, TempDimPrefs, TempEnd, TempLine, WallEnds};
-pub use pieces::Piece;
+pub use pieces::{Piece, WallRowSet, WallRows};
 
 /// How far along its segment a wall's thickness shows (a fraction of its length): off the
 /// middle, where the other dimensions are.

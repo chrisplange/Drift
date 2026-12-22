@@ -93,8 +93,9 @@ pub struct DimensionTool {
     hover_link: Option<Link>,
     /// The second of the pair picked: a row goes on from it.
     second: Option<Target>,
-    /// Wall mode: the wall segment clicked, whose row the next click places.
-    pub(super) wall: Option<(drift_core::WallId, u16)>,
+    /// Wall mode: the wall segments taken, in the order taken, whose rows the next click
+    /// beside them places along the first.
+    pub(super) wall: Vec<(drift_core::WallId, u16)>,
     /// Whether the tool was last used in Wall mode.
     walls: bool,
 }
@@ -680,51 +681,101 @@ impl DimensionTool {
         self.base = None;
         self.run = None;
         self.second = None;
-        self.wall = None;
+        self.wall.clear();
         ed.highlight.clear();
         ed.selected_midpoints.clear();
     }
 
-    /// The row a click at `at` places along the wall segment picked, with an overall a step
-    /// outside it if that is on.
-    fn wall_row(&self, ed: &Editor, at: DVec2) -> Vec<(Constraint, DVec2)> {
-        let Some((wall, seg)) = self.wall else {
-            return Vec::new();
-        };
-        ed.wall_row(wall, seg, at, ed.prefs.dim_overall.then_some(self.step))
+    /// The rows a click at `at` places along the wall segments taken, each a step outside the
+    /// one before: those that are on, the overall last.
+    fn wall_rows(&self, ed: &Editor, at: DVec2) -> crate::temp_dims::WallRowSet {
+        let which = ed.prefs.dim_wall_rows;
+        ed.wall_rows(&self.wall, at, which, ed.prefs.dim_overall, self.step)
     }
 
-    /// A click in Wall mode: on a wall, it takes that segment; then, anywhere, it places the
-    /// row on that side of it, in one undo step, and leaves the row picked.
-    fn click_wall(&mut self, ed: &mut Editor, p: &Pointer) {
-        let Some((wall, seg)) = self.wall else {
-            self.reset(ed);
-            self.wall = ed.wall_seg_at(p.raw, p.tolerance);
-            let Some((wall, seg)) = self.wall else {
+    /// Wall mode, as the tool comes to it: the straight wall segments picked already are
+    /// taken, those clicked first (a wall picked whole otherwise by all its segments), so
+    /// that one click beside them places their rows.
+    fn enter_wall_mode(&mut self, ed: &mut Editor) {
+        let walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
+        let entered = walls && !self.walls;
+        self.walls = walls;
+        if !entered || self.is_busy() || self.run.is_some() {
+            return;
+        }
+        let mut segs = ed.picked_segs();
+        for wall in ed.selected_walls() {
+            if segs.iter().all(|(w, _)| *w != wall) {
+                segs.extend(
+                    (0u16..)
+                        .zip(ed.wall_curves(wall))
+                        .map(|(seg, _)| (wall, seg)),
+                );
+            }
+        }
+        segs.retain(|(wall, seg)| ed.is_straight_seg(*wall, *seg));
+        self.wall = segs;
+        self.show_walls(ed);
+    }
+
+    /// Highlight the wall segments taken.
+    fn show_walls(&self, ed: &mut Editor) {
+        ed.highlight.clear();
+        let curves = self.wall.iter();
+        let curves: Vec<_> = curves
+            .filter_map(|(wall, seg)| ed.seg_curve(*wall, *seg))
+            .collect();
+        ed.highlight.extend(curves);
+    }
+
+    /// A click in Wall mode: on a wall, it takes that segment (with Shift, as well as those
+    /// taken, or no longer if it was one of them); then, beside them, it places their rows on
+    /// that side, in one undo step, and leaves them picked.
+    fn click_wall(&mut self, ed: &mut Editor, p: &Pointer, mods: Modifiers) {
+        let on = ed.wall_seg_at(p.raw, p.tolerance);
+        if self.wall.is_empty() || (mods.shift && on.is_some()) {
+            if self.wall.is_empty() {
+                self.reset(ed);
+            }
+            let Some(at) = on else {
                 ed.out.notice = Some("Dimension: click a straight wall".into());
                 return;
             };
-            ed.highlight.extend(ed.seg_curve(wall, seg));
-            return;
-        };
-        // (Still on the wall, the second click of a double-click say: there is no side yet.)
-        if ed.wall_seg_at(p.raw, p.tolerance) == Some((wall, seg)) {
+            match self.wall.iter().position(|s| *s == at) {
+                Some(k) => {
+                    self.wall.remove(k);
+                }
+                None => self.wall.push(at),
+            }
+            self.show_walls(ed);
             return;
         }
-        let row = self.wall_row(ed, p.raw);
+        // (Still on a wall taken, the second click of a double-click say: there is no side
+        // yet.)
+        if on.is_some_and(|at| self.wall.contains(&at)) {
+            return;
+        }
+        let rows = ed.prefs.dim_wall_rows;
+        if !(rows.openings || rows.faces || ed.prefs.dim_overall) {
+            ed.out.notice =
+                Some("Dimension: tick Openings, Wall faces or Overall for a row to place".into());
+            return;
+        }
+        let set = self.wall_rows(ed, p.raw);
+        let taken = std::mem::take(&mut self.wall);
         self.reset(ed);
-        if row.is_empty() {
+        if set.dims.is_empty() {
             ed.out.notice = Some("Dimension: that wall has no face to dimension".into());
             return;
         }
         let failed = if let Some(on) = ed.on_sheet {
             let Some(viewport) = on.viewport else {
-                self.wall = Some((wall, seg));
-                ed.highlight.extend(ed.seg_curve(wall, seg));
+                self.wall = taken;
+                self.show_walls(ed);
                 ed.out.notice = Some("Dimension: click inside a view to dimension it".into());
                 return;
             };
-            let row: Vec<_> = row.into_iter().map(|(c, o)| (c, Some(o))).collect();
+            let row: Vec<_> = set.dims.into_iter().map(|(c, o)| (c, Some(o))).collect();
             match ed.add_sheet_dimensions(on.sheet, viewport, &row) {
                 Ok(ids) => {
                     if ids.len() >= 2 {
@@ -735,7 +786,7 @@ impl DimensionTool {
                 Err(e) => Some(e),
             }
         } else {
-            match ed.add_wall_row(&row) {
+            match ed.add_wall_row(&set.dims) {
                 Ok(ids) => {
                     let ids = ids.into_iter();
                     ed.annotation_picks = ids.map(drift_core::AnnotationRef::Dimension).collect();
@@ -746,6 +797,14 @@ impl DimensionTool {
         };
         if let Some(e) = failed {
             ed.out.notice = Some(format!("Dimension: {e}"));
+        } else if set.left_out > 0 {
+            let segments = match set.left_out {
+                1 => "1 wall segment".to_owned(),
+                n => format!("{n} wall segments"),
+            };
+            ed.out.notice = Some(format!(
+                "Dimension: left out {segments} not parallel to or in line with the first"
+            ));
         }
     }
 
@@ -885,7 +944,7 @@ impl Tool for DimensionTool {
     }
 
     fn is_busy(&self) -> bool {
-        self.first.is_some() || self.base.is_some() || self.wall.is_some()
+        self.first.is_some() || self.base.is_some() || !self.wall.is_empty()
     }
 
     fn holds_viewport(&self) -> bool {
@@ -895,13 +954,15 @@ impl Tool for DimensionTool {
     }
 
     fn hint(&self) -> String {
-        if self.wall.is_some() {
-            return "Click beside the wall to place its row of dimensions, on the side they \
-                    measure"
+        if !self.wall.is_empty() {
+            return "Click beside the walls to place their rows of dimensions, on the side \
+                    they measure · Shift+click a wall in line to add it or take it out"
                 .into();
         }
         if self.walls {
-            return "Click a wall to dimension it through every opening".into();
+            return "Click a wall to dimension it through every opening · Shift+click more \
+                    in line to dimension them together"
+                .into();
         }
         if let Some(run) = &self.run
             && self.first.is_none()
@@ -945,10 +1006,10 @@ impl Tool for DimensionTool {
                 ed.hovered_midpoint = None;
                 self.prune(ed);
                 self.step = p.tolerance * BASELINE_STEP;
-                self.walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
+                self.enter_wall_mode(ed);
                 if self.walls {
                     self.hover_link = None;
-                    if self.wall.is_none() {
+                    if self.wall.is_empty() {
                         let at = ed.wall_seg_at(p.raw, p.tolerance);
                         ed.hovered = at.and_then(|(wall, seg)| ed.seg_curve(wall, seg));
                     }
@@ -990,13 +1051,13 @@ impl Tool for DimensionTool {
                     }
                     self.picked_on = None;
                 }
-                self.walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
+                self.enter_wall_mode(ed);
                 if self.walls {
                     self.step = p.tolerance * BASELINE_STEP;
-                    self.click_wall(ed, &p);
+                    self.click_wall(ed, &p, mods);
                     return;
                 }
-                if self.wall.is_some() {
+                if !self.wall.is_empty() {
                     self.reset(ed);
                 }
                 let picked = pick_target_or_copy(ed, &p);
@@ -1126,10 +1187,14 @@ impl Tool for DimensionTool {
         ed: &Editor,
         pointer: Option<&Pointer>,
     ) -> Vec<(Constraint, DVec2)> {
-        if self.wall.is_none() {
+        if self.wall.is_empty() {
             return self.pending_dimension(ed, pointer).into_iter().collect();
         }
-        let beside = pointer.filter(|p| ed.wall_seg_at(p.raw, p.tolerance) != self.wall);
-        beside.map_or_else(Vec::new, |p| self.wall_row(ed, p.raw))
+        let on_one = |p: &&Pointer| {
+            let at = ed.wall_seg_at(p.raw, p.tolerance);
+            at.is_some_and(|at| self.wall.contains(&at))
+        };
+        let beside = pointer.filter(|p| !on_one(p));
+        beside.map_or_else(Vec::new, |p| self.wall_rows(ed, p.raw).dims)
     }
 }

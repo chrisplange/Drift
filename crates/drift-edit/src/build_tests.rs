@@ -802,6 +802,7 @@ fn face_and_poche_clicks_show_their_segments_temporary_dimensions() {
             curve: second,
             seg: Some((l, 1)),
             opening: None,
+            piece: None,
         };
         assert_eq!(ed.temp_dims_subject(), Some(subject), "{at}");
         // Its length inside the corner, the clear distance to the neighbour (the T isn't

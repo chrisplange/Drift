@@ -19,6 +19,9 @@ Pick one line, circle or arc with the **Select** tool and dashed dimensions appe
   nearest line there), and the wall's thickness. Distances run face to face, the clear
   distance, and the length is the one inside its corners. A curved segment shows the radius
   of its centreline, and its thickness.
+- **A wall with openings in it:** the piece of it you clicked, from corner to jamb or jamb to
+  jamb, shows its length as well, on the face you clicked. The piece under the pointer shows
+  its length before you click.
 - **A door, window or opening:** its width, and the distance from its middle each way along
   the wall to the next opening, the face of the next wall or the end of its own.
 
@@ -65,6 +68,9 @@ wall's, and takes a variable's name, as in the Inspector.
 A door's distances slide it along its wall, never past another opening. Its width grows about
 its middle.
 
+The length of a piece of wall slides the opening it stops at. Between two openings, it's the
+one nearer where you clicked.
+
 ## 4. Keep it as a dimension
 
 Click the lock beside a value. It becomes an ordinary dimension where it stands, and from
@@ -76,9 +82,9 @@ Between a wall and a line that isn't one, it's kept as a driven dimension too: w
 only by [other walls](14-walls.md#walls-and-sketch-geometry). Typing the value before you
 click the lock still moves the wall.
 
-A door's width, and its distances from a jamb, are kept as driven dimensions: they measure the
-door and don't move it. From its middle there's nothing to dimension to, so there's no lock:
-click the square there to go to a jamb.
+A door's width, its distances from a jamb and the length of a piece of wall are kept as driven
+dimensions: they measure the door and don't move it. From its middle there's nothing to
+dimension to, so there's no lock: click the square there to go to a jamb.
 
 ## 5. Measure to something else
 

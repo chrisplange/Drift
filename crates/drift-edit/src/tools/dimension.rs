@@ -93,6 +93,10 @@ pub struct DimensionTool {
     hover_link: Option<Link>,
     /// The second of the pair picked: a row goes on from it.
     second: Option<Target>,
+    /// Wall mode: the wall segment clicked, whose row the next click places.
+    pub(super) wall: Option<(drift_core::WallId, u16)>,
+    /// Whether the tool was last used in Wall mode.
+    walls: bool,
 }
 
 /// Lines within this of parallel are dimensioned by the distance between them: lines drawn
@@ -676,8 +680,73 @@ impl DimensionTool {
         self.base = None;
         self.run = None;
         self.second = None;
+        self.wall = None;
         ed.highlight.clear();
         ed.selected_midpoints.clear();
+    }
+
+    /// The row a click at `at` places along the wall segment picked, with an overall a step
+    /// outside it if that is on.
+    fn wall_row(&self, ed: &Editor, at: DVec2) -> Vec<(Constraint, DVec2)> {
+        let Some((wall, seg)) = self.wall else {
+            return Vec::new();
+        };
+        ed.wall_row(wall, seg, at, ed.prefs.dim_overall.then_some(self.step))
+    }
+
+    /// A click in Wall mode: on a wall, it takes that segment; then, anywhere, it places the
+    /// row on that side of it, in one undo step, and leaves the row picked.
+    fn click_wall(&mut self, ed: &mut Editor, p: &Pointer) {
+        let Some((wall, seg)) = self.wall else {
+            self.reset(ed);
+            self.wall = ed.wall_seg_at(p.raw, p.tolerance);
+            let Some((wall, seg)) = self.wall else {
+                ed.out.notice = Some("Dimension: click a straight wall".into());
+                return;
+            };
+            ed.highlight.extend(ed.seg_curve(wall, seg));
+            return;
+        };
+        // (Still on the wall, the second click of a double-click say: there is no side yet.)
+        if ed.wall_seg_at(p.raw, p.tolerance) == Some((wall, seg)) {
+            return;
+        }
+        let row = self.wall_row(ed, p.raw);
+        self.reset(ed);
+        if row.is_empty() {
+            ed.out.notice = Some("Dimension: that wall has no face to dimension".into());
+            return;
+        }
+        let failed = if let Some(on) = ed.on_sheet {
+            let Some(viewport) = on.viewport else {
+                self.wall = Some((wall, seg));
+                ed.highlight.extend(ed.seg_curve(wall, seg));
+                ed.out.notice = Some("Dimension: click inside a view to dimension it".into());
+                return;
+            };
+            let row: Vec<_> = row.into_iter().map(|(c, o)| (c, Some(o))).collect();
+            match ed.add_sheet_dimensions(on.sheet, viewport, &row) {
+                Ok(ids) => {
+                    if ids.len() >= 2 {
+                        ed.out.sheet_row = Some((on.sheet, ids));
+                    }
+                    None
+                }
+                Err(e) => Some(e),
+            }
+        } else {
+            match ed.add_wall_row(&row) {
+                Ok(ids) => {
+                    let ids = ids.into_iter();
+                    ed.annotation_picks = ids.map(drift_core::AnnotationRef::Dimension).collect();
+                    None
+                }
+                Err(e) => Some(e),
+            }
+        };
+        if let Some(e) = failed {
+            ed.out.notice = Some(format!("Dimension: {e}"));
+        }
     }
 
     /// End a chain: with Overall on and two or more dimensions in it, an overall dimension
@@ -816,7 +885,7 @@ impl Tool for DimensionTool {
     }
 
     fn is_busy(&self) -> bool {
-        self.first.is_some() || self.base.is_some()
+        self.first.is_some() || self.base.is_some() || self.wall.is_some()
     }
 
     fn holds_viewport(&self) -> bool {
@@ -826,6 +895,14 @@ impl Tool for DimensionTool {
     }
 
     fn hint(&self) -> String {
+        if self.wall.is_some() {
+            return "Click beside the wall to place its row of dimensions, on the side they \
+                    measure"
+                .into();
+        }
+        if self.walls {
+            return "Click a wall to dimension it through every opening".into();
+        }
         if let Some(run) = &self.run
             && self.first.is_none()
             && self.base.is_none()
@@ -867,13 +944,22 @@ impl Tool for DimensionTool {
                 ed.hovered = None;
                 ed.hovered_midpoint = None;
                 self.prune(ed);
+                self.step = p.tolerance * BASELINE_STEP;
+                self.walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
+                if self.walls {
+                    self.hover_link = None;
+                    if self.wall.is_none() {
+                        let at = ed.wall_seg_at(p.raw, p.tolerance);
+                        ed.hovered = at.and_then(|(wall, seg)| ed.seg_curve(wall, seg));
+                    }
+                    return;
+                }
                 let picked = pick_target_or_copy(ed, &p);
                 match picked {
                     Some(Target::Entity(id)) => ed.hovered = Some(id),
                     Some(Target::Midpoint(line)) => ed.hovered_midpoint = Some(line),
                     None => {}
                 }
-                self.step = p.tolerance * BASELINE_STEP;
                 self.hover_link = match &self.run {
                     Some(run) if !self.is_busy() => {
                         picked.and_then(|t| Self::run_link(ed, run, t, p.raw))
@@ -903,6 +989,15 @@ impl Tool for DimensionTool {
                         self.run = None;
                     }
                     self.picked_on = None;
+                }
+                self.walls = ed.prefs.dim_mode == crate::editor::DimMode::Wall;
+                if self.walls {
+                    self.step = p.tolerance * BASELINE_STEP;
+                    self.click_wall(ed, &p);
+                    return;
+                }
+                if self.wall.is_some() {
+                    self.reset(ed);
                 }
                 let picked = pick_target_or_copy(ed, &p);
                 let step = p.tolerance * BASELINE_STEP;
@@ -1024,5 +1119,17 @@ impl Tool for DimensionTool {
         let c = Self::dimension(ed, self.base?, at)?;
         let anchor = crate::labels::dimension_anchor(&ed.doc, &c)?;
         Some((c, crate::labels::centred_offset(&ed.doc, &c, at - anchor)))
+    }
+
+    fn pending_dimensions(
+        &self,
+        ed: &Editor,
+        pointer: Option<&Pointer>,
+    ) -> Vec<(Constraint, DVec2)> {
+        if self.wall.is_none() {
+            return self.pending_dimension(ed, pointer).into_iter().collect();
+        }
+        let beside = pointer.filter(|p| ed.wall_seg_at(p.raw, p.tolerance) != self.wall);
+        beside.map_or_else(Vec::new, |p| self.wall_row(ed, p.raw))
     }
 }

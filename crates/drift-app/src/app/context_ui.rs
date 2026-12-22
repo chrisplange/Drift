@@ -694,15 +694,18 @@ impl DriftApp {
                         self.drawing.editor.prefs.dim_mode = m;
                     }
                     ui.add_enabled(
-                        self.drawing.editor.prefs.dim_mode == drift_edit::editor::DimMode::Chain,
+                        matches!(
+                            self.drawing.editor.prefs.dim_mode,
+                            drift_edit::editor::DimMode::Chain | drift_edit::editor::DimMode::Wall
+                        ),
                         crate::theme::Checkbox::new(
                             &mut self.drawing.editor.prefs.dim_overall,
                             "Overall",
                         ),
                     )
                     .on_hover_text(
-                        "When a chain ends, add the overall dimension outside it (as a \
-                         reference: the chain already holds it)",
+                        "When a chain ends, or along a wall, add the overall dimension outside \
+                         it (as a reference: the chain already holds it)",
                     );
                     divider(ui);
                 }

@@ -63,6 +63,7 @@ mod carry;
 pub mod clip;
 mod drafting;
 mod layout;
+mod lost_layers;
 // DWG and DXF R2018 export.
 #[cfg(feature = "dwg")]
 pub mod cad;
@@ -1476,17 +1477,21 @@ fn write(doc: &Document, meta: &Metadata) -> String {
 
 /// The records of the file for `doc`.
 fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
-    file_out_as_read(doc, meta, &[])
+    file_out_as_read(doc, meta, &AsRead::default())
 }
 
-/// [`file_out`], with the sheets in `as_read` written as given instead of as `doc` has them:
-/// what this build writes for a file as it was read, before a sheet's annotations were
-/// repaired (see [`load_with_notes`]).
-fn file_out_as_read<'a>(
-    doc: &'a Document,
-    meta: &'a Metadata,
-    as_read: &[(drift_core::SheetId, drift_core::Sheet)],
-) -> FileOut<'a> {
+/// What was repaired on reading, as the file had it.
+#[derive(Default)]
+struct AsRead {
+    /// The sheets whose own annotations were (v45).
+    sheets: Vec<(drift_core::SheetId, drift_core::Sheet)>,
+    layers: lost_layers::LostLayers,
+}
+
+/// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
+/// what this build writes for a file as it was read, before it was repaired (see
+/// [`load_with_notes`]).
+fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead) -> FileOut<'a> {
     let default_layers = {
         let mut layers = doc.layers();
         matches!(
@@ -1610,7 +1615,13 @@ fn file_out_as_read<'a>(
         options,
         fills: doc
             .fills()
-            .map(|(id, f)| drafting::fill_record(doc, id, f))
+            .map(|(id, f)| {
+                let mut r = drafting::fill_record(doc, id, f);
+                if let Some(l) = as_read.layers.of(&r.id) {
+                    r.layer = Some(l.clone());
+                }
+                r
+            })
             .collect(),
         annotations: doc
             .annotations()
@@ -1631,7 +1642,8 @@ fn file_out_as_read<'a>(
         sheets: doc
             .sheets()
             .map(|(id, s)| {
-                let s = as_read.iter().find(|(i, _)| *i == id).map_or(s, |(_, s)| s);
+                let was = as_read.sheets.iter().find(|(i, _)| *i == id);
+                let s = was.map_or(s, |(_, s)| s);
                 sheets::sheet_record(id, s)
             })
             .collect(),
@@ -1674,7 +1686,13 @@ fn file_out_as_read<'a>(
             .collect(),
         underlays: doc
             .underlays()
-            .map(|(id, u)| underlays::underlay_record(id, u))
+            .map(|(id, u)| {
+                let mut r = underlays::underlay_record(id, u);
+                if let Some(l) = as_read.layers.of(&r.id) {
+                    r.layer = Some(l.clone());
+                }
+                r
+            })
             .collect(),
         texts: doc
             .texts()
@@ -1682,7 +1700,13 @@ fn file_out_as_read<'a>(
             .collect(),
         walls: doc
             .walls()
-            .map(|(id, w)| walls::wall_record(doc, id, w))
+            .map(|(id, w)| {
+                let mut r = walls::wall_record(doc, id, w);
+                if let Some(l) = as_read.layers.of(&r.id) {
+                    r.layer.clone_from(l);
+                }
+                r
+            })
             .collect(),
         property_dims: doc
             .property_dims()
@@ -1690,7 +1714,13 @@ fn file_out_as_read<'a>(
             .collect(),
         openings: doc
             .openings()
-            .map(|(id, o)| openings::opening_record(doc, id, o))
+            .map(|(id, o)| {
+                let mut r = openings::opening_record(doc, id, o);
+                if let Some(l) = as_read.layers.of(&r.id) {
+                    r.layer = Some(l.clone());
+                }
+                r
+            })
             .collect(),
         offsets: doc
             .offsets()
@@ -1747,8 +1777,8 @@ pub fn load_with_notes(text: &str) -> Result<(Document, Metadata, Vec<String>), 
         .and_then(serde_json::Value::as_u64)
         .is_some_and(|v| v >= u64::from(FORMAT_VERSION));
     let (mut doc, mut meta, notes, as_read) = load_value_as_read(value)?;
-    // What this build writes for the file as it was read: with a sheet whose annotations
-    // were repaired written as the file had it. So a repair is a change (the next save
+    // What this build writes for the file as it was read: with what was repaired (a sheet's
+    // annotations, a layer that is gone) written as the file had it. So a repair is a change (the next save
     // writes it), not something of the file's this build doesn't know (which it would keep,
     // and repair again on every opening).
     if may_carry
@@ -1771,17 +1801,11 @@ fn load_value(value: serde_json::Value) -> Result<(Document, Metadata, Vec<Strin
     load_value_as_read(value).map(|(doc, meta, notes, _)| (doc, meta, notes))
 }
 
-/// A drawing, its metadata, what was said on reading, and the sheets whose annotations were
-/// repaired, as the file had them.
-type Loaded = (
-    Document,
-    Metadata,
-    Vec<String>,
-    Vec<(drift_core::SheetId, drift_core::Sheet)>,
-);
+/// A drawing, its metadata, what was said on reading, and what was repaired, as the file had
+/// it.
+type Loaded = (Document, Metadata, Vec<String>, AsRead);
 
-/// [`load_value`], with the sheets whose own annotations were repaired on reading (v45), as
-/// the file had them.
+/// [`load_value`], with what was repaired on reading, as the file had it.
 ///
 /// The phases below run in this order and no other: each reads what the ones before it put
 /// in the drawing, and a file with several faults is refused for the first one met.
@@ -1801,6 +1825,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     if file.meta.units != "mm" {
         return Err(LoadError::UnsupportedUnits(file.meta.units));
     }
+    let (layers, note) = lost_layers::LostLayers::mend(&mut file);
 
     let entities = read_entities(file.entities)?;
     let (constraints, mut aside) = read_constraints(file.constraints)?;
@@ -1813,9 +1838,10 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         .partition(|(_, c): &(_, Constraint)| c.entities().any(|e| points.contains(&e)));
     let (mut doc, dropped) = Document::from_parts_dropping_degenerate(entities, constraints)
         .map_err(LoadError::Document)?;
-    let mut said: Vec<String> = Vec::new();
+    let mut said: Vec<String> = note.into_iter().collect();
     // Layers, blocks and copies first: a dimension may be on a copy's geometry.
     read_layers(&mut doc, file.layers)?;
+    doc.reserve_ids(layers.ids());
     read_blocks(
         &mut doc,
         &mut said,
@@ -1850,7 +1876,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
     read_views(&mut doc, file.views, only_in)?;
-    let sheets_as_read = read_sheets(&mut doc, &mut said, file.sheets)?;
+    let sheets = read_sheets(&mut doc, &mut said, file.sheets)?;
     unpoint_marks(&mut doc)?;
     if let Some(d) = file.drafting {
         // As saved: the views' switches and the labels are read as they were (#426).
@@ -1881,7 +1907,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     read_measurements(&mut doc, &mut said, file.measurements)?;
     read_options(&mut doc, &mut said, file.options, &sections)?;
-    Ok((doc, file.meta, said, sheets_as_read))
+    Ok((doc, file.meta, said, AsRead { sheets, layers }))
 }
 
 /// The file's entities, each checked on its own (its ids, its look, a position or radius

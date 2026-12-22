@@ -44,7 +44,7 @@ pub(crate) struct UnderlayRecord {
     locked: bool,
     /// The layer its pictures stack on, and where among its fills and curves (v40).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<String>,
+    pub(crate) layer: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     order: i32,
     prims: Vec<PrimRecord>,

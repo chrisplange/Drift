@@ -70,8 +70,8 @@ impl Document {
         }
     }
 
-    /// Delete a layer, moving its entities to the drawing's first layer, which can't be
-    /// deleted itself.
+    /// Delete a layer, moving all that is on it (curves, walls, openings, copies, texts, fills
+    /// and underlays) to the drawing's first layer, which can't be deleted itself.
     pub fn remove_layer(&mut self, id: LayerId) -> Result<(), DocumentError> {
         if id == LayerId::DEFAULT {
             return Err(DocumentError::BadName(

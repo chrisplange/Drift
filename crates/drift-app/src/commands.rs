@@ -1387,7 +1387,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Left),
             "Align left edges on sheet",
             "Put the left edges of the picked views and notes in line. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Left")
         .guard(Guard::Idle)
@@ -1399,7 +1399,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Centre),
             "Align centers on sheet",
             "Put the middles of the picked views and notes in line, one above the other. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Center")
         .guard(Guard::Idle)
@@ -1411,7 +1411,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Right),
             "Align right edges on sheet",
             "Put the right edges of the picked views and notes in line. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Right")
         .guard(Guard::Idle)
@@ -1423,7 +1423,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Top),
             "Align top edges on sheet",
             "Put the top edges of the picked views and notes level. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Top")
         .guard(Guard::Idle)
@@ -1435,7 +1435,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Middle),
             "Align middles on sheet",
             "Put the middles of the picked views and notes level, side by side. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Middle")
         .guard(Guard::Idle)
@@ -1447,7 +1447,7 @@ fn table() -> Vec<Spec> {
             K::AlignOnSheet(AlignTo::Bottom),
             "Align bottom edges on sheet",
             "Put the bottom edges of the picked views and notes level. The view clicked last \
-             stays (with only notes picked, the first one).",
+             stays (with only notes picked, the first one picked).",
         )
         .menu("Bottom")
         .guard(Guard::Idle)
@@ -1481,7 +1481,7 @@ fn table() -> Vec<Spec> {
             "edit.space_on_sheet_gaps_across",
             C::Edit,
             K::SpaceOnSheet(Axis::Horizontal, Even::Gaps),
-            "Space evenly across the sheet",
+            "Space gaps across the sheet",
             "Space the picked views and notes between the leftmost and the rightmost, with \
              equal gaps between them.",
         )
@@ -1493,7 +1493,7 @@ fn table() -> Vec<Spec> {
             "edit.space_on_sheet_gaps_down",
             C::Edit,
             K::SpaceOnSheet(Axis::Vertical, Even::Gaps),
-            "Space evenly down the sheet",
+            "Space gaps down the sheet",
             "Space the picked views and notes between the topmost and the bottommost, with \
              equal gaps between them.",
         )

@@ -914,7 +914,7 @@ impl DriftApp {
         let mut delete = false;
         let mut whole = false;
         let mut bring = None;
-        // (Align or Space, from the rows several picked views have.)
+        // (Align or Space, from the rows several picked views, or a view and notes, have.)
         let mut lined_up = None;
         // (What the picked view's title menu chose: it, the action.)
         let mut view_action = None;
@@ -1023,6 +1023,8 @@ impl DriftApp {
                 );
                 view_action = chose.map(|a| (v.id, a));
                 typing |= self.views_section(ui, &sheet, &mut view);
+                // (With notes picked too: line them up with it, space them with it.)
+                lined_up = self.sheet_align_rows(ui);
                 // The model's notes and dimensions this view shows, onto the sheet. They
                 // are laid out for the annotation scale (#426): a view at another scale leaves
                 // them off and offers to bring them on, where they are in the model.

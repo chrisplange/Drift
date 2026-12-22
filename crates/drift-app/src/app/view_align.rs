@@ -192,9 +192,13 @@ pub(crate) fn align_boxes(boxes: &[Bounds], anchor: usize, how: AlignTo) -> Vec<
 
 /// How far each of `boxes` (on the paper) goes to be spaced evenly along `axis`, the two
 /// outermost staying: by their middles, or with equal gaps between them, as the model's
-/// Distribute has it. All zero if they are even already; `None` if equal gaps would make
+/// Distribute has it. All zero if they are even already; why not, if equal gaps would make
 /// them pass each other.
-pub(crate) fn distribute_boxes(boxes: &[Bounds], axis: Axis, even: Even) -> Option<Vec<DVec2>> {
+pub(crate) fn distribute_boxes(
+    boxes: &[Bounds],
+    axis: Axis,
+    even: Even,
+) -> Result<Vec<DVec2>, String> {
     let spacing = match even {
         Even::Centers => Spacing::Centers,
         Even::Gaps => Spacing::Gaps,
@@ -379,11 +383,20 @@ mod tests {
             .zip(&by)
             .map(|(b, d)| boxed(b.min + *d, b.max + *d))
             .collect();
-        let still = Some(vec![DVec2::ZERO; 3]);
+        let still = Ok(vec![DVec2::ZERO; 3]);
         assert_eq!(distribute_boxes(&placed, Axis::Vertical, Even::Gaps), still);
         assert_eq!(
             distribute_boxes(&boxes[..2], Axis::Horizontal, Even::Gaps),
-            Some(vec![DVec2::ZERO; 2])
+            Ok(vec![DVec2::ZERO; 2])
         );
+        // A wide one between two narrow ones that it reaches past: with equal gaps it would
+        // pass them, and the reason is the model's Distribute's own.
+        let crossing = [
+            boxed(v(0.0, 0.0), v(10.0, 10.0)),
+            boxed(v(-40.0, 0.0), v(60.0, 10.0)),
+            boxed(v(20.0, 0.0), v(30.0, 10.0)),
+        ];
+        let why = distribute_boxes(&crossing, Axis::Horizontal, Even::Gaps).expect_err("passes");
+        assert!(why.contains("would pass each other"), "{why}");
     }
 }

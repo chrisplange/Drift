@@ -112,6 +112,11 @@ fn note_box(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) ->
     b
 }
 
+fn status(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
 fn secondary_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
@@ -226,7 +231,7 @@ fn three_views_space_evenly_by_gaps() {
     h.run();
     assert_eq!((frames(&h, sheet), depth(&h)), (was.clone(), before));
     // Down the page, from the Inspector: 220 to 180, 165 to 135 and 100 to 80, gaps of 25.
-    h.get_by_label("Down").click();
+    h.get_by_label("Gaps down").click();
     h.run();
     h.run();
     let now = frames(&h, sheet);
@@ -275,10 +280,17 @@ fn two_sheet_notes_align_with_a_view_edge() {
     let (box_one, box_two) = (note_box(&h, sheet, one), note_box(&h, sheet, two));
     assert!((box_one.min.x - 150.0).abs() > 1.0 && (box_two.min.x - 150.0).abs() > 1.0);
     let before = depth(&h);
-    run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+    // One view and notes: its Inspector has the rows too (after its own Align with row,
+    // which lines it up with another view), and the button does it.
+    let rows: Vec<_> = h.query_all_by_label("Left").collect();
+    assert_eq!(rows.len(), 2);
+    rows[1].click();
+    h.run();
+    h.run();
     // The view stays; each note's text starts at its left edge (as near as the screen
     // says where the text is), and neither moved up or down.
     assert_eq!(frames(&h, sheet), views);
+    assert_eq!(status(&h), "Lined up with the view \u{201c}Two\u{201d}");
     for (id, was, was_box) in [(one, was_one, box_one), (two, was_two, box_two)] {
         let (at, b) = (note_at(&h, sheet, id), note_box(&h, sheet, id));
         assert!((b.min.x - 150.0).abs() < 0.01, "{b:?}");
@@ -287,6 +299,29 @@ fn two_sheet_notes_align_with_a_view_edge() {
     }
     assert_eq!(note_at(&h, sheet, other), V(30.0, 250.0));
     assert_eq!(depth(&h), before + 1, "one undo step");
+    // Again, and again: a note's box is read back from the screen, and what that leaves
+    // it out by is no move. No step, and the notes don't creep.
+    let placed = (note_at(&h, sheet, one), note_at(&h, sheet, two));
+    for _ in 0..3 {
+        run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+        assert_eq!((note_at(&h, sheet, one), note_at(&h, sheet, two)), placed);
+        assert_eq!(depth(&h), before + 1, "no step for what is in line");
+        assert_eq!(
+            status(&h),
+            "Already in line with the view \u{201c}Two\u{201d}"
+        );
+    }
+    // Spaced down the page between the outermost, then again: one step, not two.
+    run(&mut h, Command::SpaceOnSheet(Axis::Vertical, Even::Centers));
+    assert_eq!(depth(&h), before + 2);
+    let spaced = (note_at(&h, sheet, one), note_at(&h, sheet, two));
+    run(&mut h, Command::SpaceOnSheet(Axis::Vertical, Even::Centers));
+    assert_eq!((note_at(&h, sheet, one), note_at(&h, sheet, two)), spaced);
+    assert_eq!(
+        (depth(&h), status(&h).as_str()),
+        (before + 2, "Already even")
+    );
+    h.state_mut().undo();
     h.state_mut().undo();
     h.run();
     assert_eq!(note_at(&h, sheet, one), was_one);
@@ -301,6 +336,12 @@ fn two_sheet_notes_align_with_a_view_edge() {
     assert_eq!(h.state().can_align_on_sheet(), (true, false));
     run(&mut h, Command::AlignOnSheet(AlignTo::Top));
     assert_eq!(note_at(&h, sheet, two), was_two, "the main pick stays");
+    assert_eq!(
+        status(&h),
+        "Lined up with the note \u{201c}CHECK ON SITE\u{201d}"
+    );
+    run(&mut h, Command::AlignOnSheet(AlignTo::Top));
+    assert_eq!(depth(&h), before + 1, "level already: no step");
     let (a, b) = (note_box(&h, sheet, one), note_box(&h, sheet, two));
     assert!((a.max.y - b.max.y).abs() < 0.01, "{a:?} {b:?}");
     assert_eq!(note_at(&h, sheet, one).x, was_one.x);
@@ -345,6 +386,27 @@ fn a_views_own_note_follows_it_when_views_are_aligned() {
         ed.commit("Note");
         id
     };
+    // One with a leader into each of the first two views: theirs both.
+    let shared = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let mut note = SheetAnnotation::note("BOTH", V(120.0, 260.0));
+        for index in [0, 1] {
+            let port = ed.doc.tie_viewport(sheet, index).unwrap();
+            if let SheetAnnotation::Note { leaders, .. } = &mut note {
+                leaders.push(drift_core::SheetLeader::through(
+                    port,
+                    drift_core::Anchor::Curve {
+                        curve: line,
+                        t: 0.25,
+                    },
+                ));
+            }
+        }
+        let id = ed.doc.add_sheet_annotation(sheet, note).unwrap();
+        ed.commit("Note");
+        id
+    };
     let free = add_note(&mut h, sheet, "NTS", V(30.0, 250.0));
     let was = frames(&h, sheet);
     let before = depth(&h);
@@ -358,5 +420,146 @@ fn a_views_own_note_follows_it_when_views_are_aligned() {
     h.state_mut().undo();
     h.run();
     assert_eq!(note_at(&h, sheet, tied), V(60.0, 240.0));
+    assert_eq!(frames(&h, sheet), was); // The note of two views stays while only one of them moves (above, and here: the
+    // first goes to the second's left edge)...
+    assert_eq!(note_at(&h, sheet, shared), V(120.0, 260.0));
+    pick(&mut h, sheet, &[0, 1], 1);
+    run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+    assert_eq!(frames(&h, sheet)[0].min.x, 150.0);
+    assert_eq!(note_at(&h, sheet, shared), V(120.0, 260.0));
+    assert_eq!(note_at(&h, sheet, tied), V(160.0, 240.0));
+    // ...and goes with them when both go the same way, as when both are dragged.
+    pick(&mut h, sheet, &[0, 1, 2], 2);
+    run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+    let now = frames(&h, sheet);
+    assert_eq!((now[0].min.x, now[1].min.x), (260.0, 260.0));
+    assert_eq!(note_at(&h, sheet, shared), V(230.0, 260.0));
+    assert_eq!(note_at(&h, sheet, tied), V(270.0, 240.0));
+    assert_eq!(note_at(&h, sheet, free), V(30.0, 250.0));
+}
+
+/// A view goes no further than a drag would take it: it stops at the sheet's border, and
+/// one that fills the drawing area stays where it is.
+#[test]
+fn aligned_views_stop_at_the_border_and_one_that_fills_the_sheet_stays() {
+    let Some((mut h, sheet)) = three_views() else {
+        return;
+    };
+    // A fourth view, over the whole drawing area; and the second one near the right border.
+    let area = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut s = ed.doc.sheet(sheet).expect("the sheet").clone();
+        let area = drift_draft::sheet::drawing_area(&s);
+        ed.doc.begin();
+        let crop = Bounds {
+            min: V(0.0, 0.0),
+            max: area.size() * 10.0,
+        };
+        let view = ed.doc.add_view(drift_core::View::new("Whole", crop, 10.0));
+        s.viewports
+            .push(drift_core::Viewport::new(view, area.center()));
+        s.viewports[1].at.x = area.max.x - 25.0;
+        ed.doc.set_sheet(sheet, s);
+        ed.commit("Views");
+        area
+    };
+    h.run();
+    let was = frames(&h, sheet);
+    assert!(drift_draft::sheet::fills_drawing_area(
+        h.state().drawing.editor.doc.sheet(sheet).unwrap(),
+        was[3]
+    ));
+    assert!((was[1].max.x - (area.max.x - 5.0)).abs() < 1e-9);
+    // All four, the narrow second one clicked last: the others' left edges go to its, as
+    // far as they may. The wider ones stop with their right edges on the border.
+    let before = depth(&h);
+    pick(&mut h, sheet, &[0, 1, 2, 3], 1);
+    run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+    let now = frames(&h, sheet);
+    assert_eq!(
+        (now[1], now[3]),
+        (was[1], was[3]),
+        "the anchor, and the whole-sheet view"
+    );
+    for k in [0, 2] {
+        assert!(
+            (now[k].max.x - area.max.x).abs() < 1e-9,
+            "view {k}: {:?}",
+            now[k]
+        );
+        assert_eq!((now[k].min.y, now[k].size()), (was[k].min.y, was[k].size()));
+    }
+    assert_eq!(depth(&h), before + 1);
+    assert!(
+        status(&h).ends_with("as far as the sheet's border allows"),
+        "{}",
+        status(&h)
+    );
+    // Again: they can go no further, which is said, and no step is made.
+    run(&mut h, Command::AlignOnSheet(AlignTo::Left));
+    assert_eq!((frames(&h, sheet), depth(&h)), (now, before + 1));
+    assert!(
+        status(&h).starts_with("Can't line them up"),
+        "{}",
+        status(&h)
+    );
+    // Lined up with the whole-sheet view, the others go to its edge: inside, so all the way.
+    pick(&mut h, sheet, &[0, 2, 3], 3);
+    run(&mut h, Command::AlignOnSheet(AlignTo::Bottom));
+    let now = frames(&h, sheet);
+    assert_eq!(now[3], was[3]);
+    assert!((now[0].min.y - area.min.y).abs() < 1e-9 && (now[2].min.y - area.min.y).abs() < 1e-9);
+}
+
+/// The note picked first is the one the others line up with, whichever is older, and a
+/// view held in a drag is let go of before anything is lined up.
+#[test]
+fn the_first_note_picked_leads_and_a_drag_in_hand_is_left_alone() {
+    let Some((mut h, sheet)) = three_views() else {
+        return;
+    };
+    let older = add_note(&mut h, sheet, "OLDER", V(60.0, 60.0));
+    let newer = add_note(&mut h, sheet, "NEWER", V(100.0, 40.0));
+    assert!(older < newer);
+    // With a view picked nothing of the notes is shown: Shift-click the newer, then the older.
+    pick(&mut h, sheet, &[1], 1);
+    h.state_mut().toggle_sheet_annotation(newer);
+    h.state_mut().toggle_sheet_annotation(older);
+    assert_eq!(h.state().first_picked_note(), Some(newer));
+    // Left out again, the other one is first.
+    h.state_mut().toggle_sheet_annotation(newer);
+    assert_eq!(h.state().first_picked_note(), Some(older));
+    h.state_mut().toggle_sheet_annotation(newer);
+    assert_eq!(h.state().first_picked_note(), Some(older));
+    h.run();
+    // A view held by the pointer, part-way through a move: the command waits for it.
+    pick(&mut h, sheet, &[0, 1, 2], 1);
+    let was = frames(&h, sheet);
+    let before = depth(&h);
+    let app = h.state();
+    let from = app.paper_to_preview(app.drawing.view.canvas_rect, was[1].center());
+    h.hover_at(from);
+    h.run_steps(2);
+    button(&h, from, true);
+    h.run_steps(2);
+    h.hover_at(from + egui::vec2(30.0, 0.0));
+    h.run_steps(2);
+    assert!(h.state().drawing.view.view_drag.is_some(), "a drag in hand");
+    let held = frames(&h, sheet);
+    assert_ne!(held, was);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, Command::AlignOnSheet(AlignTo::Left));
+    assert_eq!(frames(&h, sheet), held, "nothing lined up under the drag");
+    assert_eq!(status(&h), "Let go of the view first");
+    assert!(
+        h.state().drawing.editor.doc.in_transaction(),
+        "the drag's step is still open"
+    );
+    button(&h, from + egui::vec2(30.0, 0.0), false);
+    h.run_steps(4);
+    assert_eq!(depth(&h), before + 1, "the move alone is the step");
+    h.state_mut().undo();
+    h.run();
     assert_eq!(frames(&h, sheet), was);
 }

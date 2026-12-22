@@ -257,8 +257,10 @@ center or right in line, or their top, middle or bottom level. The view you clic
 stays where it is and the others go to it. With three or more picked, **Space on sheet**
 spaces them evenly across or down the sheet, between the outermost two, by their centers
 or with equal gaps. Sheet notes picked along with the views line up and space with them,
-by their text; with only notes picked, the first one you picked stays. Each is one undo
-step.
+by their text; with only notes picked, the first one you picked stays (of notes picked
+together with a box, the oldest). The status line names what the others were lined up
+with. A view stops at the sheet's border, as it does when you drag it, and a view that
+fills the sheet stays where it is. Each is one undo step.
 
 **Remove from sheet** (in the Inspector's **⋯** menu, or Delete on the sheet) takes the
 picked view off

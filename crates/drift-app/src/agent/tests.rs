@@ -2412,3 +2412,70 @@ fn the_library_is_listed_and_placed_from() {
     let e = err(&mut s, "blocks", json!({ "op": "place", "at": [0, 0] }));
     assert!(e.contains("`library`"), "{e}");
 }
+
+/// Deleting a layer takes the walls, openings and underlays on it to the first layer, as it
+/// does all else, so the drawing opens again; and a file saved by a build that left them
+/// behind opens too, and says what it did.
+#[test]
+fn a_layer_deleted_from_under_walls_leaves_a_drawing_that_opens() {
+    use drift_core::LayerId;
+    let mut s = Session::new();
+    let out = s.call(
+        "run_script",
+        &json!({ "script": "layer Walls\nlayer Doors\non Walls\n\
+            room den 5 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in den.east centred" }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let named = |s: &Session, n: &str| {
+        let mut layers = s.editor.doc.layers();
+        layers.find(|(_, l)| l.name == n).map(|(id, _)| id)
+    };
+    let doors = named(&s, "Doors").unwrap();
+    let (id, mut door) = {
+        let (id, o) = s.editor.doc.openings().next().unwrap();
+        (id, o.clone())
+    };
+    door.layer = Some(doors);
+    let mut picture = drift_core::Underlay::new("p", "p.png", Vec::new());
+    picture.layer = Some(doors);
+    s.editor.doc.begin();
+    s.editor.doc.set_opening(id, door).unwrap();
+    s.editor.doc.add_underlay(picture);
+    s.editor.commit("Set up");
+    let before = s.editor.doc.clone();
+    ok(&mut s, "layers", json!({ "delete": ["Doors", "Walls"] }));
+    let on_first = |doc: &drift_core::Document| {
+        doc.walls().all(|(_, w)| w.layer == LayerId::DEFAULT)
+            && doc
+                .openings()
+                .all(|(_, o)| o.layer == Some(LayerId::DEFAULT))
+            && doc.iter().all(|(_, e)| e.layer == LayerId::DEFAULT)
+            && doc.fills().all(|(_, f)| f.layer == LayerId::DEFAULT)
+    };
+    let doc = &s.editor.doc;
+    assert!(on_first(doc));
+    assert!(
+        doc.underlays()
+            .all(|(_, u)| u.layer == Some(LayerId::DEFAULT))
+    );
+    let text = drift_io::save(doc, &drift_io::Metadata::default());
+    let (read, _, notes) = drift_io::load_with_notes(&text).unwrap();
+    assert!(on_first(&read) && notes.is_empty(), "{notes:?}");
+    assert_eq!((read.walls().count(), read.openings().count()), (1, 1));
+
+    // As such a build saved it: the walls and openings still name the layers that are gone.
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    for (list, layer) in [("walls", "l98"), ("openings", "l99")] {
+        file[list][0]["layer"] = json!(layer);
+    }
+    let (read, _, notes) = drift_io::load_with_notes(&file.to_string()).unwrap();
+    assert!(on_first(&read));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes.iter().all(|n| n.contains("first layer")), "{notes:?}");
+
+    // One undo step back.
+    s.editor.undo();
+    assert_eq!(s.editor.doc.walls().next(), before.walls().next());
+    assert_eq!(s.editor.doc.openings().next(), before.openings().next());
+    assert_eq!(s.editor.doc.underlays().next(), before.underlays().next());
+}

@@ -68,7 +68,7 @@ impl Runner<'_> {
         let at = match spot {
             Spot::At(p) => self.xy(p)?,
             spot => {
-                let extent = self.extent(&args)?;
+                let extent = self.extent(entry, &args, look)?;
                 let k = scale.unwrap_or(1.0);
                 let flip = |x: f64| if look.mirror { -x } else { x };
                 let (a, b) = (flip(extent.min.x) * k, flip(extent.max.x) * k);
@@ -103,6 +103,15 @@ impl Runner<'_> {
                                 } else {
                                     from <= (lo + hi) / 2.0
                                 };
+                                // (Past the wall's end it would stand by nothing.)
+                                let wall_that_way = if to_right { hi - from } else { from - lo };
+                                if d > 0.0 && d >= wall_that_way {
+                                    return Err(format!(
+                                        "{name} would be past the end of {path}: there isn't {} \
+                                         of wall that way",
+                                        by.text
+                                    ));
+                                }
                                 if to_right {
                                     from + d
                                 } else {
@@ -170,24 +179,54 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The extent of what `args` places, in its own coordinates: that of the copy they make
-    /// on a drawing like this one, so with its type and values, and of the block it is.
-    fn extent(&self, args: &Value) -> R<Bounds> {
+    /// The extent of what `args` places, in its own coordinates. With values of its own,
+    /// that is known only from the copy they make: one on a drawing like this one.
+    fn extent(
+        &self,
+        entry: Option<&drift_edit::library::Entry>,
+        args: &Value,
+        look: &Look<'_>,
+    ) -> R<Bounds> {
+        let sized = |b: Bounds| {
+            if b.is_empty() {
+                return Err("that block has nothing in it to place by its size".to_owned());
+            }
+            Ok(b)
+        };
+        if look.values.is_empty() {
+            let (b, set) = match entry {
+                Some(e) => {
+                    library::is_the_librarys(self.doc(), e)?;
+                    (&e.block, e.set)
+                }
+                None => {
+                    let id = crate::agent::args::block(self.doc(), &args["block"])?;
+                    let b = self.doc().block(id).ok_or("that block is gone")?;
+                    (b, drift_core::blocks::AS_DRAWN)
+                }
+            };
+            let set = match look.ty {
+                Some(t) => b
+                    .type_named(t)
+                    .ok_or_else(|| format!("the block {} has no type `{t}`", b.name))?,
+                None => set,
+            };
+            return sized(b.bounds_of(set));
+        }
         let mut trial = crate::agent::Session::new();
         trial.editor.doc = self.doc().clone();
         let mut args = args.clone();
         args["at"] = json!([0.0, 0.0]);
-        let v = trial.run_call("blocks", &args, &mut None)?;
+        let v = trial
+            .run_call("blocks", &args, &mut None)
+            .map_err(|e| e.trim_end_matches(" (nothing was changed)").to_owned())?;
         let doc = &trial.editor.doc;
         let i = crate::agent::args::instance(doc, &v["copy"]["id"])?;
         let b = doc
             .instance(i)
             .and_then(|i| Some(doc.block(i.block)?.bounds_of(i.set)))
             .ok_or("the copy could not be placed")?;
-        if b.is_empty() {
-            return Err("that block has nothing in it to place by its size".into());
-        }
-        Ok(b)
+        sized(b)
     }
 
     /// The copy a name stands for.
@@ -228,7 +267,10 @@ impl Runner<'_> {
                 into: if outside { -left } else { left },
             });
         }
-        let f = self.host_face(path).map_err(|_| {
+        let f = self.host_face(path).map_err(|e| {
+            if let Some(Part::Index(_)) = path.parts.last() {
+                return e;
+            }
             format!("{path} isn't a wall to stand against: write a room's side, like bed.north, or a wall's face, like w1.left")
         })?;
         let into = self

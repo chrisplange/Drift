@@ -2483,6 +2483,33 @@ fn a_piece_stands_by_the_part_of_the_wall_named() {
             "{x}: {a:?} {b:?}"
         );
     }
+    // Never past the wall's end, where nothing would say it is outside the room.
+    for (spot, why) in [
+        (
+            "den.south offset 2 m from d.start",
+            "past the end of den.south",
+        ),
+        (
+            "den.north offset 7 m from den.nw",
+            "past the end of den.north",
+        ),
+        ("den.north[2]", "den.north[2]"),
+    ] {
+        let mut s = Session::new();
+        let e = run_err(
+            &mut s,
+            &format!(
+                "room den 6 m x 5 m at 0,0 walls 200 fixed\n\
+                 door d 800 in den.south offset 1 m from den.sw\nplace c \"Stool\" against {spot}"
+            ),
+        );
+        let text = e["error"].as_str().unwrap();
+        assert!(
+            text.contains(why) && !text.contains("isn't a wall to stand"),
+            "{spot}: {text}"
+        );
+        assert!(s.editor.doc.is_empty());
+    }
     // At the end of a wall there is only one way to go, whichever way its face looks.
     let mut s = Session::new();
     let v = run(

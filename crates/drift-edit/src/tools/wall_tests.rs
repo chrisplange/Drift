@@ -1,4 +1,4 @@
-//! The Wall tool: drawing runs, joining walls (L, T, against), closing rings, arcs and
+//! The Wall tool: drawing runs, joining walls (L, T), closing rings, arcs and
 //! bends, the keys, and undo per segment (docs/walls-design.md §9.3).
 
 use drift_core::{EntityKind, FillKind, Justify, LineKind, Owner, WallId};
@@ -266,7 +266,7 @@ fn a_corner_hold_taken_off_stays_off() {
 }
 
 #[test]
-fn a_wall_ending_on_a_line_stops_against_it() {
+fn a_wall_ending_on_a_line_only_lands_there() {
     let mut ed = editor();
     ed.doc.begin();
     let a = ed.doc.add_point(v(-100.0, 50.0));
@@ -275,7 +275,13 @@ fn a_wall_ending_on_a_line_stops_against_it() {
     ed.commit("Line");
     run(&mut ed, &[v(0.0, 0.0), v(0.0, 50.0)]);
     let w = ed.doc.walls().next().unwrap().1.clone();
-    assert_eq!(w.ends[1].against, Some(grid));
+    // It is where it was clicked, tied to nothing (#313): the line moves away alone.
+    assert_eq!(w.ends[1], drift_core::WallEnd::default());
+    assert_eq!(ed.doc.constraints_on(grid).count(), 0);
+    assert!((poche_area(&mut ed) - 500.0).abs() < 1e-6);
+    ed.doc.begin();
+    assert!(ed.drag(&[a, b], v(0.0, 30.0), &[]));
+    ed.commit("Drag");
     assert!((poche_area(&mut ed) - 500.0).abs() < 1e-6);
 }
 
@@ -740,7 +746,7 @@ fn a_trim_click_on_a_rooms_centreline_opens_the_room() {
 }
 
 /// A click on a wall's face with the Trim tool trims its centreline (#589): here up to a
-/// line across it, which the wall then stops against. The faces, which the line crosses too,
+/// line across it, where the wall then ends. The faces, which the line crosses too,
 /// play no part.
 #[test]
 fn a_trim_click_on_a_wall_face_trims_the_centreline() {
@@ -1250,9 +1256,10 @@ fn ends_both_held_stay_apart() {
     assert_next_solve_moves_nothing(&mut ed, fix);
 }
 
-/// A wall end held by a Coincident with other geometry (a line's end) stays where it is.
+/// A line's end put on a wall's end doesn't hold it (#313): the join moves the wall's end to
+/// the crossing, and the line stays.
 #[test]
-fn a_join_keeps_an_end_coincident_with_a_line() {
+fn a_join_leaves_a_line_put_on_the_end() {
     let mut ed = editor();
     ed.prefs.wall_thickness = 200.0;
     run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
@@ -1264,15 +1271,14 @@ fn a_join_keeps_an_end_coincident_with_a_line() {
         ed.doc.add_point(v(4000.0, -1000.0)),
     );
     ed.doc.add_line(p, q).unwrap();
-    let held = ed
-        .doc
+    ed.doc
         .add_constraint(drift_core::Constraint::Coincident { a: p, b: end })
         .unwrap();
     assert!(ed.commit("Line"));
+    assert_eq!(ed.doc.constraint_count(), 0, "a wall is held only by walls");
     run(&mut ed, &[v(3960.0, 2000.0), v(3960.0, 30.0)]);
-    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(3960.0, 0.0)]);
     assert_eq!(ed.doc.point(p).unwrap(), v(4000.0, 0.0));
-    assert_next_solve_moves_nothing(&mut ed, held);
 }
 
 /// A driven dimension on a joined wall reads what the join left (the corner is shared after
@@ -1561,10 +1567,10 @@ fn a_square_wall_moves_across_to_a_held_end() {
     assert_next_solve_moves_nothing(&mut ed, vertical);
 }
 
-/// Another curve on a wall's end (a line held vertical) holds that end: moving it along the
-/// wall's line would turn the line.
+/// A line drawn on from a wall's end has a point of its own there (#313): a join moves the
+/// wall's end and not the line, which stays vertical.
 #[test]
-fn a_join_keeps_an_end_a_related_line_uses() {
+fn a_join_leaves_a_related_line_at_the_end() {
     let mut ed = editor();
     ed.prefs.wall_thickness = 200.0;
     let first = draw(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
@@ -1578,16 +1584,15 @@ fn a_join_keeps_an_end_a_related_line_uses() {
         .unwrap();
     assert!(ed.commit("Line"));
     draw(&mut ed, &[v(3960.0, 2000.0), v(3960.0, 30.0)]);
-    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(4000.0, 0.0)]);
-    let end = run_ids(&ed, first)[1];
-    assert_eq!(ed.doc.point(end).unwrap(), v(4000.0, 0.0));
+    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(3960.0, 0.0)]);
+    let own = ed.doc.get(line).unwrap().kind.ends().unwrap()[0];
+    assert_eq!(ed.doc.point(own).unwrap(), v(4000.0, 0.0));
     assert_next_solve_moves_nothing(&mut ed, vertical);
 }
 
-/// An arc ending on a wall's end holds it too: moving it would take the arc's end off its
-/// circle.
+/// So has an arc: a join leaves its end on its circle.
 #[test]
-fn a_join_keeps_an_end_an_arc_uses() {
+fn a_join_leaves_an_arc_at_the_end() {
     let mut ed = editor();
     ed.prefs.wall_thickness = 200.0;
     let first = draw(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
@@ -1595,7 +1600,7 @@ fn a_join_keeps_an_end_an_arc_uses() {
     ed.doc.begin();
     let c = ed.doc.add_point(v(4000.0, -1000.0));
     let s = ed.doc.add_point(v(5000.0, -1000.0));
-    ed.doc.add_arc(c, s, end).unwrap();
+    let arc = ed.doc.add_arc(c, s, end).unwrap();
     let fix = ed
         .doc
         .add_constraint(drift_core::Constraint::Fix {
@@ -1611,6 +1616,8 @@ fn a_join_keeps_an_end_an_arc_uses() {
         .unwrap();
     assert!(ed.commit("Arc"));
     draw(&mut ed, &[v(3960.0, 2000.0), v(3960.0, 30.0)]);
-    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    assert_points(&run_points(&ed, first), &[v(0.0, 0.0), v(3960.0, 0.0)]);
+    let own = ed.doc.get(arc).unwrap().kind.ends().unwrap()[1];
+    assert_eq!(ed.doc.point(own).unwrap(), v(4000.0, 0.0));
     assert_next_solve_moves_nothing(&mut ed, fix);
 }

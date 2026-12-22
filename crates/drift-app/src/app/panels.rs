@@ -993,6 +993,7 @@ impl DriftApp {
                     Some(C::SaveAs),
                     None,
                     Some(C::DrawingSettings),
+                    Some(C::SheetSetup),
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
@@ -1120,6 +1121,7 @@ impl DriftApp {
                 ],
             );
             ui.menu_button("Arrange", |ui| self.category_menu(ui, Category::Arrange));
+            ui.menu_button("Distribute", |ui| self.distribute_items(ui));
         });
         ui.menu_button("Annotate", |ui| self.category_menu(ui, Category::Annotate));
         // What looks at the drawing and adds nothing to it (Fusion's Inspect).
@@ -2180,7 +2182,7 @@ impl DriftApp {
             )
             .clicked()
         {
-            self.show_drawing_settings = true;
+            self.open_drawing_settings(ui.ctx());
         }
         theme::bar_divider(ui);
     }

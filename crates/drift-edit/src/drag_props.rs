@@ -2775,7 +2775,10 @@ fn wall_scene(kind: u8) -> WallScene {
     ed.doc.begin();
     let (lone_wall, lone) = wall_run(&mut ed, &[v(20000.0, 0.0), v(24000.0, 0.0)], None);
     let _ = lone_wall;
-    let mark = ed.doc.add_point(v(-1000.0, 1000.0));
+    // What faces are dimensioned from, out of every drag's reach: a wall's (walls relate only
+    // to walls, #313), fixed below.
+    let (_, marks) = wall_run(&mut ed, &[v(-6000.0, 1000.0), v(-6000.0, 1500.0)], None);
+    let mark = marks[0];
     let scene = match kind % 3 {
         // Two walls apart, a clear width between their faces.
         0 => {
@@ -2818,11 +2821,11 @@ fn wall_scene(kind: u8) -> WallScene {
             p
         }
     };
-    let fix = Constraint::Fix {
-        point: mark,
-        at: ed.doc.point(mark).unwrap(),
-    };
-    ed.add_constraints("Fix", &[fix]).unwrap();
+    for point in marks {
+        let at = ed.doc.point(point).unwrap();
+        ed.add_constraints("Fix", &[Constraint::Fix { point, at }])
+            .unwrap();
+    }
     WallScene {
         ed,
         points: scene,

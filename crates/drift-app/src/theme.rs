@@ -1577,6 +1577,9 @@ pub fn dialog_frame(style: &egui::Style) -> egui::Frame {
 /// [`dialog_title`]), centred on the window.
 pub fn dialog(ctx: &egui::Context, title: &str) -> egui::Window<'static> {
     egui::Window::new(title.to_owned())
+        // (Its title's id, said outright: egui's own isn't `Id::new(title)`, and Esc finds the
+        // frontmost dialog by it.)
+        .id(egui::Id::new(title))
         .frame(dialog_frame(&ctx.style_of(ctx.theme())))
         .title_bar(false)
         .resizable(false)

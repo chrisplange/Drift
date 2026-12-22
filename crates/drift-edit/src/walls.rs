@@ -309,7 +309,7 @@ impl Editor {
     // ----- Keeping walls generated --------------------------------------------------------
 
     /// What the open transaction did to what walls are made from: nothing; only moved
-    /// centreline points or curves (and curves ends stop against), by segment; or more (a
+    /// centreline points or curves, by segment; or more (a
     /// wall or its centreline changed otherwise), when every wall is made again.
     fn wall_edit(&self) -> WallEdit {
         let (walls, paths) = self.doc.walls_and_paths_touched_in_transaction();
@@ -336,8 +336,7 @@ impl Editor {
                 return WallEdit::Full;
             }
         }
-        // Each centreline curve and point, the segments it is part of; each curve an end
-        // stops against (and its points), that end's segment.
+        // Each centreline curve and point, the segments it is part of.
         let mut segments: HashMap<EntityId, Vec<(WallId, u16)>> = HashMap::new();
         let mut centres: HashSet<drift_core::PathId> = HashSet::new();
         for (id, w) in self.doc.walls() {
@@ -351,18 +350,6 @@ impl Editor {
                 if let Some(e) = self.doc.get(*c) {
                     for p in e.kind.points() {
                         segments.entry(p).or_default().push(seg);
-                    }
-                }
-            }
-            let last = path.curves.len().saturating_sub(1) as u16;
-            for (which, end) in w.ends.iter().enumerate() {
-                if let Some(c) = end.against {
-                    let seg = (id, if which == 0 { 0 } else { last });
-                    segments.entry(c).or_default().push(seg);
-                    if let Some(e) = self.doc.get(c) {
-                        for p in e.kind.points() {
-                            segments.entry(p).or_default().push(seg);
-                        }
                     }
                 }
             }
@@ -419,7 +406,7 @@ impl Editor {
         let report = match self.wall_edit() {
             WallEdit::None => return false,
             WallEdit::Moved(moved, shifted) => {
-                // Tees and ends against curves follow what moved first. (Only walls whose
+                // Tees follow what moved first. (Only walls whose
                 // centrelines moved: an opening added, slid or resized moves no wall, and its
                 // edit moves nothing else.)
                 let before = self.doc.revision();
@@ -706,7 +693,7 @@ impl Editor {
             return false;
         };
         let end = &wall.ends[which];
-        if end.tee.is_some() || end.against.is_some() || joined.contains(&far) {
+        if end.tee.is_some() || joined.contains(&far) {
             return false;
         }
         if holds.locked.contains(&far)
@@ -753,7 +740,7 @@ impl Editor {
 
     /// Centrelines as the edit left them: a centreline curve split, trimmed or filleted takes
     /// the new curves into its path; a run cut in two becomes two walls; centrelines stay
-    /// construction; tee and against ends follow what they meet.
+    /// construction; tee ends follow what they meet.
     fn normalize_walls(&mut self) {
         let created: Vec<EntityId> = self
             .doc
@@ -1026,8 +1013,8 @@ impl Editor {
         }
     }
 
-    /// Tee ends sit on their host's centreline, and ends against a curve on that curve: an
-    /// end the host moved away from goes back onto it; one pulled clear of it lets go.
+    /// Tee ends sit on their host's centreline: an end the host moved away from goes back
+    /// onto it; one pulled clear of it lets go.
     /// (Only ends of `walls`, and ends on them, when given.) After a join shared a corner
     /// (`after`, what held ends then: see [`share_joined_points`](Self::share_joined_points)),
     /// no solve follows, so an end is held only as the join judged it, not by what the corner
@@ -1040,16 +1027,12 @@ impl Editor {
             .filter(|(id, w)| {
                 only.is_none_or(|o| {
                     o.contains(id)
-                        || w.ends.iter().any(|e| {
-                            e.tee.is_some_and(|(h, _)| o.contains(&h)) || e.against.is_some()
-                        })
+                        || w.ends
+                            .iter()
+                            .any(|e| e.tee.is_some_and(|(h, _)| o.contains(&h)))
                 })
             })
-            .filter(|(_, w)| {
-                w.ends
-                    .iter()
-                    .any(|e| e.tee.is_some() || e.against.is_some())
-            })
+            .filter(|(_, w)| w.ends.iter().any(|e| e.tee.is_some()))
             .map(|(id, w)| (id, w.clone()))
             .collect();
         // Ends a solve holds on what they meet (walls that relations hold: see
@@ -1107,19 +1090,6 @@ impl Editor {
                             }
                         }
                         _ => changed.ends[which].tee = None,
-                    }
-                }
-                if let Some(c) = wall.ends[which].against {
-                    match self.doc.shape(c) {
-                        Some(s) => {
-                            let on = drift_geom::nearest_point(&s, at);
-                            if pulled && on.distance(at) > wall.thickness + snap {
-                                changed.ends[which].against = None;
-                            } else if on != at && !held {
-                                let _ = self.doc.set_point(point, on);
-                            }
-                        }
-                        None => changed.ends[which].against = None,
                     }
                 }
             }
@@ -1702,9 +1672,6 @@ impl Editor {
             if mirrored {
                 copy.justify = mirrored_justify(copy.justify);
             }
-            for e in &mut copy.ends {
-                e.against = e.against.and_then(curves);
-            }
             if let Ok(new) = self.doc.add_wall(copy) {
                 copies.insert(*id, new);
                 made.push(new);
@@ -1864,23 +1831,6 @@ impl Editor {
             }
         }
         best.map(|(_, w, k, on)| (w, k, on))
-    }
-
-    /// A curve under `p` that isn't a wall's (a column, a slab edge, a grid line): a wall
-    /// can end against it.
-    pub fn against_under(&self, p: DVec2, tol: f64) -> Option<EntityId> {
-        let owners = self.wall_owners();
-        self.index.pick(p, tol, |id| {
-            owners.get(id).is_none()
-                && self.doc.get(id).is_some_and(|e| {
-                    matches!(
-                        e.kind,
-                        EntityKind::Line { .. }
-                            | EntityKind::Arc { .. }
-                            | EntityKind::Circle { .. }
-                    )
-                })
-        })
     }
 
     /// The faces of the Wall tool's next segment as they would be made: joined to the run it
@@ -2271,9 +2221,7 @@ pub(crate) fn wall_parts(
             ];
             for (end, own) in wall.ends.iter_mut().zip(own) {
                 end.tee = None;
-                if own {
-                    end.against = end.against.and_then(curves);
-                } else {
+                if !own {
                     *end = Default::default();
                 }
             }

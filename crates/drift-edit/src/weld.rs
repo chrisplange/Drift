@@ -67,6 +67,12 @@ impl Editor {
             }
             (WeldAt::Centre, None) => points[0],
         };
+        if points
+            .iter()
+            .any(|p| self.is_build(*p) != self.is_build(keep))
+        {
+            return Err(crate::sandbox::SANDBOX.into());
+        }
         // A pin would pull the weld to where it holds, not where it was asked to go.
         let moved = |p: &EntityId| *p != keep || at == WeldAt::Centre;
         if points.iter().filter(|p| moved(p)).any(|p| self.pinned(*p)) {

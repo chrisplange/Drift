@@ -356,3 +356,39 @@ fn a_door_in_a_curved_wall_shows_its_width_and_ends() {
     ed.set_temp_dim(&dims[1], 1600.0).unwrap();
     assert!((dims[1].value(&ed).unwrap() - 1600.0).abs() < 1e-6);
 }
+
+#[test]
+fn a_wall_measured_to_a_sketch_line_moves_but_is_kept_only_measuring() {
+    let mut ed = editor();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(0.0, 2000.0)),
+        ed.doc.add_point(v(4000.0, 2000.0)),
+    );
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.doc.commit("Line");
+    run(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)]);
+    click(&mut ed, v(1000.0, 0.0));
+    let to_line = |ed: &Editor| {
+        let dims = ed.temp_dims();
+        *dims.iter().find(|t| t.reference == Some(line)).unwrap()
+    };
+    let t = to_line(&ed);
+    assert!((t.value(&ed).unwrap() - (2000.0 - T / 2.0)).abs() < 1e-6);
+    ed.set_temp_dim(&t, 1500.0).unwrap();
+    let t = to_line(&ed);
+    assert!((t.value(&ed).unwrap() - 1500.0).abs() < 1e-6);
+    assert_eq!(ed.doc.point(a).unwrap(), v(0.0, 2000.0), "the line stays");
+    // Kept, it says it only measures (#313).
+    let (id, driven) = ed.keep_temp_dim(&t, 100.0).unwrap();
+    assert!(driven && ed.doc.is_driven(id.unwrap()));
+    let kept = ed.doc.constraint(id.unwrap()).unwrap().value().unwrap();
+    assert!((kept - 1500.0).abs() < 1e-6);
+    assert!(
+        ed.out
+            .info
+            .as_deref()
+            .unwrap()
+            .contains(crate::sandbox::SANDBOX)
+    );
+}

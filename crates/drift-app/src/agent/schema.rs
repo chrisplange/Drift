@@ -317,7 +317,7 @@ fn unsealed() -> Vec<ToolSpec> {
 point {at}; line {from, to}; polyline {points, closed}; rectangle {corner, width, height} or {from, to}; \
 polygon {center, radius, sides, rotation} (regular, on a construction circle); circle {center, radius}; \
 arc {center, start, end} (counter-clockwise) or {start, through, end}; ellipse {center, major (end of the major semi-axis), minor_radius}; \
-bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join. \
+bezier {from, c1, c2, to}. Positions are [x, y] or existing point ids; equal coordinates share one point, so shapes join (but never with a wall's points: geometry drawn from a wall gets its own there). \
 Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto_relations). Returns the new ids by role (a rectangle's sides bottom/right/top/left and corners).",
             schema: object(
                 json!({
@@ -345,7 +345,7 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
             description: "Add geometric relations; one undo step. Types and fields: coincident {a, b points}; horizontal / vertical {line} or {a, b points}; \
 parallel, perpendicular, equal, collinear {a, b lines} (equal and concentric/coradial/tangent also take circles and arcs); tangent {a, b} (b may also be an elliptical arc or curve that a ends on: tangent at that end); \
 concentric, coradial {a, b}; on_curve {point, curve}; symmetric {a, b points, axis line}; midpoint {point, line}; fix {point, at?} (pins it; defaults to where it is). \
-Relations already implied are skipped; one that conflicts fails the call.",
+Walls and openings relate only to other walls and openings, never to sketch geometry. Relations already implied are skipped; one that conflicts fails the call.",
             schema: object(
                 json!({
                     "relations": { "type": "array", "items": { "type": "object", "properties": {
@@ -363,7 +363,7 @@ Relations already implied are skipped; one that conflicts fails the call.",
             name: "add_dimensions",
             description: "Add driving dimensions, which move the geometry to their values; one undo step. Types: length {line}; distance {a, b} (two points; a point and a line gives the perpendicular distance; two parallel lines the gap between them); \
 horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diameter {curve}; radial_gap {a, b concentric circles/arcs} (the gap between them: the difference of their radii); angle {a, b lines} (counter-clockwise from a to b). \
-`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement).",
+`value` links to variables when it uses them. A dimension that would over-define the sketch fails unless driven: true (a reference that only shows the measurement). Between a wall or opening and sketch geometry a dimension is always a reference: give no `value`.",
             schema: object(
                 json!({
                     "dimensions": { "type": "array", "items": { "type": "object", "properties": {

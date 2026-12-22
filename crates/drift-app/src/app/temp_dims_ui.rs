@@ -426,7 +426,12 @@ impl DriftApp {
                 }
                 self.drawing.temp_dims.edit = None;
                 let opening = matches!(t.moves, TempMove::Slide { .. } | TempMove::Width { .. });
-                let text = if driven && opening {
+                // (Why it only measures, where walls can't be held by it.)
+                let why = self.drawing.editor.out.info.take();
+                let text = if let Some(why) = why.filter(|_| driven) {
+                    self.set_status(why, false, now);
+                    return;
+                } else if driven && opening {
                     "Added as a driven (reference) dimension: it measures the opening and \
                      doesn't move it"
                 } else if driven {

@@ -258,6 +258,9 @@ impl Editor {
             None => self.mirror_relations(&ids),
         };
         let on_copies = crate::block_dims::dimensions_on(&self.doc, instances);
+        // (A wall isn't held to a sketch line, nor the sketch to a wall: see `sandbox`.)
+        let owners = self.wall_owners();
+        let mut apart = false;
         let doc_err = |e: drift_core::DocumentError| invalid(e.to_string());
         self.doc.begin();
         let mut created = Vec::new();
@@ -273,7 +276,11 @@ impl Editor {
                     let q = self.doc.add_point(reflect(at));
                     map.insert(p, q);
                     if let Some(axis) = axis {
-                        self.relate(Constraint::Symmetric { a: p, b: q, axis });
+                        if owners.build(p) == owners.build(axis) {
+                            self.relate(Constraint::Symmetric { a: p, b: q, axis });
+                        } else {
+                            apart = true;
+                        }
                     }
                     if self.doc.users_of(p).next().is_none() {
                         created.push(q);
@@ -359,7 +366,9 @@ impl Editor {
                 let _ = self.doc.add_constraint(c);
             }
             self.copy_fills_onto(|e| images.get(&e).copied(), reflect);
-            self.copy_walls_onto(&|e| images.get(&e).copied(), &reflect, true);
+            // (A wall's segment on the axis is its own image: it stays that wall's.)
+            let walls = |e: EntityId| images.get(&e).copied().filter(|i| *i != e);
+            self.copy_walls_onto(&walls, &reflect, true);
             self.copy_offsets_onto(&|e| images.get(&e).copied(), true);
             self.copy_groups_onto(|e| images.get(&e).or_else(|| map.get(&e)).copied());
             // Block copies: a new copy on the far side. `mirror` flips the block's x before
@@ -399,6 +408,12 @@ impl Editor {
             Ok(())
         })();
         self.finish(result, "Mirror")?;
+        if apart && self.prefs.auto_relations {
+            self.out.inform(format!(
+                "Mirrored, but not held symmetric: {}",
+                crate::sandbox::SANDBOX
+            ));
+        }
         Ok((created, copies, copied))
     }
 

@@ -72,6 +72,10 @@ then on holds that distance. (If the sketch already holds that distance, it's ad
 driven dimension instead, shown in parentheses.) The lock on a wall's thickness makes it the
 wall's thickness dimension, the one **Show thickness** draws.
 
+Between a wall and a line that isn't one, it's kept as a driven dimension too: walls are held
+only by [other walls](14-walls.md#walls-and-sketch-geometry). Typing the value before you
+click the lock still moves the wall.
+
 A door's width, and its distances from a jamb, are kept as driven dimensions: they measure the
 door and don't move it. From its middle there's nothing to dimension to, so there's no lock:
 click the square there to go to a jamb.

@@ -153,7 +153,7 @@ fn lines_snapped_to_a_wall_are_their_own_and_outlive_it() {
         &mut tool,
         snapped(at, SnapKind::Endpoint, jamb_end),
     );
-    // On a face away from it: kept on the face, which a face can take.
+    // On a face away from it: only placed there (walls relate only to walls, #313).
     let along = face_near(&ed, v(3000.0, 50.0));
     let at = mid(&ed, along) + v(100.0, 0.0);
     click_with(&mut ed, &mut tool, snapped(at, SnapKind::OnCurve, along));
@@ -171,13 +171,7 @@ fn lines_snapped_to_a_wall_are_their_own_and_outlive_it() {
             .any(|(_, c)| matches!(c, Constraint::Midpoint { .. })),
         "no Midpoint on a face"
     );
-    assert!(
-        ed.doc.constraints().any(|(_, c)| matches!(
-            c,
-            Constraint::PointOnCurve { curve, .. } if *curve == along
-        )),
-        "kept on the face it was snapped to"
-    );
+    assert_eq!(ed.doc.constraints_on(along).count(), 0, "not held on it");
     // Deleting the wall keeps the lines drawn to it.
     let ends: Vec<_> = lines.iter().map(|l| line_ends(&ed, *l)).collect();
     ed.selection = ed.wall_curves(w).into_iter().collect();

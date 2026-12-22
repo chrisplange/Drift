@@ -121,6 +121,10 @@ fn audit_sheets() {
     drag(&mut h, a, b, Some("06a-view-region"));
     h.run();
     shot("06-added-view", &mut h);
+    // It joins the Views list; from there it is dragged onto the sheet.
+    let row = h.get_by_label("View 2").rect().center();
+    let paper = on_paper(&h, DVec2::new(330.0, 220.0));
+    drag(&mut h, row, paper, Some("06b-placing-view"));
 
     // 7. The new view, picked, dragged far left: it stays on the paper.
     let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
@@ -146,11 +150,11 @@ fn audit_sheets() {
     let bare = on_paper(&h, area.max - DVec2::splat(6.0));
     click(&mut h, bare);
     shot("10-paper-inspector", &mut h);
-    if let Some(node) = h.query_by_label("Add revision") {
-        node.scroll_to_me();
-        h.run();
-        shot("10-paper-inspector-lower", &mut h);
-    }
+    h.state_mut().show_sheet_setup = true;
+    h.run();
+    shot("10-sheet-setup", &mut h);
+    h.state_mut().show_sheet_setup = false;
+    h.run();
 
     // 10. A second sheet: the tabs, and its number.
     h.get_by_label("Add a sheet").click();

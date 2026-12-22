@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 15] = [
+const WINDOWS: [&str; 17] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -19,9 +19,16 @@ const WINDOWS: [&str; 15] = [
     "pdf_placement",
     "import_report",
     "sketch_check",
+    "distribute",
     "Drawing settings",
+    "Sheet setup",
     "Preferences",
 ];
+
+/// Put the window with the title `id` in front of the others (it may be open behind one).
+fn bring_to_front(ctx: &egui::Context, id: &str) {
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new(id)));
+}
 
 impl DriftApp {
     /// A modal prompt is up (it takes the keyboard and closes itself on Esc).
@@ -97,7 +104,9 @@ impl DriftApp {
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
+            "distribute" => self.drawing.distribute.is_open(),
             "Drawing settings" => self.show_drawing_settings,
+            "Sheet setup" => self.show_sheet_setup,
             "Preferences" => self.show_settings,
             _ => false,
         }
@@ -118,7 +127,9 @@ impl DriftApp {
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
+            "distribute" => self.drawing.distribute.close(),
             "Drawing settings" => self.show_drawing_settings = false,
+            "Sheet setup" => self.show_sheet_setup = false,
             "Preferences" => self.show_settings = false,
             _ => {}
         }
@@ -127,6 +138,28 @@ impl DriftApp {
     /// A dialog or window is open: the canvas's keys wait until it is closed.
     pub(crate) fn any_dialog_open(&self) -> bool {
         self.modal_open() || WINDOWS.iter().any(|id| self.window_open(id))
+    }
+
+    /// Sheet setup is the only window open. It is used beside the sheet, which shows each
+    /// change as it is made, so undo and redo go on working (other windows hold them back).
+    pub(crate) fn only_sheet_setup_open(&self) -> bool {
+        self.show_sheet_setup
+            && !self.modal_open()
+            && WINDOWS
+                .iter()
+                .all(|id| *id == "Sheet setup" || !self.window_open(id))
+    }
+
+    /// Open Drawing settings, in front of any other window.
+    pub(crate) fn open_drawing_settings(&mut self, ctx: &egui::Context) {
+        self.show_drawing_settings = true;
+        bring_to_front(ctx, "Drawing settings");
+    }
+
+    /// Open Sheet setup for the sheet on the canvas, in front of any other window.
+    pub(crate) fn open_shown_sheet_setup(&mut self, ctx: &egui::Context) {
+        self.show_sheet_setup = true;
+        bring_to_front(ctx, "Sheet setup");
     }
 
     /// Esc closes the frontmost open window, and is used up so that it doesn't also cancel
@@ -140,6 +173,14 @@ impl DriftApp {
             return;
         }
         if self.modal_open() || !WINDOWS.iter().any(|id| self.window_open(id)) {
+            return;
+        }
+        // Typing on the sheet beside the window takes Esc first: the text goes back.
+        if ctx.memory(|m| m.has_focus(super::sheet_fields::field_id())) {
+            return;
+        }
+        // A menu open in the window takes Esc first: it closes, and the window stays.
+        if egui::Popup::is_any_open(ctx) {
             return;
         }
         if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -183,6 +224,7 @@ impl DriftApp {
         self.licences_window(ctx);
         self.settings_window(ctx);
         self.drawing_settings_window(ctx);
+        self.sheet_setup_window(ctx);
         self.relation_pie(ctx);
         self.selection_filter_pie(ctx);
         self.snap_pie(ctx);
@@ -198,6 +240,7 @@ impl DriftApp {
         self.png_window(ctx);
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);
+        self.distribute_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         self.picker_notice(ctx);

@@ -352,11 +352,7 @@ impl Editor {
                 .doc
                 .constraints_on(point)
                 .any(|c| !self.doc.is_driven(c));
-            at_end
-                && ends[which].tee.is_none()
-                && ends[which].against.is_none()
-                && !held
-                && self.doc.users_of(point).count() == 1
+            at_end && ends[which].tee.is_none() && !held && self.doc.users_of(point).count() == 1
         };
         Some(if free(start, 0) && !free(end, 1) {
             start
@@ -858,7 +854,8 @@ impl Editor {
             };
         }
         match self.add_dimension(c, offset) {
-            Ok(id) => Ok((Some(id), false)),
+            // (Driven where walls can't be held by it: to sketch geometry, or a corner.)
+            Ok(id) => Ok((Some(id), self.doc.is_driven(id))),
             Err(EditError::Redundant | EditError::Conflict) => {
                 self.out.pending_driven = None;
                 self.add_driven_dimension(c, offset)

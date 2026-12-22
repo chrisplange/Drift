@@ -323,6 +323,8 @@ impl DriftApp {
             Command::ClearDimensions => self.clear_selection_constraints(true, now),
             Command::AlignDimensions => self.align_picked_dimensions(false, now),
             Command::SpaceDimensions => self.align_picked_dimensions(true, now),
+            Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
+            Command::DistributeGap => self.open_distribute(),
             Command::HideAnnotations => {
                 let refs = self.picked_annotations();
                 self.set_annotations_shown(&refs, Some(false), None, now);
@@ -484,7 +486,8 @@ impl DriftApp {
             Command::Palette => self.open_palette(),
             Command::Shortcuts => self.show_shortcuts = true,
             Command::Preferences => self.show_settings = true,
-            Command::DrawingSettings => self.show_drawing_settings = true,
+            Command::DrawingSettings => self.open_drawing_settings(ctx),
+            Command::SheetSetup => self.open_shown_sheet_setup(ctx),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),
             Command::ReportProblem => self.show_report = true,

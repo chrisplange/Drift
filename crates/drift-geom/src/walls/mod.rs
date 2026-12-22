@@ -265,23 +265,6 @@ impl Curve {
             Curve::Circle { c, r } => c.abs().max_element() + r.abs(),
         }
     }
-
-    /// The whole line or circle as a shape (a line as a long segment through `near`).
-    fn shape(&self, near: DVec2, reach: f64) -> Shape {
-        match *self {
-            Curve::Line { p, d } => {
-                let m = p + d * (near - p).dot(d);
-                Shape::Line {
-                    a: m - d * reach,
-                    b: m + d * reach,
-                }
-            }
-            Curve::Circle { c, r } => Shape::Circle {
-                center: c,
-                radius: r,
-            },
-        }
-    }
 }
 
 /// The middle of an edge, and its direction there.
@@ -315,8 +298,6 @@ fn nearest(points: Vec<DVec2>, to: DVec2) -> Option<DVec2> {
 pub struct EndIn {
     pub join: bool,
     pub tee: Option<(WallId, u16)>,
-    /// The curve it stops against, if any.
-    pub against: Option<Shape>,
 }
 
 impl Default for EndIn {
@@ -324,7 +305,6 @@ impl Default for EndIn {
         Self {
             join: true,
             tee: None,
-            against: None,
         }
     }
 }
@@ -511,7 +491,6 @@ struct End {
     /// For the two virtual ends of a station (a T or an X), its number: a face passes
     /// straight through between them.
     pass: Option<usize>,
-    against: Option<Shape>,
 }
 
 impl End {
@@ -763,7 +742,6 @@ impl Gen<'_> {
             cluster: wall.cluster,
             thick: wall.thickness(),
             pass: None,
-            against: None,
         }
     }
 
@@ -878,7 +856,7 @@ impl Gen<'_> {
     /// "Near" an end point is within half the joining wall's thickness of it, or for a free
     /// end of the host, within the host's thickness more (a stub shorter than the wall is
     /// thick is taken back to the corner). Ends that share their point with other segments,
-    /// that are set not to join, or that stop against a curve keep what they have.
+    /// or that are set not to join, keep what they have.
     ///
     /// Returns the tees, each end point joined to another point (by the point that names
     /// the join), where every centreline point is, and the free ends.
@@ -921,8 +899,7 @@ impl Gen<'_> {
             for (e, end) in wall.ends.iter().enumerate() {
                 let k = if e == 0 { 0 } else { wall.segs.len() - 1 };
                 let (id, p) = self.end_point(w, e);
-                if end.join && end.against.is_none() && self.near(w, k) && uses.get(&id) == Some(&1)
-                {
+                if end.join && self.near(w, k) && uses.get(&id) == Some(&1) {
                     ends.push((w, e, id, p));
                 }
             }
@@ -1188,16 +1165,13 @@ impl Gen<'_> {
                         Dir::Fwd => (0.0, Station::SegStart, s.start()),
                         Dir::Back => (s.length(), Station::SegEnd, s.end()),
                     };
-                    let mut end = self.end(w, k, u, at, dir);
+                    let end = self.end(w, k, u, at, dir);
                     let run_end = !wall.closed
                         && ((dir == Dir::Fwd && k == 0) || (dir == Dir::Back && k == n - 1));
                     let which = usize::from(dir == Dir::Back);
                     let info = &wall.ends[which];
                     let p = wall.point(pi);
                     let ni = if run_end && !info.join {
-                        node(NodeId::Alone(end.key), place, &mut nodes)
-                    } else if run_end && info.against.is_some() {
-                        end.against = info.against;
                         node(NodeId::Alone(end.key), place, &mut nodes)
                     } else {
                         let root = alias.get(&p).copied().unwrap_or(p);
@@ -1374,30 +1348,9 @@ impl Gen<'_> {
         }
     }
 
-    /// A free end: capped, or stopped against its curve.
+    /// A free end: capped.
     fn single(&mut self, e: &End) {
         let (kc, kw) = (CornerKey::Own(e.key, true), CornerKey::Own(e.key, false));
-        if let Some(shape) = e.against {
-            let hit = |ccw: bool| {
-                let face = self.face_of(e, ccw);
-                let own = self.own_point(e, ccw);
-                let reach = 1e3 * (1.0 + e.thick + shape.bounds().max.abs().max_element());
-                let hits = crate::intersect::intersect_extended(&face.shape(own, reach), &shape);
-                nearest(hits.into_iter().map(|h| h.at).collect(), own)
-            };
-            if let (Some(xc), Some(xw)) = (hit(true), hit(false)) {
-                self.corner(kc, e.wall(), xc);
-                self.corner(kw, e.wall(), xw);
-                self.event(e, true, kc);
-                self.event(e, false, kw);
-                self.edge(e, Part::Butt(e.key.dir), kc, kw, false);
-                return;
-            }
-            self.out.notices.push(format!(
-                "Wall {}'s end misses the curve it stops against: it is capped",
-                e.key.wall
-            ));
-        }
         let (qc, qw) = (self.own_point(e, true), self.own_point(e, false));
         self.corner(kc, e.wall(), qc);
         self.corner(kw, e.wall(), qw);

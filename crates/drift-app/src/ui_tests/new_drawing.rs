@@ -187,18 +187,12 @@ fn a_chosen_logo_is_kept_for_new_drawings() {
     h.run_steps(2);
     assert_eq!(logo(&h), LOGO_SVG, "the new drawing has it");
     assert!(!h.state().is_dirty(), "and nothing to save yet");
-    // Remove, in a sheet's title block settings: gone from this drawing only.
-    h.state_mut().show_panel(Panel::Sheets);
-    h.run();
-    h.get_by_label("New sheet").click();
-    h.run();
-    h.state_mut().show_newest_sheet();
-    h.run();
-    h.run();
-    h.state_mut().show_panel(Panel::Inspector);
-    h.run();
+    // Remove, in Drawing settings → Project: gone from this drawing only.
+    h.state_mut().show_drawing_settings = true;
     h.run();
     h.get_by_label("Remove").click();
+    h.run();
+    h.state_mut().show_drawing_settings = false;
     h.run();
     assert!(logo(&h).is_empty(), "removed from the drawing");
     assert_eq!(h.state().new_drawing.logo, LOGO_SVG, "the default stays");

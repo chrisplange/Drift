@@ -22,6 +22,7 @@ pub mod build;
 pub mod checker;
 pub mod clipboard;
 pub mod curves;
+pub mod distribute;
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -59,6 +60,7 @@ mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
 pub mod prefs;
+pub mod sandbox;
 pub mod sheet_annotations;
 pub mod sheet_copies;
 pub mod sheet_leaders;

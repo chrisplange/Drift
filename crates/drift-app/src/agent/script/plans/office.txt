@@ -17,7 +17,17 @@ window w1 2 m in open.west offset 500 mm from open.sw
 window w2 1.8 m in store.east centred
 window w3 1.2 m in a.north centred
 window w4 1.2 m in b.north centred
-label open "OPEN OFFICE" height 200 mm
-label store "STORE" height 200 mm
-label a "ROOM A" height 200 mm
-label b "ROOM B" height 200 mm
+text "OPEN OFFICE" at 2.2 m,2.35 m height 200 mm align centre
+text "STORE" at 10.4 m,3.2 m height 200 mm align centre
+text "ROOM A" at 0.85 m,6.6 m height 200 mm align centre
+text "ROOM B" at 5.2 m,6.6 m height 200 mm align centre
+
+# Furnished from the library.
+place desk1 "Desk with task chair 140" against a.north offset 100 mm from a.ne
+place desk2 "Desk with task chair 140" against b.north offset 100 mm from b.nw
+place desk3 "Desk with task chair 160" against open.north offset 300 mm from open.ne
+place desk4 "Desk with task chair 160" left of desk3 gap 400 mm
+place shelf1 "Bookcase 100" against store.north offset 200 mm from store.nw
+place shelf2 "Bookcase 100" right of shelf1
+place shelf3 "Bookcase 100" against store.south offset 200 mm from store.se
+place meet "Dining table 6 seats 72 x 30" at 7 m,2 m

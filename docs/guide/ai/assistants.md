@@ -147,6 +147,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `move_point`, `transform`, `offset`, `trim_extend_split`, `fillet_chamfer`, `delete`, `set_construction` | Editing: move, rotate, scale, mirror, arrays; offsets that follow their source; trim (also one shape by another), extend, split; fillets and chamfers, on several corners at once. |
 | `layers`, `add_fill`, `add_text` | Layers, solid fills and hatches, and text. |
 | `blocks` | [Blocks](../tutorials/07-blocks.md): make one from curves, place copies, explode a copy, and turn a group into a block or a copy into a group. See [Blocks](#blocks) below. |
+| `library` | What the built-in block library has, with sizes, to furnish a plan. `blocks` and Drift scripts place its pieces by name, and warn about one that overlaps another, goes into a wall or blocks a door. |
 | `import_file` | DWG, DXF, SVG, PDF or Illustrator, as geometry or as an underlay to trace, at a scale such as `"1:50"`. |
 | `render`, `analyze` | Checking: a picture of the drawing, and its degrees of freedom, conflicts, open ends and closed areas. |
 | `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, or a PNG. |

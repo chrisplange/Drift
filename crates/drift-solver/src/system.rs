@@ -1454,7 +1454,10 @@ impl System {
         for group in &mut groups {
             // Start from the held members where there are any (so merging e.g. a dragged
             // point with a coincident one moves the other point, and the drag lands where it
-            // was asked to), else from the mean of the members.
+            // was asked to), else from the mean of the members. Those that all agree start
+            // from that value itself, not their mean: the sum of three or more equal values,
+            // divided again, can round by an ulp, and every solve then wrote a point merged
+            // with two others a bit off where it was (#352).
             let has_held = group.members.iter().any(|i| held.contains(i));
             let weight = |i: &usize| {
                 if !has_held || held.contains(i) {
@@ -1464,12 +1467,25 @@ impl System {
                 }
             };
             let total: f64 = group.members.iter().map(weight).sum();
-            group.value = group
+            let mean = group
                 .members
                 .iter()
                 .map(|i| values[*i] * weight(i))
                 .sum::<f64>()
                 / total;
+            let mut counted = group
+                .members
+                .iter()
+                .filter(|i| weight(i) != 0.0)
+                .map(|i| values[*i]);
+            // (Only where the mean rounded: where it didn't, or isn't a number, it stands as
+            // it is, the sign of a zero included.)
+            group.value = match counted.next() {
+                Some(first) if mean != first && mean.is_finite() && counted.all(|v| v == first) => {
+                    first
+                }
+                _ => mean,
+            };
             if group.members.iter().any(|i| dragged.contains(i)) {
                 group.mobility = crate::ablation::or(
                     crate::ablation::Switch::DraggedMobilityTimes100,

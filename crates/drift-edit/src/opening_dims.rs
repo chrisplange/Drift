@@ -41,6 +41,9 @@ const NO_SLIDE: &str = "That distance doesn't change as the opening slides along
 const OWN: &str = "That measures an opening against itself: dimension its two jambs along one \
      face for its width";
 
+/// Why a dimension from a jamb to an opening's symbol only measures.
+const SYMBOL: &str = "A door's or window's symbol follows its opening: dimension to a jamb";
+
 /// What a driving dimension on an opening holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpeningHeld {
@@ -108,9 +111,9 @@ impl Holds {
 /// What a dimension on an opening can hold.
 enum Class {
     Width(OpeningId, EntityId),
-    /// The openings it could hold the place of, each with its jamb in the dimension: the
-    /// first it names first.
-    Place(Vec<(OpeningId, EntityId)>),
+    /// The opening it holds the place of, with its jamb in the dimension: the one it names
+    /// first (the one picked first), whatever else holds what, so which it is never changes.
+    Place(OpeningId, EntityId),
 }
 
 /// An opening on its straight segment.
@@ -208,6 +211,8 @@ struct Go {
     changed: bool,
     /// Dimensions that can't be met as things are, with why.
     unmet: Vec<(ConstraintId, String)>,
+    /// Driving dimensions on openings that can hold nothing, with why.
+    refused: Vec<(ConstraintId, String)>,
 }
 
 fn is_linear(c: &Constraint) -> bool {
@@ -229,10 +234,9 @@ impl Editor {
     /// Whether any driving dimension could be on an opening (a quick no).
     fn may_hold_openings(&self) -> bool {
         self.doc.has_openings()
-            && self
-                .doc
-                .constraints()
-                .any(|(id, c)| is_linear(c) && !self.doc.is_driven(id))
+            && self.doc.constraints().any(|(id, c)| {
+                is_linear(c) && !self.doc.is_driven(id) && c.entities().any(|e| self.is_made(e))
+            })
     }
 
     /// The jambs walls made, by entity.
@@ -410,24 +414,22 @@ impl Editor {
                 })
             }
             _ => {
-                // (Not against its own symbol.)
-                let own = |e: EntityId, o: OpeningId| {
-                    matches!(
-                        self.build_at(e),
-                        Some(crate::build::BuildHit::Opening { opening, .. }) if opening == o
-                    )
+                let (o, e, other) = match (j0, j1) {
+                    (Some(j), _) => (j.opening, e0, e1),
+                    (None, Some(j)) => (j.opening, e1, e0),
+                    (None, None) => return None,
                 };
-                let candidates: Vec<(OpeningId, EntityId)> = [(j0, e0, e1), (j1, e1, e0)]
-                    .into_iter()
-                    .filter_map(|(j, e, other)| {
-                        let o = j?.opening;
-                        (!own(other, o)).then_some((o, e))
-                    })
-                    .collect();
-                Some(if candidates.is_empty() {
-                    Err(OWN.to_owned())
+                // (Not to a symbol, its own or another opening's: a jamb says where an
+                // opening is.)
+                let symbol = !jambs.contains_key(&other)
+                    && matches!(
+                        self.build_at(other),
+                        Some(crate::build::BuildHit::Opening { .. })
+                    );
+                Some(if symbol {
+                    Err(SYMBOL.to_owned())
                 } else {
-                    Ok(Class::Place(candidates))
+                    Ok(Class::Place(o, e))
                 })
             }
         }
@@ -477,47 +479,35 @@ impl Editor {
             } else {
                 Ok(hold(o, e, true))
             }),
-            Class::Place(candidates) => {
-                let mut why: Option<String> = None;
-                for (o, e) in candidates {
-                    if let Some(h) = holds.place(o) {
-                        why.get_or_insert(format!(
-                            "Opening {o} is already held where it is by {}",
-                            name(h.id)
-                        ));
-                        continue;
-                    }
-                    let h = hold(o, e, false);
-                    if let Err(e) = self.hold_form(jambs, &h) {
-                        why.get_or_insert(e);
-                        continue;
-                    }
-                    // Held from an opening that is (in the end) held from this one: neither
-                    // could be put anywhere.
-                    let mut from = Self::held_from(jambs, &h);
-                    let mut steps = 0;
-                    let mut round: Option<Option<ConstraintId>> = None;
-                    while let Some(p) = from {
-                        let Some(next) = holds.place(p) else {
-                            break;
-                        };
-                        from = Self::held_from(jambs, next);
-                        steps += 1;
-                        if from == Some(o) || steps > holds.list.len() {
-                            round = Some(next.id);
-                            break;
-                        }
-                    }
-                    if let Some(other) = round {
-                        why.get_or_insert(format!(
-                            "It conflicts with {}: each opening would be held from the other",
-                            name(other)
-                        ));
-                        continue;
-                    }
-                    return Some(Ok(h));
+            Class::Place(o, e) => {
+                if let Some(h) = holds.place(o) {
+                    return Some(Err(format!(
+                        "Opening {o} is already held where it is by {}",
+                        name(h.id)
+                    )));
                 }
-                Some(Err(why.unwrap_or_else(|| OWN.to_owned())))
+                let h = hold(o, e, false);
+                if let Err(why) = self.hold_form(jambs, &h) {
+                    return Some(Err(why));
+                }
+                // Held from an opening that is (in the end) held from this one: neither could
+                // be put anywhere.
+                let mut from = Self::held_from(jambs, &h);
+                let mut steps = 0;
+                while let Some(p) = from {
+                    let Some(next) = holds.place(p) else {
+                        break;
+                    };
+                    from = Self::held_from(jambs, next);
+                    steps += 1;
+                    if from == Some(o) || steps > holds.list.len() {
+                        return Some(Err(format!(
+                            "It conflicts with {}: each opening would be held from the other",
+                            name(next.id)
+                        )));
+                    }
+                }
+                Some(Ok(h))
             }
         }
     }
@@ -559,6 +549,20 @@ impl Editor {
         self.claim(&jambs, &holds, None, c).map(|r| r.map(|_| ()))
     }
 
+    /// [`opening_dim_check`](Self::opening_dim_check) for a dimension that isn't driving yet
+    /// (one being added, or a reference): beside every hold there is.
+    pub(crate) fn opening_dim_new(&self, c: &Constraint) -> Option<Result<(), String>> {
+        if !self.doc.has_openings() || !is_linear(c) {
+            return None;
+        }
+        let jambs = self.jambs();
+        if !c.entities().any(|e| jambs.contains_key(&e)) {
+            return None;
+        }
+        let holds = self.opening_holds(&jambs);
+        self.claim(&jambs, &holds, None, c).map(|r| r.map(|_| ()))
+    }
+
     /// What a dimension holds of an opening, if it is a driving dimension that does.
     pub fn opening_dimension(&self, id: ConstraintId) -> Option<OpeningHeld> {
         if !self.may_hold_openings() || self.doc.is_driven(id) {
@@ -597,8 +601,7 @@ impl Editor {
     /// added at, so adding it moves nothing).
     fn hold_reading(&self, c: &Constraint) -> Option<f64> {
         let jambs = self.jambs();
-        let mut holds = self.opening_holds(&jambs);
-        holds.list.retain(|h| !same_ends(&h.c, c));
+        let holds = self.opening_holds(&jambs);
         let h = self.claim(&jambs, &holds, None, c)?.ok()?;
         if h.width {
             return Some(self.doc.opening(h.opening)?.width);
@@ -606,15 +609,79 @@ impl Editor {
         Some(self.hold_form(&jambs, &h).ok()?.0.reading())
     }
 
-    /// Whether an opening `width` wide fits with its first jamb `to` along its segment.
-    fn fits(&self, o: OpeningId, op: &Opening, to: f64, width: f64) -> bool {
-        self.opening_room(op.wall, op.seg, to + width / 2.0, width, Some(o))
-            .is_some_and(|(a, b)| to >= a - 1e-6 && to + width <= b + 1e-6)
+    /// The opening left without room when opening `o` (`op`) goes `width` wide with its first
+    /// jamb `to` along its segment: itself, or one held from it (those on its segment go
+    /// with it, as far as the jamb each is held from, and aren't in each other's way). None:
+    /// they all fit.
+    fn no_room(
+        &self,
+        jambs: &Jambs,
+        holds: &Holds,
+        (o, op): (OpeningId, &Opening),
+        to: f64,
+        width: f64,
+    ) -> Option<OpeningId> {
+        let followers = Self::followers(jambs, holds, o);
+        let clear = crate::openings::CLEARANCE;
+        let but = |x: OpeningId| x == o || followers.contains(&x);
+        let spans = drift_geom::walls::free_spans_but(&self.doc, op.wall, op.seg, &but);
+        let room = |to: f64, width: f64| {
+            spans
+                .iter()
+                .any(|(a, b)| to >= a + clear - 1e-6 && to + width <= b - clear + 1e-6)
+        };
+        if !room(to, width) {
+            return Some(o);
+        }
+        let (u0, u1) = self.opening_span(o)?;
+        // How far each one's two jambs go.
+        let mut gone: HashMap<OpeningId, (f64, f64)> = HashMap::new();
+        gone.insert(o, (to - u0, to + width - u1));
+        for f in followers {
+            let from = holds.place(f).and_then(|h| {
+                h.c.entities()
+                    .filter(|e| *e != h.moving)
+                    .find_map(|e| jambs.get(&e))
+            });
+            let Some(d) = from.and_then(|j| {
+                let (d0, d1) = gone.get(&j.opening)?;
+                Some(if j.n == 0 { *d0 } else { *d1 })
+            }) else {
+                continue;
+            };
+            gone.insert(f, (d, d));
+            let (Some(other), Some((f0, _))) = (self.doc.opening(f), self.opening_span(f)) else {
+                continue;
+            };
+            if (other.wall, other.seg) == (op.wall, op.seg)
+                && d.abs() > MET
+                && !room(f0 + d, other.width)
+            {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// The openings held (in the end) from opening `o`.
+    fn followers(jambs: &Jambs, holds: &Holds, o: OpeningId) -> Vec<OpeningId> {
+        let mut out = vec![o];
+        let mut k = 0;
+        while k < out.len() {
+            for h in holds.list.iter().filter(|h| !h.width) {
+                if Self::held_from(jambs, h) == Some(out[k]) && !out.contains(&h.opening) {
+                    out.push(h.opening);
+                }
+            }
+            k += 1;
+        }
+        out.remove(0);
+        out
     }
 
     /// What a place hold wants of its opening. `fresh`: the walls were made since anything
     /// moved, so the room there is and what they made can be trusted.
-    fn place_held(&self, jambs: &Jambs, h: &Hold, fresh: bool) -> Step {
+    fn place_held(&self, jambs: &Jambs, holds: &Holds, h: &Hold, fresh: bool) -> Step {
         let (form, live) = match self.hold_form(jambs, h) {
             Ok(x) => x,
             Err(why) => return Step::Unmet(why),
@@ -661,9 +728,9 @@ impl Editor {
             if as_it_is {
                 return Step::Met;
             }
-        } else if !self.fits(o, &op, to, op.width) {
+        } else if let Some(x) = self.no_room(jambs, holds, (o, &op), to, op.width) {
             return if fresh {
-                Step::Unmet(format!("There is no room for opening {o} there"))
+                Step::Unmet(format!("There is no room for opening {x} there"))
             } else {
                 Step::Skipped
             };
@@ -702,12 +769,16 @@ impl Editor {
             Some(_) => u1 - width,
             None => (u0 + u1 - width) / 2.0,
         };
-        if !self.fits(o, &op, to, width) {
+        if let Some(x) = self.no_room(jambs, holds, (o, &op), to, width) {
             return if fresh {
-                Step::Unmet(format!(
-                    "No room for a {} opening there",
-                    self.doc.units().format_readout(width)
-                ))
+                Step::Unmet(if x == o {
+                    format!(
+                        "No room for a {} opening there",
+                        self.doc.units().format_readout(width)
+                    )
+                } else {
+                    format!("There is no room for opening {x} there")
+                })
             } else {
                 Step::Skipped
             };
@@ -745,7 +816,7 @@ impl Editor {
         }
         let holds = self.opening_holds(&jambs);
         if fresh {
-            go.unmet.extend(holds.refused.iter().cloned());
+            go.refused.clone_from(&holds.refused);
         }
         if holds.list.is_empty() {
             return go;
@@ -759,7 +830,7 @@ impl Editor {
                     let step = if width {
                         self.width_held(&jambs, &holds, h, fresh)
                     } else {
-                        self.place_held(&jambs, h, fresh)
+                        self.place_held(&jambs, &holds, h, fresh)
                     };
                     match step {
                         Step::Met | Step::Skipped => {}
@@ -797,12 +868,12 @@ impl Editor {
     pub(crate) fn hold_openings_after(&mut self, settle: bool) -> bool {
         let go = self.hold_go(true);
         // (Only once nothing moves: the room there is was read from the walls as made.)
-        if go.changed || !settle || go.unmet.is_empty() {
+        if go.changed || !settle || (go.unmet.is_empty() && go.refused.is_empty()) {
             return go.changed;
         }
         let mut said: Option<String> = None;
         let mut count = 0;
-        for (id, why) in &go.unmet {
+        for (id, why) in go.unmet.iter().chain(&go.refused) {
             let Some(c) = self.doc.constraint(*id).copied() else {
                 continue;
             };
@@ -940,6 +1011,50 @@ impl Editor {
             OpeningAt::from_start(seat.span.0)
         };
         let _ = self.doc.set_opening(h.opening, Opening { at, ..op });
+    }
+
+    /// The end each opening a dimension holds in place is measured from: which side of what
+    /// it is held from it is on (before a structural edit re-seats openings).
+    pub(crate) fn held_sides(&self) -> Vec<(OpeningId, SegEnd)> {
+        if !self.may_hold_openings() {
+            return Vec::new();
+        }
+        let holds = self.opening_holds(&self.jambs());
+        let side = |h: &Hold| match self.doc.opening(h.opening)?.at {
+            OpeningAt::From { end, .. } => Some((h.opening, end)),
+            OpeningAt::Centred => None,
+        };
+        holds
+            .list
+            .iter()
+            .filter(|h| !h.width)
+            .filter_map(side)
+            .collect()
+    }
+
+    /// After openings were re-seated: those in `sides` measure from the end they did, from
+    /// where they are now.
+    pub(crate) fn keep_held_sides(&mut self, sides: &[(OpeningId, SegEnd)]) {
+        for (o, side) in sides {
+            let Some(op) = self.doc.opening(*o).cloned() else {
+                continue;
+            };
+            let Some(host) = self.opening_host(op.wall, op.seg) else {
+                continue;
+            };
+            let len = host.seg.length();
+            let (u0, u1) = op.span_on(len);
+            let at = match (&op.at, side) {
+                (OpeningAt::From { end, .. }, side) if end == side => continue,
+                (_, SegEnd::Start) => OpeningAt::from_start(u0),
+                (_, SegEnd::End) => OpeningAt::From {
+                    end: SegEnd::End,
+                    offset: len - u1,
+                    expr: None,
+                },
+            };
+            let _ = self.doc.set_opening(*o, Opening { at, ..op });
+        }
     }
 
     /// A width dimension takes over the expression its opening's width comes from.

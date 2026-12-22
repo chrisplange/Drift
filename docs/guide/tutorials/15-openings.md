@@ -91,8 +91,9 @@ tool: click a jamb's corner, then
 
 Type a value into it, with units or a variable as in any dimension, and the opening slides to
 suit. It then keeps that distance: stretch the wall, move the wall it is measured from or
-make that wall thicker, and the opening goes with it. An opening measured from another
-opening follows that one.
+make that wall thicker, and the opening goes with it. Between two openings, the dimension
+holds the one you picked first, and it follows the other; openings held one from the next
+move together.
 
 A dimension across an opening's two jambs holds its **width**. Typing into it resizes the cut
 (from the jamb another dimension holds, else about the middle), and the Inspector's **Width**

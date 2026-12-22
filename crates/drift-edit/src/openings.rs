@@ -363,7 +363,7 @@ impl Editor {
         let mut slid = false;
         for (s, (wall, seg, _)) in &order {
             if pending.contains(&(*wall, *seg)) {
-                self.follow_walls();
+                self.follow_walls_within();
                 pending.clear();
             }
             if self.slide_moved(s, offset) {
@@ -372,7 +372,7 @@ impl Editor {
             }
         }
         if !pending.is_empty() {
-            self.follow_walls();
+            self.follow_walls_within();
         }
         slid
     }
@@ -1067,7 +1067,7 @@ impl Editor {
             None => false,
             Some(moved) => {
                 if moved {
-                    self.follow_walls();
+                    self.follow_walls_within();
                 }
                 true
             }

@@ -86,6 +86,21 @@ impl Editor {
         keep: Option<EntityId>,
         typed: bool,
     ) -> Result<Vec<ConstraintId>, EditError> {
+        // A dimension that holds an opening (#777) is no relation for the solver.
+        for c in constraints {
+            match self.opening_dim_new(c) {
+                None => {}
+                Some(Ok(())) if constraints.len() == 1 => {
+                    return self.add_opening_dimension(*c, None).map(|id| vec![id]);
+                }
+                Some(Ok(())) => {
+                    return Err(EditError::Invalid(
+                        "Add a dimension on an opening on its own".into(),
+                    ));
+                }
+                Some(Err(why)) => return Err(EditError::Invalid(why)),
+            }
+        }
         // A wall's faces hold relations that can be lowered onto its centreline; its
         // corners follow its joins.
         if let Some(why) = constraints.iter().find_map(|c| self.refused_on_walls(c)) {
@@ -838,8 +853,15 @@ impl Editor {
         }
         // On an opening's jamb, where it can hold the opening (#777): the solver has no part
         // in it.
-        if let Some(Ok(())) = self.opening_dim_check(&constraint) {
-            return self.add_opening_dimension(constraint, placement);
+        match self.opening_dim_new(&constraint) {
+            Some(Ok(())) => return self.add_opening_dimension(constraint, placement),
+            Some(Err(why)) => {
+                let id = self.add_driven_dimension(constraint, placement)?;
+                self.out
+                    .inform(format!("{why} (it is a reference dimension)"));
+                return Ok(id);
+            }
+            None => {}
         }
         // On a wall's corner (or a face, where it can't hold it): a reference dimension.
         if let Some(why) = self.refused_on_walls(&constraint) {
@@ -920,9 +942,12 @@ impl Editor {
         // One that holds an opening: at what it reads now.
         if !driven
             && let Some(c) = self.doc.constraint(id).copied()
-            && let Some(Ok(())) = self.opening_dim_check(&c)
+            && let Some(held) = self.opening_dim_new(&c)
         {
-            return self.drive_opening_dimension(id);
+            return match held {
+                Ok(()) => self.drive_opening_dimension(id),
+                Err(why) => Err(EditError::Invalid(why)),
+            };
         }
         let label = if driven {
             "Make driven"

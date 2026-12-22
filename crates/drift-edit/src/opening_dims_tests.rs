@@ -439,3 +439,91 @@ fn a_driving_dimension_on_an_opening_survives_save_and_reopen() {
     again.set_dimension_text(width, "900 mm").unwrap();
     assert_eq!(span(&again, o), (3250.0, 4150.0));
 }
+
+#[test]
+fn openings_held_one_from_the_next_move_together() {
+    let (mut ed, w, up) = tee();
+    // A sidelight 100 from a door, the door 500 from the tee's face.
+    let side = ed.place_opening(w, 0, 2000.0).unwrap();
+    let door = ed.place_opening(w, 0, 3000.0).unwrap();
+    let dims = pick(&mut ed, door);
+    let (to_tee, _) = keep(&mut ed, &dims[2]);
+    let dims = pick(&mut ed, side);
+    let (between, driven) = keep(&mut ed, &dims[2]);
+    assert!(!driven);
+    assert_eq!(
+        ed.opening_dimension(between),
+        Some(OpeningHeld::Place(side))
+    );
+    ed.set_dimension_text(between, "100 mm").unwrap();
+    ed.set_dimension_text(to_tee, "500 mm").unwrap();
+    assert_eq!(
+        (span(&ed, side), span(&ed, door)),
+        ((2550.0, 3450.0), (3550.0, 4450.0))
+    );
+    // The door typed past where the sidelight is: the sidelight goes ahead of it.
+    ed.set_dimension_text(to_tee, "1200 mm").unwrap();
+    assert_eq!(
+        (span(&ed, side), span(&ed, door)),
+        ((1850.0, 2750.0), (2850.0, 3750.0))
+    );
+    // And the tee moved by more than the gap between them: both go, both still held.
+    select_wall(&mut ed, up);
+    assert_eq!(ed.nudge(v(-600.0, 0.0)), Some(true));
+    assert_eq!(
+        (span(&ed, side), span(&ed, door)),
+        ((1250.0, 2150.0), (2250.0, 3150.0))
+    );
+    assert!(!ed.doc.is_driven(between) && !ed.doc.is_driven(to_tee));
+    // No room for the one that follows: the typed value is refused, nothing changed.
+    let err = ed
+        .set_dimension_text(to_tee, "3 m")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no room"), "{err}");
+    assert_eq!(
+        (span(&ed, side), span(&ed, door)),
+        ((1250.0, 2150.0), (2250.0, 3150.0))
+    );
+}
+
+#[test]
+fn a_hold_isnt_let_go_part_way_through_a_slide() {
+    let (mut ed, w, _) = tee();
+    let first = ed.place_opening(w, 0, 500.0).unwrap();
+    let second = ed.place_opening(w, 0, 3000.0).unwrap();
+    let dims = pick(&mut ed, second);
+    let (id, _) = keep(&mut ed, &dims[1]);
+    assert_eq!(value(&ed, id), 1600.0);
+    // The first slid toward the tee, frame by frame: the second is pushed to the tee's
+    // face and can go no further, then the first comes back before the slide ends.
+    ed.doc.begin();
+    for to in [900.0, 1400.0, 900.0, 600.0] {
+        assert!(ed.slide_opening(first, to));
+        assert!(!ed.doc.is_driven(id), "still held at {to}");
+    }
+    ed.commit("Move opening");
+    assert!(!ed.doc.is_driven(id));
+    assert_eq!(
+        (span(&ed, first), span(&ed, second)),
+        ((600.0, 1500.0), (3100.0, 4000.0))
+    );
+}
+
+#[test]
+fn a_second_dimension_between_the_same_ends_only_measures() {
+    let (mut ed, w, _) = tee();
+    let o = ed.place_opening(w, 0, 3000.0).unwrap();
+    let dims = pick(&mut ed, o);
+    let (id, _) = keep(&mut ed, &dims[2]);
+    let again = *ed.doc.constraint(id).unwrap();
+    let depth = ed.history.undo_depth();
+    let other = ed.add_dimension(again, None).unwrap();
+    assert!(ed.doc.is_driven(other));
+    assert!(ed.out.info.take().unwrap().contains("already held"));
+    assert_eq!(ed.history.undo_depth(), depth + 1);
+    assert!(ed.set_driven(other, false).is_err());
+    assert!(!ed.doc.is_driven(id));
+    // As a relation among several, it is refused outright.
+    assert!(ed.add_constraints("Distance", &[again]).is_err());
+}

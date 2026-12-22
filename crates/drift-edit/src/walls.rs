@@ -389,15 +389,50 @@ impl Editor {
     /// what they were, only the nodes round the moved segments are worked out again.
     /// Whether joined ends were made to share a point (after the edit's solve, so driven
     /// dimensions on them want measuring again).
+    ///
+    /// This is a commit's: a dimension on an opening that can't be met as things end up
+    /// becomes a reference (see [`crate::opening_dims`]). An edit that makes walls again on
+    /// its way asks [`follow_walls_within`](Self::follow_walls_within).
     pub(crate) fn follow_walls(&mut self) -> bool {
-        self.follow_walls_with(None)
+        self.follow_walls_held(None, true)
+    }
+
+    /// [`follow_walls`](Self::follow_walls) part-way through an edit (a slide's frame, a
+    /// step of a distribute): nothing is settled yet.
+    pub(crate) fn follow_walls_within(&mut self) -> bool {
+        self.follow_walls_held(None, false)
     }
 
     /// [`follow_walls`](Self::follow_walls), keeping `joins` (a drag's) for the ends that
     /// aren't live. Without them (a commit), an end left joined to another by where it is
     /// takes that end's point: made by the Wall tool or a drag, an L moves together after.
     /// Whether any did (never with `joins`).
+    ///
+    /// Openings that dimensions hold go where those say (see [`crate::opening_dims`]): before
+    /// the walls are made, and again after, the walls then made once more for any that moved.
     pub(crate) fn follow_walls_with(&mut self, joins: Option<&drift_geom::walls::Joins>) -> bool {
+        self.follow_walls_held(joins, false)
+    }
+
+    fn follow_walls_held(
+        &mut self,
+        joins: Option<&drift_geom::walls::Joins>,
+        settle: bool,
+    ) -> bool {
+        self.hold_openings_before();
+        let mut shared = self.follow_walls_once(joins);
+        for _ in 0..crate::opening_dims::HOLD_ROUNDS {
+            if !self.hold_openings_after(settle) {
+                break;
+            }
+            shared |= self.follow_walls_once(joins);
+        }
+        shared
+    }
+
+    /// [`follow_walls_with`](Self::follow_walls_with), the openings left where their records
+    /// have them.
+    pub(crate) fn follow_walls_once(&mut self, joins: Option<&drift_geom::walls::Joins>) -> bool {
         // (Openings that went with their walls say so, even when no wall is left.)
         self.note_gone_openings();
         if !self.doc.has_walls() || !self.doc.in_transaction() {
@@ -466,7 +501,11 @@ impl Editor {
         joins: Option<&drift_geom::walls::Joins>,
     ) -> drift_geom::walls::Report {
         self.normalize_walls();
+        // (An opening a dimension holds stays measured from the end it was: see
+        // `opening_dims`.)
+        let sides = self.held_sides();
         self.reseat_openings();
+        self.keep_held_sides(&sides);
         self.keep_openings_in_place(None);
         let report = drift_geom::walls::regenerate_with(&mut self.doc, joins);
         self.follow_openings(None);
@@ -1690,7 +1729,7 @@ impl Editor {
         // (The copies' faces are made now, for the floors to be copied onto.)
         let floors = face_fills(&self.doc, &copies, curves, place);
         if !floors.is_empty() {
-            self.follow_walls();
+            self.follow_walls_within();
             add_face_fills(&mut self.doc, floors);
         }
     }

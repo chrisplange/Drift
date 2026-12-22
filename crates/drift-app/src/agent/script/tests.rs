@@ -2643,6 +2643,14 @@ fn a_script_sets_the_drawings_scale() {
         let e = run_err(&mut s, script);
         assert!(e["error"].as_str().unwrap().contains(why), "{script}: {e}");
     }
+    let mut s = Session::new();
+    let v = run(&mut s, "line l from 0,0 to 4 m,0");
+    let line = id(&v, "l");
+    run(
+        &mut s,
+        &format!("use {line} as base\nscale 1:20\nhorizontal base"),
+    );
+    assert_eq!(s.editor.doc.draft_style().scale, 20.0);
     // What draws nothing may come before it.
     let mut s = Session::new();
     run(
@@ -2686,6 +2694,7 @@ fn a_new_drawing_gets_a_scale_that_suits() {
         ("room r 9 m x 8 m at 0,0 walls 200 fixed", 50.0),
         ("rect r 8 m x 12 m at 0,0", 50.0),
         ("rect r 12 m x 8 m at 0,0", 50.0),
+        ("circle c r 4 m at 0,0", 50.0),
         ("text \"A\" at 0,0\ntext \"B\" at 12 m,8 m", 50.0),
         ("rect r 100 x 60 at 0,0\ndim r.south ref", 1.0),
     ] {
@@ -2723,6 +2732,24 @@ fn a_new_drawing_gets_a_scale_that_suits() {
     s.editor.commit("Underlay");
     run(&mut s, plan);
     assert_eq!(s.editor.doc.draft_style().scale, 1.0);
+
+    let mut s = Session::new();
+    s.editor.doc.begin();
+    s.editor.doc.add_sheet(drift_core::Sheet::new("Sheet 1"));
+    s.editor.commit("Sheet");
+    run(&mut s, plan);
+    assert_eq!(s.editor.doc.draft_style().scale, 1.0);
+
+    // A plan that outgrows the scale its first room was given says so.
+    let mut s = Session::new();
+    let v = run(&mut s, "room bed 3 m x 3 m at 0,0 walls 200 fixed");
+    assert_eq!(v["scale"], "1:20");
+    let v = run(
+        &mut s,
+        "room hall 9 m x 7 m at 5 m,0 walls 200\nlabel hall \"HALL\"",
+    );
+    assert_eq!(v["scale"], "1:20");
+    assert!(warnings(&v)[0].contains("is at 1:20, so text"), "{v}");
 
     // A drawing with something in it is only told.
     let mut s = Session::new();

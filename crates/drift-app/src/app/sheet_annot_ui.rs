@@ -764,6 +764,11 @@ impl DriftApp {
             } else if Some(l.id) == hovered {
                 AnnotationState::Hovered
             } else {
+                // The note being typed, which the page leaves to this while its fields
+                // would read filled there: as it is written, in the paper's ink.
+                if Some(l.id) == self.drawing.view.sheet_note_written {
+                    l.paint(painter, AnnotationState::Normal, &AnnotationColors::paper());
+                }
                 continue;
             };
             // What it measures or points at, seen through its views.
@@ -1016,6 +1021,74 @@ impl DriftApp {
         self.drawing.editor.sync();
     }
 
+    /// Insert field, under a sheet note's text box: a menu of the fields a note can name.
+    /// The one chosen, if one was.
+    fn insert_field_menu(ui: &mut egui::Ui) -> Option<&'static str> {
+        let mut chosen = None;
+        ui.menu_button("Insert field", |ui| {
+            let mut row = |ui: &mut egui::Ui, (token, what): (&'static str, &str)| {
+                let name = format!("{{{token}}}");
+                if ui
+                    .add(egui::Button::new(what).shortcut_text(name))
+                    .clicked()
+                {
+                    chosen = Some(token);
+                    ui.close();
+                }
+            };
+            for field in drift_core::title_template::TOKENS {
+                row(ui, field);
+            }
+            ui.separator();
+            for field in sheet_notes::VIEW_TOKENS {
+                row(ui, field);
+            }
+        })
+        .response
+        .on_hover_text(
+            "A field of the sheet, the project or the view the note points into, written \
+             where the caret is (over what is selected). The note follows it: change the \
+             sheet's number and the note reads the new one, here and in print",
+        );
+        chosen
+    }
+
+    /// Write field `token` into a note's `text` as its `{token}`, over the selection or at
+    /// the caret, and give the Inspector's box for the note (`field`) the keyboard with the
+    /// caret after it. `caret` is where the note's caret and the other end of its selection
+    /// were last (in the box, or where it was typed on the sheet), in characters, with the
+    /// spaces since trimmed off the note's end, which are put back up to the caret. With
+    /// none (a note never typed in), the field goes at the end.
+    fn insert_field(
+        ctx: &egui::Context,
+        field: egui::Id,
+        text: &mut String,
+        token: &str,
+        caret: Option<((usize, usize), String)>,
+    ) {
+        let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+        let count = text.chars().count();
+        let (from, to) = match caret {
+            Some(((a, b), tail)) => {
+                let (from, to) = (a.min(b), a.max(b));
+                text.extend(tail.chars().take(to.saturating_sub(count)));
+                (from, to)
+            }
+            None => (count, count),
+        };
+        let count = text.chars().count();
+        let (from, to) = (from.min(count), to.min(count));
+        let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+        let token = format!("{{{token}}}");
+        text.replace_range(byte(from)..byte(to), &token);
+        let after = egui::text::CCursor::new(from + token.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(after)));
+        state.store(ctx, field);
+        ctx.memory_mut(|m| m.request_focus(field));
+    }
+
     /// The Inspector for the picked sheet annotation: its text, how it is set, and Delete.
     pub(crate) fn sheet_annotation_inspector(&mut self, ui: &mut egui::Ui, label: &str) {
         let Some((sheet, id)) = self.picked_sheet_annotation() else {
@@ -1056,10 +1129,11 @@ impl DriftApp {
                 style,
                 ..
             } => {
+                // (The caret is each note's own, for Insert field.)
                 let field = crate::theme::field(
                     ui,
                     egui::TextEdit::multiline(text)
-                        .id_salt("sheet-note-text")
+                        .id_salt(("sheet-note-text", id))
                         .hint_text("Type the note")
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
@@ -1068,6 +1142,30 @@ impl DriftApp {
                     field.request_focus();
                 }
                 typing |= field.changed();
+                // With the keyboard, its own caret and selection are where Insert field
+                // writes (kept here: the box forgets its selection as the menu is pressed).
+                if field.has_focus()
+                    && let Some(r) = egui::TextEdit::load_state(ui.ctx(), field.id)
+                        .and_then(|state| state.cursor.char_range())
+                {
+                    let ends = (r.primary.index.0, r.secondary.index.0);
+                    self.drawing.view.sheet_note_caret = Some((id, ends, String::new()));
+                }
+                if let Some(token) = Self::insert_field_menu(ui) {
+                    // The note typed on the sheet (still, or until this menu was pressed):
+                    // the field goes where its caret is seen there, and that typing is done.
+                    let typed = match self.take_sheet_note_caret(sheet, id) {
+                        Some(cursor) => Some((cursor, String::new())),
+                        None => self
+                            .drawing
+                            .view
+                            .sheet_note_caret
+                            .take()
+                            .filter(|(n, ..)| *n == id)
+                            .map(|(_, cursor, tail)| (cursor, tail)),
+                    };
+                    Self::insert_field(ui.ctx(), field.id, text, token, typed);
+                }
                 ui.add_space(6.0);
                 egui::Grid::new("sheet-note-style")
                     .num_columns(2)

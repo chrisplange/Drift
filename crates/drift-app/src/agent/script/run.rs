@@ -658,7 +658,7 @@ impl<'s> Runner<'s> {
     pub fn too_small(&self) -> Option<String> {
         let doc = self.doc();
         let n = super::suiting(self.size(), doc);
-        (n >= 5.0 * doc.draft_style().scale)
+        (n >= 2.0 * doc.draft_style().scale)
             .then(|| drift_core::sheets::scale_label(n, !doc.units().length.is_metric()))
     }
 

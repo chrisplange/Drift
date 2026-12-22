@@ -2538,3 +2538,108 @@ fn a_render_has_unplaced_labels_where_they_are() {
         );
     }
 }
+
+/// Deleting a layer takes the walls, openings and underlays on it to the first layer, as it
+/// does all else, so the drawing opens again; and a file saved by a build that left them
+/// behind opens too, and says what it did.
+#[test]
+fn a_layer_deleted_from_under_walls_leaves_a_drawing_that_opens() {
+    use drift_core::LayerId;
+    let mut s = Session::new();
+    let out = s.call(
+        "run_script",
+        &json!({ "script": "layer Walls\nlayer Doors\non Walls\n\
+            room den 5 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in den.east centred" }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let named = |s: &Session, n: &str| {
+        let mut layers = s.editor.doc.layers();
+        layers.find(|(_, l)| l.name == n).map(|(id, _)| id)
+    };
+    let doors = named(&s, "Doors").unwrap();
+    let (id, mut door) = {
+        let (id, o) = s.editor.doc.openings().next().unwrap();
+        (id, o.clone())
+    };
+    door.layer = Some(doors);
+    let mut picture = drift_core::Underlay::new("p", "p.png", Vec::new());
+    picture.layer = Some(doors);
+    s.editor.doc.begin();
+    s.editor.doc.set_opening(id, door).unwrap();
+    s.editor.doc.add_underlay(picture);
+    s.editor.commit("Set up");
+    let before = s.editor.doc.clone();
+    ok(&mut s, "layers", json!({ "delete": ["Doors", "Walls"] }));
+    let on_first = |doc: &drift_core::Document| {
+        doc.walls().all(|(_, w)| w.layer == LayerId::DEFAULT)
+            && doc
+                .openings()
+                .all(|(_, o)| o.layer == Some(LayerId::DEFAULT))
+            && doc.iter().all(|(_, e)| e.layer == LayerId::DEFAULT)
+            && doc.fills().all(|(_, f)| f.layer == LayerId::DEFAULT)
+    };
+    let doc = &s.editor.doc;
+    assert!(on_first(doc));
+    assert!(
+        doc.underlays()
+            .all(|(_, u)| u.layer == Some(LayerId::DEFAULT))
+    );
+    let text = drift_io::save(doc, &drift_io::Metadata::default());
+    let (read, _, notes) = drift_io::load_with_notes(&text).unwrap();
+    assert!(on_first(&read) && notes.is_empty(), "{notes:?}");
+    assert_eq!((read.walls().count(), read.openings().count()), (1, 1));
+
+    // As such a build saved it: the walls and openings still name the layers that are gone.
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    for (list, layer) in [("walls", "l98"), ("openings", "l99")] {
+        file[list][0]["layer"] = json!(layer);
+    }
+    let (read, _, notes) = drift_io::load_with_notes(&file.to_string()).unwrap();
+    assert!(on_first(&read));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes.iter().all(|n| n.contains("first layer")), "{notes:?}");
+
+    // One undo step back.
+    s.editor.undo();
+    assert_eq!(s.editor.doc.walls().next(), before.walls().next());
+    assert_eq!(s.editor.doc.openings().next(), before.openings().next());
+    assert_eq!(s.editor.doc.underlays().next(), before.underlays().next());
+}
+
+/// The render tool sizes dimensions for the drawing's scale, within what can be read, and
+/// makes no room for one that is hidden.
+#[test]
+fn the_render_tool_goes_by_the_drawings_scale() {
+    let picture = |scale: u32, hidden: bool, region: Value| {
+        let mut s = Session::new();
+        ok(&mut s, "new_drawing", json!({ "scale": scale }));
+        let made = ok(
+            &mut s,
+            "add_geometry",
+            json!({ "items": [{ "type": "rectangle", "corner": [0, 0], "width": 9000, "height": 6000 }] }),
+        );
+        let bottom = str_at(&made["created"][0], &["sides", "bottom"]).to_owned();
+        ok(
+            &mut s,
+            "add_dimensions",
+            json!({ "dimensions": [{ "type": "length", "line": bottom, "driven": true,
+                "label_offset": [0, -9000], "hidden": hidden }] }),
+        );
+        let args = json!({ "width": 800, "labels": "none", "relations": false, "region": region });
+        let out = s.call("render", &args);
+        assert!(!out.is_error, "{}", out.json);
+        (out.json, out.image.unwrap())
+    };
+    // About 1:100 in the picture: 1:100 and 1:200 are as they are, those far off are held to
+    // what can be read and what leaves the drawing to be seen.
+    let region = json!([-5000, -11000, 14000, 8000]);
+    let at = |scale| picture(scale, false, region.clone()).1;
+    assert_ne!(at(100), at(200));
+    assert_eq!(at(1), at(2));
+    assert_eq!(at(5000), at(10000));
+    assert_ne!(at(1), at(5000));
+    // The label, 9 m below, is what makes the picture tall.
+    let shown = picture(100, false, Value::Null).0;
+    let hidden = picture(100, true, Value::Null).0;
+    assert_ne!(shown["region"], hidden["region"], "{shown} {hidden}");
+}

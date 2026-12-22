@@ -55,13 +55,16 @@ fn blob(at: DVec2, r: f64, k: [f64; 4]) -> Vec<Shape> {
 }
 
 /// Every piece runs between its points, end to end round each ring, no ring meets itself,
-/// none is a sliver, and the areas say what their curves enclose.
-fn check(c: &Combined) {
+/// none is a sliver, and the areas say what their curves enclose. `shapes` are what it was
+/// made of: how near an end comes to its point is told by their size, which may be well over
+/// the result's.
+fn check(c: &Combined, shapes: &[Vec<Shape>]) {
     let size = c
         .points
         .iter()
         .fold(1.0f64, |m, p| m.max(p.abs().max_element()));
-    let near = 1e-7 * size;
+    // (What [`combine`] holds its own result to.)
+    let near = Input::new(shapes).unwrap().snap * SNAPS[2];
     for a in &c.areas {
         for (ring, sign) in
             std::iter::once((&a.outer, 1.0)).chain(a.holes.iter().map(|h| (h, -1.0)))
@@ -137,7 +140,7 @@ fn total(c: &Result<Combined, Refusal>) -> f64 {
 
 fn done(shapes: &[Vec<Shape>], op: Op) -> Combined {
     let c = combine(shapes, op).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
-    check(&c);
+    check(&c, shapes);
     c
 }
 
@@ -591,7 +594,7 @@ fn a_circle_in_the_tip_of_an_ellipse() {
                     let at = format!("{op:?} {a} x {b}, {ratio} at {tip}, turned {turn}");
                     let c = combine(shapes, op);
                     if let Ok(c) = &c {
-                        check(c);
+                        check(c, shapes);
                     } else {
                         assert_eq!(c, Err(Refusal::Empty), "{at}");
                     }
@@ -916,7 +919,7 @@ fn a_piece_that_leaves_a_shared_stretch_is_the_curve_it_goes_on_as() {
     let shapes = [half, disc];
     for op in [Op::Add, Op::Subtract, Op::Intersect, Op::Divide] {
         match combine(&shapes, op) {
-            Ok(c) => check(&c),
+            Ok(c) => check(&c, &shapes),
             Err(e) => assert_eq!(e, Refusal::Empty, "{op:?}"),
         }
     }
@@ -988,9 +991,30 @@ fn a_row_of_small_shapes_rounded_apart_still_closes() {
     assert!((total(&Ok(add)) - 75.0 - 3.0 * PI).abs() < 1e-4);
     for op in [Op::Subtract, Op::Intersect, Op::Divide] {
         if let Ok(c) = combine(&shapes, op) {
-            check(&c);
+            check(&c, &shapes);
         }
     }
+}
+
+/// A corner a hair off an arc is joined to it, though the circle reaches farther than the
+/// result does: the arc's end is off by more than 1e-7 of the result's size, and by no more
+/// than the rounding it is taken for. (Found by `three_at_once_as_in_turn`.)
+#[test]
+fn a_corner_a_hair_off_an_arc_of_a_wider_circle_is_joined() {
+    let shapes = [
+        rect(-10.000_000_252_651_244, 9.999_999_032_442_586, 5.0, 5.0),
+        circle(-10.000_000_700_297_928, 7.138_506_922_485_158e-7, 10.0),
+    ];
+    let add = done(&shapes, Op::Add);
+    assert_eq!(kinds(&add), [4, 1, 0, 0, 0]);
+    let arc = add.areas[0]
+        .outer
+        .pieces
+        .iter()
+        .find(|p| matches!(p.shape, Shape::Arc { .. }))
+        .unwrap();
+    let off = arc.shape.point_at(0.0).distance(add.points[arc.from]);
+    assert!(off > 1.6e-6 && off <= ROUNDED, "{off}");
 }
 
 /// Turned, every corner is rounded its own way; arcs stay the circle they were.
@@ -1133,7 +1157,7 @@ fn adds_up(a: &[Shape], b: &[Shape], points: &[DVec2]) {
             "{op:?}: {c:?}"
         );
         if let Ok(c) = &c {
-            check(c);
+            check(c, s);
         }
         c
     };
@@ -1219,7 +1243,7 @@ proptest! {
             let c = combine(s, op);
             assert!(!matches!(c, Err(Refusal::Open(_) | Refusal::Unclear)), "{c:?}");
             if let Ok(c) = &c {
-                check(c);
+                check(c, s);
             }
             total(&c)
         };

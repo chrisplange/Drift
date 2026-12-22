@@ -57,13 +57,16 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     # ubuntu-latest became Ubuntu 26.04 (Mesa 26.0.8), where drift-app's UI tests segfault
     # under lavapipe (#450). Run them on 24.04 until that is fixed; the check keeps its name.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
+    # The repository variable MACOS_CI_RUNNER sends the macOS tests to a self-hosted Mac instead
+    # (docs/releasing.md); the check keeps its name.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os == 'macos-latest' && vars.MACOS_CI_RUNNER || matrix.os }}
     env:
       # The UI and smoke tests fail without a graphics adapter instead of skipping. Each test
       # log says which adapter they rendered on: lavapipe on Linux, WARP on Windows, Metal on
       # macOS.
       DRIFT_REQUIRE_GPU: "1"
     steps:
+      # (A self-hosted Mac without `gh` runs them.)
       # A pull request that changes only Markdown files skips the tests. The steps are skipped
       # rather than the job, so the required `Test (<os>)` checks still report and pass.
       - name: Does this change need the tests
@@ -73,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           code=true
-          if [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ github.event_name }}" = pull_request ] && command -v gh >/dev/null; then
             files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only -R "${{ github.repository }}")
             if [ -n "$files" ] && ! echo "$files" | grep -qv '\.md$'; then
               code=false
@@ -83,10 +86,13 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.changes.outputs.code == 'true'
+        with:
+          # A self-hosted runner keeps `target` from its last run, in place of the cache below.
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@stable
         if: steps.changes.outputs.code == 'true'
       - uses: Swatinem/rust-cache@v2
-        if: steps.changes.outputs.code == 'true'
+        if: steps.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
       - name: Install software Vulkan (lavapipe) for GPU render tests
         if: runner.os == 'Linux' && steps.changes.outputs.code == 'true'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers

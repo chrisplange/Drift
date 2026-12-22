@@ -23,6 +23,7 @@ pub mod checker;
 pub mod clipboard;
 pub mod combine;
 pub mod curves;
+pub mod dimension_rows;
 pub mod distribute;
 #[allow(
     clippy::unwrap_used,

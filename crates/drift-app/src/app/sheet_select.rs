@@ -20,6 +20,12 @@ type Views = Option<(SheetId, BTreeSet<usize>)>;
 /// What the Inspector shows of a sheet's pick: the kind, the view, the annotation, the views.
 type PickKey = (SheetPick, usize, Option<SheetAnnotationId>, Views);
 
+/// What the system clipboard gets for sheet copies with no words of their own (it gives no
+/// Paste for an empty one). They mean something only on a sheet: the model's Paste leaves
+/// them be.
+pub(crate) const COPIED_DIMENSION: &str = "Drift sheet dimension";
+pub(crate) const COPIED_VIEW: &str = "Drift sheet view";
+
 /// Annotations picked besides the one thing the Inspector shows, with what that was when
 /// they were picked: once it is something else they no longer count.
 #[derive(Clone, Debug, PartialEq)]
@@ -342,13 +348,12 @@ impl DriftApp {
                 },
             )
             .collect();
-        // (Never empty: the system gives no Paste for an empty clipboard.)
         let text = if !words.is_empty() {
             words.join("\n")
         } else if copies.annotations() > 0 {
-            "Drift sheet dimension".to_owned()
+            COPIED_DIMENSION.to_owned()
         } else {
-            "Drift sheet view".to_owned()
+            COPIED_VIEW.to_owned()
         };
         ctx.copy_text(text.clone());
         let what = counted(copies.views(), copies.annotations());
@@ -430,10 +435,11 @@ impl DriftApp {
         };
         let now = ctx.input(|i| i.time);
         if fitted.items.is_empty() && fitted.views.is_empty() {
-            let text = if copies.annotations() > 0 {
-                "Not pasted: this sheet doesn't show what these dimensions measure"
-            } else {
-                "Not pasted: the copied view is no longer in the drawing"
+            // (No view was fitted: any that was copied has gone, and its dimensions with it.)
+            let text = match copies.views() {
+                0 => "Not pasted: this sheet doesn't show what these dimensions measure",
+                1 => "Not pasted: the copied view is no longer in the drawing",
+                _ => "Not pasted: the copied views are no longer in the drawing",
             };
             self.set_status(text.into(), true, now);
             return;
@@ -511,7 +517,10 @@ impl DriftApp {
                 } else {
                     format!("{} placed", counted(made.views.len(), n))
                 };
-                if left > 0 {
+                if left > 0 && gone > 0 {
+                    // (Most likely those on the views that went.)
+                    text.push_str(&format!(" · {left} left out"));
+                } else if left > 0 {
                     text.push_str(&format!(
                         " · {left} left out (this sheet doesn't show what they measure)"
                     ));

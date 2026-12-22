@@ -311,10 +311,11 @@ several, or drag a box), then Ctrl+C or Ctrl+X. Ctrl+V holds the copies on the p
 until a click puts them down, on this sheet or another one; Ctrl+Shift+V puts them at the
 same spot on the paper they were copied from, which keeps a view in the same place from
 sheet to sheet. Shift+D does both at once: the copies are on the pointer, and Esc lets
-them go. A copied view is the same view placed again (**Duplicate** on its right-click
-menu makes a new view with its own geometry). The dimensions placed on it, and the notes
-that point only into it, come with it, tied to the copy. Views stay inside the sheet's
-border. Copies stay in the drawing they were made in.
+them go. A copied view is the same view placed again (**Duplicate with contents** on its
+right-click menu makes a new view with its own geometry). The dimensions placed on it, and
+the notes that point only into it, come with it, tied to the copy. Views stay inside the
+sheet's border. Copies stay on sheets, in the drawing they were made in: pasting one into
+the model does nothing.
 
 When what one is tied to goes, it goes the way the model's own do, in the same undo step:
 

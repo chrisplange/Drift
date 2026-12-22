@@ -13,6 +13,7 @@ pub(crate) mod crosshair;
 pub(crate) mod detail_ui;
 pub(crate) mod dialogs;
 pub(crate) mod dim_align;
+pub(crate) mod distribute_ui;
 pub(crate) mod dock_ui;
 pub(crate) mod document;
 mod drafting_ui;

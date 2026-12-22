@@ -383,6 +383,8 @@ struct Drawing {
     /// What the Inspector shows for the picks that depends only on them and the drawing's
     /// make-up, kept while neither changes.
     pick_memo: app::panels::PickMemo,
+    /// Whether the picks can be distributed, and the Distribute window.
+    distribute: app::distribute_ui::DistributeUi,
     /// A layer row being dragged to a new place in the order.
     layer_drag: Option<drift_core::LayerId>,
     /// The layer whose name is being edited.

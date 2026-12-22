@@ -323,6 +323,8 @@ impl DriftApp {
             Command::ClearDimensions => self.clear_selection_constraints(true, now),
             Command::AlignDimensions => self.align_picked_dimensions(false, now),
             Command::SpaceDimensions => self.align_picked_dimensions(true, now),
+            Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
+            Command::DistributeGap => self.open_distribute(),
             Command::HideAnnotations => {
                 let refs = self.picked_annotations();
                 self.set_annotations_shown(&refs, Some(false), None, now);

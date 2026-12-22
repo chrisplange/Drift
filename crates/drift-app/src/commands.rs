@@ -26,6 +26,7 @@ use eframe::egui::Key;
 use crate::DriftApp;
 use crate::dock::Panel;
 use crate::icons::Glyph;
+use drift_edit::distribute::Axis;
 use drift_edit::editor::{PickFilter, PickKind};
 use drift_edit::stack::Arrange;
 use drift_edit::tools::ToolKind;
@@ -77,6 +78,10 @@ pub(crate) enum Command {
     AnnotationsOffSheets,
     AlignDimensions,
     SpaceDimensions,
+    /// The picked objects spaced evenly, once: which way, by their centers or their gaps.
+    Distribute(Axis, Even),
+    /// The window that spaces them by a typed gap.
+    DistributeGap,
     ClearRelations,
     ClearDimensions,
     PickFilter(PickFilter),
@@ -156,6 +161,13 @@ pub(crate) enum Command {
     ShowLogs,
     Benchmark,
     Theme(crate::theme::Look),
+}
+
+/// What Distribute makes even.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Even {
+    Centers,
+    Gaps,
 }
 
 /// On/off view settings.
@@ -364,6 +376,8 @@ pub(crate) enum When {
     DimensionsOnSelection,
     AlignableDimensions,
     SpaceableDimensions,
+    /// Three or more objects picked.
+    Distributable,
     PickedAnnotations,
     /// Walls picked.
     Walls,
@@ -428,6 +442,7 @@ impl When {
             When::DimensionsOnSelection => !ed.selection_constraints().1.is_empty(),
             When::AlignableDimensions => app.can_align_dimensions().0,
             When::SpaceableDimensions => app.can_align_dimensions().1,
+            When::Distributable => app.can_distribute(),
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
@@ -482,6 +497,7 @@ impl When {
             When::DimensionsOnSelection => "The selection has no dimensions",
             When::AlignableDimensions => "Pick two or more parallel dimensions",
             When::SpaceableDimensions => "Pick three or more stacked parallel dimensions",
+            When::Distributable => "Pick three or more objects on the model",
             When::PickedAnnotations => "Pick some dimensions or notes",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
@@ -1287,6 +1303,71 @@ fn table() -> Vec<Spec> {
         .global()
         .when(When::Grouped)
         .aliases(&["UNGROUP"]),
+        Spec::new(
+            "edit.distribute_centers_horizontal",
+            C::Edit,
+            K::Distribute(Axis::Horizontal, Even::Centers),
+            "Distribute centers horizontally",
+            "Space the picked objects between the leftmost and the rightmost, their centers \
+             evenly apart. No relation is added.",
+        )
+        .menu("Horizontal centers")
+        .guard(Guard::Idle)
+        .when(When::Distributable)
+        .aliases(&["DISTRIBUTE"])
+        .words("space evenly spread align"),
+        Spec::new(
+            "edit.distribute_centers_vertical",
+            C::Edit,
+            K::Distribute(Axis::Vertical, Even::Centers),
+            "Distribute centers vertically",
+            "Space the picked objects between the topmost and the bottommost, their centers \
+             evenly apart. No relation is added.",
+        )
+        .menu("Vertical centers")
+        .guard(Guard::Idle)
+        .when(When::Distributable)
+        .aliases(&["DISTRIBUTE"])
+        .words("space evenly spread align"),
+        Spec::new(
+            "edit.distribute_gaps_horizontal",
+            C::Edit,
+            K::Distribute(Axis::Horizontal, Even::Gaps),
+            "Distribute gaps horizontally",
+            "Space the picked objects between the leftmost and the rightmost, with equal gaps \
+             between them. No relation is added.",
+        )
+        .menu("Horizontal gaps")
+        .guard(Guard::Idle)
+        .when(When::Distributable)
+        .aliases(&["DISTRIBUTE"])
+        .words("space evenly spread spacing equal"),
+        Spec::new(
+            "edit.distribute_gaps_vertical",
+            C::Edit,
+            K::Distribute(Axis::Vertical, Even::Gaps),
+            "Distribute gaps vertically",
+            "Space the picked objects between the topmost and the bottommost, with equal gaps \
+             between them. No relation is added.",
+        )
+        .menu("Vertical gaps")
+        .guard(Guard::Idle)
+        .when(When::Distributable)
+        .aliases(&["DISTRIBUTE"])
+        .words("space evenly spread spacing equal"),
+        Spec::new(
+            "edit.distribute_gap",
+            C::Edit,
+            K::DistributeGap,
+            "Distribute by a set gap…",
+            "Space the picked objects by a gap you type: the leftmost or the topmost stays. No \
+             relation is added.",
+        )
+        .menu("Set gap…")
+        .guard(Guard::Idle)
+        .when(When::Distributable)
+        .aliases(&["DISTRIBUTE"])
+        .words("space spacing typed distance"),
         Spec::new(
             "edit.edit_fill",
             C::Edit,

@@ -19,6 +19,7 @@ const WINDOWS: [&str; 16] = [
     "pdf_placement",
     "import_report",
     "sketch_check",
+    "distribute",
     "Drawing settings",
     "Sheet setup",
     "Preferences",
@@ -103,6 +104,7 @@ impl DriftApp {
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
+            "distribute" => self.drawing.distribute.is_open(),
             "Drawing settings" => self.show_drawing_settings,
             "Sheet setup" => self.show_sheet_setup,
             "Preferences" => self.show_settings,
@@ -125,6 +127,7 @@ impl DriftApp {
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
+            "distribute" => self.drawing.distribute.close(),
             "Drawing settings" => self.show_drawing_settings = false,
             "Sheet setup" => self.show_sheet_setup = false,
             "Preferences" => self.show_settings = false,
@@ -237,6 +240,7 @@ impl DriftApp {
         self.png_window(ctx);
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);
+        self.distribute_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         self.picker_notice(ctx);

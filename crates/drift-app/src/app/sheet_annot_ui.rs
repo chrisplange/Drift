@@ -2,19 +2,23 @@
 //! working there, and picking, dragging, editing and deleting what they made.
 
 use drift_core::{
-    ArrowStyle, DVec2, LeaderEnd, NoteFrame, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId,
-    SheetId, TextAlign,
+    DVec2, LeaderEnd, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
 };
 use drift_edit::sheet_annotations::{OnSheet, SheetPort, ToSheet, moved};
 use eframe::egui::{self, PointerButton};
 
 use crate::annotations::{AnnotationColors, AnnotationState, DimOwn};
+use crate::app::drafting_ui::{StyleRows, style_rows, tolerance_rows};
 use crate::app::note_ui::NoteTarget;
 use crate::app::sheet_editor::SheetPick;
+use crate::app::sheet_inspector::{leader_end_menu, sheet_note_rows};
 use crate::app::sheet_select::{AnnoMove, label_now};
 use crate::overlay::ScreenMap;
 use crate::sheet_notes::{self, SheetLayout};
 use crate::*;
+
+/// The width of a leader's own end menu in its row of the Inspector.
+const LEADER_END_WIDTH: f32 = 84.0;
 
 /// A sheet annotation being dragged: a note's text, or a dimension's label.
 #[derive(Clone, Debug)]
@@ -1089,7 +1093,8 @@ impl DriftApp {
         ctx.memory_mut(|m| m.request_focus(field));
     }
 
-    /// The Inspector for the picked sheet annotation: its text, how it is set, and Delete.
+    /// The Inspector for the picked sheet annotation: its text, how it is set, the drafting
+    /// style it sets itself, and Delete.
     pub(crate) fn sheet_annotation_inspector(&mut self, ui: &mut egui::Ui, label: &str) {
         let Some((sheet, id)) = self.picked_sheet_annotation() else {
             return;
@@ -1121,12 +1126,15 @@ impl DriftApp {
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let mut aim: Option<Option<usize>> = None;
         let mut remove = None;
+        // What the Drafting style rows asked for.
+        let style_change;
         crate::app::panels::title(ui, None, a.type_name(), &format!("On {label}"));
         match &mut a {
             SheetAnnotation::Note {
                 text,
                 leaders,
                 style,
+                look,
                 ..
             } => {
                 // (The caret is each note's own, for Insert field.)
@@ -1167,67 +1175,22 @@ impl DriftApp {
                     Self::insert_field(ui.ctx(), field.id, text, token, typed);
                 }
                 ui.add_space(6.0);
-                egui::Grid::new("sheet-note-style")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Text height");
-                        let mut h = style.height.unwrap_or(draft.text_height);
-                        let unit = self.drawing.editor.doc.units().text_size_unit();
-                        if crate::theme::text_size(ui, 90.0, &mut h, unit, 0.5..=100.0, false)
-                            .on_hover_text("The height of its capitals on the paper")
-                            .changed()
-                        {
-                            style.height = Some(h);
-                        }
-                        ui.end_row();
-                        ui.label("Align");
-                        ui.horizontal(|ui| {
-                            for al in TextAlign::ALL {
-                                ui.selectable_value(&mut style.align, al, theme::us(al.label()));
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Frame");
-                        egui::ComboBox::from_id_salt("sheet-note-frame")
-                            .icon(crate::theme::combo_icon)
-                            .selected_text(style.frame.label())
-                            .show_ui(ui, |ui| {
-                                for f in NoteFrame::ALL {
-                                    ui.selectable_value(&mut style.frame, f, f.label());
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Style");
-                        ui.horizontal(|ui| {
-                            crate::theme::checkbox(ui, &mut style.bold, "Bold");
-                            crate::theme::checkbox(ui, &mut style.italic, "Italic");
-                        });
-                        ui.end_row();
-                        ui.label("Background");
-                        crate::theme::checkbox(ui, &mut style.mask, "Fill background")
-                            .on_hover_text(
-                                "Opaque: paper behind the text, so it reads over lines and hatches",
-                            );
-                        ui.end_row();
-                        if !leaders.is_empty() {
-                            ui.label("Leader end");
-                            let mut end = leaders[0].leader.end;
-                            egui::ComboBox::from_id_salt("sheet-note-end")
-                                .icon(crate::theme::combo_icon)
-                                .selected_text(end.label())
-                                .show_ui(ui, |ui| {
-                                    for e in LeaderEnd::ALL {
-                                        ui.selectable_value(&mut end, e, e.label());
-                                    }
-                                });
+                let unit = self.drawing.editor.doc.units().text_size_unit();
+                if let Some(edit) = sheet_note_rows(ui, &[*style], &draft, unit) {
+                    edit(style);
+                }
+                theme::section(ui, "Leaders");
+                // Every leader's end at once, with more than one to set.
+                if leaders.len() > 1 {
+                    let ends: Vec<LeaderEnd> = leaders.iter().map(|l| l.leader.end).collect();
+                    theme::row(ui, "All leaders", |ui| {
+                        if let Some(end) = leader_end_menu(ui, "sheet-note-end", None, &ends) {
                             for l in leaders.iter_mut() {
                                 l.leader.end = end;
                             }
-                            ui.end_row();
                         }
                     });
-                theme::section(ui, "Leaders");
+                }
                 for (k, goes) in goes.iter().enumerate() {
                     let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
                     let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -1242,6 +1205,17 @@ impl DriftApp {
                             .clicked()
                         {
                             aim = Some(Some(k));
+                        }
+                        // Its own end.
+                        if let Some(l) = leaders.get_mut(k)
+                            && let Some(end) = leader_end_menu(
+                                ui,
+                                ("sheet-leader-end", k),
+                                Some(LEADER_END_WIDTH),
+                                &[l.leader.end],
+                            )
+                        {
+                            l.leader.end = end;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let name = format!("{}  {goes}", k + 1);
@@ -1272,9 +1246,28 @@ impl DriftApp {
                     .small()
                     .weak(),
                 );
+                style_change = style_rows(
+                    ui,
+                    &StyleRows {
+                        drawing: draft,
+                        own: &[*look],
+                        text_height: false,
+                        arrows: false,
+                        numbers: false,
+                        extension: false,
+                        unit,
+                    },
+                );
+                if let Some(edit) = &style_change.edit {
+                    edit(look);
+                }
             }
             SheetAnnotation::Dimension {
-                note, look, spot, ..
+                measure,
+                note,
+                look,
+                spot,
+                ..
             } => {
                 // Its label dragged off its line (#780).
                 if let Some(s) = spot {
@@ -1321,37 +1314,25 @@ impl DriftApp {
                             .changed();
                             ui.end_row();
                         }
-                        ui.label("Text height");
-                        let mut h = look.text_height.unwrap_or(draft.text_height);
-                        let unit = self.drawing.editor.doc.units().text_size_unit();
-                        if crate::theme::text_size(ui, 90.0, &mut h, unit, 0.5..=100.0, false)
-                            .changed()
-                        {
-                            look.text_height = Some(h);
-                        }
-                        ui.end_row();
-                        ui.label("Arrows");
-                        let mut arrow = look.arrow.unwrap_or(draft.arrow);
-                        egui::ComboBox::from_id_salt("sheet-dim-arrow")
-                            .icon(crate::theme::combo_icon)
-                            .selected_text(arrow.label())
-                            .show_ui(ui, |ui| {
-                                for s in ArrowStyle::ALL {
-                                    ui.selectable_value(&mut arrow, s, s.label());
-                                }
-                            });
-                        if arrow != look.arrow.unwrap_or(draft.arrow) {
-                            look.arrow = Some(arrow);
-                        }
-                        ui.end_row();
                     });
-                if !look.is_empty()
-                    && ui
-                        .button("Follow the drawing's style")
-                        .on_hover_text("Drop this dimension's own text height and arrows")
-                        .clicked()
-                {
-                    *look = Default::default();
+                let units = self.drawing.editor.doc.units();
+                let angle = matches!(measure, drift_core::Constraint::Angle { .. });
+                // (Its sizes and fit are typed as its text is: one undo step for a run.)
+                typing |= tolerance_rows(ui, &mut note.tolerance, false, angle, units).typed;
+                style_change = style_rows(
+                    ui,
+                    &StyleRows {
+                        drawing: draft,
+                        own: &[*look],
+                        text_height: true,
+                        arrows: true,
+                        numbers: true,
+                        extension: true,
+                        unit: units.text_size_unit(),
+                    },
+                );
+                if let Some(edit) = &style_change.edit {
+                    edit(look);
                 }
             }
         }
@@ -1370,6 +1351,9 @@ impl DriftApp {
         if let Some(leader) = aim {
             let now = ui.input(|i| i.time);
             self.aim_sheet_leader(sheet, id, leader, now);
+        }
+        if style_change.open_settings {
+            self.open_drawing_settings(ui.ctx());
         }
         ui.add_space(10.0);
     }

@@ -761,10 +761,12 @@ use drift_core::{Constraint, PropertyRef, Shape};
 
 use crate::temp_dims::{TempDim, TempMove, TempSubject};
 
-/// The temporary dimensions showing, as (value, the dimension).
+/// The temporary dimensions showing, as (value, the dimension), but for the piece of wall
+/// beside a door that was clicked (`temp_dims/pieces_tests.rs` has those).
 fn temps(ed: &Editor) -> Vec<(f64, TempDim)> {
     let value = |t: &TempDim| t.measured(ed).unwrap().value().unwrap();
-    ed.temp_dims().iter().map(|t| (value(t), *t)).collect()
+    let all = ed.temp_dims().into_iter().filter(|t| t.face.is_none());
+    all.map(|t| (value(&t), t)).collect()
 }
 
 fn temp_values(ed: &Editor) -> Vec<f64> {
@@ -798,11 +800,14 @@ fn face_and_poche_clicks_show_their_segments_temporary_dimensions() {
         let (mut ed, l, n) = l_t_and_neighbour();
         click(&mut ed, at, PLAIN);
         let second = ed.wall_curves(l)[1];
+        // (And the piece of it clicked, as it has a door.)
+        let piece = ed.picked_piece();
+        assert!(piece.is_some_and(|p| (p.wall, p.key.seg) == (l, 1)), "{at}");
         let subject = TempSubject {
             curve: second,
             seg: Some((l, 1)),
             opening: None,
-            piece: None,
+            piece,
         };
         assert_eq!(ed.temp_dims_subject(), Some(subject), "{at}");
         // Its length inside the corner, the clear distance to the neighbour (the T isn't
@@ -919,7 +924,8 @@ fn length_and_thickness_labels_keep_clear_of_the_faces() {
     click(&mut ed, FACE, PLAIN);
     let spot = |value| crate::temp_dims::label_spot(&ed, &temp(&ed, value), 10.0).unwrap();
     let (length, thickness) = (spot(2950.0), spot(T));
-    assert!((length.x - 3940.0).abs() < 1e-6, "{length}");
+    // (Two rows off, past the pieces beside its door.)
+    assert!((length.x - 3930.0).abs() < 1e-6, "{length}");
     assert!((thickness.x - 4060.0).abs() < 1e-6, "{thickness}");
 }
 

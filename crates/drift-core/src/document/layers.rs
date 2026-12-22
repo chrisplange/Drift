@@ -130,6 +130,42 @@ impl Document {
                 x.layer = LayerId::DEFAULT;
             }
         }
+        let walls: Vec<WallId> = self
+            .walls
+            .iter()
+            .filter(|(_, w)| w.layer == id)
+            .map(|(wid, _)| *wid)
+            .collect();
+        for w in walls {
+            self.touch_key(Key::Wall(w));
+            if let Some(x) = self.walls.get_mut(&w) {
+                x.layer = LayerId::DEFAULT;
+            }
+        }
+        let openings: Vec<OpeningId> = self
+            .openings
+            .iter()
+            .filter(|(_, o)| o.layer == Some(id))
+            .map(|(oid, _)| *oid)
+            .collect();
+        for o in openings {
+            self.touch_key(Key::Opening(o));
+            if let Some(x) = self.openings.get_mut(&o) {
+                x.layer = Some(LayerId::DEFAULT);
+            }
+        }
+        let underlays: Vec<UnderlayId> = self
+            .underlays
+            .iter()
+            .filter(|(_, u)| u.layer == Some(id))
+            .map(|(uid, _)| *uid)
+            .collect();
+        for u in underlays {
+            self.touch_key(Key::Underlay(u));
+            if let Some(x) = self.underlays.get_mut(&u) {
+                x.layer = Some(LayerId::DEFAULT);
+            }
+        }
         let views: Vec<ViewId> = self
             .views
             .iter()

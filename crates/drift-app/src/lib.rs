@@ -374,6 +374,8 @@ struct Drawing {
     /// What the Inspector shows for the picks that depends only on them and the drawing's
     /// make-up, kept while neither changes.
     pick_memo: app::panels::PickMemo,
+    /// Whether what is picked can be combined, as last found.
+    combine_memo: app::combine_ui::CombineMemo,
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
     /// A layer row being dragged to a new place in the order.
@@ -557,6 +559,15 @@ struct CanvasView {
     focus_sheet_note: bool,
     /// The sheet annotation whose text is being typed: its typing merges into one undo step.
     sheet_note_typing: Option<drift_core::SheetAnnotationId>,
+    /// Where the caret and the other end of the selection were last in a sheet note's text,
+    /// in characters: in the Inspector's box for it while that had the keyboard, or on the
+    /// sheet when typing it in place ended (with the spaces then trimmed off the note's
+    /// end). Where Insert field writes.
+    sheet_note_caret: Option<(drift_core::SheetAnnotationId, (usize, usize), String)>,
+    /// The sheet note left off the page the sheet editor paints, drawn over it as it is
+    /// written instead: the one being typed in place, while its `{fields}` would read
+    /// otherwise filled.
+    sheet_note_written: Option<drift_core::SheetAnnotationId>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -640,6 +651,8 @@ impl Default for CanvasView {
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,
+            sheet_note_caret: None,
+            sheet_note_written: None,
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,

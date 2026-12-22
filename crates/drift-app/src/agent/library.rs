@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+use drift_core::blocks::AS_DRAWN;
+use drift_core::{Bounds, Document};
 use drift_edit::library::{self, Category, Entry};
 use serde_json::{Value, json};
 
@@ -49,8 +51,27 @@ fn suits(e: &Entry, metric: bool) -> bool {
     e.metric.is_none_or(|m| m == metric)
 }
 
-/// The entry `name` asks for, in a metric drawing or not. The one that says least besides
-/// what was asked; where a family's sizes fit equally well, its first.
+/// Whether `has` has every word of `asked`, a number as often as it is asked for (200 × 200
+/// isn't 90 × 200).
+fn has_all(asked: &[String], has: &[String]) -> bool {
+    let times = |n: &String, of: &[String]| of.iter().filter(|w| *w == n).count();
+    asked.iter().all(|a| {
+        if a.starts_with(|c: char| c.is_ascii_digit()) {
+            times(a, has) >= times(a, asked)
+        } else {
+            has.iter().any(|h| is_word(a, h))
+        }
+    })
+}
+
+/// What a name is of, without what comes with it: a desk with a chair is a desk.
+fn head(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    words(text.split(" with ").next().unwrap_or(&text))
+}
+
+/// The entry `name` asks for, in a metric drawing or not: of the family it names, the first
+/// that has what else it says. A name that fits several families is refused.
 pub(super) fn find(name: &str, metric: bool) -> Result<&'static Entry, String> {
     if let Some(e) = library::all()
         .iter()
@@ -59,43 +80,60 @@ pub(super) fn find(name: &str, metric: bool) -> Result<&'static Entry, String> {
         return Ok(e);
     }
     let asked = words(name);
-    let score = |e: &Entry| -> Option<usize> {
-        let has = words(&e.name);
-        let all = asked.iter().all(|a| has.iter().any(|h| is_word(a, h)));
-        // (Whole words before the starts of others.)
-        let whole = asked.iter().filter(|a| has.contains(a)).count();
-        (all && !asked.is_empty()).then(|| 2 * has.len() + asked.len() - whole)
-    };
-    let found: Vec<(usize, &'static Entry)> = library::all()
+    let mut found: Vec<&'static Entry> = library::all()
         .iter()
-        .filter_map(|e| Some((score(e)?, e)))
+        .filter(|e| !asked.is_empty() && has_all(&asked, &words(&e.name)))
         .collect();
-    if found.iter().all(|(_, e)| !placed(e.category)) && !found.is_empty() {
+    if !found.is_empty() && found.iter().all(|e| !placed(e.category)) {
         return Err(format!(
             "`{name}` is a door or a window: those go in walls, with `door` and `window` (or \
              `add_openings`)"
         ));
     }
-    let mut found: Vec<_> = found
-        .into_iter()
-        .filter(|(_, e)| placed(e.category))
-        .collect();
-    if found.iter().any(|(_, e)| suits(e, metric)) {
-        found.retain(|(_, e)| suits(e, metric));
+    found.retain(|e| placed(e.category));
+    if found.iter().any(|e| suits(e, metric)) {
+        found.retain(|e| suits(e, metric));
     }
-    let Some(best) = found.iter().map(|(s, _)| *s).min() else {
+    if found.is_empty() {
         return Err(not_found(name, &asked, metric));
-    };
-    let best: Vec<&'static Entry> = found
+    }
+    // The families it names outright ("Desk" is no Chair – Desk), and those that are a kind
+    // of what it says ("Table" may be a Dining Table, never a Table Lamp).
+    let of = head(name);
+    let said = |w: &String| of.iter().any(|a| is_word(a, w));
+    let named: Vec<&'static Entry> = found
         .iter()
-        .filter(|(s, _)| *s == best)
-        .map(|(_, e)| *e)
+        .copied()
+        .filter(|e| head(e.family).iter().all(said))
         .collect();
-    let families: BTreeSet<&str> = best.iter().map(|e| e.family).collect();
+    if !named.is_empty() {
+        let kind = |e: &&'static Entry| head(e.family).last().is_some_and(said);
+        let others: Vec<_> = found
+            .iter()
+            .copied()
+            .filter(|e| !named.iter().any(|n| n.family == e.family))
+            .filter(kind)
+            .collect();
+        if others.is_empty() {
+            // ("Desk chair" names two: the one that says least besides.)
+            let least = named.iter().map(|e| words(&e.name).len()).min();
+            let best: BTreeSet<&str> = named
+                .iter()
+                .filter(|e| Some(words(&e.name).len()) == least)
+                .map(|e| e.family)
+                .collect();
+            found = named;
+            found.retain(|e| best.contains(e.family));
+        } else {
+            found = named;
+            found.extend(others);
+        }
+    }
+    let families: BTreeSet<&str> = found.iter().map(|e| e.family).collect();
     if families.len() > 1 {
         let names: Vec<String> = families
             .iter()
-            .filter_map(|f| best.iter().find(|e| e.family == *f))
+            .filter_map(|f| found.iter().find(|e| e.family == *f))
             .map(|e| format!("\"{}\"", plain_name(e)))
             .collect();
         return Err(format!(
@@ -103,7 +141,44 @@ pub(super) fn find(name: &str, metric: bool) -> Result<&'static Entry, String> {
             names.join(", ")
         ));
     }
-    Ok(best[0])
+    // (Whole words before the starts of others.)
+    let starts = |e: &Entry| {
+        let has = words(&e.name);
+        asked.iter().filter(|a| !has.contains(a)).count()
+    };
+    found
+        .into_iter()
+        .min_by_key(|e| starts(e))
+        .ok_or_else(|| not_found(name, &asked, metric))
+}
+
+/// Refuse a piece whose block's name the drawing already has for a block of its own (or for
+/// the library's, since changed): placing it would place that one.
+pub(super) fn is_the_librarys(doc: &Document, e: &Entry) -> Result<(), String> {
+    let Some(id) = doc.block_named(&e.block.name) else {
+        return Ok(());
+    };
+    let Some(b) = doc.block(id) else {
+        return Ok(());
+    };
+    let set = match e.block.sets.get(&e.set) {
+        Some(ty) => b.type_named(&ty.name),
+        None => Some(AS_DRAWN),
+    };
+    let same = |a: Bounds, b: Bounds| {
+        (a.min - b.min).abs().max_element() < 0.1 && (a.max - b.max).abs().max_element() < 0.1
+    };
+    if b.name == e.block.name
+        && set.is_some_and(|set| same(b.bounds_of(set), e.block.bounds_of(e.set)))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "the drawing has a block of its own called {}, which isn't the library's {}: place it \
+         as {id}, or rename it to place the library's",
+        b.name,
+        plain_name(e)
+    ))
 }
 
 fn not_found(name: &str, asked: &[String], metric: bool) -> String {

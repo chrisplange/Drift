@@ -254,7 +254,14 @@ fn place(s: &mut Session, a: &Value) -> Res {
     let doc = &s.editor.doc;
     // A block of the drawing, or a piece of the built-in library.
     let entry = match args::opt_str(a, "library")? {
-        Some(name) => Some(super::library::find(name, doc.units().length.is_metric())?),
+        Some(_) if a.get("block").is_some() => {
+            return Err("give `block` or `library`, not both".into());
+        }
+        Some(name) => {
+            let e = super::library::find(name, doc.units().length.is_metric())?;
+            super::library::is_the_librarys(doc, e)?;
+            Some(e)
+        }
         None => None,
     };
     let block = match &entry {

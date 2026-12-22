@@ -2062,12 +2062,43 @@ fn library_names_find_what_they_say() {
         ("washer", false, "Washer – 27"),
         ("Tub 60 x 30", true, "Tub – 60 × 30"),
         ("Chair dining", true, "Chair – Dining"),
+        // The family it names, not another piece with the word in its name.
+        ("Desk", true, "Desk – 120 × 60 cm"),
+        ("desks", false, "Desk – 48 × 24"),
+        (
+            "desk with chair",
+            true,
+            "Desk – With Task Chair 120 × 60 cm",
+        ),
+        ("desk chair", true, "Chair – Desk"),
+        ("Dining table", true, "Dining Table – 2 Seats 24 × 30"),
+        ("Side table", true, "Table – Side 50 × 50 cm"),
+        ("Table lamp", true, "Table Lamp – 300 mm"),
+        ("Tub", false, "Tub – 60 × 30"),
+        ("Washer", false, "Washer – 27"),
+        // A family's first, however long its name.
+        ("Water heater", false, "Water Heater – 40 gal"),
+        ("Furnace", false, "Furnace – 17-1/2"),
+        ("Bed 200 x 200", true, "Bed – 200 × 200 cm"),
     ] {
         let e = find(asked, metric).unwrap_or_else(|e| panic!("{asked}: {e}"));
         assert_eq!(plain_name(e), want, "{asked}");
     }
     let e = find("sink", false).unwrap_err();
     assert!(e.contains("Sink Base") && e.contains("Utility Sink"), "{e}");
+    for (asked, some) in [
+        ("Table", ["Dining Table", "Table – Coffee"]),
+        ("tables", ["Dining Table", "Table – Coffee"]),
+        ("dining", ["Dining Table", "Chair – Dining"]),
+        ("cabinet 24", ["Base Cabinet – 24", "Wall Cabinet – 24"]),
+    ] {
+        let e = find(asked, true).unwrap_err();
+        assert!(
+            e.contains("could be several things") && some.iter().all(|s| e.contains(s)),
+            "{asked}: {e}"
+        );
+        assert!(!e.contains("Lamp"), "{asked}: {e}");
+    }
     let e = find("Sink base 99", false).unwrap_err();
     assert!(
         e.contains("no `Sink base 99`") && e.contains("Sink Base – 30"),
@@ -2267,10 +2298,6 @@ fn placing_says_what_it_cannot_do_and_changes_nothing() {
         ("place a \"Sofa\" right of den", "den"),
         ("place a \"Sofa\" near den", "`against` a wall"),
         ("place a \"sink\" in den", "could be several things"),
-        (
-            "place a \"Dresser 80\" against den.north offset 100 from den.nw with Width = 900",
-            "values of its own",
-        ),
     ] {
         let mut s = Session::new();
         let e = run_err(&mut s, &format!("{room}{line}"));
@@ -2301,6 +2328,200 @@ fn placing_says_what_it_cannot_do_and_changes_nothing() {
         close(c.center().x, 2000.0) && close(c.center().y, 2000.0),
         "{c:?}"
     );
+}
+
+/// A block of the drawing's own that has a library piece's name isn't placed for it, and a
+/// library block whose base point or size was changed isn't taken for the library's.
+#[test]
+fn a_block_of_the_drawings_own_is_not_the_librarys() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "room den 6 m x 5 m at 0,0 walls 200 fixed\nrect box 600 x 300 at 9 m,0\n\
+         block desk of box",
+    );
+    let before = s.editor.doc.instances().count();
+    let own = s.editor.doc.block_named("desk").unwrap();
+    for tool in [false, true] {
+        let e = if tool {
+            let args = json!({ "op": "place", "library": "Desk 140", "at": [0, 0] });
+            s.call("blocks", &args).json["error"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            let e = run_err(
+                &mut s,
+                "room r 3 m x 3 m at 20 m,0 walls 200\nplace a \"Desk 140\" against r.north",
+            );
+            e["error"].as_str().unwrap().to_owned()
+        };
+        assert!(
+            e.contains("block of its own called desk") && e.contains(&own.to_string()),
+            "{e}"
+        );
+        assert_eq!(s.editor.doc.instances().count(), before);
+    }
+    // As it says, that one is placed by its id.
+    run(&mut s, &format!("place a {own} at 3 m,3 m"));
+
+    // The library's own block is used again, until it is changed.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "place a \"Toilet\" at 0,0\nplace b \"Toilet\" at 2 m,0",
+    );
+    assert_eq!(s.editor.doc.blocks().count(), 1);
+    let (id, mut block) = s
+        .editor
+        .doc
+        .blocks()
+        .next()
+        .map(|(id, b)| (id, b.clone()))
+        .unwrap();
+    for item in &mut block.items {
+        item.shape = drift_core::Placement {
+            at: drift_core::DVec2::new(0.0, 381.0),
+            ..drift_core::Placement::IDENTITY
+        }
+        .shape(&item.shape);
+    }
+    s.editor.doc.begin();
+    s.editor.doc.set_block(id, block);
+    s.editor.doc.commit("Move the base point");
+    let e = run_err(&mut s, "place c \"Toilet\" at 4 m,0");
+    assert!(
+        e["error"].as_str().unwrap().contains("block of its own"),
+        "{e}"
+    );
+}
+
+/// A piece with values of its own stands by the size they give it.
+#[test]
+fn a_piece_with_values_stands_by_its_real_size() {
+    let room = "room den 6 m x 5 m at 0,0 walls 200 fixed\n";
+    for base in ["", " base t.nw"] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "let W = 600 mm\nlet D = 400 mm\n{room}rect t W x D at 9 m,0\nblock tb of t{base}\n\
+                 place a tb against den.north with D = 1200\n\
+                 place b tb right of a gap 50 with W = 900\n\
+                 place c tb against den.west offset 300 from den.sw with W = 1 m, D = 700\n\
+                 place d tb in den with W = 1400"
+            ),
+        );
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| extent(&s, &v, n));
+        assert!(
+            close(a.max.y, 5000.0) && close(a.min.y, 3800.0) && close(a.center().x, 3000.0),
+            "{base}: {a:?}"
+        );
+        assert!(
+            close(b.min.x, a.max.x + 50.0) && close(b.size().x, 900.0) && close(b.max.y, 5000.0),
+            "{base}: {b:?}"
+        );
+        assert!(
+            close(c.min.x, 0.0)
+                && close(c.max.x, 700.0)
+                && close(c.min.y, 300.0)
+                && close(c.max.y, 1300.0),
+            "{base}: {c:?}"
+        );
+        assert!(
+            close(d.center().x, 3000.0) && close(d.center().y, 2500.0) && close(d.size().x, 1400.0),
+            "{base}: {d:?}"
+        );
+    }
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        &format!("{room}place b \"Coffee table\" against den.west with Depth = 1200"),
+    );
+    assert_eq!(warnings(&v), Vec::<String>::new());
+    assert!(close(extent(&s, &v, "b").min.x, 0.0));
+}
+
+/// A piece of a side is that piece, and a distance from a wall or a jamb goes the way it
+/// looks, wherever along the wall that is.
+#[test]
+fn a_piece_stands_by_the_part_of_the_wall_named() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room den 6 m x 5 m at 0,0 walls 200 fixed\ndoor d 900 in den.south offset 2 m from den.sw\n\
+         place a \"Nightstand\" against den.south[1]\nplace b \"Stool\" against den.south[2]\n\
+         place c \"Stool\" against den.south offset 100 from d.start\n\
+         place e \"Stool\" against den.south offset 100 from d.end",
+    );
+    let o = opening(&s, &v, "d");
+    let [a, b, c, e] = ["a", "b", "c", "e"].map(|n| extent(&s, &v, n));
+    let (w0, w1) = (2.0 * a.center().x, 2.0 * b.center().x - 6000.0);
+    assert!(w1 - w0 >= 900.0 && w1 - w0 <= 1000.0, "{w0} {w1} {o:?}");
+    let gap = |x: drift_core::Bounds| (w0 - x.max.x, x.min.x - w1);
+    assert!(
+        (close(gap(c).0, 100.0) && close(gap(e).1, 100.0))
+            || (close(gap(c).1, 100.0) && close(gap(e).0, 100.0)),
+        "{c:?} {e:?}"
+    );
+
+    // A wall that meets this one part way along, on either side of its middle.
+    for x in [2500, 3000, 3500] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "wall w from 0,0 to 6 m,0 thick 200\nwall v from {x},0 to {x},3 m thick 100\n\
+                 place a \"Toilet\" against w.left offset 100 from v.left\n\
+                 place b \"Toilet\" against w.left offset 100 from v.right"
+            ),
+        );
+        assert_eq!(warnings(&v), Vec::<String>::new(), "{x}");
+        let (a, b, x) = (extent(&s, &v, "a"), extent(&s, &v, "b"), f64::from(x));
+        assert!(
+            close(a.max.x, x - 150.0) && close(b.min.x, x + 150.0),
+            "{x}: {a:?} {b:?}"
+        );
+    }
+    // At the end of a wall there is only one way to go, whichever way its face looks.
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "room den 6 m x 5 m at 0,0 walls 200 fixed\n\
+         place a \"Stool\" against den.outer.north offset 100 from den.outer.west",
+    );
+    assert!(close(extent(&s, &v, "a").min.x, -100.0), "{v}");
+}
+
+/// What `explain` gives for copies with values runs as a batch too.
+#[test]
+fn copies_with_values_replay() {
+    let script = "let W = 60 cm\nrect t W x 400 at 0,0\nblock tb of t\nplace a tb at 2 m,0 with W = 900\n\
+                  values a W = 700";
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "run_script",
+        json!({ "script": script, "explain": true }),
+    );
+    let mut twin = Session::new();
+    ok(&mut twin, "batch", json!({ "calls": v["calls"] }));
+    let mut plain = Session::new();
+    run(&mut plain, script);
+    let sizes = |s: &Session| -> Vec<drift_core::DVec2> {
+        let doc = &s.editor.doc;
+        doc.instances()
+            .map(|(_, i)| doc.block(i.block).unwrap().bounds_of(i.set).size())
+            .collect()
+    };
+    assert_eq!(sizes(&twin), sizes(&plain));
+    assert!(sizes(&twin).iter().any(|s| close(s.x, 700.0)));
+    let args = json!({ "op": "place", "block": "tb", "library": "Desk", "at": [0, 0] });
+    let e = plain.call("blocks", &args).json["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(e.contains("not both"), "{e}");
 }
 
 /// The furnished sample plans have nothing in the wrong place, replay call for call, and

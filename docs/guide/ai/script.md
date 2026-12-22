@@ -301,18 +301,19 @@ A name in quotes is a piece of the built-in library ([Blocks](../tutorials/07-bl
 kitchen, bath, furniture, lighting, laundry and utility, each to its real size. Loose names work:
 `"Bed Queen"`, `"queen bed"`. Where a family comes in metric and US sizes, you get the
 drawing's. A name without a size gives the family's first. The result says what each name
-got (`from_library`). If a name could be several things, the error lists them. Doors and windows aren't
+got (`from_library`). If a name could be several things (`"Table"`), the error lists them. If the drawing has a block
+of its own with that piece's name, the error says so: place yours by its id, or rename it. Doors and windows aren't
 among them: use `door` and `window`.
 
 | Written | Puts it |
 |---|---|
 | `against bed.north` | with its back to that side of the room, facing in, in the middle (`centred`) |
-| `against bed.north offset 600 from bed.nw` | with its nearer edge 600 from the corner or line |
+| `against bed.north offset 600 from bed.nw` | with its nearer edge 600 from the corner or line, toward the middle of the wall. From another wall's face it goes to the side that face looks to; from a jamb (`d1.start`), away from the opening |
 | `right of queen`, `left of queen` | beside another piece, backs in line; right and left are as you face the wall. `gap 50` leaves a space |
 | `in kitchen` | in the middle of the room |
 | `at 2 m,3 m` | with its base point there |
 
-`against` also takes the face of a wall (`w1.left`), and works for blocks of your own. Only `at`
+`against` also takes the face of a wall (`w1.left`) or one piece of a side (`bed.south[1]`), and works for blocks of your own. Only `at`
 and `in` take an `angle`.
 
 The result warns about a piece that overlaps another, goes into a wall, or stands in a doorway or a

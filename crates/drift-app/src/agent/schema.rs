@@ -634,6 +634,7 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
                     "scale": { "type": "number", "description": "place: times the block's size (default 1)" },
                     "layer": layer,
                     "values": { "type": "object", "description": "place, set_values: a parametric block's variables and the values this copy is drawn with, like {\"Width\": \"900 mm\", \"Depth\": 450}", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
+                    "plain_lengths_mm": { "type": "number", "description": "place, set_values: what a plain number for a length in `values` is in millimetres (default 1; a script's calls give the drawing's unit)" },
                     "type": { "type": ["string", "null"], "description": "place, set_type, save_file: the name of a type of the block (null: none, the block as drawn)" },
                     "path": { "type": "string", "description": "save_file, insert_file: the file (.drift, .dwg or .dxf)" },
                     "overwrite": { "type": "boolean", "description": "save_file: replace a .dwg or .dxf file that is there without keeping it as .bak" },

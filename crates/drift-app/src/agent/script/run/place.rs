@@ -58,26 +58,22 @@ impl Runner<'_> {
             .map(|e| self.eval(e, VKind::Number))
             .transpose()?;
         let mut angle = look.angle.map(|a| self.eval(a, VKind::Angle)).transpose()?;
+        if let Some(ty) = look.ty {
+            args["type"] = json!(ty);
+        }
+        if !look.values.is_empty() {
+            args["values"] = values_arg(look.values);
+            args["plain_lengths_mm"] = json!(self.unit().mm_per_unit());
+        }
         let at = match spot {
             Spot::At(p) => self.xy(p)?,
             spot => {
-                // Where its own extent matters, that is the block's (or its type's).
-                let extent = self.extent(entry, &args["block"], look.ty)?;
+                let extent = self.extent(&args)?;
                 let k = scale.unwrap_or(1.0);
                 let flip = |x: f64| if look.mirror { -x } else { x };
                 let (a, b) = (flip(extent.min.x) * k, flip(extent.max.x) * k);
                 let (x0, x1) = (a.min(b), a.max(b));
                 let (front, back) = (extent.min.y * k, extent.max.y * k);
-                let sized = matches!(
-                    spot,
-                    Spot::Beside { .. } | Spot::Against(_, Along::Offset(..))
-                );
-                if sized && !look.values.is_empty() {
-                    return Err(format!(
-                        "a piece drawn with values of its own is placed `at` a point or `centred`: \
-                         {name}'s size isn't known until it is there"
-                    ));
-                }
                 match spot {
                     Spot::At(_) => DVec2::ZERO,
                     Spot::In(room) => {
@@ -97,8 +93,17 @@ impl Runner<'_> {
                             Along::Centred => (lo + hi - (x1 - x0)) / 2.0,
                             Along::Offset(by, from) => {
                                 let d = self.len(by)?;
+                                let away = self.looks(from).map_or(0.0, |v| v.dot(right));
                                 let from = self.along_from(from, path, &wall)?.dot(right);
-                                if from <= (lo + hi) / 2.0 {
+                                // To the side it looks to, where there is wall that way.
+                                let to_right = if away > 1e-6 && hi - from > 1.0 {
+                                    true
+                                } else if away < -1e-6 && from - lo > 1.0 {
+                                    false
+                                } else {
+                                    from <= (lo + hi) / 2.0
+                                };
+                                if to_right {
                                     from + d
                                 } else {
                                     from - d - (x1 - x0)
@@ -153,13 +158,6 @@ impl Runner<'_> {
         if let Some(sc) = scale {
             args["scale"] = json!(sc);
         }
-        if let Some(ty) = look.ty {
-            args["type"] = json!(ty);
-        }
-        if !look.values.is_empty() {
-            args["values"] = values_arg(look.values);
-            args["plain_lengths_mm"] = json!(self.unit().mm_per_unit());
-        }
         let v = self.exec("blocks", args)?;
         let copy = v["copy"]["id"]
             .as_str()
@@ -172,30 +170,20 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The extent of what is placed, in its own coordinates.
-    fn extent(
-        &self,
-        entry: Option<&drift_edit::library::Entry>,
-        block: &Value,
-        ty: Option<&str>,
-    ) -> R<Bounds> {
-        let typed = |b: &drift_core::Block, otherwise: u32| -> R<Bounds> {
-            let set = match ty {
-                Some(t) => b
-                    .type_named(t)
-                    .ok_or_else(|| format!("the block {} has no type `{t}`", b.name))?,
-                None => otherwise,
-            };
-            Ok(b.bounds_of(set))
-        };
-        let b = match entry {
-            Some(e) => typed(&e.block, e.set)?,
-            None => {
-                let id = crate::agent::args::block(self.doc(), block)?;
-                let b = self.doc().block(id).ok_or("that block is gone")?;
-                typed(b, drift_core::blocks::AS_DRAWN)?
-            }
-        };
+    /// The extent of what `args` places, in its own coordinates: that of the copy they make
+    /// on a drawing like this one, so with its type and values, and of the block it is.
+    fn extent(&self, args: &Value) -> R<Bounds> {
+        let mut trial = crate::agent::Session::new();
+        trial.editor.doc = self.doc().clone();
+        let mut args = args.clone();
+        args["at"] = json!([0.0, 0.0]);
+        let v = trial.run_call("blocks", &args, &mut None)?;
+        let doc = &trial.editor.doc;
+        let i = crate::agent::args::instance(doc, &v["copy"]["id"])?;
+        let b = doc
+            .instance(i)
+            .and_then(|i| Some(doc.block(i.block)?.bounds_of(i.set)))
+            .ok_or("the copy could not be placed")?;
         if b.is_empty() {
             return Err("that block has nothing in it to place by its size".into());
         }
@@ -243,14 +231,48 @@ impl Runner<'_> {
         let f = self.host_face(path).map_err(|_| {
             format!("{path} isn't a wall to stand against: write a room's side, like bed.north, or a wall's face, like w1.left")
         })?;
-        let face = self.face_now(f);
-        let ends = [self.at(face.start), self.at(face.end)];
-        let left = (ends[1] - ends[0]).normalize_or_zero().perp();
-        let is_left = self.faces[f].wall.is_some_and(|w| w.left);
+        let into = self
+            .face_looks(f)
+            .ok_or_else(|| format!("{path} isn't a straight wall to stand against"))?;
+        // One piece of a side (bed.south[1]) is that piece, not the side.
+        let ends = match self.resolve(path)? {
+            Target::Line(_, a, b) => [a, b],
+            _ => {
+                let face = self.face_now(f);
+                [face.start, face.end]
+            }
+        };
         Ok(Stretch {
-            ends,
-            into: if is_left { left } else { -left },
+            ends: ends.map(|p| self.at(p)),
+            into,
         })
+    }
+
+    /// The way a wall's face looks: out of the wall.
+    fn face_looks(&self, f: usize) -> Option<DVec2> {
+        let is_left = self.faces[f].wall?.left;
+        let face = self.face_now(f);
+        let left = (self.at(face.end) - self.at(face.start))
+            .try_normalize()?
+            .perp();
+        Some(if is_left { left } else { -left })
+    }
+
+    /// The way something set out from looks: a wall's face out of the wall, a jamb away from
+    /// its opening. (A point or a plain line looks no way.)
+    fn looks(&mut self, from: &Path) -> Option<DVec2> {
+        if let (Some(Obj::Opening(o)), [Part::Field(f)]) =
+            (self.objs.get(&from.root), from.parts.as_slice())
+        {
+            let [start, end] = self.jambs(*o).ok()?.map(|j| {
+                let (a, b) = self.ends(j).ok()?;
+                Some((self.at(a) + self.at(b)) / 2.0)
+            });
+            let out = (start? - end?).try_normalize()?;
+            return Some(if f == "start" { out } else { -out });
+        }
+        let f = self.host_face(from).ok()?;
+        self.face_looks(f)
     }
 
     /// Where along a wall something is set out from.

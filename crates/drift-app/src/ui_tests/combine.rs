@@ -196,6 +196,176 @@ fn a_block_copy_says_why_not() {
     );
 }
 
+/// Every curve's shape, whatever its id, in an order of their own.
+fn outline(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let doc = &h.state().drawing.editor.doc;
+    let mut all: Vec<String> = doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| format!("{:?}", doc.shape(id).unwrap()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Pick up what is picked with G and carry it some way off.
+fn pick_up_and_move(h: &mut Harness<'_, DriftApp>) -> Pos2 {
+    let from = screen(h, DVec2::new(0.0, 10.0));
+    h.hover_at(from);
+    h.run();
+    h.key_press(Key::G);
+    h.run();
+    assert!(h.state().tool.is_modal(), "a move began");
+    let was = outline(h);
+    let to = from + egui::vec2(60.0, 30.0);
+    h.hover_at(to);
+    h.run();
+    assert_ne!(outline(h), was, "it moves");
+    to
+}
+
+/// Combined in the middle of a move, the shapes go back where they were first: the result is
+/// what it would have been without the move, nothing is left in hand, and one undo has the
+/// drawing as it was.
+#[test]
+fn combining_during_a_move_gives_the_move_up() {
+    let Some(mut plain) = harness() else { return };
+    two_shapes(&mut plain);
+    let ctx = plain.ctx.clone();
+    let subtract = Command::Combine(Op::Subtract);
+    plain.state_mut().run_command(&ctx, subtract);
+    plain.run();
+    let expected = outline(&plain);
+
+    for by_palette in [true, false] {
+        let mut h = harness().unwrap();
+        two_shapes(&mut h);
+        let before = h.state().drawing.editor.doc.clone();
+        let steps = h
+            .state()
+            .drawing
+            .editor
+            .history
+            .undo_label()
+            .map(str::to_owned);
+        let to = pick_up_and_move(&mut h);
+        if by_palette {
+            h.key_press_modifiers(EguiModifiers::COMMAND, Key::K);
+            h.run();
+            h.run();
+            type_text(&mut h, "SUBTRACT");
+            h.key_press(Key::Enter);
+        } else {
+            let ctx = h.ctx.clone();
+            h.state_mut().run_command(&ctx, subtract);
+        }
+        h.run();
+        assert!(!h.state().tool.is_busy(), "palette {by_palette}: idle");
+        assert_eq!(outline(&h), expected, "palette {by_palette}");
+        assert!(
+            status(&h).starts_with("Subtracted 1 shape"),
+            "{}",
+            status(&h)
+        );
+        // Nothing follows the pointer any more, nor is placed by a click.
+        let empty = to + egui::vec2(150.0, 90.0);
+        h.hover_at(empty);
+        h.run();
+        button(&h, empty, true);
+        h.run();
+        button(&h, empty, false);
+        h.run();
+        assert!(!h.state().tool.is_busy());
+        assert_eq!(outline(&h), expected, "palette {by_palette}: after a click");
+        h.state_mut().undo();
+        h.run();
+        let ed = &h.state().drawing.editor;
+        assert_eq!(ed.doc, before, "palette {by_palette}: one undo");
+        assert_eq!(ed.history.undo_label().map(str::to_owned), steps);
+    }
+}
+
+/// Whether the picks can be combined is found out once, not on every frame, and not at all
+/// while they move.
+#[test]
+fn an_idle_frame_does_not_look_for_it_again() {
+    let Some(mut h) = harness() else { return };
+    let [lines, _] = two_shapes(&mut h);
+    let made = |h: &Harness<'_, DriftApp>| h.state().drawing.combine_memo.made;
+    assert!(h.query_by_label("Combine: Add shapes").is_some());
+    let was = made(&h);
+    assert!(was > 0);
+    let at = screen(&h, DVec2::new(0.0, 10.0));
+    for k in 0..6 {
+        h.hover_at(at + egui::vec2(8.0 * k as f32, 0.0));
+        h.run();
+    }
+    assert_eq!(made(&h), was, "the same picks");
+    let revision = h.state().drawing.editor.doc.revision();
+    pick_up_and_move(&mut h);
+    assert!(h.state().drawing.editor.doc.revision() > revision);
+    assert_eq!(made(&h), was, "a move in hand");
+    h.key_press(Key::Escape);
+    h.run();
+    // Other picks are looked at once.
+    let was = made(&h);
+    h.state_mut().drawing.editor.selection = lines.into_iter().collect();
+    h.run();
+    h.run();
+    assert_eq!(made(&h), was + 1);
+}
+
+/// On a canvas too narrow for all of it, the bar leaves off Distribute, then Combine, and
+/// stays inside; what is on it is all there.
+#[test]
+fn a_narrow_canvas_drops_the_bars_extras() {
+    // (How many circles are picked, the window's width, and what the bar has. Two have more
+    // relations between them than three.)
+    for (circles, width, combine, distribute) in [
+        (3, 1280.0, true, true),
+        (3, 580.0, true, false),
+        (2, 1280.0, true, false),
+        (2, 556.0, false, false),
+    ] {
+        let Some(mut h) = harness_sized(width, 800.0) else {
+            return;
+        };
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        ed.selection = (0..circles)
+            .map(|i| {
+                let c = ed.doc.add_point(DVec2::new(f64::from(i) * 12.0, 0.0));
+                ed.doc.add_circle(c, 5.0).unwrap()
+            })
+            .collect();
+        assert!(ed.commit("Circles"));
+        h.run();
+        h.run();
+        let what = format!("{circles} circles, {width} wide");
+        assert!(h.state_mut().can_combine().is_ok(), "{what}");
+        let canvas = h.state().drawing.view.canvas_rect;
+        let bar: egui::Rect = h
+            .ctx
+            .data(|d| d.get_temp(quick_bar::rect_id()))
+            .unwrap_or_else(|| panic!("{what}: the bar shows"));
+        let room = canvas.shrink2(egui::vec2(quick_bar::MARGIN, 0.0));
+        assert!(
+            room.expand(0.5).contains_rect(bar),
+            "{what}: {bar:?} in {room:?}"
+        );
+        for (label, on) in [
+            ("Constrain: Equal", true),
+            ("Combine: Add shapes", combine),
+            ("Combine: Divide shapes", combine),
+            ("Distribute", distribute),
+        ] {
+            let at = h.query_by_label(label).map(|n| n.rect());
+            assert_eq!(at.is_some(), on, "{what}: {label}");
+            assert!(at.is_none_or(|r| bar.contains_rect(r)), "{what}: {label}");
+        }
+    }
+}
+
 /// Renders for review (#754), into `target/tmp/combine/`: the bar, a tile's tooltip, the menu,
 /// and what each operation makes, at 1920 × 1080 and 2560 × 1440. Ignored: it sets the look,
 /// which every test shares.

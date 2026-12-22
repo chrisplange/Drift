@@ -114,7 +114,6 @@ fn the_quick_bar_distributes_in_one_step() {
     assert!(bar(&h).is_some(), "the relations are still there");
 }
 
-/// Copies and texts, which nothing else on the bar fits, have Distribute alone.
 /// Three closed shapes can be combined and distributed: the bar offers both, side by side.
 #[test]
 fn the_bar_has_combine_and_distribute_together() {
@@ -133,6 +132,7 @@ fn the_bar_has_combine_and_distribute_together() {
     assert!((at(&h, ids[1]).x - 60.0).abs() < 1e-6);
 }
 
+/// Copies and texts, which nothing else on the bar fits, have Distribute alone.
 #[test]
 fn copies_and_texts_alone_bring_the_bar() {
     for (w, height) in [(1920.0, 1080.0), (2560.0, 1440.0)] {

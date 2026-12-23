@@ -572,7 +572,7 @@ impl Document {
         for mark in self.marks_of_view(id) {
             self.touch_key(Key::Annotation(mark));
             if let Some(a) = self.annotations.get_mut(&mark) {
-                a.set_view(None);
+                a.unlink(&|v| v == id);
             }
         }
         // What was drawn in it alone stays off sheets, rather than showing in every view.
@@ -666,7 +666,7 @@ impl Document {
     pub fn marks_of_view(&self, id: ViewId) -> Vec<AnnotationId> {
         self.annotations
             .iter()
-            .filter(|(_, a)| a.view() == Some(id))
+            .filter(|(_, a)| a.views().any(|v| v == id))
             .map(|(aid, _)| *aid)
             .collect()
     }

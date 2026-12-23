@@ -5813,6 +5813,45 @@ fn section_lines_follow_axis_locks_and_angle_snap() {
 }
 
 #[test]
+fn shift_clicks_jog_a_section_line() {
+    use super::annotate::SectionTool;
+    let mut ed = Editor::default();
+    let mut tool = SectionTool::default();
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let click = |ed: &mut Editor, tool: &mut SectionTool, at: DVec2, mods| {
+        tool.handle(Input::Click(Pointer::new(at, 0.5), mods), ed);
+    };
+    let plain = Modifiers::default();
+    click(&mut ed, &mut tool, v(0.0, 0.0), plain);
+    click(&mut ed, &mut tool, v(50.0, 0.0), shift);
+    // Y runs from the corner, not from the start.
+    assert!(tool.key(ToolKey::Y, None, &mut ed));
+    assert_eq!(tool.axis_lock(), Some((v(50.0, 0.0), Axis::Y)));
+    tool.key(ToolKey::Y, None, &mut ed);
+    click(&mut ed, &mut tool, v(50.0, 90.0), shift);
+    // Backspace takes that corner back.
+    assert!(tool.key(ToolKey::Backspace, None, &mut ed));
+    click(&mut ed, &mut tool, v(50.0, 20.0), shift);
+    assert_eq!(ed.doc.annotations().count(), 0, "nothing until it ends");
+    click(&mut ed, &mut tool, v(100.0, 20.0), plain);
+    assert!(!tool.is_busy());
+    assert_eq!(
+        last_mark(&ed).cutting_line(),
+        [v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(100.0, 20.0)]
+    );
+    // The next starts afresh, and Esc gives up its corners with it.
+    click(&mut ed, &mut tool, v(0.0, 50.0), plain);
+    click(&mut ed, &mut tool, v(10.0, 50.0), shift);
+    assert!(tool.cancel(&mut ed) && !tool.is_busy());
+    click(&mut ed, &mut tool, v(0.0, 60.0), plain);
+    click(&mut ed, &mut tool, v(30.0, 60.0), plain);
+    assert_eq!(last_mark(&ed).cutting_line(), [v(0.0, 60.0), v(30.0, 60.0)]);
+}
+
+#[test]
 fn elevations_aim_along_axis_locks_and_angle_snap() {
     use super::annotate::ElevationTool;
     use drift_core::Annotation;
@@ -7307,6 +7346,7 @@ fn mixed_fixture() -> (
     let section = ed
         .doc
         .add_annotation(Annotation::Section {
+            via: Vec::new(),
             a: v(40.0, -5.0),
             b: v(40.0, 5.0),
             label: "A".into(),

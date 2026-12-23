@@ -1003,3 +1003,122 @@ fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
     assert_eq!((left.named, left.arrow), (None, Some(ArrowStyle::Tick)));
     assert_eq!(depth(&h), steps + 1);
 }
+
+#[test]
+fn typing_a_style_s_size_past_a_setting_of_something_s_own_leaves_it() {
+    use drift_core::NamedStyle;
+    let sized = |h, named| StyleOverride {
+        named,
+        arrow_size: Some(h),
+        ..Default::default()
+    };
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let style = NamedStyle {
+            name: "Sizes".into(),
+            look: sized(4.0, None),
+            note: None,
+        };
+        let id = p.ed.doc.add_named_style(style).unwrap();
+        // One follows it, and one has a size of its own that the typing passes through.
+        [4.0, 2.0]
+            .map(|size| {
+                let dim = p.dimension();
+                let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+                a.set_look(sized(size, Some(id)));
+                p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+                dim
+            })
+            .to_vec()
+    }) else {
+        return;
+    };
+    let id = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .named_style_called("Sizes", false);
+    let id = id.expect("the style");
+    let steps = depth(&h);
+    // As its field in Drawing settings reports 2.5 typed over 4: each key at a time.
+    let ctx = h.ctx.clone();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("a field")));
+    for size in [2.0, 2.5] {
+        let app = h.state_mut();
+        app.end_stale_typing(&ctx);
+        let mut now = app.drawing.editor.doc.named_style(id).unwrap().clone();
+        now.look.arrow_size = Some(size);
+        app.change_named_style(id, now, false, 0.0);
+    }
+    let sizes = [ids[0], ids[1]].map(|id| look(&annotation(&h, &p, id)).arrow_size);
+    assert_eq!(sizes, [Some(2.5), Some(2.0)]);
+    assert_eq!(depth(&h), steps + 1, "one undo step");
+    h.state_mut().undo();
+    let sizes = [ids[0], ids[1]].map(|id| look(&annotation(&h, &p, id)).arrow_size);
+    assert_eq!(sizes, [Some(4.0), Some(2.0)]);
+}
+
+#[test]
+fn a_line_picked_with_a_dimension_doesnt_keep_its_settings_from_being_reset() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let line = SheetAnnotation::Line {
+            shape: drift_core::PaperShape::Polyline {
+                points: vec![V(20.0, 20.0), V(60.0, 20.0)],
+                closed: false,
+            },
+            pen: Default::default(),
+            ends: Default::default(),
+        };
+        let line = p.ed.doc.add_sheet_annotation(p.sheet, line).unwrap();
+        let dim = p.dimension();
+        let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+        a.set_look(StyleOverride {
+            arrow: Some(ArrowStyle::Tick),
+            ..Default::default()
+        });
+        p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+        vec![line, dim]
+    }) else {
+        return;
+    };
+    h.get_by_label("Reset all").scroll_to_me();
+    h.run();
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert!(look(&annotation(&h, &p, ids[1])).is_empty());
+}
+
+#[test]
+fn a_note_s_own_text_is_told_from_a_dimension_picked_with_it() {
+    use drift_core::NamedStyle;
+    let Some((h, ..)) = picked_on_sheet(|p| {
+        let style = |name: &str, note| NamedStyle {
+            name: name.into(),
+            look: Default::default(),
+            note,
+        };
+        let notes =
+            p.ed.doc
+                .add_named_style(style("Finishes", Some(Default::default())));
+        let dim = p.dimension();
+        let note = SheetAnnotation::Note {
+            text: "Oak".into(),
+            at: V(60.0, 60.0),
+            leaders: Vec::new(),
+            style: NoteStyle {
+                bold: true,
+                ..Default::default()
+            },
+            look: StyleOverride {
+                named: notes.ok(),
+                ..Default::default()
+            },
+        };
+        let note = p.ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+        vec![dim, note]
+    }) else {
+        return;
+    };
+    let says = "Different styles, 1 setting changed here";
+    assert!(h.query_by_label(says).is_some());
+}

@@ -16,6 +16,8 @@ use crate::*;
 #[derive(Clone, Debug)]
 pub(crate) struct Matching {
     look: Look,
+    /// The named style it follows, as it was when the look was taken.
+    style: Option<drift_core::NamedStyle>,
 }
 
 impl DriftApp {
@@ -160,7 +162,10 @@ impl DriftApp {
         if !self.drawing.view.sheet_preview || self.sheet_tool() {
             self.ensure_select_tool();
         }
-        self.drawing.matching = Some(Matching { look });
+        let named = look.over.named;
+        let style = named.and_then(|id| self.drawing.editor.doc.named_style(id));
+        let style = style.cloned();
+        self.drawing.matching = Some(Matching { look, style });
         self.set_status(
             "Match properties: click the notes and dimensions to look like this one. Esc ends"
                 .into(),
@@ -227,7 +232,14 @@ impl DriftApp {
         let Some(to) = self.annotated_under_pointer().filter(|_| over_canvas) else {
             return;
         };
-        let look = matching.look;
+        let mut look = matching.look;
+        // (That style changed since: as it is now.)
+        if let Some(was) = &matching.style
+            && let Some(id) = look.over.named
+            && let Some(style) = self.drawing.editor.doc.named_style(id)
+        {
+            style.instead_of(was, &mut look.over, look.note.as_mut());
+        }
         let text = if self.drawing.editor.match_properties(&look, to) {
             "Properties matched"
         } else if look_of(&self.drawing.editor.doc, to).is_some() {

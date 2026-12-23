@@ -536,6 +536,14 @@ impl DriftApp {
             .filter(|(_, a)| !drawn(a))
             .map(|(_, a)| a.look())
             .collect();
+        let texts: Vec<Option<NoteStyle>> = picked
+            .iter()
+            .filter(|(_, a)| !drawn(a))
+            .map(|(_, a)| match a {
+                SheetAnnotation::Note { style, .. } => Some(*style),
+                _ => None,
+            })
+            .collect();
         let change = if own.is_empty() {
             crate::app::drafting_ui::StyleChange::NONE
         } else {
@@ -546,7 +554,7 @@ impl DriftApp {
                     own: &own,
                     styles: doc.named_styles_shared(),
                     for_notes: (notes || dimensions).then_some(notes),
-                    notes: &styles,
+                    notes: &texts,
                     of_style: false,
                     text_height: dimensions,
                     arrows: !notes,

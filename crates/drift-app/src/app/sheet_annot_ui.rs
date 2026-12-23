@@ -1604,7 +1604,7 @@ impl DriftApp {
                         own: &[*look],
                         styles: styles.clone(),
                         for_notes: Some(true),
-                        notes: &[*style],
+                        notes: &[Some(*style)],
                         of_style: false,
                         text_height: false,
                         arrows: false,

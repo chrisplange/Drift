@@ -9,6 +9,9 @@ use eframe::egui;
 use crate::app::drafting_ui::{StyleRows, style_rows};
 use crate::*;
 
+/// The undo step a change of a style makes.
+const CHANGE: &str = "Change style";
+
 impl DriftApp {
     /// Do what was picked in the Inspector's menu of named styles. A name that can't be used
     /// is said.
@@ -133,19 +136,37 @@ impl DriftApp {
         if now == *was {
             return;
         }
+        let time = ui.input(|i| i.time);
+        self.change_named_style(id, now, renamed, time);
+    }
+
+    /// Change style `id` to `now`, with what follows it. `renamed`: its name was typed.
+    pub(crate) fn change_named_style(
+        &mut self,
+        id: StyleId,
+        now: NamedStyle,
+        renamed: bool,
+        time: f64,
+    ) {
+        // While one value is typed or dragged, each change is worked out from the start of it.
+        let key = format!("named style {}", id.0);
+        let run = self.drawing.style_run.take();
+        let run = run.filter(|r| r.id == id && !renamed && self.typing_goes_on(CHANGE, &key));
+        let Some(run) = run.or_else(|| self.drawing.editor.style_run(id)) else {
+            return;
+        };
         self.drawing.editor.doc.begin();
-        match self.drawing.editor.doc.set_named_style(id, now) {
+        match self.drawing.editor.change_named_style(&run, now) {
             // A value dragged is one undo step.
             Ok(()) if renamed => {
                 self.drawing.editor.commit("Rename style");
             }
             Ok(()) => {
-                let key = format!("named style {}", id.0);
-                self.commit_typing("Change style", Some(&key));
+                self.commit_typing(CHANGE, Some(&key));
+                self.drawing.style_run = Some(run);
             }
             Err(why) => {
                 self.drawing.editor.doc.rollback();
-                let time = ui.input(|i| i.time);
                 self.set_status(why.to_string(), true, time);
             }
         }

@@ -567,8 +567,8 @@ pub(crate) struct StyleRows<'a> {
     /// The style each could follow is one for notes, or one for the rest (`None`: some of
     /// each are picked).
     pub for_notes: Option<bool>,
-    /// How their text is set, for notes: each one's, in the order of `own`.
-    pub notes: &'a [NoteStyle],
+    /// How their text is set: each one's, in the order of `own` (`None`: it isn't a note).
+    pub notes: &'a [Option<NoteStyle>],
     /// These are a named style's own settings, not something's that is picked.
     pub of_style: bool,
     /// The Text height row (notes have their own, with their text).
@@ -759,7 +759,7 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         .iter()
         .enumerate()
         .map(|(k, o)| match style_of(o) {
-            Some(style) => style.own_settings(o, rows.notes.get(k)),
+            Some(style) => style.own_settings(o, rows.notes.get(k).and_then(Option::as_ref)),
             None => o.count(),
         })
         .max()
@@ -779,6 +779,7 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         // (On its own line, so it wraps in a narrow Inspector.)
         let of = match follows {
             Some(s) => s.name.clone(),
+            None if own.iter().any(|o| o.named.is_some()) => "Different styles".to_owned(),
             None => format!("The drawing's style ({standard})"),
         };
         let text = if overridden == 0 {
@@ -1087,9 +1088,9 @@ impl DriftApp {
             AnnotationRef::Dimension(id) => doc.constraint(*id).is_some_and(has_two_ends),
             AnnotationRef::Annotation(_) => false,
         });
-        let texts: Vec<drift_core::NoteStyle> = refs
+        let texts: Vec<Option<NoteStyle>> = refs
             .iter()
-            .filter_map(|r| match r {
+            .map(|r| match r {
                 AnnotationRef::Annotation(id) => match doc.annotation(*id)? {
                     drift_core::Annotation::Note { style, .. } => Some(*style),
                     _ => None,
@@ -1104,7 +1105,7 @@ impl DriftApp {
                 own: &own,
                 styles: doc.named_styles_shared(),
                 for_notes: (only_notes || !notes).then_some(only_notes),
-                notes: if only_notes { &texts } else { &[] },
+                notes: &texts,
                 of_style: false,
                 text_height: !notes,
                 arrows: !only_notes,

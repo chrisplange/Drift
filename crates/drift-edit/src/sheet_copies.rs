@@ -2,9 +2,11 @@
 //! annotations. Also moving annotations along with other things picked there, and a view
 //! with its annotations to another sheet.
 
+use std::collections::BTreeMap;
+
 use drift_core::{
-    Anchor, Bounds, DVec2, PaperSymbol, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
-    SheetLeader, ViewId, Viewport,
+    Anchor, Bounds, DVec2, NamedStyle, PaperSymbol, PortId, Sheet, SheetAnnotation,
+    SheetAnnotationId, SheetId, SheetLeader, StyleId, ViewId, Viewport,
 };
 
 use crate::editor::{EditError, Editor};
@@ -27,6 +29,8 @@ pub struct SheetCopies {
     ports: Vec<(PortId, ViewId)>,
     /// Where each note's leaders pointed on the paper.
     tips: Vec<Vec<Option<DVec2>>>,
+    /// The named styles the annotations followed, as they were.
+    styles: BTreeMap<StyleId, NamedStyle>,
 }
 
 impl SheetCopies {
@@ -188,7 +192,13 @@ impl Editor {
                 | SheetAnnotation::Table(_) => Vec::new(),
             })
             .collect();
+        let styles = items
+            .iter()
+            .filter_map(|a| a.look().named)
+            .filter_map(|id| Some((id, self.doc.named_style(id)?.clone())))
+            .collect();
         let copies = SheetCopies {
+            styles,
             from: sheet,
             views,
             items,
@@ -283,8 +293,21 @@ impl Editor {
             l.leader.to = to.leader.to;
             Some(l)
         };
-        let items: Vec<SheetAnnotation> = copies
+        // What followed a style that was changed since is as the style is now.
+        let copied: Vec<SheetAnnotation> = copies
             .items
+            .iter()
+            .map(|a| {
+                let mut a = a.clone();
+                if let Some(id) = a.look().named
+                    && let (Some(was), Some(now)) = (copies.styles.get(&id), doc.named_style(id))
+                {
+                    a.restyle(&|look, note| now.instead_of(was, look, note));
+                }
+                a
+            })
+            .collect();
+        let items: Vec<SheetAnnotation> = copied
             .iter()
             .zip(&copies.tips)
             .filter_map(|(a, tips)| match a {
@@ -1177,5 +1200,39 @@ mod tests {
         assert_eq!(ed.purge_unused_blocks(), 0);
         ed.doc.remove_sheet_annotation(sheets[0], id);
         assert_eq!(ed.unused_blocks(), [block]);
+    }
+
+    /// Copied, and its named style (#805) changed before it is pasted: it is as the style is
+    /// now, but for what it has of its own.
+    #[test]
+    fn a_copy_pasted_after_its_style_changed_looks_as_the_style_does_now() {
+        use drift_core::{ArrowStyle, StyleOverride};
+        let (mut ed, sheets, [dim, _]) = setup();
+        let look = |arrow| StyleOverride {
+            arrow: Some(arrow),
+            ..Default::default()
+        };
+        let style = |arrow| NamedStyle {
+            name: "Sizes".into(),
+            look: look(arrow),
+            note: None,
+        };
+        let id = ed.doc.add_named_style(style(ArrowStyle::Tick)).unwrap();
+        let mut a = ed.doc.sheet_annotation(sheets[0], dim).unwrap().clone();
+        a.set_look(StyleOverride {
+            named: Some(id),
+            text_height: Some(9.0),
+            ..look(ArrowStyle::Tick)
+        });
+        ed.doc.set_sheet_annotation(sheets[0], dim, a).unwrap();
+        let held = copies(&ed, sheets[0], &[dim]);
+        ed.doc.set_named_style(id, style(ArrowStyle::Open)).unwrap();
+        let made = ed
+            .add_sheet_copies(sheets[0], &held, V(0.0, 10.0), 2.0, "Paste")
+            .unwrap();
+        let got = ed.doc.sheet_annotation(sheets[0], made.annotations[0]);
+        let got = got.unwrap().look();
+        assert_eq!((got.named, got.arrow), (Some(id), Some(ArrowStyle::Open)));
+        assert_eq!(got.text_height, Some(9.0));
     }
 }

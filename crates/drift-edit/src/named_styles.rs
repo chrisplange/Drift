@@ -19,7 +19,59 @@ pub enum StylePick {
     Reset,
 }
 
+/// A run of changes to one named style (a size being typed or dragged), with the style and all
+/// that follows it as they were when it began.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleRun {
+    pub id: StyleId,
+    was: NamedStyle,
+    followers: Vec<(Annotated, StyleOverride, Option<NoteStyle>)>,
+}
+
 impl Editor {
+    /// The start of a run of changes to style `id`.
+    pub fn style_run(&self, id: StyleId) -> Option<StyleRun> {
+        let model = self
+            .doc
+            .style_overrides()
+            .map(|(r, look)| (Annotated::Model(r), look));
+        let sheets = self.doc.sheets().flat_map(|(s, sheet)| {
+            let all = sheet.annotations.iter();
+            all.map(move |(a, x)| (Annotated::Sheet(s, *a), x.look()))
+        });
+        Some(StyleRun {
+            id,
+            was: self.doc.named_style(id)?.clone(),
+            followers: model
+                .chain(sheets)
+                .filter(|(_, look)| look.named == Some(id))
+                .filter_map(|(of, look)| Some((of, look, self.look_at(of)?.1)))
+                .collect(),
+        })
+    }
+
+    /// Change the style of `run` to `now`, in the open step. What follows it is as if it was
+    /// changed once, from what it was when the run began: a value passed on the way doesn't
+    /// take over a setting of something's own that is the same.
+    pub fn change_named_style(
+        &mut self,
+        run: &StyleRun,
+        now: NamedStyle,
+    ) -> Result<(), drift_core::NamedStyleError> {
+        self.doc.set_named_style(run.id, now)?;
+        let Some(now) = self.doc.named_style(run.id).cloned() else {
+            return Ok(());
+        };
+        for (of, look, note) in &run.followers {
+            let (mut look, mut note) = (*look, *note);
+            now.instead_of(&run.was, &mut look, note.as_mut());
+            if self.look_at(*of).is_some_and(|is| is != (look, note)) {
+                self.set_look_at(*of, look, note);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `of` is a note, and how it looks: its settings over the drafting style and, of a
     /// note, how its text is set. `None` if it isn't there.
     fn look_at(&self, of: Annotated) -> Option<(StyleOverride, Option<NoteStyle>)> {
@@ -83,7 +135,8 @@ impl Editor {
         picked: &[Annotated],
         pick: &StylePick,
     ) -> Result<bool, drift_core::NamedStyleError> {
-        let Some((look, note)) = picked.first().and_then(|p| self.look_at(*p)) else {
+        // (A line or a fill picked with them has no style.)
+        let Some((look, note)) = picked.iter().find_map(|p| self.look_at(*p)) else {
             return Ok(false);
         };
         let notes = note.is_some();

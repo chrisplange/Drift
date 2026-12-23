@@ -1335,7 +1335,11 @@ pub(crate) fn named_style_record((id, s): (&StyleId, &NamedStyle)) -> NamedStyle
 }
 
 pub(crate) fn parse_named_style(r: NamedStyleRecord) -> Result<(StyleId, NamedStyle), LoadError> {
+    // (One so high that none could be handed out after it is refused.)
     let id = StyleId(parse_prefixed(&r.id, 'y')?);
+    if id.0 >= u32::MAX / 2 {
+        return Err(LoadError::BadId(r.id));
+    }
     let look = match r.look {
         Some(look) => parse_look(&r.id, look)?,
         None => StyleOverride::default(),

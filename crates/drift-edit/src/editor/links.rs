@@ -702,6 +702,6 @@ pub fn broken_why(why: Broken) -> &'static str {
         Broken::OffCurve => "its arc no longer reaches that edge",
         Broken::NoPlace => "it would be too far out to draw",
         Broken::Locked => "it is joined to geometry on a locked layer",
-        Broken::Tied => "its view follows what is drawn on its own guides",
+        Broken::Tied => "its view follows what is drawn on its own guides, or one that does",
     }
 }

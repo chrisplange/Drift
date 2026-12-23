@@ -1396,6 +1396,11 @@ mod props {
             }
             sills.push(s);
         }
+        // Where a guide is.
+        let guide = |ed: &Editor, g: usize| {
+            let ends = ed.doc.defining_points([guides[g]]);
+            x(ed, ends.into_iter().next().unwrap())
+        };
         let mut states = vec![(ed.doc.clone(), bits(&ed))];
         let mut bare_depth = Vec::new();
         for e in edits {
@@ -1404,6 +1409,7 @@ mod props {
                 .iter()
                 .map(|s| [s[1], s[2]].map(|p| bits(&ed).get(&p).copied()))
                 .collect();
+            let guides_were: Vec<f64> = (0..guides.len()).map(|g| guide(&ed, g)).collect();
             let depth = ed.history.undo_depth();
             let both = |ed: &mut Editor, bare: &mut Editor, f: &dyn Fn(&mut Editor)| {
                 f(ed);
@@ -1474,11 +1480,9 @@ mod props {
             for (k, s) in sills.iter().enumerate() {
                 let shape = [s[1], s[2]].map(|p| now.get(&p).copied());
                 let at = [s[1], s[2]].map(|p| ed.doc.point(p).unwrap());
-                let guide = |g: usize| {
-                    let ends = ed.doc.defining_points([guides[g]]);
-                    x(&ed, ends.into_iter().next().unwrap())
-                };
-                let (from, to) = (guide(2 * k), guide(2 * k + 1));
+                let (from, to) = (guide(&ed, 2 * k), guide(&ed, 2 * k + 1));
+                // (As near as a solve comes.)
+                let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
                 let size = ed
                     .doc
                     .constraints_on(s[1])
@@ -1498,7 +1502,16 @@ mod props {
                         at[i].distance(v(f64::from_bits(was[0]), f64::from_bits(was[1])))
                     });
                     let went = far[0].max(far[1]);
-                    prop_assert!(went < 1300.0, "sill {} went {} after {:?}", k, went, e);
+                    let shift = |g: usize| (guide(&ed, g) - guides_were[g]).abs();
+                    let shift = shift(2 * k).max(shift(2 * k + 1));
+                    prop_assert!(
+                        went <= shift + 1e-3,
+                        "sill {} went {}, its guides {}, after {:?}",
+                        k,
+                        went,
+                        shift,
+                        e
+                    );
                 }
                 let dragged = matches!(e, Edit::Target(j, ..) if j % n == k);
                 let kept = shape == shapes[k] || dragged;

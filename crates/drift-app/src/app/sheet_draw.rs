@@ -381,7 +381,13 @@ fn snap_points(
         match a {
             SheetAnnotation::Note { at, .. } => out.push(*at),
             SheetAnnotation::Dimension { .. } => {}
-            SheetAnnotation::Cloud(c) => out.extend(doc.cloud_ring(sheet, c).unwrap_or_default()),
+            SheetAnnotation::Cloud(c) => {
+                // (Where its scallops are drawn.)
+                let shown = crate::sheet_clouds::drawn(doc, sheet, c);
+                if shown.is_some_and(|d| !d.arcs.is_empty()) {
+                    out.extend(doc.cloud_ring(sheet, c).unwrap_or_default());
+                }
+            }
             SheetAnnotation::Table(t) => {
                 let b = crate::sheet_tables::boxes(doc, t).outer;
                 let (lo, hi) = (b.min, b.max);
@@ -657,6 +663,20 @@ impl DriftApp {
             return;
         };
         let (mut cloud, view) = crate::sheet_clouds::new_cloud(doc, sheet, points.clone());
+        // (One of a revision whose clouds aren't shown would seem not to be drawn at all.)
+        let issue = cloud.issue.and_then(|i| doc.issue(i));
+        let hidden = issue.and_then(|i| {
+            let rev = i.rev.trim();
+            match i.clouds {
+                drift_core::CloudShow::All => None,
+                drift_core::CloudShow::TagOnly => {
+                    Some(format!("Revision {rev} shows its clouds' tags only"))
+                }
+                drift_core::CloudShow::Hidden => {
+                    Some(format!("Revision {rev}'s clouds are hidden"))
+                }
+            }
+        });
         let on = draft.sheet;
         self.add_paper_item(draft, move |doc| {
             if let Some(i) = view {
@@ -664,6 +684,9 @@ impl DriftApp {
             }
             Some(SheetAnnotation::Cloud(cloud))
         });
+        if let Some(why) = hidden {
+            self.status_next = Some(why);
+        }
     }
 
     /// The symbol a click at `at` puts down, and the index of the viewport a scale bar reads

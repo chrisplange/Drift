@@ -9,6 +9,16 @@ use super::*;
 use crate::tables::is_iso_date;
 use crate::{Issue, IssueId, Revision};
 
+/// Whether `row`, one of a sheet's own, is later than `issue`: by its date where both are ones
+/// Drift writes, and by its name (B after A, AA after Z, 10 after 9) where those don't say.
+fn comes_after(row: &Revision, issue: &Issue) -> bool {
+    if is_iso_date(&row.date) && is_iso_date(&issue.date) && row.date != issue.date {
+        return row.date > issue.date;
+    }
+    let name = |s: &str| (s.trim().chars().count(), s.trim().to_uppercase());
+    name(&row.rev) > name(&issue.rev)
+}
+
 impl Document {
     /// The drawing's revisions, first to last.
     pub fn issues(&self) -> &[(IssueId, Issue)] {
@@ -108,8 +118,9 @@ impl Document {
 
     /// `sheet`'s revisions as they are shown: its rows, and one for each of the drawing's that
     /// has a cloud on the sheet and no row there. That one is worked out, never kept: it stands
-    /// before the first row of a later revision of the list, or last. With each, which of the
-    /// sheet's rows it is (`None`: from a cloud).
+    /// after the rows of earlier revisions of the list, before the first row that is later (one
+    /// of the sheet's own by its date, or by its name where the dates don't say), or last. With
+    /// each, which of the sheet's rows it is (`None`: from a cloud).
     pub fn revision_rows(&self, sheet: &Sheet) -> Vec<(Option<usize>, Revision)> {
         let mut rows: Vec<(Option<usize>, Revision)> = sheet
             .revisions
@@ -118,14 +129,7 @@ impl Document {
             .enumerate()
             .map(|(k, r)| (Some(k), r))
             .collect();
-        let clouds: BTreeSet<IssueId> = sheet
-            .annotations
-            .values()
-            .filter_map(|a| match a {
-                SheetAnnotation::Cloud(c) => c.issue,
-                _ => None,
-            })
-            .collect();
+        let clouds = Self::cloud_issues(sheet);
         if clouds.is_empty() {
             return rows;
         }
@@ -134,29 +138,62 @@ impl Document {
             if !clouds.contains(id) || rows.iter().any(|(_, r)| r.issue == Some(*id)) {
                 continue;
             }
-            let later = |(_, r): &(Option<usize>, Revision)| {
-                r.issue.and_then(place).is_some_and(|other| other > at)
+            let earlier = |(_, r): &(Option<usize>, Revision)| {
+                r.issue.and_then(place).is_some_and(|other| other < at)
             };
-            let before = rows.iter().position(later).unwrap_or(rows.len());
+            let from = rows.iter().rposition(earlier).map_or(0, |k| k + 1);
+            let later = |(_, r): &(Option<usize>, Revision)| match r.issue.and_then(place) {
+                Some(other) => other > at,
+                None => !r.is_blank() && comes_after(r, issue),
+            };
+            let rest = rows.get(from..).unwrap_or_default();
+            let before = rest.iter().position(later).map_or(rows.len(), |k| from + k);
             rows.insert(before, (None, issue.row(*id)));
         }
         rows
     }
 
+    /// The drawing's revisions that have a cloud on `sheet`.
+    pub fn cloud_issues(sheet: &Sheet) -> BTreeSet<IssueId> {
+        let clouds = sheet.annotations.values().filter_map(|a| match a {
+            SheetAnnotation::Cloud(c) => c.issue,
+            _ => None,
+        });
+        clouds.collect()
+    }
+
+    /// The sheets that show a revision: with a row of it, or by a cloud.
+    pub fn sheets_showing_issue(&self, id: IssueId) -> impl Iterator<Item = SheetId> {
+        self.sheets()
+            .filter(move |(_, s)| {
+                s.revisions.iter().any(|r| r.issue == Some(id))
+                    || Self::cloud_issues(s).contains(&id)
+            })
+            .map(|(s, _)| s)
+    }
+
+    /// The rows [`Self::revision_rows`] gives, without a copy of those that are the sheet's.
+    pub fn shown_revisions<'a>(&self, sheet: &'a Sheet) -> std::borrow::Cow<'a, [Revision]> {
+        use std::borrow::Cow;
+        if Self::cloud_issues(sheet).is_empty() {
+            return Cow::Borrowed(&sheet.revisions);
+        }
+        let rows = self.revision_rows(sheet).into_iter();
+        Cow::Owned(rows.map(|(_, r)| r).collect())
+    }
+
     /// `sheet` with its revisions as they are shown ([`Self::revision_rows`]), for whatever
     /// draws or reads them from the sheet.
     pub fn with_shown_revisions<'a>(&self, sheet: &'a Sheet) -> std::borrow::Cow<'a, Sheet> {
-        let clouds = sheet.annotations.values();
-        if !clouds
-            .into_iter()
-            .any(|a| matches!(a, SheetAnnotation::Cloud(c) if c.issue.is_some()))
-        {
-            return std::borrow::Cow::Borrowed(sheet);
+        use std::borrow::Cow;
+        match self.shown_revisions(sheet) {
+            Cow::Borrowed(_) => Cow::Borrowed(sheet),
+            Cow::Owned(rows) => {
+                let mut sheet = sheet.clone();
+                sheet.revisions = rows;
+                Cow::Owned(sheet)
+            }
         }
-        let mut sheet = sheet.clone();
-        let rows = self.revision_rows(&sheet);
-        sheet.revisions = rows.into_iter().map(|(_, r)| r).collect();
-        std::borrow::Cow::Owned(sheet)
     }
 
     /// The revision a new cloud is for: the last that hasn't been issued.
@@ -195,9 +232,20 @@ impl Document {
                 continue;
             };
             let place = |doc: &Self, i: IssueId| doc.issues.iter().position(|(x, _)| *x == i);
+            // What its table reads, with the rows its clouds give it.
+            let clouds = !Self::cloud_issues(&sheet).is_empty();
+            let reads = |doc: &Self, sheet: &Sheet| -> Vec<Revision> {
+                let rows = doc.revision_rows(sheet).into_iter();
+                rows.map(|(_, r)| Revision { issue: None, ..r }).collect()
+            };
             // Where in the list the next row down may be from.
             let mut cursor = 0;
             for k in 0..sheet.revisions.len() {
+                let was = if clouds {
+                    reads(self, &sheet)
+                } else {
+                    Vec::new()
+                };
                 let row = &sheet.revisions[k];
                 if let Some(at) = row.issue.and_then(|i| place(self, i)) {
                     cursor = at + 1;
@@ -212,6 +260,7 @@ impl Document {
                     .unwrap_or(self.issues.len());
                 let same = |(_, x): &(IssueId, Issue)| x.reads_as(row);
                 let between = self.issues.get(cursor..end).unwrap_or_default();
+                let count = self.issues.len();
                 let (at, issue) = if let Some(at) = between.iter().position(same) {
                     (cursor + at, self.issues[cursor + at].0)
                 } else if self.issues.iter().any(same) {
@@ -231,8 +280,17 @@ impl Document {
                     self.issues.insert(at, (issue, entry));
                     (at, issue)
                 };
-                cursor = at + 1;
                 sheet.revisions[k].issue = Some(issue);
+                // (Among the rows its clouds give, it might stand elsewhere: then it stays the
+                // sheet's own.)
+                if clouds && reads(self, &sheet) != was {
+                    sheet.revisions[k].issue = None;
+                    if self.issues.len() > count {
+                        self.issues.remove(at);
+                    }
+                    continue;
+                }
+                cursor = at + 1;
                 linked += 1;
             }
             self.set_sheet(id, sheet);
@@ -531,6 +589,41 @@ mod tests {
             doc.remove_sheet_annotation(on, id);
         }
         assert_eq!(shown(&doc), "AC");
+    }
+
+    #[test]
+    fn a_clouds_row_stands_among_a_sheets_own() {
+        let mut doc = Document::new();
+        let on = sheets(&mut doc, 1)[0];
+        let b = doc.add_issue(issue("B", "Doors"));
+        doc.add_sheet_annotation(on, cloud(Some(b), None)).unwrap();
+        let shown = |doc: &Document| -> String {
+            let rows = doc.shown_revisions(doc.sheet(on).unwrap()).into_owned();
+            rows.iter().map(|r| r.rev.as_str()).collect()
+        };
+        let row = |rev: &str, date: &str| Revision {
+            date: date.into(),
+            ..own(rev, "x")
+        };
+        // The next, added the same day; one before it; dates over names.
+        for (rows, want) in [
+            (vec![row("C", "2026-12-23")], "BC"),
+            (vec![row("A", ""), row("C", "")], "ABC"),
+            (vec![row("X", "2026-01-01")], "XB"),
+            (vec![row("1", "2027-01-01")], "B1"),
+        ] {
+            give(&mut doc, on, rows);
+            assert_eq!(shown(&doc), want);
+            // And collecting them leaves the table as it reads.
+            doc.collect_revisions();
+            assert_eq!(shown(&doc), want);
+            let others: Vec<IssueId> = doc.issues().iter().map(|(i, _)| *i).collect();
+            for i in others.into_iter().filter(|i| *i != b) {
+                doc.remove_issue(i);
+            }
+        }
+        assert_eq!(doc.sheets_showing_issue(b).count(), 1);
+        assert_eq!(doc.sheets_with_issue(b).count(), 0);
     }
 
     #[test]

@@ -336,6 +336,7 @@ fn revisions_section(
             }
         });
     }
+    let clouds = drift_core::Document::cloud_issues(sheet);
     let last = shown.last().map(|(_, r)| r.rev.clone());
     let by_cloud: Vec<IssueId> = shown
         .iter()
@@ -347,6 +348,8 @@ fn revisions_section(
             Some(own) => own,
             None => &mut row,
         };
+        // (One with a cloud here goes with the cloud, whether or not it is ticked.)
+        let by_cloud = r.issue.is_some_and(|i| clouds.contains(&i));
         let entry = r.issue.and_then(|id| issues.iter().find(|(i, _)| *i == id));
         let issued = entry.is_some_and(|(_, i)| i.issued);
         ui.horizontal(|ui| {
@@ -361,17 +364,17 @@ fn revisions_section(
                     .add_enabled_ui(!issued, |ui| theme::field(ui, field))
                     .inner;
                 if entry.is_some() {
-                    field = field.on_hover_text(if k.is_some() {
-                        "From the drawing's revisions"
-                    } else {
+                    field = field.on_hover_text(if by_cloud {
                         "From a cloud on this sheet"
+                    } else {
+                        "From the drawing's revisions"
                     });
                 }
                 let field = field.on_disabled_hover_text(crate::app::revisions_ui::ISSUED);
                 typing |= entry.is_none() && field.changed();
             }
             // (One of the drawing's goes off this sheet only, issued or not.)
-            if k.is_some() && theme::delete_button(ui, "×", "Remove from this sheet").clicked() {
+            if !by_cloud && theme::delete_button(ui, "×", "Remove from this sheet").clicked() {
                 remove = k;
             }
         });

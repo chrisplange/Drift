@@ -189,8 +189,9 @@ impl DriftApp {
                 ui.add_enabled_ui(!was.issued, |ui| theme::field(ui, field));
             });
         }
-        theme::checkbox(ui, &mut issued, "Issued")
-            .on_hover_text("It has gone out: its text is locked until this is unticked");
+        theme::checkbox(ui, &mut issued, "Issued").on_hover_text(
+            "It has gone out: its text and its clouds are locked until this is unticked",
+        );
         self.type_issue(id, issue.clone());
         if issued != was.issued {
             let label = if issued {
@@ -243,7 +244,13 @@ impl DriftApp {
     /// Which sheets an entry is on: a menu that stays open while they are ticked.
     fn issue_sheets(&mut self, ui: &mut egui::Ui, id: IssueId) {
         let doc = &self.drawing.editor.doc;
-        let on: Vec<SheetId> = doc.sheets_with_issue(id).collect();
+        // (By a cloud too, whether or not it is ticked: that one goes with the cloud.)
+        let on: Vec<SheetId> = doc.sheets_showing_issue(id).collect();
+        let clouded: Vec<SheetId> = doc
+            .sheets()
+            .filter(|(_, s)| drift_core::Document::cloud_issues(s).contains(&id))
+            .map(|(s, _)| s)
+            .collect();
         let sheets: Vec<(SheetId, String)> = doc
             .sheets()
             .map(|(s, sheet)| (s, crate::app::sheet_editor::sheet_label(sheet)))
@@ -272,7 +279,14 @@ impl DriftApp {
                         .show(ui, |ui| {
                             for (s, label) in &sheets {
                                 let there = on.contains(s);
-                                if theme::menu_check(ui, there, label, "").clicked() {
+                                let cloud = clouded.contains(s);
+                                let row = ui.add_enabled_ui(!cloud, |ui| {
+                                    theme::menu_check(ui, there, label, "")
+                                });
+                                let row = row
+                                    .inner
+                                    .on_disabled_hover_text("It has a cloud of this revision");
+                                if row.clicked() {
                                     put.push((*s, !there));
                                 }
                             }

@@ -48,6 +48,20 @@ pub fn drawn(doc: &Document, sheet: &Sheet, c: &RevisionCloud) -> Option<Drawn> 
     (!out.arcs.is_empty() || out.tag.is_some()).then_some(out)
 }
 
+/// Whether anything of annotation `a` is drawn on `sheet`: all but some revision clouds are.
+pub fn is_drawn(doc: &Document, sheet: &Sheet, a: &drift_core::SheetAnnotation) -> bool {
+    let drift_core::SheetAnnotation::Cloud(c) = a else {
+        return true;
+    };
+    let issue = c.issue.and_then(|i| doc.issue(i));
+    let some = match issue.map_or(CloudShow::All, |i| i.clouds) {
+        CloudShow::All => true,
+        CloudShow::TagOnly => c.tag.is_some(),
+        CloudShow::Hidden => false,
+    };
+    some && doc.cloud_ring(sheet, c).is_some()
+}
+
 /// How wide and high a tag is (paper mm).
 pub fn tag_size(doc: &Document) -> DVec2 {
     let side = SIDE * doc.draft_style().text_height;

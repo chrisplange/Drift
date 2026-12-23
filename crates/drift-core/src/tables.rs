@@ -408,8 +408,8 @@ impl Document {
             TableSource::Sheets => self
                 .listed_sheets()
                 .map(|s| {
-                    let shown = self.with_shown_revisions(s);
-                    let last = shown.revisions.last();
+                    let shown = self.shown_revisions(s);
+                    let last = shown.last();
                     row(&|key| match key {
                         "number" => s.fields.number.clone(),
                         "name" => s.name.clone(),
@@ -491,13 +491,15 @@ impl Document {
             self.issues().iter().map(|(id, _)| *id).zip(0..).collect();
         let mut met: Vec<Met> = Vec::new();
         let mut seen = std::collections::HashMap::new();
-        for s in self.listed_sheets() {
-            let number = s.fields.number.as_str();
-            let shown = self.with_shown_revisions(s);
-            for r in shown.revisions.iter().filter(|r| !r.is_blank()) {
+        let shown: Vec<_> = self
+            .listed_sheets()
+            .map(|s| (s.fields.number.as_str(), self.shown_revisions(s)))
+            .collect();
+        for (number, rows) in &shown {
+            for r in rows.iter().filter(|r| !r.is_blank()) {
                 let place = r.issue.and_then(|id| places.get(&id)).copied();
                 let at = *seen
-                    .entry((r.rev.clone(), r.date.clone(), r.description.clone()))
+                    .entry((&r.rev, &r.date, &r.description))
                     .or_insert(met.len());
                 match met.get_mut(at) {
                     Some((_, on, first)) => {
@@ -506,11 +508,11 @@ impl Document {
                             (a, b) => a.or(b),
                         };
                         // (A sheet's rows are met together.)
-                        if on.last() != Some(&number) {
+                        if on.last() != Some(number) {
                             on.push(number);
                         }
                     }
-                    None => met.push((r.clone(), vec![number], place)),
+                    None => met.push((r.clone(), vec![*number], place)),
                 }
             }
         }

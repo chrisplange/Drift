@@ -97,12 +97,12 @@ pub(crate) struct RevisionRecord {
     description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     by: String,
-    /// The entry of the drawing's list it is, whose text this then is (53.1).
+    /// The entry of the drawing's list it is, whose text this then is (v53).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<String>,
 }
 
-/// One of the drawing's revisions (53.1).
+/// One of the drawing's revisions (v53).
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct IssueRecord {
     id: String,
@@ -137,13 +137,17 @@ pub(crate) fn issue_record((id, i): &(IssueId, Issue)) -> IssueRecord {
 
 pub(crate) fn parse_issue(r: IssueRecord) -> Result<(IssueId, Issue), LoadError> {
     let id = parse_prefixed(&r.id, 'j').map(IssueId)?;
-    let clouds = match &r.clouds {
-        None => CloudShow::All,
-        Some(k) => CloudShow::parse(k).ok_or(LoadError::InvalidField {
-            id: r.id,
-            field: "clouds",
-        })?,
-    };
+    let clouds =
+        match &r.clouds {
+            None => CloudShow::All,
+            // (Drawn whole is written by leaving it out.)
+            Some(k) => CloudShow::parse(k).filter(|c| *c != CloudShow::All).ok_or(
+                LoadError::InvalidField {
+                    id: r.id,
+                    field: "clouds",
+                },
+            )?,
+        };
     let issue = Issue {
         rev: r.rev,
         date: r.date,

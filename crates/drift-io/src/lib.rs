@@ -1119,7 +1119,7 @@ struct FileRecord {
     /// The project the sheets share.
     #[serde(default)]
     project: Option<sheets::ProjectRecord>,
-    /// The drawing's revisions, first to last (53.1).
+    /// The drawing's revisions, first to last (v53).
     #[serde(default)]
     issues: Vec<sheets::IssueRecord>,
     /// The fonts the drawing carries, and the one its annotations are set in.
@@ -2923,7 +2923,8 @@ pub fn migrate(value: serde_json::Value) -> Result<serde_json::Value, LoadError>
     // v45 → v46, which added `radial_gap`; nor v51 → v52, yes/no values and linework among a
     // sheet's annotations: a block from before has no such values and hides nothing, and no
     // older file has a `"type": "line"`; nor v52 → v53, more heads, frames and leader
-    // settings: a leader without them is drawn as it was).
+    // settings, fills, symbols, tables and revision clouds among a sheet's annotations, and
+    // the drawing's revisions: an older file has none, and is drawn as it was).
     value["version"] = FORMAT_VERSION.into();
     Ok(value)
 }

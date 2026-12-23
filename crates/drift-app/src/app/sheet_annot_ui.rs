@@ -159,6 +159,11 @@ impl DriftApp {
             .editor
             .doc
             .sheet_annotation(sheet, id)
+            .filter(|a| {
+                let doc = &self.drawing.editor.doc;
+                let on = doc.sheet(sheet);
+                on.is_some_and(|s| crate::sheet_clouds::is_drawn(doc, s, a))
+            })
             .map(|_| (sheet, id))
     }
 

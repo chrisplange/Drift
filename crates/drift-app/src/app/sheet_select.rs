@@ -165,6 +165,14 @@ impl DriftApp {
                     .filter(|id| doc.sheet_annotation(set.sheet, **id).is_some()),
             );
         }
+        // (Nor a cloud hidden since: what isn't seen isn't moved or deleted.)
+        let doc = &self.drawing.editor.doc;
+        if let Some(sheet) = self.current_sheet().and_then(|s| doc.sheet(s)) {
+            out.retain(|id| {
+                let a = sheet.annotations.get(id);
+                a.is_some_and(|a| crate::sheet_clouds::is_drawn(doc, sheet, a))
+            });
+        }
         out
     }
 

@@ -7,18 +7,15 @@ use eframe::egui;
 use crate::app::drafting_ui::differ;
 use crate::*;
 
-/// The rows clouds picked together share (or one has). Locked while any of them is for a
-/// revision that has been issued. Returns whether they are to be for a new revision.
+/// The rows clouds picked together share (or one has). Those of a revision that has been issued
+/// are left as they are. Returns whether they are to be for a new revision.
 pub(crate) fn cloud_rows(
     ui: &mut egui::Ui,
     doc: &Document,
     clouds: &mut [&mut RevisionCloud],
 ) -> bool {
-    let issued = clouds
-        .iter()
-        .filter_map(|c| doc.issue(c.issue?))
-        .find(|i| i.issued);
-    if let Some(issue) = issued {
+    let lock = |c: &RevisionCloud| c.issue.and_then(|i| doc.issue(i)).filter(|i| i.issued);
+    if let Some(issue) = clouds.iter().find_map(|c| lock(c)) {
         ui.label(
             egui::RichText::new(format!(
                 "Revision {} is issued: untick Issued in Drawing settings to change its clouds",
@@ -28,8 +25,15 @@ pub(crate) fn cloud_rows(
             .weak(),
         );
     }
+    // The rows are for the others, or say what the locked ones are if they all are.
+    let all_locked = clouds.iter().all(|c| lock(c).is_some());
+    let mut clouds: Vec<&mut RevisionCloud> = clouds
+        .iter_mut()
+        .map(|c| &mut **c)
+        .filter(|c| all_locked || lock(c).is_none())
+        .collect();
     let mut new = false;
-    ui.add_enabled_ui(issued.is_none(), |ui| {
+    ui.add_enabled_ui(!all_locked, |ui| {
         let Some((first, tagged, arc)) = clouds.first().map(|c| (c.issue, c.tag.is_some(), c.arc))
         else {
             return;
@@ -110,7 +114,9 @@ impl DriftApp {
         let next = crate::app::revisions_ui::next_issue(&ed.doc);
         let issue = ed.doc.add_issue(next);
         for id in ids {
-            if let Some(SheetAnnotation::Cloud(c)) = ed.doc.sheet_annotation(sheet, *id) {
+            if let Some(a @ SheetAnnotation::Cloud(c)) = ed.doc.sheet_annotation(sheet, *id)
+                && ed.doc.cloud_locked(a).is_none()
+            {
                 let mut c = c.clone();
                 c.issue = Some(issue);
                 let _ = ed

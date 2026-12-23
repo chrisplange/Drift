@@ -355,12 +355,12 @@ fn sheet_id_of(doc: &Document, sheet: &Sheet) -> Option<SheetId> {
 }
 
 /// What the sheet's own fields read, for every note of it.
-struct SheetReads {
+struct SheetReads<'a> {
     fields: TitleFields,
     scale: String,
     place: Option<(usize, usize)>,
     /// The sheet with the revisions it shows, a cloud's among them.
-    sheet: Sheet,
+    sheet: Cow<'a, Sheet>,
 }
 
 /// A sheet whose annotations are being laid out, with what its notes' `{fields}` read:
@@ -370,7 +370,7 @@ pub struct SheetFields<'a> {
     sheet: &'a Sheet,
     /// Which of the drawing's sheets it is, where that is known.
     id: Option<SheetId>,
-    reads: OnceCell<SheetReads>,
+    reads: OnceCell<SheetReads<'a>>,
 }
 
 impl<'a> SheetFields<'a> {
@@ -401,11 +401,11 @@ impl<'a> SheetFields<'a> {
         self.doc
     }
 
-    fn reads(&self) -> &SheetReads {
+    fn reads(&self) -> &SheetReads<'a> {
         self.reads.get_or_init(|| SheetReads {
             fields: self.sheet.fields_with(self.doc.project()),
             scale: self.doc.sheet_scale_text(self.sheet),
-            sheet: self.doc.with_shown_revisions(self.sheet).into_owned(),
+            sheet: self.doc.with_shown_revisions(self.sheet),
             place: self
                 .id
                 .or_else(|| sheet_id_of(self.doc, self.sheet))

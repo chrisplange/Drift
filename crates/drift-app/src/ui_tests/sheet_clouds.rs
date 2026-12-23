@@ -369,8 +369,11 @@ fn hiding_a_revision_takes_its_clouds_off_every_sheet() {
     let d = page(&mut h);
     assert!(!d.items.iter().any(|i| i.layer == "ANNOTATIONS"));
     assert!(has(&mut h, "Issue B"), "its row is still there");
-    h.state_mut().pick_sheet_annotation(None);
+    // Picked before, it isn't any more: Delete leaves it.
+    assert!(h.state().picked_sheet_annotations().is_empty());
+    h.key_press(Key::Delete);
     h.run();
+    assert_eq!(clouds(&h, &p).len(), 1);
     click_paper(&mut h, edge);
     assert!(h.state().picked_sheet_annotations().is_empty());
     drag_paper(&mut h, V(20.0, 205.0), V(130.0, 275.0));
@@ -429,6 +432,13 @@ fn an_issued_revisions_clouds_refuse_edits() {
     assert_eq!(clouds(&h, &p), was);
     assert_eq!(depth(&h), before);
     assert!(!h.state().drawing.editor.doc.in_transaction());
+    let ctx = h.ctx.clone();
+    click_paper(&mut h, edge);
+    h.state_mut()
+        .arrange(&ctx, drift_edit::arrange::Arrange::ToBack);
+    h.run();
+    said(&h);
+    assert_eq!(depth(&h), before);
     // Among others, which still change.
     let line = line.unwrap();
     h.state_mut().pick_sheet_annotations([ids[0], line].into());

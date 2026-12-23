@@ -1072,7 +1072,7 @@ fn as_current(old: &str, version: u32, reader: u32) -> String {
 /// A file from before the heads, frames and leader settings of 53 opens as it was and saves
 /// as this build's: nothing in it needed converting, and it says nothing of what is new.
 #[test]
-fn a_52_file_opens_and_saves_as_53() {
+fn a_52_file_opens_and_saves_as_current() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v52.drift");
     let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     assert!(old.contains("\"version\": 52,\n  \"reader\": 52,"));

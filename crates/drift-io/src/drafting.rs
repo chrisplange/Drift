@@ -1252,7 +1252,7 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
         named: r
             .named
             .as_deref()
-            .and_then(|n| parse_prefixed(n, 'y').ok())
+            .and_then(|n| parse_prefixed(n, 'h').ok())
             .map(StyleId),
         text_height: size(r.text_height, "text_height", f64::MIN_POSITIVE)?,
         arrow: match &r.arrow {
@@ -1336,7 +1336,7 @@ pub(crate) fn named_style_record((id, s): (&StyleId, &NamedStyle)) -> NamedStyle
 
 pub(crate) fn parse_named_style(r: NamedStyleRecord) -> Result<(StyleId, NamedStyle), LoadError> {
     // (One so high that none could be handed out after it is refused.)
-    let id = StyleId(parse_prefixed(&r.id, 'y')?);
+    let id = StyleId(parse_prefixed(&r.id, 'h')?);
     if id.0 >= u32::MAX / 2 {
         return Err(LoadError::BadId(r.id));
     }

@@ -2650,6 +2650,49 @@ mod tests {
         assert!((40..400).contains(&lines), "{lines} lines");
     }
 
+    /// A linked view is nothing to a DXF: the file is the one its lines alone would give,
+    /// and guides, being construction, aren't in it.
+    #[test]
+    fn a_linked_view_leaves_nothing_in_a_dxf() {
+        use drift_core::{Link, LinkSource, LinkedView, ViewPlace, ViewRange};
+        let mut doc = Document::new();
+        let profile = doc.add_layer(Layer::new("Profile"));
+        let drawn = line(&mut doc, [0.0, 0.0], [100.0, 40.0], profile);
+        let plain = doc.clone();
+        let view = LinkedView {
+            from: ViewPlace::new(DVec2::ZERO, DVec2::X).unwrap(),
+            to: ViewPlace::new(DVec2::new(0.0, -500.0), DVec2::X).unwrap(),
+            reach: [0.0, 100.0],
+            mark: None,
+            range: ViewRange {
+                near: 0.0,
+                depth: 100.0,
+                crop: [0.0, 100.0],
+            },
+            auto: true,
+        };
+        let view = doc.add_linked_view(view).unwrap();
+        for p in doc.defining_points([drawn]) {
+            doc.add_link(Link::new(view, LinkSource::Point(p))).unwrap();
+        }
+        assert_eq!(drift_geom::links::regenerate(&mut doc).created, 2);
+        let layers = doc.layers().count();
+        assert_eq!(layers, plain.layers().count(), "guides add no layer");
+        let formats = [
+            CadFormat::DxfR12,
+            #[cfg(feature = "dwg")]
+            CadFormat::Dxf,
+        ];
+        for format in formats {
+            let [with, without] = [&doc, &plain].map(|doc| {
+                let mut ed = Editor::new(doc.clone());
+                let patterns = PatternLibrary::default();
+                cad_file(&mut ed, &patterns, &painter(), format).unwrap()
+            });
+            assert!(with == without, "the {} differs", format.label());
+        }
+    }
+
     #[test]
     fn the_model_exports_at_true_size_on_a_fitted_page() {
         let mut doc = Document::new();

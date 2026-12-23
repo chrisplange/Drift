@@ -442,11 +442,11 @@ impl DriftApp {
     }
 
     /// Close every drawing but the one with id `keep`: those with nothing unsaved at once,
-    /// the first with unsaved changes after asking (the rest stay, to be closed in turn).
-    fn close_others(&mut self, keep: u64) {
+    /// the first with unsaved (or unapplied) changes after asking (the rest stay, to be closed in turn).
+    pub(crate) fn close_others(&mut self, keep: u64) {
         let clean: Vec<u64> = (0..self.drawing_count())
             .filter_map(|i| self.tab(i))
-            .filter(|d| d.id != keep && !d.is_dirty())
+            .filter(|d| d.id != keep && !d.is_dirty() && !d.has_unapplied())
             .map(|d| d.id)
             .collect();
         for id in clean {

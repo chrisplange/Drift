@@ -24,7 +24,7 @@ use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 
 /// Layer names for drafting content in exports.
-const ANNOTATION_LAYER: &str = "ANNOTATIONS";
+pub(crate) const ANNOTATION_LAYER: &str = "ANNOTATIONS";
 /// Pen widths (mm) for thin drafting lines and for unweighted geometry.
 const THIN: f64 = 0.18;
 pub(crate) const HAIRLINE: f64 = 0.13;

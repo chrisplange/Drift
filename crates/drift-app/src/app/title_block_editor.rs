@@ -389,9 +389,19 @@ impl Shown<'_> {
                     (vec![b.min.x, b.max.x], vec![b.min.y, b.max.y])
                 }
             };
+            // The way it is dragged least, a hand's wobble is no drag: half as far as an edge
+            // takes it from, which on wide paper is millimetres.
+            let still = |this: f64, other: f64| {
+                let wobble = if this.abs() < other.abs() {
+                    near / 2.0
+                } else {
+                    0.0
+                };
+                wobble.max(STEP / 2.0)
+            };
             by = DVec2::new(
-                snap_shift(&ex, by.x, &xs, near, STEP),
-                snap_shift(&ey, by.y, &ys, near, STEP),
+                snap_shift(&ex, by.x, &xs, near, STEP, still(by.x, by.y)),
+                snap_shift(&ey, by.y, &ys, near, STEP, still(by.y, by.x)),
             );
         }
         let mut item = drag.was.clone();
@@ -583,6 +593,25 @@ impl DriftApp {
         ui.add_space(4.0);
     }
 
+    /// `sheet` as the preview draws it: with the edited template, on the paper chosen.
+    pub(crate) fn previewed_sheet(&self, e: &TitleBlockEditor, sheet: &Sheet) -> Sheet {
+        let doc = &self.drawing.editor.doc;
+        // (As it is drawn: with the rows its clouds add to the revisions.)
+        let mut shown = doc.with_shown_revisions(sheet).into_owned();
+        (shown.paper, shown.portrait) = (e.paper, e.portrait);
+        shown.set_template(Some(Arc::new(e.template.clone())));
+        if e.zoom == Zoom::Sheet && shown.revisions.is_empty() {
+            // One to show the table's style by.
+            shown.revisions.push(Revision {
+                rev: "A".into(),
+                date: crate::app::sheets_ui::today(),
+                description: "Issued".into(),
+                ..Default::default()
+            });
+        }
+        shown
+    }
+
     /// The title block as it is drawn on the paper chosen, to pick and drag its items in. It
     /// takes as much of the window's `room` as it needs, up to a part of it: how much.
     fn title_block_preview(
@@ -596,18 +625,7 @@ impl DriftApp {
         let reveal = std::mem::take(&mut e.reveal);
         let doc = &self.drawing.editor.doc;
         let project = doc.project();
-        let mut shown = sheet.clone();
-        (shown.paper, shown.portrait) = (e.paper, e.portrait);
-        shown.set_template(Some(Arc::new(e.template.clone())));
-        if e.zoom == Zoom::Sheet && shown.revisions.is_empty() {
-            // One to show the table's style by.
-            shown.revisions.push(Revision {
-                rev: "A".into(),
-                date: crate::app::sheets_ui::today(),
-                description: "Issued".into(),
-                ..Default::default()
-            });
-        }
+        let shown = self.previewed_sheet(e, sheet);
         let count = doc.sheets().count();
         let place = doc.sheets().position(|(id, _)| id == e.sheet).unwrap_or(0);
         let number = (place + 1, count);
@@ -1023,7 +1041,8 @@ fn number(v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> egui
 }
 
 /// The field for number `v`, `width` wide, `dress`ed with what goes round it. Only a change that
-/// shows is one: leaving a field that was clicked into doesn't round the number in it.
+/// shows is one: leaving a field that was clicked into doesn't round the number in it, or
+/// bring one a file holds outside `range` into it.
 fn number_field(
     ui: &mut egui::Ui,
     width: f32,
@@ -1033,8 +1052,10 @@ fn number_field(
     dress: impl for<'a> FnOnce(egui::DragValue<'a>) -> egui::DragValue<'a>,
 ) -> egui::Response {
     let mut now = *v;
+    let held = v.clamp(*range.start(), *range.end());
     let response = theme::drag_sized(ui, width, dress(number(&mut now, range, speed)));
-    if (now - *v).abs() > 0.000_501 {
+    let only_held = held != *v && now == held && !response.dragged();
+    if (now - *v).abs() > 0.000_501 && !only_held {
         *v = now;
     }
     response
@@ -1150,7 +1171,8 @@ fn box_rows(ui: &mut egui::Ui, min: &mut DVec2, max: &mut DVec2) {
         *min = min.min(most - size);
     }
     if *min != at || size != was {
-        *max = *min + size.min(most - *min);
+        // (One from a file may lie the other way round, and go past the near limit.)
+        *max = near(*min + size.min(most - *min));
     }
 }
 

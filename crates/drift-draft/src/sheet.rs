@@ -455,7 +455,7 @@ fn cell(
             value,
         );
     }
-    let height = height.max(1.0);
+    let height = if height > 0.0 { height } else { 1.0 };
     spots.extend(field.map(|field| FieldSpot {
         field,
         area: Bounds { min, max },

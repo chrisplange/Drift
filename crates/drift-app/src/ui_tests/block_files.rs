@@ -2,13 +2,13 @@
 //! drop), library folders in the Blocks tab, and the built-in library exported.
 
 use super::*;
+use crate::Editor;
 use crate::agent::Session;
 use crate::app::block_files_ui::{BlockFormat, LIBRARY_FOLDER, block_bytes, read_blocks};
 use crate::app::document::{FolderFor, Picking};
 use crate::commands::Command;
 use crate::output::CadFormat;
 use crate::ui_tests::import::{drop_file, line_dxf};
-use crate::{Editor, Pending};
 use drift_core::Document;
 use drift_io::Metadata;
 use std::path::{Path, PathBuf};
@@ -247,14 +247,14 @@ fn a_dropped_file_can_go_in_as_a_block() {
     h.run_steps(3);
     place(&mut h, DVec2::new(0.0, 30.0));
     assert_eq!(copies(&h).len(), 2);
-    // Open: the unsaved changes are asked about, as ever.
+    // Open: in a tab of its own, beside this drawing and its unsaved changes.
     drop_file(&mut h, &drift);
     h.get_by_label("Open").click();
     h.run_steps(3);
-    assert_eq!(h.state().pending, Some(Pending::OpenPath));
-    h.get_by_label("Don't save").click();
-    h.run_steps(3);
+    assert_eq!(h.state().pending, None);
     assert_eq!(h.state().drawing.file.name, "trestle.drift");
+    assert_eq!(h.state().drawing_count(), 2);
+    assert!(h.state().tab(0).unwrap().is_dirty());
     let _ = std::fs::remove_dir_all(dir);
 }
 

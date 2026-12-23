@@ -44,6 +44,8 @@ mod relations;
 mod selection;
 /// Sheets: a sheet, its title block and logo, its view, print and export.
 mod sheets;
+/// Several drawings open as tabs: switching, closing, saving and quitting.
+mod tabs;
 /// Text that doesn't fit: long names end in an ellipsis, with the whole in a tooltip.
 mod text_fit;
 /// Walls: a room and a T, picking and re-thickening, explode, save and open.

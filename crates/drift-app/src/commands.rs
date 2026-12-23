@@ -56,6 +56,11 @@ pub(crate) enum Command {
     New,
     Open,
     OpenExample,
+    /// Close the drawing in front (its tab).
+    CloseDrawing,
+    /// Bring the next open drawing to the front, or the one before.
+    NextDrawing,
+    PreviousDrawing,
     ShowStart,
     Save,
     SaveAs,
@@ -1096,6 +1101,31 @@ fn table() -> Vec<Spec> {
             K::ShowStart,
             "Show the start panel",
             "New, recent and example drawings, over an empty sketch",
+        ),
+        Spec::new(
+            "file.close",
+            C::File,
+            K::CloseDrawing,
+            "Close drawing",
+            "Close the drawing in front; the others stay open",
+        )
+        .menu("Close")
+        .keys(const { &[cmd(Key::W)] })
+        .global()
+        .aliases(&["CLOSE"]),
+        Spec::new(
+            "file.next_drawing",
+            C::File,
+            K::NextDrawing,
+            "Next drawing",
+            "Bring the next open drawing to the front (also Ctrl+Tab)",
+        ),
+        Spec::new(
+            "file.previous_drawing",
+            C::File,
+            K::PreviousDrawing,
+            "Previous drawing",
+            "Bring the open drawing before this one to the front (also Ctrl+Shift+Tab)",
         ),
         Spec::new("file.save", C::File, K::Save, "Save", "Save the drawing")
             .keys(const { &[cmd(Key::S)] })

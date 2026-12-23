@@ -33,6 +33,37 @@ pub(crate) const OPEN_FILE: FileType = FileType {
     extensions: &[drift_io::EXTENSION, "dwg", "dxf", "svg", "pdf", "ai"],
 };
 
+/// [`IMPORT_FILE`], with 3D models to draw views of if `models` are on.
+pub(crate) fn import_file(models: bool) -> FileType {
+    if !models {
+        return IMPORT_FILE;
+    }
+    FileType {
+        name: "DWG, DXF, SVG, PDF, Illustrator or 3D model",
+        extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
+    }
+}
+
+/// [`OPEN_FILE`], with 3D models to draw views of if `models` are on.
+pub(crate) fn open_file(models: bool) -> FileType {
+    if !models {
+        return OPEN_FILE;
+    }
+    FileType {
+        name: "Drift sketch, DWG, DXF, SVG, PDF, Illustrator or 3D model",
+        extensions: &[
+            drift_io::EXTENSION,
+            "dwg",
+            "dxf",
+            "svg",
+            "pdf",
+            "ai",
+            "obj",
+            "stl",
+        ],
+    }
+}
+
 /// Scales this close (as a fraction) are the same scale.
 const SAME_SCALE: f64 = 1e-9;
 
@@ -197,13 +228,15 @@ thread_local! {
     pub(crate) static PANIC_IN_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether a file name is one Import takes.
+/// Whether a file name is one Import takes, or a 3D model's (on or not: see
+/// [`DriftApp::begin_model`]).
 pub(crate) fn importable(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     IMPORT_FILE
         .extensions
         .iter()
         .any(|e| lower.ends_with(&format!(".{e}")))
+        || drift_io::model::is_model(name)
 }
 
 impl DriftApp {
@@ -217,7 +250,7 @@ impl DriftApp {
         });
         // (Tests pick their files themselves: no system dialog.)
         #[cfg(not(test))]
-        self.files.open(IMPORT_FILE);
+        self.files.open(import_file(self.model_views && !underlay));
     }
 
     /// A file opened to import: ask how it should come in, starting on `as_` (editable
@@ -236,7 +269,7 @@ impl DriftApp {
     }
 
     /// A panic while importing `name` was caught: undo what it had begun, and say so.
-    fn import_failed(&mut self, name: &str, now: f64) {
+    pub(crate) fn import_failed(&mut self, name: &str, now: f64) {
         if self.drawing.editor.doc.in_transaction() {
             self.drawing.editor.doc.rollback();
         }
@@ -247,6 +280,11 @@ impl DriftApp {
 
     /// [`DriftApp::begin_import`], unguarded.
     fn read_import(&mut self, name: &str, bytes: Vec<u8>, as_: Option<ImportAs>, now: f64) {
+        if drift_io::model::is_model(name) {
+            // A 3D model has views to choose: a dialog of its own.
+            self.begin_model(name, &bytes, as_, now);
+            return;
+        }
         let lower = name.to_ascii_lowercase();
         let illustrator = lower.ends_with(".ai");
         if illustrator && !bytes.starts_with(b"%PDF") {
@@ -687,6 +725,7 @@ impl DriftApp {
         // A sketch opens, or goes in as a block; a CAD drawing can also be imported.
         let sketch = crate::app::document::is_sketch_file(path);
         let as_block = crate::app::block_files_ui::holds_blocks(&name);
+        let model = drift_io::model::is_model(&name);
         let title = if sketch {
             name.clone()
         } else {
@@ -707,7 +746,11 @@ impl DriftApp {
                         Dropped::Import(ImportAs::NewDrawing),
                         !sketch,
                         "Open as new drawing",
-                        "A new drawing of its own, with its curves, fills and text to edit",
+                        if model {
+                            "Choose which views of it to draw, in a new drawing"
+                        } else {
+                            "A new drawing of its own, with its curves, fills and text to edit"
+                        },
                     ),
                     (
                         Dropped::Open,
@@ -719,7 +762,11 @@ impl DriftApp {
                         Dropped::Import(ImportAs::Geometry),
                         !sketch,
                         "Import into this drawing…",
-                        "As curves to edit, or as an underlay to trace: the import dialog asks",
+                        if model {
+                            "Choose which views of it to draw, in this one"
+                        } else {
+                            "As curves to edit, or as an underlay to trace: the import dialog asks"
+                        },
                     ),
                     (
                         Dropped::Block,

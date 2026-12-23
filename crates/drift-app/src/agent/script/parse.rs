@@ -277,6 +277,8 @@ pub(super) enum Stmt {
         of: Path,
         text: String,
         height: Option<Expr>,
+        /// In the middle, whatever is there (else a room's is where nothing is).
+        centred: bool,
     },
     Text {
         text: String,
@@ -1499,13 +1501,22 @@ fn statement(line: &Line) -> R<Statement> {
         "label" => {
             let of = p.path("a room or shape to label")?;
             let text = p.text("the label in quotes, like \"Bedroom 1\"")?;
-            let height = if p.eat("height") {
-                Some(p.expr("a text height")?)
-            } else {
-                None
-            };
-            p.done("write it as: label bed \"Bedroom 1\" [height 250]")?;
-            Stmt::Label { of, text, height }
+            let (mut height, mut centred) = (None, false);
+            while p.k < p.toks.len() {
+                if p.eat("height") {
+                    height = Some(p.expr("a text height")?);
+                } else if p.eat_any(&["centred", "centered"]) {
+                    centred = true;
+                } else {
+                    p.done("write it as: label bed \"BEDROOM 1\" [centred] [height 250]")?;
+                }
+            }
+            Stmt::Label {
+                of,
+                text,
+                height,
+                centred,
+            }
         }
         "text" => {
             let text = p.text("the text in quotes")?;

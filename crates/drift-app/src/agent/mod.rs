@@ -16,6 +16,7 @@ mod analyze;
 pub use drift_edit::prefs::saved_new_rules;
 mod args;
 mod blocks;
+mod clear_spot;
 mod constrain;
 mod edit;
 mod files;

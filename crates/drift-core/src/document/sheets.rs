@@ -12,19 +12,22 @@ impl Document {
     }
 
     /// Add a sheet. Its annotations (a copy of another sheet's, say) come with it under ids
-    /// of their own, as do its viewports' ids, so every id stays unique in the drawing; what
+    /// of their own, and every viewport gets an id of its own and keeps its number, so every
+    /// id stays unique in the drawing; what
     /// is tied to a viewport the sheet doesn't have is left behind (see
     /// [`Sheet::settle_annotations`]).
     pub fn add_sheet(&mut self, mut sheet: Sheet) -> SheetId {
         let id = SheetId(self.next_drafting());
         self.settle_sheet(&mut sheet);
+        // Every viewport of a new sheet is newly placed: each has an id and keeps its number.
+        sheet.keep_view_numbers();
         let mut ports = BTreeMap::new();
         for p in &mut sheet.viewports {
+            let new = PortId(self.next_drafting());
             if let Some(old) = p.id {
-                let new = PortId(self.next_drafting());
                 ports.insert(old, new);
-                p.id = Some(new);
             }
+            p.id = Some(new);
         }
         let annotations = std::mem::take(&mut sheet.annotations);
         for (_, mut a) in annotations {
@@ -97,11 +100,104 @@ impl Document {
     /// Replace a sheet. Its annotations are kept consistent with its viewports: taking a view
     /// off the sheet takes the dimensions through it along, and the leaders through it off
     /// their notes, in the same step (see [`Sheet::settle_annotations`]).
+    ///
+    /// Its views keep their numbers: when one is placed, taken off or put in another place
+    /// in the order, each view that was there keeps the number it had and gets an id if it
+    /// had none, and a new one takes the lowest free number (see [`Self::place_viewports`]).
     pub fn set_sheet(&mut self, id: SheetId, mut sheet: Sheet) {
         self.settle_sheet(&mut sheet);
-        if self.sheets.get(&id).is_some_and(|s| *s != sheet) {
+        let Some(was) = self.sheets.get(&id) else {
+            return;
+        };
+        if *was == sheet {
+            return;
+        }
+        let was = was.clone();
+        self.place_viewports(&was, &mut sheet);
+        if was != sheet {
             self.touch_key(Key::Sheet(id));
             self.sheets.insert(id, sheet);
+        }
+    }
+
+    /// `sheet`'s viewports as they are kept when it takes the place of `was`. Each is found
+    /// among the ones that were there: by its id, else at the same place showing the same
+    /// view, else the first one left showing the same view. One found without an id or a
+    /// number (a copy of the sheet taken before it got them) has them back. And when the
+    /// viewports aren't the same ones in the same order, every one that was there keeps the
+    /// number it had, a new one takes the lowest free number, and each gets an id.
+    fn place_viewports(&mut self, was: &Sheet, sheet: &mut Sheet) {
+        let n = sheet.viewports.len();
+        let mut from: Vec<Option<usize>> = vec![None; n];
+        let mut used = vec![false; was.viewports.len()];
+        for (j, p) in sheet.viewports.iter().enumerate() {
+            if let Some((k, _)) = p.id.and_then(|id| was.port(id)) {
+                from[j] = Some(k);
+                used[k] = true;
+            }
+        }
+        let ids: BTreeSet<PortId> = sheet.viewports.iter().filter_map(|p| p.id).collect();
+        // (One that was there under an id the sheet still has is that one, found above.)
+        let free = |k: usize, used: &[bool]| {
+            !used[k] && was.viewports[k].id.is_none_or(|id| !ids.contains(&id))
+        };
+        for (j, p) in sheet.viewports.iter().enumerate() {
+            if p.id.is_none() && j < used.len() && free(j, &used) && was.viewports[j].view == p.view
+            {
+                from[j] = Some(j);
+                used[j] = true;
+            }
+        }
+        for (j, p) in sheet.viewports.iter().enumerate() {
+            if p.id.is_none()
+                && from[j].is_none()
+                && let Some(k) =
+                    (0..used.len()).find(|k| free(*k, &used) && was.viewports[*k].view == p.view)
+            {
+                from[j] = Some(k);
+                used[k] = true;
+            }
+        }
+        let same = n == was.viewports.len() && from.iter().enumerate().all(|(j, k)| *k == Some(j));
+        let numbers = was.view_numbers();
+        let mut taken: BTreeSet<String> = sheet
+            .viewports
+            .iter()
+            .filter_map(|p| p.number.clone())
+            .collect();
+        for (j, p) in sheet.viewports.iter_mut().enumerate() {
+            let Some(k) = from[j] else {
+                continue;
+            };
+            let old = &was.viewports[k];
+            if p.id.is_none() {
+                p.id = old.id;
+            }
+            if p.number.is_none() {
+                let kept = match same {
+                    true => old.number.clone(),
+                    false => Some(numbers[k].clone()),
+                };
+                p.number = kept.filter(|n| taken.insert(n.clone()));
+            }
+        }
+        if same {
+            return;
+        }
+        for j in 0..n {
+            if sheet.viewports[j].number.is_none() {
+                // (Among the numbers as they stand: the ones kept, and none by place, since
+                // every view before this one keeps its own by now.)
+                let number = (1_u32..)
+                    .map(|i| i.to_string())
+                    .find(|i| !taken.contains(i))
+                    .unwrap_or_default();
+                taken.insert(number.clone());
+                sheet.viewports[j].number = Some(number);
+            }
+            if sheet.viewports[j].id.is_none() {
+                sheet.viewports[j].id = Some(PortId(self.next_drafting()));
+            }
         }
     }
 
@@ -221,8 +317,12 @@ impl Document {
     /// The view seen through `sheet`'s viewport `port`, as placed (`None` if the sheet has no
     /// such viewport, or its view is missing).
     pub fn port_view(&self, sheet: &Sheet, port: PortId) -> Option<PlacedView> {
-        let (_, p) = sheet.port(port)?;
-        Some(PlacedView::new(p.view, self.views.get(&p.view)?, p))
+        let (i, p) = sheet.port(port)?;
+        let placed = PlacedView::new(p.view, self.views.get(&p.view)?, p);
+        Some(PlacedView {
+            number: sheet.view_number(i)?,
+            ..placed
+        })
     }
 
     /// Where a sheet note's leader points on the paper now (mm): its paper point, or its
@@ -476,17 +576,17 @@ impl Document {
             .collect()
     }
 
-    /// How a mark linked to a view refers to it: the view's number (its place among the
-    /// viewports of the first sheet showing it, from 1) and that sheet's number. `None` while
+    /// How a mark linked to a view refers to it: the view's number on the first sheet
+    /// showing it (see [`Sheet::view_numbers`]) and that sheet's number. `None` while
     /// the view is on no sheet.
     pub fn view_reference(&self, id: ViewId) -> Option<(String, String)> {
         let sheet = &self.sheets[self.sheets_showing(id).first()?];
-        let n = sheet.viewports.iter().position(|p| p.view == id)? + 1;
+        let n = sheet.view_number(sheet.viewports.iter().position(|p| p.view == id)?)?;
         let number = match sheet.fields.number.trim() {
             "" => "–".to_owned(),
             s => s.to_owned(),
         };
-        Some((n.to_string(), number))
+        Some((n, number))
     }
 
     /// The sheets a view is placed on, in order.
@@ -504,7 +604,11 @@ impl Document {
         sheet
             .viewports
             .iter()
-            .filter_map(|p| Some(PlacedView::new(p.view, self.views.get(&p.view)?, p)))
+            .zip(sheet.view_numbers())
+            .filter_map(|(p, number)| {
+                let placed = PlacedView::new(p.view, self.views.get(&p.view)?, p);
+                Some(PlacedView { number, ..placed })
+            })
             .collect()
     }
 
@@ -603,7 +707,7 @@ impl Document {
     }
 
     /// Write back viewport `index` of sheet `id` (and its view, which every sheet showing
-    /// it follows).
+    /// it follows), with its number if that changed and no other view on the sheet has it.
     pub fn set_placed_view(&mut self, id: SheetId, index: usize, placed: &PlacedView) {
         let Some(mut sheet) = self.sheets.get(&id).cloned() else {
             return;
@@ -616,6 +720,12 @@ impl Document {
         };
         let view_id = port.view;
         placed.apply(&mut view, port);
+        // A number typed for it, if the sheet has it free (one that isn't is left as it was).
+        if !placed.number.trim().is_empty()
+            && sheet.view_number(index).as_deref() != Some(placed.number.trim())
+        {
+            let _ = sheet.set_view_number(index, &placed.number);
+        }
         self.set_view(view_id, view);
         self.set_sheet(id, sheet);
     }

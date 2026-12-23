@@ -127,6 +127,8 @@ pub enum SheetField {
     /// A placed view's name and scale, in its title.
     ViewName(usize),
     ViewScale(usize),
+    /// A placed view's number, in the ring beside its title.
+    ViewNumber(usize),
 }
 
 /// Where a field is on the paper (mm).
@@ -167,8 +169,9 @@ pub fn field_spots(
 pub const VIEW_TITLE_DEPTH: f64 = 11.0;
 
 /// The views' outlines and titles: a title is the view's name in bold over a rule, with its
-/// scale beneath, at the frame's lower left. Views are numbered in order when a sheet has
-/// more than one. Scales are written for a drawing in feet and inches if `imperial`.
+/// scale beneath, at the frame's lower left. Each view's number (see
+/// [`Sheet::view_numbers`]) is in a ring before its name when a sheet has more than one.
+/// Scales are written for a drawing in feet and inches if `imperial`.
 pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut Drawing) {
     views_and_spots(sheet, views, imperial, d, &mut Vec::new());
 }
@@ -219,15 +222,32 @@ fn views_and_spots(
                     radius: 3.2,
                 },
             );
+            // (One made without its sheet has no number: its place among these.)
+            let number = match view.number.trim() {
+                "" => (i + 1).to_string(),
+                n => n.to_owned(),
+            };
+            // A long one is set smaller, to stay inside the ring.
+            let height = 2.5 * (5.2 / styled_width(&number, 2.5, TextStyle::BOLD)).min(1.0);
             d.styled_text(
                 FRAME_LAYER,
                 ink,
-                centre - DVec2::new(0.0, 1.25),
-                2.5,
+                centre - DVec2::new(0.0, height * 0.5),
+                height,
                 Align::Center,
                 TextStyle::BOLD,
-                (i + 1).to_string(),
+                number,
             );
+            spots.push(FieldSpot {
+                field: SheetField::ViewNumber(i),
+                area: Bounds {
+                    min: centre - DVec2::splat(3.2),
+                    max: centre + DVec2::splat(3.2),
+                },
+                at: centre - DVec2::new(2.2, height * 0.5),
+                height,
+                bold: true,
+            });
             left += 8.4;
         }
         let room = (frame.max.x - left).max(30.0);

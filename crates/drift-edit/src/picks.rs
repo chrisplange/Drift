@@ -8,8 +8,8 @@ use crate::build::BuildObject;
 use crate::editor::{Editor, PickKind};
 use crate::tools::Modifiers;
 use drift_core::{
-    Annotation, AnnotationId, AnnotationRef, Bounds, ConstraintId, DVec2, EntityId, FillId,
-    GroupId, OffsetId, SketchText, TextId,
+    Annotation, AnnotationId, AnnotationRef, Bounds, ConstraintId, DVec2, Document, EntityId,
+    FillId, GroupId, OffsetId, SketchText, TextId,
 };
 
 /// What a selection box does to what was picked.
@@ -78,6 +78,19 @@ pub struct Riders {
 impl Riders {
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty() && self.notes.is_empty()
+    }
+
+    /// Whether nothing rides along but grid lines' names, which go where their lines do.
+    pub(crate) fn only_names(&self) -> bool {
+        let name = |n: &(_, Annotation, _)| matches!(n.1, Annotation::Grid { .. });
+        self.texts.is_empty() && self.notes.iter().all(name)
+    }
+
+    /// Whether grid lines are all that is picked, `curves` being the curves picked with these:
+    /// copies of them are further lines of the same grid.
+    fn only_grids(&self, doc: &Document, curves: &BTreeSet<EntityId>) -> bool {
+        self.texts.is_empty()
+            && crate::grids::only_grids(doc, curves, self.notes.iter().map(|n| &n.1))
     }
 
     /// Where the riders alone turn about: a lone text's anchor, or the middle of them all.
@@ -295,6 +308,21 @@ impl Editor {
         out
     }
 
+    /// [`Self::picked_notes`], and the names of the grid lines picked: a grid line's bubbles
+    /// go wherever it is copied to.
+    pub fn picked_notes_and_grids(&self) -> Vec<AnnotationId> {
+        let mut out = self.picked_notes();
+        for (id, a) in self.doc.annotations() {
+            if let Annotation::Grid { line, .. } = a
+                && self.selection.contains(line)
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+        out
+    }
+
     /// The dimensions added to the pick (with Shift or a box), besides the app's own.
     pub fn picked_dimensions(&self) -> Vec<ConstraintId> {
         self.annotation_picks
@@ -321,7 +349,7 @@ impl Editor {
             })
             .collect();
         let notes = self
-            .picked_notes()
+            .picked_notes_and_grids()
             .into_iter()
             .filter_map(|id| {
                 let a = self.doc.annotation(id)?.clone();
@@ -394,6 +422,12 @@ impl Editor {
                     .set_style_override(AnnotationRef::Annotation(new), look);
                 notes.push(new);
             }
+        }
+        if self.selected_instances.is_empty()
+            && self.selected_fills.is_empty()
+            && riders.only_grids(&self.doc, &self.selection)
+        {
+            self.name_grids_on(&notes);
         }
         (texts, notes)
     }

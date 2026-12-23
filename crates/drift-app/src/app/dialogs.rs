@@ -20,6 +20,7 @@ const WINDOWS: [&str; 19] = [
     "import_report",
     "sketch_check",
     "distribute",
+    "grid_system",
     "find_replace",
     super::title_block_editor::EDITOR,
     "Drawing settings",
@@ -108,6 +109,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report.is_some(),
             "sketch_check" => self.drawing.sketch_check.is_some(),
             "distribute" => self.drawing.distribute.is_open(),
+            "grid_system" => self.drawing.grid_ui.is_open(),
             "find_replace" => self.drawing.find.is_open(),
             "Drawing settings" => self.show_drawing_settings,
             super::title_block_editor::EDITOR => self.drawing.title_block_editor.is_some(),
@@ -133,6 +135,7 @@ impl DriftApp {
             "import_report" => self.drawing.import_report = None,
             "sketch_check" => self.drawing.sketch_check = None,
             "distribute" => self.drawing.distribute.close(),
+            "grid_system" => self.drawing.grid_ui.close(),
             "find_replace" => self.drawing.find.close(),
             "Drawing settings" => self.show_drawing_settings = false,
             super::title_block_editor::EDITOR => {
@@ -252,6 +255,7 @@ impl DriftApp {
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);
         self.distribute_window(ctx);
+        self.grid_system_window(ctx);
         self.find_replace_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);

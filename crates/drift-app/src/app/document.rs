@@ -1319,6 +1319,7 @@ impl DriftApp {
         // A sheet annotation being dragged goes back first: its drag holds a step open, and
         // an undo, a redo or a change of tool inside it would end up in that step.
         self.cancel_sheet_annotation_drag();
+        self.cancel_note_drag();
         if self.tool.is_busy() {
             self.tool_cancel();
         }

@@ -20,6 +20,7 @@ pub(crate) fn makes_on_current_layer(kind: ToolKind) -> bool {
                 | ToolKind::Text
                 | ToolKind::Block
                 | ToolKind::Fill
+                | ToolKind::Grid
         )
 }
 
@@ -43,9 +44,14 @@ impl DriftApp {
     /// make something on the current layer and that layer is locked or hidden, it doesn't
     /// start, and the status bar says so with the offer to open the layer. True if refused.
     pub(crate) fn refuse_on_closed_layer(&mut self) -> bool {
-        if !makes_on_current_layer(self.tool.kind()) || self.tool.is_busy() {
-            return false;
-        }
+        makes_on_current_layer(self.tool.kind())
+            && !self.tool.is_busy()
+            && self.closed_layer_refused()
+    }
+
+    /// If the current layer is locked or hidden, say so with the offer to open it. True if it
+    /// is.
+    pub(crate) fn closed_layer_refused(&mut self) -> bool {
         let doc = &self.drawing.editor.doc;
         let id = doc.current_layer();
         let Some(text) = doc

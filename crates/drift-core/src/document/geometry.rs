@@ -316,6 +316,7 @@ impl Document {
             }
             // A sheet's own dimension that the new kind can't be measured by goes too.
             self.settle_sheets();
+            self.drop_unfit_annotations(id);
         }
         Ok(())
     }
@@ -366,6 +367,7 @@ impl Document {
             }
             // A sheet's own dimension that the new kind can't be measured by goes too.
             self.settle_sheets();
+            self.drop_unfit_annotations(id);
         }
         Ok(())
     }

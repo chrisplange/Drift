@@ -128,6 +128,8 @@ mod shell;
 mod smoke;
 /// Solves that ease into place, and the preference that turns it off (#514).
 mod solve_motion;
+/// Levels, coordinates and slopes (#805).
+mod spots;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 mod stacking;
 /// Text sizes in in, mm or pt (#645).

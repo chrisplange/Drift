@@ -187,7 +187,8 @@ pub const EXTENSION: &str = "drift";
 /// list or a view list, which are worked out from the drawing), a sheet that tables don't
 /// list (`"listed": false`), revision clouds on it (`"type": "cloud"`) with the drawing's
 /// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged);
-/// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles).
+/// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles) and levels,
+/// coordinates and slopes (`"type": "spot"`).
 /// Breaking: `reader` is 53 too.
 pub const FORMAT_VERSION: u32 = 53;
 /// The oldest version that reads what this build writes: the last breaking change, written as

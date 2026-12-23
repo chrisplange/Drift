@@ -193,7 +193,10 @@
   "annotations": [
     {"type":"note","id":"n9","text":"Oak floor","at":[2500.0,3400.0],"leaders":[{"to":{"at":[2100.0,1500.0]}}]},
     {"type":"centre_mark","id":"n10","curve":"e10"},
-    {"type":"grid","id":"n50","line":"e15","name":"A","heads":[true,true],"shift":[0.0,6.5]}
+    {"type":"grid","id":"n50","line":"e15","name":"A","heads":[true,true],"shift":[0.0,6.5]},
+    {"type":"spot","id":"n51","at":{"point":"e3"},"reads":"level","from":"e1","label":[-22.5,0.0],"prefix":"FFL","suffix":"TYP"},
+    {"type":"spot","id":"n52","at":{"at":[1000.0,2000.0]},"reads":"coordinates","label":[12.0,9.0],"text":"SETTING OUT"},
+    {"type":"spot","id":"n53","at":{"curve":"e15","t":0.25},"reads":"slope","show":"percent","label":[0.0,5.0]}
   ],
   "views": [
     {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0]},

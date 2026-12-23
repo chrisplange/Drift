@@ -3,9 +3,9 @@
 //! space (like dimensions); centre marks and centre lines are world geometry drawn by the GPU.
 
 use drift_core::{
-    Annotation, AnnotationId, Attach, DVec2, Document, DraftStyle, Emphasis, EntityId, EntityKind,
-    Leader, LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteStyle, OrdinateAxis, Shape,
-    SketchItem, TextAlign,
+    Anchor, Annotation, AnnotationId, Attach, DVec2, Document, DraftStyle, Emphasis, EntityId,
+    EntityKind, Leader, LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteStyle, OrdinateAxis,
+    Shape, SketchItem, SpotKind, SpotValue, TextAlign,
 };
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};
 
@@ -502,6 +502,109 @@ pub fn flag_radius(font: f32) -> f32 {
     crate::flags::flag_radius(font)
 }
 
+/// What a spot marker says: its own text, or its value with what goes round it.
+pub fn spot_text(doc: &Document, a: &Annotation, style: &DraftStyle) -> Option<String> {
+    let Annotation::Spot {
+        at,
+        what,
+        prefix,
+        suffix,
+        text,
+        ..
+    } = a
+    else {
+        return None;
+    };
+    let value = doc.spot_value(at, *what)?;
+    if !text.trim().is_empty() {
+        return Some(text.clone());
+    }
+    let value = style.spot(&doc.units(), value);
+    let parts = [prefix.trim(), &value, suffix.trim()];
+    let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    Some(parts.join(" "))
+}
+
+/// Lay out a spot marker at `at` (on screen), its text `by` from there.
+///
+/// A level: a triangle standing on a level line through its point, `by` along it, the text on
+/// a shelf from the triangle's top. Coordinates: a cross, and a leader to the text. A slope:
+/// an arrow pointing downhill along the line, the text over it.
+#[allow(clippy::too_many_arguments)]
+fn lay_out_spot(
+    painter: &egui::Painter,
+    doc: &Document,
+    what: SpotKind,
+    on: &Anchor,
+    at: Pos2,
+    by: egui::Vec2,
+    text: String,
+    font: f32,
+    layout: &mut NoteLayout,
+) {
+    match what {
+        SpotKind::Level { .. } => {
+            let way = if by.x < 0.0 { -1.0 } else { 1.0 };
+            let foot = at + vec2(by.x, 0.0);
+            let (half, height) = (0.45 * font, 0.8 * font);
+            let corners = [-way, way].map(|k| foot + vec2(k * half, -height));
+            let probe = place_text(painter, text.clone(), foot, 0.0, font);
+            let size = probe.rect.size();
+            let end = corners[1] + vec2(way * size.x, 0.0);
+            let middle = egui::pos2((corners[1].x + end.x) / 2.0, corners[1].y - size.y / 2.0);
+            let past = vec2(way * half, 0.0);
+            layout.marks.push(Mark::Stroke(vec![
+                if by.x == 0.0 { at - past } else { at },
+                foot + past,
+            ]));
+            layout
+                .marks
+                .push(Mark::Stroke(vec![corners[0], foot, corners[1]]));
+            layout.marks.push(Mark::Stroke(vec![corners[0], end]));
+            layout.text = Some(place_text(painter, text, middle, 0.0, font));
+        }
+        SpotKind::Coordinates { .. } => {
+            let arm = 0.4 * font;
+            for d in [vec2(arm, 0.0), vec2(0.0, arm)] {
+                layout.marks.push(Mark::Stroke(vec![at - d, at + d]));
+            }
+            let t = place_text(painter, text, at + by, 0.0, font);
+            if !t.rect.contains(at) {
+                layout.leaders.push(callout_leader(at, &t, LeaderEnd::None));
+            }
+            layout.text = Some(t);
+        }
+        SpotKind::Slope { .. } => {
+            let Some(SpotValue::Slope(down, _)) = doc.spot_value(on, what) else {
+                return;
+            };
+            let down = down.normalize_or(DVec2::X);
+            let way = vec2(down.x as f32, -down.y as f32);
+            // The text reads left to right, or up.
+            let reads = if way.x > 1e-4 || (way.x > -1e-4 && way.y < 0.0) {
+                way
+            } else {
+                -way
+            };
+            let angle = reads.angle();
+            let probe = place_text(painter, text.clone(), at, 0.0, font);
+            let half = (probe.rect.width() / 2.0).max(font);
+            let middle = at + by;
+            let over = vec2(reads.y, -reads.x) * (probe.rect.height() / 2.0);
+            layout.leaders.push(LeaderPath {
+                points: vec![middle + way * half, middle - way * half],
+                end: LeaderEnd::Arrow,
+                size: None,
+                bend: None,
+                shoulder: None,
+                landing: middle - way * half,
+                curve: None,
+            });
+            layout.text = Some(place_text(painter, text, middle + over, angle, font));
+        }
+    }
+}
+
 /// The value an ordinate dimension shows.
 pub fn ordinate_value(
     doc: &Document,
@@ -950,6 +1053,19 @@ pub fn layout_annotations(
                     }
                 }
             }
+            Annotation::Spot {
+                at, what, label, ..
+            } => {
+                let (Some(p), Some(text)) = (doc.anchor_pos(at), spot_text(doc, a, &style)) else {
+                    continue;
+                };
+                // (It goes with what it marks when that is hidden.)
+                if at.entity().is_some_and(|e| !doc.is_visible(e)) {
+                    continue;
+                }
+                let by = vec2(label.x as f32, -label.y as f32) * PT_PER_MM;
+                lay_out_spot(painter, doc, *what, at, s(p), by, text, font, &mut layout);
+            }
             Annotation::HoleCallout { curve, at, suffix } => {
                 let (Some((c, r)), Some(text)) =
                     (centre(doc, *curve), hole_callout_text(doc, *curve, suffix))
@@ -1312,7 +1428,6 @@ impl NoteLayout {
 
 #[cfg(test)]
 mod tests {
-    use drift_core::Anchor;
     use drift_edit::labels::anchor_at;
 
     use super::*;
@@ -1332,6 +1447,91 @@ mod tests {
             Some("3× Ø6 THRU")
         );
         assert_eq!(hole_callout_text(&doc, big, "").as_deref(), Some("Ø10"));
+    }
+
+    /// The one marker of `what` at the middle of a line from `a` to `b`, laid out on a 1:10
+    /// sheet, and where the line's middle is.
+    fn spot_on(a: DVec2, b: DVec2, what: SpotKind, label: DVec2) -> (NoteLayout, Pos2) {
+        let mut doc = Document::new();
+        let (p, q) = (doc.add_point(a), doc.add_point(b));
+        let curve = doc.add_line(p, q).unwrap();
+        doc.add_annotation(Annotation::Spot {
+            at: Anchor::Curve { curve, t: 0.5 },
+            what,
+            label,
+            prefix: String::new(),
+            suffix: String::new(),
+            text: String::new(),
+        })
+        .unwrap();
+        let map = crate::overlay::ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: f64::from(PT_PER_MM) / 10.0,
+            },
+        };
+        let space = AnnoSpace::sheet(&map, 10.0);
+        let layout = layout_annotations(&painter(), &doc, &space).remove(0);
+        (layout, map.to_screen((a + b) * 0.5))
+    }
+
+    #[test]
+    fn a_slope_on_a_1_in_12_line_reads_1_to_12() {
+        let slope = SpotKind::Slope {
+            show: drift_core::SlopeFormat::Ratio,
+        };
+        let v = DVec2::new;
+        for (a, b, downhill) in [
+            (v(0.0, 0.0), v(1200.0, 100.0), -1.0),
+            (v(0.0, 100.0), v(1200.0, 0.0), 1.0),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let (l, at) = spot_on(a, b, slope, v(0.0, 5.0));
+                let text = l.text.as_ref().expect("a text");
+                assert_eq!(text.text, "1:12");
+                // The arrow points down the slope, over the line, and the text over it the
+                // right way up along it.
+                let arrow = &l.leaders[0];
+                assert_eq!(arrow.end, LeaderEnd::Arrow);
+                let way = arrow.points[0] - arrow.points[1];
+                assert!(way.y > 0.0 && way.x.signum() == downhill, "{way:?}");
+                assert!((way.x.abs() / way.y - 12.0).abs() < 0.01, "{way:?}");
+                assert!(arrow.points[0].y < at.y && text.center.y < arrow.points[0].y);
+                assert!((text.angle.tan().abs() - 1.0 / 12.0).abs() < 1e-3);
+                assert!(text.angle.abs() < 1.0, "{}", text.angle);
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_stands_on_its_points_height_and_coordinates_have_a_leader() {
+        let v = DVec2::new;
+        let level = SpotKind::Level { datum: None };
+        for along in [30.0, -30.0] {
+            let (l, at) = spot_on(v(0.0, 0.0), v(100.0, 300.0), level, v(along, 0.0));
+            let text = l.text.expect("a text");
+            assert_eq!(text.text, "+150");
+            let Mark::Stroke(line) = &l.marks[0] else {
+                panic!("the level line");
+            };
+            assert!(line.iter().all(|p| (p.y - at.y).abs() < 1e-3));
+            let Mark::Stroke(head) = &l.marks[1] else {
+                panic!("the triangle");
+            };
+            let foot = head[1];
+            assert!((foot.y - at.y).abs() < 1e-3, "it stands on the line");
+            assert!((foot.x - at.x - along as f32 * PT_PER_MM).abs() < 1e-2);
+            assert!(
+                text.rect.bottom() <= head[0].y + 1e-2,
+                "the text is over the shelf"
+            );
+            assert!((text.center.x - foot.x).signum() == along.signum() as f32);
+        }
+        let from_origin = SpotKind::Coordinates { base: None };
+        let (l, at) = spot_on(v(0.0, 0.0), v(100.0, 300.0), from_origin, v(20.0, 15.0));
+        assert_eq!(l.text.expect("a text").text, "X 50\nY 150");
+        assert!((l.leaders[0].points[0] - at).length() < 1e-3);
     }
 
     #[test]

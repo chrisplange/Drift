@@ -319,7 +319,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             assert_eq!(edge.is_some(), version >= 52, "{}", at("a yes/no value"));
             if let Some(edge) = edge {
                 assert_eq!(sketch.variable(edge).map(|v| v.kind), Some(Kind::YesNo));
-                let shown: Vec<_> = sketch.iter().filter_map(|(_, e)| e.shown).collect();
+                let shown: Vec<_> = sketch.shown_whens().map(|(_, s)| s).collect();
                 assert_eq!(
                     shown,
                     [drift_core::ShownWhen {

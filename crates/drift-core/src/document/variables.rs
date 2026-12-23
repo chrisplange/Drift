@@ -360,9 +360,8 @@ impl Document {
         );
         let shows = |s: &Option<crate::ShownWhen>| s.is_some_and(|s| s.variable == id);
         users.extend(
-            self.entities
-                .iter()
-                .filter(|(_, e)| shows(&e.shown))
+            self.shown_whens()
+                .filter(|(_, s)| s.variable == id)
                 .map(|(e, _)| format!("curve {e} (shown by it)")),
         );
         users.extend(

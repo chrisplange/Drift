@@ -110,11 +110,14 @@ impl Document {
                         appearance: e.appearance,
                         order: None,
                         figure: None,
-                        // (As `src` says it: the variable it names is the caller's to map.)
-                        shown: e.shown,
                     },
                 );
                 out.entities.insert(*id, new);
+                // (What a block shows it by, as `src` says it: the variable it names is
+                // the caller's to map.)
+                if let Some(when) = src.shown_when(*id) {
+                    self.set_shown_when(new, Some(when));
+                }
             }
         }
         for (id, c) in src.constraints.iter() {

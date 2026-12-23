@@ -64,7 +64,7 @@ fn a_knob_is_shown_by_a_value_and_unticked_on_one_copy() {
     let ed = &h.state().drawing.editor;
     let value = ed.doc.variable_named("Knob").unwrap();
     assert_eq!(
-        ed.doc.get(knob).unwrap().shown,
+        ed.doc.shown_when(knob),
         Some(drift_core::ShownWhen {
             variable: value,
             is: true

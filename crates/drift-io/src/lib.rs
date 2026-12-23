@@ -1720,8 +1720,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             })
             .collect(),
         shown_when: doc
-            .iter()
-            .filter_map(|(id, e)| Some((id, e.shown?)))
+            .shown_whens()
             .map(|(id, shown)| ShownWhenRecord {
                 id: id.to_string(),
                 when: ShownWhen::of(shown),
@@ -1967,6 +1966,20 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         if doc.variable(when.variable).is_some() {
             doc.set_shown_when(id, Some(when));
         }
+    }
+    let unknown: Vec<(drift_core::FillId, drift_core::Fill)> = doc
+        .fills()
+        .filter(|(_, f)| f.shown.is_some_and(|s| doc.variable(s.variable).is_none()))
+        .map(|(id, f)| (id, f.clone()))
+        .collect();
+    for (id, fill) in unknown {
+        doc.set_fill(
+            id,
+            drift_core::Fill {
+                shown: None,
+                ..fill
+            },
+        );
     }
     // Expressions, now the variables they name are there. `exprs` still lists the
     // constraints the drawing left out (`finish_constraints` doesn't prune it): asking the

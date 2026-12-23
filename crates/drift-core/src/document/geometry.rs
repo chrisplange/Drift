@@ -161,12 +161,39 @@ impl Document {
         }
     }
 
-    /// Say when a block made of entity `id` shows it (none: always). See [`Entity::shown`].
+    /// When a block made of entity `id` shows it (#820): none, always. It does nothing in
+    /// the drawing itself: there a curve is always shown. (Kept beside the entities: few
+    /// have one, and the canvas goes through every entity each frame.)
+    pub fn shown_when(&self, id: EntityId) -> Option<crate::ShownWhen> {
+        if self.shown_when.is_empty() {
+            return None;
+        }
+        self.shown_when
+            .get(&id)
+            .copied()
+            .filter(|_| self.entities.contains_key(&id))
+    }
+
+    /// Every entity a block made of it shows by a yes/no variable, with which.
+    pub fn shown_whens(&self) -> impl Iterator<Item = (EntityId, crate::ShownWhen)> + '_ {
+        self.shown_when
+            .iter()
+            .filter(|(id, _)| self.entities.contains_key(id))
+            .map(|(id, s)| (*id, *s))
+    }
+
+    /// Say when a block made of entity `id` shows it (none: always).
     pub fn set_shown_when(&mut self, id: EntityId, shown: Option<crate::ShownWhen>) {
-        if self.entities.get(&id).is_some_and(|e| e.shown != shown) {
-            self.touch(id);
-            if let Some(e) = self.entities.get_mut(&id) {
-                e.shown = shown;
+        if !self.entities.contains_key(&id) || self.shown_when.get(&id).copied() == shown {
+            return;
+        }
+        self.touch_key(Key::ShownWhen(id));
+        match shown {
+            Some(s) => {
+                self.shown_when.insert(id, s);
+            }
+            None => {
+                self.shown_when.remove(&id);
             }
         }
     }

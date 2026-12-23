@@ -162,6 +162,15 @@ impl Editor {
                     b.include(s.min);
                     b.include(s.max);
                 }
+                // (A copy whose values hide all of it keeps the box of what it hides, so
+                // it can still be picked and its values changed.)
+                if b.is_empty() {
+                    for item in self.doc.instance_items(i) {
+                        let s = item.shape.bounds();
+                        b.include(s.min);
+                        b.include(s.max);
+                    }
+                }
                 (i, b)
             })
             .collect();

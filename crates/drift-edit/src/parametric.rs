@@ -152,7 +152,7 @@ pub(crate) fn shown_value(kind: Kind, expr: &str) -> String {
 fn conditions(doc: &Document) -> Vec<Option<ShownWhen>> {
     sketch_entities(doc)
         .into_iter()
-        .map(|id| doc.get(id).and_then(|e| e.shown))
+        .map(|id| doc.shown_when(id))
         .collect()
 }
 
@@ -1152,7 +1152,7 @@ impl Editor {
         let made = self.doc.transplant(sketch, &all, at, layer);
         // (A condition names the drawing's variable while the block is edited.)
         for id in made.entities.values() {
-            let shown = self.doc.get(*id).and_then(|e| e.shown);
+            let shown = self.doc.shown_when(*id);
             self.doc.set_shown_when(*id, vars.here(shown));
         }
         let brought = |ids: Vec<EntityId>| -> Vec<EntityId> {
@@ -1195,7 +1195,7 @@ impl Editor {
         };
         let shown_by: BTreeSet<VariableId> = curves
             .iter()
-            .filter_map(|id| self.doc.get(*id)?.shown)
+            .filter_map(|id| self.doc.shown_when(*id))
             .chain(fills.iter().filter_map(|f| f.shown))
             .filter(yes_no)
             .map(|s| s.variable)
@@ -1262,7 +1262,7 @@ impl Editor {
             .transplant(&self.doc, curves, -at, LayerId::DEFAULT)
             .entities;
         for id in moved.values() {
-            let shown = sketch.get(*id).and_then(|e| e.shown);
+            let shown = sketch.shown_when(*id);
             sketch.set_shown_when(*id, mine(shown));
         }
         // A variable that came in under another name has its own again.

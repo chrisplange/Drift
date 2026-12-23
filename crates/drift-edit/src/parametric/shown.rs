@@ -73,7 +73,7 @@ impl Editor {
         };
         let all: Vec<Option<ShownWhen>> = curves
             .iter()
-            .map(|id| live(self.doc.get(*id).and_then(|e| e.shown)))
+            .map(|id| live(self.doc.shown_when(*id)))
             .chain(
                 fills
                     .iter()
@@ -253,7 +253,7 @@ mod tests {
                 .count(),
             0
         );
-        assert!(ed.doc.iter().all(|(_, e)| e.shown.is_none()));
+        assert_eq!(ed.doc.shown_whens().count(), 0);
     }
 
     /// #820: a dimension on a copy's curve goes when the copy's values hide the curve (as
@@ -296,6 +296,39 @@ mod tests {
         );
         ed.undo();
         assert_eq!(ed.doc.constraint_count(), 1);
+    }
+
+    /// #820: a duplicate in the same drawing is shown by the same value; pasted into
+    /// another drawing (where that variable is another, or none) it is always shown.
+    #[test]
+    fn a_condition_follows_a_duplicate_and_not_a_paste_elsewhere() {
+        let (mut ed, _, knob) = door();
+        ed.add_fill_at(DVec2::new(500.0, 200.0)).expect("the knob");
+        ed.selected_fills = ed.doc.fills().map(|(id, _)| id).collect();
+        ed.selection = [knob].into();
+        let value = ed.show_picked_by_new("Knob", true).unwrap();
+        let when = Some(ShownWhen {
+            variable: value,
+            is: true,
+        });
+        let text = ed.copy_selection().expect("copied");
+        assert!(ed.duplicate_selection() > 0);
+        let shown = |ed: &Editor| -> (Vec<Option<ShownWhen>>, Vec<Option<ShownWhen>>) {
+            (
+                ed.doc
+                    .iter()
+                    .filter(|(_, e)| matches!(e.kind, drift_core::EntityKind::Circle { .. }))
+                    .map(|(id, _)| ed.doc.shown_when(id))
+                    .collect(),
+                ed.doc.fills().map(|(_, f)| f.shown).collect(),
+            )
+        };
+        assert_eq!(shown(&ed), (vec![when, when], vec![when, when]));
+        // Another drawing, whose first variable is something else.
+        let mut other = Editor::new(Document::new());
+        other.add_variable("Open", "yes", Kind::YesNo).unwrap();
+        other.paste(&text, None).unwrap();
+        assert_eq!(shown(&other), (vec![None], vec![None]));
     }
 
     /// #820: a fill goes with its outline: the knob's fill hides with the knob, and the
@@ -377,7 +410,7 @@ mod tests {
             .map(|(id, _)| id)
             .expect("all of the block is there to edit");
         assert_eq!(
-            ed.doc.get(circle).unwrap().shown,
+            ed.doc.shown_when(circle),
             Some(ShownWhen {
                 variable: here,
                 is: true

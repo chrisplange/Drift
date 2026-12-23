@@ -841,3 +841,132 @@ fn applying_from_the_model_shows_the_sheet() {
     assert!(h.state().drawing.view.sheet_preview);
     assert_eq!(h.state().current_sheet(), Some(id));
 }
+
+#[test]
+fn a_hands_wobble_leaves_a_level_drag_level() {
+    let Some((mut h, _)) = editing(TitleBlock::Modern, 1280.0, 800.0) else {
+        return;
+    };
+    // Modern's fields stand at heights of their own, with others near by.
+    let was = template(&h);
+    let all = h.get_by_label("Title block preview").rect();
+    let px = all.width() / (was.size.x + 8.0) as f32;
+    let fields = was.items.iter().enumerate().filter_map(|(i, item)| {
+        let TemplateDraw::Field { at, size, .. } = &item.draw else {
+            return None;
+        };
+        Some((i, *at + DVec2::new(3.0, size / 2.0)))
+    });
+    let fields: Vec<(usize, DVec2)> = fields.collect();
+    assert!(fields.len() > 4);
+    for (i, p) in fields {
+        let from = Pos2::new(
+            all.left() + (p.x + 4.0) as f32 * px,
+            all.center().y + (was.size.y / 2.0 - p.y) as f32 * px,
+        );
+        for wobble in [-2.0, 1.0, 2.0] {
+            drag(&mut h, from, from + egui::vec2(-37.0, wobble));
+            let now = template(&h);
+            let place = |t: &TitleBlockTemplate| match t.items[i].draw {
+                TemplateDraw::Field { at, .. } => at,
+                _ => panic!("a field"),
+            };
+            assert_eq!(picked(&h), Some(i));
+            assert!(place(&now).x < place(&was).x - 5.0);
+            assert_eq!(place(&now).y, place(&was).y, "{i} by {wobble}");
+            press(&mut h, "Undo");
+            assert_eq!(template(&h), was);
+        }
+    }
+}
+
+#[test]
+fn a_lines_end_comes_level_with_its_other_end() {
+    let Some((mut h, _)) = editing(TitleBlock::Border, 1280.0, 800.0) else {
+        return;
+    };
+    add(&mut h, ItemKind::Line);
+    for (row, n, to) in [
+        ("From", 0, "10"),
+        ("From", 1, "5"),
+        ("To", 0, "50"),
+        ("To", 1, "6"),
+    ] {
+        type_number(&mut h, row, n, to);
+    }
+    let (from, to) = (at(&h, DVec2::new(50.0, 6.0)), at(&h, DVec2::new(80.0, 5.1)));
+    drag(&mut h, from, to);
+    let TemplateDraw::Line { a, b, .. } = template(&h).items[0].draw else {
+        panic!("a line")
+    };
+    assert_eq!((a, b), (DVec2::new(10.0, 5.0), DVec2::new(80.0, 5.0)));
+}
+
+#[test]
+fn a_box_from_a_file_lying_the_other_way_round_still_saves() {
+    let Some((mut h, _)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    let e = h.state_mut().drawing.title_block_editor.as_mut().unwrap();
+    e.template
+        .items
+        .push(drift_core::TemplateItem::new(TemplateDraw::Rect {
+            min: DVec2::new(50.0, 20.0),
+            max: DVec2::new(40.0, 10.0),
+            pen: 0.25,
+            color: None,
+        }));
+    e.picked = Some(e.template.items.len() - 1);
+    h.run();
+    h.run();
+    let was = template(&h);
+    // Clicked into and left, its size isn't changed, though it is out of range.
+    for n in [0, 1] {
+        let field = on_row(&h, "Size", Role::SpinButton)[n];
+        click(&mut h, field.center());
+        h.key_press(Key::Enter);
+        h.run();
+    }
+    assert_eq!(template(&h), was);
+    type_number(&mut h, "Position", 0, "-10000");
+    assert_ne!(template(&h), was);
+    assert!(reads_back(&h));
+}
+
+#[test]
+fn a_number_dragged_beside_a_text_being_typed_is_a_step_of_its_own() {
+    let Some((mut h, _)) = editing(TitleBlock::Border, 1280.0, 800.0) else {
+        return;
+    };
+    add(&mut h, ItemKind::Text);
+    type_text(&mut h, "Text", "HELLO");
+    let mut steps = vec![template(&h)];
+    let field = on_row(&h, "Position", Role::SpinButton)[0].center();
+    for _ in 0..2 {
+        drag(&mut h, field, field + egui::vec2(40.0, 0.0));
+        assert_ne!(Some(&template(&h)), steps.last());
+        steps.push(template(&h));
+    }
+    steps.pop();
+    for step in steps.into_iter().rev() {
+        press(&mut h, "Undo");
+        assert_eq!(template(&h), step);
+    }
+}
+
+#[test]
+fn a_sheet_with_no_revisions_is_shown_with_a_sample() {
+    let Some((mut h, id)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    let rows = |h: &Harness<'_, DriftApp>| {
+        let app = h.state();
+        let e = app.drawing.title_block_editor.as_ref().unwrap();
+        let sheet = app.drawing.editor.doc.sheet(id).unwrap();
+        assert!(sheet.revisions.is_empty());
+        app.previewed_sheet(e, sheet).revisions.len()
+    };
+    assert_eq!(rows(&h), 0);
+    press(&mut h, "Sheet");
+    assert_eq!(rows(&h), 1);
+}

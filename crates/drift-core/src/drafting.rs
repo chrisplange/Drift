@@ -626,10 +626,12 @@ pub enum Annotation {
     /// A section mark: the cutting line from `a` to `b`, with a flag at each end carrying
     /// its letter and, if given, the sheet the section is drawn on. The flags point the way
     /// the section looks: to the left of a → b, or the right if `flip`. Linked to a `view`,
-    /// the flags read that view's number and sheet instead.
+    /// the flags read that view's number and sheet instead. `via` is the corners the line is
+    /// jogged through, from `a` to `b`; it looks square to its first stretch.
     Section {
         a: DVec2,
         b: DVec2,
+        via: Vec<DVec2>,
         label: String,
         sheet: String,
         flip: bool,
@@ -637,13 +639,15 @@ pub enum Annotation {
     },
     /// An elevation mark at `at`: a flag pointing the way the elevation looks (`angle`,
     /// degrees counter-clockwise from +x), with its number and, if given, its sheet. Linked
-    /// to a `view`, the flag reads that view's number and sheet instead.
+    /// to a `view`, the flag reads that view's number and sheet instead. `more` is the other
+    /// ways it looks, each with a number, a sheet and a view of its own.
     Elevation {
         at: DVec2,
         angle: f64,
         label: String,
         sheet: String,
         view: Option<ViewId>,
+        more: Vec<Arm>,
     },
     /// What makes a line a grid line: its name, in a bubble past each end that has a head
     /// (the line's own first end, then its second). `shift` sets a bubble to one side, on an
@@ -666,6 +670,21 @@ pub enum Annotation {
         text: String,
     },
 }
+
+/// One of the ways an elevation mark looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    /// Degrees counter-clockwise from +x.
+    pub angle: f64,
+    pub label: String,
+    pub sheet: String,
+    pub view: Option<ViewId>,
+}
+
+/// The most ways an elevation mark looks besides its first.
+pub const MOST_ARMS: usize = 3;
+/// The most corners a section's cutting line has between its ends.
+pub const MOST_CORNERS: usize = 50;
 
 /// The most a grid bubble can be set to one side (paper mm).
 pub const GRID_SHIFT_MAX: f64 = 500.0;
@@ -699,7 +718,7 @@ impl Annotation {
         }
     }
 
-    /// The view a section or elevation mark points at.
+    /// The view a section or elevation mark points at (an elevation's first way).
     pub fn view(&self) -> Option<ViewId> {
         match self {
             Annotation::Section { view, .. } | Annotation::Elevation { view, .. } => *view,
@@ -707,12 +726,64 @@ impl Annotation {
         }
     }
 
-    /// Point a section or elevation mark at `to` (or at nothing); other annotations are left
-    /// as they are.
-    pub fn set_view(&mut self, to: Option<ViewId>) {
+    /// Every view a section or elevation mark points at, whichever way.
+    pub fn views(&self) -> impl Iterator<Item = ViewId> + '_ {
+        let more: &[Arm] = match self {
+            Annotation::Elevation { more, .. } => more,
+            _ => &[],
+        };
+        self.view()
+            .into_iter()
+            .chain(more.iter().filter_map(|arm| arm.view))
+    }
+
+    /// Let go of the links to the views `gone` says.
+    pub fn unlink(&mut self, gone: &dyn Fn(ViewId) -> bool) {
         if let Annotation::Section { view, .. } | Annotation::Elevation { view, .. } = self {
-            *view = to;
+            *view = view.filter(|v| !gone(*v));
         }
+        if let Annotation::Elevation { more, .. } = self {
+            for arm in more {
+                arm.view = arm.view.filter(|v| !gone(*v));
+            }
+        }
+    }
+
+    /// The points of a section's cutting line, end to end (none for other annotations). One
+    /// in the same place as the last is passed over.
+    pub fn cutting_line(&self) -> Vec<DVec2> {
+        let Annotation::Section { a, b, via, .. } = self else {
+            return Vec::new();
+        };
+        let mut out = vec![*a];
+        for p in via.iter().chain([b]) {
+            if out.last() != Some(p) {
+                out.push(*p);
+            }
+        }
+        out
+    }
+
+    /// The ways an elevation mark looks, its first way first (none for other annotations).
+    pub fn arms(&self) -> Vec<Arm> {
+        let Annotation::Elevation {
+            angle,
+            label,
+            sheet,
+            view,
+            more,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let first = Arm {
+            angle: *angle,
+            label: label.clone(),
+            sheet: sheet.clone(),
+            view: *view,
+        };
+        std::iter::once(first).chain(more.iter().cloned()).collect()
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -763,18 +834,25 @@ impl Annotation {
             Annotation::Ordinate { .. }
             | Annotation::CentreMark { .. }
             | Annotation::Centreline { .. } => {}
-            Annotation::Section { a, b, flip, .. } => {
-                *a = f(*a);
-                *b = f(*b);
+            Annotation::Section {
+                a, b, via, flip, ..
+            } => {
+                for p in [a, b].into_iter().chain(via) {
+                    *p = f(*p);
+                }
                 // Mirrored, the side it looks to swaps.
                 if mirrored {
                     *flip = !*flip;
                 }
             }
-            Annotation::Elevation { at, angle, .. } => {
-                let d = lin(DVec2::from_angle(angle.to_radians()));
+            Annotation::Elevation {
+                at, angle, more, ..
+            } => {
                 *at = f(*at);
-                *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
+                for angle in std::iter::once(angle).chain(more.iter_mut().map(|m| &mut m.angle)) {
+                    let d = lin(DVec2::from_angle(angle.to_radians()));
+                    *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
+                }
             }
             // (Its line runs the same way in the mirror, so left of it is the other side.)
             Annotation::Grid { shift, .. } => {
@@ -1426,11 +1504,16 @@ mod tests {
         let section = Annotation::Section {
             a: v(1.0, 0.0),
             b: v(1.0, 5.0),
+            via: vec![v(1.0, 2.0), v(3.0, 2.0)],
             label: "A".into(),
             sheet: String::new(),
             flip: false,
             view: None,
         };
+        assert_eq!(
+            section.mapped(&mirror_x).cutting_line(),
+            [v(-1.0, 0.0), v(-1.0, 2.0), v(-3.0, 2.0), v(-1.0, 5.0)]
+        );
         let Annotation::Section { a, b, flip, .. } = section.mapped(&mirror_x) else {
             panic!("the map keeps the annotation kind")
         };
@@ -1441,7 +1524,15 @@ mod tests {
             label: "1".into(),
             sheet: String::new(),
             view: None,
+            more: vec![Arm {
+                angle: 270.0,
+                label: "2".into(),
+                sheet: String::new(),
+                view: None,
+            }],
         };
+        let turned = elevation.mapped(&turn).arms();
+        assert!(turned[1].angle.abs() < 1e-9 || (turned[1].angle - 360.0).abs() < 1e-9);
         let Annotation::Elevation { at, angle, .. } = elevation.mapped(&turn) else {
             panic!("the map keeps the annotation kind")
         };
@@ -1666,6 +1757,51 @@ mod tests {
         .unwrap();
         doc.commit("Arc");
         assert!(doc.annotation(id).is_none());
+    }
+
+    #[test]
+    fn deleting_a_view_unlinks_the_arm_that_pointed_at_it() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let crop = crate::Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::splat(100.0),
+        };
+        let [north, west, east] =
+            ["North", "West", "East"].map(|n| doc.add_view(crate::View::new(n, crop, 10.0)));
+        let arm = |angle, label: &str, view| Arm {
+            angle,
+            label: label.into(),
+            sheet: String::new(),
+            view: Some(view),
+        };
+        let id = doc
+            .add_annotation(Annotation::Elevation {
+                at: DVec2::ZERO,
+                angle: 90.0,
+                label: "1".into(),
+                sheet: String::new(),
+                view: Some(north),
+                more: vec![arm(180.0, "2", west), arm(0.0, "3", east)],
+            })
+            .unwrap();
+        for v in [north, west, east] {
+            assert_eq!(doc.marks_of_view(v), [id]);
+        }
+        doc.begin();
+        doc.remove_view(west);
+        history.push(doc.commit("Delete view"));
+        let links = |doc: &Document| -> Vec<Option<ViewId>> {
+            let mark = doc.annotation(id).unwrap();
+            mark.arms().iter().map(|arm| arm.view).collect()
+        };
+        assert_eq!(links(&doc), [Some(north), None, Some(east)]);
+        assert!(doc.marks_of_view(west).is_empty());
+        assert!(history.undo(&mut doc));
+        assert_eq!(links(&doc), [Some(north), Some(west), Some(east)]);
+        // The first way is no different.
+        doc.remove_view(north);
+        assert_eq!(links(&doc), [None, Some(west), Some(east)]);
     }
 
     #[test]

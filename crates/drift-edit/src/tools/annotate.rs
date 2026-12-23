@@ -569,14 +569,30 @@ fn toggle_lock(lock: &mut Option<Axis>, drawing: bool, key: ToolKey) -> bool {
     true
 }
 
-/// Two clicks: the ends of a section's cutting line. It gets the next free letter; which way
-/// it looks, and the sheet it refers to, are set in the inspector.
+/// Two clicks: the ends of a section's cutting line, with Shift+clicks between them for the
+/// corners it is jogged through. It gets the next free letter; which way it looks, and the
+/// sheet it refers to, are set in the inspector.
 #[derive(Default)]
 pub struct SectionTool {
     first: Option<DVec2>,
+    /// The corners so far.
+    via: Vec<DVec2>,
     hover: Option<DVec2>,
     /// X / Y: the cutting line runs along that axis.
     lock: Option<Axis>,
+}
+
+impl SectionTool {
+    /// Where the stretch being drawn starts.
+    fn from(&self) -> Option<DVec2> {
+        self.via.last().copied().or(self.first)
+    }
+
+    fn give_up(&mut self) -> bool {
+        self.lock = None;
+        self.via.clear();
+        self.first.take().is_some()
+    }
 }
 
 impl Tool for SectionTool {
@@ -586,7 +602,8 @@ impl Tool for SectionTool {
 
     fn hint(&self) -> String {
         if self.first.is_some() {
-            "Click where the cutting line ends · X / Y: along an axis".into()
+            "Click where the cutting line ends · Shift+click: a corner · X / Y: along an axis"
+                .into()
         } else {
             "Click where the section's cutting line starts".into()
         }
@@ -597,56 +614,79 @@ impl Tool for SectionTool {
     }
 
     fn refine_pointer(&self, p: &mut Pointer) {
-        if let Some(from) = self.first {
+        if let Some(from) = self.from() {
             super::line::steer(from, self.lock, false, p);
         }
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
+        if key == ToolKey::Backspace && self.first.is_some() {
+            // The last corner back, or the start.
+            if self.via.pop().is_none() {
+                self.first = None;
+            }
+            self.lock = None;
+            return true;
+        }
         toggle_lock(&mut self.lock, self.first.is_some(), key)
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.first?, self.lock?))
+        Some((self.from()?, self.lock?))
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         match input {
             Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
-            Input::Click(p, _) => match self.first.take() {
-                None => self.first = Some(p.pos()),
-                Some(a) if a != p.pos() => {
+            Input::Click(p, mods) => match (self.first, self.from()) {
+                (Some(a), Some(from)) => {
+                    if from == p.pos() {
+                        return;
+                    }
+                    if mods.shift {
+                        if self.via.len() < drift_core::MOST_CORNERS {
+                            self.via.push(p.pos());
+                        }
+                        self.lock = None;
+                        return;
+                    }
                     let mark = Annotation::Section {
                         a,
                         b: p.pos(),
+                        via: std::mem::take(&mut self.via),
                         label: labels::next_mark_label(&ed.doc, true),
                         sheet: String::new(),
                         flip: false,
                         view: None,
                     };
                     add_annotation(ed, mark, "Section mark");
-                    self.lock = None;
+                    self.give_up();
                 }
-                Some(a) => self.first = Some(a),
+                _ => self.first = Some(p.pos()),
             },
             Input::Finish => {
-                self.first = None;
-                self.lock = None;
+                self.give_up();
             }
             _ => {}
         }
     }
 
     fn cancel(&mut self, _ed: &mut Editor) -> bool {
-        self.lock = None;
-        self.first.take().is_some()
+        self.give_up()
     }
 
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
-        match (self.first, self.hover) {
-            (Some(a), Some(b)) if a != b => vec![preview_leader(a, b)],
-            _ => Vec::new(),
-        }
+        let points: Vec<DVec2> = self
+            .first
+            .into_iter()
+            .chain(self.via.iter().copied())
+            .chain(self.first.and(self.hover))
+            .collect();
+        points
+            .windows(2)
+            .filter(|w| w[0] != w[1])
+            .map(|w| preview_leader(w[0], w[1]))
+            .collect()
     }
 }
 
@@ -733,6 +773,7 @@ impl Tool for ElevationTool {
                         label: labels::next_mark_label(&ed.doc, false),
                         sheet: String::new(),
                         view: None,
+                        more: Vec::new(),
                     };
                     add_annotation(ed, mark, "Elevation mark");
                 }

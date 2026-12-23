@@ -93,6 +93,13 @@ caption** style; see [The drafting style](#the-drafting-style)), and which way i
 (a section's **Direction** has **Flip**, to look the other way, and **Swap ends**; an
 elevation's **Facing** has an angle and →, ↑, ←, ↓ buttons). Drag a mark to move it whole.
 
+To jog a section's line, Shift+click its corners between the two ends, or pick it and click
+**Add jog**. Then drag the squares at its ends and corners. **Straighten** takes the corners out.
+
+An elevation can look up to four ways: pick it and tick **Left**, **Behind** or **Right** beside
+**Also looks**. Each way has its own number and view, and **Make view** (right-click the mark)
+makes a view for every way that has none.
+
 ### Grid lines
 
 1. Choose **Grid line** (in the **Section mark** flyout, or the **Annotate** menu) and click

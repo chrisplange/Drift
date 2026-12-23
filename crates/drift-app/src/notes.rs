@@ -489,12 +489,22 @@ pub fn mark_reference(doc: &Document, a: &Annotation) -> Option<(String, String)
         } => (label, sheet, *view),
         _ => return None,
     };
-    Some(match view {
+    Some(reference(doc, label, sheet, view))
+}
+
+/// What a flag of `label` and `sheet`, linked to `view` if it is, reads.
+fn reference(
+    doc: &Document,
+    label: &str,
+    sheet: &str,
+    view: Option<drift_core::ViewId>,
+) -> (String, String) {
+    match view {
         Some(v) => doc
             .view_reference(v)
             .unwrap_or_else(|| ("–".to_owned(), "–".to_owned())),
-        None => (label.clone(), sheet.clone()),
-    })
+        None => (label.to_owned(), sheet.to_owned()),
+    }
 }
 
 /// The radius of a mark's flag for a text size (logical points).
@@ -966,34 +976,29 @@ pub fn layout_annotations(
                 layout = layout_note(painter, id, text, s(pos), &tips, style, font, space.sizing);
             }
             Annotation::CentreMark { .. } | Annotation::Centreline { .. } => {}
-            Annotation::Section { a, b, flip, .. } => {
-                let (sa, sb) = (s(*a), s(*b));
-                let along = (sb - sa).normalized();
-                let along = if along.is_finite() {
-                    along
-                } else {
-                    vec2(1.0, 0.0)
-                };
-                // The section looks to the left of a → b (in the sketch, y up), or the right.
-                let world =
-                    (*b - *a).normalize_or(DVec2::X).perp() * if *flip { -1.0 } else { 1.0 };
+            Annotation::Section { flip, .. } => {
+                let line = a.cutting_line();
+                let points: Vec<Pos2> = line.iter().map(|p| s(*p)).collect();
+                // The section looks to the left of a → b (in the sketch, y up), or the right:
+                // square to its first stretch, whatever corners it goes through.
+                let first = line.get(1).map_or(DVec2::X, |p| *p - line[0]);
+                let world = first.normalize_or(DVec2::X).perp() * if *flip { -1.0 } else { 1.0 };
                 let look = vec2(world.x as f32, -world.y as f32);
                 let r = flag_radius(font);
-                // The cutting line, heavy at each end. The flags stand clear of its ends, so
-                // no line runs into a circle.
-                layout.marks.push(Mark::Stroke(vec![sa, sb]));
-                let heavy = (r * 1.4).min((sb - sa).length() * 0.3);
-                let w = look * 1.1;
-                for (end, dir) in [(sa, along), (sb, -along)] {
-                    layout.marks.push(Mark::Solid(vec![
-                        end + w,
-                        end + dir * heavy + w,
-                        end + dir * heavy - w,
-                        end - w,
-                    ]));
-                }
+                // The cutting line, heavy at each end and corner. The flags stand clear of its
+                // ends, so no line runs into a circle.
+                let ends = crate::flags::cutting_line(&points, r, &mut layout.marks);
                 let reach = r + crate::flags::line_gap(r);
-                for (end, out) in [(sa, -along), (sb, along)] {
+                for (end, out) in ends {
+                    // (On an end that runs the way it looks, the flag is turned square to it:
+                    // its wedge never points along its own line.)
+                    let look = if out.dot(look).abs() > 0.8 {
+                        let side = if *flip { 1.0 } else { -1.0 };
+                        let on = if end == points[0] { -out } else { out };
+                        vec2(-on.y, on.x) * side
+                    } else {
+                        look
+                    };
                     crate::flags::flag(
                         painter,
                         mark,
@@ -1007,20 +1012,31 @@ pub fn layout_annotations(
                     );
                 }
             }
-            Annotation::Elevation { at, angle, .. } => {
-                let d = DVec2::from_angle(angle.to_radians());
-                let look = vec2(d.x as f32, -d.y as f32);
-                crate::flags::flag(
-                    painter,
-                    mark,
-                    s(*at),
-                    look,
-                    None,
-                    &label,
-                    &sheet,
-                    font,
-                    &mut layout.marks,
-                );
+            Annotation::Elevation { at, more, .. } => {
+                let ways: Vec<(egui::Vec2, String, String)> = a
+                    .arms()
+                    .into_iter()
+                    .map(|arm| {
+                        let d = DVec2::from_angle(arm.angle.to_radians());
+                        let (label, sheet) = reference(doc, &arm.label, &arm.sheet, arm.view);
+                        (vec2(d.x as f32, -d.y as f32), label, sheet)
+                    })
+                    .collect();
+                if more.is_empty() {
+                    crate::flags::flag(
+                        painter,
+                        mark,
+                        s(*at),
+                        ways[0].0,
+                        None,
+                        &label,
+                        &sheet,
+                        font,
+                        &mut layout.marks,
+                    );
+                } else {
+                    crate::flags::arms(painter, mark, s(*at), &ways, font, &mut layout.marks);
+                }
             }
             Annotation::Grid {
                 line,
@@ -1571,6 +1587,7 @@ mod tests {
         });
         let d = DVec2::from_angle(angle.to_radians()) * 60.0;
         doc.add_annotation(Annotation::Section {
+            via: Vec::new(),
             a: -d,
             b: d,
             label: "A".into(),
@@ -1580,6 +1597,7 @@ mod tests {
         })
         .unwrap();
         doc.add_annotation(Annotation::Elevation {
+            more: Vec::new(),
             at: DVec2::new(0.0, -100.0),
             angle,
             label: "1".into(),

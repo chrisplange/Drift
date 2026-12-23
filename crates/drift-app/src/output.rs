@@ -3196,6 +3196,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
                 label: "1".into(),
@@ -3248,6 +3249,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
                 label: "1".into(),

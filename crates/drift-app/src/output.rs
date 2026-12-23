@@ -1006,7 +1006,7 @@ fn cut_grids(doc: &drift_core::Document, s: &Space) -> BTreeMap<EntityId, Shape>
                 return None;
             };
             let style = doc.draft_style_for(drift_core::AnnotationRef::Annotation(id));
-            let [a, b] = notes::grid_ends(doc, a, &style, &space)?;
+            let [a, b] = notes::grid_shown(doc, a, &style, &space)?.ends;
             let cut = Shape::Line { a, b };
             (doc.shape(*line) != Some(cut)).then_some((*line, cut))
         })
@@ -3366,6 +3366,30 @@ mod tests {
                 "it stands on the line's end"
             );
         }
+        // Set too far to one side for the crop, it comes back as far as fits.
+        let (rings, _, frame) = cropped_grid(far, [0.0, -60.0], crop_100(true));
+        let c = rings[1].0;
+        assert!(
+            c.x + r <= frame.max.x + 0.01 && c.x > frame.center().x + 16.0,
+            "{c:?}"
+        );
+        assert!((c.y + r - frame.max.y).abs() < 0.05, "{c:?}");
+        // A line outside the crop doesn't put its bubble in it.
+        let outside = (v(1010.0, -5000.0), v(1010.0, 5000.0));
+        let (rings, _, frame) = cropped_grid(outside, [0.0, 15.0], crop_100(true));
+        let seen = |c: DVec2| (c - frame.center()).abs().max_element() < 50.0;
+        assert!(!rings.iter().any(|(c, _)| seen(*c)), "{rings:?}");
+        // With room for one bubble alone, one of the two is there.
+        let mut small = crop_100(true);
+        small.size = v(2000.0, 3.0 * r * 20.0);
+        let (rings, _, frame) = cropped_grid(far, [0.0; 2], small);
+        let half = frame.size() * 0.5;
+        let whole = |c: DVec2| ((c - frame.center()).abs() + r).cmple(half + 0.01).all();
+        assert_eq!(
+            rings.iter().filter(|(c, _)| whole(*c)).count(),
+            1,
+            "{rings:?}"
+        );
         // One that only runs along the edge, with no room for a bubble, is left alone.
         let edge = (v(999.0, -5000.0), v(999.0, 5000.0));
         let (_, line, frame) = cropped_grid(edge, [0.0; 2], crop_100(true));

@@ -372,17 +372,25 @@ pub fn centre_segments(doc: &Document, a: &Annotation) -> Vec<(DVec2, DVec2)> {
     }
 }
 
-/// Where a grid line ends as `space` shows it, for its bubbles. Where the view's crop would cut
-/// a bubble off, the line stops short of there, so that the bubble (on its elbow, if it has
-/// one) is just inside the crop; the line runs no further. An end without a bubble is as it
-/// is, and so is one whose bubble has no place on the line inside the crop. `None` for other
-/// annotations.
-pub fn grid_ends(
+/// A grid line as a view shows it: where its ends are, and how far each bubble is set to one
+/// side (paper mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridShown {
+    pub ends: [DVec2; 2],
+    pub shift: [f64; 2],
+}
+
+/// How `space` shows a grid line. Where the view's crop would cut a bubble off, the line stops
+/// short of there, so that the bubble (on its elbow, if it has one) is just inside the crop;
+/// one set too far to one side to fit is set as far as fits. With room for one bubble only,
+/// the second end's comes in. An end without a bubble is as it is, and so is one whose bubble
+/// has no place on the line inside the crop. `None` for other annotations.
+pub fn grid_shown(
     doc: &Document,
     a: &Annotation,
     style: &DraftStyle,
     space: &AnnoSpace,
-) -> Option<[DVec2; 2]> {
+) -> Option<GridShown> {
     let Annotation::Grid {
         line, heads, shift, ..
     } = a
@@ -390,41 +398,53 @@ pub fn grid_ends(
         return None;
     };
     let (p, q) = line_ends(doc, *line)?;
-    let whole = [p, q];
+    let mut shown = GridShown {
+        ends: [p, q],
+        shift: *shift,
+    };
     let Some(window) = space.window else {
-        return Some(whole);
+        return Some(shown);
     };
     // World mm to a layout point, and to a paper mm.
     let point = 1.0 / space.map.camera.scale;
     let paper = f64::from(PT_PER_MM) * point;
     let r = f64::from(flag_radius(space.style(style).text)) * point;
     let along = (q - p).normalize_or_zero();
-    let mut at = [0.0, 1.0];
+    // Each end that moves: how far along the line to, and its bubble's shift there.
+    let mut moved: [Option<(f64, f64)>; 2] = [None; 2];
     for (k, out) in [(0, -along), (1, along)] {
         if !heads[k] {
             continue;
         }
-        let side = shift[k] * paper;
-        let reach = f64::from(crate::flags::bubble_reach(side.abs() as f32, r as f32));
-        let bubble = out * reach + along.perp() * side;
-        if window.holds(whole[k] + bubble, r) {
+        let bubble = |shift: f64| {
+            let side = shift * paper;
+            let reach = f64::from(crate::flags::bubble_reach(side.abs() as f32, r as f32));
+            out * reach + along.perp() * side
+        };
+        if window.holds(shown.ends[k] + bubble(shift[k]), r) {
             continue;
         }
-        if let Some((first, last)) = window.run(p + bubble, q + bubble, r) {
-            at[k] = if k == 0 { first } else { last };
+        // (In tenths: all of its shift, then less, then none.)
+        moved[k] = (0..=10).rev().find_map(|tenths| {
+            let shift = shift[k] * f64::from(tenths) / 10.0;
+            let to = bubble(shift);
+            let (first, last) = window.run(p + to, q + to, r)?;
+            let t = if k == 0 { first } else { last };
+            // (The line itself is seen there, not only its bubble.)
+            window.holds(p + (q - p) * t, 0.0).then_some((t, shift))
+        });
+    }
+    let at = |k: usize| moved[k].map_or(k as f64, |(t, _)| t);
+    if at(0) >= at(1) {
+        moved[0] = None;
+    }
+    for (k, to) in moved.into_iter().enumerate() {
+        if let Some((t, shift)) = to {
+            shown.ends[k] = p + (q - p) * t;
+            shown.shift[k] = shift;
         }
     }
-    // (No room for both: neither moves.)
-    if at[0] >= at[1] {
-        return Some(whole);
-    }
-    Some([0, 1].map(|k| {
-        if at[k] == k as f64 {
-            whole[k]
-        } else {
-            p + (q - p) * at[k]
-        }
-    }))
+    Some(shown)
 }
 
 /// GPU items for every centre mark and centre line.
@@ -1094,14 +1114,15 @@ pub fn layout_annotations(
                 }
             }
             Annotation::Grid {
-                line,
-                name,
-                heads,
-                shift,
+                line, name, heads, ..
             } => {
                 // (With its line hidden, there is nothing to name.)
-                let ends = grid_ends(doc, a, &style, space).filter(|_| doc.is_visible(*line));
-                let Some([p, q]) = ends else {
+                let shown = grid_shown(doc, a, &style, space).filter(|_| doc.is_visible(*line));
+                let Some(GridShown {
+                    ends: [p, q],
+                    shift,
+                }) = shown
+                else {
                     continue;
                 };
                 let (sp, sq) = (s(p), s(q));

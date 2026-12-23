@@ -278,6 +278,9 @@ impl DriftApp {
         let idle = self.tool.kind() == ToolKind::Select
             && !self.tool.is_busy()
             && self.drawing.editor.prefs.pick_filter.annotations();
+        if idle && self.measured_from_input(ui, response, map, pos) {
+            return true;
+        }
         if idle && self.leader_input(ui, response, map, layouts, pos) {
             return true;
         }
@@ -309,7 +312,7 @@ impl DriftApp {
             && let Some(id) = note_at(origin)
             && !self.take_mark_grip(id, layouts, origin)
             && let Some(a) = self.drawing.editor.doc.annotation(id)
-            && !matches!(a, Annotation::Grid { .. })
+            && !matches!(a, Annotation::Grid { .. } | Annotation::Spot { .. })
             && let Some(label) = drift_edit::labels::label_world(&self.drawing.editor.doc, a)
         {
             self.drawing.note_drag = Some((id, map.to_world(origin) - label));
@@ -418,7 +421,7 @@ impl DriftApp {
     }
 
     /// Where a leader dropped at `pos` points: a snapped point, a spot on a curve, or free.
-    fn leader_anchor(&self, map: &ScreenMap, pos: egui::Pos2) -> Anchor {
+    pub(crate) fn leader_anchor(&self, map: &ScreenMap, pos: egui::Pos2) -> Anchor {
         let raw = map.to_world(pos);
         let tolerance = PICK_RADIUS / self.drawing.view.camera.scale;
         let options = drift_geom::SnapOptions {
@@ -1384,6 +1387,7 @@ impl DriftApp {
             Annotation::Section { .. } => ToolKind::Section,
             Annotation::Elevation { .. } => ToolKind::Elevation,
             Annotation::Grid { .. } => ToolKind::Grid,
+            Annotation::Spot { .. } => ToolKind::Spot,
         };
         crate::app::panels::title(ui, Some(tool), a.type_name(), "");
         let mut edited = a.clone();
@@ -1695,6 +1699,11 @@ impl DriftApp {
             Annotation::Grid {
                 name, heads, shift, ..
             } => crate::app::grid_ui::grid_rows(ui, name, heads, shift),
+            Annotation::Spot { .. } => {
+                if crate::app::spot_ui::spot_rows(ui, &self.drawing.editor.doc, &mut edited) {
+                    self.pick_measured_from(ui, id);
+                }
+            }
         }
         if edited != a {
             self.drawing.editor.doc.begin();

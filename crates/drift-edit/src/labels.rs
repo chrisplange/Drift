@@ -170,6 +170,8 @@ pub fn label_world(doc: &Document, a: &Annotation) -> Option<DVec2> {
             let (a, b) = line_ends(doc, *line)?;
             Some(if heads[0] && !heads[1] { a } else { b })
         }
+        // (Its label is so far from there on paper, at whatever scale.)
+        Annotation::Spot { at, .. } => doc.anchor_pos(at),
     }
 }
 
@@ -192,7 +194,10 @@ pub fn with_label_at(doc: &Document, a: &Annotation, to: DVec2) -> Option<Annota
                 OrdinateAxis::Y => to.x - o.x,
             };
         }
-        Annotation::CentreMark { .. } | Annotation::Centreline { .. } | Annotation::Grid { .. } => {
+        Annotation::CentreMark { .. }
+        | Annotation::Centreline { .. }
+        | Annotation::Spot { .. }
+        | Annotation::Grid { .. } => {
             return None;
         }
         Annotation::Section { a, b, .. } => {

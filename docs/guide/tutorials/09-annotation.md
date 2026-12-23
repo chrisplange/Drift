@@ -108,6 +108,18 @@ already have, pick them and click **Make grid line** in the Inspector.
 **Annotate → Grid system…** draws a whole grid at once. Type the spaces between the lines each
 way, with a repeated one as `3 @ 6000`.
 
+### Levels, coordinates and slopes
+
+1. In a drawn section or elevation, choose **Level or spot** (in the **Dimension** flyout, or
+   the **Annotate** menu), click a point or a line, then click to the side for the text. It
+   reads the height above the drawing's origin, such as `+2400`.
+2. To measure from somewhere else, pick the level, click **Origin** beside **Measured from** in
+   the **Inspector**, then click the point. Levels you add next are measured from there too.
+3. Press Space before the first click for a point's coordinates, and again for a line's slope.
+
+They follow the geometry. **Prefix** and **Suffix** go round the value, and **Instead**
+replaces it.
+
 ### Marks linked to views
 
 A mark can point at a view of the model, the way a Revit section points at its section

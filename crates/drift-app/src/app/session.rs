@@ -132,7 +132,7 @@ pub(crate) fn delete(offered: &[Offered]) {
 }
 
 /// Whether two paths name the same file (letter case aside on Windows).
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let (a, b) = (canonical(a), canonical(b));
     if cfg!(windows) {

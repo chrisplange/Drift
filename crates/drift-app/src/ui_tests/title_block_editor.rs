@@ -278,7 +278,10 @@ fn a_strip_is_shown_on_other_paper_and_fields_go_in_at_the_caret() {
     let absent =
         |h: &Harness<'_, DriftApp>| h.query_by_label_contains("Not drawn as shown").is_some();
     assert!(absent(&h));
-    press(&mut h, "With a logo");
+    // (The box over the preview, not the item's own setting of that name.)
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "With a logo")
+        .click();
+    h.run();
     h.run();
     assert!(!absent(&h));
     save_png("drift_ui_title_block_editor_logo.png", &mut h);

@@ -294,7 +294,18 @@ Where it differs from the sections above, which are the plan it was built from:
   guide is, and there is no `Owner::Guide`.
 - **A source's id is never handed out again,** across a save too: the drawing reserves it on
   opening. Else a broken guide would come back to life on whatever was drawn next.
-- **Two merged points:** a link follows the one kept, in the same step.
+- **Two merged points:** a link follows the one kept, in the same step. A merge that would put
+  a source on a guide's end is refused: the guide would follow itself.
+- **A guide joined to geometry on a locked layer** stays where it is, broken, rather than take
+  that geometry along. This is a reason §6.2's table doesn't have yet.
+- **A block copy's points are refused as sources** until slice 8 gives them a lasting name: their
+  ids last only while a dimension measures them.
+- **Crossings are the weakest name.** A wall crossing has no point of its own, only its number
+  among those of two curves. After a cut it is looked for on pieces made since the link was,
+  and never elsewhere on the same walls. One case can still jump: a curved wall crossed twice by
+  one wall, trimmed past the first crossing, makes the second one the first. Settle it before
+  slice 5 offers wall corners.
+- **On opening,** what is drawn on a guide that moved is solved along with it, view after view.
 - **The §10 hedges.** The first is in: a view's two ends are places (`at`, `along`) that can
   gain an axis. The other two would cost the same later as now, so they are left out: another
   kind of link would be a breaking change to the file whether or not links had a `kind`, and a

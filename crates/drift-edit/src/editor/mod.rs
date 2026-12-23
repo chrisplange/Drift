@@ -502,8 +502,7 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
-        // (After what they follow.)
-        let guides = drift_geom::links::regenerate(&mut editor.doc);
+        let guides = editor.repair_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
         editor.doc.commit("Load");
@@ -544,6 +543,26 @@ impl Editor {
         }
         editor.sync();
         editor
+    }
+
+    /// On opening a file: every guide put where its source is, after the walls and offsets it
+    /// may follow, and what is drawn on the guides brought along.
+    fn repair_links(&mut self) -> drift_geom::links::Report {
+        let mut all = drift_geom::links::Report::default();
+        // (What was drawn in one view may be the source of the next: as many rounds as there
+        // are views reach the end of any chain of them.)
+        for _ in 0..=self.doc.linked_views().count() {
+            let round = drift_geom::links::regenerate(&mut self.doc);
+            all.moved += round.moved;
+            all.created += round.created;
+            all.broken = round.broken;
+            if !round.changed {
+                break;
+            }
+            self.solve_commit();
+            self.repair_offsets();
+        }
+        all
     }
 
     /// The document revision [`analysis`](Self::analysis) is of.

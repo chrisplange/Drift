@@ -190,10 +190,47 @@ impl Document {
         Ok(())
     }
 
+    /// What `l` follows is the drawing's own: not a guide's (it would follow itself), nor a
+    /// block copy's, whose ids last only while something measures them.
+    fn check_link_source(&self, l: &Link) -> Result<(), DocumentError> {
+        let mut names = l.source.entities().into_iter();
+        if names.any(|e| self.is_constant(e) || self.is_block_ref(e)) {
+            return Err(DocumentError::Degenerate("link's source"));
+        }
+        Ok(())
+    }
+
+    /// Whether some link's source is named by `id`.
+    pub(super) fn is_link_source(&self, id: EntityId) -> bool {
+        self.links().any(|(_, l)| l.source.entities().contains(&id))
+    }
+
+    /// Curve `id` was given other points or another kind: if it is a guide, its link's record
+    /// goes with it. One that is no longer a line is no longer a guide.
+    pub(super) fn reguide(&mut self, id: EntityId) {
+        let Some(link) = self.link_of_guide(id) else {
+            return;
+        };
+        let Some(EntityKind::Line { a, b }) = self.entities.get(&id).map(|e| e.kind) else {
+            self.remove_link(link);
+            return;
+        };
+        let Some(mut l) = self.links.get(link).copied() else {
+            return;
+        };
+        let made = l.made.map(|g| g.on(a, b));
+        if made != l.made {
+            l.made = made;
+            self.touch_key(Key::Link(link));
+            self.links.put(link, Some(l));
+        }
+    }
+
     /// Add a link. Its guide is made by the links' regeneration (`drift_geom::links`), not
     /// here.
     pub fn add_link(&mut self, l: Link) -> Result<LinkId, DocumentError> {
         self.check_link(None, &l)?;
+        self.check_link_source(&l)?;
         let id = LinkId(self.next_wall());
         self.touch_key(Key::Link(id));
         self.links.put(id, Some(l));
@@ -203,6 +240,7 @@ impl Document {
     /// Insert a link with a known id (loading a file).
     pub fn insert_link(&mut self, id: LinkId, l: Link) -> Result<(), DocumentError> {
         self.check_link(Some(id), &l)?;
+        self.check_link_source(&l)?;
         self.next_wall_id = self.next_wall_id.max(id.0.saturating_add(1));
         self.touch_key(Key::Link(id));
         self.links.put(id, Some(l));
@@ -215,6 +253,9 @@ impl Document {
             return Ok(());
         }
         self.check_link(Some(id), &l)?;
+        if self.links.get(id).is_some_and(|was| was.source != l.source) {
+            self.check_link_source(&l)?;
+        }
         self.touch_key(Key::Link(id));
         self.links.put(id, Some(l));
         Ok(())

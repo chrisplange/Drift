@@ -5,7 +5,7 @@
 //! one thing, it stays where it was and [`regenerate_some`] says why. It never goes to
 //! another source.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use drift_core::{
     CornerAt, CornerKey, DVec2, Document, EndKey, EntityId, EntityKind, GuideMade, LastingEnd,
@@ -22,6 +22,8 @@ pub enum Broken {
     OffCurve,
     /// No guide can be drawn where it would go (too far out for a line of its length).
     NoPlace,
+    /// Geometry on a locked layer shares an end of the guide, and would be taken along.
+    Locked,
 }
 
 /// What a regeneration did.
@@ -57,8 +59,10 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<LinkId>) -> Report {
         .collect();
     // (Guides are neither walls nor offsets: making them leaves the names as they are.)
     let names = Names::for_sources(doc, links.iter().map(|(_, l, _)| &l.source));
+    let locked = locked_points(doc);
     for (id, link, view) in links {
-        let ends = source_place(doc, &names, &view, &link.source).and_then(|p| {
+        let since = link.made.map(|g| g.line);
+        let ends = source_place(doc, &names, &view, &link.source, since).and_then(|p| {
             let [a, b] = view.guide_ends(p);
             if a.is_finite() && b.is_finite() && a != b {
                 Ok([a, b])
@@ -67,7 +71,11 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<LinkId>) -> Report {
             }
         });
         match (ends, link.made) {
-            (Ok(ends), Some(made)) => place_guide(doc, made, ends, &mut report),
+            (Ok(ends), Some(made)) => {
+                if !place_guide(doc, made, ends, &locked, &mut report) {
+                    report.broken.push((id, Broken::Locked));
+                }
+            }
             (Ok(ends), None) => {
                 if let Some(made) = make_guide(doc, ends)
                     && doc
@@ -95,7 +103,39 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<LinkId>) -> Report {
     report
 }
 
-fn place_guide(doc: &mut Document, made: GuideMade, ends: [DVec2; 2], report: &mut Report) {
+/// The points curves on locked layers use, other than the guides.
+fn locked_points(doc: &Document) -> HashSet<EntityId> {
+    if !doc.has_links() || !doc.layers().any(|(_, l)| l.locked) {
+        return HashSet::new();
+    }
+    let locked = |e: &drift_core::Entity| doc.layer(e.layer).is_some_and(|l| l.locked);
+    doc.iter()
+        .filter(|(id, e)| locked(e) && doc.link_of_guide(*id).is_none())
+        .flat_map(|(_, e)| e.kind.points())
+        .collect()
+}
+
+/// Whether the guide is where `ends` says now: false, with nothing moved, where a point in
+/// `locked` would have to.
+fn place_guide(
+    doc: &mut Document,
+    made: GuideMade,
+    ends: [DVec2; 2],
+    locked: &HashSet<EntityId>,
+    report: &mut Report,
+) -> bool {
+    let bits = |p: DVec2| [p.x.to_bits(), p.y.to_bits()];
+    let ends: Vec<(EntityId, DVec2, DVec2)> = [made.a, made.b]
+        .into_iter()
+        .zip(ends)
+        .filter_map(|(id, to)| Some((id, doc.point(id).ok()?, to)))
+        .filter(|(_, at, to)| bits(*at) != bits(*to))
+        .collect();
+    let near =
+        |a: DVec2, b: DVec2| tolerance::one_place(a.x, b.x) && tolerance::one_place(a.y, b.y);
+    if ends.iter().any(|(id, ..)| locked.contains(id)) {
+        return ends.iter().all(|(_, at, to)| near(*at, *to));
+    }
     if doc
         .get(made.line)
         .is_some_and(|e| e.style != LineKind::Construction)
@@ -104,15 +144,14 @@ fn place_guide(doc: &mut Document, made: GuideMade, ends: [DVec2; 2], report: &m
         report.changed = true;
     }
     let mut moved = false;
-    for (id, to) in [made.a, made.b].into_iter().zip(ends) {
-        let Ok(at) = doc.point(id) else { continue };
-        let bits = |p: DVec2| [p.x.to_bits(), p.y.to_bits()];
-        if bits(at) != bits(to) && doc.set_point(id, to).is_ok() {
+    for (id, at, to) in ends {
+        if doc.set_point(id, to).is_ok() {
             report.changed = true;
-            moved |= !(tolerance::one_place(at.x, to.x) && tolerance::one_place(at.y, to.y));
+            moved |= !near(at, to);
         }
     }
     report.moved += usize::from(moved);
+    true
 }
 
 /// A guide is a construction line on the drawing's first layer, whatever layer is current.
@@ -126,12 +165,14 @@ fn make_guide(doc: &mut Document, [a, b]: [DVec2; 2]) -> Option<GuideMade> {
     Some(GuideMade { line, a, b })
 }
 
-/// Where `source` is now, as `view` sees it.
+/// Where `source` is now, as `view` sees it. `since` is something made when it was named (its
+/// guide's line): curves made after that may be pieces of the ones its name has.
 pub fn source_place(
     doc: &Document,
     names: &Names,
     view: &LinkedView,
     source: &LinkSource,
+    since: Option<EntityId>,
 ) -> Result<DVec2, Broken> {
     if let LinkSource::Edge { curve, right } = *source {
         let u = view.from.along;
@@ -142,18 +183,24 @@ pub fn source_place(
             _ => Err(Broken::Gone),
         };
     }
-    source_point(doc, names, source)
+    source_point(doc, names, source, since)
         .and_then(|id| doc.point(id).ok())
         .ok_or(Broken::Gone)
 }
 
 /// The point `source` names now: a sketch point, or the one a wall or an offset made there.
-/// None for an [edge](LinkSource::Edge), which is no point of the drawing.
-pub fn source_point(doc: &Document, names: &Names, source: &LinkSource) -> Option<EntityId> {
+/// None for an [edge](LinkSource::Edge), which is no point of the drawing. `since` as
+/// [`source_place`] has it.
+pub fn source_point(
+    doc: &Document,
+    names: &Names,
+    source: &LinkSource,
+    since: Option<EntityId>,
+) -> Option<EntityId> {
     match *source {
         LinkSource::Point(id) => doc.get(id)?.kind.is_point().then_some(id),
         LinkSource::Jamb { opening, n, face } => jamb_point(doc, opening, n, face),
-        LinkSource::Corner(c) => names.resolve(&c),
+        LinkSource::Corner(c) => names.resolve(&c, since),
         LinkSource::Edge { .. } => None,
         LinkSource::OffsetVertex {
             offset,
@@ -164,9 +211,9 @@ pub fn source_point(doc: &Document, names: &Names, source: &LinkSource) -> Optio
 }
 
 /// The source to follow point `id` by. None for a point no lasting name gives back: a point
-/// along a fitted offset curve, a handle, an opening's symbol, a guide's end.
+/// along a fitted offset curve, a handle, an opening's symbol, a guide's end, a block copy's.
 pub fn point_source(doc: &Document, names: &Names, id: EntityId) -> Option<LinkSource> {
-    if !doc.get(id)?.kind.is_point() || doc.is_constant(id) {
+    if !doc.get(id)?.kind.is_point() || doc.is_constant(id) || doc.is_block_ref(id) {
         return None;
     }
     let source = if let Some(key) = names.key_of.get(&id) {
@@ -197,7 +244,7 @@ pub fn point_source(doc: &Document, names: &Names, id: EntityId) -> Option<LinkS
     } else {
         offset_vertex_name(doc, id)?
     };
-    (source_point(doc, names, &source) == Some(id)).then_some(source)
+    (source_point(doc, names, &source, None) == Some(id)).then_some(source)
 }
 
 // ----- Openings ---------------------------------------------------------------------------------
@@ -248,6 +295,14 @@ struct Seg {
     n: u16,
     start: EntityId,
     end: EntityId,
+}
+
+/// What may have become of curves that were cut since they were named.
+struct Cut {
+    /// Curves with a higher id than this were made since (ids only go up).
+    since: Option<EntityId>,
+    /// Whether a crossing may have another number on its piece.
+    renumbered: bool,
 }
 
 impl Names {
@@ -395,7 +450,11 @@ impl Names {
     /// cut of the curve moves a station onto a new piece): at the same station by its points
     /// and curves, leaving the same way. Never in another wall: a corner of a wall that
     /// happens to be at the point is another corner.
-    fn loosely(&self, l: &LastingEnd, e: &EndKey) -> bool {
+    ///
+    /// A crossing has no point to know it by, only its number among those of two curves. One
+    /// no longer on the two it was named by may be on a piece cut from either; `cut` says
+    /// which curves can be such pieces, so that the same walls crossing elsewhere isn't it.
+    fn loosely(&self, l: &LastingEnd, e: &EndKey, cut: &Cut) -> bool {
         if self.segs.get(&l.curve).map(|s| s.wall) != Some(e.wall) || e.dir != l.dir {
             return false;
         }
@@ -406,23 +465,35 @@ impl Names {
             (LastingStation::Tee { point, .. }, Station::Tee(w, i)) => {
                 self.ends.get(&w).and_then(|e| e.get(usize::from(i))) == Some(&point)
             }
-            (LastingStation::Cross { curve, n }, Station::Cross(w, _, m)) => {
-                n == m && self.segs.get(&curve).is_some_and(|s| s.wall == w)
+            (LastingStation::Cross { curve, n }, Station::Cross(w, k, m)) => {
+                let on = [
+                    (l.curve, self.curve(e.wall, e.seg)),
+                    (curve, self.curve(w, k)),
+                ];
+                let piece = |(was, now): (EntityId, Option<EntityId>)| {
+                    now.is_some_and(|c| c == was || cut.since.is_some_and(|s| c > s))
+                };
+                (n == m || cut.renumbered)
+                    && self.segs.get(&curve).is_some_and(|s| s.wall == w)
+                    && on.into_iter().all(piece)
+                    && on.into_iter().any(|(was, now)| now != Some(was))
             }
             _ => false,
         }
     }
 
     /// Whether `key` is corner `c`, its ends found [`loosely`](Self::loosely).
-    fn same_corner(&self, c: &CornerAt, key: &CornerKey) -> bool {
+    fn same_corner(&self, c: &CornerAt, key: &CornerKey, cut: &Cut) -> bool {
         match (c, key) {
             (CornerAt::Pair { a, b, second }, CornerKey::Pair(x, y) | CornerKey::PairB(x, y)) => {
                 *second == matches!(key, CornerKey::PairB(..))
-                    && self.loosely(a, x)
-                    && self.loosely(b, y)
+                    && self.loosely(a, x, cut)
+                    && self.loosely(b, y, cut)
             }
-            (CornerAt::Own { end, ccw }, CornerKey::Own(e, k)) => ccw == k && self.loosely(end, e),
-            (CornerAt::Node(l), CornerKey::Node(e)) => self.loosely(l, e),
+            (CornerAt::Own { end, ccw }, CornerKey::Own(e, k)) => {
+                ccw == k && self.loosely(end, e, cut)
+            }
+            (CornerAt::Node(l), CornerKey::Node(e)) => self.loosely(l, e, cut),
             _ => false,
         }
     }
@@ -431,7 +502,7 @@ impl Names {
     /// a face stops (a free end's cap becomes a corner with the next wall, and back), where
     /// it stops now is the same corner. `Pair(a, b)` stops `a`'s counter-clockwise face and
     /// `b`'s clockwise one; `Own(e, ccw)` stops `e`'s face on that side.
-    fn same_face_end(&self, c: &CornerAt, key: &CornerKey) -> bool {
+    fn same_face_end(&self, c: &CornerAt, key: &CornerKey, cut: &Cut) -> bool {
         match (c, key) {
             (
                 CornerAt::Pair {
@@ -440,9 +511,9 @@ impl Names {
                     second: false,
                 },
                 CornerKey::Own(e, ccw),
-            ) => self.loosely(if *ccw { a } else { b }, e),
+            ) => self.loosely(if *ccw { a } else { b }, e, cut),
             (CornerAt::Own { end, ccw }, CornerKey::Pair(x, y)) => {
-                self.loosely(end, if *ccw { x } else { y })
+                self.loosely(end, if *ccw { x } else { y }, cut)
             }
             _ => false,
         }
@@ -450,7 +521,7 @@ impl Names {
 
     /// The one point `c` names now: by its key; else by its key found loosely; else where the
     /// same face of the same wall end stops. None when more than one could be it.
-    fn resolve(&self, c: &CornerAt) -> Option<EntityId> {
+    fn resolve(&self, c: &CornerAt, since: Option<EntityId>) -> Option<EntityId> {
         if let Some(id) = self.key(c).and_then(|k| self.made.get(&k)) {
             return Some(*id);
         }
@@ -458,9 +529,18 @@ impl Names {
             let kept = self.made.iter().filter(|(k, _)| keep(k));
             kept.map(|(_, id)| *id).collect()
         };
-        let mut found = matching(&|k| self.same_corner(c, k));
+        let mut cut = Cut {
+            since,
+            renumbered: false,
+        };
+        let mut found = matching(&|k| self.same_corner(c, k, &cut));
         if found.is_empty() {
-            found = matching(&|k| self.same_face_end(c, k));
+            // (Two crossings cut apart are each the first on their piece.)
+            cut.renumbered = true;
+            found = matching(&|k| self.same_corner(c, k, &cut));
+        }
+        if found.is_empty() {
+            found = matching(&|k| self.same_face_end(c, k, &cut));
         }
         found.pop_first().filter(|_| found.is_empty())
     }

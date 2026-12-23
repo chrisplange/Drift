@@ -278,3 +278,13 @@ pub struct GuideMade {
     pub a: EntityId,
     pub b: EntityId,
 }
+
+impl GuideMade {
+    /// The guide now that its line runs between `a` and `b`: an end it still has stays the end
+    /// it was (the line may have been turned round), and the other is the new point.
+    pub fn on(self, a: EntityId, b: EntityId) -> Self {
+        let turned = self.a == b || self.b == a;
+        let (a, b) = if turned { (b, a) } else { (a, b) };
+        Self { a, b, ..self }
+    }
+}

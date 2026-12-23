@@ -91,13 +91,29 @@ fn a_missing_guide_is_made_again() {
     assert!(again.link(id).unwrap().made.is_some());
 }
 
+/// A guide's line is the guide, whatever points the record says it has.
+#[test]
+fn a_guide_with_other_points_in_its_record_opens() {
+    let (doc, lone) = drawing();
+    let made = doc.links().next().unwrap().1.made.unwrap();
+    let guide = |a| format!("[\"{}\",\"{a}\",\"{}\"]", made.line, made.b);
+    let file = text(&doc);
+    for other in [lone, made.b, made.line, drift_core::EntityId(999)] {
+        let odd = file.replacen(&guide(made.a), &guide(other), 1);
+        assert_ne!(odd, file);
+        let (again, _) = load(&odd).unwrap();
+        let got = again.links().next().unwrap().1.made.unwrap();
+        let ends = std::collections::BTreeSet::from([got.a, got.b]);
+        assert_eq!((got.line, ends), (made.line, [made.a, made.b].into()));
+    }
+}
+
 #[test]
 fn what_only_a_hand_edit_makes_is_refused() {
     let (doc, lone) = drawing();
     let file = text(&doc);
     let made = doc.links().next().unwrap().1.made.unwrap();
     let guide = format!("[\"{}\",\"{}\",\"{}\"]", made.line, made.a, made.b);
-    let of = |a: String| guide.replacen(&format!("\"{}\"", made.a), &a, 1);
     let swaps = [
         ("\"depth\":400.0", "\"depth\":0.0".to_owned()),
         ("\"depth\":400.0", "\"depth\":-1e308".to_owned()),
@@ -109,10 +125,15 @@ fn what_only_a_hand_edit_makes_is_refused() {
             "\"source\":\"point:e1\"",
             "\"source\":\"point:é\"".to_owned(),
         ),
-        // A guide between other points, a point for its line, a line for its point.
-        (guide.as_str(), of(format!("\"{lone}\""))),
-        (guide.as_str(), of(format!("\"{}\"", made.b))),
-        (guide.as_str(), of(format!("\"{}\"", made.line))),
+        // A point for a guide's line, and a guide for a source.
+        (
+            guide.as_str(),
+            guide.replacen(&made.line.to_string(), &lone.to_string(), 1),
+        ),
+        (
+            "\"source\":\"point:e1\"",
+            format!("\"source\":\"point:{}\"", made.a),
+        ),
     ];
     for (from, to) in swaps {
         assert_eq!(file.matches(from).count(), 1, "{from}\n{file}");

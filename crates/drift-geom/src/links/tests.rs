@@ -59,7 +59,7 @@ fn source_at(doc: &Document, at: DVec2) -> LinkSource {
 }
 
 fn place(doc: &Document, s: &LinkSource) -> Result<DVec2, Broken> {
-    source_place(doc, &Names::of(doc), &below(), s)
+    source_place(doc, &Names::of(doc), &below(), s, None)
 }
 
 fn assert_at(doc: &Document, s: &LinkSource, at: DVec2) {
@@ -116,7 +116,7 @@ fn every_corner_walls_make_has_a_name_that_gives_it_back() {
                 continue;
             }
             corners += 1;
-            assert_eq!(source_point(&doc, &names, &s), Some(*id), "{key:?}");
+            assert_eq!(source_point(&doc, &names, &s, None), Some(*id), "{key:?}");
         }
     }
     assert!(corners > 20, "{corners}");
@@ -385,6 +385,67 @@ fn a_guides_end_is_no_source() {
         point_source(&doc, &names, p),
         Some(LinkSource::Point(p)),
         "its source is one"
+    );
+}
+
+/// What is on a locked layer isn't taken along: the guide stays, and says why. Its own layer
+/// being locked is nothing to it.
+#[test]
+fn a_guide_joined_to_locked_geometry_stays() {
+    let mut doc = Document::new();
+    let p = doc.add_point(v(700.0, 300.0));
+    let view = doc.add_linked_view(below()).unwrap();
+    let l = doc.add_link(Link::new(view, LinkSource::Point(p))).unwrap();
+    regenerate(&mut doc);
+    let made = doc.link(l).unwrap().made.unwrap();
+    let lock = |doc: &mut Document, id| {
+        let mut layer = doc.layer(id).unwrap().clone();
+        layer.locked = true;
+        doc.set_layer(id, layer);
+    };
+    lock(&mut doc, LayerId::DEFAULT);
+    doc.set_point(p, v(800.0, 300.0)).unwrap();
+    assert_eq!(regenerate(&mut doc).moved, 1);
+
+    let end = doc.add_point(v(0.0, -2000.0));
+    let line = doc.add_line(made.b, end).unwrap();
+    let other = doc.add_layer(drift_core::Layer::new("Other"));
+    doc.set_entity_layer(line, other).unwrap();
+    lock(&mut doc, other);
+    doc.set_point(p, v(900.0, 300.0)).unwrap();
+    let report = regenerate(&mut doc);
+    assert_eq!(report.broken, [(l, Broken::Locked)]);
+    assert!(!report.changed);
+    assert_eq!(
+        doc.point(made.a),
+        Ok(v(800.0, -4000.0)),
+        "neither end moved"
+    );
+}
+
+/// A block copy's geometry has ids of its own only while something measures it.
+#[test]
+fn a_block_copys_point_is_no_source() {
+    use drift_core::{Block, BlockRef, BlockSpot, Instance};
+    let mut doc = Document::new();
+    let block = doc.add_block(Block {
+        name: "Chair".into(),
+        ..Default::default()
+    });
+    let copy = doc.add_instance(Instance::new(block, v(5.0, 5.0))).unwrap();
+    let id = doc
+        .block_ref(BlockRef {
+            copy,
+            curve: BlockRef::BOX,
+            spot: BlockSpot::Insert,
+        })
+        .unwrap();
+    assert_eq!(doc.point(id), Ok(v(5.0, 5.0)));
+    assert_eq!(point_source(&doc, &Names::default(), id), None);
+    let view = doc.add_linked_view(below()).unwrap();
+    assert!(
+        doc.add_link(Link::new(view, LinkSource::Point(id)))
+            .is_err()
     );
 }
 

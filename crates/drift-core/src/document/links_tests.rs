@@ -233,3 +233,47 @@ fn records_that_cant_be_are_refused() {
     }
     assert_eq!(doc.links().count(), 1);
 }
+
+/// A guide's line given another end, or turned round, takes its record along; made something
+/// other than a line, it is a guide no more.
+#[test]
+fn a_guides_record_goes_with_its_line() {
+    let (mut doc, _, y, _, made) = linked();
+    let twin = doc.add_point(v(5.0, -100.0));
+    let mut history = History::default();
+    step(&mut doc, &mut history, |doc| {
+        let kind = EntityKind::Line { a: made.b, b: twin };
+        doc.set_entity_kind(made.line, kind).unwrap();
+    });
+    let now = GuideMade { a: twin, ..made };
+    assert_eq!(doc.link(y).unwrap().made, Some(now));
+    assert!(doc.is_constant(twin) && !doc.is_constant(made.a));
+    history.undo(&mut doc);
+    assert_eq!(doc.link(y).unwrap().made, Some(made));
+
+    let centre = doc.add_point(v(4.0, -75.0));
+    let arc = EntityKind::Arc {
+        center: centre,
+        start: made.a,
+        end: made.b,
+    };
+    doc.set_entity_kind_exact(made.line, arc).unwrap();
+    assert_eq!(doc.link(y), None);
+}
+
+/// Nothing makes a link follow a guide, its own or another's.
+#[test]
+fn a_guide_is_never_a_source() {
+    let (mut doc, z, y, p, made) = linked();
+    let was = doc.clone();
+    assert_eq!(doc.merge_points(p, made.a), Err(DocumentError::Constant));
+    assert_eq!(doc.join_points(made.a, p), Err(DocumentError::Constant));
+    assert!(doc == was);
+    let on_guide = Link::new(z, LinkSource::Point(made.a));
+    assert!(doc.add_link(on_guide).is_err());
+    let own = Link {
+        made: Some(made),
+        ..on_guide
+    };
+    assert!(doc.set_link(y, own).is_err());
+}

@@ -18,8 +18,9 @@
 use std::collections::HashSet;
 
 use drift_core::{
-    AnnotationId, CornerAt, Dir, Document, GuideMade, LastingEnd, LastingStation, Link, LinkId,
-    LinkSource, LinkedView, LinkedViewId, OffsetId, OpeningId, ViewPlace, ViewRange, WallFace,
+    AnnotationId, CornerAt, Dir, Document, EntityKind, GuideMade, LastingEnd, LastingStation, Link,
+    LinkId, LinkSource, LinkedView, LinkedViewId, OffsetId, OpeningId, ViewPlace, ViewRange,
+    WallFace,
 };
 use serde::{Deserialize, Serialize};
 
@@ -248,7 +249,7 @@ const LINKS: Maker = Maker {
 
 /// Read the linked views and their links into `doc`, after everything they name. A source
 /// that is gone is no fault (its guide is broken, and says so); what only a hand edit could
-/// make (a guide that isn't a line between its own points, or is something else's) is refused.
+/// make (a guide that isn't a line or is something else's, a link that follows a guide) is refused.
 pub(crate) fn insert_all(
     doc: &mut Document,
     views: Vec<LinkedViewRecord>,
@@ -304,15 +305,25 @@ pub(crate) fn insert_all(
             LinkSource::OffsetVertex { offset, .. } => named.push(offset.to_string()),
             _ => {}
         }
-        // (A guide with a part gone is made again on opening.)
+        // (A guide whose line is gone is made again on opening. One whose line runs between
+        // other points is that line still: a file must never fail to open for that.)
         let made = match &r.guide {
             Some([line, a, b]) => {
-                let line = take_made(doc, &mut seen, &LINKS, line, false)?;
-                let a = take_made(doc, &mut seen, &LINKS, a, true)?;
-                let b = take_made(doc, &mut seen, &LINKS, b, true)?;
-                match (line, a, b) {
-                    (Some(line), Some(a), Some(b)) => Some(GuideMade { line, a, b }),
-                    _ => None,
+                let (a, b) = (parse_id(a)?, parse_id(b)?);
+                match take_made(doc, &mut seen, &LINKS, line, false)? {
+                    Some(line) => {
+                        let guide = GuideMade { line, a, b };
+                        Some(match doc.get(line).map(|e| e.kind) {
+                            Some(EntityKind::Line { a, b }) => {
+                                for end in [a, b] {
+                                    take_made(doc, &mut seen, &LINKS, &end.to_string(), true)?;
+                                }
+                                guide.on(a, b)
+                            }
+                            _ => guide,
+                        })
+                    }
+                    None => None,
                 }
             }
             None => None,
@@ -324,6 +335,15 @@ pub(crate) fn insert_all(
             made,
         };
         doc.insert_link(id, link).map_err(LoadError::Document)?;
+    }
+    // (Each link was checked against the guides read before it.)
+    let guides = doc.constants();
+    let follows_guide = |l: &Link| l.source.entities().iter().any(|e| guides.contains(e));
+    if let Some((id, _)) = doc.links().find(|(_, l)| follows_guide(l)) {
+        return Err(LoadError::InvalidField {
+            id: id.to_string(),
+            field: "source",
+        });
     }
     // A source that is gone stays gone: nothing made from now on may take its id, or its
     // guide would follow that.

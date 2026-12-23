@@ -59,16 +59,21 @@ fn sources(ed: &Editor, places: &[DVec2]) -> Vec<LinkSource> {
     places.iter().map(source).collect()
 }
 
-fn found(ed: &Editor, sources: &[LinkSource]) -> Vec<Result<DVec2, Broken>> {
+/// Where `sources` are now, as links made when `since` was the drawing's last id find them.
+fn found(ed: &Editor, sources: &[LinkSource], since: EntityId) -> Vec<Result<DVec2, Broken>> {
     let names = Names::of(&ed.doc);
     sources
         .iter()
-        .map(|s| source_place(&ed.doc, &names, &view(), s))
+        .map(|s| source_place(&ed.doc, &names, &view(), s, Some(since)))
         .collect()
 }
 
-fn assert_found(ed: &Editor, sources: &[LinkSource], places: &[DVec2]) {
-    for (got, want) in found(ed, sources).into_iter().zip(places) {
+fn last_id(ed: &Editor) -> EntityId {
+    ed.doc.iter().map(|(id, _)| id).max().unwrap()
+}
+
+fn assert_found(ed: &Editor, sources: &[LinkSource], since: EntityId, places: &[DVec2]) {
+    for (got, want) in found(ed, sources, since).into_iter().zip(places) {
         assert!(
             got.is_ok_and(|p| p.distance(*want) < 1e-6),
             "{got:?}, not {want}"
@@ -90,9 +95,9 @@ fn corners_keep_their_names_when_walls_are_split() {
             points.push(v(0.0, 3000.0));
         }
         let w = wall(&mut ed, &points, closed);
-        let s = sources(&ed, &at);
+        let (s, since) = (sources(&ed, &at), last_id(&ed));
         assert!(ed.split_wall(w, 0));
-        assert_found(&ed, &s, &at);
+        assert_found(&ed, &s, since, &at);
         let walls: Vec<WallId> = ed.doc.walls().map(|(id, _)| id).collect();
         ed.set_wall_thickness(&walls, "200").unwrap();
         // (50 further out from the centreline, each way it was.)
@@ -104,9 +109,9 @@ fn corners_keep_their_names_when_walls_are_split() {
             };
             v(off(p.x, [0.0, 4000.0]), off(p.y, [0.0, 3000.0]))
         };
-        assert_found(&ed, &s, &at.map(out));
+        assert_found(&ed, &s, since, &at.map(out));
         assert!(ed.undo() && ed.undo());
-        assert_found(&ed, &s, &at);
+        assert_found(&ed, &s, since, &at);
     }
 }
 
@@ -124,13 +129,13 @@ fn corners_keep_their_names_when_the_centreline_is_cut() {
         v(4000.0, 50.0),
         v(0.0, -50.0),
     ];
-    let s = sources(&ed, &at);
+    let (s, since) = (sources(&ed, &at), last_id(&ed));
     for cut in [2000.0, 500.0] {
         let curve = ed.wall_curves(host)[0];
         ed.split_at(curve, v(cut, 0.0)).expect("cut");
-        assert_found(&ed, &s, &at);
+        assert_found(&ed, &s, since, &at);
         assert!(ed.undo());
-        assert_found(&ed, &s, &at);
+        assert_found(&ed, &s, since, &at);
     }
 }
 
@@ -141,11 +146,112 @@ fn a_tees_corners_keep_their_names_when_it_butts() {
     wall(&mut ed, &[v(0.0, 0.0), v(4000.0, 0.0)], false);
     let stem = wall(&mut ed, &[v(2000.0, 2000.0), v(2000.0, 0.0)], false);
     let at = [v(1950.0, 50.0), v(2050.0, 50.0)];
-    let s = sources(&ed, &at);
+    let (s, since) = (sources(&ed, &at), last_id(&ed));
     assert!(ed.set_wall_poche(&[stem], None));
-    assert_found(&ed, &s, &at);
+    assert_found(&ed, &s, since, &at);
     assert!(ed.set_wall_poche(&[stem], Some(drift_core::FillStyle::solid())));
-    assert_found(&ed, &s, &at);
+    assert_found(&ed, &s, since, &at);
+}
+
+/// An arc wall crossed twice, cut between the crossings: each is the first on its piece now,
+/// and each corner is found where it was.
+#[test]
+fn crossings_cut_apart_keep_their_names() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [c, a, b] = [v(0.0, 0.0), v(2000.0, 0.0), v(-2000.0, 0.0)].map(|p| ed.doc.add_point(p));
+    let arc = ed.doc.add_arc(c, a, b).unwrap();
+    let curves = vec![arc];
+    let path = Path {
+        curves,
+        closed: false,
+    };
+    let path = ed.doc.add_path(path).unwrap();
+    let w = Wall::new(path, 100.0, LayerId::DEFAULT);
+    ed.doc.add_wall(w).unwrap();
+    assert!(ed.commit("Wall"));
+    wall(&mut ed, &[v(-3000.0, 1000.0), v(3000.0, 1000.0)], false);
+    // Every corner at the crossings: four at each.
+    let names = Names::of(&ed.doc);
+    let corners: Vec<(LinkSource, DVec2)> = (ed.doc.generated_entities().into_iter())
+        .filter_map(|id| {
+            let at = ed.doc.point(id).ok()?;
+            let near = at.y > 900.0 && at.y < 1100.0 && at.x.abs() < 2000.0;
+            Some((point_source(&ed.doc, &names, id).filter(|_| near)?, at))
+        })
+        .filter(|(s, _)| matches!(s, LinkSource::Corner(_)))
+        .collect();
+    assert_eq!(corners.len(), 8);
+    let (s, at): (Vec<_>, Vec<_>) = corners.into_iter().unzip();
+    let since = last_id(&ed);
+    ed.split_at(arc, v(0.0, 2000.0)).expect("cut");
+    assert_found(&ed, &s, since, &at);
+}
+
+/// A crossing that is gone isn't the same two walls' crossing somewhere else.
+#[test]
+fn a_crossing_that_is_gone_is_not_another() {
+    let mut ed = Editor::default();
+    let legs = [
+        v(0.0, -500.0),
+        v(0.0, 3000.0),
+        v(4000.0, 3000.0),
+        v(4000.0, -500.0),
+    ];
+    let u = wall(&mut ed, &legs, false);
+    wall(&mut ed, &[v(-1000.0, 1000.0), v(5000.0, 1000.0)], false);
+    let (s, since) = (sources(&ed, &[v(50.0, 1050.0)]), last_id(&ed));
+    // The first leg is drawn up past the other wall; the second still crosses it.
+    let leg = ed.wall_curves(u)[0];
+    let end = ed.doc.get(leg).unwrap().kind.ends().unwrap()[0];
+    ed.doc.begin();
+    ed.doc.set_point(end, v(0.0, 2000.0)).unwrap();
+    assert!(ed.commit("Move"));
+    assert_eq!(found(&ed, &s, since), [Err(Broken::Gone)]);
+}
+
+/// A line drawn from a guide's end and made a wall takes the point, and the guide gets one of
+/// its own: the drawing still saves, opens and follows.
+#[test]
+fn a_wall_made_from_a_guides_end_leaves_a_drawing_that_opens() {
+    let (doc, p, y, _) = drawing(700.0);
+    let guide = doc.link(y).unwrap().made.unwrap();
+    let mut ed = Editor::new(doc);
+    ed.doc.begin();
+    let far = ed.doc.add_point(v(3000.0, -4000.0));
+    let line = ed.doc.add_line(guide.a, far).unwrap();
+    assert!(ed.commit("Line"));
+    ed.walls_from_curves(&[line]).unwrap();
+    let now = ed.doc.link(y).unwrap().made.unwrap();
+    assert_ne!(now.a, guide.a, "the wall has the point");
+    ed.doc.set_point(p, v(800.0, 300.0)).unwrap();
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let (doc, _) = drift_io::load(&text).expect("opens");
+    let ed = Editor::new(doc);
+    assert_eq!(ed.doc.point(now.a), Ok(v(800.0, -4000.0)));
+    assert_eq!(ed.doc.point(guide.a), Ok(v(700.0, -4000.0)));
+}
+
+/// Opening a drawing brings along what is drawn on a guide that moved, and what the next view
+/// makes of that.
+#[test]
+fn opening_brings_what_is_drawn_on_guides_along() {
+    let (mut doc, p, y, own) = drawing(700.0);
+    let first = doc.link(y).unwrap().made.unwrap();
+    let mut next = view();
+    next.to = ViewPlace::new(v(0.0, -9000.0), DVec2::X).unwrap();
+    let z = doc.add_linked_view(next).unwrap();
+    let y2 = doc
+        .add_link(Link::new(z, LinkSource::Point(own[1])))
+        .unwrap();
+    regenerate(&mut doc);
+    let second = doc.link(y2).unwrap().made.unwrap();
+    doc.set_point(p, v(800.0, 300.0)).unwrap();
+    let ed = Editor::new(doc);
+    for id in [first.a, first.b, own[1], own[2], second.a, second.b] {
+        let x = ed.doc.point(id).unwrap().x;
+        assert!((x - 800.0).abs() < 1e-6, "{id} at {x}");
+    }
 }
 
 /// A drawing with a point at (`x`, 300), a guide for it, and a line held on the guide.

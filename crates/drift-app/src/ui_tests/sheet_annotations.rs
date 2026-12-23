@@ -345,15 +345,20 @@ fn a_sheet_note_is_picked_dragged_and_deleted_and_an_empty_one_is_not_left_behin
 }
 
 #[test]
-fn in_the_model_the_tools_are_the_models_and_a_drawing_tool_leaves_the_sheet() {
+fn in_the_model_the_tools_are_the_models_and_a_drawing_tool_stays_on_the_sheet() {
     let Some((mut h, p)) = on_sheet() else { return };
-    // A drawing tool goes back to the model, as it always did.
-    h.state_mut().set_tool(ToolKind::Line);
-    h.run();
-    assert!(!h.state().drawing.view.sheet_preview);
+    // A drawing tool picked on a sheet never leaves it: Line draws on the paper, and one
+    // with nothing to draw there (Polygon) is not taken.
+    let ctx = h.ctx.clone();
+    for kind in [ToolKind::Line, ToolKind::Polygon] {
+        h.state_mut()
+            .run_command(&ctx, crate::commands::Command::Tool(kind));
+        h.run();
+        assert!(h.state().drawing.view.sheet_preview, "{kind:?}");
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{kind:?}");
+    }
+    assert!(status(&h).contains("works in the model"), "{}", status(&h));
     // The Note tool picked on the sheet, then the Model tab: it is the model's tool there.
-    h.state_mut().show_sheet(Some(p.sheet));
-    h.run();
     h.state_mut().set_tool(ToolKind::Note);
     h.run();
     assert!(h.state().drawing.view.sheet_preview);

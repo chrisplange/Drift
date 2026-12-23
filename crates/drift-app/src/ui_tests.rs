@@ -9469,13 +9469,31 @@ fn sheets_are_tabs_with_their_own_tools_and_inspector() {
     h.run();
     assert_eq!(h.state().current_sheet(), Some(first));
 
-    // On a sheet the rail holds sheet tools; a drawing tool (from a menu or the palette)
-    // takes you back to the model with it.
+    // On a sheet the rail holds sheet tools: Line there draws on the paper, and the model's
+    // other drawing tools are not on it. A drawing tool (from a menu or the palette) never
+    // takes you back to the model: Line is the paper's, and Polygon is not taken.
+    assert!(h.query_by_label("Line").is_some(), "the paper's Line");
     assert!(
-        h.query_by_label("Line").is_none(),
-        "no drawing tools on a sheet"
+        h.query_by_label("Polygon").is_none() && h.query_by_label("Wall").is_none(),
+        "none of the model's other drawing tools on a sheet"
     );
     assert!(h.query_by_label("Add view").is_some());
+    let ctx = h.ctx.clone();
+    for kind in [ToolKind::Line, ToolKind::Polygon] {
+        h.state_mut()
+            .run_command(&ctx, crate::commands::Command::Tool(kind));
+        h.run();
+        assert!(h.state().drawing.view.sheet_preview, "{kind:?}");
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{kind:?}");
+    }
+    // (The paper's Line is still in hand: Polygon was not taken. Esc puts it down.)
+    assert!(h.state().paper_tool().is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().paper_tool().is_none());
+    // The Model tab is how the model is reached, and the tool is the model's there.
+    h.get_by_label("Model").click();
+    h.run();
     h.state_mut().set_tool(ToolKind::Line);
     h.run();
     assert!(!h.state().drawing.view.sheet_preview);

@@ -268,7 +268,7 @@ impl DriftApp {
         );
     }
 
-    /// The keys of a sheet on the canvas: all of them, as no drawing key acts there.
+    /// The keys of a sheet on the canvas: all of them, as no key draws in the model there.
     fn sheet_keys(&mut self, ctx: &egui::Context) {
         // The pies work on the model: one left open when the sheet came up goes.
         self.close_pies();
@@ -329,6 +329,24 @@ impl DriftApp {
         ] {
             if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
                 self.set_tool(tool);
+                return;
+            }
+        }
+        // Every other tool's key: Line, Rectangle, Circle and Arc draw on the paper, and
+        // the rest say they work in the model. None leaves the sheet.
+        for &(key, spec) in commands::dispatched().iter() {
+            if let Command::Tool(kind) = spec.command
+                && !matches!(
+                    kind,
+                    ToolKind::Select
+                        | ToolKind::Note
+                        | ToolKind::Dimension
+                        | ToolKind::Measure
+                        | ToolKind::View
+                )
+                && Self::key_down(ctx, key, spec)
+            {
+                self.switch_tool(kind);
                 return;
             }
         }
@@ -640,6 +658,11 @@ impl DriftApp {
 
     /// Change tool, continuing a polyline / tangent-arc chain across the switch.
     pub(crate) fn switch_tool(&mut self, kind: ToolKind) {
+        // On a sheet a tool never leaves for the model: it draws on the paper, or says it
+        // can't.
+        if self.tool_on_sheet(kind) {
+            return;
+        }
         let chain = self.tool.chain_end();
         self.set_tool(kind);
         if let Some(point) = chain

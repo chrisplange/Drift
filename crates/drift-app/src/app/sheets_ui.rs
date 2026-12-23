@@ -2954,6 +2954,7 @@ impl DriftApp {
         }
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
+        self.paint_sheet_toast(ui, &painter, rect);
         self.sheet_field_editor(ui, &response, rect, id);
         if let Some(index) = enter {
             self.enter_view(id, index);

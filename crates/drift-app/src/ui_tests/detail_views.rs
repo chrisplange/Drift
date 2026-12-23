@@ -228,7 +228,8 @@ fn a_rectangular_detail_is_drawn_resized_by_a_side_and_made_round() {
     h.key_press_modifiers(egui::Modifiers::SHIFT, Key::V);
     h.run();
     assert_eq!(h.state().drawing.view.detail_shape, DetailShape::Rectangle);
-    h.get_by_label("Circle");
+    // (The Inspector's, not the rail's Circle tool.)
+    assert_eq!(h.query_all_by_label("Circle").count(), 2);
     drag(&mut h, V(190.0, 140.0), V(230.0, 160.0));
     click(&mut h, V(330.0, 60.0));
     let (id, v) = details(&h).remove(0);
@@ -242,7 +243,11 @@ fn a_rectangular_detail_is_drawn_resized_by_a_side_and_made_round() {
     assert_eq!(wide.size.y, v.size.y);
     assert!((wide.crop().min.x - v.crop().min.x).abs() < 1e-6);
     // Round, from the Inspector: as wide as it was long.
-    h.get_by_label("Circle").click();
+    let canvas = h.state().drawing.view.canvas_rect;
+    h.query_all_by_label("Circle")
+        .find(|n| n.rect().left() > canvas.right())
+        .expect("the Inspector's Circle")
+        .click();
     h.run();
     let round = h.state().drawing.editor.doc.view(id).unwrap().clone();
     assert!(round.is_round());

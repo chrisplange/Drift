@@ -1205,8 +1205,10 @@ impl DriftApp {
         // As any tool does a detail being called out, or a line being drawn on the paper.
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
-        // On a sheet the Note and Dimension tools work on the paper (#432); any other tool
-        // draws in the model.
+        // On a sheet the Note and Dimension tools work on the paper (#432). A tool picked
+        // there by its key, the rail, a menu or the palette never gets here unless it does
+        // (`tool_on_sheet`); one a panel starts for the model (a block to place, a picture
+        // to calibrate) shows the model.
         let on_paper = matches!(
             kind,
             ToolKind::Select | ToolKind::Note | ToolKind::Dimension

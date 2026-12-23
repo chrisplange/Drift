@@ -1095,6 +1095,49 @@ impl DriftApp {
         Self::paint_sheet_hint(painter, rect, text);
     }
 
+    /// The message at the foot of the sheet, as at the foot of the model: the status while
+    /// it lasts, else, while a line is being drawn on the paper, that it is the sheet's and
+    /// not the model's (which stays for as long as the tool is in hand).
+    pub(crate) fn paint_sheet_toast(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+    ) {
+        let toast_id = crate::overlay::toast_rect_id();
+        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(toast_id));
+        let now = ui.input(|i| i.time);
+        let status = self.status.as_ref().filter(|s| now < s.until);
+        let (text, error, fade) = match status {
+            Some(s) => {
+                let left = s.until - now;
+                // Sleep until the fade starts, then animate it.
+                let wait = if left > 0.4 { left - 0.4 } else { 0.016 };
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                (
+                    s.text.as_str(),
+                    s.error,
+                    (left / 0.4).clamp(0.0, 1.0) as f32,
+                )
+            }
+            None => match self.paper_draw_notice() {
+                Some(text) => (text, false, 1.0),
+                None => return,
+            },
+        };
+        let shown = crate::overlay::toast(
+            painter,
+            rect,
+            None,
+            text,
+            crate::overlay::ToastKind::of(text, error),
+            ui.visuals().dark_mode,
+            fade,
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(toast_id, shown));
+    }
+
     /// What to do next, at the top of the sheet.
     pub(crate) fn paint_sheet_hint(painter: &egui::Painter, rect: egui::Rect, text: &str) {
         let dark = painter.ctx().theme() == egui::Theme::Dark;

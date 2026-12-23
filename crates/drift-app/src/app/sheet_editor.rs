@@ -853,8 +853,14 @@ impl DriftApp {
         // Linework on the paper itself: this sheet's own, tied to nothing in the model.
         for tool in crate::app::sheet_draw::PaperTool::ALL {
             let on = drawing == Some(tool);
-            if place(ui, on, tool.label(), "", tool.tip(), Err(tool.icon()))
-                && let Some(id) = self.current_sheet()
+            if place(
+                ui,
+                on,
+                tool.label(),
+                tool.key(),
+                tool.tip(),
+                Err(tool.icon()),
+            ) && let Some(id) = self.current_sheet()
             {
                 self.start_paper_draw(id, tool);
             }

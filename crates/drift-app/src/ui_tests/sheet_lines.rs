@@ -1,5 +1,5 @@
-//! Lines drawn on a sheet's own paper: the sheet rail's Sheet line, rectangle, circle and arc, what
-//! they print, and picking, moving, copying, editing and deleting what they made, with the
+//! Lines drawn on a sheet's own paper: Line, Rectangle, Circle and Arc while a sheet is shown,
+//! what they print, and picking, moving, copying, editing and deleting what they made, with the
 //! sheet's notes.
 
 use drift_core::{
@@ -144,8 +144,8 @@ fn page(h: &mut Harness<'_, DriftApp>) -> drift_draft::page::Drawing {
 fn a_line_drawn_on_a_sheet_prints_with_its_weight_and_arrowhead() {
     let Some((mut h, p)) = on_sheet() else { return };
     let before = depth(&h);
-    // Sheet line, from the sheet's rail: two clicks on the paper and Enter.
-    h.get_by_label("Sheet line").click();
+    // Line, from the sheet's rail: two clicks on the paper and Enter.
+    h.get_by_label("Line").click();
     h.run();
     assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
     click_paper(&mut h, V(40.0, 60.0));
@@ -400,8 +400,9 @@ fn a_sheet_line_is_picked_moved_copied_and_deleted_with_notes() {
     // A click on the line picks it; one beside it doesn't.
     click_paper(&mut h, V(65.0, 60.0));
     assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, line)));
-    // (Named in the Inspector, as on the rail.)
-    assert_eq!(h.query_all_by_label("Sheet line").count(), 2);
+    // (Named in the Inspector for what it is; the rail's tool is Line, as in the model.)
+    assert_eq!(h.query_all_by_label("Sheet line").count(), 1);
+    assert_eq!(h.query_all_by_label("Line").count(), 1);
     click_paper(&mut h, V(65.0, 80.0));
     assert_eq!(h.state().picked_sheet_annotation(), None);
     // Dragged by its middle it moves whole, in one step.
@@ -551,29 +552,232 @@ fn a_sheet_line_is_copied_and_pasted_on_its_sheet_and_another() {
     assert_eq!(depth(&h), before + 2);
 }
 
+/// The model's lines, circles and arcs, counted.
+fn model_curves(h: &Harness<'_, DriftApp>) -> usize {
+    let doc = &h.state().drawing.editor.doc;
+    doc.iter().filter(|(_, e)| !e.kind.is_point()).count()
+}
+
+/// Where the message at the foot of the canvas was painted, if one was.
+fn toast(h: &Harness<'_, DriftApp>) -> Option<egui::Rect> {
+    h.ctx.data(|d| d.get_temp(crate::overlay::toast_rect_id()))
+}
+
+/// Enter the plan's view by a double-click in it.
+fn enter(h: &mut Harness<'_, DriftApp>) {
+    let at = on_paper(h, V(200.0, 175.0));
+    super::sheet_annotations::double_click(h, at);
+    h.run();
+    assert!(h.state().in_view());
+    assert!(!h.state().drawing.view.sheet_preview);
+}
+
 #[test]
-fn the_paper_tools_are_commands_on_a_sheet_and_a_held_grip_is_let_go_with_its_sheet() {
-    use crate::commands::{Command, When, registry, spec};
+fn l_on_a_sheet_draws_a_line_on_the_paper_and_stays_on_the_sheet() {
     let Some((mut h, p)) = on_sheet() else { return };
-    let (line, _) = with_line_and_note(&mut h, &p);
-    let ctx = h.ctx.clone();
-    // Each tool on the rail is a command by the same name, for the palette's search; it
-    // takes the tool in hand on the sheet shown.
-    for tool in PaperTool::ALL {
-        let s = spec(Command::SheetDraw(tool)).expect("registered");
-        assert_eq!((s.title, s.when), (tool.label(), When::Sheet));
-        assert!(s.when.holds(h.state_mut()));
-        h.state_mut().run_command(&ctx, Command::SheetDraw(tool));
+    let (before, curves) = (depth(&h), model_curves(&h));
+    h.key_press(Key::L);
+    h.run();
+    assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Line));
+    assert_eq!(h.state().tool.kind(), ToolKind::Select, "not the model's");
+    click_paper(&mut h, V(40.0, 60.0));
+    click_paper(&mut h, V(90.0, 60.0));
+    h.key_press(Key::Enter);
+    h.run();
+    let all = lines(&h, p.sheet);
+    let [(shape, ..)] = &all[..] else {
+        panic!("one line on the sheet: {all:?}");
+    };
+    let (points, _) = corners(shape);
+    assert!(
+        near(points[0], V(40.0, 60.0)) && near(points[1], V(90.0, 60.0)),
+        "{points:?}"
+    );
+    assert_eq!(model_curves(&h), curves, "nothing drawn in the model");
+    assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+    assert_eq!(depth(&h), before + 1, "one step");
+    h.state_mut().undo();
+    h.run();
+    assert!(lines(&h, p.sheet).is_empty());
+    assert_eq!(depth(&h), before);
+
+    // The other three, by their keys (A is the paper's one arc).
+    for (key, tool) in [
+        (Key::R, PaperTool::Rectangle),
+        (Key::C, PaperTool::Circle),
+        (Key::A, PaperTool::Arc),
+    ] {
+        h.key_press(key);
         h.run();
         assert_eq!(h.state().paper_tool(), Some(tool));
         assert!(h.state().drawing.view.sheet_preview);
     }
-    assert_eq!(
+    // The rail names them as the model does, with those keys.
+    for name in ["Line", "Rectangle", "Circle", "Arc"] {
+        assert_eq!(h.query_all_by_label(name).count(), 1, "{name}");
+    }
+    assert!(h.query_by_label("Sheet line").is_none());
+}
+
+#[test]
+fn the_hint_says_a_line_is_drawn_on_the_sheet() {
+    use crate::app::sheet_draw::ON_THE_SHEET;
+    let Some((mut h, _)) = on_sheet() else { return };
+    h.state_mut().status = None;
+    h.run();
+    assert_eq!(toast(&h), None, "nothing to say with nothing in hand");
+    h.key_press(Key::L);
+    h.run();
+    h.run();
+    // At the foot of the canvas, for as long as the tool is in hand.
+    assert_eq!(h.state().paper_draw_notice(), Some(ON_THE_SHEET));
+    assert!(ON_THE_SHEET.contains("on the sheet, not in the model"));
+    assert!(ON_THE_SHEET.contains("double-click a view"));
+    let canvas = h.state().drawing.view.canvas_rect;
+    let shown = toast(&h).expect("the message");
+    assert!(canvas.contains_rect(shown), "{shown:?} in {canvas:?}");
+    assert!(shown.center().y > canvas.center().y + canvas.height() * 0.3);
+    for _ in 0..40 {
+        h.step();
+    }
+    assert_eq!(toast(&h), Some(shown), "it stays while the tool is in hand");
+    super::save_png("drift_ui_sheet_line_hint.png", &mut h);
+    // A message of the moment shows in its place, and it comes back after.
+    h.state_mut().status_next = Some("Something else".to_owned());
+    h.step();
+    h.step();
+    assert_ne!(toast(&h), Some(shown));
+    assert!(toast(&h).is_some());
+    h.state_mut().status = None;
+    h.run();
+    assert_eq!(toast(&h), Some(shown));
+    // The tool put down: nothing more to say.
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().paper_draw_notice(), None);
+    assert_eq!(toast(&h), None);
+
+    // Inside an entered view the tool is the model's, and so is what is said.
+    enter(&mut h);
+    h.state_mut().status = None;
+    h.key_press(Key::L);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Line);
+    assert_eq!(h.state().paper_draw_notice(), None);
+    assert_eq!(toast(&h), None);
+    assert!(!status(&h).contains("on the sheet"), "{}", status(&h));
+}
+
+#[test]
+fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
+    use crate::commands::Command;
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (before, curves, rev) = (depth(&h), model_curves(&h), {
+        h.state().drawing.editor.doc.revision()
+    });
+    let ctx = h.ctx.clone();
+    // By its key (O is Offset, U is Slot) and from a menu or the palette.
+    type Pick = Box<dyn Fn(&mut Harness<'_, DriftApp>)>;
+    let picks: [(&str, Pick); 4] = [
+        ("Offset", Box::new(|h| h.key_press(Key::O))),
+        ("Slot", Box::new(|h| h.key_press(Key::U))),
+        ("Trim", {
+            let ctx = ctx.clone();
+            Box::new(move |h| {
+                h.state_mut()
+                    .run_command(&ctx, Command::Tool(ToolKind::Trim));
+            })
+        }),
+        ("Wall", {
+            let ctx = ctx.clone();
+            Box::new(move |h| {
+                h.state_mut()
+                    .run_command(&ctx, Command::Tool(ToolKind::Wall));
+            })
+        }),
+    ];
+    for (name, pick) in picks {
+        h.state_mut().status = None;
+        pick(&mut h);
+        h.run();
+        assert!(h.state().drawing.view.sheet_preview, "{name}: on the sheet");
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{name}: not taken");
+        assert_eq!(h.state().paper_tool(), None);
+        let said = status(&h);
+        assert!(
+            said.starts_with(name)
+                && said.contains("works in the model")
+                && said.contains("double-click a view to enter it"),
+            "{name}: {said}"
+        );
+        // It is shown, at the foot of the sheet.
+        assert!(toast(&h).is_some(), "{name}");
+    }
+    // A click on the paper after it draws nothing anywhere.
+    click_paper(&mut h, V(40.0, 60.0));
+    click_paper(&mut h, V(90.0, 60.0));
+    assert_eq!(model_curves(&h), curves);
+    assert!(annotations(&h, p.sheet).is_empty());
+    assert_eq!(depth(&h), before);
+    assert_eq!(h.state().drawing.editor.doc.revision(), rev);
+    // The tools that work on a sheet are taken as they were.
+    h.key_press(Key::N);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Note);
+    assert!(h.state().drawing.view.sheet_preview);
+}
+
+#[test]
+fn the_same_key_inside_an_entered_view_draws_in_the_model() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    enter(&mut h);
+    let (before, curves) = (depth(&h), model_curves(&h));
+    h.state_mut().grid_snap = false;
+    h.key_press(Key::L);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Line, "the model's Line");
+    assert_eq!(h.state().paper_tool(), None);
+    for paper in [V(160.0, 170.0), V(231.0, 187.0)] {
+        click_paper(&mut h, paper);
+    }
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(model_curves(&h), curves + 1, "a line in the model");
+    assert!(lines(&h, p.sheet).is_empty(), "none on the paper");
+    assert_eq!(depth(&h), before + 1);
+    assert!(h.state().in_view(), "still in the view");
+    // O is Offset there, as in the model.
+    h.key_press(Key::O);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Offset);
+}
+
+#[test]
+fn the_models_tools_are_the_papers_on_a_sheet_and_a_held_grip_is_let_go_with_its_sheet() {
+    use crate::commands::{Command, registry};
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (line, _) = with_line_and_note(&mut h, &p);
+    let ctx = h.ctx.clone();
+    // Line, Rectangle, Circle and Arc from a menu or the palette are the paper's on the
+    // sheet shown: there are no separate commands for them.
+    for (kind, tool) in [
+        (ToolKind::Line, PaperTool::Line),
+        (ToolKind::Rectangle, PaperTool::Rectangle),
+        (ToolKind::Circle, PaperTool::Circle),
+        (ToolKind::Arc, PaperTool::Arc),
+        (ToolKind::ThreePointArc, PaperTool::Arc),
+    ] {
+        h.state_mut().run_command(&ctx, Command::Tool(kind));
+        h.run();
+        assert_eq!(h.state().paper_tool(), Some(tool));
+        assert_eq!(h.state().tool.kind(), ToolKind::Select);
+        assert!(h.state().drawing.view.sheet_preview);
+    }
+    assert!(
         registry()
             .iter()
-            .filter(|s| matches!(s.command, Command::SheetDraw(_)))
-            .count(),
-        PaperTool::ALL.len()
+            .all(|s| !s.title.starts_with("Sheet line") && !s.id.starts_with("annotate.sheet_"))
     );
     h.key_press(Key::Escape);
     h.run();
@@ -609,10 +813,15 @@ fn the_paper_tools_are_commands_on_a_sheet_and_a_held_grip_is_let_go_with_its_sh
     assert_eq!(depth(&h), before);
     assert_eq!(line_points(&h, &p, line), [V(40.0, 60.0), V(90.0, 60.0)]);
     assert!(lines(&h, p.other).is_empty());
-    // In the model the commands wait for a sheet.
+    // In the model the same commands are the model's tools.
     h.state_mut().show_sheet(None);
     h.run();
-    assert!(!When::Sheet.holds(h.state_mut()));
+    h.state_mut()
+        .run_command(&ctx, Command::Tool(ToolKind::Line));
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Line);
+    assert_eq!(h.state().paper_tool(), None);
+    assert!(!h.state().drawing.view.sheet_preview);
 }
 
 #[test]

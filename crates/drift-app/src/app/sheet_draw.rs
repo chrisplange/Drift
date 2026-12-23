@@ -1,10 +1,12 @@
-//! Drawing on the paper itself: the sheet rail's Sheet line, Sheet rectangle, Sheet circle
-//! and Sheet arc, which make
-//! the sheet's own linework ([`SheetAnnotation::Line`]) in paper millimetres, tied to nothing
-//! in the model. Also a picked line's grips, and its rows in the Inspector.
+//! Drawing on the paper itself: Line, Rectangle, Circle and Arc while a sheet is shown, which
+//! make the sheet's own linework ([`SheetAnnotation::Line`]) in paper millimetres, tied to
+//! nothing in the model. Also a picked line's grips, and its rows in the Inspector.
 //!
-//! These are the sheet's own tools, as Detail view is: the model's drawing tools still go
-//! back to the model, as they always did.
+//! On a sheet with no view entered these are what the model's Line, Rectangle, Circle and
+//! Arc are, by the same keys, menus and names: picking a tool never leaves the sheet. A
+//! message at the foot of the canvas says the line is the sheet's, and a tool with nothing
+//! to draw on paper says it works in the model ([`DriftApp::tool_on_sheet`]). Inside an
+//! entered view the tools are the model's.
 
 use drift_core::{
     DVec2, LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, PlacedView, Sheet,
@@ -23,6 +25,13 @@ const SNAP_REACH: f32 = 10.0;
 const GRIP_REACH: f32 = 7.0;
 /// The steps Shift holds a line's direction to.
 const ANGLE_STEP: f64 = std::f64::consts::FRAC_PI_4;
+
+/// Said at the foot of a sheet while a line is being drawn on its paper.
+pub(crate) const ON_THE_SHEET: &str =
+    "Drawing on the sheet, not in the model · double-click a view to draw in the model";
+/// Said, after its name, of a tool picked on a sheet that has nothing to do on paper.
+pub(crate) const IN_THE_MODEL: &str =
+    "works in the model, not on a sheet · double-click a view to enter it";
 
 /// What is drawn on the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +52,35 @@ impl PaperTool {
         PaperTool::Arc,
     ];
 
-    /// Its name on the sheet's rail: not the model tool's, which goes back to the model.
+    /// What the model's tool `kind` is on a sheet's paper, if it has anything there. (The
+    /// paper has one arc: each of the model's arcs is it.)
+    pub(crate) fn of(kind: ToolKind) -> Option<Self> {
+        match kind {
+            ToolKind::Line => Some(PaperTool::Line),
+            ToolKind::Rectangle => Some(PaperTool::Rectangle),
+            ToolKind::Circle => Some(PaperTool::Circle),
+            ToolKind::Arc | ToolKind::ThreePointArc | ToolKind::TangentArc => Some(PaperTool::Arc),
+            _ => None,
+        }
+    }
+
+    /// Its name on the sheet's rail: the model tool's.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            PaperTool::Line => "Sheet line",
-            PaperTool::Rectangle => "Sheet rectangle",
-            PaperTool::Circle => "Sheet circle",
-            PaperTool::Arc => "Sheet arc",
+            PaperTool::Line => "Line",
+            PaperTool::Rectangle => "Rectangle",
+            PaperTool::Circle => "Circle",
+            PaperTool::Arc => "Arc",
+        }
+    }
+
+    /// The key shown with it on the sheet's rail: the model tool's.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            PaperTool::Line => "L",
+            PaperTool::Rectangle => "R",
+            PaperTool::Circle => "C",
+            PaperTool::Arc => "A",
         }
     }
 
@@ -155,16 +186,16 @@ impl PaperDraw {
     /// What to do next.
     fn hint(&self) -> &'static str {
         match (self.kind, self.points.len()) {
-            (PaperTool::Line, 0) => "Sheet line: click where it starts · Esc for Select",
+            (PaperTool::Line, 0) => "Line on the sheet: click where it starts · Esc for Select",
             (PaperTool::Line, 1) => "Click the next point · Shift: 45° steps · Esc cancels",
             (PaperTool::Line, _) => {
                 "Click the next point, or the start to close · Enter or right-click finishes"
             }
-            (PaperTool::Rectangle, 0) => "Sheet rectangle: click a corner · Esc for Select",
+            (PaperTool::Rectangle, 0) => "Rectangle on the sheet: click a corner · Esc for Select",
             (PaperTool::Rectangle, _) => "Click the opposite corner · Shift: a square",
-            (PaperTool::Circle, 0) => "Sheet circle: click its centre · Esc for Select",
+            (PaperTool::Circle, 0) => "Circle on the sheet: click its centre · Esc for Select",
             (PaperTool::Circle, _) => "Click a point on the circle · Esc cancels",
-            (PaperTool::Arc, 0) => "Sheet arc: click its centre · Esc for Select",
+            (PaperTool::Arc, 0) => "Arc on the sheet: click its centre · Esc for Select",
             (PaperTool::Arc, 1) => "Click where the arc starts · Esc cancels",
             (PaperTool::Arc, _) => "Click where the arc ends · Esc cancels",
         }
@@ -253,8 +284,41 @@ fn square_from(corner: DVec2, p: DVec2) -> DVec2 {
 }
 
 impl DriftApp {
-    /// Sheet line, rectangle, circle or arc from the sheet's rail: the next clicks draw it on the
-    /// paper of `sheet`.
+    /// The tool `kind`, picked while a sheet is shown (by its key, the rail, a menu or the
+    /// palette): the sheet stays. Line, Rectangle, Circle and Arc draw on the paper; View is
+    /// Add view; a tool with nothing to do on paper is not taken, and says where it works.
+    /// Returns false for the tools that work on a sheet as they are (and off a sheet).
+    pub(crate) fn tool_on_sheet(&mut self, kind: ToolKind) -> bool {
+        let Some(sheet) = self
+            .current_sheet()
+            .filter(|_| self.drawing.view.sheet_preview)
+        else {
+            return false;
+        };
+        if let Some(tool) = PaperTool::of(kind) {
+            self.start_paper_draw(sheet, tool);
+            return true;
+        }
+        match kind {
+            ToolKind::Select | ToolKind::Note | ToolKind::Dimension | ToolKind::Measure => false,
+            ToolKind::View => {
+                self.start_add_view(sheet);
+                true
+            }
+            _ => {
+                self.status_next = Some(format!("{} {IN_THE_MODEL}", kind.label()));
+                true
+            }
+        }
+    }
+
+    /// What the foot of a sheet says while a line is being drawn on its paper.
+    pub(crate) fn paper_draw_notice(&self) -> Option<&'static str> {
+        self.paper_tool().map(|_| ON_THE_SHEET)
+    }
+
+    /// Line, Rectangle, Circle or Arc on a sheet: the next clicks draw it on the paper of
+    /// `sheet`.
     pub(crate) fn start_paper_draw(&mut self, sheet: SheetId, kind: PaperTool) {
         self.set_tool(ToolKind::Select);
         self.abort_operation();

@@ -73,6 +73,12 @@ pub(crate) enum Command {
     Redo,
     SelectAll,
     SelectOverlapping,
+    /// Pick everything that looks like the one note, dimension or text picked.
+    SelectSimilar,
+    /// The window that finds words in texts, notes and dimensions, and replaces them.
+    FindReplace,
+    /// The picked note's or dimension's look, given to the ones clicked next.
+    MatchProperties,
     MakePickedLayerCurrent,
     CheckSketch,
     HideAnnotations,
@@ -165,11 +171,14 @@ pub(crate) enum Command {
     ZoomToSelection,
     ZoomLifeSize,
     SheetPreview,
+    BackToSheet,
     Palette,
     Shortcuts,
     Preferences,
     DrawingSettings,
     SheetSetup,
+    TracePreviousSheet,
+    StopTracing,
     About,
     UserGuide,
     ReportProblem,
@@ -397,6 +406,8 @@ pub(crate) enum When {
     PickedDimension,
     /// A sheet's own dimension along a line picked.
     SheetChain,
+    /// A sheet is traced under the one shown.
+    Tracing,
     /// Three or more objects picked.
     Distributable,
     /// Two or more views and notes picked on the sheet shown.
@@ -404,6 +415,11 @@ pub(crate) enum When {
     /// Three or more of them.
     SpaceableOnSheet,
     PickedAnnotations,
+    /// One note or dimension picked, in the model or on the sheet shown: or Match properties
+    /// in hand (the command then lets it go).
+    MatchSource,
+    /// One note or dimension picked, in the model or on the sheet shown, or one text.
+    SimilarSource,
     /// Walls picked.
     Walls,
     /// An offset is picked (all of its pieces).
@@ -429,6 +445,8 @@ pub(crate) enum When {
     Model,
     /// A sheet on the canvas.
     Sheet,
+    /// The model on the canvas, got to from a sheet with Zoom to view.
+    BackToSheet,
     /// Only in development builds (and hidden elsewhere).
     Debug,
     /// Only on the desktop (hidden in the browser).
@@ -475,6 +493,8 @@ impl When {
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
+            When::MatchSource => app.matching_properties() || app.one_annotated().is_some(),
+            When::SimilarSource => app.can_select_similar(),
             When::Walls => !app.drawing.editor.selected_walls().is_empty(),
             When::Offsets => !app.drawing.editor.selected_offsets().is_empty(),
             When::PickedView => {
@@ -503,6 +523,8 @@ impl When {
             When::FilledShape => app.drawing.editor.picked_shape_fill().is_some(),
             When::Model => !app.drawing.view.sheet_preview,
             When::Sheet => app.drawing.view.sheet_preview && app.current_sheet().is_some(),
+            When::BackToSheet => app.back_sheet().is_some(),
+            When::Tracing => app.tracing(),
             When::Desktop => cfg!(not(target_arch = "wasm32")),
             When::Debug => cfg!(debug_assertions),
         }
@@ -537,6 +559,8 @@ impl When {
             When::AlignableOnSheet => "Pick two or more views or notes on a sheet",
             When::SpaceableOnSheet => "Pick three or more views or notes on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
+            When::MatchSource => "Pick one note or dimension first",
+            When::SimilarSource => "Pick one note, dimension or text first",
             When::Walls => "Pick a wall",
             When::Offsets => "Pick an offset",
             When::PickedView => "Pick a view's crop, or a view on a sheet",
@@ -549,6 +573,8 @@ impl When {
             When::FilledShape => "Pick a shape that has a fill",
             When::Model => "Only on the model, not on a sheet",
             When::Sheet => "Show a sheet first",
+            When::BackToSheet => "Go from a sheet to one of its views in the model first",
+            When::Tracing => "No sheet is traced: right-click a sheet's tab to trace it",
         }
     }
 
@@ -1685,6 +1711,46 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["OVERKILL"]),
         Spec::new(
+            "edit.select_similar",
+            C::Edit,
+            K::SelectSimilar,
+            "Select similar",
+            "Pick every note or dimension that looks like the one picked: the same text \
+             height and, for notes, frame, bold and italic; for dimensions, arrows. On a \
+             sheet, the sheet's own; in the model, a picked text finds the texts set the same.",
+        )
+        .guard(Guard::Idle)
+        .when(When::SimilarSource)
+        .aliases(&["SELECTSIMILAR"])
+        .words("same alike all instances type style notes dimensions texts"),
+        Spec::new(
+            "edit.find_replace",
+            C::Edit,
+            K::FindReplace,
+            "Find and replace…",
+            "Find words in texts, notes and the text around dimensions' values, in the model \
+             and on every sheet, and replace them in one step. Also lists the dimensions \
+             whose value is replaced by text.",
+        )
+        .keys(const { &[cmd(Key::F)] })
+        .global()
+        .guard(Guard::Idle)
+        .aliases(&["FIND"])
+        .words("search text notes dimensions prefix suffix replaced value override eq"),
+        Spec::new(
+            "edit.match_properties",
+            C::Edit,
+            K::MatchProperties,
+            "Match properties",
+            "Give the look of the picked note or dimension to the ones you click next, one \
+             undo step each, until Esc: its drafting settings, a note's text settings and \
+             how its leaders end. Never its words.",
+        )
+        .guard(Guard::Idle)
+        .when(When::MatchSource)
+        .aliases(&["MATCHPROP", "MA", "PAINTER"])
+        .words("copy style format painter eyedropper look notes dimensions"),
+        Spec::new(
             "edit.clear_relations",
             C::Edit,
             K::ClearRelations,
@@ -1855,6 +1921,35 @@ fn table() -> Vec<Spec> {
         )
         .menu("Sheet")
         .aliases(&["LAYOUT"]),
+        Spec::new(
+            "view.back_to_sheet",
+            C::View,
+            K::BackToSheet,
+            "Back to sheet",
+            "Back to the sheet you went to the model from, as it was left",
+        )
+        .when(When::BackToSheet)
+        .words("return layout paper"),
+        Spec::new(
+            "view.trace_previous_sheet",
+            C::View,
+            K::TracePreviousSheet,
+            "Start tracing the previous sheet",
+            "Ghost the sheet before this one under it, to line views up with its views (any \
+             other sheet: right-click its tab). Nothing of it is saved or printed",
+        )
+        .when(When::Sheet)
+        .words("trace reference onion skin ghost overlay compare sheet underneath"),
+        Spec::new(
+            "view.stop_tracing",
+            C::View,
+            K::StopTracing,
+            "Stop tracing",
+            "Take away the sheet ghosted under the one shown (right-click a sheet's tab to \
+             trace it)",
+        )
+        .when(When::Tracing)
+        .words("trace reference onion skin ghost overlay compare sheet underneath"),
         Spec::new(
             "view.zoom_fit",
             C::View,
@@ -2206,7 +2301,7 @@ fn table() -> Vec<Spec> {
             C::Modify,
             K::Move,
             "Move",
-            "Move the selection: X / Y lock an axis (or follow a line rested on), type dX Tab dY, B picks the base point",
+            "Move the selection: X / Y lock an axis (again: along a line rested on), type dX Tab dY, B picks the base point",
         )
         .modal("G")
         .when(When::Picked)
@@ -2677,6 +2772,10 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Along wall mode: click a wall, then beside it",
                 "A row of dimensions along that side of the wall, through every jamb",
+            ),
+            (
+                "Along wall mode: Shift+click more walls in line",
+                "Dimension them together, in rows: every jamb, the walls, the overall",
             ),
             (
                 "Shift+click (after a horizontal or vertical dimension)",

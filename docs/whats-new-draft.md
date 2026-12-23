@@ -29,6 +29,8 @@ a reference, and Drift says how many.
 - **Align and space** views and sheet notes together.
 - **Fields in sheet notes**: `{number}`, `{rev}`, `{scale}`, `{project}`, `{view}` and the other
   title block fields fill themselves in and follow changes.
+- **Back to sheet.** After **Zoom to view** on a sheet, the rail offers the way back to that
+  sheet, as you left it.
 - **Sheet setup is now a dialog** instead of a long Inspector. Annotation scale is in Drawing
   settings and the status bar.
 

@@ -153,6 +153,9 @@ views on it, under its name.
   on** the open sheet, **New sheet for each view** and **Delete views**; the Delete key
   deletes them all too, asking first if any is on a sheet.
 - **Double-click** it, or right-click it for **Zoom to view**, to see its crop in the model.
+  Chosen while a sheet is shown, **Back to sheet** then appears at the bottom of the rail
+  (and in the command palette): it returns to that sheet as you left it, with its zoom and
+  what was picked.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit
@@ -214,6 +217,17 @@ drawing area, and drawings at the same scale line up level or in line with each 
 view moved in beside others also stops where two gaps come out equal: midway between its
 neighbours, or as far from the next view as that one is from the one after, and a dashed
 mark across each gap shows it. Dashed guides show what lined up. Hold Ctrl to place freely.
+
+To put a view where its counterpart sits on another sheet (the first floor plan where the
+ground floor plan is), trace that sheet: right-click its tab or its row in the Sheets panel
+and choose **Trace under the current sheet** (or, for the sheet before this one, search the
+commands for **Start tracing the previous sheet**). Its page shows faintly, in one blue
+tint, under the sheet you are laying out, with the frames of its views outlined, and a view
+you drag lines its frame and its drawing up with them. (Equal gaps are still found between
+this sheet's own views, and notes don't line up with a traced sheet.) The rail shows which
+sheet is traced, with a slider that sets how strongly it shows and a close button; on the
+slim rail, click the tile for them. **Stop tracing** is also on the sheet's menu and in the
+command palette. A traced sheet is never saved, printed or exported.
 
 ### The views on a sheet
 

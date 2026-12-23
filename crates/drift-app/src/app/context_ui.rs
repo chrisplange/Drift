@@ -693,6 +693,16 @@ impl DriftApp {
                     ) {
                         self.drawing.editor.prefs.dim_mode = m;
                     }
+                    // Along walls: which rows, from the walls out, the overall last.
+                    if self.drawing.editor.prefs.dim_mode == drift_edit::editor::DimMode::Wall {
+                        let rows = &mut self.drawing.editor.prefs.dim_wall_rows;
+                        crate::theme::checkbox(ui, &mut rows.openings, "Openings")
+                            .on_hover_text("A row through every jamb, corner to corner");
+                        crate::theme::checkbox(ui, &mut rows.faces, "Wall faces").on_hover_text(
+                            "A row through the walls' corners and the walls that meet them, \
+                             past the openings",
+                        );
+                    }
                     ui.add_enabled(
                         matches!(
                             self.drawing.editor.prefs.dim_mode,

@@ -18,6 +18,8 @@ mod align;
 mod audit;
 /// The sheets and views workflow, step by step.
 mod audit_sheets;
+/// Back to sheet, after Zoom to view on a sheet.
+mod back_to_sheet;
 mod block_files;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;
@@ -33,6 +35,8 @@ mod detail_views;
 mod distribute;
 /// Screenshots for the user guide.
 mod docs;
+/// Find and replace, Select similar and Match properties.
+mod find_replace;
 /// Floating panels: where they open, snapping, and the drawing holding still as docks change.
 mod floating;
 /// Screenshots for judging the look, at every window size it has to look right at.

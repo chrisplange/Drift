@@ -24,7 +24,6 @@ impl DriftApp {
             let ed = &mut app.drawing.editor;
             let kept = app.drawing.coordinate_base.and_then(|d| d.axes(ed));
             app.tool.set_base_axes(kept);
-            app.tool.set_follow_lines(app.follow_lines);
             f(app.tool.as_mut(), ed)
         })
     }

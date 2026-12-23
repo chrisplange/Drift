@@ -313,6 +313,9 @@ impl DriftApp {
                 self.drawing.editor.select_all();
             }
             Command::SelectOverlapping => self.select_overlapping(now),
+            Command::SelectSimilar => self.select_similar(now),
+            Command::FindReplace => self.open_find_replace(ctx),
+            Command::MatchProperties => self.start_match_properties(now),
             Command::MakePickedLayerCurrent => self.make_picked_layer_current(now),
             Command::CheckSketch => self.open_sketch_check(),
             Command::PickFilter(f) => {
@@ -490,11 +493,14 @@ impl DriftApp {
                 self.drawing.view.sheet_preview = !self.drawing.view.sheet_preview;
                 self.drawing.view.preview.zoom = 0.0;
             }
+            Command::BackToSheet => self.back_to_sheet(),
             Command::Palette => self.open_palette(),
             Command::Shortcuts => self.show_shortcuts = true,
             Command::Preferences => self.show_settings = true,
             Command::DrawingSettings => self.open_drawing_settings(ctx),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
+            Command::TracePreviousSheet => self.trace_previous_sheet(),
+            Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),
             Command::ReportProblem => self.show_report = true,

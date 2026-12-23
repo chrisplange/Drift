@@ -302,7 +302,7 @@ impl crate::DriftApp {
     /// (not opened or restored), no file, nothing to save, nothing in it.
     pub(crate) fn untouched_new_drawing(&self) -> bool {
         let doc = &self.drawing.editor.doc;
-        self.drawing_from_new
+        self.drawing.from_new
             && self.drawing.file.path.is_none()
             && !self.is_dirty()
             && doc.is_empty()
@@ -315,7 +315,7 @@ impl crate::DriftApp {
     /// nothing in it, was (an opened file keeps its own name, also in the browser, where it
     /// has no path). That one starts as new drawings do now.
     pub(crate) fn kept_blank_restored(&mut self) {
-        self.drawing_from_new = self.drawing.file.name == crate::UNTITLED;
+        self.drawing.from_new = self.drawing.file.name == crate::UNTITLED;
         self.refresh_untouched_drawing();
     }
 

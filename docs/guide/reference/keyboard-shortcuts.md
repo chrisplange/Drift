@@ -35,6 +35,7 @@ does the last command or tool again, as in AutoCAD.
 |---|---|---|
 | Ctrl+N | **New sketch** | Start a new, empty drawing |
 | Ctrl+O | **Open…** | Open a Drift sketch, or a drawing to import |
+| Ctrl+W | **Close drawing** | Close the drawing in front; the others stay open |
 | Ctrl+S | **Save** | Save the drawing |
 | Ctrl+Shift+S | **Save as…** | Save the drawing under a new name |
 | Ctrl+P | **Print…** | Print the sheets (as a PDF) |

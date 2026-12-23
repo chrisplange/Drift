@@ -20,11 +20,12 @@ fn smoke_files_save_close_and_reopen() {
     h.run_steps(3);
     assert!(path.exists(), "written");
     assert!(!h.state().is_dirty(), "saved");
-    // Closed: File → New, with nothing to ask.
-    h.key_press_modifiers(EguiModifiers::COMMAND, Key::N);
+    // Closed (Ctrl+W), with nothing to ask: a new, empty drawing is left.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::W);
     h.run_steps(2);
     assert!(h.state().pending.is_none(), "nothing unsaved to ask about");
     assert!(h.state().drawing.editor.doc.is_empty());
+    assert_eq!(h.state().drawing_count(), 1);
     // Open recent → Saved.drift: the drawing as it was.
     open_menu(&mut h, "File");
     h.get_by_label_contains("Open recent").hover();
@@ -537,9 +538,10 @@ fn smoke_files_edits_during_save_as_stay_unsaved() {
     assert!(h.query_by_label("Waiting for the file dialog").is_none());
 }
 
-/// Open: an edit made while the picker is open isn't dropped without asking (#218).
+/// Open: an edit made while the picker is open isn't dropped (#218). The file opens in a
+/// tab of its own, and the drawing that was edited keeps its unsaved changes beside it.
 #[test]
-fn smoke_files_edits_during_open_are_asked_about() {
+fn smoke_files_edits_during_open_stay_in_their_drawing() {
     let Some(mut h) = harness() else { return };
     view(&mut h, DVec2::new(-10.0, -10.0), DVec2::new(60.0, 40.0));
     rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
@@ -560,16 +562,16 @@ fn smoke_files_edits_during_open_are_asked_about() {
     });
     drop(picker);
     h.run_steps(2);
-    // Asked first; the drawing is still there.
-    assert_eq!(h.state().pending, Some(crate::Pending::Opened));
-    assert_ne!(h.state().drawing.file.name, "Other.drift");
-    assert!(!h.state().drawing.editor.doc.is_empty());
-    h.get_by_label("Don't save").click();
-    h.run_steps(2);
+    // Nothing to ask: the file is in front, and the edited drawing is still open.
     let app = h.state();
+    assert!(app.pending.is_none());
     assert_eq!(app.drawing.file.name, "Other.drift");
     assert!(app.drawing.editor.doc.is_empty());
     assert!(!app.is_dirty());
+    assert_eq!(app.drawing_count(), 2);
+    let edited = app.tab(0).unwrap();
+    assert!(!edited.editor.doc.is_empty());
+    assert!(edited.is_dirty(), "its edit is still unsaved");
 }
 
 /// A drawing holding a value that isn't a number isn't saved: the file would never open
@@ -819,11 +821,11 @@ fn smoke_files_update_waits_for_other_windows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Files the system hands over while Drift runs (macOS Finder): the first opens in a new,
-/// untouched window; the rest, and any once this window holds a drawing, go to windows of
-/// their own; one already open here is left alone.
+/// Files the system hands over while Drift runs (macOS Finder): the first takes the place
+/// of a new, untouched drawing; the rest open in tabs of their own; one already open here
+/// comes to the front and isn't opened twice.
 #[test]
-fn smoke_files_files_handed_over_open_here_only_when_untouched() {
+fn smoke_files_files_handed_over_open_in_tabs() {
     let Some(mut h) = harness() else { return };
     let mut doc = drift_core::Document::new();
     let (a, b) = (
@@ -835,25 +837,26 @@ fn smoke_files_files_handed_over_open_here_only_when_untouched() {
     let test = "handed-over";
     let first = temp_file(test, "First.drift", text.as_bytes());
     let second = temp_file(test, "Second.drift", text.as_bytes());
-    let elsewhere = h
-        .state_mut()
+    h.state_mut()
         .open_requested(vec![first.clone(), second.clone()]);
-    assert_eq!(
-        elsewhere,
-        std::slice::from_ref(&second),
-        "the second in a window of its own"
-    );
     h.run_steps(3);
-    assert_eq!(
-        h.state().drawing.file.path.as_deref(),
-        Some(first.as_path())
-    );
-    assert!(!h.state().drawing.editor.doc.is_empty(), "opened here");
-    assert!(h.state_mut().open_requested(vec![first.clone()]).is_empty());
-    assert_eq!(
-        h.state_mut().open_requested(vec![second.clone()]),
-        std::slice::from_ref(&second)
-    );
+    let app = h.state();
+    assert_eq!(app.drawing_count(), 2, "the blank drawing gave its place");
+    let paths = |app: &crate::DriftApp| -> Vec<_> {
+        (0..app.drawing_count())
+            .map(|i| app.tab(i).unwrap().file.path.clone().unwrap())
+            .collect()
+    };
+    assert_eq!(paths(app), [first.clone(), second.clone()]);
+    assert_eq!(app.front, 1, "the last one opened is in front");
+    assert!(!app.drawing.editor.doc.is_empty(), "opened here");
+    // Asked for again: brought to the front, not opened a second time.
+    h.state_mut().open_requested(vec![first.clone()]);
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.drawing_count(), 2);
+    assert_eq!(app.front, 0);
+    assert_eq!(app.drawing.file.path.as_deref(), Some(first.as_path()));
     let _ = std::fs::remove_dir_all(first.parent().unwrap());
 }
 
@@ -973,10 +976,10 @@ fn smoke_files_opening_says_what_was_cut() {
     }
 }
 
-/// Opened after the question about unsaved changes, a drawing that lost something and had
-/// ties cut says each once.
+/// Opened beside a drawing with unsaved changes, a drawing that lost something and had ties
+/// cut says each once.
 #[test]
-fn smoke_files_opening_after_the_question_says_each_thing_once() {
+fn smoke_files_opening_beside_unsaved_work_says_each_thing_once() {
     let Some(mut h) = harness() else { return };
     let picker = h.state().files.picker();
     h.state_mut().request(crate::Pending::Open);
@@ -1003,10 +1006,9 @@ fn smoke_files_opening_after_the_question_says_each_thing_once() {
         contents: file.to_string().into_bytes(),
     });
     drop(picker);
-    h.run_steps(2);
-    assert_eq!(h.state().pending, Some(crate::Pending::Opened));
-    h.get_by_label("Don't save").click();
     h.run_steps(3);
+    assert!(h.state().pending.is_none());
+    assert_eq!(h.state().drawing.file.name, "Old.drift");
     let status = h.state().status.as_ref().map(|s| s.text.clone());
     let status = status.unwrap_or_default();
     for once in ["leaving out", "1 shared point split"] {

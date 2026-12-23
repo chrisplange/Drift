@@ -126,7 +126,14 @@ fn square(p: &mut Plan) -> BlockId {
     p.ed.doc.add_block(drift_core::Block {
         name: "Square".into(),
         items,
-        fills: vec![fill],
+        // (A second with no colour of its own.)
+        fills: vec![
+            fill.clone(),
+            Fill {
+                color: None,
+                ..fill
+            },
+        ],
         ..Default::default()
     })
 }
@@ -204,7 +211,8 @@ fn a_block_placed_as_a_symbol_prints_at_paper_size() {
         .filter(|i| i.layer == "ANNOTATIONS" && matches!(i.prim, Prim::Fill { .. }))
         .map(|i| i.pen.color)
         .collect();
-    assert_eq!(fills, [Rgb([200, 0, 0]); 2]);
+    let (red, grey) = (Rgb([200, 0, 0]), crate::output::DEFAULT_FILL);
+    assert_eq!(fills, [red, grey, red, grey], "never the layer's green");
     assert!(
         !d.items
             .iter()
@@ -496,4 +504,97 @@ fn a_symbol_is_sized_and_turned_in_the_inspector() {
     assert_eq!(what, PaperSymbol::NorthArrow { size: 30.0 });
     assert_eq!(angle, 15.0);
     assert_eq!(depth(&h), before + 2, "a step for each field");
+}
+
+#[test]
+fn a_scale_bar_is_pointed_at_a_view_that_has_no_id_yet() {
+    let mut other = None;
+    let Some((mut h, p)) = on_sheet(|p| {
+        // A second view, at 1:5, as an older drawing has one: no id, no number.
+        let mut view = p.ed.doc.view(p.view).unwrap().clone();
+        view.name = "Detail".into();
+        view.scale = 5.0;
+        view.size = V(200.0, 200.0);
+        let id = p.ed.doc.add_view(view);
+        other = Some(id);
+        let mut s = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let mut port = drift_core::Viewport::new(id, V(360.0, 250.0));
+        port.id = None;
+        s.viewports.push(port);
+        for port in &mut s.viewports {
+            port.number = None;
+        }
+        // (Put in as a file is read, which gives neither.)
+        p.ed.doc.insert_sheet(p.sheet, s);
+        let bar = PaperSymbol::ScaleBar {
+            port: p.port,
+            length: 60.0,
+        };
+        put(p, bar, V(120.0, 80.0));
+    }) else {
+        return;
+    };
+    let ports = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let s = doc.sheet(p.sheet).unwrap();
+        s.viewports.iter().map(|v| v.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ports(&h), [Some(p.port), None]);
+    let id = symbols(&h, &p)[0].0;
+    h.state_mut().pick_sheet_annotations([id].into());
+    h.run();
+    h.run();
+    let before = depth(&h);
+    let canvas = h.state().drawing.view.canvas_rect.right();
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.rect().left() > canvas)
+        .expect("the View menu")
+        .click();
+    h.run();
+    h.get_by_label("2 · Detail").click();
+    h.run();
+    h.run();
+    assert_eq!(depth(&h), before + 1, "one step");
+    let new = ports(&h)[1].expect("an id now");
+    let (_, what, ..) = symbols(&h, &p)[0];
+    assert!(matches!(what, PaperSymbol::ScaleBar { port, .. } if port == new));
+    assert_eq!(words(&page(&mut h)).last().unwrap(), "300 mm");
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(ports(&h), [Some(p.port), None]);
+}
+
+#[test]
+fn a_block_of_fills_alone_is_picked_and_sized_by_what_prints() {
+    let mut id = None;
+    let Some((mut h, _)) = on_sheet(|p| {
+        let block = square(p);
+        let mut b = p.ed.doc.block(block).unwrap().clone();
+        for item in &mut b.items {
+            item.appearance.line_type = Some(drift_core::LineType::None);
+        }
+        // A long construction line, which doesn't print, counts for nothing.
+        b.items.push(BlockItem {
+            shape: Shape::Line {
+                a: V(0.0, 0.0),
+                b: V(5000.0, 0.0),
+            },
+            style: LineKind::Construction,
+            appearance: Appearance::default(),
+            under: false,
+            hidden: false,
+        });
+        p.ed.doc.set_block(block, b);
+        let side = crate::sheet_symbols::block_side(&p.ed.doc, block);
+        assert_eq!(side, Some(10.0));
+        id = Some(put(
+            p,
+            PaperSymbol::Block { block, scale: 2.0 },
+            V(20.0, 20.0),
+        ));
+    }) else {
+        return;
+    };
+    click_paper(&mut h, V(30.0, 20.0));
+    assert_eq!(h.state().picked_sheet_annotations(), [id.unwrap()].into());
 }

@@ -29,6 +29,12 @@ pub struct SheetCopies {
 }
 
 impl SheetCopies {
+    /// Whether some of the annotations draw a block `doc` no longer has.
+    pub fn lost_block(&self, doc: &drift_core::Document) -> bool {
+        let mut blocks = self.items.iter().filter_map(SheetAnnotation::block);
+        blocks.any(|b| doc.block(b).is_none())
+    }
+
     /// How many annotations.
     pub fn annotations(&self) -> usize {
         self.items.len()
@@ -301,6 +307,8 @@ impl Editor {
                     let to = s.viewports.get(place(*port)?)?.id?;
                     Some(moved_whole(&with_ports(a.clone(), &|_| to), by, None))
                 }
+                // (One whose block has gone since is left out.)
+                _ if a.block().is_some_and(|b| doc.block(b).is_none()) => None,
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. } => Some(moved_whole(a, by, None)),
@@ -920,6 +928,52 @@ mod tests {
             .fit_sheet_copies(&alone, sheets[2], DVec2::ZERO, 1.0)
             .unwrap();
         assert_eq!((fitted.items.len(), fitted.left), (0, 1));
+        // Nor is a symbol whose block has gone since it was copied.
+        let block = ed.doc.add_block(drift_core::Block::default());
+        let seat = SheetAnnotation::Symbol {
+            what: PaperSymbol::Block { block, scale: 1.0 },
+            at: V(10.0, 10.0),
+            angle: 0.0,
+        };
+        let c = ed.copy_from_sheet(sheets[0], &[], [seat]).unwrap();
+        assert!(!c.lost_block(&ed.doc));
+        ed.doc.remove_block(block);
+        assert!(c.lost_block(&ed.doc));
+        let fitted = ed
+            .fit_sheet_copies(&c, sheets[0], DVec2::ZERO, 1.0)
+            .unwrap();
+        assert_eq!((fitted.items.len(), fitted.left), (0, 1));
+    }
+
+    #[test]
+    fn duplicating_a_view_duplicates_its_scale_bar() {
+        let (mut ed, sheets, _) = setup();
+        let sheet = ed.doc.sheet(sheets[0]).unwrap();
+        let (port, view) = (sheet.viewports[0].id.unwrap(), sheet.viewports[0].view);
+        let bar = SheetAnnotation::Symbol {
+            what: PaperSymbol::ScaleBar { port, length: 60.0 },
+            at: V(30.0, 10.0),
+            angle: 0.0,
+        };
+        ed.doc.add_sheet_annotation(sheets[0], bar).unwrap();
+        let from = ed.doc.sheet(sheets[0]).unwrap().viewports[0].at;
+        let to = from + V(40.0, 0.0);
+        ed.duplicate_view(view, Some((sheets[0], 0, to))).unwrap();
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        let bars: Vec<(PortId, DVec2)> = s
+            .annotations
+            .values()
+            .filter_map(|a| match a {
+                SheetAnnotation::Symbol {
+                    what: PaperSymbol::ScaleBar { port, .. },
+                    at,
+                    ..
+                } => Some((*port, *at)),
+                _ => None,
+            })
+            .collect();
+        let new = s.viewports.last().unwrap().id.unwrap();
+        assert_eq!(bars, [(port, V(30.0, 10.0)), (new, V(70.0, 10.0))]);
     }
 
     #[test]

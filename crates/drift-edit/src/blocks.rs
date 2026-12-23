@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
     Block, BlockId, BlockItem, Bounds, DVec2, EntityId, Fill, FillId, GroupId, Instance,
-    InstanceId, Shape,
+    InstanceId, PaperSymbol, Shape, SheetAnnotation,
 };
 
 use crate::editor::Editor;
@@ -641,6 +641,26 @@ impl Editor {
         for (id, i) in copies {
             let at = i.apply(q);
             let _ = self.doc.set_instance(id, Instance { at, ..i });
+        }
+        // Its symbols on sheets stay where they are on the paper too.
+        let symbols: Vec<_> = self
+            .doc
+            .sheets()
+            .flat_map(|(sheet, s)| s.annotations.iter().map(move |(id, a)| (sheet, *id, a)))
+            .filter_map(|(sheet, id, a)| match *a {
+                SheetAnnotation::Symbol {
+                    what: what @ PaperSymbol::Block { block, scale },
+                    at,
+                    angle,
+                } if block == copy.block => {
+                    let at = at + drift_core::blocks::exact_rotor(angle).rotate(q * scale);
+                    Some((sheet, id, SheetAnnotation::Symbol { what, at, angle }))
+                }
+                _ => None,
+            })
+            .collect();
+        for (sheet, id, a) in symbols {
+            let _ = self.doc.set_sheet_annotation(sheet, id, a);
         }
         self.commit("Set base point");
         Ok(())
@@ -2607,6 +2627,18 @@ mod tests {
             .iter()
             .map(|c| c.region.outer.polygon(drift_core::tolerance::FLATTEN_MM)[0])
             .collect();
+        // And one on a sheet's paper, at a twentieth, turned.
+        let sheet = ed.doc.add_sheet(drift_core::Sheet::new("A-101"));
+        let what = PaperSymbol::Block {
+            block: b,
+            scale: 0.05,
+        };
+        let symbol = SheetAnnotation::Symbol {
+            what,
+            at: DVec2::new(100.0, 100.0),
+            angle: 90.0,
+        };
+        let symbol = ed.doc.add_sheet_annotation(sheet, symbol).unwrap();
         let steps = ed.history.undo_label().map(str::to_owned);
         // The far corner of the second copy becomes the base point.
         let corner = ed
@@ -2619,6 +2651,12 @@ mod tests {
         // The block's own coordinates moved; the copies' insertion points followed.
         let block = ed.doc.block(b).unwrap();
         assert_eq!(block.bounds().max, DVec2::ZERO);
+        // (400 × 400 at a twentieth, a quarter turn on.)
+        let Some(SheetAnnotation::Symbol { at, .. }) = ed.doc.sheet_annotation(sheet, symbol)
+        else {
+            panic!("the symbol");
+        };
+        assert!(at.distance(DVec2::new(80.0, 120.0)) < 1e-9, "{at}");
         assert_eq!(block.fills[0].seed, DVec2::new(-300.0, -300.0));
         assert!(ed.doc.instance(second).unwrap().at.distance(corner) < 1e-9);
         assert!(

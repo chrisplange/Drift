@@ -529,7 +529,10 @@ impl DriftApp {
         if fitted.items.is_empty() && fitted.views.is_empty() {
             // (No view was fitted: any that was copied has gone, and its dimensions with it.)
             let text = match copies.views() {
-                0 => "Not pasted: this sheet doesn't show what these dimensions measure",
+                0 if copies.lost_block(&self.drawing.editor.doc) => {
+                    "Not pasted: the copied block is no longer in the drawing"
+                }
+                0 => "Not pasted: this sheet doesn't show their view",
                 1 => "Not pasted: the copied view is no longer in the drawing",
                 _ => "Not pasted: the copied views are no longer in the drawing",
             };
@@ -612,6 +615,10 @@ impl DriftApp {
                 if left > 0 && gone > 0 {
                     // (Most likely those on the views that went.)
                     text.push_str(&format!(" · {left} left out"));
+                } else if left > 0 && copies.lost_block(&self.drawing.editor.doc) {
+                    text.push_str(&format!(
+                        " · {left} left out (a copied block is no longer in the drawing)"
+                    ));
                 } else if left > 0 {
                     text.push_str(&format!(
                         " · {left} left out (this sheet doesn't show their view)"

@@ -1313,6 +1313,34 @@ impl DriftApp {
         ctx.memory_mut(|m| m.request_focus(field));
     }
 
+    /// Make scale bar `id` read the view of the sheet's viewport `index`: one undo step, in
+    /// which the viewport gets an id if it has none (one of an older drawing).
+    pub(crate) fn point_scale_bar(&mut self, sheet: SheetId, id: SheetAnnotationId, index: usize) {
+        let ed = &mut self.drawing.editor;
+        ed.doc.begin();
+        let to = ed.doc.tie_viewport(sheet, index);
+        let bar = ed.doc.sheet_annotation(sheet, id).cloned();
+        if let (
+            Some(to),
+            Some(SheetAnnotation::Symbol {
+                mut what,
+                at,
+                angle,
+            }),
+        ) = (to, bar)
+            && let drift_core::PaperSymbol::ScaleBar { port, .. } = &mut what
+        {
+            *port = to;
+            let bar = SheetAnnotation::Symbol { what, at, angle };
+            if ed.doc.set_sheet_annotation(sheet, id, bar).is_ok() {
+                ed.commit("Edit sheet symbol");
+                return;
+            }
+        }
+        ed.doc.rollback();
+        ed.sync();
+    }
+
     /// The Inspector for the picked sheet annotation: its text, how it is set, the drafting
     /// style it sets itself, and Delete.
     pub(crate) fn sheet_annotation_inspector(&mut self, ui: &mut egui::Ui, label: &str) {
@@ -1356,6 +1384,8 @@ impl DriftApp {
         let imperial = self.imperial();
         let mut aim: Option<Option<usize>> = None;
         let mut remove = None;
+        // The viewport chosen for a scale bar to read.
+        let mut bar_view = None;
         // What the Drafting style rows asked for.
         let style_change;
         crate::app::panels::title(ui, None, a.type_name(), &format!("On {label}"));
@@ -1630,7 +1660,8 @@ impl DriftApp {
                 };
             }
             SheetAnnotation::Symbol { what, angle, .. } => {
-                symbol_rows(ui, &self.drawing.editor.doc, sheet, (what, angle), imperial);
+                let doc = &self.drawing.editor.doc;
+                bar_view = symbol_rows(ui, doc, sheet, (what, angle), imperial);
                 style_change = crate::app::drafting_ui::StyleChange {
                     edit: None,
                     open_settings: false,
@@ -1667,6 +1698,9 @@ impl DriftApp {
                 self.update_sheet_annotation(sheet, id, a, typing);
             }
         }
+        if let Some(index) = bar_view.filter(|_| !delete) {
+            self.point_scale_bar(sheet, id, index);
+        }
         // (After its change is written, which would put back what this moves.)
         if let Some(how) = arrange.filter(|_| !delete) {
             self.arrange(ui.ctx(), how);
@@ -1686,13 +1720,14 @@ impl DriftApp {
 }
 
 /// The Inspector's rows for a symbol: its size, its angle, and the view a scale bar reads.
+/// Returns another viewport chosen for that (by its index: it may have no id yet).
 fn symbol_rows(
     ui: &mut egui::Ui,
     doc: &drift_core::Document,
     sheet: SheetId,
     (what, angle): (&mut drift_core::PaperSymbol, &mut f64),
     imperial: bool,
-) {
+) -> Option<usize> {
     use drift_core::PaperSymbol;
     if let PaperSymbol::Block { block, .. } = what
         && let Some(b) = doc.block(*block)
@@ -1734,34 +1769,37 @@ fn symbol_rows(
         )
         .on_hover_text("Turned anticlockwise");
     });
-    if let PaperSymbol::ScaleBar { port, .. } = what
-        && let Some(s) = doc.sheet(sheet)
-    {
-        // (By number and title, as on the sheet. One with no id yet can't be named: it gets
-        // one when a view is next placed or moved.)
-        let views: Vec<(drift_core::PortId, String)> = s
-            .viewports
-            .iter()
-            .filter_map(|p| {
-                let v = doc.port_view(s, p.id?)?;
-                Some((p.id?, format!("{} · {}", v.number, v.title())))
-            })
-            .collect();
-        let shown = views.iter().find(|(p, _)| p == port);
-        theme::row(ui, "View", |ui| {
-            egui::ComboBox::from_id_salt("scale-bar-view")
-                .icon(crate::theme::combo_icon)
-                .selected_text(shown.map_or("", |(_, t)| t))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for (p, title) in &views {
-                        ui.selectable_value(port, *p, title);
+    let PaperSymbol::ScaleBar { port, .. } = what else {
+        return None;
+    };
+    let s = doc.sheet(sheet)?;
+    // (By number and title, as on the sheet.)
+    let numbers = s.view_numbers();
+    let views = s.viewports.iter().zip(numbers).enumerate();
+    let views: Vec<(usize, bool, String)> = views
+        .filter_map(|(i, (p, n))| {
+            let v = drift_core::PlacedView::new(p.view, doc.view(p.view)?, p);
+            Some((i, p.id == Some(*port), format!("{n} · {}", v.title())))
+        })
+        .collect();
+    let shown = views.iter().find(|(_, on, _)| *on);
+    let mut chosen = None;
+    theme::row(ui, "View", |ui| {
+        egui::ComboBox::from_id_salt("scale-bar-view")
+            .icon(crate::theme::combo_icon)
+            .selected_text(shown.map_or("", |(.., t)| t))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (i, on, title) in &views {
+                    if ui.selectable_label(*on, title).clicked() && !on {
+                        chosen = Some(*i);
                     }
-                })
-                .response
-                .on_hover_text("The view whose scale it shows");
-        });
-    }
+                }
+            })
+            .response
+            .on_hover_text("The view whose scale it shows");
+    });
+    chosen
 }
 
 /// The larger side of the block a symbol draws (1 for any other).

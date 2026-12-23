@@ -231,10 +231,10 @@ pub fn scale_bar(
             kept.last()
                 .is_some_and(|(at, w, _)| x - half < at + w + 0.3 * text_height)
         };
-        while k == last && kept.len() > 1 && touches(&kept) {
+        while k == last && touches(&kept) {
             kept.pop();
         }
-        if !touches(&kept) || (k == last && kept.len() <= 1) {
+        if !touches(&kept) {
             kept.push((x, half, text));
         }
     }
@@ -297,6 +297,33 @@ mod tests {
     }
 
     #[test]
+    fn marks_of_a_short_bar_never_overlap() {
+        let mm = metric(LengthFormat::Millimetre);
+        for (length, text_height) in [(3.0, 2.5), (8.0, 2.5), (60.0, 20.0)] {
+            let mut last: Option<f64> = None;
+            let mut words = Vec::new();
+            for (_, p) in scale_bar(V(0.0, 0.0), 0.0, length, 50.0, &mm, text_height) {
+                if let Prim::Text {
+                    at, text, style, ..
+                } = p
+                {
+                    let half = line_width_in(&text, text_height, style, None) / 2.0;
+                    assert!(
+                        last.is_none_or(|end| at.x - half >= end),
+                        "{length}: {text}"
+                    );
+                    last = Some(at.x + half);
+                    words.push(text);
+                }
+            }
+            assert!(
+                words.last().unwrap().contains('m'),
+                "the unit stays: {words:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_scale_bar_in_feet_marks_round_feet() {
         let s = bar_steps(60.0, 48.0, &Units::architectural());
         assert!((s.step_mm - 2.0 * MM_PER_FOOT).abs() < 1e-9);
@@ -328,6 +355,21 @@ mod tests {
                 assert!(s.length(scale) <= 60.0 * (1.0 + 1e-6), "{scale} {s:?}");
                 let alike: std::collections::BTreeSet<&String> = s.labels.iter().collect();
                 assert_eq!(alike.len(), s.labels.len(), "{length:?} 1:{scale}: {s:?}");
+                // Decimal marks read back as what they are.
+                if s.count == 1 || length.is_fractional() {
+                    continue;
+                }
+                let unit = |label: &str| match label {
+                    l if l.ends_with(" m") => 1000.0,
+                    _ => length.mm_per_unit(),
+                };
+                let per = unit(s.labels.last().unwrap());
+                for (k, label) in s.labels.iter().enumerate() {
+                    let number = label.trim_end_matches(|c: char| !c.is_ascii_digit());
+                    let mm = number.parse::<f64>().unwrap() * per;
+                    let want = k as f64 * s.step_mm;
+                    assert!((mm - want).abs() <= 1e-6 * s.step_mm, "{length:?}: {s:?}");
+                }
             }
         }
     }

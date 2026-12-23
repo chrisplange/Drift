@@ -889,8 +889,16 @@ fn a_52_file_opens_and_saves_as_53() {
         leaders[0].leader.end = LeaderEnd::Box;
     }
     doc.set_sheet_annotation(sheet, id, note).unwrap();
+    // And a symbol.
+    let arrow = SheetAnnotation::Symbol {
+        what: PaperSymbol::NorthArrow { size: 15.0 },
+        at: V(30.0, 30.0),
+        angle: 0.0,
+    };
+    doc.add_sheet_annotation(sheet, arrow).unwrap();
     let saved = save(&doc, &meta);
     assert!(saved.contains(r#""end":"box""#), "{saved}");
+    assert!(saved.contains(r#""kind":"north_arrow""#), "{saved}");
     assert!(saved.contains(&format!("\n  \"reader\": {READER_VERSION},")));
     assert_eq!(load(&saved).unwrap().0, doc);
 }

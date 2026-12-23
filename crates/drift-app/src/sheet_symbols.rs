@@ -5,8 +5,8 @@
 
 use drift_core::blocks::exact_rotor;
 use drift_core::{
-    BlockId, Bounds, DVec2, Document, LineKind, LineType, PaperSymbol, PlacedView, Placement,
-    PortId, Sheet, SheetAnnotation,
+    Block, BlockId, BlockItem, Bounds, DVec2, Document, LineKind, LineType, PaperSymbol,
+    PlacedView, Placement, PortId, Sheet, SheetAnnotation,
 };
 use drift_draft::page::{Pen, Prim};
 use drift_draft::symbols;
@@ -43,7 +43,7 @@ const NEW_BLOCK: f64 = 20.0;
 const LEAST: f64 = 0.5;
 
 /// A new symbol of kind `pick` on `sheet` (`port`: the viewport a scale bar reads; a break
-/// line's `length`). `None` for a block that is gone.
+/// line's `length`). `None` for a block that is gone or has nothing to print.
 pub fn new_symbol(
     doc: &Document,
     sheet: &Sheet,
@@ -69,15 +69,22 @@ pub fn new_symbol(
     })
 }
 
-/// A block's larger side, as it is drawn (mm; 1 for one with no size).
+/// The curves of a block that print as a symbol, or bound a fill that does.
+fn printed(block: &Block) -> impl Iterator<Item = &BlockItem> {
+    let shown = |it: &&BlockItem| !it.hidden && it.style != LineKind::Construction;
+    block.items.iter().filter(shown)
+}
+
+/// The box round what prints of a block, in its own coordinates (`None` for one with nothing
+/// to print).
+fn block_bounds(block: &Block) -> Option<Bounds> {
+    let b: Bounds = printed(block).map(|it| it.shape.bounds()).collect();
+    (!b.is_empty() && b.size().max_element() > 0.0).then_some(b)
+}
+
+/// The larger side of what prints of a block (mm).
 pub fn block_side(doc: &Document, block: BlockId) -> Option<f64> {
-    let b = doc.block(block)?.bounds();
-    let side = if b.is_empty() {
-        0.0
-    } else {
-        b.size().max_element()
-    };
-    Some(if side > 0.0 { side } else { 1.0 })
+    Some(block_bounds(doc.block(block)?)?.size().max_element())
 }
 
 /// The view a scale bar put at `at` on `sheet` reads: the one under it, else the nearest, as
@@ -137,9 +144,9 @@ fn extent(doc: &Document, what: &PaperSymbol, scale: f64) -> Bounds {
             of(DVec2::ZERO, DVec2::new(long, 2.5 + text))
         }
         PaperSymbol::BreakLine { length } => of(DVec2::ZERO, DVec2::new(length, 0.0)),
-        PaperSymbol::Block { block, scale } => match doc.block(block).map(|b| b.bounds()) {
-            Some(b) if !b.is_empty() => of(b.min * scale, b.max * scale),
-            _ => of(DVec2::ZERO, DVec2::ZERO),
+        PaperSymbol::Block { block, scale } => match doc.block(block).and_then(block_bounds) {
+            Some(b) => of(b.min * scale, b.max * scale),
+            None => of(DVec2::ZERO, DVec2::ZERO),
         },
     }
 }
@@ -166,14 +173,13 @@ pub fn layout(
                 mirror: false,
             };
             let tolerance = 0.5 / paper.camera.scale.max(1e-9);
-            doc.block(block)
-                .into_iter()
-                .flat_map(|b| &b.items)
-                .filter(|it| {
-                    !it.hidden
-                        && it.style != LineKind::Construction
-                        && it.appearance.line_type.is_none_or(LineType::is_stroked)
-                })
+            let all: Vec<&BlockItem> = doc.block(block).into_iter().flat_map(printed).collect();
+            let stroked =
+                |it: &&BlockItem| it.appearance.line_type.is_none_or(LineType::is_stroked);
+            // (One of fills alone, its outlines without a stroke, is held by those outlines.)
+            let bare = !all.iter().any(stroked);
+            all.into_iter()
+                .filter(|it| bare || stroked(it))
                 .map(|it| to_screen(place.shape(&it.shape).flatten(tolerance)))
                 .collect()
         }

@@ -446,18 +446,27 @@ impl DriftApp {
                             caption: &b.name,
                             outlined: false,
                         };
-                        let copies_said = match copies {
+                        let mut copies_said = match copies {
                             0 => "No copies in the drawing".to_owned(),
                             1 => "1 copy in the drawing".to_owned(),
                             n => format!("{n} copies in the drawing"),
                         };
+                        let symbols = self.drawing.editor.doc.block_symbols(*id);
+                        match symbols {
+                            0 => {}
+                            1 => copies_said.push_str(", 1 symbol on a sheet"),
+                            n => copies_said.push_str(&format!(", {n} symbols on sheets")),
+                        }
+                        let click = if self.drawing.view.sheet_preview {
+                            "Click to place it on the sheet"
+                        } else {
+                            "Click to place copies"
+                        };
                         let types = b.types();
                         let first = types.first().map_or(drift_core::blocks::AS_DRAWN, |t| t.0);
-                        let response =
-                            tile(ui, &look, width, caption_height).on_hover_text(format!(
-                                "{}\n{copies_said}\nClick to place copies; right-click for more",
-                                b.name
-                            ));
+                        let response = tile(ui, &look, width, caption_height).on_hover_text(
+                            format!("{}\n{copies_said}\n{click}; right-click for more", b.name),
+                        );
                         if response.clicked() {
                             place = Some((*id, first));
                         }
@@ -484,7 +493,9 @@ impl DriftApp {
                                 save = Some((*id, first));
                             }
                             ui.separator();
-                            let what = if *copies == 0 {
+                            let what = if *copies == 0 && symbols > 0 {
+                                "Delete block…".to_owned()
+                            } else if *copies == 0 {
                                 "Delete block".to_owned()
                             } else {
                                 "Delete block and copies…".to_owned()

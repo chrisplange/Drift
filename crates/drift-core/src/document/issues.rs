@@ -401,14 +401,14 @@ mod tests {
         assert_eq!(doc.collect_revisions(), 0, "nothing more to collect");
         // The list goes by date where a sheet's order leaves it open.
         let mut dated = Document::new();
-        let on = sheets(&mut dated, 3);
+        let three = sheets(&mut dated, 3);
         let row = |rev: &str, month: u32| Revision {
             date: format!("2026-{month:02}-01"),
             ..own(rev, "x")
         };
-        give(&mut dated, on[0], vec![row("A", 1), row("B", 2)]);
-        give(&mut dated, on[1], vec![row("A", 1), row("D", 4)]);
-        give(&mut dated, on[2], vec![row("C", 3)]);
+        give(&mut dated, three[0], vec![row("A", 1), row("B", 2)]);
+        give(&mut dated, three[1], vec![row("A", 1), row("D", 4)]);
+        give(&mut dated, three[2], vec![row("C", 3)]);
         let printed = |doc: &Document| {
             let keys = ["rev", "date", "description", "by", "sheets"];
             doc.table_rows(crate::TableSource::Revisions, &keys)

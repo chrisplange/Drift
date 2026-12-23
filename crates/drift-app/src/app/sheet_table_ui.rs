@@ -145,12 +145,26 @@ pub(crate) fn header_and_height(
 /// table's own; with their headings, widths and order.
 fn columns(ui: &mut egui::Ui, t: &mut PaperTable, imperial: bool) {
     let live = t.source.is_live();
-    let (mut remove, mut moved) = (None, None);
+    let mut remove = None;
+    // The one held by its grip, whether it is let go of now, and where each row is.
+    let mut held: Option<(usize, bool)> = None;
+    let mut rows: Vec<egui::Rect> = Vec::new();
     let n = t.columns.len();
     for c in 0..n {
         ui.push_id(("table-column", c), |ui| {
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if n > 1 {
+                    let name = match t.heading(c).trim() {
+                        "" => format!("column {}", c + 1),
+                        name => name.to_owned(),
+                    };
+                    let grip = theme::drag_grip(ui, false, &format!("Drag {name} to reorder"))
+                        .on_hover_text("Drag to another place: up is further left");
+                    if grip.dragged() || grip.drag_stopped() {
+                        held = Some((c, grip.drag_stopped()));
+                    }
+                }
                 if live {
                     let mut on = true;
                     let tick = theme::checkbox(ui, &mut on, "");
@@ -163,8 +177,8 @@ fn columns(ui: &mut egui::Ui, t: &mut PaperTable, imperial: bool) {
                 // (With none of its own, what it reads.)
                 let offered = if own.is_empty() { t.heading(c) } else { "" }.to_owned();
                 let offered = if live { offered } else { "Heading".into() };
-                // (Beside it: its width, two arrows, and a typed table's delete.)
-                let beside = if live { 140.0 } else { 164.0 };
+                // (Beside it: its width, and a typed table's delete.)
+                let beside = if live { 76.0 } else { 100.0 };
                 let room = (ui.available_width() - beside).max(40.0);
                 let field = egui::TextEdit::singleline(&mut title)
                     .hint_text(offered)
@@ -180,27 +194,42 @@ fn columns(ui: &mut egui::Ui, t: &mut PaperTable, imperial: bool) {
                 if crate::app::sheets_ui::paper_place(ui, 62.0, &mut width, 0.0, imperial, tip) {
                     t.set_width(c, width);
                 }
-                for (text, to, what) in [
-                    ("↑", c.checked_sub(1), "Move left"),
-                    ("↓", Some(c + 1).filter(|to| *to < n), "Move right"),
-                ] {
-                    let button = egui::Button::new(text).min_size(egui::vec2(22.0, 0.0));
-                    if ui
-                        .add_enabled(to.is_some(), button)
-                        .on_hover_text(what)
-                        .clicked()
-                    {
-                        moved = to.map(|to| (c, to));
-                    }
-                }
                 if !live && theme::delete_button(ui, "×", "Delete this column").clicked() {
                     remove = Some(c);
                 }
             });
+            rows.push(row.response.rect);
         });
     }
-    if let Some((from, to)) = moved {
-        t.move_column(from, to);
+    // A line shows where the one held would go; let go of (not with Esc), it goes there.
+    let at = ui.ctx().pointer_latest_pos();
+    let dropped = !ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if let Some((from, released)) = held
+        && let Some(at) = at
+        && dropped
+    {
+        let slot = rows.iter().filter(|r| r.center().y < at.y).count();
+        let to = if slot > from { slot - 1 } else { slot };
+        if released {
+            t.move_column(from, to);
+        } else {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let y = match (
+                slot.checked_sub(1).and_then(|k| rows.get(k)),
+                rows.get(slot),
+            ) {
+                (Some(a), Some(b)) => (a.bottom() + b.top()) / 2.0,
+                (None, Some(b)) => b.top() - 1.0,
+                (Some(a), None) => a.bottom() + 1.0,
+                (None, None) => at.y,
+            };
+            if to != from {
+                let accent = theme::accent(ui.visuals().dark_mode);
+                let across = ui.max_rect().x_range();
+                ui.painter()
+                    .hline(across, y, egui::Stroke::new(2.0, accent));
+            }
+        }
     }
     if let Some(c) = remove {
         t.remove_column(c);

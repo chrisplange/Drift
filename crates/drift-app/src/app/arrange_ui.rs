@@ -1,4 +1,5 @@
-//! Arrange: what is picked brought forward or sent backward in its layer's stack.
+//! Arrange: what is picked brought forward or sent backward, in its layer's stack or among
+//! what is drawn on a sheet.
 
 use crate::*;
 use drift_edit::stack::Arrange;
@@ -11,9 +12,13 @@ impl DriftApp {
             .map_or_else(String::new, |s| s.key_text(cfg!(target_os = "macos")))
     }
 
-    /// Move the picked fills and shapes in their layers' stacks, or say why nothing moved.
-    pub(crate) fn arrange(&mut self, how: Arrange, now: f64) {
-        if !self.drawing.editor.can_arrange() {
+    /// Move the picked fills and shapes in their layers' stacks (with a sheet shown, its own
+    /// picked things among the rest of them), or say why nothing moved.
+    pub(crate) fn arrange(&mut self, ctx: &egui::Context, how: Arrange) {
+        let now = ctx.input(|i| i.time);
+        if self.drawing.view.sheet_preview {
+            self.arrange_on_sheet(ctx, how, now);
+        } else if !self.drawing.editor.can_arrange() {
             self.set_status("Pick a fill or a shape to arrange".into(), true, now);
         } else if !self.drawing.editor.arrange(how) {
             let place = if matches!(how, Arrange::ToFront | Arrange::Forward) {
@@ -22,6 +27,54 @@ impl DriftApp {
                 "bottom"
             };
             self.set_status(format!("Already at the {place} of its layer"), false, now);
+        }
+    }
+
+    /// Whether something on the sheet shown is held by the pointer, or a note there is being
+    /// typed: a step may be open, or be one that the end of the typing takes back.
+    fn held_on_sheet(&self) -> bool {
+        let v = &self.drawing.view;
+        self.typing_sheet_note()
+            || v.sheet_anno_drag.is_some()
+            || v.view_drag.is_some()
+            || v.view_box.is_some()
+            || v.sheet_leader_drag.is_some()
+            || v.sheet_grab.is_some()
+            || v.callout_drag.is_some()
+            || v.paper_grip.is_some()
+            || v.paper_draw.as_ref().is_some_and(|d| !d.points.is_empty())
+    }
+
+    fn arrange_on_sheet(&mut self, ctx: &egui::Context, how: Arrange, now: f64) {
+        if self.held_on_sheet() {
+            return;
+        }
+        let picked: Vec<_> = self.picked_sheet_annotations().into_iter().collect();
+        let sheet = self
+            .current_sheet()
+            .and_then(|id| Some((id, self.drawing.editor.doc.sheet(id)?)));
+        let Some((id, sheet)) = sheet.filter(|_| !picked.is_empty()) else {
+            let text = "Pick a note, dimension, line or fill";
+            self.set_status(text.into(), true, now);
+            return;
+        };
+        let paper = self.paper_map(self.drawing.view.canvas_rect);
+        let boxes = self
+            .sheet_layouts(ctx, sheet)
+            .iter()
+            .map(|l| {
+                let b = crate::app::sheet_annot_ui::paper_box(&paper, l.drawn_rect());
+                (l.id, b)
+            })
+            .collect();
+        let ed = &mut self.drawing.editor;
+        if !ed.arrange_on_sheet(id, &picked, &boxes, how) {
+            let place = if matches!(how, Arrange::ToFront | Arrange::Forward) {
+                "front"
+            } else {
+                "back"
+            };
+            self.set_status(format!("Already at the {place} of the sheet"), false, now);
         }
     }
 
@@ -40,8 +93,14 @@ impl DriftApp {
     /// The Arrange steps as a row of four icon buttons, each with its name and shortcut in
     /// its tooltip, as Figma has them: the Inspector's and the Underlays card's (#531).
     pub(crate) fn arrange_icons(&mut self, ui: &mut egui::Ui) {
+        if let Some(how) = Self::arrange_buttons(ui, "its layer") {
+            self.arrange(ui.ctx(), how);
+        }
+    }
+
+    /// The four buttons themselves: the one clicked. `on`: what they arrange it on.
+    pub(crate) fn arrange_buttons(ui: &mut egui::Ui, on: &str) -> Option<Arrange> {
         use crate::icons::Glyph;
-        let now = ui.input(|i| i.time);
         let size = ui.spacing().interact_size.y;
         let mut picked = None;
         ui.horizontal(|ui| {
@@ -52,7 +111,7 @@ impl DriftApp {
                 (Arrange::Backward, Glyph::Backward),
                 (Arrange::ToBack, Glyph::ToBack),
             ] {
-                let tip = format!("{} on its layer ({})", how.label(), Self::arrange_keys(how));
+                let tip = format!("{} on {on} ({})", how.label(), Self::arrange_keys(how));
                 if crate::icons::button(ui, size, false, how.label(), |p, r, c| {
                     crate::icons::glyph(p, r, glyph, c)
                 })
@@ -63,8 +122,6 @@ impl DriftApp {
                 }
             }
         });
-        if let Some(how) = picked {
-            self.arrange(how, now);
-        }
+        picked
     }
 }

@@ -752,6 +752,10 @@ pub struct Sheet {
     /// else. Each is tied only to viewports of this sheet that have an id; a sheet kept in a
     /// document always is so (see [`Self::settle_annotations`]).
     pub annotations: BTreeMap<SheetAnnotationId, SheetAnnotation>,
+    /// The order its annotations are drawn in, the undermost first, once one has been
+    /// arranged; empty while they are in the order their kinds are drawn in. Read it through
+    /// [`Self::drawing_order`], which places the ones made since.
+    pub order: Vec<SheetAnnotationId>,
 }
 
 impl Sheet {
@@ -767,7 +771,71 @@ impl Sheet {
             revisions: Vec::new(),
             colours: SheetColours::Colour,
             annotations: BTreeMap::new(),
+            order: Vec::new(),
         }
+    }
+
+    /// Its annotations in the order they are drawn while none has been arranged: regions,
+    /// linework, then notes and dimensions, each kind in the order it was made.
+    fn default_order(&self) -> Vec<SheetAnnotationId> {
+        let mut ids: Vec<SheetAnnotationId> = self.annotations.keys().copied().collect();
+        ids.sort_by_key(|id| (self.tier(*id), *id));
+        ids
+    }
+
+    /// Which kind `id` is drawn with ([`SheetAnnotation::tier`]).
+    fn tier(&self, id: SheetAnnotationId) -> u8 {
+        self.annotations.get(&id).map_or(0, SheetAnnotation::tier)
+    }
+
+    /// Its annotations in the order they are drawn, the undermost first (so the last one
+    /// under the pointer is the one seen). One made since they were arranged goes just under
+    /// the lowest of a kind drawn over its own, or on top if there is none: a new fill never
+    /// lands on a note.
+    pub fn drawing_order(&self) -> Vec<SheetAnnotationId> {
+        if self.order.is_empty() {
+            return self.default_order();
+        }
+        let mut seen = BTreeSet::new();
+        let mut out: Vec<SheetAnnotationId> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| self.annotations.contains_key(id) && seen.insert(*id))
+            .collect();
+        for id in self.default_order() {
+            if seen.insert(id) {
+                let tier = self.tier(id);
+                let at = out.iter().position(|o| self.tier(*o) > tier);
+                out.insert(at.unwrap_or(out.len()), id);
+            }
+        }
+        out
+    }
+
+    /// Draw its annotations in the order `ids`, the undermost first.
+    pub fn set_drawing_order(&mut self, ids: Vec<SheetAnnotationId>) {
+        self.order = ids;
+        self.tidy_order();
+    }
+
+    /// Keep [`Self::order`] to what is on the sheet, each once, and to nothing while it says
+    /// what they are drawn in anyway. Returns whether it changed.
+    pub(crate) fn tidy_order(&mut self) -> bool {
+        if self.order.is_empty() {
+            return false;
+        }
+        let was = std::mem::take(&mut self.order);
+        let mut seen = BTreeSet::new();
+        self.order = was
+            .iter()
+            .copied()
+            .filter(|id| self.annotations.contains_key(id) && seen.insert(*id))
+            .collect();
+        if self.drawing_order() == self.default_order() {
+            self.order.clear();
+        }
+        self.order != was
     }
 
     /// The viewport with id `port`, and its index.
@@ -866,6 +934,7 @@ impl Sheet {
     /// sheet doesn't have, to geometry that is gone or to geometry it no longer fits (`tie` says which ties
     /// to the model hold: see [`Document::settle_sheet`](crate::Document::settle_sheet)). A
     /// dimension tied to what is gone goes; a note loses those leaders and keeps its text.
+    /// The order they are drawn in lets go of what is gone.
     /// Returns whether anything changed.
     pub fn settle_annotations(
         &mut self,
@@ -896,7 +965,7 @@ impl Sheet {
             }
         }
         if self.annotations.is_empty() {
-            return changed;
+            return self.tidy_order() || changed;
         }
         let port = |p: PortId| seen.contains(&p);
         let ids: Vec<SheetAnnotationId> = self.annotations.keys().copied().collect();
@@ -914,7 +983,7 @@ impl Sheet {
                 }
             }
         }
-        changed
+        self.tidy_order() || changed
     }
 
     /// The title block template it is drawn with, if any: the one it carries, while its

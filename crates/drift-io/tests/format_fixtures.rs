@@ -506,7 +506,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 3,
+                53.. => 5,
                 45.. => 2,
                 _ => 0,
             },
@@ -516,6 +516,32 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         if version >= 53 {
             // (53) Heads, frames and leader settings.
             let own = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+            // Filled areas, the hatched one drawn over all the rest.
+            let kinds: Vec<_> = own()
+                .filter_map(|a| match a {
+                    drift_core::SheetAnnotation::Region { fill, outline, .. } => {
+                        Some((matches!(fill.kind, FillKind::Paper), outline.is_some()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(kinds, [(true, false), (false, true)], "{}", at("regions"));
+            let sheet = doc.sheets().next().unwrap().1;
+            let top = sheet
+                .drawing_order()
+                .pop()
+                .and_then(|id| sheet.annotations.get(&id));
+            assert!(
+                matches!(
+                    top,
+                    Some(drift_core::SheetAnnotation::Region {
+                        outline: Some(_),
+                        ..
+                    })
+                ),
+                "{}",
+                at("the order they are drawn in")
+            );
             let heads = own().find_map(|a| match a {
                 drift_core::SheetAnnotation::Dimension { look, .. } => {
                     Some((look.arrow, look.arrow_far))
@@ -1521,6 +1547,8 @@ fn fixture_drawing() -> Document {
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.set_view_number(1, "5").unwrap();
     doc.set_sheet(id, sheet);
+    // (53, last again) Filled areas of the paper, and an order to draw them in.
+    add_sheet_regions(&mut doc);
     doc
 }
 
@@ -1762,6 +1790,51 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
         },
     )
     .unwrap();
+}
+
+/// Regions on the sheet's paper (53): a white-out, and a hatched circle with an outline
+/// arranged over the matchline.
+fn add_sheet_regions(doc: &mut Document) {
+    use drift_core::{FillStyle, Hatch, PaperPen, PaperShape, SheetAnnotation};
+    let sheet = doc.sheets().next().expect("the fixture's sheet").0;
+    let mut add = |shape, fill, outline| {
+        let region = SheetAnnotation::Region {
+            shape,
+            fill,
+            outline,
+        };
+        doc.add_sheet_annotation(sheet, region).unwrap()
+    };
+    add(
+        PaperShape::rectangle(DVec2::new(330.0, 20.0), DVec2::new(380.0, 45.0)),
+        FillStyle {
+            kind: FillKind::Paper,
+            ..FillStyle::default()
+        },
+        None,
+    );
+    let circle = add(
+        PaperShape::Circle {
+            center: DVec2::new(40.0, 150.0),
+            radius: 8.0,
+        },
+        FillStyle {
+            kind: FillKind::Hatch(Hatch {
+                scale: 0.5,
+                origin: DVec2::new(2.0, 3.0),
+                ..Hatch::new("ANSI31")
+            }),
+            color: Some(Rgb([0x20, 0x60, 0xa0])),
+            ..FillStyle::default()
+        },
+        Some(PaperPen::default()),
+    );
+    let mut s = doc.sheet(sheet).unwrap().clone();
+    let mut order = s.drawing_order();
+    order.retain(|id| *id != circle);
+    order.push(circle);
+    s.set_drawing_order(order);
+    doc.set_sheet(sheet, s);
 }
 
 /// Offsets (44.1): a 400 × 300 rectangle offset 50 outward, its distance dimension shown,

@@ -38,11 +38,11 @@ fn centre() -> String {
     "centre".to_owned()
 }
 
-/// A wall's poché.
+/// A wall's poché, and the fill of a region on a sheet (see `sheets.rs`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PocheRecord {
     #[serde(rename = "type")]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,7 +60,7 @@ pub(crate) struct PocheRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opacity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    weight: Option<f64>,
+    pub(crate) weight: Option<f64>,
 }
 
 /// One end of an open wall.
@@ -347,7 +347,7 @@ fn parse_loop_key(s: &str) -> Result<LoopKey, LoadError> {
 
 // ----- Writing --------------------------------------------------------------------------------
 
-fn poche_record(s: &FillStyle) -> PocheRecord {
+pub(crate) fn poche_record(s: &FillStyle) -> PocheRecord {
     let mut r = PocheRecord {
         kind: "solid".into(),
         pattern: None,
@@ -445,7 +445,7 @@ pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> Propert
 
 // ----- Reading --------------------------------------------------------------------------------
 
-fn parse_poche(id: &str, r: PocheRecord) -> Result<FillStyle, LoadError> {
+pub(crate) fn parse_poche(id: &str, r: PocheRecord) -> Result<FillStyle, LoadError> {
     let color = |c: &Option<String>, field| match c {
         Some(c) => Rgb::parse(c).map(Some).ok_or(LoadError::MissingField {
             id: id.to_owned(),

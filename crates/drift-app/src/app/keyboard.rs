@@ -355,7 +355,7 @@ impl DriftApp {
                 return;
             }
         }
-        // Every other tool's key: Line, Rectangle, Circle and Arc draw on the paper, and
+        // Every other tool's key: Line, Rectangle, Circle, Arc and Fill draw on the paper, and
         // the rest say they work in the model. None leaves the sheet.
         for &(key, spec) in commands::dispatched().iter() {
             if let Command::Tool(kind) = spec.command
@@ -370,6 +370,15 @@ impl DriftApp {
                 && !dragging
                 && Self::key_down(ctx, key, spec)
             {
+                if kind == ToolKind::Fill
+                    && self.paper_tool() == Some(crate::app::sheet_draw::PaperTool::Fill)
+                {
+                    // H again: Solid, and again, the hatch it had; the corners stay.
+                    let what = self.toggle_fill_solid();
+                    let now = ctx.input(|i| i.time);
+                    self.set_status(what, false, now);
+                    return;
+                }
                 self.switch_tool(kind);
                 return;
             }

@@ -8,6 +8,77 @@ use crate::layers_ui::{color_choice, color_choice_of, fill_by_layer_follows, wei
 use crate::*;
 use drift_edit::fills::{FillStyle, PatternLibrary};
 
+/// What a fill being edited is on, which says what a colour it hasn't set reads as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FillOn {
+    /// A layer of the model, with what its fills' By layer colour shows as (see
+    /// [`fill_by_layer_follows`]).
+    Layer(Option<Follows>),
+    /// A sheet's paper: there are no layers, and a pattern has one size.
+    Paper,
+}
+
+impl FillOn {
+    /// What no colour of its own is called, for a hatch's lines or a solid.
+    fn unset(self, hatch: bool) -> &'static str {
+        match self {
+            FillOn::Layer(_) => "By layer",
+            FillOn::Paper if hatch => "Ink",
+            FillOn::Paper => "Default",
+        }
+    }
+
+    /// What it shows as.
+    fn shows(self, hatch: bool) -> Option<Follows> {
+        match self {
+            FillOn::Layer(follows) => follows,
+            FillOn::Paper if hatch => Some(Follows::Ink),
+            FillOn::Paper => Some(Follows::Colour(crate::output::DEFAULT_FILL)),
+        }
+    }
+}
+
+/// How much bigger pattern `h` is set in the model than on paper: one with a real size is
+/// drawn at the drawing's scale (1 : `n`) there, so brick reads as brick.
+fn paper_factor(patterns: &PatternLibrary, h: &Hatch, n: f64) -> f64 {
+    if patterns.get(&h.pattern).is_some_and(|p| p.model) {
+        1.0 / n
+    } else {
+        1.0
+    }
+}
+
+/// `style`, a fill's in the model, for a new fill on a sheet's paper in a drawing at 1 : `n`:
+/// its pattern from the paper's corner, so neighbouring hatches line up, and one at real size
+/// at the drawing's scale.
+pub(crate) fn style_on_paper(style: &FillStyle, n: f64) -> FillStyle {
+    let mut style = style.clone();
+    if let FillKind::Hatch(h) = &mut style.kind {
+        if h.model {
+            h.scale /= n;
+        }
+        h.model = false;
+        h.origin = DVec2::ZERO;
+    }
+    style
+}
+
+/// `now`, edited from `was` on a sheet's paper: another pattern picked keeps how much its
+/// scale was changed, not the scale that was right for the last one.
+pub(crate) fn rescale_on_paper(
+    was: &FillStyle,
+    now: &mut FillStyle,
+    patterns: &PatternLibrary,
+    n: f64,
+) {
+    if let (FillKind::Hatch(a), FillKind::Hatch(b)) = (&was.kind, &mut now.kind) {
+        if a.pattern != b.pattern {
+            b.scale *= paper_factor(patterns, b, n) / paper_factor(patterns, a, n);
+        }
+        b.model = false;
+    }
+}
+
 /// A small swatch of a hatch pattern, drawn with the painter.
 pub(super) fn swatch(
     ui: &mut egui::Ui,
@@ -91,14 +162,13 @@ fn pattern_combo(ui: &mut egui::Ui, h: &mut Hatch, patterns: &PatternLibrary, wi
     super::pattern_browser::pattern_button(ui, h, patterns, width);
 }
 
-/// Edit a fill style. Returns true if it changed. `follows`: what its colour shows as while
-/// By layer (see [`crate::layers_ui::fill_by_layer_follows`]). `angle`: with a hatch's Angle
+/// Edit a fill style. Returns true if it changed. `on`: what it is on. `angle`: with a hatch's Angle
 /// row (a hatch with its own Pattern alignment rows has it there).
 pub(crate) fn fill_style_editor(
     ui: &mut egui::Ui,
     style: &mut FillStyle,
     patterns: &PatternLibrary,
-    follows: Option<Follows>,
+    on: FillOn,
     dark: bool,
     id: &str,
     angle: bool,
@@ -111,7 +181,7 @@ pub(crate) fn fill_style_editor(
         style.kind = choice.kind();
     }
     ui.add_space(4.0);
-    fill_style_fields(ui, style, patterns, follows, dark, id, angle);
+    fill_style_fields(ui, style, patterns, on, dark, id, angle);
     *style != before
 }
 
@@ -162,7 +232,7 @@ pub(crate) fn fill_style_editor_or_none(
     ui: &mut egui::Ui,
     style: &mut FillStyle,
     patterns: &PatternLibrary,
-    follows: Option<Follows>,
+    on: FillOn,
     dark: bool,
     id: &str,
     angle: bool,
@@ -177,7 +247,7 @@ pub(crate) fn fill_style_editor_or_none(
         _ => {}
     }
     ui.add_space(4.0);
-    fill_style_fields(ui, style, patterns, follows, dark, id, angle);
+    fill_style_fields(ui, style, patterns, on, dark, id, angle);
     if *style != before {
         FillEdit::Changed
     } else {
@@ -191,7 +261,7 @@ fn fill_style_fields(
     ui: &mut egui::Ui,
     style: &mut FillStyle,
     patterns: &PatternLibrary,
-    follows: Option<Follows>,
+    on: FillOn,
     dark: bool,
     id: &str,
     angle: bool,
@@ -205,9 +275,14 @@ fn fill_style_fields(
         }
         FillKind::Solid => {
             theme::row(ui, "Color", |ui| {
-                if let Some(c) =
-                    color_choice(ui, "Fill color", style.color, "By layer", follows, dark)
-                {
+                if let Some(c) = color_choice(
+                    ui,
+                    "Fill color",
+                    style.color,
+                    on.unset(false),
+                    on.shows(false),
+                    dark,
+                ) {
                     style.color = c;
                 }
             });
@@ -252,7 +327,7 @@ fn fill_style_fields(
             let finish = patterns
                 .get(&h.pattern)
                 .is_some_and(|p| p.model && p.section() == "Finishes");
-            if !finish || !h.model {
+            if on != FillOn::Paper && (!finish || !h.model) {
                 theme::row(ui, "Size", |ui| {
                     if let Some(model) =
                         theme::segmented(ui, h.model, &[(false, "Paper size"), (true, "Real size")])
@@ -266,8 +341,8 @@ fn fill_style_fields(
                     ui,
                     "Hatch line color",
                     style.color,
-                    "By layer",
-                    follows,
+                    on.unset(true),
+                    on.shows(true),
                     dark,
                 ) {
                     style.color = c;
@@ -427,15 +502,15 @@ impl DriftApp {
             let mut style = FillStyle::of(&fill);
             let aligned = fills.len() == 1 && matches!(fill.kind, FillKind::Hatch(_));
             let doc = &self.drawing.editor.doc;
-            let follows = fill_by_layer_follows(
+            let on = FillOn::Layer(fill_by_layer_follows(
                 doc,
                 fills.iter().filter_map(|f| doc.fill(*f)).map(|f| f.layer),
-            );
+            ));
             if fill_style_editor(
                 ui,
                 &mut style,
                 &self.hatch_patterns,
-                follows,
+                on,
                 dark,
                 "selected",
                 !aligned,
@@ -506,16 +581,8 @@ impl DriftApp {
         );
         theme::section(ui, "New fills");
         let mut style = self.drawing.editor.prefs.fill_style.clone();
-        let follows = self.new_fill_follows();
-        if fill_style_editor(
-            ui,
-            &mut style,
-            &self.hatch_patterns,
-            follows,
-            dark,
-            "tool",
-            true,
-        ) {
+        let on = self.new_fill_on();
+        if fill_style_editor(ui, &mut style, &self.hatch_patterns, on, dark, "tool", true) {
             self.drawing.editor.prefs.fill_style = style;
         }
         ui.add_space(6.0);
@@ -561,10 +628,14 @@ impl DriftApp {
     }
 
     /// Solid or hatch, and the colour or pattern, of the current fill style.
-    fn fill_style_bar(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn fill_style_bar(&mut self, ui: &mut egui::Ui) {
         let mut style = self.drawing.editor.prefs.fill_style.clone();
-        let follows = self.new_fill_follows();
-        self.style_bar(ui, &mut style, follows);
+        let on = if self.drawing.view.sheet_preview {
+            FillOn::Paper
+        } else {
+            self.new_fill_on()
+        };
+        self.style_bar(ui, &mut style, on);
         if style != self.drawing.editor.prefs.fill_style {
             // Hatch after Solid brings back the pattern it had, not the default.
             if let (FillKind::Solid | FillKind::Paper, FillKind::Hatch(_)) =
@@ -610,20 +681,15 @@ impl DriftApp {
         }
     }
 
-    /// What a new fill's By layer colour shows as: the current layer's fill colour.
-    pub(crate) fn new_fill_follows(&self) -> Option<Follows> {
+    /// A new fill goes on the current layer: its By layer colour shows as that layer's.
+    pub(crate) fn new_fill_on(&self) -> FillOn {
         let doc = &self.drawing.editor.doc;
-        fill_by_layer_follows(doc, [doc.current_layer()])
+        FillOn::Layer(fill_by_layer_follows(doc, [doc.current_layer()]))
     }
 
-    /// Solid or hatch, and the colour or pattern, of a fill style, across a bar. `follows`: what its
-    /// colour shows as while By layer.
-    pub(crate) fn style_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        style: &mut FillStyle,
-        follows: Option<Follows>,
-    ) {
+    /// Solid or hatch, and the colour or pattern, of a fill style, across a bar. `on`: what
+    /// it is on.
+    pub(crate) fn style_bar(&mut self, ui: &mut egui::Ui, style: &mut FillStyle, on: FillOn) {
         let dark = ui.visuals().dark_mode;
         self.style_kind(ui, style);
         match &mut style.kind {
@@ -633,8 +699,8 @@ impl DriftApp {
                     ui,
                     "Fill color",
                     style.color,
-                    "By layer",
-                    follows,
+                    on.unset(false),
+                    on.shows(false),
                     dark,
                     90.0,
                 ) {
@@ -664,20 +730,20 @@ impl DriftApp {
 
     /// The colour of a solid fill style or the pattern of a hatch, as a row of an inspector
     /// (what [`Self::style_bar`] shows after the kind).
-    pub(crate) fn style_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        style: &mut FillStyle,
-        follows: Option<Follows>,
-    ) {
+    pub(crate) fn style_row(&mut self, ui: &mut egui::Ui, style: &mut FillStyle, on: FillOn) {
         let dark = ui.visuals().dark_mode;
         match &mut style.kind {
             FillKind::Paper => {}
             FillKind::Solid => {
                 theme::row(ui, "Color", |ui| {
-                    if let Some(c) =
-                        color_choice(ui, "Fill color", style.color, "By layer", follows, dark)
-                    {
+                    if let Some(c) = color_choice(
+                        ui,
+                        "Fill color",
+                        style.color,
+                        on.unset(false),
+                        on.shows(false),
+                        dark,
+                    ) {
                         style.color = c;
                     }
                 });

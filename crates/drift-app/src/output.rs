@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use drift_core::{
     Bounds, DVec2, EntityId, FillKind, LayerId, LineKind, LineType, PlacedView, Rgb, Shape, Sheet,
-    View, Viewport,
+    SheetAnnotation, View, Viewport,
 };
 use drift_draft::Placement;
 use drift_draft::page::{
@@ -604,6 +604,9 @@ fn fills(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing)
     copy_fills(false, d);
 }
 
+/// What a solid fill with no colour of its own, or its layer's, prints in: a mid grey.
+pub const DEFAULT_FILL: Rgb = Rgb([0x80, 0x88, 0x94]);
+
 /// A fill or hatch as printed.
 fn fill(
     ed: &Editor,
@@ -623,6 +626,33 @@ fn fill(
         cad_fill(patterns, s, fill, region, own, &layer_name, d);
         return;
     }
+    let style = drift_core::FillStyle {
+        color: own,
+        ..drift_core::FillStyle::of(fill)
+    };
+    // Only the part the view shows (#345): the limit counts what will be drawn, so a big
+    // hatch seen in part isn't a tint. The window still crops it (#258).
+    paint_area(
+        patterns,
+        &style,
+        region,
+        (s, s.world_window()),
+        &layer_name,
+        d,
+    );
+}
+
+/// `region` (in `s`'s world) filled in `style`, whose colour is worked out already (`None`:
+/// grey for a solid, the ink for a hatch), as it prints on `layer`. A hatch is drawn within
+/// `window` alone.
+fn paint_area(
+    patterns: &PatternLibrary,
+    style: &drift_core::FillStyle,
+    region: &drift_geom::regions::Region,
+    (s, window): (&Space, Option<Bounds>),
+    layer: &str,
+    d: &mut Drawing,
+) {
     // Within the output's tolerance on the page.
     let tol = drift_core::tolerance::FLATTEN_MM / s.k;
     let rings: Vec<Vec<DVec2>> = std::iter::once(&region.outer)
@@ -640,7 +670,7 @@ fn fill(
         .unwrap_or_default();
     let solid = |color: Rgb, d: &mut Drawing| {
         d.items.push(item(
-            &layer_name,
+            layer,
             Pen::new(0.0).with_color(color),
             Prim::Fill {
                 rings: rings.clone(),
@@ -650,10 +680,10 @@ fn fill(
             s.clip,
         ));
     };
-    match &fill.kind {
+    match &style.kind {
         // White paper, kept as it is whatever recolours the drawing (a mask).
         FillKind::Paper => d.items.push(item(
-            &layer_name,
+            layer,
             Pen::new(0.0).with_color(PAPER),
             Prim::Fill {
                 rings: rings.clone(),
@@ -664,7 +694,7 @@ fn fill(
         )),
         FillKind::Solid => {
             solid(
-                on_paper(own.unwrap_or(Rgb([0x80, 0x88, 0x94])), fill.opacity),
+                on_paper(style.color.unwrap_or(DEFAULT_FILL), style.opacity),
                 d,
             );
         }
@@ -672,7 +702,7 @@ fn fill(
             if let Some(bg) = h.background {
                 solid(bg, d);
             }
-            let color = own.unwrap_or(Pen::BLACK);
+            let color = style.color.unwrap_or(Pen::BLACK);
             let Some(pattern) = patterns.get(&h.pattern) else {
                 solid(on_paper(color, LIGHT_FILL), d);
                 return;
@@ -682,19 +712,16 @@ fn fill(
                 angle: h.angle,
                 origin: h.origin,
             };
-            // Only the part the view shows (#345): the limit counts what will be drawn, so
-            // a big hatch seen in part isn't a tint. The window still crops it (#258).
-            let hatching =
-                drift_draft::hatch(region, pattern, &placement, s.world_window(), HATCH_LIMIT);
+            let hatching = drift_draft::hatch(region, pattern, &placement, window, HATCH_LIMIT);
             if hatching.truncated {
                 solid(on_paper(color, LIGHT_FILL), d);
                 return;
             }
-            let width = fill.weight.map_or(HAIRLINE, |w| w.mm().max(HAIRLINE));
+            let width = style.weight.map_or(HAIRLINE, |w| w.mm().max(HAIRLINE));
             let pen = Pen::new(width).with_color(color);
             for [a, b] in hatching.segments {
                 d.items
-                    .push(item(&layer_name, pen, Prim::Line(s.at(a), s.at(b)), s.clip));
+                    .push(item(layer, pen, Prim::Line(s.at(a), s.at(b)), s.clip));
             }
             for a in hatching.arcs {
                 let (center, radius) = (s.at(a.center), a.radius * s.k);
@@ -708,7 +735,7 @@ fn fill(
                         sweep: a.sweep,
                     }
                 };
-                d.items.push(item(&layer_name, pen, prim, s.clip));
+                d.items.push(item(layer, pen, prim, s.clip));
             }
         }
     }
@@ -738,7 +765,7 @@ fn cad_fill(
     match &fill.kind {
         FillKind::Paper => area(Pen::new(0.0).with_color(PAPER), None, 1.0),
         FillKind::Solid => area(
-            Pen::new(0.0).with_color(own.unwrap_or(Rgb([0x80, 0x88, 0x94]))),
+            Pen::new(0.0).with_color(own.unwrap_or(DEFAULT_FILL)),
             None,
             fill.opacity,
         ),
@@ -990,22 +1017,18 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
 /// dimension through its viewport, each note in paper space) by the code that lays them out
 /// on screen, and never clipped to a view's frame. They are above everything else.
 ///
-/// Lines drawn on the paper go first, under the notes and dimensions (a note's mask hides
-/// one behind its text), each in its own weight, dashes and colour; what a recorder drew
-/// is thin and solid.
+/// They go in the sheet's drawing order: unless they have been arranged, fills under lines
+/// under notes and dimensions (a note's mask hides a line behind its text). Lines and fills
+/// are each in their own weight, dashes and colour; what a recorder drew is thin and solid.
 fn sheet_annotations(
     doc: &drift_core::Document,
+    patterns: &PatternLibrary,
     painter: &egui::Painter,
     sheet: &Sheet,
     d: &mut Drawing,
 ) {
     if sheet.annotations.is_empty() {
         return;
-    }
-    for (pen, prim) in crate::sheet_lines::sheet_line_prims(doc, sheet) {
-        if prim_is_finite(&prim) {
-            d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
-        }
     }
     // The paper as a screen: a point per paper mm at 96 dpi, the origin at its middle.
     let pt = f64::from(PT_PER_MM);
@@ -1016,20 +1039,94 @@ fn sheet_annotations(
             scale: pt,
         },
     };
-    let recorder = Recorder::new(painter);
     let colors = print_colors();
-    for layout in crate::sheet_notes::layout_sheet_annotations(painter, doc, sheet, &paper) {
-        layout.paint(&recorder, AnnotationState::Normal, &colors);
-    }
+    let arrow_size = doc.draft_style().arrow_size;
     let to_page = |p: Pos2| paper.to_world(p);
     let len = |v: f32| f64::from(v) / pt;
-    push_recorded(recorder.take(), &to_page, &len, None, d);
+    let lines = |prims: Vec<(Pen, Prim)>, d: &mut Drawing| {
+        for (pen, prim) in prims.into_iter().filter(|(_, p)| prim_is_finite(p)) {
+            d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
+        }
+    };
+    // (Laid out together, so dimensions on one line are drawn as one chain.)
+    for layout in crate::sheet_notes::layout_sheet_annotations(painter, doc, sheet, &paper) {
+        match sheet.annotations.get(&layout.id) {
+            Some(SheetAnnotation::Line { shape, pen, ends }) => {
+                lines(
+                    crate::sheet_lines::page_prims(shape, pen, *ends, arrow_size),
+                    d,
+                );
+            }
+            Some(SheetAnnotation::Region {
+                shape,
+                fill,
+                outline,
+            }) => {
+                sheet_region(patterns, sheet, shape, fill, d);
+                if let Some(pen) = outline {
+                    let none = [drift_core::LeaderEnd::None; 2];
+                    lines(
+                        crate::sheet_lines::page_prims(shape, pen, none, arrow_size),
+                        d,
+                    );
+                }
+            }
+            _ => {
+                let recorder = Recorder::new(painter);
+                layout.paint(&recorder, AnnotationState::Normal, &colors);
+                push_recorded(recorder.take(), &to_page, &len, None, d);
+            }
+        }
+    }
     d.layer(LayerInfo {
         name: ANNOTATION_LAYER.into(),
         color: Pen::BLACK,
         width: THIN,
         line_type: LineType::Continuous,
     });
+}
+
+/// A filled area of the paper, its pattern at its size on paper. Only what is on the paper
+/// is hatched.
+fn sheet_region(
+    patterns: &PatternLibrary,
+    sheet: &Sheet,
+    shape: &drift_core::PaperShape,
+    fill: &drift_core::FillStyle,
+    d: &mut Drawing,
+) {
+    let Some(region) = crate::sheet_lines::region_of(shape) else {
+        return;
+    };
+    let hidden = BTreeSet::new();
+    let paper = Space {
+        world: DVec2::ZERO,
+        page: DVec2::ZERO,
+        k: 1.0,
+        n: 1.0,
+        labels: None,
+        clip: None,
+        inserts: false,
+        cad: false,
+        dimensions: false,
+        notes: false,
+        construction: false,
+        hidden: &hidden,
+        view: None,
+        only: None,
+    };
+    let page = Bounds {
+        min: DVec2::ZERO,
+        max: sheet.size(),
+    };
+    paint_area(
+        patterns,
+        fill,
+        &region,
+        (&paper, Some(page)),
+        ANNOTATION_LAYER,
+        d,
+    );
 }
 
 /// What a recorder drew, as page items on the annotation layer: `to_page` takes its screen
@@ -1275,7 +1372,7 @@ pub(crate) fn uncropped_sheet(
         logo.as_ref(),
         &mut d,
     );
-    sheet_annotations(&ed.doc, painter, sheet, &mut d);
+    sheet_annotations(&ed.doc, patterns, painter, sheet, &mut d);
     // In the sheet's colours: what the preview shows is what prints.
     d.set_colours(sheet.colours);
     d

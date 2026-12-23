@@ -142,7 +142,7 @@ impl DriftApp {
             ui,
             &mut style,
             &self.hatch_patterns,
-            follows,
+            crate::app::fill_ui::FillOn::Layer(follows),
             dark,
             "shape",
             !aligned,

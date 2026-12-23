@@ -106,6 +106,12 @@ fn newer_file(version: u32) -> String {
         r#"{"leader":{"to":{"at":[310.0,200.0]}}}],"frame":"box","bold":true}"#,
         r#"{"leader":{"to":{"at":[310.0,200.0]},"arrow":"big"},"layer":"l1"}],"frame":"box","bold":true,"revision":"B"}"#,
     );
+    // A filled area of the paper (53), and its fill.
+    t = edit(
+        &t,
+        r#""fill":{"type":"paper"}}"#,
+        r#""fill":{"type":"paper","fade":0.5},"tied":"r14"}"#,
+    );
     t = edit(
         &t,
         r#""items":[{"type":"line","a":[0.0,0.0],"b":[450.0,0.0]}"#,

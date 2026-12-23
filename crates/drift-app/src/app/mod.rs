@@ -22,7 +22,7 @@ pub(crate) mod drafting_ui;
 pub(crate) mod drawings;
 mod edit;
 pub(crate) mod enter_view;
-mod fill_ui;
+pub(crate) mod fill_ui;
 pub(crate) mod find_replace;
 mod groups_ui;
 pub(crate) mod guard;

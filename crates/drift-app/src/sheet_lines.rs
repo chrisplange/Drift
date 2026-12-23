@@ -1,10 +1,8 @@
-//! Linework drawn on a sheet's paper ([`SheetAnnotation::Line`]): what it puts on the page
+//! Linework drawn on a sheet's paper ([`drift_core::SheetAnnotation::Line`]): what it puts on the page
 //! (its strokes in its own pen, and the heads at its ends), and its outline on a map of the
 //! paper, for picking it and showing it picked.
 
-use drift_core::{
-    DVec2, Document, LeaderEnd, LineType, PaperPen, PaperShape, Sheet, SheetAnnotation,
-};
+use drift_core::{DVec2, LeaderEnd, LineType, PaperPen, PaperShape};
 use drift_draft::page::{Pen, Prim};
 use eframe::egui::{self, Pos2};
 
@@ -259,28 +257,57 @@ pub fn page_prims(
     out
 }
 
-/// Every line drawn on `sheet`, as [`page_prims`] gives it, in drawing order.
-pub fn sheet_line_prims(doc: &Document, sheet: &Sheet) -> Vec<(Pen, Prim)> {
-    let arrow_size = doc.draft_style().arrow_size;
-    sheet
-        .annotations
-        .values()
-        .filter_map(|a| match a {
-            SheetAnnotation::Line { shape, pen, ends } => {
-                Some(page_prims(shape, pen, *ends, arrow_size))
+/// The area `shape` shuts in, if it does (anticlockwise, as a region's outline runs).
+pub fn region_of(shape: &PaperShape) -> Option<drift_geom::regions::Region> {
+    use drift_geom::regions::{Edge, Loop, Region};
+    if !shape.has_area() {
+        return None;
+    }
+    let edges: Vec<Edge> = match shape {
+        PaperShape::Circle { center, radius } => vec![Edge::Arc {
+            center: *center,
+            radius: *radius,
+            start: 0.0,
+            sweep: std::f64::consts::TAU,
+        }],
+        PaperShape::Polyline { points, .. } => {
+            let mut points = points.clone();
+            points.dedup();
+            if points.first() == points.last() {
+                points.pop();
             }
-            _ => None,
-        })
-        .flatten()
-        .collect()
+            let next = |k: usize| points[(k + 1) % points.len()];
+            let turn: f64 = (0..points.len())
+                .map(|k| (points[k] - points[0]).perp_dot(next(k) - points[0]))
+                .sum();
+            if turn < 0.0 {
+                points.reverse();
+            }
+            (0..points.len())
+                .map(|k| Edge::Line {
+                    a: points[k],
+                    b: points[(k + 1) % points.len()],
+                })
+                .collect()
+        }
+        PaperShape::Arc { .. } => return None,
+    };
+    let sources = (0..edges.len()).collect();
+    let mut region = Region::from_loops(Loop { edges, sources }, Vec::new());
+    // (One that crosses itself can come to no area at all, and its centroid to anywhere:
+    // it is filled about its middle.)
+    region.centroid = region.bounds.center();
+    Some(region)
 }
 
 /// A line on a sheet laid out on a map of the paper: its outline as straight pieces, and
-/// its heads' outlines.
+/// its heads' outlines. A filled area of the paper is one too, without heads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineLayout {
     pub outline: Vec<Pos2>,
     pub heads: Vec<Vec<Pos2>>,
+    /// It is an area: picked anywhere inside too.
+    pub filled: bool,
 }
 
 impl LineLayout {
@@ -323,15 +350,33 @@ impl LineLayout {
                 .map(|p| paper.to_screen(p))
                 .collect(),
             heads,
+            filled: false,
+        }
+    }
+
+    /// A filled area of `shape`.
+    pub fn area(paper: &ScreenMap, shape: &PaperShape) -> Self {
+        Self {
+            filled: true,
+            ..Self::of(
+                paper,
+                shape,
+                &PaperPen::default(),
+                [LeaderEnd::None; 2],
+                0.0,
+            )
         }
     }
 
     /// Whether `p` is on the line: within `reach` of one of its pieces (a closed shape is
-    /// picked by its edge, not its inside, so what is under it can still be).
+    /// picked by its edge, not its inside, so what is under it can still be). A filled area
+    /// is picked inside too, where it is filled.
     pub fn hit(&self, p: Pos2, reach: f32) -> bool {
-        self.outline
-            .windows(2)
-            .any(|w| distance_to_segment(p, w[0], w[1]) <= reach)
+        self.filled && crate::notes::in_polygon(&self.outline, p)
+            || self
+                .outline
+                .windows(2)
+                .any(|w| distance_to_segment(p, w[0], w[1]) <= reach)
             || self.heads.iter().any(|h| {
                 h.windows(2)
                     .any(|w| distance_to_segment(p, w[0], w[1]) <= reach)

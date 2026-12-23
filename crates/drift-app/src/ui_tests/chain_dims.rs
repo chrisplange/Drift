@@ -400,7 +400,9 @@ fn links(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(f64, f64, drift_core::DimN
                 let value = drift_solver::measure(doc, measure)?;
                 Some((at.x, value, at.y, note.clone()))
             }
-            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
+            SheetAnnotation::Note { .. }
+            | SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. } => None,
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));

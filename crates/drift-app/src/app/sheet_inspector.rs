@@ -182,11 +182,17 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         .iter()
         .filter(|(_, a)| matches!(a, SheetAnnotation::Line { .. }))
         .count();
-    if notes == picked.len() {
+    let fills = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Region { .. }))
+        .count();
+    if fills == picked.len() {
+        "sheet fills"
+    } else if notes == picked.len() {
         "sheet notes"
     } else if lines == picked.len() {
         "sheet lines"
-    } else if notes + lines == 0 {
+    } else if notes + lines + fills == 0 {
         "sheet dimensions"
     } else {
         "sheet annotations"
@@ -235,6 +241,39 @@ impl DriftApp {
         self.drawing.editor.sync();
     }
 
+    /// Write changed fills of `sheet` back as one undo step; a run of typing or dragging in
+    /// one field of theirs is one step.
+    pub(crate) fn update_sheet_regions(
+        &mut self,
+        sheet: SheetId,
+        changed: Vec<(SheetAnnotationId, SheetAnnotation)>,
+    ) {
+        let ids: Vec<String> = changed.iter().map(|(id, _)| id.to_string()).collect();
+        let label = if changed.len() == 1 {
+            "Edit sheet fill"
+        } else {
+            "Edit sheet fills"
+        };
+        let doc = &mut self.drawing.editor.doc;
+        let changed: Vec<_> = changed
+            .into_iter()
+            .filter(|(id, a)| doc.sheet_annotation(sheet, *id).is_some_and(|was| was != a))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        doc.begin();
+        for (id, a) in changed {
+            if doc.set_sheet_annotation(sheet, id, a).is_err() {
+                doc.rollback();
+                self.drawing.editor.sync();
+                return;
+            }
+        }
+        let key = format!("sheet fills {}", ids.join(","));
+        self.commit_typing(label, Some(&key));
+    }
+
     /// The Inspector with several annotations picked: what they share. Notes show how their
     /// text is set and their leaders' ends, dimensions their tolerance, and all of them the
     /// drafting style they set themselves. A row shows "Mixed" where they differ; changing
@@ -278,7 +317,9 @@ impl DriftApp {
             .iter()
             .filter_map(|(_, a)| match a {
                 SheetAnnotation::Note { style, .. } => Some(*style),
-                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
+                SheetAnnotation::Dimension { .. }
+                | SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. } => None,
             })
             .collect();
         let notes = styles.len() == picked.len();
@@ -289,7 +330,9 @@ impl DriftApp {
                 .iter()
                 .flat_map(|(_, a)| match a {
                     SheetAnnotation::Note { leaders, .. } => leaders.as_slice(),
-                    SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => &[],
+                    SheetAnnotation::Dimension { .. }
+                    | SheetAnnotation::Line { .. }
+                    | SheetAnnotation::Region { .. } => &[],
                 })
                 .map(|l| l.leader.end)
                 .collect();
@@ -348,7 +391,9 @@ impl DriftApp {
                     matches!(measure, drift_core::Constraint::Angle { .. }),
                     &note.tolerance,
                 )),
-                SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
+                SheetAnnotation::Note { .. }
+                | SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. } => None,
             })
             .collect();
         let dimensions = measured.len() == picked.len();
@@ -395,13 +440,30 @@ impl DriftApp {
             let dark = ui.visuals().dark_mode;
             crate::app::sheet_draw::line_rows(ui, open, &mut rows, dark);
         }
-        // (A line has no drafting style of its own: its pen is all it has.)
+        // Fills: their style and outline, while every one picked is a fill.
+        let fills = picked
+            .iter()
+            .all(|(_, a)| matches!(a, SheetAnnotation::Region { .. }));
+        if fills {
+            self.hatch_patterns.update(doc.custom_patterns());
+            let mut rows: Vec<_> = after
+                .iter_mut()
+                .filter_map(|(_, a)| match a {
+                    SheetAnnotation::Region { fill, outline, .. } => Some((fill, outline)),
+                    _ => None,
+                })
+                .collect();
+            let patterns = &self.hatch_patterns;
+            crate::app::sheet_draw::region_rows(ui, patterns, draft.scale, &mut rows);
+        }
+        // (A line or a fill has no drafting style of its own: what it is drawn in is its.)
+        let drawn = |a: &SheetAnnotation| a.paper_shape().is_some();
         let own: Vec<StyleOverride> = picked
             .iter()
-            .filter(|(_, a)| !matches!(a, SheetAnnotation::Line { .. }))
+            .filter(|(_, a)| !drawn(a))
             .map(|(_, a)| a.look())
             .collect();
-        let change = if lines {
+        let change = if own.is_empty() {
             crate::app::drafting_ui::StyleChange {
                 edit: None,
                 open_settings: false,
@@ -429,13 +491,15 @@ impl DriftApp {
                 match a {
                     SheetAnnotation::Note { look, .. }
                     | SheetAnnotation::Dimension { look, .. } => edit(look),
-                    SheetAnnotation::Line { .. } => {}
+                    SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
                 }
             }
         }
         // Align and Space on sheet: run after this Inspector has written the sheet, which
         // would otherwise put back what they moved.
         let lined_up = self.sheet_align_rows(ui);
+        theme::section(ui, "Arrange");
+        let arrange = Self::arrange_buttons(ui, "this sheet");
         ui.add_space(16.0);
         if theme::danger_button(ui, "Delete")
             .on_hover_text("Delete them from this sheet (Delete)")
@@ -443,7 +507,14 @@ impl DriftApp {
         {
             self.delete_picked_on_sheet();
         } else {
-            self.update_sheet_annotations(sheet, after, label, typing);
+            if fills {
+                self.update_sheet_regions(sheet, after);
+            } else {
+                self.update_sheet_annotations(sheet, after, label, typing);
+            }
+            if let Some(how) = arrange {
+                self.arrange(ui.ctx(), how);
+            }
             if let Some(command) = lined_up {
                 let ctx = ui.ctx().clone();
                 self.run_command(&ctx, command);

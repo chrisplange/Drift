@@ -1,9 +1,10 @@
 //! Drawing on the paper itself: Line, Rectangle, Circle and Arc while a sheet is shown, which
 //! make the sheet's own linework ([`SheetAnnotation::Line`]) in paper millimetres, tied to
-//! nothing in the model. Also a picked line's grips, and its rows in the Inspector.
+//! nothing in the model, and Fill, which makes a filled area ([`SheetAnnotation::Region`]).
+//! Also a picked one's grips, and its rows in the Inspector.
 //!
-//! On a sheet with no view entered these are what the model's Line, Rectangle, Circle and
-//! Arc are, by the same keys, menus and names: picking a tool never leaves the sheet. A
+//! On a sheet with no view entered these are what the model's Line, Rectangle, Circle, Arc
+//! and Fill are, by the same keys, menus and names: picking a tool never leaves the sheet. A
 //! message at the foot of the canvas says the line is the sheet's, and a tool with nothing
 //! to draw on paper says it works in the model ([`DriftApp::tool_on_sheet`]). Inside an
 //! entered view the tools are the model's.
@@ -21,6 +22,8 @@ use crate::*;
 
 /// How near the pointer (screen points) a point on the paper takes it.
 const SNAP_REACH: f32 = 10.0;
+/// How far (screen points) the pointer may stray in a click.
+const CLICK_REACH: f32 = 6.0;
 /// How near the pointer a picked line's grip is taken hold of.
 const GRIP_REACH: f32 = 7.0;
 /// The steps Shift holds a line's direction to.
@@ -41,14 +44,17 @@ pub(crate) enum PaperTool {
     Circle,
     /// Centre, start, end; the way round follows the pointer.
     Arc,
+    /// A filled area: a rectangle dragged, or a polygon clicked corner by corner.
+    Fill,
 }
 
 impl PaperTool {
-    pub(crate) const ALL: [PaperTool; 4] = [
+    pub(crate) const ALL: [PaperTool; 5] = [
         PaperTool::Line,
         PaperTool::Rectangle,
         PaperTool::Circle,
         PaperTool::Arc,
+        PaperTool::Fill,
     ];
 
     /// What the model's tool `kind` is on a sheet's paper, if it has anything there. (The
@@ -59,6 +65,7 @@ impl PaperTool {
             ToolKind::Rectangle => Some(PaperTool::Rectangle),
             ToolKind::Circle => Some(PaperTool::Circle),
             ToolKind::Arc | ToolKind::ThreePointArc | ToolKind::TangentArc => Some(PaperTool::Arc),
+            ToolKind::Fill => Some(PaperTool::Fill),
             _ => None,
         }
     }
@@ -70,6 +77,7 @@ impl PaperTool {
             PaperTool::Rectangle => "Rectangle",
             PaperTool::Circle => "Circle",
             PaperTool::Arc => "Arc",
+            PaperTool::Fill => "Fill",
         }
     }
 
@@ -80,6 +88,7 @@ impl PaperTool {
             PaperTool::Rectangle => "R",
             PaperTool::Circle => "C",
             PaperTool::Arc => "A",
+            PaperTool::Fill => "H",
         }
     }
 
@@ -90,6 +99,7 @@ impl PaperTool {
             PaperTool::Rectangle => ToolKind::Rectangle,
             PaperTool::Circle => ToolKind::Circle,
             PaperTool::Arc => ToolKind::Arc,
+            PaperTool::Fill => ToolKind::Fill,
         }
     }
 
@@ -109,6 +119,10 @@ impl PaperTool {
                 "An arc on this sheet's paper: click its centre, where it starts, then where \
                  it ends"
             }
+            PaperTool::Fill => {
+                "A fill, a hatch or a white-out on this sheet's paper: drag a rectangle, or \
+                 click corners. H again switches solid and hatch"
+            }
         }
     }
 
@@ -119,6 +133,7 @@ impl PaperTool {
             PaperTool::Rectangle => "Draw rectangle on sheet",
             PaperTool::Circle => "Draw circle on sheet",
             PaperTool::Arc => "Draw arc on sheet",
+            PaperTool::Fill => "Draw fill on sheet",
         }
     }
 }
@@ -137,9 +152,39 @@ pub(crate) struct PaperDraw {
     /// The last click was the first on the tool with nothing begun: a second right after
     /// it, on a view, is a double-click that enters the view.
     pub fresh: bool,
+    /// A fill's rectangle is being dragged out from its one point: where on screen the
+    /// button went down.
+    pub boxed: Option<egui::Pos2>,
 }
 
 impl PaperDraw {
+    /// Whether it is made corner by corner until it is finished.
+    fn open_ended(&self) -> bool {
+        matches!(self.kind, PaperTool::Line | PaperTool::Fill)
+    }
+
+    /// Whether Enter or a right-click would finish it as it is.
+    fn can_finish(&self) -> bool {
+        match self.kind {
+            PaperTool::Line => self.points.len() >= 2,
+            PaperTool::Fill => self.boxed.is_none() && self.points.len() >= 3,
+            PaperTool::Rectangle | PaperTool::Circle | PaperTool::Arc => false,
+        }
+    }
+
+    /// It with nothing clicked yet.
+    fn emptied(&self) -> Self {
+        Self {
+            sheet: self.sheet,
+            kind: self.kind,
+            points: Vec::new(),
+            hover: None,
+            anticlockwise: None,
+            fresh: false,
+            boxed: None,
+        }
+    }
+
     /// What a click at `at` would make of it, if that is a shape (`None`: more clicks are
     /// needed, or it has no size yet). A line is what it has so far with `at` added.
     fn shape_with(&self, at: DVec2) -> Option<PaperShape> {
@@ -156,6 +201,19 @@ impl PaperDraw {
             }
             (PaperTool::Rectangle, [a]) if a.x != at.x && a.y != at.y => {
                 PaperShape::rectangle(*a, at)
+            }
+            (PaperTool::Fill, [a]) if self.boxed.is_some() && a.x != at.x && a.y != at.y => {
+                PaperShape::rectangle(*a, at)
+            }
+            (PaperTool::Fill, [_, _, ..]) => {
+                let mut points = self.points.clone();
+                if points.last() != Some(&at) && points.first() != Some(&at) {
+                    points.push(at);
+                }
+                PaperShape::Polyline {
+                    points,
+                    closed: true,
+                }
             }
             (PaperTool::Circle, [c]) => PaperShape::Circle {
                 center: *c,
@@ -185,9 +243,19 @@ impl PaperDraw {
         shape.is_valid().then_some(shape)
     }
 
-    /// What to do next.
-    fn hint(&self) -> &'static str {
+    /// What to do next. `hatch`: a fill would be a hatch now.
+    fn hint(&self, hatch: bool) -> &'static str {
         match (self.kind, self.points.len()) {
+            (PaperTool::Fill, 0) if hatch => {
+                "Fill: drag a rectangle, or click corners · H: solid · Esc for Select"
+            }
+            (PaperTool::Fill, 0) => {
+                "Fill: drag a rectangle, or click corners · H: hatch · Esc for Select"
+            }
+            (PaperTool::Fill, _) if self.boxed.is_some() => {
+                "Let go at the opposite corner · Shift: a square · Esc cancels"
+            }
+            (PaperTool::Fill, _) => "Click the next corner, or the start to close · Esc cancels",
             (PaperTool::Line, 0) => "Line: click where it starts · Esc for Select",
             (PaperTool::Line, 1) => "Click the next point · Shift: 45° steps · Esc cancels",
             (PaperTool::Line, _) => {
@@ -239,19 +307,21 @@ fn snap_points(sheet: &Sheet, views: &[PlacedView], skip: Option<SheetAnnotation
         match a {
             SheetAnnotation::Note { at, .. } => out.push(*at),
             SheetAnnotation::Dimension { .. } => {}
-            SheetAnnotation::Line { shape, .. } => match shape {
-                PaperShape::Polyline { points, .. } => out.extend(points),
-                PaperShape::Circle { center, radius } => {
-                    out.push(*center);
-                    out.extend((0..4).map(|k| {
-                        *center
-                            + DVec2::from_angle(f64::from(k) * std::f64::consts::FRAC_PI_2)
-                                * *radius
-                    }));
+            SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
+                match shape {
+                    PaperShape::Polyline { points, .. } => out.extend(points),
+                    PaperShape::Circle { center, radius } => {
+                        out.push(*center);
+                        out.extend((0..4).map(|k| {
+                            *center
+                                + DVec2::from_angle(f64::from(k) * std::f64::consts::FRAC_PI_2)
+                                    * *radius
+                        }));
+                    }
+                    // (Its centre and two ends: not the grip at its middle.)
+                    PaperShape::Arc { .. } => out.extend(shape.grips().into_iter().take(3)),
                 }
-                // (Its centre and two ends: not the grip at its middle.)
-                PaperShape::Arc { .. } => out.extend(shape.grips().into_iter().take(3)),
-            },
+            }
         }
     }
     out
@@ -351,7 +421,10 @@ impl DriftApp {
 
     /// What to do next with the tool in hand on the paper, if one is.
     pub(crate) fn paper_draw_hint(&self) -> Option<&'static str> {
-        self.drawing.view.paper_draw.as_ref().map(PaperDraw::hint)
+        let kind = &self.drawing.editor.prefs.fill_style.kind;
+        let hatch = matches!(kind, drift_core::FillKind::Hatch(_));
+        let draft = self.drawing.view.paper_draw.as_ref()?;
+        Some(draft.hint(hatch))
     }
 
     /// A double-click on a view with a paper tool that had nothing begun: the tool is put
@@ -383,7 +456,7 @@ impl DriftApp {
         Some(kind)
     }
 
-    /// Line, Rectangle, Circle or Arc on a sheet: the next clicks draw it on the paper of
+    /// Line, Rectangle, Circle, Arc or Fill on a sheet: the next clicks draw it on the paper of
     /// `sheet`.
     pub(crate) fn start_paper_draw(&mut self, sheet: SheetId, kind: PaperTool) {
         self.set_tool(ToolKind::Select);
@@ -396,6 +469,7 @@ impl DriftApp {
             hover: None,
             anticlockwise: None,
             fresh: false,
+            boxed: None,
         });
     }
 
@@ -417,6 +491,7 @@ impl DriftApp {
             Some(d) if !d.points.is_empty() => {
                 d.points.clear();
                 d.anticlockwise = None;
+                d.boxed = None;
                 true
             }
             _ => false,
@@ -435,10 +510,10 @@ impl DriftApp {
         let Some(draft) = self.drawing.view.paper_draw.clone() else {
             return false;
         };
-        if draft.kind == PaperTool::Line && draft.points.len() >= 2 {
+        if draft.can_finish() {
             let shape = PaperShape::Polyline {
                 points: draft.points.clone(),
-                closed: false,
+                closed: draft.kind == PaperTool::Fill,
             };
             self.add_paper_line(&draft, shape);
         }
@@ -448,7 +523,15 @@ impl DriftApp {
     /// Put `shape` on the draft's sheet as one undoable step, pick it, and leave the tool in
     /// hand for the next. One the drawing refuses is said and not made.
     fn add_paper_line(&mut self, draft: &PaperDraw, shape: PaperShape) {
-        let line = SheetAnnotation::line(shape, PaperPen::default());
+        let line = if draft.kind == PaperTool::Fill {
+            SheetAnnotation::Region {
+                shape,
+                fill: self.fill_on_paper(),
+                outline: None,
+            }
+        } else {
+            SheetAnnotation::line(shape, PaperPen::default())
+        };
         let ed = &mut self.drawing.editor;
         ed.doc.begin();
         match ed.doc.add_sheet_annotation(draft.sheet, line) {
@@ -463,13 +546,13 @@ impl DriftApp {
                 self.status_next = Some(format!("Not drawn: {e}"));
             }
         }
-        self.drawing.view.paper_draw = Some(PaperDraw {
-            points: Vec::new(),
-            hover: None,
-            anticlockwise: None,
-            fresh: false,
-            ..draft.clone()
-        });
+        self.drawing.view.paper_draw = Some(draft.emptied());
+    }
+
+    /// The Fill tool's own style, as a new fill on the paper has it.
+    fn fill_on_paper(&self) -> drift_core::FillStyle {
+        let ed = &self.drawing.editor;
+        crate::app::fill_ui::style_on_paper(&ed.prefs.fill_style, ed.doc.draft_style().scale)
     }
 
     /// While something is being drawn on the paper: its clicks. True while it is, so the
@@ -493,7 +576,7 @@ impl DriftApp {
         // A right-click finishes a line that has two points; with nothing begun it puts the
         // tool down, and otherwise lets go of what was clicked.
         if response.clicked_by(PointerButton::Secondary) {
-            if draft.kind == PaperTool::Line && draft.points.len() >= 2 {
+            if draft.can_finish() {
                 self.finish_paper_line();
             } else if !self.cancel_paper_points() {
                 self.end_paper_draw();
@@ -510,10 +593,28 @@ impl DriftApp {
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let raw = map.to_world(pos);
         let reach = f64::from(SNAP_REACH) / map.camera.scale;
+        // A fill dragged from the first is a rectangle, from where the button went down.
+        if draft.kind == PaperTool::Fill
+            && draft.points.is_empty()
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        {
+            let from = map.to_world(press);
+            let corner = if alt {
+                from
+            } else {
+                snapped(&snap_points(sheet, views, None), from, reach).0
+            };
+            draft.points.push(corner);
+            draft.boxed = Some(press);
+        }
         // Shift holds a line to 45° steps and a rectangle square; else the point snaps to
         // what is on the paper (Alt: exactly where the pointer is).
         let held = match (draft.kind, &draft.points[..]) {
-            (PaperTool::Line, [.., last]) if shift => Some(on_step(*last, raw)),
+            (PaperTool::Fill, [corner]) if shift && draft.boxed.is_some() => {
+                Some(square_from(*corner, raw))
+            }
+            (PaperTool::Line | PaperTool::Fill, [.., last]) if shift => Some(on_step(*last, raw)),
             (PaperTool::Rectangle, [corner]) if shift => Some(square_from(*corner, raw)),
             _ => None,
         };
@@ -522,8 +623,8 @@ impl DriftApp {
             None if alt => (raw, false),
             None => {
                 let mut points = snap_points(sheet, views, None);
-                // (A line's own start, to close it.)
-                if draft.kind == PaperTool::Line && draft.points.len() >= 3 {
+                // (Its own start, to close it.)
+                if draft.open_ended() && draft.points.len() >= 3 {
                     points.push(draft.points[0]);
                 }
                 snapped(&points, raw, reach)
@@ -545,15 +646,36 @@ impl DriftApp {
             self.drawing.view.paper_draw = Some(draft);
             return true;
         }
+        if draft.kind == PaperTool::Fill && response.drag_stopped_by(PointerButton::Primary) {
+            if let Some(press) = draft.boxed {
+                // A slow click, let go where it went down: its first corner.
+                if press.distance(pos) <= CLICK_REACH {
+                    draft.boxed = None;
+                    self.drawing.view.paper_draw = Some(draft);
+                    return true;
+                }
+                // (One with no size is let go of.)
+                match draft.shape_with(at) {
+                    Some(shape) => self.add_paper_line(&draft, shape),
+                    None => self.drawing.view.paper_draw = Some(draft.emptied()),
+                }
+                return true;
+            }
+            // The end of a drag given up with Esc makes nothing.
+            if draft.points.is_empty() {
+                self.drawing.view.paper_draw = Some(draft);
+                return true;
+            }
+        }
         // (A second click right after the first on an untouched tool may be a double-click
         // on a view: see `paper_double_click`.)
         draft.fresh = draft.points.is_empty();
         let needs = match draft.kind {
-            PaperTool::Line => usize::MAX,
+            PaperTool::Line | PaperTool::Fill => usize::MAX,
             PaperTool::Rectangle | PaperTool::Circle => 1,
             PaperTool::Arc => 2,
         };
-        if draft.kind == PaperTool::Line {
+        if draft.open_ended() {
             match draft.points[..] {
                 // On its last point again (a double-click): finished there.
                 [.., last] if last.distance(at) < reach * 0.2 => {
@@ -664,7 +786,9 @@ impl DriftApp {
         }
         let (sheet, id) = self.picked_sheet_annotation()?;
         match self.drawing.editor.doc.sheet_annotation(sheet, id)? {
-            SheetAnnotation::Line { shape, .. } => Some((sheet, id, shape)),
+            a @ (SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. }) => {
+                Some((sheet, id, a.paper_shape()?))
+            }
             _ => None,
         }
     }
@@ -682,7 +806,7 @@ impl DriftApp {
         let map = self.paper_map(rect);
         if let Some(drag) = self.drawing.view.paper_grip.clone() {
             if let Some(pos) = response.interact_pointer_pos()
-                && let SheetAnnotation::Line { shape, pen, ends } = &drag.was
+                && let Some(shape) = drag.was.paper_shape()
             {
                 let raw = map.to_world(pos);
                 let reach = f64::from(SNAP_REACH) / map.camera.scale;
@@ -694,11 +818,8 @@ impl DriftApp {
                 // (A place that would leave no shape, a radius of nothing, is passed over:
                 // the line stays as the drag last left it.)
                 if let Some(shape) = shape.with_grip(drag.grip, at) {
-                    let to = SheetAnnotation::Line {
-                        shape,
-                        pen: *pen,
-                        ends: *ends,
-                    };
+                    let mut to = drag.was.clone();
+                    to.set_paper_shape(shape);
                     let _ = self
                         .drawing
                         .editor
@@ -713,7 +834,12 @@ impl DriftApp {
                     self.drawing.editor.doc.rollback();
                     self.drawing.editor.sync();
                 } else {
-                    self.drawing.editor.commit("Edit sheet line");
+                    let fill = matches!(drag.was, SheetAnnotation::Region { .. });
+                    self.drawing.editor.commit(if fill {
+                        "Edit sheet fill"
+                    } else {
+                        "Edit sheet line"
+                    });
                 }
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -849,6 +975,67 @@ pub(crate) fn line_rows(
     }
 }
 
+/// The Inspector's rows for filled areas on a sheet: their fill and their outline. They all
+/// take the style shown once it is changed, each keeping where its own pattern starts.
+/// `scale`: the drawing's (1 : n).
+pub(crate) fn region_rows(
+    ui: &mut egui::Ui,
+    patterns: &drift_edit::fills::PatternLibrary,
+    scale: f64,
+    regions: &mut [(&mut drift_core::FillStyle, &mut Option<PaperPen>)],
+) {
+    use crate::app::fill_ui::{FillOn, fill_style_editor, rescale_on_paper};
+    use drift_core::FillKind;
+    let dark = ui.visuals().dark_mode;
+    let Some((first, _)) = regions.first() else {
+        return;
+    };
+    let was = (*first).clone();
+    let mut style = was.clone();
+    theme::section(ui, "Fill");
+    if fill_style_editor(
+        ui,
+        &mut style,
+        patterns,
+        FillOn::Paper,
+        dark,
+        "sheet-fill",
+        true,
+    ) {
+        rescale_on_paper(&was, &mut style, patterns, scale);
+        for (fill, _) in regions.iter_mut() {
+            let origin = match &fill.kind {
+                FillKind::Hatch(h) => h.origin,
+                _ => DVec2::ZERO,
+            };
+            **fill = style.clone();
+            if let FillKind::Hatch(h) = &mut fill.kind {
+                h.origin = origin;
+            }
+        }
+    }
+    theme::section(ui, "Outline");
+    let mixed = differ(regions.iter().map(|(_, o)| o.is_some()));
+    let mut on = regions.iter().all(|(_, o)| o.is_some());
+    let tick = theme::Checkbox::new(&mut on, "Outline").indeterminate(mixed);
+    if ui
+        .add(tick)
+        .on_hover_text("A line round its edge")
+        .changed()
+    {
+        for (_, outline) in regions.iter_mut() {
+            **outline = on.then(|| outline.unwrap_or_default());
+        }
+    }
+    let mut ends = vec![[LeaderEnd::None; 2]; regions.len()];
+    let mut lines: Vec<_> = regions
+        .iter_mut()
+        .zip(&mut ends)
+        .filter_map(|((_, outline), ends)| Some((outline.as_mut()?, ends)))
+        .collect();
+    line_rows(ui, false, &mut lines, dark);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,6 +1050,7 @@ mod tests {
             hover: None,
             anticlockwise: None,
             fresh: false,
+            boxed: None,
         }
     }
 

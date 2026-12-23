@@ -611,7 +611,7 @@ fn leaders_of(doc: &drift_core::Document, id: drift_core::AnnotationId) -> &[Lea
 
 /// `a` with what a drag moves put `by` further (paper mm): a note's text, a dimension's
 /// label (from where it is now, `label_now` paper mm from its anchor, if it hasn't been
-/// placed yet), or the whole of a line drawn on the paper.
+/// placed yet), or the whole of a line or a fill drawn on the paper.
 pub fn moved(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetAnnotation {
     let mut a = a.clone();
     match &mut a {
@@ -622,6 +622,13 @@ pub fn moved(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetA
             }
         }
         SheetAnnotation::Line { shape, .. } => *shape = shape.moved(by),
+        // (Its pattern with it, so it keeps its place in the shape.)
+        SheetAnnotation::Region { shape, fill, .. } => {
+            *shape = shape.moved(by);
+            if let drift_core::FillKind::Hatch(h) = &mut fill.kind {
+                h.origin += by;
+            }
+        }
     }
     a
 }
@@ -1996,7 +2003,9 @@ mod wall_tests {
                 SheetAnnotation::Dimension { measure, .. } => {
                     drift_solver::measure(&ed.doc, measure)
                 }
-                SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
+                SheetAnnotation::Note { .. }
+                | SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. } => None,
             })
         };
         let near = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-6);

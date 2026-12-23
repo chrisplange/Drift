@@ -629,7 +629,7 @@ fn smoke_files_each_window_keeps_its_own_session() {
     let newer = second.state().drawing.editor.doc.clone();
     // Both windows go: the system lets go of their sessions' locks (here, by hand).
     for h in [&mut first, &mut second] {
-        h.state_mut().session_files.slot = None;
+        h.state_mut().session_files.release();
     }
     drop((first, second));
     let Some(mut next) = harness() else { return };
@@ -649,15 +649,19 @@ fn smoke_files_each_window_keeps_its_own_session() {
     next.get_by_label("Later").click();
     next.run();
     assert!(next.query_by_label("Drawings left open").is_none());
-    next.state_mut().session_files.slot = None;
+    next.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Sessions left behind by windows that have gone, as a crash leaves them: each with unsaved
-/// changes, the drawing named `name` (of the file `path`) holding one point.
+/// Sessions left behind by windows that have gone, as a crash leaves them (each window with
+/// the one drawing, as a Drift before tabs had): each with unsaved changes, the drawing named
+/// `name` (of the file `path`) holding one point.
 fn leave_sessions(dir: &std::path::Path, drawings: &[(&str, Option<&std::path::Path>)]) {
     for (i, (name, path)) in drawings.iter().enumerate() {
-        let mut claimed = crate::app::session::Slot::claim(dir, false, None).unwrap();
+        let window = crate::app::session::Window::claim(dir, false, None)
+            .unwrap()
+            .window;
+        let mut slot = window.slot().unwrap();
         let mut doc = drift_core::Document::new();
         doc.add_point(DVec2::new(i as f64, 0.0));
         let stamp = crate::app::session::Stamp {
@@ -666,12 +670,10 @@ fn leave_sessions(dir: &std::path::Path, drawings: &[(&str, Option<&std::path::P
             path: path.map(std::path::Path::to_path_buf),
             dirty: true,
         };
-        claimed
-            .slot
-            .write(stamp, || {
-                drift_io::save(&doc, &drift_io::Metadata::default())
-            })
-            .unwrap();
+        slot.write(stamp, || {
+            drift_io::save(&doc, &drift_io::Metadata::default())
+        })
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -689,30 +691,65 @@ fn sessions_in(dir: &std::path::Path) -> usize {
         .count()
 }
 
-/// A window opened for a session left behind (Open them) takes one over and offers no others;
-/// Delete them in the next asks once, then deletes the rest (#217).
+/// Drawings left behind by other windows are offered: Open them brings each into a tab here,
+/// with its unsaved changes, and goes on autosaving it where it was (#217, #766).
 #[test]
-fn smoke_files_sessions_left_behind_are_opened_or_deleted() {
+fn smoke_files_sessions_left_behind_open_as_tabs() {
+    let dir = scratch_dir("smoke-left-open");
+    leave_sessions(
+        &dir,
+        &[("A.drift", None), ("B.drift", None), ("C.drift", None)],
+    );
+    let mut storage = MemoryStorage::default();
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(dir.clone());
+    h.state_mut().restore_session(&storage);
+    h.run();
+    assert_eq!(h.state().drawing.file.name, "C.drift", "the newest");
+    assert_eq!(h.state().drawing_count(), 1);
+    assert_eq!(h.state().session_files.left_behind.len(), 2);
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Drawings left open").is_none());
+    let app = h.state();
+    let mut names: Vec<String> = (0..app.drawing_count())
+        .map(|i| app.tab(i).unwrap().file.name.clone())
+        .collect();
+    assert_eq!(names[0], "C.drift");
+    names.sort();
+    assert_eq!(names, ["A.drift", "B.drift", "C.drift"]);
+    assert!((0..3).all(|i| app.tab(i).unwrap().is_dirty()));
+    // Autosaved where they were: no session is made a second time.
+    eframe::App::save(h.state_mut(), &mut storage);
+    assert_eq!(sessions_in(&dir), 3);
+    // All three are this window's now: the next start brings them back together.
+    h.state_mut().session_files.release();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = Some(dir.clone());
+    next.state_mut().restore_session(&storage);
+    next.run();
+    assert_eq!(next.state().drawing_count(), 3);
+    assert!(next.state().session_files.left_behind.is_empty());
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Delete them asks once, then deletes the sessions offered and leaves the one taken over
+/// (#217).
+#[test]
+fn smoke_files_sessions_left_behind_are_deleted() {
     let dir = scratch_dir("smoke-left");
     leave_sessions(
         &dir,
         &[("A.drift", None), ("B.drift", None), ("C.drift", None)],
     );
     let storage = MemoryStorage::default();
-    let Some(mut opened) = harness() else { return };
-    opened.state_mut().session_files.dir = Some(dir.clone());
-    opened.state_mut().session_files.restoring = true;
-    opened.state_mut().restore_session(&storage);
-    opened.run();
-    assert_eq!(opened.state().drawing.file.name, "C.drift", "the newest");
-    assert!(opened.state().session_files.left_behind.is_empty());
-    assert!(opened.query_by_label("Drawings left open").is_none());
     let Some(mut next) = harness() else { return };
     next.state_mut().session_files.dir = Some(dir.clone());
     next.state_mut().restore_session(&storage);
     next.run();
-    assert_eq!(next.state().drawing.file.name, "B.drift");
-    assert_eq!(next.state().session_files.left_behind.len(), 1);
+    assert_eq!(next.state().drawing.file.name, "C.drift");
+    assert_eq!(next.state().session_files.left_behind.len(), 2);
     next.get_by_label("Delete them").click();
     next.run();
     assert!(
@@ -727,10 +764,12 @@ fn smoke_files_sessions_left_behind_are_opened_or_deleted() {
     next.get_by_label("Delete").click();
     next.run();
     assert!(next.query_by_label("Drawings left open").is_none());
-    assert_eq!(sessions_in(&dir), 2, "A's gone; the two taken over stay");
-    for h in [&mut opened, &mut next] {
-        h.state_mut().session_files.slot = None;
-    }
+    assert_eq!(
+        sessions_in(&dir),
+        1,
+        "A's and B's gone; the one taken over stays"
+    );
+    next.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -765,7 +804,7 @@ fn smoke_files_opening_a_file_takes_over_its_session() {
     );
     assert!(app.pending.is_none(), "not opened again over them");
     assert_eq!(app.session_files.left_behind.len(), 1, "Other is offered");
-    h.state_mut().session_files.slot = None;
+    h.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -787,7 +826,7 @@ fn smoke_files_session_moves_from_the_settings_on_first_start() {
     eframe::App::save(h.state_mut(), &mut storage);
     assert_eq!(storage.get_string(crate::KEY_DOCUMENT).as_deref(), Some(""));
     assert_eq!(sessions_in(&dir), 1);
-    h.state_mut().session_files.slot = None;
+    h.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -800,7 +839,7 @@ fn smoke_files_update_waits_for_other_windows() {
     h.state_mut().session_files.dir = Some(dir.clone());
     h.state_mut().restore_session(&MemoryStorage::default());
     edit_from_link(&mut h);
-    let other = crate::app::session::Slot::claim(&dir, false, None).unwrap();
+    let other = crate::app::session::Window::claim(&dir, false, None).unwrap();
     h.state_mut().request_update();
     h.run();
     assert!(h.state().pending.is_none(), "not started");
@@ -817,7 +856,7 @@ fn smoke_files_update_waits_for_other_windows() {
         "asks about unsaved changes"
     );
     h.state_mut().pending = None;
-    h.state_mut().session_files.slot = None;
+    h.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

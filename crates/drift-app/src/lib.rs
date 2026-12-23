@@ -1210,7 +1210,6 @@ impl DriftApp {
                 .nth(1)
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_file());
-            app.session_files.restoring = std::env::var_os(app::session::RESTORING).is_some();
         }
         // A soak test starts from an empty sketch.
         if let Some(storage) = cc.storage
@@ -1224,36 +1223,27 @@ impl DriftApp {
 }
 
 impl DriftApp {
-    /// Keep the drawing for next time: in this window's session file, or (without one, or if
-    /// it can't be written) in eframe's storage.
+    /// Keep the open drawings for next time: each in its session file, or (without session
+    /// files, or if the one in front can't be written) the drawing in front in eframe's
+    /// storage.
     fn save_document(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.save_sessions() {
+            // (A session from a Drift before session files isn't restored again.)
+            storage.set_string(KEY_DOCUMENT, String::new());
+            return;
+        }
+        // "Don't save" on closing the window: start fresh next time.
+        if self.discard_session || (self.quit_confirmed && self.drawing.discard_at.is_some()) {
+            storage.set_string(KEY_DOCUMENT, String::new());
+            return;
+        }
         // (With the last edit's fills followed: what is kept is a whole drawing.)
         self.drawing.editor.settle_areas();
         // A value that isn't a number would make the session unreadable: keep the last one.
         if let Some(id) = self.drawing.editor.doc.first_non_finite() {
             log::warn!("autosave skipped: {id} has a position that isn't a number");
             return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let dirty = self.is_dirty();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(slot) = &mut self.session_files.slot {
-            let stamp = app::session::Stamp {
-                revision: self.drawing.editor.doc.revision(),
-                name: self.drawing.file.name.clone(),
-                path: self.drawing.file.path.clone(),
-                dirty,
-            };
-            let (editor, file_meta) = (&mut self.drawing.editor, &self.drawing.file.meta);
-            let text = || session_text(editor, file_meta);
-            match slot.write(stamp, text) {
-                Ok(_) => {
-                    // (A session from a Drift before session files isn't restored again.)
-                    storage.set_string(KEY_DOCUMENT, String::new());
-                    return;
-                }
-                Err(e) => log::error!("autosave to the session file failed: {e}"),
-            }
         }
         storage.set_string(
             KEY_DOCUMENT,
@@ -1690,6 +1680,15 @@ impl eframe::App for DriftApp {
         self.save_motion_pref(storage);
         #[cfg(not(target_arch = "wasm32"))]
         self.block_folders.save(storage);
+        // Every open drawing's file is among the recent ones: the next start brings back
+        // only the drawing in front and unsaved work, and the rest are opened from there.
+        let open: Vec<FilePath> = (0..self.drawing_count())
+            .filter_map(|i| self.tab(i)?.file.path.clone())
+            .filter(|p| !self.recent.contains(p))
+            .collect();
+        for path in open {
+            self.remember(path);
+        }
         let recent: Vec<String> = self
             .recent
             .iter()
@@ -1698,13 +1697,6 @@ impl eframe::App for DriftApp {
         storage.set_string(KEY_RECENT, recent.join("\n"));
         if self.hold_session {
             // The last session, which couldn't be opened or kept, stays as it was.
-        } else if self.discard_session {
-            // "Don't save" on quitting: start fresh next time.
-            storage.set_string(KEY_DOCUMENT, String::new());
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(slot) = &mut self.session_files.slot {
-                slot.discard();
-            }
         } else {
             self.save_document(storage);
         }

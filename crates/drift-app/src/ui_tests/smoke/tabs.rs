@@ -320,3 +320,163 @@ fn smoke_tabs_a_file_already_open_comes_to_the_front() {
     assert!(status(&h).contains("already open"), "{}", status(&h));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
+
+fn sessions_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "session")
+        })
+        .count()
+}
+
+/// Three drawings open, named and in front as the test leaves them: First and Second with
+/// unsaved changes, Third saved, Second in front.
+fn three_drawings(h: &mut Harness<'_, DriftApp>) {
+    for (n, name) in ["First.drift", "Second.drift", "Third.drift"]
+        .into_iter()
+        .enumerate()
+    {
+        if n > 0 {
+            new_tab(h);
+        }
+        add_point(h, DVec2::new(n as f64, 0.0));
+        h.state_mut().drawing.file.name = name.into();
+    }
+    let saved = h.state().drawing.editor.doc.revision();
+    h.state_mut().drawing.file.clean_revision = Some(saved);
+    h.state_mut().show_drawing(1);
+}
+
+/// Every open drawing is autosaved, not only the one in front. The next start brings back
+/// the one that was in front and those with unsaved changes, still unsaved; a saved drawing
+/// in a tab behind is left to the recent files.
+#[test]
+fn smoke_tabs_unsaved_drawings_come_back_after_a_crash() {
+    let dir = scratch_dir("smoke-tabs-session");
+    let mut storage = MemoryStorage::default();
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(dir.clone());
+    h.state_mut().restore_session(&storage);
+    three_drawings(&mut h);
+    // (Third is saved, to this file.)
+    let third = dir.join("Third.drift");
+    h.state_mut().parked[1].file.path = Some(third.clone());
+    assert!(h.state().recent.is_empty());
+    eframe::App::save(h.state_mut(), &mut storage);
+    assert_eq!(sessions_in(&dir), 3);
+    let docs: Vec<_> = (0..2)
+        .map(|i| h.state().tab(i).unwrap().editor.doc.clone())
+        .collect();
+    // The window goes without a word, as in a crash.
+    h.state_mut().session_files.release();
+    drop(h);
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = Some(dir.clone());
+    next.state_mut().restore_session(&storage);
+    next.run();
+    assert_eq!(names(&next), ["First.drift", "Second.drift"]);
+    let app = next.state();
+    assert_eq!(app.front, 1);
+    assert_eq!(app.drawing.file.name, "Second.drift");
+    for (i, doc) in docs.iter().enumerate() {
+        assert_eq!(&app.tab(i).unwrap().editor.doc, doc);
+        assert!(app.tab(i).unwrap().is_dirty());
+    }
+    assert!(app.session_files.left_behind.is_empty(), "nothing to offer");
+    assert_eq!(status(&next), "Restored 2 drawings from your last session");
+    // Third isn't opened again: it is in Open recent, and its session is gone.
+    assert_eq!(app.recent, [third]);
+    assert_eq!(sessions_in(&dir), 2);
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An edit in one drawing writes that drawing's session only; a closed drawing's session
+/// goes with it.
+#[test]
+fn smoke_tabs_sessions_follow_their_drawings() {
+    let dir = scratch_dir("smoke-tabs-follow");
+    let mut storage = MemoryStorage::default();
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(dir.clone());
+    h.state_mut().restore_session(&storage);
+    three_drawings(&mut h);
+    eframe::App::save(h.state_mut(), &mut storage);
+    let written = |dir: &std::path::Path| -> Vec<(std::path::PathBuf, String)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "session"))
+            .map(|p| {
+                let text = std::fs::read_to_string(&p).unwrap();
+                (p, text)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let before = written(&dir);
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    eframe::App::save(h.state_mut(), &mut storage);
+    let after = written(&dir);
+    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, 1, "only the edited drawing is written again");
+    // Third (saved) is closed: its session is gone at once.
+    let third = h.state().tab(2).unwrap().id;
+    h.state_mut().request(crate::Pending::Close(third));
+    h.run();
+    assert_eq!(sessions_in(&dir), 2);
+    h.state_mut().session_files.release();
+    drop(h);
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = Some(dir.clone());
+    next.state_mut().restore_session(&storage);
+    assert_eq!(names(&next), ["First.drift", "Second.drift"]);
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing the window: a drawing "Don't save" was the answer for isn't kept for next time.
+/// The drawing in front is; a saved one behind it is left to the recent files.
+#[test]
+fn smoke_tabs_dont_save_on_quit_drops_only_that_drawing() {
+    let dir = scratch_dir("smoke-tabs-quit");
+    let mut storage = MemoryStorage::default();
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(dir.clone());
+    h.state_mut().restore_session(&storage);
+    three_drawings(&mut h);
+    eframe::App::save(h.state_mut(), &mut storage);
+    h.state_mut().request(crate::Pending::Quit);
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.name, "First.drift");
+    h.get_by_label("Don't save").click();
+    h.run_steps(2);
+    // Second is saved from the question.
+    assert_eq!(h.state().drawing.file.name, "Second.drift");
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "Second.drift".into(),
+        path: None,
+    });
+    h.run_steps(2);
+    assert!(h.state().quit_confirmed);
+    eframe::App::save(h.state_mut(), &mut storage);
+    h.state_mut().session_files.release();
+    drop(h);
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = Some(dir.clone());
+    next.state_mut().restore_session(&storage);
+    assert_eq!(names(&next), ["Second.drift"]);
+    assert!(!next.state().is_dirty());
+    assert_eq!(sessions_in(&dir), 1);
+    assert!(next.state().session_files.left_behind.is_empty());
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}

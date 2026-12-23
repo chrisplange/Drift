@@ -1481,25 +1481,50 @@ impl DraftStyle {
     }
 
     /// A tolerance on a length, or a limit of one, as [`length`](Self::length) writes a value
-    /// but not to the style's step, and to as many places as it takes, up to what the drawing's
-    /// own units show: rounded as the value is, it could come to nothing.
+    /// but not to the style's step, and as finely as it takes to say what the drawing's own
+    /// units would: rounded as the value is, it could come to nothing, or to more than it is.
     pub fn tolerance(&self, units: &Units, mm: f64) -> String {
-        let mut fine = Self {
-            round: None,
-            ..*self
-        };
-        if self.unit.is_some() || self.decimals.is_some() {
-            let step = units.length_step();
-            let from = fine.units(units).decimals;
-            for places in from..=MOST_DECIMALS.max(from) {
-                fine.decimals = Some(places);
-                let now = fine.units(units);
-                if now.is_exact(mm) || now.length_step() <= step * (1.0 + 1e-9) {
-                    break;
-                }
-            }
+        let own = self.units(units);
+        if self.unit.is_none() && self.decimals.is_none() || own.is_exact(mm) {
+            return self.write(&own, mm);
         }
-        fine.length(units, mm)
+        // (Where the drawing's units would round it too, it needn't be nearer than they are.)
+        let step = units.length_step();
+        let near = if units.is_exact(mm) {
+            0.1 * step
+        } else {
+            0.5 * step
+        };
+        let finer_fractions = own.length.is_fractional().then(|| {
+            let known = crate::units::FRACTIONS.into_iter();
+            known
+                .filter(|f| *f > own.fraction)
+                .map(|fraction| Units { fraction, ..own })
+        });
+        // (What no fraction of an inch says is in decimals of one.)
+        let in_decimals = match own.length {
+            LengthFormat::Architectural | LengthFormat::FractionalInch => Units {
+                length: LengthFormat::Inch,
+                decimals: 0,
+                ..own
+            },
+            _ => own,
+        };
+        let places =
+            (in_decimals.decimals..=MOST_DECIMALS.max(in_decimals.decimals)).map(|decimals| {
+                Units {
+                    decimals,
+                    ..in_decimals
+                }
+            });
+        let says = |u: &Units| {
+            let s = u.length_step();
+            u.is_exact(mm)
+                || (!u.length.is_fractional() && ((mm / s).round() * s - mm).abs() <= near)
+        };
+        let mut all = finer_fractions.into_iter().flatten().chain(places.clone());
+        let fine = all.find(says).or_else(|| places.last()).unwrap_or(own);
+        self.write(&fine, mm)
     }
 
     /// A tolerance on an angle, or a limit of one, likewise.
@@ -1521,10 +1546,16 @@ impl DraftStyle {
 
     /// Whether [`length`](Self::length) shows `mm` without rounding it.
     pub fn is_exact(&self, units: &Units, mm: f64) -> bool {
-        self.units(units).is_exact(mm)
-            && self
-                .round
-                .is_none_or(|step| step <= 0.0 || Units::is_step(mm, step))
+        self.units(units).is_exact(mm) && self.is_on_step(units, mm)
+    }
+
+    /// Whether `mm` is on one of the style's steps, as finely as either its own units or the
+    /// drawing's tell (always, without one).
+    fn is_on_step(&self, units: &Units, mm: f64) -> bool {
+        let to = self.rounded(mm);
+        [*units, self.units(units)]
+            .iter()
+            .all(|u| u.is_same_length(to, mm))
     }
 
     /// Whether [`angle`](Self::angle) shows `degrees` without rounding it.
@@ -1539,8 +1570,26 @@ impl DraftStyle {
     /// zeros padded to the display precision and the leading zero dropped if the style says
     /// so (decimal formats only).
     pub fn length(&self, units: &Units, mm: f64) -> String {
-        let units = &self.units(units);
-        let text = units.format_length(self.rounded(mm));
+        self.write(&self.units(units), self.rounded(mm))
+    }
+
+    /// [`length`](Self::length), with a `~` before one the style's step rounds, so it isn't
+    /// taken for what it is measured as: for what isn't a dimension, whose `~` says too that
+    /// the places it is written to round it.
+    pub fn stepped_length(&self, units: &Units, mm: f64) -> String {
+        format!("{}{}", self.step_mark(units, mm), self.length(units, mm))
+    }
+
+    fn step_mark(&self, units: &Units, mm: f64) -> &'static str {
+        match self.round {
+            Some(_) if !self.is_on_step(units, mm) => "~",
+            _ => "",
+        }
+    }
+
+    /// `mm` in `units`, with this style's zeros.
+    fn write(&self, units: &Units, mm: f64) -> String {
+        let text = units.format_length(mm);
         if units.length.is_fractional() {
             return text;
         }
@@ -1574,16 +1623,17 @@ impl DraftStyle {
         match value {
             SpotValue::Level(mm) => {
                 let size = self.length(units, mm.abs());
+                let mark = self.step_mark(units, mm);
                 if size == self.length(units, 0.0) {
-                    format!("±{size}")
+                    format!("{mark}±{size}")
                 } else {
-                    format!("{}{size}", if mm < 0.0 { '-' } else { '+' })
+                    format!("{mark}{}{size}", if mm < 0.0 { '-' } else { '+' })
                 }
             }
             SpotValue::Coordinates(p) => format!(
                 "X {}\nY {}",
-                self.length(units, p.x),
-                self.length(units, p.y)
+                self.stepped_length(units, p.x),
+                self.stepped_length(units, p.y)
             ),
             SpotValue::Slope(downhill, show) => {
                 let (run, rise) = (downhill.x.abs(), downhill.y.abs());
@@ -2224,6 +2274,29 @@ mod tests {
             "0",
             "as it was, with nothing of its own"
         );
+        // Nor to more than it is, in a drawing in fractions; nor to nothing in fractions.
+        let arch = Units::architectural();
+        let whole = with(StyleOverride {
+            unit: Some(LengthFormat::Millimetre),
+            decimals: Some(0),
+            ..own()
+        });
+        assert_eq!(whole.tolerance(&arch, 25.4 / 16.0), "1.6");
+        assert_eq!(whole.tolerance(&arch, 254.0 + 25.4 / 16.0), "255.6");
+        assert_eq!(whole.tolerance(&arch, 5.0), "5");
+        assert_eq!(halves.tolerance(&mm, 25.4 / 32.0), "1/32\"");
+        assert_eq!(halves.tolerance(&mm, 0.127), "0.005\"");
+        assert_ne!(halves.tolerance(&mm, 0.5), "0\"");
+        // Off a step by what the drawing's units still show, it is rounded, however big it is.
+        assert!(!fives.is_exact(&mm, 12_000.01) && fives.is_exact(&mm, 12_000.0));
+        // What isn't a dimension says so where a step rounds it, and only there.
+        assert_eq!(fives.stepped_length(&mm, 1232.0), "~1230");
+        assert_eq!(fives.stepped_length(&mm, 1230.0), "1230");
+        assert_eq!(two.stepped_length(&mm, 1234.5678), "1234.57");
+        assert_eq!(fives.spot(&mm, SpotValue::Level(2.0)), "~±0");
+        assert_eq!(fives.spot(&mm, SpotValue::Level(-2401.0)), "~-2400");
+        let at = SpotValue::Coordinates(DVec2::new(12.0, 20.0));
+        assert_eq!(fives.spot(&mm, at), "X ~10\nY 20");
         // The second units are the value's, not rounded with it.
         let dual = DraftStyle {
             alt_units: Some(LengthFormat::Inch),

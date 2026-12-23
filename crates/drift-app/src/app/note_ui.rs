@@ -1645,7 +1645,7 @@ impl DriftApp {
                     notes::ordinate_value(&self.drawing.editor.doc, *origin, *point, *axis)
                 {
                     let units = self.drawing.editor.doc.units();
-                    ui.label(drawn.length(&units, v));
+                    ui.label(drawn.stepped_length(&units, v));
                 }
                 theme::section(ui, "Measures");
                 if let Some(x) =

@@ -417,14 +417,20 @@ impl DriftApp {
         let times = format!("{} × ", dims.len());
         let overall = overall_of(doc, s, &ids).and_then(|id| {
             let mut a = s.annotations.get(&id)?.clone();
-            let SheetAnnotation::Dimension { note, .. } = &mut a else {
+            let SheetAnnotation::Dimension { note, look, .. } = &mut a else {
                 return None;
             };
             // Only its own writing: anything else below the overall is left as it is. What
             // it wrote may be out of date by now (the geometry has changed since), so off
             // takes away whatever count of this many is there.
             if on && same && dims.len() > 1 && note.below.is_empty() {
-                note.below = format!("{times}{}", values.first()?);
+                // (Written as the overall itself is.)
+                let (_, first, _) = dims.first()?;
+                let SheetAnnotation::Dimension { measure, .. } = first else {
+                    return None;
+                };
+                let each = sheet_notes::measured(doc, measure)?.value()?;
+                note.below = format!("{times}{}", look.apply(&style).stepped_length(&units, each));
             } else if !on && note.below.starts_with(&times) {
                 note.below.clear();
             } else {

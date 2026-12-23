@@ -1176,3 +1176,73 @@ fn a_sheet_dimension_takes_two_decimals_of_its_own() {
     h.run();
     assert_eq!(label(&h, &p, ids[0]), was);
 }
+
+/// Two dimensions of the line, one in mm to one place of its own, in a drawing in feet and
+/// inches: whichever is picked first, its places are there to change; and a style for
+/// lengths and angles both says that its places are the drawing's until it has some.
+#[test]
+fn decimals_are_offered_where_any_picked_one_has_them() {
+    use drift_core::{LengthFormat, NamedStyle};
+    for first in [true, false] {
+        let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+            p.ed.doc.set_units(drift_core::Units::architectural());
+            let own = StyleOverride {
+                unit: Some(LengthFormat::Millimetre),
+                decimals: Some(1),
+                ..Default::default()
+            };
+            [first, !first]
+                .map(|has| {
+                    let dim = p.dimension();
+                    let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+                    a.set_look(if has { own } else { StyleOverride::default() });
+                    p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+                    dim
+                })
+                .to_vec()
+        }) else {
+            return;
+        };
+        type_on_row(&mut h, "Decimals", "2");
+        for id in &ids {
+            assert_eq!(look(&annotation(&h, &p, *id)).decimals, Some(2), "{first}");
+        }
+    }
+    let Some((mut h, ..)) = picked_on_sheet(|p| {
+        let style = NamedStyle {
+            name: "Sizes".into(),
+            ..Default::default()
+        };
+        p.ed.doc.add_named_style(style).unwrap();
+        vec![p.dimension()]
+    }) else {
+        return;
+    };
+    h.state_mut().pick_sheet_annotations(Default::default());
+    let id = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .named_style_called("Sizes", false);
+    h.state_mut().drawing.open_style = id;
+    h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.run();
+    h.get_by_label("Delete style").scroll_to_me();
+    h.run();
+    h.run();
+    save_png("drift_ui_style_units.png", &mut h);
+    let says = |h: &Harness<'_, DriftApp>| {
+        // (The drawing's own row of that name, for its units, comes first.)
+        let row = h
+            .query_all_by_label("Decimals")
+            .last()
+            .expect("the row")
+            .rect();
+        h.query_all(egui_kittest::kittest::by().role(Role::SpinButton))
+            .find(|n| (n.rect().center().y - row.center().y).abs() < 8.0)
+            .and_then(|n| n.accesskit_node().value())
+    };
+    assert_eq!(says(&h).as_deref(), Some("Drawing's"));
+}

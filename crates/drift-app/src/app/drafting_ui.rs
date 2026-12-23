@@ -1088,7 +1088,7 @@ fn value_rows(
             f(o, &base);
         }))
     };
-    let units = shown.units(&rows.units);
+    let in_decimals = |s: &&DraftStyle| !s.units(&rows.units).length.is_fractional();
     if rows.lengths {
         let own_unit = own(|o, b| o.unit != b.unit);
         let mixed = varies(all, |s| s.unit);
@@ -1114,7 +1114,7 @@ fn value_rows(
         }
     }
     // (A length in fractions of an inch has none.)
-    if rows.angles || !units.length.is_fractional() {
+    if rows.angles || all.iter().any(|s| in_decimals(&s)) {
         let places = |s: &DraftStyle| {
             let u = s.units(&rows.units);
             match (rows.lengths, s.angles) {
@@ -1124,14 +1124,23 @@ fn value_rows(
             }
         };
         let own_places = own(|o, b| o.decimals != b.decimals);
-        let mixed = varies(all, places);
-        let mut n = places(shown);
+        // (A length and an angle have different ones of the drawing's: it says whose they are.)
+        let both = rows.lengths && rows.angles;
+        let mixed = if both {
+            varies(all, |s| s.decimals)
+        } else {
+            varies(all, places)
+        };
+        let drawings = both && shown.decimals.is_none();
+        let mut n = places(all.iter().find(in_decimals).unwrap_or(shown));
         if style_row(ui, "Decimals", own_places, |ui| {
             let mut field = egui::DragValue::new(&mut n)
                 .speed(0.05)
                 .range(0..=MOST_DECIMALS);
             if mixed {
                 field = field.custom_formatter(|_, _| "Mixed".to_owned());
+            } else if drawings {
+                field = field.custom_formatter(|_, _| "Drawing's".to_owned());
             }
             let w = style_menu_width(ui, own_places);
             if crate::theme::drag_sized(ui, w, field).changed() {
@@ -1148,11 +1157,13 @@ fn value_rows(
             None => "Not rounded".to_owned(),
             Some(mm) => {
                 // (To places enough to say what it is.)
-                let units = Units {
-                    decimals: rows.units.decimals.max(3),
+                let mut units = Units {
                     fraction: 64,
                     ..rows.units
                 };
+                while !units.is_exact(mm) && units.decimals < MOST_DECIMALS {
+                    units.decimals += 1;
+                }
                 let mark = match units.length.is_metric() {
                     true => format!(" {}", units.length.symbol()),
                     // (In inches and feet the number has it.)

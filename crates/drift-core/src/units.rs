@@ -446,9 +446,9 @@ impl Units {
         shows_exactly(degrees * 3600.0, step)
     }
 
-    /// Whether `v` is a whole number of `step`s, up to the noise a solve leaves.
-    pub fn is_step(v: f64, step: f64) -> bool {
-        shows_exactly(v, step)
+    /// Whether `shown` is `mm` as far as these units tell, up to the noise a solve leaves.
+    pub(crate) fn is_same_length(&self, shown: f64, mm: f64) -> bool {
+        (shown - mm).abs() <= noise(mm, self.length_step())
     }
 
     /// An area (given in mm²) in the display unit squared.
@@ -580,8 +580,16 @@ fn gcd(a: i64, b: i64) -> i64 {
 /// of 100, at any precision) still shows that it is (#486).
 fn shows_exactly(value: f64, step: f64) -> bool {
     let shown = (value / step).round() * step;
-    let noise = (crate::tolerance::NEAR * value.abs().max(1.0)).min(0.01 * step);
-    (shown - value).abs() <= noise.max(1e-9 * value.abs().max(1.0))
+    (shown - value).abs() <= noise(value, step)
+}
+
+/// How far off a value may be and still be the one shown in steps of `step` (see
+/// [`shows_exactly`]).
+fn noise(value: f64, step: f64) -> f64 {
+    let size = value.abs().max(1.0);
+    (crate::tolerance::NEAR * size)
+        .min(0.01 * step)
+        .max(1e-9 * size)
 }
 
 /// The number of at most six decimals that `v` stands for, when it is only arithmetic noise

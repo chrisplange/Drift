@@ -498,7 +498,7 @@ pub fn hole_callout_text(
         })
         .count();
     let units = doc.units();
-    let d = style.length(&units, 2.0 * r);
+    let d = style.stepped_length(&units, 2.0 * r);
     let count = if same > 1 {
         format!("{same}× ")
     } else {
@@ -533,7 +533,7 @@ pub fn chamfer_text(doc: &Document, line: EntityId, style: &DraftStyle) -> Optio
             })
     };
     let units = doc.units();
-    let len = |v: f64| style.length(&units, v);
+    let len = |v: f64| style.stepped_length(&units, v);
     let legs = match (neighbour(a, pa), neighbour(b, pb)) {
         (Some(ua), Some(ub)) => {
             // Extend both neighbours backwards to their crossing (the cut-off corner).
@@ -1207,7 +1207,7 @@ pub fn layout_annotations(
                 let text = if v.abs() < 1e-12 {
                     "0".to_owned()
                 } else {
-                    style.length(&units, v)
+                    style.stepped_length(&units, v)
                 };
                 let (end, angle) = match axis {
                     OrdinateAxis::X => (DVec2::new(p.x, o.y + at), -std::f32::consts::FRAC_PI_2),

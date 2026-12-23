@@ -47,6 +47,8 @@ mod items;
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;
+mod links;
+pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;
 mod muted_points;
@@ -262,6 +264,14 @@ pub struct Editor {
     /// so an edit analyses again only what it changed.
     analysis_cache: drift_solver::AnalysisCache,
     analyzed: Option<u64>,
+    /// The order linked views follow in, and the names their sources go by, each as of a
+    /// make-up of the drawing.
+    link_order: std::cell::RefCell<Option<(u64, std::rc::Rc<links::LinkOrder>)>>,
+    link_names: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_geom::links::Names>)>>,
+    link_state: links::LinkState,
+    /// What the edit in hand changed that is drawn on guides about to move: not solved yet
+    /// (see [`follow_links`](Self::follow_links)).
+    links_waiting: std::collections::HashSet<EntityId>,
     /// Entities to emphasise because a related constraint is hovered or selected.
     pub highlight: BTreeSet<EntityId>,
     /// Entities the tool's preview stands in for this frame (a wall's pieces the Wall
@@ -502,7 +512,7 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
-        let guides = editor.repair_links();
+        let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
         editor.doc.commit("Load");
@@ -524,15 +534,16 @@ impl Editor {
                  were rebuilt"
             ));
         }
-        let guides_moved = guides.moved + guides.created;
+        let guides_moved = guides.guides;
         if guides_moved > 0 {
             notices.push(format!(
                 "Linked views were brought up to date: {guides_moved} {}",
                 if guides_moved == 1 { "guide" } else { "guides" }
             ));
         }
-        if !guides.broken.is_empty() {
-            let n = guides.broken.len();
+        editor.refresh_link_state();
+        let n = editor.broken_links().len();
+        if n > 0 {
             notices.push(format!(
                 "{n} {} of linked views can't follow their sources and stay where they were",
                 if n == 1 { "guide" } else { "guides" }
@@ -543,26 +554,6 @@ impl Editor {
         }
         editor.sync();
         editor
-    }
-
-    /// On opening a file: every guide put where its source is, after the walls and offsets it
-    /// may follow, and what is drawn on the guides brought along.
-    fn repair_links(&mut self) -> drift_geom::links::Report {
-        let mut all = drift_geom::links::Report::default();
-        // (What was drawn in one view may be the source of the next: as many rounds as there
-        // are views reach the end of any chain of them.)
-        for _ in 0..=self.doc.linked_views().count() {
-            let round = drift_geom::links::regenerate(&mut self.doc);
-            all.moved += round.moved;
-            all.created += round.created;
-            all.broken = round.broken;
-            if !round.changed {
-                break;
-            }
-            self.solve_commit();
-            self.repair_offsets();
-        }
-        all
     }
 
     /// The document revision [`analysis`](Self::analysis) is of.
@@ -577,6 +568,9 @@ impl Editor {
             let lowering = self.lowering();
             drift_solver::analyze_cached(&self.doc, lowering.as_deref(), &mut self.analysis_cache);
             self.analyzed = Some(self.doc.revision());
+        }
+        if !self.doc.in_transaction() {
+            self.refresh_link_state();
         }
         if self.evaluated != Some(self.doc.revision()) {
             self.evaluation = params::evaluate(&self.doc);

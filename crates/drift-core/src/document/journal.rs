@@ -412,6 +412,17 @@ impl Document {
     /// turned end for end. Nor does anything on a layer the transaction locked or unlocked,
     /// or in one that restored a saved state of the drawing.
     pub fn held_moved_in_transaction(&self) -> Option<EntityId> {
+        self.moved_in_transaction(true)
+    }
+
+    /// [`held_moved_in_transaction`](Self::held_moved_in_transaction) but for the links'
+    /// guides, whatever layer they are on: once they have followed their sources, whether
+    /// anything on a locked layer was taken along.
+    pub fn locked_moved_in_transaction(&self) -> Option<EntityId> {
+        self.moved_in_transaction(false)
+    }
+
+    fn moved_in_transaction(&self, guides_too: bool) -> Option<EntityId> {
         let journal = self.journal.as_ref()?;
         if self.restored || (!self.has_constants() && !self.layers.values().any(|l| l.locked)) {
             return None;
@@ -424,7 +435,11 @@ impl Document {
                     None => true,
                 }
         };
-        let constants = self.constants();
+        let mut constants = self.constants();
+        let mut guides = BTreeSet::new();
+        if !guides_too {
+            guides = std::mem::take(&mut constants);
+        }
         let touched = |id: EntityId| journal.contains_key(&Key::Entity(id));
         let now = |id: EntityId| self.entities.get(&id).copied();
         let before = |id: EntityId| {
@@ -459,7 +474,8 @@ impl Document {
                 && (a.iter().zip(b).all(near) || a.iter().zip(b.iter().rev()).all(near))
         };
         let mut moved = self.entities.iter().filter(|(id, e)| {
-            (locked(e.layer) || constants.contains(*id))
+            !guides.contains(*id)
+                && (locked(e.layer) || constants.contains(*id))
                 && (touched(**id) || e.kind.points().any(touched))
                 && before(**id).is_some_and(|was| {
                     (was.layer == e.layer || constants.contains(*id))
@@ -471,6 +487,47 @@ impl Document {
         std::iter::once(first)
             .chain(moved.map(|(id, _)| *id))
             .find(|id| constants.contains(id) || !generated.contains(id))
+    }
+
+    /// What the open transaction may have given a solve something to do with: the entities it
+    /// touched, and those of the relations and dimensions it touched, as they were and as they
+    /// are. None where that is anything at all: a layer changed (what is locked is held), or a
+    /// saved state of the drawing was restored.
+    pub fn solve_reach_in_transaction(&self) -> Option<std::collections::HashSet<EntityId>> {
+        let mut out = std::collections::HashSet::new();
+        let Some(journal) = &self.journal else {
+            return Some(out);
+        };
+        if self.restored {
+            return None;
+        }
+        for (key, before) in journal.iter() {
+            match key {
+                Key::Entity(id) => {
+                    out.insert(*id);
+                }
+                Key::Layer(_) => return None,
+                Key::Constraint(id) | Key::Driven(id) => {
+                    if let Some(Record::Constraint(c)) = before {
+                        out.extend(c.entities());
+                    }
+                    out.extend(
+                        self.constraints
+                            .get(id)
+                            .into_iter()
+                            .flat_map(|c| c.entities()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether the open transaction restored a saved state of the drawing (a whole-sketch
+    /// option).
+    pub fn restored_in_transaction(&self) -> bool {
+        self.restored
     }
 
     /// The entities the open transaction touched (sorted).

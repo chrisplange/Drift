@@ -61,7 +61,11 @@ impl Editor {
         });
         match result {
             Ok(()) => {
-                self.commit(label);
+                // (What is drawn on a linked view's guides may be solved only now.)
+                if !self.commit(label) && self.doc.has_links() {
+                    self.out.notice = None;
+                    return Err(EditError::Conflict);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -376,6 +380,7 @@ impl Editor {
         }
         copy.apply_parameters().ok()?;
         let report = copy.solve_commit();
+        copy.follow_links();
         report.converged.then(|| curves(&copy.doc))
     }
 }

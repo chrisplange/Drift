@@ -275,7 +275,7 @@ guides" stays theirs.
 The records are in `drift_core::links`, the resolvers and the generator in `drift_geom::links`,
 the file tables in `drift_io::links` (format 54, reader 54; `docs/file-format.md`). Nothing in
 the app makes a view yet, and **no edit makes guides follow yet**: that is slice 3. Until then
-only opening a drawing brings them up to date.
+only opening a drawing brings them up to date. (Slice 3: §5.8.)
 
 Where it differs from the sections above, which are the plan it was built from (the owner agreed
 to the view's frame, the first layer and the hedges on 2026-12-23):
@@ -312,8 +312,40 @@ to the view's frame, the first layer and the hedges on 2026-12-23):
   kind of link would be a breaking change to the file whether or not links had a `kind`, and a
   source's depth is `LinkedView::local(p).y`, worked out from the source whenever it is wanted.
 
-For slice 3: an edit that moves a view's end moves its guides, which the check at commit undoes.
-It needs the way past the check that §5.1 asks for.
+### 5.8 Slice 3 as built
+
+In `drift-edit/src/editor/links.rs`, called from `Editor::commit`. Two rules replace §5.2's
+rounds:
+
+- **What is drawn on guides (a *target*) is solved after its guides have moved, never before.**
+  Solved first, against guides still where they were, an edit that a target can follow was
+  refused: a variable that sizes a plan and its elevation both. So a commit solves the plan, and
+  the edited targets whose guides stay; then the guides move and the targets on them are solved.
+- **In an order worked out from what follows what, each once.** The drawing is cut into parts at
+  what no solve moves (guides, locked and generated geometry: `drift_solver::parts_cut_at`). A
+  view follows the parts its sources are in; a part follows the views whose guides it is on. That
+  order bounds chains with no cap on rounds, and what has no place in it is a tie.
+
+What follows from them:
+
+- **Targets on one guide are apart.** One that can't follow doesn't stop its neighbours, and
+  isn't touched by their drags.
+- **A target that can't follow** is put back to the bit and stays there through later edits, undo
+  and saving, until an edit reaches it or its guides move again. Nothing about it is saved: its
+  unmet relations are found by the drawing's analysis, as any conflict is.
+- **A size a target can't take, its guides staying, is refused** as anywhere else.
+- **Ties are judged by view, not by link** (§5.3 has them by link): nothing drawn on a view's
+  guides may be joined or related to anything the view follows. That also refuses projecting a
+  part of an elevation into itself. A relation to plan geometry that *no* link follows is allowed:
+  nothing marks it as plan. Geometry on a locked layer ties nothing.
+- **A tie already in a file** leaves its view's guides where they are, broken (*its view follows
+  what is drawn on its own guides*); no later edit is refused for it.
+- **The check for guides moved by hand stays before the guides follow;** a second one after it
+  looks at locked geometry alone.
+- **A slider and a drag** show the plan moving; what is drawn on guides follows on release.
+
+Left out: §6.1's rows for blocks and groups exploded, and a mark that moves (nothing to do: the
+view has its own places), have no test of their own.
 
 ## 6. When a link can't follow
 
@@ -420,7 +452,7 @@ under `crates/drift-edit/src/editor/` or `crates/drift-core/` also runs the heav
 | 0 | **Proof and prototype, not merged.** Done 2026-12-09 and 2026-12-10 | the demo headless; no-link perf unchanged; decision 1 recoverable | — |
 | 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, and removes the ~9 ms stage-1 solve for guides nothing is drawn against (the rest with slice 3) | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
 | 2 | **Built 2026-12-23 (§5.7).** Records and file: `Link`, `LinkedView`, every source kind's lasting name (§4), generator, repair on load, undo; breaking bump; the §10 hedges if decision 16 says so | round trip, hostile files, fixture; a view range change is its own undo step; nothing view-related in DXF output | gated |
-| 3 | Staged commit, the roots cycle walk, the tie rule, failures. Leaves the stage for automatic guides in `commit` | every row of §6.1 has a test; the property test in CI, heavy in release | solver |
+| 3 | **Built 2026-12-23 (§5.8).** Staged commit, the roots cycle walk, the tie rule, failures. Leaves the stage for automatic guides in `commit` | every row of §6.1 has a test; the property test in CI, heavy in release | solver |
 | 4 | Project tool from two points and from a mark, guides on the canvas, entry points, broken state, with sketch, curve, edge and offset sources; no view range, no automatic guides | §2 steps 1, 2, 4 (sketch sources only) and 5, from smoke tests; a mark's view gets no automatic guides yet | auto |
 | 5 | Openings, wall corners and faces as sources | the demo, from a smoke test | auto |
 | 6 | View range and automatic guides: sight, matching, range handles, Inspector section, mark deletion | §2 steps 3 and 6 and every row of §6.2 have a test; no cost with no views | auto if slice 3 left the hook; solver if it touches `editor/solve.rs` |
@@ -449,7 +481,7 @@ Status: **Decided** (by the owner, with date), **Prototype** (built that way, to
 (a whole door) are rows of decision 7 below; its "decision 1" and "decision 11" match 1 and 11.
 Slices 4-6 fix those comments.
 
-1. **A source edit its target can't follow.** *Prototype.* The plan edit stands, its guides
+1. **A source edit its target can't follow.** *Decided 2026-12-23.* The plan edit stands, its guides
    move, the target keeps its last shape, its unmet relations go red, and a notice says so.
    Proven in the proof. The alternative is to refuse and name the relation in the way.
 2. **Heights.** *Open.* Recommended: from an elevation with the same command, and by shared
@@ -492,7 +524,7 @@ Slices 4-6 fix those comments.
     with its first hand pick, Automatic guides off, to be turned on in the Inspector. Should it
     start on? Recommended: keep off. Hand picking stays as it was, and there is no extra undo
     step.
-11. **The tie rule.** *Prototype.* Refuse a tie when it is made (§5.3), rather than leave a
+11. **The tie rule.** *Decided 2026-12-23.* Refuse a tie when it is made (§5.3), rather than leave a
     refused target's guide where it was. Settles the proof's "refused target drags the plan".
 12. **Removing a wanted automatic guide.** *Open.* Refused today. Allow it with a per-view list
     of hidden guides (Revit's "hide in view")? Recommended: yes, with the list in the view

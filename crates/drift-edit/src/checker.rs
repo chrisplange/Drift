@@ -393,9 +393,18 @@ impl Editor {
             return false;
         }
         self.cut_ties();
+        let tied = self.makes_a_tie();
         self.follow_offsets();
         // (After the offsets: a reference may measure one.)
         self.refresh_driven();
+        let was_broken = self.broken_links().clone();
+        let followed = self.follow_links();
+        if tied || followed.refused || self.doc.locked_moved_in_transaction().is_some() {
+            on_walls.truncate(before);
+            self.doc.rollback();
+            self.sync();
+            return false;
+        }
         self.follow_fills();
         let tx = self.doc.commit("Fix sketch");
         if merge {
@@ -404,6 +413,7 @@ impl Editor {
             self.history.push(tx);
         }
         self.sync();
+        self.tell_links(&was_broken, followed.held);
         true
     }
 }

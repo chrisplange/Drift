@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -130,8 +130,14 @@ fn output_json(id: u64, out: &ToolOutput) -> Value {
 
 // ----- Drift's side ------------------------------------------------------------------------
 
+/// The next connection's number ([`Job::client`]).
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(0);
+
 /// A tool call from an assistant, waiting for Drift to run it.
 pub struct Job {
+    /// The connection it came over: a number no other has while Drift runs, so that Drift
+    /// can tell assistants apart.
+    pub client: u64,
     pub tool: String,
     pub args: Value,
     /// The folder the assistant's server keeps files in, if it was given one.
@@ -325,6 +331,7 @@ fn serve(
         s.push(clone);
     }
     clients.fetch_add(1, Ordering::Relaxed);
+    let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -345,6 +352,7 @@ fn serve(
         let id = req["id"].as_u64().unwrap_or(0);
         let (reply, answer) = mpsc::channel();
         let job = Job {
+            client,
             tool: req["tool"].as_str().unwrap_or_default().to_owned(),
             args: req.get("args").cloned().unwrap_or(json!({})),
             root: req["root"].as_str().map(PathBuf::from),
@@ -380,6 +388,20 @@ pub struct LinkInfo {
     pub active: u64,
 }
 
+/// What a window's link file says (`None` if it can't be read, or isn't one).
+fn read_info(file: PathBuf) -> Option<LinkInfo> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+    (v["protocol"] == PROTOCOL).then_some(())?;
+    Some(LinkInfo {
+        port: u16::try_from(v["port"].as_u64()?).ok()?,
+        token: v["token"].as_str()?.to_owned(),
+        pid: u32::try_from(v["pid"].as_u64()?).ok()?,
+        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        active: v["active"].as_u64().unwrap_or(0),
+        file,
+    })
+}
+
 /// The Drift windows offering a link, most recently used first.
 pub fn find(dir: &Path) -> Vec<LinkInfo> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -389,18 +411,7 @@ pub fn find(dir: &Path) -> Vec<LinkInfo> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .filter_map(|file| {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-            (v["protocol"] == PROTOCOL).then_some(())?;
-            Some(LinkInfo {
-                port: u16::try_from(v["port"].as_u64()?).ok()?,
-                token: v["token"].as_str()?.to_owned(),
-                pid: u32::try_from(v["pid"].as_u64()?).ok()?,
-                title: v["title"].as_str().unwrap_or_default().to_owned(),
-                active: v["active"].as_u64().unwrap_or(0),
-                file,
-            })
-        })
+        .filter_map(read_info)
         .collect();
     found.sort_by_key(|i| std::cmp::Reverse(i.active));
     found
@@ -471,6 +482,17 @@ impl LinkClient {
             info,
             next_id: 1,
         })
+    }
+
+    /// The name of the drawing in front in the window now: the user may have switched since
+    /// the connection was made. Asks nothing of Drift (its link file says).
+    pub fn front(&mut self) -> &str {
+        if let Some(now) = read_info(self.info.file.clone())
+            && now.token == self.info.token
+        {
+            self.info = now;
+        }
+        &self.info.title
     }
 
     /// Run a tool in Drift. An error means the link is broken (Drift closed it, or quit).

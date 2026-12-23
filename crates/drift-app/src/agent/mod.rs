@@ -76,19 +76,20 @@ pub struct LiveDoc<'a> {
     pub editor: &'a mut Editor,
     pub path: Option<PathBuf>,
     pub meta: drift_io::Metadata,
-    /// It has changes that aren't saved (the assistant mustn't replace it then).
-    pub dirty: bool,
     /// The app's own context, whose fonts lay out annotations as on screen.
     pub ctx: eframe::egui::Context,
     /// The rules Drift starts new drawings with.
     pub new_rules: drift_core::DrawingRules,
 }
 
-/// What Drift must do after a live call: the tools replaced or saved its drawing.
+/// What Drift must do after a live call: the tools made or opened another drawing, or saved
+/// this one.
 #[derive(Clone, Debug)]
 pub enum LiveChange {
-    /// A new or opened drawing is now in the editor.
-    Replaced {
+    /// A new or opened drawing, for a tab of its own. The drawing lent for the call is as it
+    /// was, unsaved changes and all.
+    Opened {
+        doc: Box<drift_core::Document>,
         path: Option<PathBuf>,
         meta: drift_io::Metadata,
     },
@@ -101,14 +102,16 @@ pub enum LiveChange {
     },
 }
 
+#[derive(Default)]
 struct Live {
-    dirty: bool,
-    change: Option<LiveChange>,
+    /// The user's drawing, once the call has made or opened another ([`Session::replace`]).
+    lent: Option<Editor>,
+    saved: Option<LiveChange>,
 }
 
 /// Run tool `name` on the drawing open in Drift, as one undo step in its own history.
 /// Files are kept inside `root` when it is given. Returns the result and anything Drift
-/// must do about its file (a new, opened or saved drawing).
+/// must do about it (a new or opened drawing to show, or this one saved).
 pub fn call_live(
     doc: LiveDoc<'_>,
     name: &str,
@@ -122,10 +125,7 @@ pub fn call_live(
         root: None,
         patterns: PatternLibrary::default(),
         ctx: Some(doc.ctx),
-        live: Some(Live {
-            dirty: doc.dirty,
-            change: None,
-        }),
+        live: Some(Live::default()),
         new_rules: doc.new_rules,
         to_write: None,
     };
@@ -133,8 +133,20 @@ pub fn call_live(
         s = s.with_root(root);
     }
     let out = s.call(name, args);
+    let live = s.live.unwrap_or_default();
+    let change = match live.lent {
+        Some(lent) => {
+            let made = std::mem::replace(&mut s.editor, lent);
+            (!out.is_error).then_some(LiveChange::Opened {
+                doc: Box::new(made.doc),
+                path: s.path,
+                meta: s.meta,
+            })
+        }
+        None => live.saved,
+    };
     *doc.editor = s.editor;
-    (out, s.live.and_then(|l| l.change))
+    (out, change)
 }
 
 impl Default for Session {
@@ -165,16 +177,18 @@ impl Session {
         self
     }
 
-    /// Put a new or opened drawing in place of the current one.
+    /// Work on a new or opened drawing from here on. The server's own drawing goes; the
+    /// user's, in Drift, is kept to be handed back ([`call_live`]).
     fn replace(&mut self, doc: drift_core::Document) {
         let mut editor = Editor::new(doc);
-        if self.live.is_some() {
+        if let Some(live) = &mut self.live {
             // Drift's own preferences carry over to its next drawing.
             editor.prefs = self.editor.prefs.clone();
+            live.lent = Some(std::mem::replace(&mut self.editor, editor));
         } else {
             editor.prefs.pick_any_area = true;
+            self.editor = editor;
         }
-        self.editor = editor;
     }
 
     /// Nothing has been done here yet: an empty drawing that came from no file.

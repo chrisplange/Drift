@@ -225,7 +225,7 @@ fn unsealed() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "new_drawing",
-            description: "Start a new, empty drawing (the current one is discarded unless saved).",
+            description: "Start a new, empty drawing. In Drift (over its AI link) it opens in a tab of its own and the user's drawing stays as it is; otherwise the current drawing is discarded unless saved.",
             schema: object(
                 json!({
                     "units": { "type": "string", "enum": ["mm", "cm", "m", "in", "ft", "ft-in", "in-frac"], "description": "Display units (coordinates stay mm)" },
@@ -246,7 +246,7 @@ fn unsealed() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "open_drawing",
-            description: "Open a .drift file. Returns the same summary as drawing_info.",
+            description: "Open a .drift file. Returns the same summary as drawing_info. In Drift (over its AI link) it opens in a tab of its own and the user's drawing stays as it is; a file that is open already comes to the front, with any unsaved changes, instead of being read again.",
             schema: object(json!({ "path": { "type": "string" } }), &["path"]),
             read_only: false,
         },

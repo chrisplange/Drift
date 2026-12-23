@@ -325,13 +325,14 @@ fn the_assistant_keeps_drifts_tool_preferences_on_a_new_drawing() {
         editor: &mut ed,
         path: None,
         meta: Default::default(),
-        dirty: false,
         ctx: eframe::egui::Context::default(),
         new_rules: Default::default(),
     };
+    // (The new drawing is handed over for a tab of its own, which takes its preferences from
+    // the drawing in front: this one, given back as it was.)
     let (out, change) = call_live(live, "new_drawing", &json!({}), None);
     assert!(
-        matches!(change, Some(LiveChange::Replaced { .. })),
+        matches!(change, Some(LiveChange::Opened { .. })),
         "{}",
         out.json
     );

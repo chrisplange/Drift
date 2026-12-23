@@ -49,21 +49,13 @@ fn an_assistant_draws_in_the_open_window_through_the_link() {
                 None,
             )
             .expect("call");
-        // An unsaved drawing is never replaced from outside.
-        let new = c.call("new_drawing", &json!({}), None).expect("call");
         let picture = c
             .call("render", &json!({ "width": 300 }), None)
             .expect("call");
-        (made, new, picture, c)
+        (made, picture, c)
     });
-    let (made, new, picture, mut client) = serve_until_done(&mut h, assistant);
+    let (made, picture, mut client) = serve_until_done(&mut h, assistant);
     assert!(!made.is_error, "{}", made.json);
-    assert!(new.is_error, "{}", new.json);
-    assert!(
-        new.json["error"].as_str().unwrap().contains("unsaved"),
-        "{}",
-        new.json
-    );
     assert!(picture.image.is_some_and(|png| png.starts_with(b"\x89PNG")));
     {
         let app = h.state_mut();
@@ -117,7 +109,7 @@ fn an_assistant_saves_and_opens_through_the_window() {
             root,
         );
         let saved = c.call("save_drawing", &json!({ "path": "disc.drift" }), root);
-        // Saved, so the window may start a new drawing, and open the saved one again.
+        // A new drawing, in a tab of its own, and back to the saved one, still open.
         let new = c.call("new_drawing", &json!({}), root);
         let opened = c.call("open_drawing", &json!({ "path": "disc.drift" }), root);
         let outside = c.call(
@@ -138,6 +130,7 @@ fn an_assistant_saves_and_opens_through_the_window() {
     let app = h.state_mut();
     assert_eq!(app.drawing.file.name, "disc.drift");
     assert!(!app.is_dirty(), "the opened drawing is clean");
+    assert_eq!(app.drawing_count(), 2, "disc.drift isn't open twice");
     assert_eq!(
         app.drawing
             .editor
@@ -270,5 +263,306 @@ fn preferences_show_the_server_and_copy_its_config() {
     std::fs::remove_file(&server).unwrap();
     h.run();
     assert!(h.query_by_label("Copy Claude Desktop config").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The link and the tabs (#766): it follows the drawing in front, and says so when that changes.
+
+/// The window with its link on, and an assistant connected.
+fn linked(name: &str) -> Option<(Harness<'static, DriftApp>, LinkClient, std::path::PathBuf)> {
+    let mut h = harness()?;
+    let dir = link_dir(name);
+    h.state_mut().link.dir = Some(dir.clone());
+    h.state_mut().ai_link = true;
+    h.run();
+    let client = connect(&mut h, &dir);
+    Some((h, client, dir))
+}
+
+fn connect(h: &mut Harness<'static, DriftApp>, dir: &std::path::Path) -> LinkClient {
+    let d = dir.to_owned();
+    serve_until_done(
+        h,
+        std::thread::spawn(move || LinkClient::connect(&d).expect("connect")),
+    )
+}
+
+/// One call, made while the window runs its frames.
+fn call(
+    h: &mut Harness<'static, DriftApp>,
+    client: &mut LinkClient,
+    tool: &'static str,
+    args: serde_json::Value,
+) -> crate::agent::ToolOutput {
+    std::thread::scope(|s| {
+        let calling = s.spawn(|| client.call(tool, &args, None).expect("call"));
+        for _ in 0..2000 {
+            if calling.is_finished() {
+                break;
+            }
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        calling.join().expect("the assistant's call")
+    })
+}
+
+fn circle() -> serde_json::Value {
+    json!({ "items": [{ "type": "circle", "center": [0, 0], "radius": 500 }] })
+}
+
+/// How many circles each open drawing has, in the order of the tabs.
+fn circles(h: &Harness<'static, DriftApp>) -> Vec<usize> {
+    let app = h.state();
+    (0..app.drawing_count())
+        .map(|i| {
+            let doc = &app.tab(i).unwrap().editor.doc;
+            doc.iter()
+                .filter(|(_, e)| matches!(e.kind, drift_core::EntityKind::Circle { .. }))
+                .count()
+        })
+        .collect()
+}
+
+/// The user's File → New.
+fn user_new(h: &mut Harness<'static, DriftApp>) {
+    h.state_mut().request(crate::Pending::New);
+    h.run_steps(2);
+}
+
+/// The call was refused because the user switched to the drawing called `name`.
+fn assert_told(out: &crate::agent::ToolOutput, name: &str) {
+    let error = out.json["error"].as_str().unwrap_or_default();
+    assert!(
+        out.is_error && error.contains(&format!("the user switched to {name}")),
+        "{}",
+        out.json
+    );
+}
+
+fn assert_ran(out: &crate::agent::ToolOutput, name: &str) {
+    assert!(!out.is_error, "{}", out.json);
+    assert_eq!(out.json["drawing"], name, "{}", out.json);
+}
+
+#[test]
+fn a_call_after_the_user_switches_drawings_is_refused_once() {
+    let Some((mut h, mut c, dir)) = linked("switch") else {
+        return;
+    };
+    h.state_mut().drawing.file.name = "A.drift".into();
+    // The first call of a connection is no switch, nor is there one between these.
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, "A.drift");
+    assert_ran(&call(&mut h, &mut c, "analyze", json!({})), "A.drift");
+    user_new(&mut h);
+    h.state_mut().drawing.file.name = "B.drift".into();
+    let steps = |h: &Harness<'static, DriftApp>| -> Vec<u64> {
+        let app = h.state();
+        (0..app.drawing_count())
+            .map(|i| app.tab(i).unwrap().editor.history.recorded())
+            .collect()
+    };
+    let before = steps(&h);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_told(&out, "B.drift");
+    assert_eq!(circles(&h), [1, 0], "neither drawing was changed");
+    assert_eq!(steps(&h), before);
+    // Told, it calls again and is on that drawing from then on.
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, "B.drift");
+    assert_eq!(circles(&h), [1, 1]);
+    // Ctrl+Tab back: reading is refused too, as what it read would feed the next edit.
+    h.key_press_modifiers(EguiModifiers::CTRL, Key::Tab);
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "drawing_info", json!({}));
+    assert_told(&out, "A.drift");
+    let out = call(&mut h, &mut c, "drawing_info", json!({}));
+    assert_ran(&out, "A.drift");
+    // A call that fails on its drawing names it as well.
+    let out = call(&mut h, &mut c, "delete", json!({ "ids": ["e999"] }));
+    assert!(out.is_error);
+    assert_eq!(out.json["drawing"], "A.drift");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Drawings are told apart by which they are, not by name: two can have the same one, and a
+/// Save As changes it.
+#[test]
+fn the_link_tells_drawings_apart_whatever_they_are_called() {
+    let Some((mut h, mut c, dir)) = linked("names") else {
+        return;
+    };
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, crate::UNTITLED);
+    user_new(&mut h);
+    assert_eq!(h.state().drawing.file.name, crate::UNTITLED);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_told(&out, crate::UNTITLED);
+    assert_eq!(circles(&h), [1, 0]);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, crate::UNTITLED);
+    assert_eq!(circles(&h), [1, 1]);
+    // The assistant's own save under a new name, then the user's.
+    let path = dir.join("disc.drift");
+    let out = call(&mut h, &mut c, "save_drawing", json!({ "path": path }));
+    assert_ran(&out, "disc.drift");
+    assert_ran(&call(&mut h, &mut c, "analyze", json!({})), "disc.drift");
+    h.state_mut().save();
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "renamed.drift".into(),
+        path: Some(dir.join("renamed.drift")),
+    });
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "analyze", json!({}));
+    assert_ran(&out, "renamed.drift");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_call_after_its_drawing_was_closed_is_refused() {
+    let Some((mut h, mut c, dir)) = linked("closed") else {
+        return;
+    };
+    h.state_mut().drawing.file.name = "First.drift".into();
+    assert_ran(
+        &call(&mut h, &mut c, "add_geometry", circle()),
+        "First.drift",
+    );
+    user_new(&mut h);
+    h.state_mut().drawing.file.name = "Second.drift".into();
+    assert_told(&call(&mut h, &mut c, "analyze", json!({})), "Second.drift");
+    let id = h.state().drawing.id;
+    h.state_mut().close_drawing(id);
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_told(&out, "First.drift");
+    assert_eq!(circles(&h), [1]);
+    // The last drawing closed leaves a new one: another drawing, too.
+    let id = h.state().drawing.id;
+    h.state_mut().close_drawing(id);
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_told(&out, crate::UNTITLED);
+    assert_eq!(circles(&h), [0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drawing the assistant starts or opens gets a tab of its own: the user's stays, with what
+/// isn't saved in it, and the assistant isn't told of a switch it made itself.
+#[test]
+fn an_assistants_new_drawing_gets_a_tab_and_leaves_the_users() {
+    let Some((mut h, mut c, dir)) = linked("own") else {
+        return;
+    };
+    let path = dir.join("disc.drift");
+    let doc = drift_core::demo::mounting_plate();
+    std::fs::write(&path, drift_io::save(&doc, &Default::default())).unwrap();
+    h.state_mut().drawing.file.name = "Mine.drift".into();
+    call(&mut h, &mut c, "add_geometry", circle());
+    let mine = {
+        let app = h.state();
+        assert!(app.is_dirty());
+        let d = &app.drawing;
+        (
+            d.id,
+            d.editor.doc.revision(),
+            d.editor.history.recorded(),
+            d.editor.selection.clone(),
+        )
+    };
+    let out = call(&mut h, &mut c, "new_drawing", json!({ "units": "m" }));
+    assert_ran(&out, crate::UNTITLED);
+    let users = |h: &Harness<'static, DriftApp>| {
+        let d = h.state().tab(0).unwrap();
+        assert!(d.is_dirty(), "its changes are still unsaved");
+        (
+            d.id,
+            d.editor.doc.revision(),
+            d.editor.history.recorded(),
+            d.editor.selection.clone(),
+        )
+    };
+    assert_eq!(h.state().drawing_count(), 2);
+    assert_eq!(h.state().front, 1);
+    assert!(!h.state().is_dirty());
+    assert_eq!(users(&h), mine);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, crate::UNTITLED);
+    assert_eq!(circles(&h), [1, 1]);
+    // Opening a file: the same, from a drawing with unsaved changes.
+    let out = call(&mut h, &mut c, "open_drawing", json!({ "path": path }));
+    assert_ran(&out, "disc.drift");
+    assert_eq!(h.state().drawing_count(), 3);
+    assert_eq!(users(&h), mine);
+    let out = call(&mut h, &mut c, "add_geometry", circle());
+    assert_ran(&out, "disc.drift");
+    let drawn = circles(&h)[2];
+    // One that is open already comes to the front as it is, unsaved changes and all.
+    call(&mut h, &mut c, "new_drawing", json!({}));
+    let out = call(&mut h, &mut c, "open_drawing", json!({ "path": path }));
+    assert_ran(&out, "disc.drift");
+    assert_eq!(out.json["entities"]["circle"], drawn, "{}", out.json);
+    assert!(out.json["opened"].is_string() && out.json["notes"].is_array());
+    assert_eq!(h.state().front, 2);
+    assert!(h.state().is_dirty());
+    assert_ran(&call(&mut h, &mut c, "analyze", json!({})), "disc.drift");
+    // One that can't be opened changes nothing.
+    let count = h.state().drawing_count();
+    let gone = json!({ "path": dir.join("gone.drift") });
+    let out = call(&mut h, &mut c, "open_drawing", gone);
+    assert!(out.is_error);
+    assert_eq!(out.json["drawing"], "disc.drift");
+    assert_eq!(h.state().drawing_count(), count);
+    assert_eq!(users(&h), mine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While Drift asks about the drawing in front, no other takes its place under the question.
+#[test]
+fn an_assistant_opens_nothing_under_a_question() {
+    let Some((mut h, mut c, dir)) = linked("question") else {
+        return;
+    };
+    call(&mut h, &mut c, "add_geometry", circle());
+    let id = h.state().drawing.id;
+    h.state_mut().request(crate::Pending::Close(id));
+    h.run_steps(2);
+    let out = call(&mut h, &mut c, "new_drawing", json!({}));
+    assert!(out.is_error, "{}", out.json);
+    assert_eq!(h.state().drawing.id, id);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert_ran(
+        &call(&mut h, &mut c, "new_drawing", json!({})),
+        crate::UNTITLED,
+    );
+    assert_eq!(circles(&h), [1, 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each connection keeps to its own drawing: telling one assistant of a switch doesn't tell
+/// another. Where the window is now can be asked without a call.
+#[test]
+fn each_assistant_is_told_of_a_switch() {
+    let Some((mut h, mut a, dir)) = linked("two") else {
+        return;
+    };
+    let mut b = connect(&mut h, &dir);
+    h.state_mut().drawing.file.name = "One.drift".into();
+    call(&mut h, &mut a, "add_geometry", circle());
+    call(&mut h, &mut b, "analyze", json!({}));
+    assert_eq!(a.front(), "One.drift");
+    user_new(&mut h);
+    h.state_mut().drawing.file.name = "Two.drift".into();
+    h.run_steps(2);
+    assert_eq!(a.front(), "Two.drift", "though it connected before");
+    assert_told(&call(&mut h, &mut a, "analyze", json!({})), "Two.drift");
+    assert_ran(&call(&mut h, &mut a, "analyze", json!({})), "Two.drift");
+    assert_told(&call(&mut h, &mut b, "analyze", json!({})), "Two.drift");
+    // One that connects now starts here.
+    let mut c = connect(&mut h, &dir);
+    assert_ran(&call(&mut h, &mut c, "analyze", json!({})), "Two.drift");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -55,28 +55,7 @@ fn extension(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// In Drift, a drawing with unsaved changes is never replaced: that's the user's call.
-fn may_replace(s: &Session) -> Result<(), String> {
-    match &s.live {
-        Some(live) if live.dirty => Err(
-            "the drawing open in Drift has unsaved changes: ask the user to save it (or to \
-             start the new drawing themselves) first"
-                .into(),
-        ),
-        _ => Ok(()),
-    }
-}
-
-/// Tell Drift its drawing was replaced (when working on it live).
-fn replaced(s: &mut Session) {
-    let (path, meta) = (s.path.clone(), s.meta.clone());
-    if let Some(live) = &mut s.live {
-        live.change = Some(super::LiveChange::Replaced { path, meta });
-    }
-}
-
 pub(super) fn new_drawing(s: &mut Session, a: &Value) -> Res {
-    may_replace(s)?;
     let mut doc = Document::new();
     doc.set_rules(s.new_rules);
     if let Some(u) = args::opt_str(a, "units")? {
@@ -112,12 +91,10 @@ pub(super) fn new_drawing(s: &mut Session, a: &Value) -> Res {
     s.replace(doc);
     s.path = None;
     s.meta = drift_io::Metadata::default();
-    replaced(s);
     Ok(json!({ "created": true, "sketch": s.status() }))
 }
 
 pub(super) fn open(s: &mut Session, a: &Value) -> Res {
-    may_replace(s)?;
     let path = resolve(s, args::str_(a, "path")?, true)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
     let (mut doc, meta, mut notes) = drift_io::load_with_notes(&text).map_err(|e| e.to_string())?;
@@ -131,7 +108,6 @@ pub(super) fn open(s: &mut Session, a: &Value) -> Res {
     notes.extend(s.editor.out.info.clone());
     s.meta = meta;
     s.path = Some(path.clone());
-    replaced(s);
     let mut v = super::inspect::info(s)?;
     if !notes.is_empty() {
         v["notes"] = json!(notes);
@@ -183,7 +159,7 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
     s.path = Some(path.clone());
     let meta = s.meta.clone();
     if let Some(live) = &mut s.live {
-        live.change = Some(super::LiveChange::Saved {
+        live.saved = Some(super::LiveChange::Saved {
             path: path.clone(),
             meta,
             revision: s.editor.doc.revision(),

@@ -112,6 +112,8 @@ makes a view for every way that has none.
 A grid line is a center line, so you can snap to it and dimension from it. To name lines you
 already have, pick them and click **Make grid line** in the Inspector.
 
+On a sheet, a view cropped inside the grid keeps its bubbles: they move in to the crop's edge.
+
 **Annotate → Grid system…** draws a whole grid at once. Type the spaces between the lines each
 way, with a repeated one as `3 @ 6000`.
 

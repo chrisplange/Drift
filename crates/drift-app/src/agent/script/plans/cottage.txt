@@ -19,10 +19,10 @@ window w4 1500 mm in bed1.north centred
 window w5 600 mm in bath.north centred
 window w6 1500 mm in bed2.north centred
 label living "LIVING"
-text "KITCHEN" at 8.45 m,3.1 m align centre
-text "BED 1" at 2.8 m,6.7 m align centre
-text "BATH" at 4.2 m,6.95 m align centre
-text "BED 2" at 6.3 m,6.7 m align centre
+label kitchen "KITCHEN"
+label bed1 "BED 1"
+label bath "BATH"
+label bed2 "BED 2"
 
 # Furnished from the library: `against` turns each piece to face the room.
 place bed_1 "Bed 160 x 200 cm" against bed1.west centred

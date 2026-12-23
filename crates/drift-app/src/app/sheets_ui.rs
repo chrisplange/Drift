@@ -2946,16 +2946,7 @@ impl DriftApp {
             );
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
-        self.paint_sheet_tool_hint(&painter, rect);
         self.paint_paper_draw(&painter, rect, ui.visuals().dark_mode);
-        if let Some(aim) = self.drawing.view.sheet_chain_aim {
-            let text = if aim.remove {
-                crate::app::dim_chain::REMOVE_HINT
-            } else {
-                crate::app::dim_chain::ADD_HINT
-            };
-            Self::paint_sheet_hint(&painter, rect, text);
-        }
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
         self.paint_sheet_toast(ui, &painter, rect);

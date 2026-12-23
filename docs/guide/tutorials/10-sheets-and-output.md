@@ -465,7 +465,9 @@ Center marks, callouts, ordinates and section and elevation marks are drawn in t
 
 While a sheet is shown, **Line** (L), **Rectangle** (R), **Circle** (C) and **Arc** (A), by
 their keys, the sheet's rail, the **Draw** menu or the command palette, draw on the paper itself, in paper millimetres. A message at the foot of the sheet says so for as long as the tool is in
-hand: *Drawing on sheet*, beside an amber dot. What they make belongs to the sheet and is tied to nothing in
+hand: *Drawing on sheet*, beside an amber dot. The status bar says what the next click does, as
+it does on a sheet for **Note**, **Dimension**, **Measure**, a chain taking clicks and a detail
+view being drawn. What they make belongs to the sheet and is tied to nothing in
 the model, so it stays where you put it whatever the views do: a matchline, a border round
 a group of views, a triangle round a revision.
 

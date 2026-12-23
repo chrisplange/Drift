@@ -439,6 +439,29 @@ impl DriftApp {
         true
     }
 
+    /// What to do next with a detail view being drawn, if one is.
+    pub(crate) fn detail_step_hint(&self) -> Option<&'static str> {
+        let draft = self.drawing.view.detail_draft.as_ref()?;
+        let shape = self.drawing.view.detail_shape;
+        Some(match (&draft.stage, shape) {
+            (Stage::Start, DetailShape::Circle) => {
+                "Detail view: click the middle of the detail inside a view, or drag its circle \
+                 out (Alt: no snapping) · Shift+V: rectangle · Esc cancels"
+            }
+            (Stage::Start, DetailShape::Rectangle) => {
+                "Detail view: click a corner of the detail inside a view, or drag its rectangle \
+                 out · Shift+V: circle · Esc cancels"
+            }
+            (Stage::Size { .. }, DetailShape::Circle) => {
+                "Click how far out the detail reaches · Esc cancels"
+            }
+            (Stage::Size { .. }, DetailShape::Rectangle) => {
+                "Click the opposite corner · Esc cancels"
+            }
+            (Stage::Place { .. }, _) => "Click where the detail goes · Esc cancels",
+        })
+    }
+
     /// Over the sheet: the detail being called out, or the picked or hovered callouts.
     pub(crate) fn paint_details(
         &self,
@@ -501,7 +524,7 @@ impl DriftApp {
         };
         let paper = hover.map(|p| map.to_world(p));
         let shape = self.drawing.view.detail_shape;
-        let hint = match &draft.stage {
+        match &draft.stage {
             Stage::Start => {
                 if let Some(at) = paper
                     && let Some(i) = Self::view_under(views, at)
@@ -511,16 +534,6 @@ impl DriftApp {
                     let start = self.detail_snap(&views[i], at, zoom, free);
                     painter.circle_stroke(map.to_screen(views[i].to_paper(start)), 4.0, stroke);
                 }
-                match shape {
-                    DetailShape::Circle => {
-                        "Detail view: click the middle of the detail inside a view, or drag its \
-                         circle out (Alt: no snapping) · Shift+V: rectangle · Esc cancels"
-                    }
-                    DetailShape::Rectangle => {
-                        "Detail view: click a corner of the detail inside a view, or drag its \
-                         rectangle out · Shift+V: circle · Esc cancels"
-                    }
-                }
             }
             Stage::Size { parent, start } => {
                 if let Some(view) = Self::draft_parent(views, *parent)
@@ -528,10 +541,6 @@ impl DriftApp {
                 {
                     let a = Area::drawn(shape, view.to_paper(*start), p);
                     outline(shape, a.center, a.half, clear);
-                }
-                match shape {
-                    DetailShape::Circle => "Click how far out the detail reaches · Esc cancels",
-                    DetailShape::Rectangle => "Click the opposite corner · Esc cancels",
                 }
             }
             Stage::Place { parent, area } => {
@@ -556,10 +565,8 @@ impl DriftApp {
                         );
                     }
                 }
-                "Click where the detail goes · Esc cancels"
             }
-        };
-        Self::paint_sheet_hint(painter, rect, hint);
+        }
     }
 
     /// A detail's letter, shape and parent, in the Inspector. Returns true if it was typed in.

@@ -27,7 +27,7 @@ const EQ: &str = "EQ";
 /// How near (screen points, along the chain) a click is to a chain's point to take it out.
 const POINT_REACH: f64 = 12.0;
 
-/// What is said while a chain takes clicks: in the status line and across the sheet.
+/// What is said while a chain takes clicks: as it starts, and in the status bar after.
 pub(crate) const ADD_HINT: &str =
     "Click a point in the view to add it to the chain · Esc or right-click to stop";
 pub(crate) const REMOVE_HINT: &str =

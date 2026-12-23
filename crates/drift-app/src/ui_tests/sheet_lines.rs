@@ -1062,3 +1062,44 @@ fn several_lines_picked_show_what_they_share_and_mixed_where_they_differ() {
     assert_eq!(h.state().picked_sheet_annotations().len(), 2);
     assert_eq!(colour(&h).as_deref(), Some("Mixed"));
 }
+
+/// Note, Dimension and Measure in hand on a sheet say their step in the status bar, in
+/// place of the line about dragging views; nothing in hand, that line is back.
+#[test]
+fn the_status_bar_gives_the_step_of_the_sheets_note_dimension_and_measure_tools() {
+    let Some((mut h, _)) = on_sheet() else { return };
+    let resting = "Drag a view to move it";
+    assert!(h.query_by_label_contains(resting).is_some());
+    assert_eq!(h.state().sheet_step_hint(), None);
+    for (key, tool, step) in [
+        (
+            Key::N,
+            ToolKind::Note,
+            "Sheet note: click the paper, or geometry inside a view first for a leader",
+        ),
+        (
+            Key::D,
+            ToolKind::Dimension,
+            "Sheet dimension: click a line, circle or arc inside a view, or two points",
+        ),
+    ] {
+        h.key_press(key);
+        h.run();
+        h.run();
+        assert_eq!(h.state().tool.kind(), tool);
+        assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+        assert!(h.query_by_label_contains(step).is_some(), "{step}");
+        assert!(h.query_by_label_contains(resting).is_none(), "{tool:?}");
+        h.key_press(Key::Escape);
+        h.run();
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Select);
+        assert!(h.query_by_label_contains(step).is_none(), "{step}");
+        assert!(h.query_by_label_contains(resting).is_some());
+    }
+    h.state_mut().set_tool(ToolKind::Measure);
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("Measure · ").is_some());
+    assert!(h.query_by_label_contains(resting).is_none());
+}

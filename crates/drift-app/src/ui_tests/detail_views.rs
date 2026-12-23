@@ -284,3 +284,51 @@ fn a_round_details_diameter_is_typed_in_the_inspector() {
     assert_eq!(history.undo_depth(), before + 1);
     assert_eq!(history.undo_label(), Some("Resize view"));
 }
+
+/// Each step of a detail view being drawn is what the status bar says, in place of the
+/// line about dragging views.
+#[test]
+fn the_status_bar_gives_each_step_of_a_detail_view() {
+    let Some((mut h, _)) = on_sheet() else { return };
+    let resting = "Drag a view to move it";
+    assert!(h.query_by_label_contains(resting).is_some());
+    h.get_by_label("Detail view").click();
+    h.run();
+    h.run();
+    let says = |h: &Harness<'_, DriftApp>, step: &str| {
+        assert!(h.query_by_label_contains(step).is_some(), "{step}");
+        assert!(h.query_by_label_contains(resting).is_none(), "{step}");
+    };
+    says(
+        &h,
+        "Detail view: click the middle of the detail inside a view",
+    );
+    click(&mut h, V(250.4, 150.3));
+    h.run();
+    says(&h, "Click how far out the detail reaches · Esc cancels");
+    click(&mut h, V(260.0, 150.0));
+    h.run();
+    says(&h, "Click where the detail goes · Esc cancels");
+    click(&mut h, V(330.0, 60.0));
+    h.run();
+    assert_eq!(details(&h).len(), 1);
+    assert_eq!(h.state().sheet_step_hint(), None);
+    assert!(h.query_by_label_contains(resting).is_some());
+    // A rectangle's steps are its own.
+    h.state_mut()
+        .set_detail_shape(drift_core::DetailShape::Rectangle);
+    h.get_by_label("Detail view").click();
+    h.run();
+    h.run();
+    says(
+        &h,
+        "Detail view: click a corner of the detail inside a view",
+    );
+    click(&mut h, V(250.4, 150.3));
+    h.run();
+    says(&h, "Click the opposite corner · Esc cancels");
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains(resting).is_some());
+}

@@ -1062,40 +1062,57 @@ impl DriftApp {
         }
     }
 
-    /// What the tool in hand does on the sheet, at the top of the canvas.
-    pub(crate) fn paint_sheet_tool_hint(&self, painter: &egui::Painter, rect: egui::Rect) {
+    /// What to do next on the sheet shown, for the status bar: the step of whatever is in
+    /// hand there (a detail being drawn, a chain taking clicks, a paper drawing tool, or
+    /// Note, Dimension or Measure), the first of them that is. `None` with nothing in hand,
+    /// and off a sheet.
+    pub(crate) fn sheet_step_hint(&self) -> Option<String> {
+        if !self.drawing.view.sheet_preview {
+            return None;
+        }
+        if let Some(step) = self.detail_step_hint() {
+            return Some(step.to_owned());
+        }
+        if let Some(aim) = self.drawing.view.sheet_chain_aim {
+            let step = if aim.remove {
+                crate::app::dim_chain::REMOVE_HINT
+            } else {
+                crate::app::dim_chain::ADD_HINT
+            };
+            return Some(step.to_owned());
+        }
+        if let Some(step) = self.paper_draw_hint() {
+            return Some(step.to_owned());
+        }
+        self.sheet_tool_hint()
+    }
+
+    /// What Note, Dimension or Measure in hand does on a sheet.
+    fn sheet_tool_hint(&self) -> Option<String> {
         if !self.sheet_tool() {
-            return;
+            return None;
         }
         let busy = self.tool.is_busy();
-        let hint;
         let text = match self.tool.kind() {
-            ToolKind::Measure => {
-                hint = format!("Measure · {} · Esc for Select", self.tool.hint());
-                &hint
-            }
+            ToolKind::Measure => format!("Measure · {} · Esc for Select", self.tool.hint()),
             ToolKind::Dimension if busy => {
-                "Click where the dimension goes, or another point or line · Esc cancels"
+                "Click where the dimension goes, or another point or line · Esc cancels".to_owned()
             }
             // A chain or baseline row going on.
-            ToolKind::Dimension if self.tool.holds_viewport() => {
-                hint = self.tool.hint();
-                &hint
-            }
+            ToolKind::Dimension if self.tool.holds_viewport() => self.tool.hint(),
             ToolKind::Dimension => {
                 "Sheet dimension: click a line, circle or arc inside a view, or two points · \
                  Esc for Select"
+                    .to_owned()
             }
-            _ if busy => {
-                "Click where the text goes · Shift+click more geometry for more leaders · \
-                 Esc cancels"
-            }
-            _ => {
-                "Sheet note: click the paper, or geometry inside a view first for a leader \
-                 (Alt+click: to that spot) · Esc for Select"
-            }
+            _ if busy => "Click where the text goes · Shift+click more geometry for more \
+                          leaders · Esc cancels"
+                .to_owned(),
+            _ => "Sheet note: click the paper, or geometry inside a view first for a leader \
+                  (Alt+click: to that spot) · Esc for Select"
+                .to_owned(),
         };
-        Self::paint_sheet_hint(painter, rect, text);
+        Some(text)
     }
 
     /// The message at the foot of the sheet, as at the foot of the model: the status while
@@ -1169,28 +1186,6 @@ impl DriftApp {
         #[cfg(test)]
         ui.ctx()
             .data_mut(|d| d.insert_temp(crate::overlay::toast_text_id(), text.to_owned()));
-    }
-
-    /// What to do next, at the top of the sheet.
-    pub(crate) fn paint_sheet_hint(painter: &egui::Painter, rect: egui::Rect, text: &str) {
-        let dark = painter.ctx().theme() == egui::Theme::Dark;
-        let n = theme::neutrals(dark);
-        let galley = painter.layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(theme::size::BODY),
-            n.text,
-        );
-        // (Under the paper's own label at the canvas's top left.)
-        let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 44.0);
-        let back = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(12.0, 6.0));
-        painter.rect_filled(back, theme::radius::MENU, n.raised);
-        painter.rect_stroke(
-            back,
-            theme::radius::MENU,
-            egui::Stroke::new(1.0, theme::accent(dark)),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(at, galley, n.text);
     }
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the

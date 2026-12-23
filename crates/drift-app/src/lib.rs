@@ -162,8 +162,6 @@ const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
 /// Preferences → Editing → Show where a move, rotate or scale began ("1" or "0").
 const KEY_SHOW_BEGAN: &str = "drift.show_began";
-/// Preferences → Editing → Moves follow a line passed over ("1" or "0") (#774).
-const KEY_FOLLOW_LINES: &str = "drift.follow_lines";
 /// Preferences → Input → Shift+right-click sets the coordinate base ("1" or "0").
 const KEY_SHIFT_CLICK_BASE: &str = "drift.shift_click_base";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
@@ -418,6 +416,9 @@ struct Drawing {
     align_edge: Option<drift_core::FillId>,
     /// The previewed page, as of a document revision.
     preview_cache: Option<(u64, drift_core::SheetId, drift_draft::page::Drawing)>,
+    /// The page of the sheet traced under the one shown (see `ViewState::trace`), in its
+    /// tint.
+    trace_cache: Option<app::sheet_trace::TracedPage>,
     /// The relation symbols as last laid out on the canvas.
     glyph_cache: std::cell::RefCell<annotations::GlyphCache>,
     /// While a block is edited in place, the drawing as if editing had finished, that the
@@ -512,6 +513,11 @@ struct CanvasView {
     screen_rect: egui::Rect,
     /// The sheet shown in the Sheets tab and the preview.
     active_sheet: Option<drift_core::SheetId>,
+    /// The sheet traced under the one shown: its page ghosted on the paper, and its views'
+    /// frames to line views up with. Of this session only: never saved, never printed.
+    trace: Option<drift_core::SheetId>,
+    /// How strongly the traced sheet shows (0–1).
+    trace_strength: f32,
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
     /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
@@ -642,6 +648,8 @@ impl Default for CanvasView {
             fitted: None,
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
+            trace: None,
+            trace_strength: app::sheet_trace::STRENGTH,
             sheet_preview: false,
             left_sheet: None,
             preview: Default::default(),
@@ -758,10 +766,6 @@ pub struct DriftApp {
     g_base_point: bool,
     /// Preferences → Editing → Show where a move, rotate or scale began: a faint outline.
     show_began: bool,
-    /// Preferences → Editing → Moves follow a line passed over: a line rested on during a
-    /// move sets its X and Y. Off by default (#774): X and Y stay the coordinate base's, or
-    /// global.
-    follow_lines: bool,
     /// Preferences → Input → Shift+right-click sets the coordinate base.
     shift_click_base: bool,
     /// Preferences → Editing → Arrow keys nudge by: a set distance or the grid step (#693).
@@ -1046,7 +1050,6 @@ impl DriftApp {
             animate_solves: true,
             g_base_point: false,
             show_began: false,
-            follow_lines: false,
             shift_click_base: true,
             nudge: Default::default(),
             nudge_text: String::new(),
@@ -1725,9 +1728,6 @@ impl DriftApp {
         if let Some(on) = storage.get_string(KEY_SHOW_BEGAN) {
             self.show_began = on == "1";
         }
-        if let Some(on) = storage.get_string(KEY_FOLLOW_LINES) {
-            self.follow_lines = on == "1";
-        }
         if let Some(on) = storage.get_string(KEY_SHIFT_CLICK_BASE) {
             self.shift_click_base = on != "0";
         }
@@ -1748,10 +1748,6 @@ impl DriftApp {
         storage.set_string(
             KEY_SHOW_BEGAN,
             if self.show_began { "1" } else { "0" }.into(),
-        );
-        storage.set_string(
-            KEY_FOLLOW_LINES,
-            if self.follow_lines { "1" } else { "0" }.into(),
         );
         storage.set_string(
             KEY_SHIFT_CLICK_BASE,

@@ -14,6 +14,12 @@ const WALL: LineSource = LineSource {
     b: DVec2::new(140.0, 130.0),
     entity: None,
 };
+/// Another, up 4 for 3 across.
+const OTHER: LineSource = LineSource {
+    a: DVec2::new(0.0, 50.0),
+    b: DVec2::new(30.0, 90.0),
+    entity: None,
+};
 const ALONG: DVec2 = DVec2::new(0.8, 0.6);
 const ACROSS: DVec2 = DVec2::new(-0.6, 0.8);
 
@@ -51,6 +57,12 @@ fn moving() -> (Editor, [EntityId; 2], SelectTool) {
     (ed, pts, tool)
 }
 
+/// The same key twice: past the first direction, to the line's.
+fn twice(tool: &mut SelectTool, key: ToolKey, ed: &mut Editor) {
+    assert!(tool.key(key, None, ed));
+    assert!(tool.key(key, None, ed));
+}
+
 fn place(tool: &mut SelectTool, ed: &mut Editor, typed: [Option<f64>; 2]) {
     tool.set_typed(typed);
     let p = pointer(tool, ed, v(7.0, 1.0), Some(WALL));
@@ -65,8 +77,12 @@ fn near(ed: &Editor, pts: [EntityId; 2], by: DVec2) {
 }
 
 #[test]
-fn x_goes_along_a_line_rested_on_and_takes_a_typed_distance() {
+fn x_again_goes_along_a_line_rested_on_and_takes_a_typed_distance() {
     let (mut ed, pts, mut tool) = moving();
+    assert!(tool.key(ToolKey::X, None, &mut ed));
+    near(&ed, pts, v(7.0, 0.0));
+    let offered = "X locked · X again: along the line";
+    assert!(tool.hint().contains(offered), "{}", tool.hint());
     assert!(tool.key(ToolKey::X, None, &mut ed));
     assert!(
         tool.hint().contains("X locked along the line"),
@@ -84,35 +100,35 @@ fn x_goes_along_a_line_rested_on_and_takes_a_typed_distance() {
 }
 
 #[test]
-fn y_goes_square_to_it() {
+fn y_again_goes_square_to_it() {
     let (mut ed, pts, mut tool) = moving();
-    assert!(tool.key(ToolKey::Y, None, &mut ed));
+    twice(&mut tool, ToolKey::Y, &mut ed);
     place(&mut tool, &mut ed, [Some(-5.0), None]);
     near(&ed, pts, v(3.0, -4.0));
 }
 
 #[test]
-fn the_same_key_goes_to_global_then_off() {
+fn the_same_key_goes_global_then_along_the_line_then_off() {
     let (mut ed, pts, mut tool) = moving();
     tool.key(ToolKey::X, None, &mut ed);
-    tool.key(ToolKey::X, None, &mut ed);
     assert_eq!(tool.axis_dirs(), local_axes::GLOBAL);
-    assert!(tool.hint().contains("X locked, global"), "{}", tool.hint());
+    assert_eq!(tool.local_axes(), None);
     near(&ed, pts, v(7.0, 0.0));
+    tool.key(ToolKey::X, None, &mut ed);
+    near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
     tool.key(ToolKey::X, None, &mut ed);
     assert_eq!(tool.axis_lock(), None);
     near(&ed, pts, v(7.0, 1.0));
-    assert_eq!(tool.local_axes(), Some(v(12.0, 1.0)), "offered again");
 }
 
 #[test]
-fn the_axes_go_with_what_moves() {
+fn the_axes_show_once_locked_to_the_line_and_go_with_what_moves() {
     let (mut ed, _, mut tool) = moving();
-    assert_eq!(tool.local_axes(), Some(v(12.0, 1.0)));
+    assert_eq!(tool.local_axes(), None, "rested on, it steers nothing");
+    assert!(tool.hint().contains("X / Y: lock"), "{}", tool.hint());
+    twice(&mut tool, ToolKey::X, &mut ed);
+    // Which way is positive matters most when a distance is typed.
     hover(&mut tool, &mut ed, v(9.0, 4.0), Some(WALL));
-    assert_eq!(tool.local_axes(), Some(v(14.0, 4.0)));
-    // Locked too: which way is positive matters most when a distance is typed.
-    tool.key(ToolKey::X, None, &mut ed);
     let on = v(5.0, 0.0) + ALONG * v(9.0, 4.0).dot(ALONG);
     assert!(tool.local_axes().is_some_and(|at| at.distance(on) < 1e-9));
     // An ordinary lock shows none.
@@ -124,7 +140,7 @@ fn the_axes_go_with_what_moves() {
 }
 
 #[test]
-fn a_level_line_shows_its_axes_too() {
+fn a_level_line_adds_no_second_press() {
     let level = LineSource {
         a: v(60.0, 40.0),
         b: v(30.0, 40.0),
@@ -132,10 +148,9 @@ fn a_level_line_shows_its_axes_too() {
     };
     let (mut ed, pts, mut tool) = moving();
     hover(&mut tool, &mut ed, v(7.0, 1.0), Some(level));
-    assert!(tool.local_axes().is_some());
-    assert_eq!(tool.axis_dirs(), local_axes::GLOBAL);
     tool.key(ToolKey::X, None, &mut ed);
     near(&ed, pts, v(7.0, 0.0));
+    assert!(!tool.hint().contains("again"), "{}", tool.hint());
     tool.key(ToolKey::X, None, &mut ed);
     assert_eq!(tool.axis_lock(), None, "global already: off at once");
 }
@@ -160,37 +175,44 @@ fn where_a_move_a_turn_and_a_scale_began_is_known() {
 }
 
 #[test]
-fn typed_without_a_lock_goes_along_and_across() {
+fn typed_without_a_lock_ignores_a_line_passed_over() {
     let (mut ed, pts, mut tool) = moving();
+    assert_eq!(tool.fields(), ["dX", "dY"]);
+    place(&mut tool, &mut ed, [Some(10.0), Some(5.0)]);
+    near(&ed, pts, v(10.0, 5.0));
+    // Nor does one take over from a coordinate base.
+    let (mut ed, pts) = drawn();
+    let mut tool = SelectTool::default();
+    tool.set_base_axes(local_axes::along_line(&WALL));
+    let p = pointer(&tool, &ed, v(0.0, 0.0), None);
+    tool.key(ToolKey::G, Some(&p), &mut ed);
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(OTHER));
     assert_eq!(tool.fields(), ["Along", "Across"]);
     place(&mut tool, &mut ed, [Some(10.0), Some(5.0)]);
     near(&ed, pts, ALONG * 10.0 + ACROSS * 5.0);
 }
 
 #[test]
-fn a_lock_keeps_its_line_and_typing_keeps_its_axes() {
-    let other = LineSource {
-        a: v(0.0, 50.0),
-        b: v(30.0, 90.0),
-        entity: None,
-    };
+fn a_lock_keeps_its_line_until_let_go() {
     let (mut ed, pts, mut tool) = moving();
+    twice(&mut tool, ToolKey::X, &mut ed);
+    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(OTHER));
+    near(&ed, pts, ALONG * v(8.0, 2.0).dot(ALONG));
     tool.set_typed([Some(10.0), None]);
-    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(other));
+    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(OTHER));
     near(&ed, pts, ALONG * 10.0);
     tool.set_typed([None; 2]);
     tool.key(ToolKey::X, None, &mut ed);
-    hover(&mut tool, &mut ed, v(8.0, 2.0), Some(other));
-    near(&ed, pts, ALONG * v(8.0, 2.0).dot(ALONG));
-    // Asked for, the other line's.
-    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_lock(), None);
+    // Asked for afresh, the other line's.
+    twice(&mut tool, ToolKey::X, &mut ed);
     assert!(tool.axis_dirs()[0].distance(v(0.6, 0.8)) < 1e-12);
 }
 
 #[test]
 fn along_a_line_the_base_stops_level_with_a_source() {
     let (mut ed, pts, mut tool) = moving();
-    tool.key(ToolKey::X, None, &mut ed);
+    twice(&mut tool, ToolKey::X, &mut ed);
     let mut p = Pointer::new(v(16.2, 12.0), 0.5);
     p.lines[0] = Some(WALL);
     p.sources[0] = Some(v(60.0, 12.0));
@@ -210,6 +232,8 @@ fn a_mouse_drag_follows_the_line_too() {
     let p = pointer(&tool, &ed, to, Some(WALL));
     tool.handle(Input::Drag(p), &mut ed);
     tool.key(ToolKey::X, Some(&p), &mut ed);
+    near(&ed, pts, v(7.0, 0.0));
+    tool.key(ToolKey::X, Some(&p), &mut ed);
     tool.set_typed([Some(25.0), None]);
     let p = pointer(&tool, &ed, to, Some(WALL));
     tool.handle(Input::DragEnd(p, Modifiers::default()), &mut ed);
@@ -217,32 +241,36 @@ fn a_mouse_drag_follows_the_line_too() {
 }
 
 #[test]
-fn a_coordinate_base_is_followed_until_a_line_is_rested_on() {
+fn a_coordinate_base_comes_first_then_a_line_rested_on() {
     let (mut ed, pts) = drawn();
     let mut tool = SelectTool::default();
     tool.set_base_axes(local_axes::along_line(&WALL));
     let p = pointer(&tool, &ed, v(0.0, 0.0), None);
     tool.key(ToolKey::G, Some(&p), &mut ed);
     assert_eq!(tool.fields(), ["Along", "Across"]);
-    assert_eq!(tool.local_axes(), None, "the base's stay on it");
     // As it was when the move began, whatever becomes of it meanwhile.
     tool.set_base_axes(None);
     hover(&mut tool, &mut ed, v(7.0, 1.0), None);
     tool.key(ToolKey::X, None, &mut ed);
     near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
-    tool.key(ToolKey::X, None, &mut ed);
-    near(&ed, pts, v(7.0, 0.0));
+    assert_eq!(tool.local_axes(), None, "the base's stay on it");
+    // With no line rested on, or the base's own, the next press lets go.
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(WALL));
+    assert!(!tool.hint().contains("again"), "{}", tool.hint());
     tool.key(ToolKey::X, None, &mut ed);
     assert_eq!(tool.axis_lock(), None);
-    // Another line rested on wins.
-    let other = LineSource {
-        a: v(0.0, 50.0),
-        b: v(30.0, 90.0),
-        entity: None,
-    };
-    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(other));
+    // Another line rested on doesn't take over: it is the second press.
+    hover(&mut tool, &mut ed, v(7.0, 1.0), Some(OTHER));
+    assert!(tool.axis_dirs()[0].distance(ALONG) < 1e-12);
+    tool.key(ToolKey::X, None, &mut ed);
+    near(&ed, pts, ALONG * v(7.0, 1.0).dot(ALONG));
+    let offered = "X locked along the base · X again: along the line";
+    assert!(tool.hint().contains(offered), "{}", tool.hint());
+    tool.key(ToolKey::X, None, &mut ed);
     assert!(tool.axis_dirs()[0].distance(v(0.6, 0.8)) < 1e-12);
     assert!(tool.local_axes().is_some(), "that line's ride along");
+    tool.key(ToolKey::X, None, &mut ed);
+    assert_eq!(tool.axis_lock(), None);
 }
 
 #[test]

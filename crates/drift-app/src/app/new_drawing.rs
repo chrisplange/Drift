@@ -284,11 +284,13 @@ impl crate::DriftApp {
     /// default with it (see [`NewDrawing::logo_stepped`]).
     pub(crate) fn step_history(&mut self, undo: bool) {
         let before = self.drawing.editor.doc.logo().to_owned();
+        let sheets = self.sheets_followed();
         if undo {
             self.drawing.editor.undo();
         } else {
             self.drawing.editor.redo();
         }
+        self.follow_stepped_sheets(sheets);
         let after = self.drawing.editor.doc.logo();
         if after != before {
             let after = after.to_owned();

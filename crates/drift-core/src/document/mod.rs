@@ -85,6 +85,8 @@ pub struct Document {
     annotations: Shared<BTreeMap<AnnotationId, Annotation>>,
     /// Prefixes, suffixes and tolerances of dimensions.
     dim_notes: Shared<BTreeMap<ConstraintId, DimNote>>,
+    /// What a block made of an entity shows it by (#820): only those that have one.
+    shown_when: Shared<BTreeMap<EntityId, crate::ShownWhen>>,
     /// Dimensions and annotations not shown everywhere (the rest are).
     shown: Shared<BTreeMap<crate::AnnotationRef, crate::Shown>>,
     /// Dimensions and annotations drawn in some views only (the rest are in every view).
@@ -332,6 +334,7 @@ impl PartialEq for Document {
             && self.fills == other.fills
             && self.annotations == other.annotations
             && self.dim_notes == other.dim_notes
+            && self.shown_when == other.shown_when
             && self.shown == other.shown
             && self.only_in == other.only_in
             && self.styles == other.styles
@@ -373,6 +376,7 @@ impl Default for Document {
             fills: BTreeMap::new().into(),
             annotations: BTreeMap::new().into(),
             dim_notes: BTreeMap::new().into(),
+            shown_when: BTreeMap::new().into(),
             shown: BTreeMap::new().into(),
             only_in: BTreeMap::new().into(),
             styles: BTreeMap::new().into(),

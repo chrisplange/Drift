@@ -327,7 +327,7 @@ impl Editor {
         for (id, _) in copies {
             if let Some(item) = self
                 .doc
-                .instance_items(id)
+                .instance_shown(id)
                 .into_iter()
                 .find(|i| on(&i.shape))
             {

@@ -279,7 +279,7 @@ impl Editor {
             .filter_map(|id| self.doc.shape(*id))
             .collect();
         for &i in instances {
-            shapes.extend(self.doc.instance_items(i).into_iter().map(|b| b.shape));
+            shapes.extend(self.doc.instance_shown(i).into_iter().map(|b| b.shape));
         }
         for (id, _, _) in &riders.texts {
             if let Some(o) = self.text_outline(*id) {

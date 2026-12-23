@@ -42,7 +42,8 @@ pub mod walls;
 
 pub use affine::Affine2;
 pub use blocks::{
-    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ValueLimits, ValueSet,
+    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
+    ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};

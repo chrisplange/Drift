@@ -169,10 +169,14 @@ pub const EXTENSION: &str = "drift";
 /// walls and openings solve only with each other (#313): a wall's end has no `against` (a
 /// sketch curve it stopped on), and no point or driving relation is a wall's and the sketch's
 /// both. An older build reads such a file as it is, so `reader` stays 50; what it ties again
-/// is cut when the drawing is next opened (drift-edit's `sandbox`); 52 = a sheet's
-/// `annotations` can be linework drawn on the paper (`"type": "line"`: a polyline, a circle or
-/// an arc in paper mm, with a weight, a line type, a colour and a head at each end). Breaking:
-/// `reader` is 52 too (see [`READER_VERSION`]).
+/// is cut when the drawing is next opened (drift-edit's `sandbox`); 52 = yes/no values that
+/// show or hide part of a parametric block (#820): a variable's `kind` can be `yes_no`,
+/// `shown_when` says which curves a yes/no variable shows in a block made of them (a block's
+/// sketch has it; a block's fill has its own `shown_when`), and a block's curve or fill that
+/// a set of values hides is `hidden`; and a sheet's `annotations` can be linework drawn on
+/// the paper (`"type": "line"`: a polyline, a circle or an arc in paper mm, with a weight, a
+/// line type, a colour and a head at each end). Breaking: `reader` is 52 too (see
+/// [`READER_VERSION`]).
 pub const FORMAT_VERSION: u32 = 52;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -195,9 +199,13 @@ pub const FORMAT_VERSION: u32 = 52;
 /// older build's edits is breaking, so a 47 reader refuses the file; 49 = dimensions on block
 /// copies (#485): a 48 reader refuses a dimension on an id that is no entity; 50 = dimensions
 /// on a block copy's box points and insertion point (#485): a 49 reader refuses a
-/// `block_points` record with a `spot` it doesn't know, or with no `curve`; 52 = linework on
-/// a sheet (`"type": "line"` among a sheet's `annotations`): a 51 reader refuses a kind of
-/// sheet annotation it doesn't know.
+/// `block_points` record with a `spot` it doesn't know, or with no `curve`; 52 = yes/no
+/// values that show or hide part of a block (#820), and linework on a sheet. A 51 reader
+/// would draw, pick and export every `hidden` curve, read a `yes_no` variable as a length,
+/// and write a block's sketch again without its `shown_when` when the block is edited: the
+/// block would then show everything in every copy, with nothing to tell. An addition that
+/// can't survive an older build's edits is breaking, so a 51 reader refuses the file. It
+/// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`).
 pub const READER_VERSION: u32 = 52;
 const FORMAT_TAG: &str = "drift";
 
@@ -754,10 +762,11 @@ struct OptionRecord {
 /// The sections a whole-sketch option shares with the drawing when they are the same.
 const SHAREABLE: [&str; 5] = ["patterns", "logo", "fonts", "blocks", "underlays"];
 
-const KINDS: [(Kind, &str); 3] = [
+const KINDS: [(Kind, &str); 4] = [
     (Kind::Length, "length"),
     (Kind::Angle, "angle"),
     (Kind::Number, "number"),
+    (Kind::YesNo, "yes_no"),
 ];
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -1111,6 +1120,9 @@ struct FileRecord {
     /// Where curves stack on their layer, for those not at its top (v40).
     #[serde(default)]
     stack: Vec<StackRecord>,
+    /// The curves a yes/no variable shows or hides in a block made of them (v52).
+    #[serde(default)]
+    shown_when: Vec<ShownWhenRecord>,
     #[serde(default)]
     blocks: Vec<blocks::BlockRecord>,
     #[serde(default)]
@@ -1152,6 +1164,39 @@ struct GroupRecord {
 struct StackRecord {
     id: String,
     order: i32,
+}
+
+/// A curve that a block made of it shows only while a yes/no variable says yes (or, with
+/// `not`, while it says no).
+#[derive(Debug, Serialize, Deserialize)]
+struct ShownWhenRecord {
+    id: String,
+    #[serde(flatten)]
+    when: ShownWhen,
+}
+
+/// When a block's curve or fill is shown: `variable` says yes, or (`not`) says no (v52).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ShownWhen {
+    variable: String,
+    #[serde(default, skip_serializing_if = "preds::is_false")]
+    not: bool,
+}
+
+impl ShownWhen {
+    pub(crate) fn of(s: drift_core::ShownWhen) -> Self {
+        ShownWhen {
+            variable: s.variable.to_string(),
+            not: !s.is,
+        }
+    }
+
+    pub(crate) fn parse(&self) -> Result<drift_core::ShownWhen, LoadError> {
+        Ok(drift_core::ShownWhen {
+            variable: VariableId(parse_prefixed(&self.variable, 'v')?),
+            is: !self.not,
+        })
+    }
 }
 
 /// The curves of one figure: one shape as it was drawn (#439).
@@ -1453,6 +1498,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stack: Vec<StackRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    shown_when: Vec<ShownWhenRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     blocks: Vec<blocks::BlockRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     instances: Vec<blocks::InstanceRecord>,
@@ -1674,6 +1721,13 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .map(|(id, order)| StackRecord {
                 id: id.to_string(),
                 order,
+            })
+            .collect(),
+        shown_when: doc
+            .shown_whens()
+            .map(|(id, shown)| ShownWhenRecord {
+                id: id.to_string(),
+                when: ShownWhen::of(shown),
             })
             .collect(),
         blocks: doc
@@ -1910,6 +1964,27 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             .map_err(LoadError::Document)?;
     }
     read_variables(&mut doc, file.variables)?;
+    // (A condition on a curve or by a variable that is gone is passed over: rule 3.)
+    for s in file.shown_when {
+        let (id, when) = (parse_id(&s.id)?, s.when.parse()?);
+        if doc.variable(when.variable).is_some() {
+            doc.set_shown_when(id, Some(when));
+        }
+    }
+    let unknown: Vec<(drift_core::FillId, drift_core::Fill)> = doc
+        .fills()
+        .filter(|(_, f)| f.shown.is_some_and(|s| doc.variable(s.variable).is_none()))
+        .map(|(id, f)| (id, f.clone()))
+        .collect();
+    for (id, fill) in unknown {
+        doc.set_fill(
+            id,
+            drift_core::Fill {
+                shown: None,
+                ..fill
+            },
+        );
+    }
     // Expressions, now the variables they name are there. `exprs` still lists the
     // constraints the drawing left out (`finish_constraints` doesn't prune it): asking the
     // drawing for the constraint is what passes over those.
@@ -2793,9 +2868,9 @@ pub fn migrate(value: serde_json::Value) -> Result<serde_json::Value, LoadError>
     // v2 → v26 only added optional fields, sections and constraint types: nothing to convert
     // here (a sheet's own views, from before v27, are made model views as the file is read).
     // v42 → v43 added the `fix_x` and `fix_y` relation types: nothing to convert (nor
-    // v45 → v46, which added `radial_gap`).
-    // v51 → v52 added linework among a sheet's annotations (`"type": "line"`): a new kind of
-    // record that no older file has, so there is nothing to convert.
+    // v45 → v46, which added `radial_gap`; nor v51 → v52, yes/no values and linework among a
+    // sheet's annotations: a block from before has no such values and hides nothing, and no
+    // older file has a `"type": "line"`).
     value["version"] = FORMAT_VERSION.into();
     Ok(value)
 }
@@ -3251,6 +3326,7 @@ mod tests {
         let block = doc.add_block(drift_core::Block {
             name: "Mark".into(),
             items: vec![drift_core::BlockItem {
+                hidden: false,
                 under: false,
                 shape: drift_core::Shape::Line {
                     a: DVec2::ZERO,
@@ -3526,9 +3602,10 @@ mod tests {
         // would re-tie a sheet's annotations to another view (#432), so neither may open the
         // file; and a 47 build would edit a parametric block's curves without its sketch
         // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
-        // 49 build refuses a dimension on a copy's box point (#485), and a 51 build refuses
-        // linework among a sheet's annotations. Every file this build writes says so: its
-        // `reader` is 52, and by the rule every build reads by, a build at 51 refuses that.
+        // 49 build refuses a dimension on a copy's box point (#485), and a 51 build would
+        // show what a block's yes/no values hide (#820) and refuses linework among a sheet's
+        // annotations. Every file this build writes says so: its `reader` is 52, and by the
+        // rule every build reads by, a build at 51 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -4200,6 +4277,7 @@ mod tests {
             )],
             items: vec![
                 drift_core::BlockItem {
+                    hidden: false,
                     under: false,
                     shape: drift_core::Shape::Line {
                         a: DVec2::new(-200.0, 0.0),
@@ -4209,6 +4287,7 @@ mod tests {
                     appearance: Appearance::default(),
                 },
                 drift_core::BlockItem {
+                    hidden: false,
                     under: false,
                     shape: drift_core::Shape::Arc {
                         center: DVec2::ZERO,

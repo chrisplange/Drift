@@ -2,15 +2,16 @@
 //! laundry and utility items in US sizes.
 //!
 //! Every block is generated from its dimensions: one function per family takes that
-//! family's sizes (`swing_door(width, wall, swing)`, `base_cabinet(width, depth)`, …) and
+//! family's sizes (`swing_door(width, wall, swing)`, `toilet(width, depth)`, …) and
 //! each category lists its standard types as a table of those sizes. Nothing is entered per
-//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Base Cabinet – 24"`);
+//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Washer – 27"`);
 //! every type of a family shares its base point, so swapping one type for another keeps the
 //! placement.
 //!
 //! Furniture and lighting families are parametric blocks (#610, [`par`]): one block for a
 //! family, its sizes the block's types, and any other size a value typed on a copy. The
-//! other categories are still one plain block for each size.
+//! other categories are still one plain block for each size, but for the kitchen's:
+//! parametric blocks with doors, drawn in Drift ([`cabinets`]).
 //!
 //! Conventions (block coordinates, in inches here, millimetres in the block):
 //! - Plan view, the front facing down: a wall runs along the X axis and the room is below
@@ -32,9 +33,11 @@
 //! - What stands on the floor (kitchen, bath, furniture, laundry and utility, floor and
 //!   table lamps) is opaque: a paper fill in every area its curves enclose hides a floor's
 //!   hatch, the grid, or what is under it, as a dining table's top hides its chairs.
-//!   Doors, windows, ceiling lights and what is drawn only in hidden lines are not.
+//!   Doors, windows, ceiling lights and what is drawn only in hidden lines are not (of a
+//!   wall cabinet, only its knobs are).
 
 mod bath;
+pub mod cabinets;
 mod doors;
 mod furniture;
 #[cfg(test)]
@@ -339,6 +342,7 @@ impl Sketch {
     fn push(&mut self, shape: Shape) -> &mut Self {
         let appearance = self.pen.unwrap_or(Pen::Normal).appearance();
         self.items.push(BlockItem {
+            hidden: false,
             shape,
             style: LineKind::Solid,
             appearance,
@@ -619,7 +623,7 @@ mod tests {
             // Every fill finds its area among the block's curves.
             if !fills.is_empty() {
                 let areas = crate::blocks::ItemAreas::of(items);
-                for f in fills {
+                for f in fills.iter().filter(|f| !f.hidden) {
                     assert!(
                         areas.at(f).is_some(),
                         "{name}: fill at {:?} finds no area",
@@ -641,9 +645,15 @@ mod tests {
         for e in all() {
             let (items, fills) = e.drawn();
             let name = &e.name;
-            let papers: Vec<&Fill> = fills.iter().filter(|f| f.kind == FillKind::Paper).collect();
-            let floor = (e.category.stands_on_floor() && e.family != "Wall Cabinet")
-                || e.family.contains("Lamp");
+            let papers: Vec<&Fill> = fills
+                .iter()
+                .filter(|f| f.kind == FillKind::Paper && !f.hidden)
+                .collect();
+            let floor = (e.category.stands_on_floor()) || e.family.contains("Lamp");
+            if e.family == "Wall Cabinet" {
+                // (Its knobs are: see `cabinets`.)
+                continue;
+            }
             if !floor {
                 assert!(papers.is_empty(), "{name}");
                 continue;
@@ -800,7 +810,7 @@ mod tests {
                 .1
                 .push((shape, pen.to_owned()));
         }
-        assert_eq!(before.len(), 25);
+        assert_eq!(before.len(), 23);
         let pen = |i: &drift_core::BlockItem| format!("{:?}|{:?}", i.style, i.appearance);
         // Every point of `from` lies on some curve of `onto` with its pen.
         let covered = |from: &[(Shape, String)], onto: &[(Shape, String)]| -> Option<String> {
@@ -954,13 +964,14 @@ mod tests {
             }
         }
         // Furniture and lighting are all parametric, but for the dining and task chairs,
-        // real chairs of one size; nothing else is yet.
+        // real chairs of one size; so are kitchen cabinets and appliances, and nothing else is yet.
         for e in all() {
             assert_eq!(
                 e.block.is_parametric(),
                 matches!(e.category, Category::Furniture | Category::Lighting)
                     && e.name != "Chair – Dining"
-                    && e.name != "Chair – Task",
+                    && e.name != "Chair – Task"
+                    || (e.category == Category::Kitchen && e.family != "Island"),
                 "{}",
                 e.name
             );

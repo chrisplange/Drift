@@ -330,6 +330,7 @@ fn copies(
                         .iter()
                         .filter(move |it| {
                             it.under == under
+                                && !it.hidden
                                 && (it.style != LineKind::Construction || s.construction)
                                 && it.appearance.line_type.is_none_or(LineType::is_stroked)
                         })
@@ -402,6 +403,7 @@ fn copy_curves(
     // are gone through twice.)
     for it in items {
         if it.under != under
+            || it.hidden
             || (it.style == LineKind::Construction && !s.construction)
             || !stroked(it.appearance, layer)
         {
@@ -787,7 +789,8 @@ fn block_fills(
     layer: LayerId,
     under: bool,
 ) -> Vec<Item> {
-    if !fills.iter().any(|f| f.under == under) {
+    // (Less what the copy's values hide.)
+    if !fills.iter().any(|f| f.under == under && !f.hidden) {
         return Vec::new();
     }
     let areas = drift_edit::blocks::ItemAreas::of(items);
@@ -795,7 +798,7 @@ fn block_fills(
     // fill colour of its own.
     let follows = ed.doc.layer(layer).is_some_and(|l| l.fill_color.is_none());
     let mut out = Vec::new();
-    for f in fills.iter().filter(|f| f.under == under) {
+    for f in fills.iter().filter(|f| f.under == under && !f.hidden) {
         if let Some(region) = areas.at(f) {
             let mut d = Drawing::new(DVec2::ZERO);
             let by_block = follows && f.color.is_none() && f.kind != FillKind::Paper;
@@ -2141,6 +2144,72 @@ mod tests {
         (ed, under, over, seats)
     }
 
+    /// #820: what a copy's yes/no value hides isn't printed or exported. Two cabinet doors,
+    /// each hatched, the second with its knob unticked: PDF and SVG (copies drawn out) have
+    /// one knob, and DWG and DXF a block with the knob and its hatch and one without.
+    #[test]
+    fn what_a_copy_hides_is_not_printed_or_exported() {
+        let mut ed = Editor::new(Document::new());
+        ed.doc.begin();
+        let p = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)]
+            .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+        let mut door: Vec<EntityId> = (0..4)
+            .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+            .collect();
+        let c = ed.doc.add_point(DVec2::new(500.0, 200.0));
+        let knob = ed.doc.add_circle(c, 30.0).unwrap();
+        ed.commit("Door");
+        ed.add_fill_at(DVec2::new(100.0, 100.0)).expect("the panel");
+        ed.add_fill_at(DVec2::new(500.0, 200.0)).expect("the knob");
+        ed.selected_fills.clear();
+        ed.selection = [knob].into();
+        ed.show_picked_by_new("Knob", true).unwrap();
+        door.push(knob);
+        ed.selection = door.into_iter().collect();
+        let first = ed.make_block("Door").unwrap();
+        let block = ed.doc.instance(first).unwrap().block;
+        ed.place_instance(block, DVec2::new(2000.0, 0.0), 0.0, false);
+        let value = ed.copy_values()[0].variable;
+        ed.set_copy_value(value, "no").unwrap();
+
+        let circles = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i.prim, Prim::Circle { .. }))
+                .count()
+        };
+        let fills = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i.prim, Prim::Fill { .. } | Prim::Hatch(_)))
+                .count()
+        };
+        // Printed (PDF, SVG): every copy drawn out (its hatches as their lines).
+        let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+        assert_eq!(circles(&d.items), 1);
+
+        let svg = drift_io::svg::write(&d);
+        assert_eq!(svg.matches("<circle").count(), 1, "{svg}");
+        assert!(!drift_io::pdf::write(&[d], "Doors").is_empty());
+        // CAD (DWG, DXF): a block for each set of values shown.
+        let d = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+        let mut knobs: Vec<usize> = d.blocks.iter().map(|b| circles(&b.items)).collect();
+        knobs.sort_unstable();
+        assert_eq!(knobs, [0, 1]);
+        let mut filled: Vec<usize> = d.blocks.iter().map(|b| fills(&b.items)).collect();
+        filled.sort_unstable();
+        assert_eq!(filled, [1, 2]);
+        let dxf = drift_io::dxf::write(&d, drift_io::dxf::DxfUnits::MM);
+        assert_eq!(dxf.matches("\nCIRCLE\n").count(), 1);
+        #[cfg(feature = "dwg")]
+        for bytes in [
+            drift_io::cad::write_dwg(&d, drift_io::dxf::DxfUnits::MM),
+            drift_io::cad::write_dxf(&d, drift_io::dxf::DxfUnits::MM),
+        ] {
+            assert!(bytes.is_ok_and(|b| !b.is_empty()));
+        }
+    }
+
     fn paper_patches(items: &[Item]) -> Vec<usize> {
         items
             .iter()
@@ -2743,6 +2812,7 @@ mod tests {
     #[test]
     fn a_parametric_block_exports_one_definition_for_each_set_shown() {
         let item = |w: f64| drift_core::BlockItem {
+            hidden: false,
             under: false,
             shape: Shape::Line {
                 a: DVec2::ZERO,

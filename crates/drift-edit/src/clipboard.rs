@@ -213,6 +213,11 @@ pub fn copy_into(
         if let Some(Ok(copy)) = made {
             let to = layer(dst, e.layer);
             let _ = dst.set_entity_layer(copy, to);
+            // (What a block shows it by, #820, names a variable of this drawing: a copy
+            // in another drawing is always shown.)
+            if same {
+                dst.set_shown_when(copy, src.shown_when(id));
+            }
             dst.set_style(copy, e.style);
             let _ = dst.set_appearance(copy, e.appearance);
             if let Some(f) = e.figure {
@@ -295,6 +300,9 @@ pub fn copy_into(
         fill.boundary.sort_unstable();
         fill.seed += offset;
         fill.layer = layer(dst, fill.layer);
+        if !same {
+            fill.shown = None;
+        }
         // On the original's layer and in its place in the draw order.
         let copy = dst.add_fill(fill.clone());
         dst.set_fill(copy, fill);

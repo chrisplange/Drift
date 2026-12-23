@@ -80,16 +80,32 @@ pub enum Kind {
     Length,
     Angle,
     Number,
+    /// Yes or no (1 or 0): what shows or hides part of a parametric block (#820).
+    YesNo,
+}
+
+/// Whether a [yes/no](Kind::YesNo) value says yes: anything but zero.
+pub fn is_yes(value: f64) -> bool {
+    value.abs() > 1e-9
+}
+
+/// A typed yes or no (`yes`, `no`, `true`, `false`, `on`, `off`, any case), if `text` is one.
+pub fn yes_no_word(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "yes" | "true" | "on" => Some(true),
+        "no" | "false" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Length, Kind::Angle, Kind::Number];
+    pub const ALL: [Kind; 4] = [Kind::Length, Kind::Angle, Kind::Number, Kind::YesNo];
 
     pub fn dim(self) -> Dim {
         match self {
             Kind::Length => Dim::LENGTH,
             Kind::Angle => Dim::ANGLE,
-            Kind::Number => Dim::NONE,
+            Kind::Number | Kind::YesNo => Dim::NONE,
         }
     }
 
@@ -98,6 +114,7 @@ impl Kind {
             Kind::Length => "Length",
             Kind::Angle => "Angle",
             Kind::Number => "Number",
+            Kind::YesNo => "Yes/no",
         }
     }
 }
@@ -454,6 +471,7 @@ impl Units {
             Kind::Length => self.format_length(value),
             Kind::Angle => self.format_angle(value),
             Kind::Number => trim(&format!("{value:.6}")),
+            Kind::YesNo => if is_yes(value) { "Yes" } else { "No" }.to_owned(),
         }
     }
 
@@ -479,7 +497,7 @@ impl Units {
             Kind::Angle => {
                 format!("{} deg", shortest(without_noise(value).unwrap_or(value)))
             }
-            Kind::Number => shortest(without_noise(value).unwrap_or(value)),
+            Kind::Number | Kind::YesNo => shortest(without_noise(value).unwrap_or(value)),
         }
     }
 

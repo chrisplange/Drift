@@ -129,7 +129,16 @@ impl Document {
         Some(self.blocks.get(&i.block)?.drawn(i.set))
     }
 
-    /// A copy's curves in the world, with their style and look.
+    /// The curves a copy shows, in the world: [`instance_items`](Self::instance_items) less
+    /// those its values hide. What is drawn, picked, snapped to and measured.
+    pub fn instance_shown(&self, id: InstanceId) -> Vec<BlockItem> {
+        let mut items = self.instance_items(id);
+        items.retain(|i| !i.hidden);
+        items
+    }
+
+    /// A copy's curves in the world, with their style and look, curve for curve with its
+    /// block's (those its values hide are marked [`hidden`](BlockItem::hidden)).
     pub fn instance_items(&self, id: InstanceId) -> Vec<BlockItem> {
         let (Some(i), Some(b)) = (
             self.instances.get(&id),

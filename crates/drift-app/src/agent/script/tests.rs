@@ -1481,6 +1481,57 @@ fn values_change_reset_and_refuse() {
     assert!(e["error"].as_str().unwrap().contains("table.copy"), "{e}");
 }
 
+/// #820: a yes/no value of a block is set on a copy in a script (`Knob = no`) and over the
+/// `blocks` tool (true or false), and a copy lists it so.
+#[test]
+fn a_yes_no_value_is_set_in_a_script_and_by_the_blocks_tool() {
+    use drift_core::{DVec2, Shape};
+    let mut s = Session::new();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let p = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)]
+        .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let mut door: Vec<drift_core::EntityId> = (0..4)
+        .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+        .collect();
+    let c = ed.doc.add_point(DVec2::new(500.0, 200.0));
+    let knob = ed.doc.add_circle(c, 30.0).unwrap();
+    ed.commit("Door");
+    ed.selection = [knob].into();
+    ed.show_picked_by_new("Knob", true).unwrap();
+    door.push(knob);
+    ed.selection = door.into_iter().collect();
+    let copy = ed.make_block("Door").unwrap();
+    let knobs = |s: &Session| {
+        s.editor
+            .doc
+            .instance_shown(copy)
+            .iter()
+            .filter(|i| matches!(i.shape, Shape::Circle { .. }))
+            .count()
+    };
+    assert_eq!(knobs(&s), 1);
+    run(&mut s, &format!("values {copy} Knob = no"));
+    assert_eq!(knobs(&s), 0);
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [copy.to_string()], "values": { "Knob": true } }),
+    );
+    assert_eq!(knobs(&s), 1, "{set}");
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [copy.to_string()], "values": { "Knob": false } }),
+    );
+    assert_eq!(knobs(&s), 0);
+    let listed = set.to_string();
+    assert!(
+        listed.contains(r#""Knob":{"own":true,"value":false}"#),
+        "{listed}"
+    );
+}
+
 /// #607: the `blocks` tool itself: what make and a copy report, and set_values on several
 /// copies at once, with numbers and text.
 #[test]
@@ -2054,8 +2105,23 @@ fn library_names_find_what_they_say() {
         ("queen bed", true, "Bed – Queen"),
         ("Bed 160 x 200 cm", true, "Bed – 160 × 200 cm"),
         ("Bed – Queen", false, "Bed – Queen"),
-        ("Sink base 36", false, "Sink Base – 36 Double Bowl"),
-        ("Base cabinets 24", false, "Base Cabinet – 24"),
+        ("Sink base double door", false, "Sink Base – Double Door"),
+        ("sink base", false, "Sink Base – Single Door"),
+        ("range", false, "Range – 4 Burners"),
+        ("Range 6 burners", true, "Range – 6 Burners"),
+        ("refrigerator", true, "Refrigerator – Single Door"),
+        (
+            "French door refrigerator",
+            false,
+            "Refrigerator – French Door",
+        ),
+        ("dishwasher", false, "Dishwasher – Built-In"),
+        ("Base cabinets", false, "Base Cabinet – Single Door"),
+        (
+            "double door wall cabinet",
+            true,
+            "Wall Cabinet – Double Door",
+        ),
         ("Toilet", false, "Toilet – Elongated"),
         ("Coffee table", false, "Table – Coffee 48 × 24"),
         ("Coffee table", true, "Table – Coffee 120 × 60 cm"),
@@ -2090,7 +2156,10 @@ fn library_names_find_what_they_say() {
         ("Table", ["Dining Table", "Table – Coffee"]),
         ("tables", ["Dining Table", "Table – Coffee"]),
         ("dining", ["Dining Table", "Chair – Dining"]),
-        ("cabinet 24", ["Base Cabinet – 24", "Wall Cabinet – 24"]),
+        (
+            "cabinet",
+            ["Base Cabinet – Single Door", "Wall Cabinet – Single Door"],
+        ),
     ] {
         let e = find(asked, true).unwrap_err();
         assert!(
@@ -2101,7 +2170,7 @@ fn library_names_find_what_they_say() {
     }
     let e = find("Sink base 99", false).unwrap_err();
     assert!(
-        e.contains("no `Sink base 99`") && e.contains("Sink Base – 30"),
+        e.contains("no `Sink base 99`") && e.contains("Sink Base – Single Door"),
         "{e}"
     );
     let e = find("spaceship", false).unwrap_err();
@@ -2137,8 +2206,8 @@ fn a_piece_against_a_wall_faces_the_room() {
             &format!(
                 "room r 5 m x 4 m at 0,0{walls} fixed\nplace n \"Sofa 210\" against r.north centred\n\
                  place e \"Vanity 24\" against r.east offset 300 from r.se\n\
-                 place w \"Range 30\" against r.west offset 400 from r.nw\n\
-                 place o \"Refrigerator 30\" against r.south offset 500 from r.sw"
+                 place w \"Range\" against r.west offset 400 from r.nw\n\
+                 place o \"Refrigerator\" against r.south offset 500 from r.sw with Open = no"
             ),
         );
         assert_eq!(warnings(&v), Vec::<String>::new(), "{walls}");
@@ -2191,9 +2260,9 @@ fn pieces_go_beside_one_another() {
         let v = run(
             &mut s,
             &format!(
-                "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base 36\" against k.{wall}\n\
-                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet 24\" left of sink mirror\n\
-                 place f \"Refrigerator 30\" right of dw gap 50"
+                "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base double door\" against k.{wall} with Open = no\n\
+                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = no\n\
+                 place f \"Refrigerator\" right of dw gap 50 with Open = no"
             ),
         );
         assert_eq!(warnings(&v), Vec::<String>::new(), "{wall}");
@@ -2223,6 +2292,34 @@ fn pieces_go_beside_one_another() {
         };
         for name in ["dw", "b", "f"] {
             assert!(close(back(name), back("sink")), "{wall}: {name}");
+        }
+    }
+}
+
+/// Cabinets with their doors open go side by side by their own widths: a door or its knob
+/// past the side leaves no gap, and an open door overlaps nothing.
+#[test]
+fn cabinets_touch_with_their_doors_open() {
+    for kind in ["Base cabinet", "Wall cabinet", "Tall cabinet", "Sink base"] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "room k 5 m x 5 m at 0,0 walls 200 fixed\n\
+                 place a \"{kind} double door\" against k.north centred\n\
+                 place b \"{kind} single door\" right of a with Width = 30 in, Swing = 120\n\
+                 place c \"{kind} single door\" left of a mirror\n\
+                 place d \"Island 48 x 36\" at 2.5 m,3.4 m"
+            ),
+        );
+        assert_eq!(warnings(&v), Vec::<String>::new(), "{kind}");
+        let at = |name: &str| copy(&s, &v, name).at;
+        assert!(close(at("a").x, 2500.0 - 18.0 * 25.4), "{kind}");
+        assert!(close(at("b").x - at("a").x, 36.0 * 25.4), "{kind}");
+        // (Mirrored: its base point is at its right, on the other's left side.)
+        assert!(close(at("c").x, at("a").x), "{kind}");
+        for name in ["b", "c"] {
+            assert!(close(at(name).y, at("a").y), "{kind}: {name}");
         }
     }
 }
@@ -2594,7 +2691,8 @@ fn the_documented_furniture_runs() {
          room kitchen 4 m x 4 m at 20 m,0 walls 200 fixed\nroom dining 4 m x 4 m at 30 m,0 walls 200 fixed\n\
          place queen \"Bed Queen\" against bed.north\nplace n1 \"Nightstand\" right of queen\n\
          place wc \"Toilet\" against bath.east offset 450 from bath.se\n\
-         place sink \"Sink base 36\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
+         place sink \"Sink base double door\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
+         place base \"Base cabinet single door\" right of dw with Width = 18 in, Swing = 45\n\
          place t1 \"Dining table 6 seats\" in dining\nplace sofa \"Sofa\" at 2 m,-3 m angle 90",
     );
     assert_eq!(warnings(&v), Vec::<String>::new());

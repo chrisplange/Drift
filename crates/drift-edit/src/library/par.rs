@@ -404,6 +404,7 @@ impl Par {
         self.curves
             .iter()
             .map(|(curve, pen, under)| BlockItem {
+                hidden: false,
                 shape: match *curve {
                     Curve::Line { a, b } => Shape::Line { a: at(a), b: at(b) },
                     Curve::Arc { c, r, start, sweep } => Shape::Arc {

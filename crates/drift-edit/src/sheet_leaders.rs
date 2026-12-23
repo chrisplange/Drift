@@ -108,7 +108,7 @@ impl Editor {
             {
                 continue;
             }
-            for item in self.doc.instance_items(id) {
+            for item in self.doc.instance_shown(id) {
                 let d = drift_geom::distance(&item.shape, p);
                 if d <= tol && best.as_ref().is_none_or(|(was, _)| d < *was) {
                     best = Some((d, item.shape));

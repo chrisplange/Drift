@@ -2,6 +2,7 @@
 //! against a wall, beside another piece or in the middle of a room.
 
 use drift_core::{Bounds, InstanceId};
+use drift_edit::library::cabinets::body;
 
 use super::super::parse::{Spot, What};
 use super::*;
@@ -211,7 +212,7 @@ impl Runner<'_> {
                     .ok_or_else(|| format!("the block {} has no type `{t}`", b.name))?,
                 None => set,
             };
-            return sized(b.bounds_of(set));
+            return sized(body(b, set));
         }
         let mut trial = crate::agent::Session::new();
         trial.editor.doc = self.doc().clone();
@@ -224,7 +225,7 @@ impl Runner<'_> {
         let i = crate::agent::args::instance(doc, &v["copy"]["id"])?;
         let b = doc
             .instance(i)
-            .and_then(|i| Some(doc.block(i.block)?.bounds_of(i.set)))
+            .and_then(|i| Some(body(doc.block(i.block)?, i.set)))
             .ok_or("the copy could not be placed")?;
         sized(b)
     }

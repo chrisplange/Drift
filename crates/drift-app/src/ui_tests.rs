@@ -11396,10 +11396,12 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
+    // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
         .view_prefs()
         .replace("rels=all;", "")
+        .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         .replace("snapoff=0;", "")

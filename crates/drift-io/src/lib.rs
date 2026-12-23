@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 51,
-//!   "reader": 50,
+//!   "version": 52,
+//!   "reader": 52,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -169,8 +169,11 @@ pub const EXTENSION: &str = "drift";
 /// walls and openings solve only with each other (#313): a wall's end has no `against` (a
 /// sketch curve it stopped on), and no point or driving relation is a wall's and the sketch's
 /// both. An older build reads such a file as it is, so `reader` stays 50; what it ties again
-/// is cut when the drawing is next opened (drift-edit's `sandbox`).
-pub const FORMAT_VERSION: u32 = 51;
+/// is cut when the drawing is next opened (drift-edit's `sandbox`); 52 = a sheet's
+/// `annotations` can be linework drawn on the paper (`"type": "line"`: a polyline, a circle or
+/// an arc in paper mm, with a weight, a line type, a colour and a head at each end). Breaking:
+/// `reader` is 52 too (see [`READER_VERSION`]).
+pub const FORMAT_VERSION: u32 = 52;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -192,8 +195,10 @@ pub const FORMAT_VERSION: u32 = 51;
 /// older build's edits is breaking, so a 47 reader refuses the file; 49 = dimensions on block
 /// copies (#485): a 48 reader refuses a dimension on an id that is no entity; 50 = dimensions
 /// on a block copy's box points and insertion point (#485): a 49 reader refuses a
-/// `block_points` record with a `spot` it doesn't know, or with no `curve`.
-pub const READER_VERSION: u32 = 50;
+/// `block_points` record with a `spot` it doesn't know, or with no `curve`; 52 = linework on
+/// a sheet (`"type": "line"` among a sheet's `annotations`): a 51 reader refuses a kind of
+/// sheet annotation it doesn't know.
+pub const READER_VERSION: u32 = 52;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -2789,6 +2794,8 @@ pub fn migrate(value: serde_json::Value) -> Result<serde_json::Value, LoadError>
     // here (a sheet's own views, from before v27, are made model views as the file is read).
     // v42 → v43 added the `fix_x` and `fix_y` relation types: nothing to convert (nor
     // v45 → v46, which added `radial_gap`).
+    // v51 → v52 added linework among a sheet's annotations (`"type": "line"`): a new kind of
+    // record that no older file has, so there is nothing to convert.
     value["version"] = FORMAT_VERSION.into();
     Ok(value)
 }
@@ -2903,8 +2910,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 51,
-  "reader": 50,
+  "version": 52,
+  "reader": 52,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -3519,9 +3526,9 @@ mod tests {
         // would re-tie a sheet's annotations to another view (#432), so neither may open the
         // file; and a 47 build would edit a parametric block's curves without its sketch
         // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
-        // 49 build refuses a dimension on a copy's box point (#485). Every file this build
-        // writes says so: its `reader` is 50, and by the rule every build reads by, a build
-        // at 49 refuses that.
+        // 49 build refuses a dimension on a copy's box point (#485), and a 51 build refuses
+        // linework among a sheet's annotations. Every file this build writes says so: its
+        // `reader` is 52, and by the rule every build reads by, a build at 51 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3552,8 +3559,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 50, "{text}");
-            assert!(refuses(reader, 49), "a 49 build refuses it");
+            assert_eq!(reader, 52, "{text}");
+            assert!(refuses(reader, 51), "a 51 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".

@@ -365,6 +365,8 @@ impl Editor {
                         false
                     }
                 }
+                // (A line on the paper is tied to no view, so it is never among these.)
+                SheetAnnotation::Line { .. } => false,
             };
             if kept {
                 let _ = self.doc.add_sheet_annotation(sheet, a);

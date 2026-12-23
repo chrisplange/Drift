@@ -1,4 +1,5 @@
-//! A sheet's own annotations in the file (#432, format 45): they save and reload exactly,
+//! A sheet's own annotations in the file (#432, format 45; linework on the paper from 52):
+//! they save and reload exactly,
 //! older files open as they were, a file an older build edited is repaired on reading
 //! (`docs/file-format.md` rule 3), and a bad record is refused rather than half-read.
 
@@ -7,6 +8,7 @@ use drift_core::{
     LeaderShape, NoteFrame, NoteStyle, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
     SheetLeader, StyleOverride, TextAlign, Tolerance, View, Viewport,
 };
+use drift_core::{LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use drift_io::{FORMAT_VERSION, Metadata, READER_VERSION, load, load_with_notes, save};
 use proptest::prelude::*;
 
@@ -233,7 +235,46 @@ fn every_kind_of_sheet_annotation_round_trips() {
             ..StyleOverride::default()
         },
     });
+    // Linework on the paper (52): a line with a head at each end, a closed polyline, a
+    // rectangle, a circle and an arc, in every line type and a colour of its own.
+    let shapes = [
+        PaperShape::line(V(20.0, 20.0), V(80.5, 35.25)),
+        PaperShape::Polyline {
+            points: vec![V(100.0, 20.0), V(140.0, 20.0), V(120.0, 55.0)],
+            closed: true,
+        },
+        PaperShape::rectangle(V(150.0, 20.0), V(190.0, 45.0)),
+        PaperShape::Circle {
+            center: V(220.0, 40.0),
+            radius: 12.5,
+        },
+        PaperShape::Arc {
+            center: V(260.0, 40.0),
+            radius: 15.0,
+            from: -0.5,
+            to: 2.25,
+        },
+    ];
+    for (i, shape) in shapes.into_iter().enumerate() {
+        d.add(SheetAnnotation::Line {
+            shape,
+            pen: PaperPen {
+                weight: LineWeight::ISO[2 * i],
+                line_type: LineType::ALL[i],
+                color: (i == 3).then_some(Rgb([200, 0, 0])),
+            },
+            ends: [LeaderEnd::ALL[i % 4], LeaderEnd::ALL[(i + 1) % 4]],
+        });
+    }
     let text = round_trip(&d.doc);
+    // A line says only what isn't the usual: no colour or line type it doesn't have, and no
+    // heads on a shape with no ends.
+    assert!(
+        text.contains(
+            r#"{"type":"line","id":"a20","points":[[150.0,20.0],[190.0,20.0],[190.0,45.0],[150.0,45.0]],"closed":true,"weight":0.35,"linetype":"hidden"}"#
+        ),
+        "{text}"
+    );
     assert!(text.contains(&format!("\"version\": {FORMAT_VERSION},")));
     assert!(text.contains(&format!("\"reader\": {READER_VERSION},")));
     // A dimension is written without a value: there is none to keep.
@@ -252,7 +293,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     let (back, _) = load(&text).unwrap();
     assert_eq!(back.annotations().count(), 0);
     assert_eq!(back.constraints().count(), 0);
-    assert_eq!(back.sheet(d.sheet).unwrap().annotations.len(), 10);
+    assert_eq!(back.sheet(d.sheet).unwrap().annotations.len(), 15);
     // New ids after loading never collide with the file's.
     let mut back = back;
     let fresh = back
@@ -317,6 +358,55 @@ fn an_older_file_opens_unchanged() {
         assert_eq!(now, was);
     }
     assert_eq!(saved, bumped);
+}
+
+/// A file from before linework on sheets (51) opens as it was and saves as 52: nothing in it
+/// needed converting, and what it had on its sheet is still there.
+#[test]
+fn a_51_file_opens_and_saves_as_52() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v51.1.drift");
+    let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    assert!(old.contains("\"version\": 51,\n  \"reader\": 50,"));
+    let (doc, meta, notes) = load_with_notes(&old).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let own: Vec<&SheetAnnotation> = doc
+        .sheets()
+        .flat_map(|(_, s)| s.annotations.values())
+        .collect();
+    assert_eq!(own.len(), 2);
+    assert!(
+        !own.iter()
+            .any(|a| matches!(a, SheetAnnotation::Line { .. }))
+    );
+    // Saved by this build it is the same file but for the version and reader lines.
+    let saved = save(&doc, &meta);
+    assert!(saved.contains("\"version\": 52,\n  \"reader\": 52,"));
+    let bumped = old
+        .replace(
+            "\"version\": 51,\n  \"reader\": 50,",
+            "\"version\": 52,\n  \"reader\": 52,",
+        )
+        .replace("\"reader\":50,", "\"reader\":52,")
+        .replace("\"version\":51,", "\"version\":52,")
+        .replace("\"version\":51}", "\"version\":52}");
+    for (now, was) in saved.lines().zip(bumped.lines()) {
+        assert_eq!(now, was);
+    }
+    assert_eq!(saved, bumped);
+    // A line drawn on its sheet then makes it a file a 51 build refuses, and it opens again.
+    let (mut doc, meta) = (doc, meta);
+    let sheet = doc.sheets().next().unwrap().0;
+    doc.add_sheet_annotation(
+        sheet,
+        SheetAnnotation::line(
+            PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+            PaperPen::default(),
+        ),
+    )
+    .unwrap();
+    let saved = save(&doc, &meta);
+    assert!(saved.contains(r#"{"type":"line","id":"#), "{saved}");
+    assert_eq!(load(&saved).unwrap().0, doc);
 }
 
 /// A saved drawing with a dimension through the first viewport and a note with a leader
@@ -519,7 +609,7 @@ fn a_dimension_its_geometry_no_longer_fits_is_dropped_not_refused() {
         .values()
         .filter_map(|a| match a {
             SheetAnnotation::Note { leaders, .. } => leaders.iter().find(|l| l.port.is_some()),
-            SheetAnnotation::Dimension { .. } => None,
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
         })
         .filter_map(|l| doc.sheet_leader_tip(sheet, l))
         .collect();
@@ -541,6 +631,29 @@ fn paper_numbers_far_off_the_paper_are_refused() {
         let bad = text.replacen(from, to, 1);
         assert!(load(&bad).is_err(), "{to}");
     }
+    // A line's corners, a circle's centre and a radius are paper numbers too.
+    let (mut d, _) = tied();
+    d.add(SheetAnnotation::line(
+        PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+        PaperPen::default(),
+    ));
+    d.add(SheetAnnotation::line(
+        PaperShape::Circle {
+            center: V(30.0, 30.0),
+            radius: 5.0,
+        },
+        PaperPen::default(),
+    ));
+    let lines = save(&d.doc, &Metadata::default());
+    for (from, to) in [
+        ("[60.0,10.0]]", "[60.0,2.5e5]]"),
+        ("\"center\":[30.0,30.0]", "\"center\":[-1e300,30.0]"),
+        ("\"radius\":5.0", "\"radius\":1e9"),
+    ] {
+        assert!(lines.contains(from), "{from}");
+        assert!(load(&lines.replacen(from, to, 1)).is_err(), "{to}");
+    }
+    assert!(load(&lines.replacen("[60.0,10.0]]", "[60.0,99999.0]]", 1)).is_ok());
     // Within reach (100 m of paper) it opens.
     let ok = text.replacen("\"at\":[60.0,260.0]", "\"at\":[99999.0,-99999.0]", 1);
     assert!(load(&ok).is_ok());
@@ -548,7 +661,26 @@ fn paper_numbers_far_off_the_paper_are_refused() {
 
 #[test]
 fn a_bad_sheet_annotation_is_refused() {
-    let (d, text) = tied();
+    let (mut d, _) = tied();
+    d.add(SheetAnnotation::Line {
+        shape: PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+        pen: PaperPen {
+            line_type: LineType::Dashed,
+            color: Some(Rgb([200, 0, 0])),
+            ..PaperPen::default()
+        },
+        ends: [LeaderEnd::Arrow, LeaderEnd::None],
+    });
+    d.add(SheetAnnotation::line(
+        PaperShape::Arc {
+            center: V(30.0, 30.0),
+            radius: 5.0,
+            from: 0.0,
+            to: 1.0,
+        },
+        PaperPen::default(),
+    ));
+    let text = save(&d.doc, &Metadata::default());
     let edit = |from: &str, to: &str| {
         assert!(text.contains(from), "{from} in {text}");
         text.replacen(from, to, 1)
@@ -579,6 +711,29 @@ fn a_bad_sheet_annotation_is_refused() {
             "{\"leader\":{\"to\":{\"at\":[70.0,240.0]}}}",
             &format!("{{\"leader\":{{\"to\":{{\"point\":\"{a}\"}}}}}}"),
         ),
+        // A line far off the paper, of one point, of points that are all one place, or
+        // closed with two; one that is two shapes at once, or none.
+        edit("[60.0,10.0]]", "[60.0,1e300]]"),
+        edit(
+            "\"points\":[[10.0,10.0],[60.0,10.0]]",
+            "\"points\":[[10.0,10.0]]",
+        ),
+        edit("[60.0,10.0]]", "[10.0,10.0]]"),
+        edit("[60.0,10.0]]", "[60.0,10.0]],\"closed\":true"),
+        edit("[60.0,10.0]]", "[60.0,10.0]],\"radius\":4.0"),
+        edit("\"points\":[[10.0,10.0],[60.0,10.0]],", ""),
+        // A pen that isn't one: a weight below nothing, no stroke, a colour or a head that
+        // isn't a colour or a head.
+        edit("\"weight\":0.25,\"linetype\":\"dashed\"", "\"weight\":-1.0"),
+        edit("\"linetype\":\"dashed\"", "\"linetype\":\"none\""),
+        edit("\"linetype\":\"dashed\"", "\"linetype\":\"wavy\""),
+        edit("\"color\":\"#c80000\"", "\"color\":\"red\""),
+        edit("\"start\":\"arrow\"", "\"start\":\"feather\""),
+        // An arc with one angle, no radius, a radius of nothing, or an angle that isn't one.
+        edit("\"from\":0.0,", ""),
+        edit("\"radius\":5.0,", ""),
+        edit("\"radius\":5.0", "\"radius\":0.0"),
+        edit("\"to\":1.0", "\"to\":1e999"),
     ];
     for file in bad {
         assert!(load(&file).is_err(), "{file}");
@@ -665,6 +820,17 @@ enum Made {
         prefix: String,
         height: Option<f64>,
     },
+    Line {
+        /// 0 a polyline, 1 a closed one, 2 a circle, 3 an arc.
+        kind: u8,
+        points: Vec<DVec2>,
+        radius: f64,
+        angles: (f64, f64),
+        weight: usize,
+        line_type: usize,
+        color: Option<[u8; 3]>,
+        ends: (u8, u8),
+    },
 }
 
 fn made() -> impl Strategy<Value = Made> {
@@ -699,6 +865,28 @@ fn made() -> impl Strategy<Value = Made> {
                 prefix,
                 height,
             }),
+        (
+            0..4u8,
+            prop::collection::vec(point(), 3..8),
+            0.001..5_000.0f64,
+            (-7.0..7.0f64, -7.0..7.0f64),
+            0..LineWeight::CAD.len(),
+            0..LineType::ALL.len(),
+            prop::option::of(any::<[u8; 3]>()),
+            (0..4u8, 0..4u8),
+        )
+            .prop_map(
+                |(kind, points, radius, angles, weight, line_type, color, ends)| Made::Line {
+                    kind,
+                    points,
+                    radius,
+                    angles,
+                    weight,
+                    line_type,
+                    color,
+                    ends,
+                }
+            ),
     ]
 }
 
@@ -769,6 +957,49 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 ..StyleOverride::default()
             },
         },
+        Made::Line {
+            kind,
+            points,
+            radius,
+            angles,
+            weight,
+            line_type,
+            color,
+            ends,
+        } => {
+            // (Corners that are all one place make no line: the last is put elsewhere.)
+            let mut points = points.clone();
+            if points.iter().all(|p| *p == points[0]) {
+                *points.last_mut().unwrap() += V(1.0, 0.0);
+            }
+            SheetAnnotation::Line {
+                shape: match kind {
+                    0 | 1 => PaperShape::Polyline {
+                        points,
+                        closed: *kind == 1,
+                    },
+                    2 => PaperShape::Circle {
+                        center: points[0],
+                        radius: *radius,
+                    },
+                    _ => PaperShape::Arc {
+                        center: points[0],
+                        radius: *radius,
+                        from: angles.0,
+                        to: angles.1,
+                    },
+                },
+                pen: PaperPen {
+                    weight: LineWeight::CAD[*weight],
+                    line_type: LineType::ALL[*line_type],
+                    color: color.map(Rgb),
+                },
+                ends: [
+                    LeaderEnd::ALL[usize::from(ends.0)],
+                    LeaderEnd::ALL[usize::from(ends.1)],
+                ],
+            }
+        }
     }
 }
 

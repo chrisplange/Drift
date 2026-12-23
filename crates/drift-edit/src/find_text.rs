@@ -321,6 +321,7 @@ fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
                         out.push((spot, part.of(note).clone()));
                     }
                 }
+                SheetAnnotation::Line { .. } => {}
             }
         }
     }

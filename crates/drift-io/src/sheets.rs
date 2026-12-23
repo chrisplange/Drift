@@ -1,5 +1,5 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
-//! (format 45).
+//! (format 45; linework on the paper from 52).
 
 use drift_core::{
     Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
@@ -10,6 +10,7 @@ use drift_core::{
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
 use drift_core::{LayerId, NoteFrame, TextAlign};
+use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -271,8 +272,9 @@ const MEASURES: [&str; 8] = [
     "angle",
 ];
 
-/// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders) or
-/// a dimension of model geometry through one of the sheet's viewports.
+/// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders), a
+/// dimension of model geometry through one of the sheet's viewports, or (v52) linework drawn
+/// on the paper.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SheetAnnotationRecord {
@@ -329,6 +331,37 @@ enum SheetAnnotationRecord {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<StyleRecord>,
+    },
+    /// Linework on the paper (v52), all in paper mm: a polyline (`points`, and `closed`), a
+    /// circle (`center` and `radius`) or an arc (those, and `from` and `to`: its angles in
+    /// radians, anticlockwise).
+    Line {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        closed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<f64>,
+        /// Its weight on paper (mm), as a layer's is written.
+        weight: f64,
+        /// Left out while continuous.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linetype: Option<String>,
+        /// Left out while it is the ink's own colour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        /// The heads at its first and last end, as a leader's `end`; left out for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<String>,
     },
 }
 
@@ -393,6 +426,55 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 below: some(&note.below),
                 text: some(&note.text),
                 style: look(own),
+            }
+        }
+        SheetAnnotation::Line { shape, pen, ends } => {
+            let (points, closed, center, radius, from, to) = match shape {
+                PaperShape::Polyline { points, closed } => (
+                    points.iter().map(|p| p.to_array()).collect(),
+                    *closed,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                PaperShape::Circle { center, radius } => (
+                    Vec::new(),
+                    false,
+                    Some(center.to_array()),
+                    Some(*radius),
+                    None,
+                    None,
+                ),
+                PaperShape::Arc {
+                    center,
+                    radius,
+                    from,
+                    to,
+                } => (
+                    Vec::new(),
+                    false,
+                    Some(center.to_array()),
+                    Some(*radius),
+                    Some(*from),
+                    Some(*to),
+                ),
+            };
+            let head = |e: LeaderEnd| (e != LeaderEnd::None).then(|| e.key().to_owned());
+            SheetAnnotationRecord::Line {
+                id: id.to_string(),
+                points,
+                closed,
+                center,
+                radius,
+                from,
+                to,
+                weight: pen.weight.mm(),
+                linetype: (pen.line_type != LineType::Continuous)
+                    .then(|| pen.line_type.name().to_owned()),
+                color: pen.color.map(Rgb::hex),
+                start: head(ends[0]),
+                end: head(ends[1]),
             }
         }
     }
@@ -513,6 +595,87 @@ fn parse_sheet_annotation(
                 note: crate::drafting::dim_note(prefix, suffix, tol, below, text)
                     .unwrap_or_default(),
                 look: look(&id, style)?,
+            };
+            (id, a)
+        }
+        SheetAnnotationRecord::Line {
+            id,
+            points,
+            closed,
+            center,
+            radius,
+            from,
+            to,
+            weight,
+            linetype,
+            color,
+            start,
+            end,
+        } => {
+            let bad = |field| LoadError::InvalidField {
+                id: id.clone(),
+                field,
+            };
+            // One shape, said one way: a file that mixes them is refused, not guessed at.
+            let shape = match (points.is_empty(), center, radius, from, to) {
+                (false, None, None, None, None) => PaperShape::Polyline {
+                    points: points
+                        .into_iter()
+                        .map(|p| finite(&id, p))
+                        .collect::<Result<_, _>>()?,
+                    closed,
+                },
+                (true, Some(c), Some(radius), None, None) if !closed => PaperShape::Circle {
+                    center: finite(&id, c)?,
+                    radius,
+                },
+                (true, Some(c), Some(radius), Some(from), Some(to)) if !closed => PaperShape::Arc {
+                    center: finite(&id, c)?,
+                    radius,
+                    from,
+                    to,
+                },
+                (true, None, None, None, None) => return Err(missing(&id, "points")),
+                (true, None, ..) => return Err(missing(&id, "center")),
+                (true, _, None, ..) => return Err(missing(&id, "radius")),
+                (true, _, _, None, Some(_)) => return Err(missing(&id, "from")),
+                (true, _, _, Some(_), None) => return Err(missing(&id, "to")),
+                (true, ..) => return Err(bad("closed")),
+                (false, ..) => return Err(bad("points")),
+            };
+            if !(weight.is_finite() && weight >= 0.0) {
+                return Err(bad("weight"));
+            }
+            let line_type = match linetype.as_deref() {
+                None => LineType::Continuous,
+                Some(t) => LineType::from_name(t)
+                    .filter(|t| *t != LineType::None)
+                    .ok_or_else(|| bad("linetype"))?,
+            };
+            let color = color
+                .map(|c| Rgb::parse(&c).ok_or_else(|| bad("color")))
+                .transpose()?;
+            let head = |e: Option<String>, field| match e {
+                None => Ok(LeaderEnd::None),
+                Some(e) => LeaderEnd::parse(&e).ok_or_else(|| bad(field)),
+            };
+            let a = SheetAnnotation::Line {
+                pen: PaperPen {
+                    weight: LineWeight::nearest_cad(weight),
+                    line_type,
+                    color,
+                },
+                // (Heads are read whatever the shape, so a bad one is refused; a shape
+                // with no ends keeps none.)
+                ends: {
+                    let ends = [head(start, "start")?, head(end, "end")?];
+                    if shape.is_open() {
+                        ends
+                    } else {
+                        [LeaderEnd::None; 2]
+                    }
+                },
+                shape,
             };
             (id, a)
         }

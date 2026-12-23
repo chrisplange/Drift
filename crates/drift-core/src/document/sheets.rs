@@ -35,6 +35,7 @@ impl Document {
                     }
                 }
                 SheetAnnotation::Dimension { port, .. } => *port = ports[port],
+                SheetAnnotation::Line { .. } => {}
             }
             let aid = SheetAnnotationId(self.next_drafting());
             sheet.annotations.insert(aid, a);
@@ -158,13 +159,17 @@ impl Document {
         Ok(())
     }
 
-    /// `a` as it is kept: a dimension's unused value is always 1, so equal dimensions
-    /// compare equal.
+    /// `a` as it is kept: a dimension's unused value is always 1, and a closed line has no
+    /// heads, so equal ones compare equal.
     fn kept(mut a: SheetAnnotation) -> SheetAnnotation {
-        if let SheetAnnotation::Dimension { measure, .. } = &mut a
-            && measure.is_dimension()
-        {
-            *measure = measure.with_value(1.0);
+        match &mut a {
+            SheetAnnotation::Dimension { measure, .. } if measure.is_dimension() => {
+                *measure = measure.with_value(1.0);
+            }
+            SheetAnnotation::Line { shape, ends, .. } if !shape.is_open() => {
+                *ends = [crate::LeaderEnd::None; 2];
+            }
+            _ => {}
         }
         a
     }

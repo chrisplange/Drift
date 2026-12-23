@@ -3,6 +3,9 @@
 //! geometry, seen through one of the sheet's viewports, so it follows the geometry, the view
 //! being moved on the paper and the view's scale; the text is a paper size.
 //!
+//! A sheet also holds linework of its own ([`SheetAnnotation::Line`]): lines, polylines,
+//! rectangles, circles and arcs drawn on the paper, tied to nothing in the model.
+//!
 //! They are kept in their [`Sheet`](crate::Sheet), not among the model's annotations and
 //! constraints: a sheet dimension is never a constraint, so the solver never sees it.
 
@@ -10,7 +13,8 @@ use glam::DVec2;
 
 use crate::Constraint;
 use crate::document::EntityId;
-use crate::drafting::{Anchor, DimNote, Leader, NoteStyle, StyleOverride};
+use crate::drafting::{Anchor, DimNote, Leader, LeaderEnd, NoteStyle, StyleOverride};
+use crate::layers::{LineType, LineWeight, Rgb};
 
 /// Stable identifier of a sheet annotation (`a3`), unique in the drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,6 +82,229 @@ pub enum Tie<'a> {
 /// more paper than any sheet, and small enough to draw exactly.
 pub const PAPER_REACH: f64 = 100_000.0;
 
+/// The shape of linework drawn on a sheet, in paper mm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaperShape {
+    /// Straight segments through `points`; `closed` joins the last back to the first (a
+    /// rectangle is a closed one of four).
+    Polyline {
+        points: Vec<DVec2>,
+        closed: bool,
+    },
+    Circle {
+        center: DVec2,
+        radius: f64,
+    },
+    /// The part of a circle from angle `from` anticlockwise to `to` (radians, y up).
+    Arc {
+        center: DVec2,
+        radius: f64,
+        from: f64,
+        to: f64,
+    },
+}
+
+impl PaperShape {
+    /// A straight line from `a` to `b`.
+    pub fn line(a: DVec2, b: DVec2) -> Self {
+        PaperShape::Polyline {
+            points: vec![a, b],
+            closed: false,
+        }
+    }
+
+    /// The rectangle with opposite corners `a` and `b`, its sides along the paper's.
+    pub fn rectangle(a: DVec2, b: DVec2) -> Self {
+        PaperShape::Polyline {
+            points: vec![a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y)],
+            closed: true,
+        }
+    }
+
+    /// Whether it has two ends (so arrowheads have somewhere to go).
+    pub fn is_open(&self) -> bool {
+        match self {
+            PaperShape::Polyline { closed, .. } => !closed,
+            PaperShape::Circle { .. } => false,
+            PaperShape::Arc { .. } => true,
+        }
+    }
+
+    /// How far an arc turns, anticlockwise from `from` to `to`: in (0, 2π].
+    pub fn arc_sweep(from: f64, to: f64) -> f64 {
+        let s = (to - from).rem_euclid(std::f64::consts::TAU);
+        if s == 0.0 { std::f64::consts::TAU } else { s }
+    }
+
+    /// Its two ends, first and last, when it is open.
+    pub fn ends(&self) -> Option<[DVec2; 2]> {
+        match self {
+            PaperShape::Polyline {
+                points,
+                closed: false,
+            } => Some([*points.first()?, *points.last()?]),
+            PaperShape::Polyline { .. } | PaperShape::Circle { .. } => None,
+            PaperShape::Arc {
+                center,
+                radius,
+                from,
+                to,
+            } => Some([from, to].map(|a| *center + DVec2::from_angle(*a) * *radius)),
+        }
+    }
+
+    /// The points it is held and edited by: a polyline's corners; a circle's centre and a
+    /// point on it; an arc's centre, its two ends and its middle.
+    pub fn grips(&self) -> Vec<DVec2> {
+        match self {
+            PaperShape::Polyline { points, .. } => points.clone(),
+            PaperShape::Circle { center, radius } => {
+                vec![*center, *center + DVec2::new(*radius, 0.0)]
+            }
+            PaperShape::Arc {
+                center,
+                radius,
+                from,
+                to,
+            } => {
+                let at = |a: f64| *center + DVec2::from_angle(a) * *radius;
+                vec![
+                    *center,
+                    at(*from),
+                    at(*to),
+                    at(*from + Self::arc_sweep(*from, *to) / 2.0),
+                ]
+            }
+        }
+    }
+
+    /// It with grip `grip` (as [`Self::grips`] numbers them) dragged to `to`: a corner goes
+    /// there; a centre takes the whole shape along; a circle's point and an arc's middle set
+    /// the radius; an arc's end turns to face `to`. `None` for a grip it doesn't have.
+    pub fn with_grip(&self, grip: usize, to: DVec2) -> Option<PaperShape> {
+        let mut s = self.clone();
+        match &mut s {
+            PaperShape::Polyline { points, .. } => *points.get_mut(grip)? = to,
+            PaperShape::Circle { center, radius } => match grip {
+                0 => *center = to,
+                1 => *radius = center.distance(to),
+                _ => return None,
+            },
+            PaperShape::Arc {
+                center,
+                radius,
+                from,
+                to: end,
+            } => {
+                let angle = |p: DVec2| (p - *center).to_angle();
+                match grip {
+                    0 => *center = to,
+                    1 => *from = angle(to),
+                    2 => *end = angle(to),
+                    3 => *radius = center.distance(to),
+                    _ => return None,
+                }
+            }
+        }
+        Some(s)
+    }
+
+    /// It as straight pieces: a polyline's own corners (a closed one's first repeated at the
+    /// end), a circle or arc as chords no further than `tolerance` mm from the true curve.
+    pub fn outline(&self, tolerance: f64) -> Vec<DVec2> {
+        let round = |center: DVec2, radius: f64, from: f64, sweep: f64| {
+            let tol = tolerance.clamp(1e-6, radius.max(1e-6));
+            let step = 2.0 * (1.0 - tol / radius.max(tol)).clamp(-1.0, 1.0).acos();
+            let n = if step > 1e-9 {
+                (sweep / step).ceil().clamp(8.0, 720.0) as usize
+            } else {
+                720
+            };
+            (0..=n)
+                .map(|i| center + DVec2::from_angle(from + sweep * i as f64 / n as f64) * radius)
+                .collect::<Vec<_>>()
+        };
+        match self {
+            PaperShape::Polyline { points, closed } => {
+                let mut v = points.clone();
+                if *closed && let Some(first) = points.first() {
+                    v.push(*first);
+                }
+                v
+            }
+            PaperShape::Circle { center, radius } => {
+                round(*center, *radius, 0.0, std::f64::consts::TAU)
+            }
+            PaperShape::Arc {
+                center,
+                radius,
+                from,
+                to,
+            } => round(*center, *radius, *from, Self::arc_sweep(*from, *to)),
+        }
+    }
+
+    /// It moved by `d` paper mm.
+    pub fn moved(&self, d: DVec2) -> PaperShape {
+        let mut s = self.clone();
+        match &mut s {
+            PaperShape::Polyline { points, .. } => points.iter_mut().for_each(|p| *p += d),
+            PaperShape::Circle { center, .. } | PaperShape::Arc { center, .. } => *center += d,
+        }
+        s
+    }
+
+    /// Whether its numbers are finite, within [`PAPER_REACH`], and make a shape: a polyline
+    /// of two points or more (three to close) that aren't all one place, a radius above zero.
+    pub fn is_valid(&self) -> bool {
+        let paper = |p: DVec2| p.is_finite() && p.abs().max_element() <= PAPER_REACH;
+        let radius_ok = |r: f64| r.is_finite() && r > 0.0 && r <= PAPER_REACH;
+        match self {
+            PaperShape::Polyline { points, closed } => {
+                points.len() >= if *closed { 3 } else { 2 }
+                    && points.len() <= MAX_PAPER_POINTS
+                    && points.iter().all(|p| paper(*p))
+                    && points.iter().any(|p| *p != points[0])
+            }
+            PaperShape::Circle { center, radius } => paper(*center) && radius_ok(*radius),
+            PaperShape::Arc {
+                center,
+                radius,
+                from,
+                to,
+            } => {
+                paper(*center)
+                    && radius_ok(*radius)
+                    && [from, to]
+                        .into_iter()
+                        .all(|a| a.is_finite() && a.abs() <= 1000.0)
+            }
+        }
+    }
+}
+
+/// The most corners one polyline on a sheet may have.
+pub const MAX_PAPER_POINTS: usize = 10_000;
+
+/// How linework on a sheet is drawn: its weight, its dashes, and its colour (`None`: the
+/// ink's own, black on white paper).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaperPen {
+    pub weight: LineWeight,
+    pub line_type: LineType,
+    pub color: Option<Rgb>,
+}
+
+impl Default for PaperPen {
+    fn default() -> Self {
+        Self {
+            weight: LineWeight(25),
+            line_type: LineType::Continuous,
+            color: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetAnnotation {
     /// Text at `at` (its middle, paper mm), from any number of leaders. The text stays where
@@ -105,9 +332,26 @@ pub enum SheetAnnotation {
         note: DimNote,
         look: StyleOverride,
     },
+    /// Linework drawn on the paper itself: tied to nothing in the model, so it stays where
+    /// it is put whatever the views do. `ends` are the heads at its first and last end (an
+    /// open shape's only: a closed polyline and a circle have none).
+    Line {
+        shape: PaperShape,
+        pen: PaperPen,
+        ends: [LeaderEnd; 2],
+    },
 }
 
 impl SheetAnnotation {
+    /// Linework without heads.
+    pub fn line(shape: PaperShape, pen: PaperPen) -> Self {
+        SheetAnnotation::Line {
+            shape,
+            pen,
+            ends: [LeaderEnd::None; 2],
+        }
+    }
+
     /// A note without leaders.
     pub fn note(text: impl Into<String>, at: DVec2) -> Self {
         SheetAnnotation::Note {
@@ -136,6 +380,15 @@ impl SheetAnnotation {
             SheetAnnotation::Note { leaders, .. } if leaders.is_empty() => "Sheet note",
             SheetAnnotation::Note { .. } => "Sheet leader note",
             SheetAnnotation::Dimension { .. } => "Sheet dimension",
+            SheetAnnotation::Line { shape, .. } => match shape {
+                PaperShape::Polyline { points, closed } => match (points.len(), closed) {
+                    (2, false) => "Sheet line",
+                    (4, true) => "Sheet rectangle",
+                    _ => "Sheet polyline",
+                },
+                PaperShape::Circle { .. } => "Sheet circle",
+                PaperShape::Arc { .. } => "Sheet arc",
+            },
         }
     }
 
@@ -146,6 +399,7 @@ impl SheetAnnotation {
                 leaders.iter().filter_map(|l| l.port).collect()
             }
             SheetAnnotation::Dimension { port, .. } => vec![*port],
+            SheetAnnotation::Line { .. } => Vec::new(),
         }
     }
 
@@ -158,13 +412,15 @@ impl SheetAnnotation {
                 .filter_map(|l| l.leader.to.entity())
                 .collect(),
             SheetAnnotation::Dimension { measure, .. } => measure.entities().collect(),
+            SheetAnnotation::Line { .. } => Vec::new(),
         }
     }
 
-    /// Its own settings over the drafting style.
+    /// Its own settings over the drafting style (linework has none: its pen is its own).
     pub fn look(&self) -> StyleOverride {
         match self {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => *look,
+            SheetAnnotation::Line { .. } => StyleOverride::default(),
         }
     }
 
@@ -173,6 +429,7 @@ impl SheetAnnotation {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => {
                 *look = to;
             }
+            SheetAnnotation::Line { .. } => {}
         }
     }
 
@@ -234,6 +491,10 @@ impl SheetAnnotation {
                     && spot.is_none_or(|s| s.at.is_finite())
                     && look_ok(look)
             }
+            // (A line with no stroke would be there and never seen: not a line type here.)
+            SheetAnnotation::Line { shape, pen, .. } => {
+                shape.is_valid() && pen.line_type != LineType::None
+            }
         }
     }
 
@@ -248,6 +509,7 @@ impl SheetAnnotation {
                 Some(p) => port(p) && tie(Tie::Anchor(&l.leader.to)),
                 None => true,
             }),
+            SheetAnnotation::Line { .. } => true,
         }
     }
 
@@ -288,6 +550,7 @@ impl SheetAnnotation {
                     look: *look,
                 })
             }
+            SheetAnnotation::Line { .. } => Some(self.clone()),
         }
     }
 
@@ -304,6 +567,7 @@ impl SheetAnnotation {
                 }
             }
             SheetAnnotation::Dimension { measure, .. } => *measure = measure.map_entities(swap),
+            SheetAnnotation::Line { .. } => {}
         }
     }
 }
@@ -931,5 +1195,193 @@ mod tests {
         });
         assert!(f.get(SheetAnnotationId(5000)).is_none());
         assert!(f.get(dim).is_some());
+    }
+    #[test]
+    fn a_line_on_the_paper_is_tied_to_nothing_and_stays_where_it_is_put() {
+        let mut f = fixture();
+        let (sheet, view) = (f.sheet, f.view);
+        let shape = PaperShape::line(V(40.0, 60.0), V(90.0, 60.0));
+        let line = f.step(|doc| {
+            doc.add_sheet_annotation(
+                sheet,
+                SheetAnnotation::line(shape.clone(), PaperPen::default()),
+            )
+            .unwrap()
+        });
+        let a = f.get(line).unwrap().clone();
+        assert!(a.ports().is_empty() && a.entities().is_empty());
+        assert_eq!(a.type_name(), "Sheet line");
+        // The view moved, rescaled, then taken off the sheet; the geometry deleted: it stays.
+        f.step(|doc| {
+            let mut s = doc.sheet(sheet).unwrap().clone();
+            s.viewports[0].at = V(100.0, 100.0);
+            doc.set_sheet(sheet, s);
+            let mut v = doc.view(view).unwrap().clone();
+            v.scale = 20.0;
+            doc.set_view(view, v);
+        });
+        assert_eq!(f.get(line), Some(&a));
+        f.step(|doc| doc.remove_view(view));
+        let circle = f.circle;
+        f.step(|doc| doc.delete([circle]));
+        assert_eq!(f.get(line), Some(&a));
+        // It is the sheet's alone, and one undo step.
+        assert_eq!(f.doc.annotations().count(), 0);
+        assert!(f.doc.sheet(f.other).unwrap().annotations.is_empty());
+        for _ in 0..4 {
+            assert!(f.history.undo(&mut f.doc));
+        }
+        assert!(f.get(line).is_none());
+        assert!(f.history.redo(&mut f.doc));
+        assert_eq!(f.get(line), Some(&a));
+        // A copy of the sheet has a line of its own, with a new id.
+        let copy = f.doc.sheet(sheet).unwrap().clone();
+        let copied = f.step(|doc| doc.add_sheet(copy));
+        let on_copy = &f.doc.sheet(copied).unwrap().annotations;
+        assert_eq!(on_copy.len(), 1);
+        assert!(!on_copy.contains_key(&line));
+        assert_eq!(on_copy.values().next(), Some(&a));
+    }
+
+    #[test]
+    fn a_line_that_is_no_shape_is_refused_and_a_closed_one_keeps_no_heads() {
+        let mut f = fixture();
+        let sheet = f.sheet;
+        let pen = PaperPen::default();
+        let arc = |radius: f64, to: f64| PaperShape::Arc {
+            center: V(50.0, 50.0),
+            radius,
+            from: 0.0,
+            to,
+        };
+        let poly = |points: &[DVec2], closed| PaperShape::Polyline {
+            points: points.to_vec(),
+            closed,
+        };
+        let bad = [
+            // One point; points all in one place; two points closed.
+            poly(&[V(1.0, 1.0)], false),
+            poly(&[V(1.0, 1.0), V(1.0, 1.0)], false),
+            poly(&[V(1.0, 1.0), V(5.0, 1.0)], true),
+            // Off the paper, or not a number.
+            PaperShape::line(V(0.0, 0.0), V(PAPER_REACH * 2.0, 0.0)),
+            PaperShape::line(V(0.0, 0.0), V(f64::NAN, 0.0)),
+            // No radius, a radius that isn't one, an angle that isn't one.
+            PaperShape::Circle {
+                center: V(50.0, 50.0),
+                radius: 0.0,
+            },
+            arc(-1.0, 1.0),
+            arc(f64::INFINITY, 1.0),
+            arc(10.0, f64::NAN),
+        ];
+        for shape in bad {
+            let a = SheetAnnotation::line(shape, pen);
+            assert!(!a.is_valid(), "{a:?}");
+            assert!(
+                f.step(|doc| doc.add_sheet_annotation(sheet, a.clone()))
+                    .is_err()
+            );
+        }
+        // A line with no stroke would never be seen: refused too.
+        let unseen = PaperPen {
+            line_type: LineType::None,
+            ..pen
+        };
+        let a = SheetAnnotation::line(PaperShape::line(V(0.0, 0.0), V(5.0, 0.0)), unseen);
+        assert!(!a.is_valid());
+        assert!(f.doc.sheet(sheet).unwrap().annotations.is_empty());
+        // Heads belong to ends: an arc keeps them, a rectangle is kept without.
+        let heads = [LeaderEnd::Arrow, LeaderEnd::Dot];
+        let ids = f.step(|doc| {
+            [
+                arc(10.0, 1.0),
+                PaperShape::rectangle(V(0.0, 0.0), V(4.0, 3.0)),
+            ]
+            .map(|shape| {
+                let a = SheetAnnotation::Line {
+                    shape,
+                    pen,
+                    ends: heads,
+                };
+                doc.add_sheet_annotation(sheet, a).unwrap()
+            })
+        });
+        let ends = |id| match f.get(id) {
+            Some(SheetAnnotation::Line { ends, .. }) => *ends,
+            other => panic!("not a line: {other:?}"),
+        };
+        assert_eq!(ends(ids[0]), heads);
+        assert_eq!(ends(ids[1]), [LeaderEnd::None; 2]);
+        assert_eq!(f.get(ids[1]).unwrap().type_name(), "Sheet rectangle");
+    }
+
+    #[test]
+    fn a_shapes_grips_edit_it() {
+        let near = |a: DVec2, b: DVec2| a.distance(b) < 1e-9;
+        // A polyline: each corner is a grip, and goes where it is dragged.
+        let line = PaperShape::line(V(0.0, 0.0), V(10.0, 0.0));
+        assert_eq!(line.grips(), [V(0.0, 0.0), V(10.0, 0.0)]);
+        assert_eq!(
+            line.with_grip(1, V(10.0, 5.0)),
+            Some(PaperShape::line(V(0.0, 0.0), V(10.0, 5.0)))
+        );
+        assert_eq!(line.with_grip(2, V(1.0, 1.0)), None);
+        assert_eq!(
+            line.moved(V(1.0, 2.0)),
+            PaperShape::line(V(1.0, 2.0), V(11.0, 2.0))
+        );
+        assert_eq!(line.ends(), Some([V(0.0, 0.0), V(10.0, 0.0)]));
+        // A circle: its centre takes it along, the point on it sets its radius.
+        let circle = PaperShape::Circle {
+            center: V(5.0, 5.0),
+            radius: 2.0,
+        };
+        assert_eq!(circle.grips(), [V(5.0, 5.0), V(7.0, 5.0)]);
+        assert_eq!(
+            circle.with_grip(1, V(5.0, 9.0)),
+            Some(PaperShape::Circle {
+                center: V(5.0, 5.0),
+                radius: 4.0
+            })
+        );
+        assert!(circle.ends().is_none() && !circle.is_open());
+        // An arc: an end turns to face the pointer and keeps the radius; its middle sets it.
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let arc = PaperShape::Arc {
+            center: V(0.0, 0.0),
+            radius: 10.0,
+            from: 0.0,
+            to: quarter,
+        };
+        let grips = arc.grips();
+        assert!(near(grips[1], V(10.0, 0.0)) && near(grips[2], V(0.0, 10.0)));
+        assert!(near(grips[3], DVec2::from_angle(quarter / 2.0) * 10.0));
+        let Some(PaperShape::Arc { radius, to, .. }) = arc.with_grip(2, V(-3.0, 0.0)) else {
+            panic!("an arc");
+        };
+        assert_eq!((radius, to), (10.0, std::f64::consts::PI));
+        let Some(PaperShape::Arc { radius, .. }) = arc.with_grip(3, V(3.0, 4.0)) else {
+            panic!("an arc");
+        };
+        assert_eq!(radius, 5.0);
+        // From 350° round to 10° is 20° of turn, not 340° back.
+        let sweep = PaperShape::arc_sweep(350f64.to_radians(), 10f64.to_radians());
+        assert!((sweep - 20f64.to_radians()).abs() < 1e-12);
+        assert_eq!(PaperShape::arc_sweep(1.0, 1.0), std::f64::consts::TAU);
+        // Its outline stays within the tolerance of the true curve, ends included.
+        let outline = arc.outline(0.01);
+        assert!(near(outline[0], V(10.0, 0.0)) && near(*outline.last().unwrap(), V(0.0, 10.0)));
+        for w in outline.windows(2) {
+            let mid = (w[0] + w[1]) / 2.0;
+            assert!(
+                10.0 - mid.length() <= 0.01 + 1e-9,
+                "{}",
+                10.0 - mid.length()
+            );
+        }
+        // A closed polyline's outline comes back to where it began.
+        let r = PaperShape::rectangle(V(0.0, 0.0), V(4.0, 3.0)).outline(0.01);
+        assert_eq!((r.len(), r[0]), (5, r[4]));
     }
 }

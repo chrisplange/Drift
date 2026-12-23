@@ -1,6 +1,6 @@
 # The `.drift` file format: versions and stability
 
-*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51.*
+*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51; format 52, reader 52 since 2026-12-23.*
 
 A `.drift` file is UTF-8 JSON with one entity, constraint or record per line, so drawings
 diff and merge cleanly. The reader and writer are in `crates/drift-io/src/lib.rs`; the
@@ -14,8 +14,8 @@ from 38 to 41 in two days in October 2026; this document sets the rules that kee
 ```json
 {
   "format": "drift",
-  "version": 51,
-  "reader": 50,
+  "version": 52,
+  "reader": 52,
   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
   ...
 }
@@ -82,7 +82,7 @@ from 38 to 41 in two days in October 2026; this document sets the rules that kee
 shape, a hatched column, a door swing, an ellipse, a Bézier, dimensions driven by variables,
 a measurement, a chair block placed twice with a filled seat, a parametric table block with two types, a copy of one of them and own values that
 change it, a group, a note, a centre mark,
-a text, an embedded font, a sheet with a view and a detail of it, a project, a PDF underlay with a picture, the
+a text, an embedded font, a sheet with a view and a detail of it and lines drawn on its paper, a project, a PDF underlay with a picture, the
 drawing rules, an option of values and a whole-sketch option) as each format version wrote it.
 
 - `vNN.drift` is the drawing as format NN wrote it.
@@ -91,6 +91,7 @@ drawing rules, an option of values and a whole-sketch option) as each format ver
 
 | Fixture | Written by | Shipped in |
 |---|---|---|
+| `v52.drift` | `drift-io` with lines drawn on a sheet's paper | — |
 | `v51.1.drift` | `drift-io` with a driving dimension on an opening's jambs (#777) | Beta 2.0.6 |
 | `v51.drift` | `drift-io` with walls apart from sketch geometry (#313) | Beta 2.0.6 |
 | `v50.5.drift` | `drift-io` with a sheet's title block `template` (#445) | Beta 2.0.5 |
@@ -234,6 +235,7 @@ migration is named, the change was additive and older files read unchanged.
 | 49 | Dimensions on block copies (#485). `block_points`: the ids dimensions (the model's, pinned measurements, and sheets') name a copy's geometry by, each `{id, copy, curve, spot}`. `id` is an entity id that no entity has; `copy` is the placed copy; `curve` is the lasting id of a curve of its block; `spot` is `curve` (the curve itself, or a lone point), `start`, `end`, `centre`, `major`, `minor`, `handle1` or `handle2` (a point of it, as the block is drawn: a mirrored copy's arc keeps which end is which). Only those something measures are written, with the points of the curves among them. A block's `curve_ids`: each curve's lasting id, one for one with `items` (left out while each is its place in the list), kept when the block is edited so that what is measured stays what it was; a curve new to the block gets an id none had. Reading passes over `curve_ids` that don't fit the curves. A dimension on these is always driven, whatever the file says; one whose copy or curve isn't there (or can't be measured so) is dropped with a note, and the file opens. **Breaking**: a 48 build refuses a dimension on an id that is no entity; so `reader` is 49. No migration: a block without `curve_ids` has its curves' places as their ids. *(Beta 1.9)* |
 | 50 | Dimensions on a block copy's box and insertion point (#485). A `block_points` record can name a point of the copy itself, with no `curve`: `spot` `corner1` to `corner4` (its box's corners: lower left, lower right, upper right, upper left), `side1` to `side4` (the middles of its sides: bottom, right, top, left), `box_centre`, or `insert` (the copy's insertion point). The box is the extent of the copy's curves as placed, square to the drawing (the box snapping offers), so it follows the copy, its block and its turn. A `curve` given with one of these is passed over; a curve's `spot` with no `curve` is refused. **Breaking**: a 49 build refuses a `spot` it doesn't know; so `reader` is 50. No migration. |
 | 51 | Walls and openings solve only with each other (#313). A wall end's `against` (the sketch curve it stopped on) is gone: read from an older file it is passed over with a note, and the end stays where it is. No point is used by both a wall's centreline and sketch geometry, and no driving relation or dimension names both: opening a drawing (any version, since an older build can tie them again) splits shared points in place, removes such relations and makes such dimensions references, and says how many. Nothing in the layout changed, and an older build reads the file as it is, so `reader` stays 50. |
+| 52 | Lines drawn on a sheet's paper: a new kind in a sheet's `annotations`, `"type": "line"`, all in paper mm and tied to nothing in the model. Its shape is one of: `points` (two or more `[x, y]`, with `closed` when the last joins the first; three or more to close), or `center` and `radius` (a circle), or those with `from` and `to` (an arc: its angles in radians, anticlockwise from `from` to `to`, y up). Its pen: `weight` (mm, read to the nearest weight Drift has, as a layer's), `linetype` (as a layer's; absent: continuous; `none` is refused), `color` (`#rrggbb`; absent: the ink's own). `start` and `end` are the heads at its first and last end (`arrow`, `open`, `dot`, as a leader's `end`; absent: none), kept only on a shape with two ends. A record that mixes two shapes, has too few points or points all in one place, a radius that isn't above zero, or a number that isn't finite or is more than 100 m from the paper's origin is refused. **Breaking**: a 51 build refuses a kind of sheet annotation it doesn't know; so `reader` is 52. No migration: no older file has one. (Format 52 is shared by the sheet work of issue 805; what else it adds is listed here as it lands.) |
 
 ### Additions without a bump (from 42)
 

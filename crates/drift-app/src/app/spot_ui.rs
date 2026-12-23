@@ -67,7 +67,7 @@ pub(crate) fn spot_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation) -
             });
         }
         SpotKind::Level { .. } | SpotKind::Coordinates { .. } => {
-            theme::row(ui, "Measured from", |ui| {
+            theme::row(ui, "From", |ui| {
                 pick = ui
                     .button(match what.from() {
                         Some(_) => "A point",

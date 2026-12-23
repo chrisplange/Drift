@@ -113,7 +113,7 @@ way, with a repeated one as `3 @ 6000`.
 1. In a drawn section or elevation, choose **Level or spot** (in the **Dimension** flyout, or
    the **Annotate** menu), click a point or a line, then click to the side for the text. It
    reads the height above the drawing's origin, such as `+2400`.
-2. To measure from somewhere else, pick the level, click **Origin** beside **Measured from** in
+2. To measure from somewhere else, pick the level, click **Origin** beside **From** in
    the **Inspector**, then click the point. Levels you add next are measured from there too.
 3. Press Space before the first click for a point's coordinates, and again for a line's slope.
 

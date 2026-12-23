@@ -484,10 +484,10 @@ fn an_older_file_opens_unchanged() {
     assert_eq!(saved, bumped);
 }
 
-/// A file from before linework on sheets (51) opens as it was and saves as 52: nothing in it
-/// needed converting, and what it had on its sheet is still there.
+/// A file from before linework on sheets (51) opens as it was and saves as this build's:
+/// nothing in it needed converting, and what it had on its sheet is still there.
 #[test]
-fn a_51_file_opens_and_saves_as_52() {
+fn a_51_file_opens_and_saves_as_current() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v51.1.drift");
     let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     assert!(old.contains("\"version\": 51,\n  \"reader\": 50,"));
@@ -504,15 +504,7 @@ fn a_51_file_opens_and_saves_as_52() {
     );
     // Saved by this build it is the same file but for the version and reader lines.
     let saved = save(&doc, &meta);
-    assert!(saved.contains("\"version\": 52,\n  \"reader\": 52,"));
-    let bumped = old
-        .replace(
-            "\"version\": 51,\n  \"reader\": 50,",
-            "\"version\": 52,\n  \"reader\": 52,",
-        )
-        .replace("\"reader\":50,", "\"reader\":52,")
-        .replace("\"version\":51,", "\"version\":52,")
-        .replace("\"version\":51}", "\"version\":52}");
+    let bumped = as_current(&old, 51, 50);
     for (now, was) in saved.lines().zip(bumped.lines()) {
         assert_eq!(now, was);
     }
@@ -531,6 +523,257 @@ fn a_51_file_opens_and_saves_as_52() {
     let saved = save(&doc, &meta);
     assert!(saved.contains(r#"{"type":"line","id":"#), "{saved}");
     assert_eq!(load(&saved).unwrap().0, doc);
+}
+
+/// `old`, written at `version` with `reader`, as this build writes the same drawing: the
+/// version and reader lines are this build's, a whole-sketch option's (a file of its own)
+/// among them.
+fn as_current(old: &str, version: u32, reader: u32) -> String {
+    let now = old
+        .replace(
+            &format!("\"version\": {version},\n  \"reader\": {reader},"),
+            &format!("\"version\": {FORMAT_VERSION},\n  \"reader\": {READER_VERSION},"),
+        )
+        .replace(
+            &format!("\"reader\":{reader},"),
+            &format!("\"reader\":{READER_VERSION},"),
+        )
+        .replace(
+            &format!("\"version\":{version},"),
+            &format!("\"version\":{FORMAT_VERSION},"),
+        )
+        .replace(
+            &format!("\"version\":{version}}}"),
+            &format!("\"version\":{FORMAT_VERSION}}}"),
+        );
+    assert_ne!(now, old);
+    now
+}
+
+/// A file from before the heads, frames and leader settings of 53 opens as it was and saves
+/// as this build's: nothing in it needed converting, and it says nothing of what is new.
+#[test]
+fn a_52_file_opens_and_saves_as_53() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v52.drift");
+    let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    assert!(old.contains("\"version\": 52,\n  \"reader\": 52,"));
+    let (mut doc, meta, notes) = load_with_notes(&old).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let saved = save(&doc, &meta);
+    let bumped = as_current(&old, 52, 52);
+    for (now, was) in saved.lines().zip(bumped.lines()) {
+        assert_eq!(now, was);
+    }
+    assert_eq!(saved, bumped);
+    // A leader given a box end then makes it a file a 52 build refuses, and it opens again.
+    let (sheet, id, mut note) = doc
+        .sheets()
+        .find_map(|(s, sheet)| {
+            sheet.annotations.iter().find_map(|(id, a)| match a {
+                SheetAnnotation::Note { .. } => Some((s, *id, a.clone())),
+                _ => None,
+            })
+        })
+        .unwrap();
+    if let SheetAnnotation::Note { leaders, .. } = &mut note {
+        leaders[0].leader.end = LeaderEnd::Box;
+    }
+    doc.set_sheet_annotation(sheet, id, note).unwrap();
+    let saved = save(&doc, &meta);
+    assert!(saved.contains(r#""end":"box""#), "{saved}");
+    assert!(saved.contains(&format!("\n  \"reader\": {READER_VERSION},")));
+    assert_eq!(load(&saved).unwrap().0, doc);
+}
+
+/// Every head, frame and place a leader lands, in the model and on a sheet, and a leader's
+/// own size.
+#[test]
+fn every_head_frame_and_attachment_round_trips() {
+    use drift_core::{Annotation, AnnotationRef};
+    let mut d = drawing();
+    let dim = d
+        .doc
+        .add_constraint(Constraint::Distance {
+            a: d.points[0],
+            b: d.points[1],
+            value: 4000.0,
+        })
+        .unwrap();
+    // The heads of dimensions: the drawing's, a dimension's own, and at its other end.
+    for (k, head) in ArrowStyle::ALL.into_iter().enumerate() {
+        let far = ArrowStyle::ALL[(k + 1) % ArrowStyle::ALL.len()];
+        let mut style = d.doc.draft_style();
+        style.arrow = head;
+        d.doc.set_draft_style(style);
+        let look = StyleOverride {
+            arrow: Some(head),
+            arrow_far: Some(far),
+            ..StyleOverride::default()
+        };
+        d.doc
+            .set_style_override(AnnotationRef::Dimension(dim), look);
+        let on_sheet = d.add(SheetAnnotation::Dimension {
+            port: d.ports[0],
+            measure: d.measures()[0],
+            label: None,
+            spot: None,
+            note: DimNote::default(),
+            look,
+        });
+        let text = round_trip(&d.doc);
+        // (The drawing's own style is written in full unless it is the usual one, and never
+        // has a second head.)
+        let drafting = text.lines().find(|l| l.contains("\"drafting\""));
+        assert!(drafting.is_none_or(|l| !l.contains("arrow_far")), "{text}");
+        assert!(text.contains(&format!(r#""arrow_far":"{}""#, far.key())));
+        let (back, _) = load(&text).unwrap();
+        assert_eq!(back.draft_style().arrow, head);
+        assert_eq!(back.style_override(AnnotationRef::Dimension(dim)), look);
+        assert_eq!(
+            back.sheet_annotation(d.sheet, on_sheet).unwrap().look(),
+            look
+        );
+    }
+    // Notes: a leader for every end, landing everywhere, in every frame.
+    for (k, frame) in NoteFrame::ALL.into_iter().enumerate() {
+        let leaders: Vec<Leader> = LeaderEnd::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, end)| Leader {
+                end,
+                size: (i % 2 == 0).then_some(1.25 + i as f64),
+                attach: drift_core::Attach::ALL[(i + k) % drift_core::Attach::ALL.len()],
+                ..Leader::to(Anchor::Free(V(i as f64, -4.0)))
+            })
+            .collect();
+        let style = NoteStyle {
+            frame,
+            ..NoteStyle::default()
+        };
+        d.doc
+            .add_annotation(Annotation::Note {
+                text: "N".into(),
+                at: V(5.0, 5.0),
+                leaders: leaders.clone(),
+                style,
+            })
+            .unwrap();
+        d.add(SheetAnnotation::Note {
+            text: "S".into(),
+            at: V(50.0, 50.0),
+            leaders: leaders
+                .into_iter()
+                .map(|leader| SheetLeader { leader, port: None })
+                .collect(),
+            style,
+            look: StyleOverride::default(),
+        });
+    }
+    // A line's two ends.
+    for (k, end) in LeaderEnd::ALL.into_iter().enumerate() {
+        d.add(SheetAnnotation::Line {
+            shape: PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+            pen: PaperPen::default(),
+            ends: [end, LeaderEnd::ALL[(k + 1) % LeaderEnd::ALL.len()]],
+        });
+    }
+    let text = round_trip(&d.doc);
+    for key in ["heavy_tick", "open_dot", "box", "triangle", "loop", "tick"] {
+        assert!(text.contains(&format!(r#""end":"{key}""#)), "{key}");
+    }
+    for key in ["middle", "bottom", "underline"] {
+        assert!(text.contains(&format!(r#""attach":"{key}""#)), "{key}");
+    }
+    assert!(
+        !text.contains(r#""attach":"top""#),
+        "the usual isn't written"
+    );
+    assert_eq!(load(&text).unwrap().0, d.doc);
+}
+
+/// A size no end can have, or a word this build doesn't know, is refused with whose it is, in
+/// the model and on a sheet.
+#[test]
+fn a_bad_leader_size_or_attach_is_refused() {
+    use drift_core::{Annotation, AnnotationRef};
+    let mut d = drawing();
+    let leader = Leader {
+        size: Some(4.0),
+        attach: drift_core::Attach::Middle,
+        ..Leader::to(Anchor::Free(V(1.0, 1.0)))
+    };
+    let look = StyleOverride {
+        arrow_far: Some(ArrowStyle::Box),
+        ..StyleOverride::default()
+    };
+    let model = d
+        .doc
+        .add_annotation(Annotation::Note {
+            text: "N".into(),
+            at: V(5.0, 5.0),
+            leaders: vec![leader],
+            style: NoteStyle::default(),
+        })
+        .unwrap();
+    d.doc
+        .set_style_override(AnnotationRef::Annotation(model), look);
+    let model = save(&d.doc, &Metadata::default());
+    let mut d = drawing();
+    d.add(SheetAnnotation::Note {
+        text: "S".into(),
+        at: V(50.0, 50.0),
+        leaders: vec![SheetLeader { leader, port: None }],
+        style: NoteStyle::default(),
+        look,
+    });
+    let sheet = save(&d.doc, &Metadata::default());
+    for text in [&model, &sheet] {
+        assert!(load(text).is_ok());
+        for (was, now, field) in [
+            (r#""size":4.0"#, r#""size":0.0"#, "invalid \"size\""),
+            (r#""size":4.0"#, r#""size":-1.0"#, "invalid \"size\""),
+            (
+                r#""attach":"middle""#,
+                r#""attach":"sideways""#,
+                "invalid \"attach\"",
+            ),
+            (r#""arrow_far":"box""#, r#""arrow_far":"star""#, "arrow_far"),
+        ] {
+            assert_eq!(text.matches(was).count(), 1, "{was} in {text}");
+            let err = load(&text.replacen(was, now, 1)).unwrap_err().to_string();
+            assert!(err.contains(field), "{now}: {err}");
+        }
+    }
+    // And one can't be put on a sheet.
+    let bad = SheetAnnotation::Note {
+        text: "S".into(),
+        at: V(50.0, 50.0),
+        leaders: vec![SheetLeader {
+            leader: Leader {
+                size: Some(0.0),
+                ..leader
+            },
+            port: None,
+        }],
+        style: NoteStyle::default(),
+        look: StyleOverride::default(),
+    };
+    assert!(d.doc.add_sheet_annotation(d.sheet, bad).is_err());
+}
+
+#[test]
+fn a_drawing_without_the_new_settings_writes_none_of_them() {
+    let (_, text) = tied();
+    // (A sheet has a paper size of its own: the annotations are what is looked in.)
+    let line = text.lines().find(|l| l.contains("\"annotations\""));
+    let own = line
+        .and_then(|l| l.split_once("\"annotations\""))
+        .unwrap()
+        .1;
+    assert!(own.contains("\"leaders\""), "{own}");
+    for word in ["arrow_far", "attach", "\"size\""] {
+        assert!(!own.contains(word), "{word} in {own}");
+    }
 }
 
 /// A saved drawing with a dimension through the first viewport and a note with a leader
@@ -909,8 +1152,18 @@ fn text() -> impl Strategy<Value = String> {
 
 /// What a generated leader is made from: its viewport (or the paper), what it points at
 /// (a model point, a sketch point or a spot on a line) and which, a point and a number for
-/// those, its shape and end, and whether it has a shoulder.
-type LeaderSeed = (Option<usize>, u8, usize, DVec2, f64, u8, u8, bool);
+/// those, its shape and end, whether it has a shoulder, and its own size and where it lands.
+type LeaderSeed = (
+    Option<usize>,
+    u8,
+    usize,
+    DVec2,
+    f64,
+    u8,
+    usize,
+    bool,
+    (Option<f64>, usize),
+);
 
 /// A leader: to the paper, or through viewport `port` (0–2) to a model point, a sketch
 /// point (0–3) or a spot on a line (0–3).
@@ -922,8 +1175,12 @@ fn leader() -> impl Strategy<Value = LeaderSeed> {
         point(),
         -2.0..2.0f64,
         0..3u8,
-        0..4u8,
+        0..LeaderEnd::ALL.len(),
         any::<bool>(),
+        (
+            prop::option::of(0.1..50.0f64),
+            0..drift_core::Attach::ALL.len(),
+        ),
     )
 }
 
@@ -934,7 +1191,7 @@ enum Made {
         at: DVec2,
         leaders: Vec<LeaderSeed>,
         bold: bool,
-        frame: u8,
+        frame: usize,
         height: Option<f64>,
     },
     Dimension {
@@ -943,6 +1200,7 @@ enum Made {
         label: Option<DVec2>,
         prefix: String,
         height: Option<f64>,
+        heads: (Option<usize>, Option<usize>),
     },
     Line {
         /// 0 a polyline, 1 a closed one, 2 a circle, 3 an arc.
@@ -953,7 +1211,7 @@ enum Made {
         weight: usize,
         line_type: usize,
         color: Option<[u8; 3]>,
-        ends: (u8, u8),
+        ends: (usize, usize),
     },
 }
 
@@ -964,7 +1222,7 @@ fn made() -> impl Strategy<Value = Made> {
             point(),
             prop::collection::vec(leader(), 0..4),
             any::<bool>(),
-            0..3u8,
+            0..NoteFrame::ALL.len(),
             prop::option::of(0.5..20.0f64),
         )
             .prop_map(|(text, at, leaders, bold, frame, height)| Made::Note {
@@ -981,14 +1239,21 @@ fn made() -> impl Strategy<Value = Made> {
             prop::option::of(point()),
             text(),
             prop::option::of(0.5..20.0f64),
+            (
+                prop::option::of(0..ArrowStyle::ALL.len()),
+                prop::option::of(0..ArrowStyle::ALL.len()),
+            ),
         )
-            .prop_map(|(port, measure, label, prefix, height)| Made::Dimension {
-                port,
-                measure,
-                label,
-                prefix,
-                height,
-            }),
+            .prop_map(
+                |(port, measure, label, prefix, height, heads)| Made::Dimension {
+                    heads,
+                    port,
+                    measure,
+                    label,
+                    prefix,
+                    height,
+                }
+            ),
         (
             0..4u8,
             prop::collection::vec(point(), 3..8),
@@ -997,7 +1262,7 @@ fn made() -> impl Strategy<Value = Made> {
             0..LineWeight::CAD.len(),
             0..LineType::ALL.len(),
             prop::option::of(any::<[u8; 3]>()),
-            (0..4u8, 0..4u8),
+            (0..LeaderEnd::ALL.len(), 0..LeaderEnd::ALL.len()),
         )
             .prop_map(
                 |(kind, points, radius, angles, weight, line_type, color, ends)| Made::Line {
@@ -1028,34 +1293,38 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             at: *at,
             leaders: leaders
                 .iter()
-                .map(|(port, kind, which, p, t, shape, end, shoulder)| {
-                    let to = match (port, kind) {
-                        (None, _) | (Some(_), 0) => Anchor::Free(*p),
-                        (Some(_), 1) => Anchor::Point(d.points[*which]),
-                        (Some(_), _) => Anchor::Curve {
-                            curve: d.lines[*which],
-                            t: *t,
-                        },
-                    };
-                    SheetLeader {
-                        leader: Leader {
-                            to,
-                            end: LeaderEnd::ALL[usize::from(*end)],
-                            shape: match shape {
-                                0 => LeaderShape::Straight,
-                                1 => LeaderShape::Bent(*p),
-                                _ => LeaderShape::Curved(t.clamp(-1.0, 1.0)),
+                .map(
+                    |(port, kind, which, p, t, shape, end, shoulder, (size, attach))| {
+                        let to = match (port, kind) {
+                            (None, _) | (Some(_), 0) => Anchor::Free(*p),
+                            (Some(_), 1) => Anchor::Point(d.points[*which]),
+                            (Some(_), _) => Anchor::Curve {
+                                curve: d.lines[*which],
+                                t: *t,
                             },
-                            shoulder: *shoulder,
-                            shoulder_len: if *shoulder { Leader::SHOULDER } else { 4.0 },
-                        },
-                        port: port.map(|i| d.ports[i]),
-                    }
-                })
+                        };
+                        SheetLeader {
+                            leader: Leader {
+                                to,
+                                end: LeaderEnd::ALL[*end],
+                                shape: match shape {
+                                    0 => LeaderShape::Straight,
+                                    1 => LeaderShape::Bent(*p),
+                                    _ => LeaderShape::Curved(t.clamp(-1.0, 1.0)),
+                                },
+                                shoulder: *shoulder,
+                                shoulder_len: if *shoulder { Leader::SHOULDER } else { 4.0 },
+                                size: *size,
+                                attach: drift_core::Attach::ALL[*attach],
+                            },
+                            port: port.map(|i| d.ports[i]),
+                        }
+                    },
+                )
                 .collect(),
             style: NoteStyle {
                 bold: *bold,
-                frame: NoteFrame::ALL[usize::from(*frame)],
+                frame: NoteFrame::ALL[*frame],
                 height: *height,
                 ..NoteStyle::default()
             },
@@ -1067,6 +1336,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             label,
             prefix,
             height,
+            heads,
         } => SheetAnnotation::Dimension {
             port: d.ports[*port],
             measure: d.measures()[*measure],
@@ -1078,6 +1348,8 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             },
             look: StyleOverride {
                 text_height: *height,
+                arrow: heads.0.map(|k| ArrowStyle::ALL[k]),
+                arrow_far: heads.1.map(|k| ArrowStyle::ALL[k]),
                 ..StyleOverride::default()
             },
         },
@@ -1118,10 +1390,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                     line_type: LineType::ALL[*line_type],
                     color: color.map(Rgb),
                 },
-                ends: [
-                    LeaderEnd::ALL[usize::from(ends.0)],
-                    LeaderEnd::ALL[usize::from(ends.1)],
-                ],
+                ends: [LeaderEnd::ALL[ends.0], LeaderEnd::ALL[ends.1]],
             }
         }
     }

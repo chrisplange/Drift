@@ -97,6 +97,8 @@ fn drawing(n: f64) -> Document {
             shape: LeaderShape::Straight,
             shoulder: true,
             shoulder_len: Leader::SHOULDER,
+            size: None,
+            attach: drift_core::Attach::Top,
         }],
         style: Default::default(),
     })

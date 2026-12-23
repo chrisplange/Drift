@@ -9,7 +9,8 @@
 //! laid out on), in the same style, and alike by the caller's key (colour, driven, shown).
 //! Among them:
 //! - one extension line where two meet, as long as all of them together;
-//! - one arrowhead per side at a point (back-to-back arrows both stay);
+//! - one arrowhead per side at a point (back-to-back arrows both stay, and so do two
+//!   different heads);
 //! - each stretch of dimension line drawn once, and a gap shorter than an arrow closed.
 //!
 //! Which dimension draws a shared part depends only on the layout and the order given, never
@@ -18,7 +19,7 @@
 
 use eframe::egui::{Pos2, Vec2};
 
-use crate::annotations::{DimLayout, DimShape, DimStyle};
+use crate::annotations::{DimLayout, DimShape, head_inset};
 use drift_core::ArrowStyle;
 
 /// How near (points on the layout's map) two parts are to count as one.
@@ -71,12 +72,6 @@ fn dir(a: Pos2, b: Pos2) -> Vec2 {
     } else {
         Vec2::X
     }
-}
-
-/// Whether a dimension of `len` between its extension lines has its arrows inside (as
-/// [`crate::annotations::paint_dimension`] draws them).
-fn roomy(len: f32, style: &DimStyle) -> bool {
-    len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick
 }
 
 /// Dimensions on one line, drawn as one chain: their places in the slice given (in that
@@ -181,6 +176,16 @@ pub fn merge_lined_up<K: PartialEq>(dims: &mut [DimLayout], key: impl Fn(usize, 
 struct Mark {
     t: f32,
     sign: f32,
+    head: ArrowStyle,
+}
+
+impl Mark {
+    /// Whether one of the two stands for both.
+    fn same(&self, o: &Mark) -> bool {
+        (self.t - o.t).abs() < TOL
+            && self.head == o.head
+            && (self.head.centred() || self.sign == o.sign)
+    }
 }
 
 /// The plans for `members` (indices into `dims`, in drawing order) on one line along `u`.
@@ -188,7 +193,6 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
     let style = dims[members[0]].style;
     let along = |p: Pos2| p.to_vec2().dot(u);
     let across = |p: Pos2| p.to_vec2().dot(n);
-    let headless = matches!(style.arrow, ArrowStyle::Tick | ArrowStyle::Dot);
     let mut plans = vec![ChainPlan::default(); members.len()];
 
     // End marks: one per point and side.
@@ -199,7 +203,7 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
             continue;
         };
         let ud = dir(d[0], d[1]);
-        let out = if roomy((d[1] - d[0]).length(), &style) {
+        let out = if style.roomy((d[1] - d[0]).length()) {
             ud
         } else {
             -ud
@@ -211,11 +215,9 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
             let mark = Mark {
                 t: along(d[end]),
                 sign: direction.dot(u).signum(),
+                head: style.arrows[end],
             };
-            let same = kept
-                .iter()
-                .any(|k| (k.t - mark.t).abs() < TOL && (headless || k.sign == mark.sign));
-            if same {
+            if kept.iter().any(|k| k.same(&mark)) {
                 plans[m].skip_arrow[end] = true;
             } else {
                 kept.push(mark);
@@ -317,21 +319,32 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
             reach_by = Some(m);
         }
     }
-    // Into the closed heads at their ends, as a lone dimension's line is.
-    let inset = (style.arrow_len - 1.0).max(style.arrow_len * 0.5);
-    for (m, p) in pieces.into_iter().enumerate() {
-        for (mut a, mut b) in p {
-            if style.arrow == ArrowStyle::Closed {
-                let head = |t: f32, sign: f32| {
-                    kept.iter().any(|k| (k.t - t).abs() < TOL && k.sign == sign)
-                };
-                if head(a, -1.0) {
-                    a += inset;
-                }
-                if head(b, 1.0) {
-                    b -= inset;
-                }
+    // Into the heads at their ends, as a lone dimension's line is, and out of every open one
+    // (a neighbour's line may run on through it).
+    let inset = |t: f32, sign: f32| {
+        kept.iter()
+            .filter(|k| (k.t - t).abs() < TOL && k.sign == sign && k.head != ArrowStyle::OpenDot)
+            .map(|k| head_inset(k.head, style.arrow_len))
+            .fold(0.0, f32::max)
+    };
+    let open: Vec<(f32, f32)> = kept
+        .iter()
+        .filter_map(|k| {
+            let reach = head_inset(k.head, style.arrow_len);
+            match k.head {
+                ArrowStyle::OpenDot => Some((k.t - reach, k.t + reach)),
+                // (Back from its tip, the way it doesn't point.)
+                ArrowStyle::Loop if k.sign > 0.0 => Some((k.t - reach, k.t)),
+                ArrowStyle::Loop => Some((k.t, k.t + reach)),
+                _ => None,
             }
+        })
+        .collect();
+    for (m, p) in pieces.into_iter().enumerate() {
+        let p = p
+            .into_iter()
+            .map(|(a, b)| (a + inset(a, -1.0), b - inset(b, 1.0)));
+        for (a, b) in p.flat_map(|piece| subtract(piece, &open)) {
             if b - a > 1e-3 {
                 let o = origin[m];
                 plans[m].line.push([o + u * a, o + u * b]);
@@ -369,7 +382,7 @@ fn subtract((a, b): (f32, f32), covered: &[(f32, f32)]) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotations::{AnnotationColors, AnnotationState, Recorded, Recorder};
+    use crate::annotations::{AnnotationColors, AnnotationState, DimStyle, Recorded, Recorder};
     use drift_core::{Constraint, EntityId};
     use eframe::egui::{Rect, pos2, vec2};
 
@@ -567,6 +580,90 @@ mod tests {
         merge_lined_up(&mut far, |_, _| ());
         let (total, _) = along_line(&paint(&far));
         assert!(total < 100.0 + 60.0 + 1.0);
+    }
+
+    fn with_heads(dims: &mut [DimLayout], arrows: [ArrowStyle; 2]) {
+        for d in dims.iter_mut() {
+            d.style.arrows = arrows;
+        }
+        merge_lined_up(dims, |_, _| ());
+        assert!(dims.iter().all(|d| d.chain.is_some()));
+    }
+
+    #[test]
+    fn a_chain_with_different_ends_draws_both_heads_where_they_meet() {
+        let pair = || vec![dim(0.0, 100.0, 50.0), dim(100.0, 200.0, 150.0)];
+        // A box at each first end and a heavy tick at each second: both where they meet.
+        let mut dims = pair();
+        with_heads(&mut dims, [ArrowStyle::Box, ArrowStyle::HeavyTick]);
+        let near = |rec: &[Recorded]| {
+            heads(rec)
+                .iter()
+                .filter(|h| {
+                    let sum = h.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2());
+                    (sum / h.len() as f32 - vec2(100.0, 0.0)).length() < 0.1
+                })
+                .count()
+        };
+        assert_eq!(near(&paint(&dims)), 2);
+        // The same head at both ends is drawn once there.
+        let mut dims = pair();
+        with_heads(&mut dims, [ArrowStyle::Box; 2]);
+        assert_eq!(near(&paint(&dims)), 1);
+    }
+
+    #[test]
+    fn an_open_dot_stays_open_in_a_chain() {
+        let mut dims = vec![
+            dim(0.0, 100.0, 50.0),
+            dim(100.0, 200.0, 150.0),
+            // One over both: its line runs past the ring in the middle.
+            dim(0.0, 200.0, 100.0),
+        ];
+        with_heads(&mut dims, [ArrowStyle::OpenDot; 2]);
+        let rec = paint(&dims);
+        let r = head_inset(ArrowStyle::OpenDot, dims[0].style.arrow_len);
+        assert!(r > 1.0);
+        let along: Vec<Vec<Pos2>> = lines(&rec)
+            .into_iter()
+            .filter(|l| l.len() == 2 && l.iter().all(|p| p.y.abs() < 0.1))
+            .collect();
+        assert!(!along.is_empty());
+        for l in &along {
+            let (a, b) = (l[0].x.min(l[1].x), l[0].x.max(l[1].x));
+            for ring in [0.0, 100.0, 200.0] {
+                assert!(
+                    b <= ring - r + 0.01 || a >= ring + r - 0.01,
+                    "{a}..{b} in the ring at {ring}"
+                );
+            }
+        }
+        // One ring at each of the three points.
+        assert_eq!(lines(&rec).iter().filter(|l| l.len() > 10).count(), 3);
+    }
+
+    #[test]
+    fn no_line_runs_through_a_loop_in_a_chain_whatever_the_order() {
+        let set = [
+            dim(0.0, 200.0, 100.0),
+            dim(0.0, 100.0, 50.0),
+            dim(100.0, 200.0, 150.0),
+        ];
+        for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let mut dims: Vec<DimLayout> = order.iter().map(|i| set[*i].clone()).collect();
+            with_heads(&mut dims, [ArrowStyle::Loop; 2]);
+            let len = dims[0].style.arrow_len;
+            for l in lines(&paint(&dims)).iter().filter(|l| l.len() == 2) {
+                if l.iter().any(|p| p.y.abs() > 0.1) {
+                    continue;
+                }
+                let (a, b) = (l[0].x.min(l[1].x), l[0].x.max(l[1].x));
+                assert!(
+                    b <= 100.0 - len + 0.01 || a >= 100.0 + len - 0.01,
+                    "{order:?}: {a}..{b}"
+                );
+            }
+        }
     }
 
     #[test]

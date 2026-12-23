@@ -403,8 +403,10 @@ from one view or several. The Inspector has a note's text,
 height, alignment, **Wrap** (tick it and type the width its lines break at), frame, bold
 and italic and mask, and a dimension's prefix, suffix, the line below, text in place of the
 value and **Tolerance** (None, or a kind and its sizes). Under **Leaders** each of a note's
-leaders has its own end (arrow, open arrow, dot or none) beside it, and **All leaders** sets
-them together. Both have a **Drafting style** section, the same as the model's: a dimension's
+leaders has its own end (an arrow, a tick, a dot, a box and more) beside it, and **All
+leaders** sets them together; **End size** and **Attach** under them are for the leader you
+have picked, or all of them (see [Leaders](09-annotation.md)). A dimension can have a
+different head at each end: **Arrows › Different ends**. Both have a **Drafting style** section, the same as the model's: a dimension's
 text height, arrows and arrow size, extension gap and how far the lines run past, aligned
 text, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
 until you change it, with a reset arrow to go back. Each change is one undo step; a run of
@@ -496,7 +498,8 @@ notes and to other lines (hold Alt to put it exactly where the pointer is). Esc 
 the points clicked so far, then puts the tool down.
 
 Pick a line and the Inspector sets its **Weight**, **Line type** and **Color**, and for a
-shape with two ends the head at its **Start** and **End** (arrow, open arrow, dot or none).
+shape with two ends the head at its **Start** and **End** (the same heads dimensions and
+leaders have).
 Drag a line to move it, or one of its square grips to move a corner, an end or a centre, or
 to change a radius. Lines are picked, boxed, copied, pasted, duplicated and deleted along
 with the sheet's notes and dimensions, and print as drawn, under them.

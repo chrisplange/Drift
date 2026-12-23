@@ -578,3 +578,206 @@ fn a_tolerance_is_added_to_a_model_dimension_from_the_inspector() {
     assert_eq!(tolerance(&h), Tolerance::None);
     assert_eq!(depth(&h), before);
 }
+
+/// The leaders of note `id`.
+fn leaders(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> Vec<drift_core::Leader> {
+    match annotation(h, p, id) {
+        SheetAnnotation::Note { leaders, .. } => leaders.iter().map(|l| l.leader).collect(),
+        other => panic!("a note: {other:?}"),
+    }
+}
+
+/// `p`'s note with a second leader, to the line's far end.
+fn two_leaders(p: &mut Plan) -> SheetAnnotationId {
+    let id = p.note();
+    let mut note = p.ed.doc.sheet_annotation(p.sheet, id).unwrap().clone();
+    if let SheetAnnotation::Note { leaders, .. } = &mut note {
+        leaders.push(SheetLeader::through(p.port, Anchor::Point(p.b)));
+    }
+    p.ed.doc.set_sheet_annotation(p.sheet, id, note).unwrap();
+    id
+}
+
+#[test]
+fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
+    use drift_core::Attach;
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| vec![two_leaders(p)]) else {
+        return;
+    };
+    let id = ids[0];
+    let before = depth(&h);
+    // Pick the second leader, by its row.
+    h.state_mut().drawing.view.sheet_leader = Some((id, 1));
+    h.run();
+    h.run();
+    let row = h
+        .query_all_by_label("Re-attach")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.center().y.total_cmp(&b.center().y))
+        .expect("the second leader's row");
+    let menu = h
+        .query_all(egui_kittest::kittest::by().role(Role::ComboBox))
+        .map(|n| n.rect())
+        .find(|m| (m.center().y - row.center().y).abs() < 8.0)
+        .expect("its end menu");
+    choose(&mut h, menu, "Box");
+    assert_eq!(depth(&h), before + 1);
+    let tick = on_row(&h, "End size", Role::CheckBox);
+    assert_eq!(tick.len(), 1);
+    click(&mut h, tick[0].center());
+    // It begins at the note's arrow size.
+    let arrow_size = p.ed.doc.draft_style().arrow_size;
+    assert_eq!(leaders(&h, &p, id)[1].size, Some(arrow_size));
+    assert_eq!(depth(&h), before + 2);
+    let field = on_row(&h, "End size", Role::SpinButton)[0];
+    type_slowly(&mut h, field, "5");
+    let now = leaders(&h, &p, id);
+    assert_eq!((now[1].end, now[1].size), (LeaderEnd::Box, Some(5.0)));
+    assert_eq!(depth(&h), before + 3, "typing is one step");
+    // The first still follows the note.
+    assert_eq!((now[0].end, now[0].size), (LeaderEnd::Arrow, None));
+    save_png("drift_ui_sheet_leader_box.png", &mut h);
+    // With none picked, a row goes to both.
+    h.state_mut().drawing.view.sheet_leader = None;
+    h.run();
+    h.run();
+    let menu = on_row(&h, "Attach", Role::ComboBox)[0];
+    choose(&mut h, menu, "Underline");
+    let now = leaders(&h, &p, id);
+    assert!(now.iter().all(|l| l.attach == Attach::Underline));
+    assert_eq!((now[0].size, now[1].size), (None, Some(5.0)));
+    assert_eq!(depth(&h), before + 4);
+    // In a frame there is no line to run under: it lands at the top, and says so.
+    let menu = on_row(&h, "Frame", Role::ComboBox)[0];
+    choose(&mut h, menu, "Hexagon");
+    let menu = on_row(&h, "Attach", Role::ComboBox)[0];
+    assert_eq!(menu_text(&h, menu), "Top");
+    click(&mut h, menu.center());
+    assert!(h.query_by_label("Bottom").is_some());
+    assert!(h.query_by_label("Underline").is_none());
+}
+
+#[test]
+fn a_size_typed_for_several_notes_leaders_is_one_undo_step() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let first = two_leaders(p);
+        let mut second = SheetAnnotation::note("NOTE", V(80.0, 60.0));
+        if let SheetAnnotation::Note { leaders, .. } = &mut second {
+            leaders.push(SheetLeader::through(p.port, Anchor::Point(p.a)));
+        }
+        let second = p.ed.doc.add_sheet_annotation(p.sheet, second).unwrap();
+        vec![first, second]
+    }) else {
+        return;
+    };
+    let before = depth(&h);
+    let tick = on_row(&h, "End size", Role::CheckBox)[0];
+    click(&mut h, tick.center());
+    let field = on_row(&h, "End size", Role::SpinButton)[0];
+    type_slowly(&mut h, field, "12");
+    for id in &ids {
+        assert!(leaders(&h, &p, *id).iter().all(|l| l.size == Some(12.0)));
+    }
+    assert_eq!(depth(&h), before + 2, "the tick, then the typing");
+}
+
+#[test]
+fn a_sheet_dimension_takes_a_different_head_at_each_end() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| vec![p.dimension()]) else {
+        return;
+    };
+    let id = ids[0];
+    let before = depth(&h);
+    assert!(h.query_by_label("Start").is_none());
+    let menu = on_row(&h, "Arrows", Role::ComboBox)[0];
+    choose(&mut h, menu, "Different ends");
+    assert!(h.query_by_label("Arrows").is_none());
+    let drawn = p.ed.doc.draft_style().arrow;
+    assert_eq!(look(&annotation(&h, &p, id)).arrow_far, Some(drawn));
+    let (start, end) = (
+        on_row(&h, "Start", Role::ComboBox)[0],
+        on_row(&h, "End", Role::ComboBox)[0],
+    );
+    assert_eq!(menu_text(&h, start), menu_text(&h, end));
+    choose(&mut h, end, "Open dot");
+    let now = look(&annotation(&h, &p, id));
+    assert_eq!(
+        (now.arrow, now.arrow_far),
+        (None, Some(ArrowStyle::OpenDot))
+    );
+    assert_eq!(depth(&h), before + 2);
+    save_png("drift_ui_sheet_dimension_two_heads.png", &mut h);
+    // The last of the menu is in reach.
+    let start = on_row(&h, "Start", Role::ComboBox)[0];
+    choose(&mut h, start, "None");
+    assert_eq!(look(&annotation(&h, &p, id)).arrow, Some(ArrowStyle::None));
+    // Its reset arrow makes the ends match again, and it is one row.
+    let end = on_row(&h, "End", Role::Button);
+    let reset = *end.last().expect("its reset arrow");
+    click(&mut h, reset.center());
+    assert_eq!(look(&annotation(&h, &p, id)).arrow_far, None);
+    assert!(h.query_by_label("End").is_none());
+    assert_eq!(on_row(&h, "Arrows", Role::ComboBox).len(), 1);
+}
+
+#[test]
+fn a_radius_is_not_offered_different_ends() {
+    let Some((mut h, _, _)) = picked_on_sheet(|p| {
+        let c = p.ed.doc.add_point(V(0.0, 0.0));
+        let curve = p.ed.doc.add_circle(c, 40.0).unwrap();
+        let radius = SheetAnnotation::dimension(
+            p.port,
+            Constraint::Radius { curve, value: 0.0 },
+            Some(V(10.0, 10.0)),
+        );
+        vec![p.ed.doc.add_sheet_annotation(p.sheet, radius).unwrap()]
+    }) else {
+        return;
+    };
+    let menu = on_row(&h, "Arrows", Role::ComboBox)[0];
+    click(&mut h, menu.center());
+    assert!(h.query_by_label("Heavy tick").is_some(), "the menu is open");
+    assert!(h.query_by_label("Different ends").is_none());
+}
+
+#[test]
+fn an_end_size_past_the_fields_range_stays_until_it_is_typed_over() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let id = two_leaders(p);
+        let mut note = p.ed.doc.sheet_annotation(p.sheet, id).unwrap().clone();
+        if let SheetAnnotation::Note { leaders, .. } = &mut note {
+            leaders[0].leader.size = Some(25.0);
+            leaders[1].leader.size = Some(5.0);
+        }
+        p.ed.doc.set_sheet_annotation(p.sheet, id, note).unwrap();
+        vec![id]
+    }) else {
+        return;
+    };
+    let sizes = |h: &Harness<'_, DriftApp>| -> Vec<Option<f64>> {
+        leaders(h, &p, ids[0]).iter().map(|l| l.size).collect()
+    };
+    // Shown Mixed, and shown alone: neither is an edit.
+    let before = depth(&h);
+    assert_eq!(sizes(&h), [Some(25.0), Some(5.0)]);
+    h.state_mut().drawing.view.sheet_leader = Some((ids[0], 0));
+    h.run();
+    h.run();
+    assert_eq!(sizes(&h), [Some(25.0), Some(5.0)]);
+    assert_eq!(depth(&h), before);
+    // Each leader's typing is a step of its own.
+    for (row, text) in [(0, "4"), (1, "6")] {
+        let mut rows: Vec<egui::Rect> = h
+            .query_all_by_label("Re-attach")
+            .map(|n| n.rect())
+            .collect();
+        rows.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+        // (Its row's button is at the left of the line.)
+        click(&mut h, egui::pos2(1000.0, rows[row].center().y));
+        assert_eq!(h.state().drawing.view.sheet_leader, Some((ids[0], row)));
+        let field = on_row(&h, "End size", Role::SpinButton)[0];
+        type_slowly(&mut h, field, text);
+    }
+    assert_eq!(sizes(&h), [Some(4.0), Some(6.0)]);
+    assert_eq!(depth(&h), before + 2);
+}

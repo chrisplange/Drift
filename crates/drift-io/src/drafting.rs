@@ -2,7 +2,7 @@
 //! prefixes / suffixes / tolerances, and the drafting style.
 
 use drift_core::{
-    Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, DVec2, DimNote, Document,
+    Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2, DimNote, Document,
     DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
     LeaderEnd, LeaderShape, LineWeight, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge,
     Rgb, Shown, Standard, StyleOverride, TextAlign, Tolerance,
@@ -349,6 +349,13 @@ pub(crate) struct LeaderRecord {
     /// The shoulder's length, paper mm (v24); absent is the usual length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shoulder: Option<f64>,
+    /// How big its end is, paper mm (v53); absent is the note's arrow size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<f64>,
+    /// Where on the text it lands (v53): `middle`, `bottom` or `underline`; absent is the
+    /// first line's middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attach: Option<String>,
 }
 
 pub(crate) fn leader_record(l: &Leader) -> LeaderRecord {
@@ -379,6 +386,8 @@ pub(crate) fn leader_record(l: &Leader) -> LeaderRecord {
         },
         no_shoulder: !l.shoulder,
         shoulder: (l.shoulder_len != Leader::SHOULDER).then_some(l.shoulder_len),
+        size: l.size,
+        attach: (l.attach != Attach::Top).then(|| l.attach.key().to_owned()),
     }
 }
 
@@ -417,13 +426,27 @@ pub(crate) fn parse_leader(id: &str, l: &LeaderRecord) -> Result<Leader, LoadErr
         Some(_) => return Err(missing("shoulder")),
         None => Leader::SHOULDER,
     };
-    Ok(Leader {
+    let invalid = |field| LoadError::InvalidField {
+        id: id.to_owned(),
+        field,
+    };
+    let attach = match &l.attach {
+        Some(a) => Attach::parse(a).ok_or_else(|| invalid("attach"))?,
+        None => Attach::Top,
+    };
+    let leader = Leader {
         to,
         end,
         shape,
         shoulder: !l.no_shoulder,
         shoulder_len,
-    })
+        size: l.size,
+        attach,
+    };
+    if !leader.size_is_valid() {
+        return Err(invalid("size"));
+    }
+    Ok(leader)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -918,6 +941,9 @@ pub(crate) struct StyleRecord {
     text_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arrow: Option<String>,
+    /// The head at a dimension's second end, where it is not the first one's (v53).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arrow_far: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arrow_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -952,6 +978,7 @@ pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
         of,
         text_height: s.text_height,
         arrow: s.arrow.map(|a| a.key().to_owned()),
+        arrow_far: s.arrow_far.map(|a| a.key().to_owned()),
         arrow_size: s.arrow_size,
         extension_gap: s.extension_gap,
         extension_overshoot: s.extension_overshoot,
@@ -995,6 +1022,10 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
         text_height: size(r.text_height, "text_height", f64::MIN_POSITIVE)?,
         arrow: match &r.arrow {
             Some(a) => Some(ArrowStyle::parse(a).ok_or_else(|| bad("arrow"))?),
+            None => None,
+        },
+        arrow_far: match &r.arrow_far {
+            Some(a) => Some(ArrowStyle::parse(a).ok_or_else(|| bad("arrow_far"))?),
             None => None,
         },
         arrow_size: size(r.arrow_size, "arrow_size", f64::MIN_POSITIVE)?,
@@ -1100,6 +1131,8 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
         },
         text_height: positive(r.text_height, "text_height")?,
         arrow: ArrowStyle::parse(&r.arrow).ok_or_else(|| bad("arrow"))?,
+        // (A dimension's own setting: the drawing has none.)
+        arrow_far: None,
         arrow_size: positive(r.arrow_size, "arrow_size")?,
         extension_gap: non_negative(r.extension_gap, "extension_gap")?,
         extension_overshoot: non_negative(r.extension_overshoot, "extension_overshoot")?,

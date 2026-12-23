@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 52,
-//!   "reader": 52,
+//!   "version": 53,
+//!   "reader": 53,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -176,8 +176,12 @@ pub const EXTENSION: &str = "drift";
 /// a set of values hides is `hidden`; and a sheet's `annotations` can be linework drawn on
 /// the paper (`"type": "line"`: a polyline, a circle or an arc in paper mm, with a weight, a
 /// line type, a colour and a head at each end). Breaking: `reader` is 52 too (see
-/// [`READER_VERSION`]).
-pub const FORMAT_VERSION: u32 = 52;
+/// [`READER_VERSION`]); 53 = the sheet work of #805 that shares one number: more heads for
+/// dimensions, leaders and a sheet's lines (`heavy_tick`, `open_dot`, `box`, `triangle`,
+/// `loop`; `none` for a dimension's `arrow` and `tick` for a leader's `end`), a dimension's
+/// other head (`arrow_far`), a leader's own `size` and where it lands (`attach`), and note
+/// frames `circle`, `hexagon`, `slot` and `triangle`. Breaking: `reader` is 53 too.
+pub const FORMAT_VERSION: u32 = 53;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -205,8 +209,9 @@ pub const FORMAT_VERSION: u32 = 52;
 /// and write a block's sketch again without its `shown_when` when the block is edited: the
 /// block would then show everything in every copy, with nothing to tell. An addition that
 /// can't survive an older build's edits is breaking, so a 51 reader refuses the file. It
-/// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`).
-pub const READER_VERSION: u32 = 52;
+/// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`); 53 = more
+/// arrowheads and note frames (#805): a 52 reader refuses a head or a frame it doesn't know.
+pub const READER_VERSION: u32 = 53;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -2870,7 +2875,8 @@ pub fn migrate(value: serde_json::Value) -> Result<serde_json::Value, LoadError>
     // v42 → v43 added the `fix_x` and `fix_y` relation types: nothing to convert (nor
     // v45 → v46, which added `radial_gap`; nor v51 → v52, yes/no values and linework among a
     // sheet's annotations: a block from before has no such values and hides nothing, and no
-    // older file has a `"type": "line"`).
+    // older file has a `"type": "line"`; nor v52 → v53, more heads, frames and leader
+    // settings: a leader without them is drawn as it was).
     value["version"] = FORMAT_VERSION.into();
     Ok(value)
 }
@@ -2985,8 +2991,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 52,
-  "reader": 52,
+  "version": 53,
+  "reader": 53,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -3604,8 +3610,9 @@ mod tests {
         // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
         // 49 build refuses a dimension on a copy's box point (#485), and a 51 build would
         // show what a block's yes/no values hide (#820) and refuses linework among a sheet's
-        // annotations. Every file this build writes says so: its `reader` is 52, and by the
-        // rule every build reads by, a build at 51 refuses that.
+        // annotations, and a 52 build refuses the heads and frames added at 53 (#805). Every
+        // file this build writes says so: its `reader` is 53, and by the rule every build
+        // reads by, a build at 52 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3636,8 +3643,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 52, "{text}");
-            assert!(refuses(reader, 51), "a 51 build refuses it");
+            assert_eq!(reader, 53, "{text}");
+            assert!(refuses(reader, 52), "a 52 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".
@@ -4049,6 +4056,8 @@ mod tests {
                 shape: drift_core::LeaderShape::Straight,
                 shoulder: true,
                 shoulder_len: drift_core::Leader::SHOULDER,
+                size: None,
+                attach: drift_core::Attach::Top,
             }],
             style: Default::default(),
         })
@@ -4063,6 +4072,8 @@ mod tests {
                     shape: drift_core::LeaderShape::Straight,
                     shoulder: true,
                     shoulder_len: drift_core::Leader::SHOULDER,
+                    size: None,
+                    attach: drift_core::Attach::Top,
                 },
                 Leader {
                     to: Anchor::Free(DVec2::new(40.0, -2.0)),
@@ -4070,6 +4081,8 @@ mod tests {
                     shape: drift_core::LeaderShape::Bent(DVec2::new(3.0, 4.5)),
                     shoulder: false,
                     shoulder_len: drift_core::Leader::SHOULDER,
+                    size: None,
+                    attach: drift_core::Attach::Top,
                 },
                 Leader {
                     to: Anchor::Curve {
@@ -4080,6 +4093,8 @@ mod tests {
                     shape: drift_core::LeaderShape::Curved(-0.3),
                     shoulder: true,
                     shoulder_len: 6.25,
+                    size: None,
+                    attach: drift_core::Attach::Top,
                 },
             ],
             style: drift_core::NoteStyle {

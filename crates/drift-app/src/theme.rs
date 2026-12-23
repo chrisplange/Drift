@@ -1199,6 +1199,8 @@ pub const ROW_HEIGHT: f32 = 24.0;
 
 /// Height of a row in a list (layers, sheets, blocks, relations).
 pub const LIST_ROW: f32 = 26.0;
+/// How tall a menu of arrowheads opens at most: all of them, with none scrolled out of sight.
+pub const HEADS_MENU: f32 = 350.0;
 
 /// A label / value row in an inspector grid: the label in the secondary tone in a column of
 /// its own, the value in what is left of the width (fields and menus fill it).

@@ -34,6 +34,7 @@ mod edit_session_tests;
 mod export_crop_tests;
 mod flags;
 pub mod fonts;
+mod heads;
 mod icons;
 mod keymap;
 mod layers_ui;

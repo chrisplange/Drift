@@ -2,7 +2,7 @@
 //! canvas, the note text editor, and the inspector for a picked annotation.
 
 use drift_core::{
-    Anchor, Annotation, AnnotationId, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle,
+    Anchor, Annotation, AnnotationId, Attach, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle,
     OrdinateAxis, TextAlign,
 };
 
@@ -117,9 +117,14 @@ pub(crate) fn note_layout_grips(l: &NoteLayout) -> Vec<(egui::Pos2, LeaderGrip)>
         }
     }
     if let Some(t) = &l.text {
-        // Off the text's top corners, clear of where leaders land.
-        for x in [t.rect.left() - PLUS_OUT, t.rect.right() + PLUS_OUT] {
-            let at = egui::pos2(x, t.rect.top() - PLUS_OUT * 0.6);
+        // Off the top corners of the text (of its frame, if that stands out round it),
+        // clear of where leaders land.
+        let r = l
+            .outline
+            .iter()
+            .fold(t.rect, |r, p| r.union(egui::Rect::from_pos(*p)));
+        for x in [r.left() - PLUS_OUT, r.right() + PLUS_OUT] {
+            let at = egui::pos2(x, r.top() - PLUS_OUT * 0.6);
             grips.push((at, LeaderGrip::New(at)));
         }
     }
@@ -1432,11 +1437,15 @@ impl DriftApp {
                     }
                 });
                 theme::row(ui, "Frame", |ui| {
-                    if let Some(f) =
-                        theme::segmented(ui, style.frame, &NoteFrame::ALL.map(|f| (f, f.label())))
-                    {
-                        style.frame = f;
-                    }
+                    egui::ComboBox::from_id_salt("note-frame")
+                        .icon(crate::theme::combo_icon)
+                        .selected_text(style.frame.label())
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for f in NoteFrame::ALL {
+                                ui.selectable_value(&mut style.frame, f, f.label());
+                            }
+                        });
                 });
                 crate::theme::checkbox(ui, &mut style.mask, "Fill background").on_hover_text(
                     "Opaque: paper behind the text, so it reads over hatches and lines",
@@ -1454,6 +1463,7 @@ impl DriftApp {
                         let menu = egui::ComboBox::from_id_salt(("leader_end", k))
                             .icon(crate::theme::combo_icon)
                             .width(LEADER_MENU_WIDTH)
+                            .height(crate::theme::HEADS_MENU)
                             .selected_text("")
                             .show_ui(ui, |ui| {
                                 for e in LeaderEnd::ALL {
@@ -1511,6 +1521,22 @@ impl DriftApp {
                         });
                     });
                 }
+                // For the picked leader, or all of them.
+                let picked = self.drawing.selected_leader;
+                let picked = picked.filter(|(n, _)| *n == id).map(|(_, k)| k);
+                let r = drift_core::AnnotationRef::Annotation(id);
+                let arrow_size = doc.draft_style_for(r).arrow_size;
+                let mut rows: Vec<LeaderRow<'_>> = leaders
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(k, _)| picked.is_none_or(|p| p == *k))
+                    .map(|(_, leader)| LeaderRow {
+                        leader,
+                        arrow_size,
+                        framed: style.frame != NoteFrame::None,
+                    })
+                    .collect();
+                leader_rows(ui, &mut rows);
                 if let Some(k) = remove {
                     leaders.remove(k);
                     if let Some(p) = pos
@@ -1788,6 +1814,87 @@ impl DriftApp {
     }
 }
 
+/// A leader [`leader_rows`] sets, with what it takes from its note.
+pub(crate) struct LeaderRow<'a> {
+    pub leader: &'a mut Leader,
+    /// The note's arrow size (paper mm), which its end has without a size of its own.
+    pub arrow_size: f64,
+    /// Its note has a frame: there is no line to underline.
+    pub framed: bool,
+}
+
+/// The rows under a note's leaders: how big their ends are and where they land on the text
+/// ("Mixed" where they differ). A change goes to all of `rows`. Whether a size was typed or
+/// dragged.
+pub(crate) fn leader_rows(ui: &mut egui::Ui, rows: &mut [LeaderRow<'_>]) -> bool {
+    let differ = crate::app::drafting_ui::differ::<Option<f64>>;
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    let mut size = first.leader.size.unwrap_or(first.arrow_size);
+    let mut own = first.leader.size.is_some();
+    let own_mixed = rows.iter().any(|r| r.leader.size.is_some() != own);
+    let mixed = differ(rows.iter().map(|r| r.leader.size).collect::<Vec<_>>());
+    let mut typed = false;
+    theme::row(ui, "End size", |ui| {
+        own &= !own_mixed;
+        let tick = crate::theme::Checkbox::new(&mut own, "").indeterminate(own_mixed);
+        if ui
+            .add(tick)
+            .on_hover_text("Off: the note's arrow size")
+            .changed()
+        {
+            for r in rows.iter_mut() {
+                r.leader.size = own.then(|| r.leader.size.unwrap_or(r.arrow_size));
+            }
+        } else if own {
+            let w = ui.available_width();
+            let field =
+                crate::app::drafting_ui::mm_field_mixed(ui, w, &mut size, 0.5..=20.0, mixed);
+            if field.changed() {
+                typed = true;
+                for r in rows.iter_mut() {
+                    r.leader.size = Some(size);
+                }
+            }
+        } else {
+            let text = if own_mixed { "Mixed" } else { "Drafting style" };
+            ui.label(egui::RichText::new(text).weak());
+        }
+    });
+    // (One that underlines lands at the top in a frame, and reads so.)
+    let lands = |r: &LeaderRow<'_>| match r.leader.attach {
+        Attach::Underline if r.framed => Attach::Top,
+        a => a,
+    };
+    let framed = rows.iter().any(|r| r.framed);
+    let all: Vec<Attach> = rows.iter().map(lands).collect();
+    let mixed = crate::app::drafting_ui::differ(all.iter().copied());
+    theme::row(ui, "Attach", |ui| {
+        let shown = all.first().copied().unwrap_or_default();
+        egui::ComboBox::from_id_salt("leader-attach")
+            .icon(crate::theme::combo_icon)
+            .selected_text(if mixed { "Mixed" } else { shown.label() })
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for a in Attach::ALL {
+                    if a == Attach::Underline && framed {
+                        continue;
+                    }
+                    let on = !mixed && shown == a;
+                    if ui.selectable_label(on, a.label()).clicked() && !on {
+                        for r in rows.iter_mut() {
+                            r.leader.attach = a;
+                        }
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The line of the text a leader meets");
+    });
+    typed
+}
+
 /// The width of a leader's end and shape menus: an icon and the chevron.
 const LEADER_MENU_WIDTH: f32 = 44.0;
 
@@ -1847,6 +1954,24 @@ fn leader_end_icon(p: &egui::Painter, r: egui::Rect, end: LeaderEnd, c: egui::Co
         LeaderEnd::Arrow | LeaderEnd::OpenArrow => tip + egui::vec2(6.0, 0.0),
         LeaderEnd::Dot => tip + egui::vec2(3.0, 0.0),
         LeaderEnd::None => tip,
+        LeaderEnd::Tick
+        | LeaderEnd::HeavyTick
+        | LeaderEnd::OpenDot
+        | LeaderEnd::Box
+        | LeaderEnd::Triangle
+        | LeaderEnd::Loop => {
+            let (head, len, dot) = (end.head(), 8.0, 3.0);
+            // One that sits on the tip is moved in by what it stands out.
+            let tip = match end {
+                LeaderEnd::Triangle | LeaderEnd::Loop => tip,
+                _ => tip + egui::vec2(dot as f32, 0.0),
+            };
+            let from = tip + egui::vec2(crate::heads::stop(head, len, dot) as f32, 0.0);
+            p.line_segment([from, egui::pos2(r.right() - 1.0, y)], stroke);
+            let parts = crate::heads::parts(head, len, 0.0, dot);
+            crate::heads::paint(p, parts, tip, egui::vec2(-1.0, 0.0), stroke, c);
+            return;
+        }
     };
     p.line_segment([line_from, egui::pos2(r.right() - 1.0, y)], stroke);
     let back = tip + egui::vec2(7.0, 0.0);
@@ -1867,7 +1992,7 @@ fn leader_end_icon(p: &egui::Painter, r: egui::Rect, end: LeaderEnd, c: egui::Co
         LeaderEnd::Dot => {
             p.circle_filled(tip + egui::vec2(2.5, 0.0), 2.5, c);
         }
-        LeaderEnd::None => {}
+        _ => {}
     }
 }
 

@@ -450,7 +450,8 @@ pub const PT_PER_MM: f32 = (96.0 / drift_core::units::MM_PER_INCH) as f32;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DimStyle {
     pub text: f32,
-    pub arrow: ArrowStyle,
+    /// The heads at its first and second ends (a radius has only the first's).
+    pub arrows: [ArrowStyle; 2],
     pub arrow_len: f32,
     pub gap: f32,
     pub overshoot: f32,
@@ -469,13 +470,15 @@ impl DimStyle {
     /// the style's, the text set so its capitals are `text_height` high; on screen they are
     /// today's, text clamped.
     pub fn sized(style: &DraftStyle, sizing: Sizing) -> Self {
+        let arrows = [style.arrow, style.arrow_far.unwrap_or(style.arrow)];
+        let arrow_len = head_points(style.arrow_size, sizing);
         match sizing {
             Sizing::Screen => {
                 let pt = |mm: f64| (mm as f32 * PT_PER_MM).clamp(0.0, 60.0);
                 Self {
                     text: pt(style.text_height).clamp(8.0, 40.0),
-                    arrow: style.arrow,
-                    arrow_len: pt(style.arrow_size).max(3.0),
+                    arrows,
+                    arrow_len,
                     gap: pt(style.extension_gap),
                     overshoot: pt(style.extension_overshoot),
                     aligned: style.aligned_text,
@@ -485,14 +488,35 @@ impl DimStyle {
                 let pt = |mm: f64| (mm.max(0.0) as f32) * PT_PER_MM;
                 Self {
                     text: paper_font(style.text_height),
-                    arrow: style.arrow,
-                    arrow_len: pt(style.arrow_size),
+                    arrows,
+                    arrow_len,
                     gap: pt(style.extension_gap),
                     overshoot: pt(style.extension_overshoot),
                     aligned: style.aligned_text,
                 }
             }
         }
+    }
+}
+
+impl DimStyle {
+    /// Whether a dimension line `len` long has its heads inside it, pointing out; a shorter
+    /// one's point in from outside.
+    pub fn roomy(&self, len: f32) -> bool {
+        len > 2.5 * self.arrow_len || self.arrows.iter().all(|a| a.fits_any_length())
+    }
+
+    /// Whether neither head takes up any of the line.
+    fn headless(&self) -> bool {
+        self.arrows.iter().all(|a| a.centred())
+    }
+}
+
+/// How long (points) a head of `mm` on paper is drawn for `sizing`.
+pub fn head_points(mm: f64, sizing: Sizing) -> f32 {
+    match sizing {
+        Sizing::Screen => (mm as f32 * PT_PER_MM).clamp(0.0, 60.0).max(3.0),
+        Sizing::Paper => (mm.max(0.0) as f32) * PT_PER_MM,
     }
 }
 
@@ -1842,8 +1866,8 @@ fn settle_label(along: f32, len: f32, half: f32, style: &DimStyle) -> f32 {
     if !(0.0..=len).contains(&along) {
         return along;
     }
-    let headless = matches!(style.arrow, ArrowStyle::Tick | ArrowStyle::Dot);
-    let arrows_fit = len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
+    let headless = style.headless();
+    let arrows_fit = style.roomy(len);
     // Text above the line only has to clear the extension lines; text in the line also has
     // to leave the arrows visible.
     let room = if style.aligned || headless {
@@ -2266,12 +2290,13 @@ pub fn label_leader(rect: Rect, d: [Pos2; 2]) -> Option<[Pos2; 2]> {
     (from.distance(mid) > 2.0).then_some([from, mid])
 }
 
-/// A dimension line's end: its arrow, or a break mark where a view's frame cuts it off.
-fn end_mark(pen: &dyn Pen, cut: bool, at: Pos2, direction: Vec2, color: Color32, style: &DimStyle) {
-    if cut {
-        break_mark(pen, at, direction, color, style);
+/// The end of a dimension line (its first, 0, or its second): its head, or a break mark
+/// where a view's frame cuts it off.
+fn end_mark(pen: &dyn Pen, dim: &DimLayout, end: usize, at: Pos2, direction: Vec2, color: Color32) {
+    if dim.cut[end] {
+        break_mark(pen, at, direction, color, &dim.style);
     } else {
-        arrow(pen, at, direction, color, style);
+        arrow(pen, dim.style.arrows[end], at, direction, color, &dim.style);
     }
 }
 
@@ -2297,29 +2322,44 @@ pub fn arrow_half_width(len: f32) -> f32 {
     len * (ARROW_INCLUDED_DEG.to_radians() / 2.0).tan()
 }
 
-/// `points` with an end that sits at `tip` pulled back into the closed arrowhead there, when
-/// the line runs back from the tip through the head (`direction` is the way the arrow
-/// points). A closed head is narrower than the line close to its tip, so a line drawn right
-/// to the tip shows past it. The line stops a pixel short of the head's base instead (and no
-/// further back than its middle), where the filled head covers the join.
+/// The radius of a dimension's dot or ring, for arrows `len` long.
+fn dot_radius(len: f32) -> f32 {
+    (len / 4.0).max(1.5)
+}
+
+/// How far short of the tip a line running back through `head` stops. A closed head is
+/// narrower than the line close to its tip, so a line drawn right to the tip shows past it:
+/// the line stops a pixel short of the head's base instead (and no further back than its
+/// middle), where the filled head covers the join. An open head has no line inside it.
+pub fn head_inset(head: ArrowStyle, len: f32) -> f32 {
+    match head {
+        ArrowStyle::Closed => (len - 1.0).max(len * 0.5),
+        _ => crate::heads::stop(head, f64::from(len), f64::from(dot_radius(len))) as f32,
+    }
+}
+
+/// `points` with an end that sits at `tip` pulled back to where the line stops at the `head`
+/// there ([`head_inset`]), when the line runs back from the tip through the head
+/// (`direction` is the way the head points; a ring is round the tip whichever way it does).
 fn into_head(
     mut points: Vec<Pos2>,
+    head: ArrowStyle,
     tip: Pos2,
     direction: Vec2,
     cut: bool,
     style: &DimStyle,
 ) -> Vec<Pos2> {
-    if cut || style.arrow != ArrowStyle::Closed {
+    let inset = head_inset(head, style.arrow_len);
+    if cut || inset <= 0.0 {
         return points;
     }
-    let inset = (style.arrow_len - 1.0).max(style.arrow_len * 0.5);
     for reversed in [false, true] {
         if reversed {
             points.reverse();
         }
         if points.len() >= 2
             && points[0].distance(tip) < 1e-3
-            && (points[1] - points[0]).dot(direction) < 0.0
+            && (head == ArrowStyle::OpenDot || (points[1] - points[0]).dot(direction) < 0.0)
         {
             points = pull_back(&points, inset);
         }
@@ -2331,7 +2371,7 @@ fn into_head(
 }
 
 /// `points` with the first `by` of its length taken off (nothing, if it is no longer).
-fn pull_back(points: &[Pos2], by: f32) -> Vec<Pos2> {
+pub(crate) fn pull_back(points: &[Pos2], by: f32) -> Vec<Pos2> {
     let mut left = by;
     for k in 0..points.len().saturating_sub(1) {
         let step = points[k + 1] - points[k];
@@ -2346,34 +2386,28 @@ fn pull_back(points: &[Pos2], by: f32) -> Vec<Pos2> {
     Vec::new()
 }
 
-/// An arrowhead (or tick / dot) at `tip`, pointing along `direction`.
-fn arrow(pen: &dyn Pen, tip: Pos2, direction: Vec2, color: Color32, style: &DimStyle) {
+/// A dimension's `head` at `tip`, pointing along `direction`.
+fn arrow(
+    pen: &dyn Pen,
+    head: ArrowStyle,
+    tip: Pos2,
+    direction: Vec2,
+    color: Color32,
+    style: &DimStyle,
+) {
     let d = if direction.length() > 1e-6 {
         direction.normalized()
     } else {
         vec2(1.0, 0.0)
     };
     let len = style.arrow_len;
-    let base = tip - d * len;
-    let n = d.rot90() * arrow_half_width(len);
-    match style.arrow {
-        ArrowStyle::Closed => {
-            pen.polygon(vec![tip, base + n, base - n], color);
-        }
-        ArrowStyle::Open => {
-            let stroke = Stroke::new(1.0, color);
-            pen.line(&[tip, base + n], stroke);
-            pen.line(&[tip, base - n], stroke);
-        }
-        ArrowStyle::Tick => {
-            // An oblique stroke through the end, at 45° to the line.
-            let t = (d + d.rot90()).normalized() * (len * 0.5);
-            pen.line(&[tip - t, tip + t], Stroke::new(1.6, color));
-        }
-        ArrowStyle::Dot => {
-            pen.dot(tip, (len / 4.0).max(1.5), color);
-        }
-    }
+    let parts = crate::heads::parts(
+        head,
+        f64::from(len),
+        f64::from(arrow_half_width(len)),
+        f64::from(dot_radius(len)),
+    );
+    crate::heads::paint(pen, parts, tip, d, Stroke::new(1.0, color), color);
 }
 
 /// Draw a dimension laid out by [`layout_dimension`].
@@ -2389,6 +2423,7 @@ pub fn paint_dimension(
         colors.color(state)
     };
     let style = &dim.style;
+    let [first, second] = style.arrows;
     let stroke = Stroke::new(1.0, color);
     let shaft = |points: Vec<Pos2>| {
         if points.len() >= 2 {
@@ -2409,12 +2444,14 @@ pub fn paint_dimension(
                 shaft(s.to_vec());
             }
             let u = dir(d[0], d[1]);
-            let roomy =
-                (d[1] - d[0]).length() > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
-            let out = if roomy { u } else { -u };
+            let out = if style.roomy((d[1] - d[0]).length()) {
+                u
+            } else {
+                -u
+            };
             for (i, direction) in [(0, -out), (1, out)] {
                 if dim.cut[i] || !plan.skip_arrow[i] {
-                    end_mark(pen, dim.cut[i], d[i], direction, color, style);
+                    end_mark(pen, dim, i, d[i], direction, color);
                 }
             }
             if dim.off_line == Some(true)
@@ -2432,11 +2469,10 @@ pub fn paint_dimension(
             let u = dir(d[0], d[1]);
             let len = (d[1] - d[0]).length();
             // Too tight: arrows point inward from outside.
-            let roomy = len > 2.5 * style.arrow_len || style.arrow == ArrowStyle::Tick;
-            let out = if roomy { u } else { -u };
+            let out = if style.roomy(len) { u } else { -u };
             let heads = |points: Vec<Pos2>| {
-                let points = into_head(points, d[0], -out, dim.cut[0], style);
-                into_head(points, d[1], out, dim.cut[1], style)
+                let points = into_head(points, first, d[0], -out, dim.cut[0], style);
+                into_head(points, second, d[1], out, dim.cut[1], style)
             };
             shaft(heads(vec![d[0], d[1]]));
             // Where the label sits along the line (for aligned text, its foot on the line).
@@ -2454,12 +2490,14 @@ pub fn paint_dimension(
                 None if along > len => shaft(heads(vec![d[1], foot])),
                 None => {}
             }
-            end_mark(pen, dim.cut[0], d[0], -out, color, style);
-            end_mark(pen, dim.cut[1], d[1], out, color, style);
+            end_mark(pen, dim, 0, d[0], -out, color);
+            end_mark(pen, dim, 1, d[1], out, color);
         }
         DimShape::Radius { tip, from, .. } => {
+            // Its one head is the first.
             shaft(into_head(
                 vec![*from, *tip],
+                first,
                 *tip,
                 *tip - *from,
                 dim.cut[1],
@@ -2467,7 +2505,11 @@ pub fn paint_dimension(
             ));
             // The arrow points along the leader: inward from an outside label, outward from
             // the centre when the label is inside.
-            end_mark(pen, dim.cut[1], *tip, *tip - *from, color, style);
+            if dim.cut[1] {
+                break_mark(pen, *tip, *tip - *from, color, style);
+            } else {
+                arrow(pen, first, *tip, *tip - *from, color, style);
+            }
             if dim.cut[0] {
                 break_mark(pen, *from, *tip - *from, color, style);
             }
@@ -2475,8 +2517,8 @@ pub fn paint_dimension(
         DimShape::Diameter { ends } => {
             let u = dir(ends[0], ends[1]);
             let heads = |points: Vec<Pos2>| {
-                let points = into_head(points, ends[0], -u, dim.cut[0], style);
-                into_head(points, ends[1], u, dim.cut[1], style)
+                let points = into_head(points, first, ends[0], -u, dim.cut[0], style);
+                into_head(points, second, ends[1], u, dim.cut[1], style)
             };
             shaft(heads(vec![ends[0], ends[1]]));
             let along = (dim.text_pos - ends[0]).dot(u);
@@ -2486,8 +2528,8 @@ pub fn paint_dimension(
             } else if along > len {
                 shaft(heads(vec![ends[1], dim.text_pos]));
             }
-            end_mark(pen, dim.cut[0], ends[0], -u, color, style);
-            end_mark(pen, dim.cut[1], ends[1], u, color, style);
+            end_mark(pen, dim, 0, ends[0], -u, color);
+            end_mark(pen, dim, 1, ends[1], u, color);
         }
         DimShape::Angular {
             extensions,
@@ -2509,14 +2551,14 @@ pub fn paint_dimension(
             let tangent = |a: f32| vec2(-a.sin(), a.cos()) * sweep.signum();
             let ends = (points.first().copied(), points.last().copied());
             let mut arc = points;
-            if let (Some(first), Some(last)) = ends {
-                arc = into_head(arc, first, -tangent(*start), false, style);
-                arc = into_head(arc, last, tangent(start + sweep), false, style);
+            if let (Some(from), Some(to)) = ends {
+                arc = into_head(arc, first, from, -tangent(*start), false, style);
+                arc = into_head(arc, second, to, tangent(start + sweep), false, style);
             }
             shaft(arc);
-            if let (Some(first), Some(last)) = ends {
-                arrow(pen, first, -tangent(*start), color, style);
-                arrow(pen, last, tangent(start + sweep), color, style);
+            if let (Some(from), Some(to)) = ends {
+                arrow(pen, first, from, -tangent(*start), color, style);
+                arrow(pen, second, to, tangent(start + sweep), color, style);
             }
         }
     }
@@ -3979,33 +4021,52 @@ mod tests {
     #[test]
     fn dimension_lines_stop_inside_closed_arrowheads() {
         let style = DimStyle {
-            arrow: ArrowStyle::Closed,
+            arrows: [ArrowStyle::Closed; 2],
             arrow_len: 10.0,
             ..DimStyle::default()
         };
         let (a, b) = (pos2(0.0, 0.0), pos2(100.0, 0.0));
         let u = vec2(1.0, 0.0);
         // Arrows inside the line, pointing out: both ends stop a pixel short of the bases.
-        let line = into_head(vec![a, b], a, -u, false, &style);
-        let line = into_head(line, b, u, false, &style);
+        let line = into_head(vec![a, b], ArrowStyle::Closed, a, -u, false, &style);
+        let line = into_head(line, ArrowStyle::Closed, b, u, false, &style);
         assert_eq!(line, vec![pos2(9.0, 0.0), pos2(91.0, 0.0)]);
         // A line running away from the head (to a label outside) keeps its end.
-        assert_eq!(into_head(vec![a, b], a, u, false, &style), vec![a, b]);
+        assert_eq!(
+            into_head(vec![a, b], ArrowStyle::Closed, a, u, false, &style),
+            vec![a, b]
+        );
         // A cut end, and other arrow styles, keep the line to the end.
-        assert_eq!(into_head(vec![a, b], a, -u, true, &style), vec![a, b]);
+        assert_eq!(
+            into_head(vec![a, b], ArrowStyle::Closed, a, -u, true, &style),
+            vec![a, b]
+        );
         let open = DimStyle {
-            arrow: ArrowStyle::Open,
+            arrows: [ArrowStyle::Open; 2],
             ..style
         };
-        assert_eq!(into_head(vec![a, b], a, -u, false, &open), vec![a, b]);
+        assert_eq!(
+            into_head(vec![a, b], ArrowStyle::Open, a, -u, false, &open),
+            vec![a, b]
+        );
         // An arc's polyline is pulled back along its length, past its first short steps.
         let arc = vec![a, pos2(4.0, 0.0), pos2(8.0, 0.0), pos2(12.0, 0.0)];
         assert_eq!(
-            into_head(arc, a, -u, false, &style),
+            into_head(arc, ArrowStyle::Closed, a, -u, false, &style),
             vec![pos2(9.0, 0.0), pos2(12.0, 0.0)]
         );
         // A line shorter than the pull-back is left out.
-        assert!(into_head(vec![a, pos2(5.0, 0.0)], a, -u, false, &style).is_empty());
+        assert!(
+            into_head(
+                vec![a, pos2(5.0, 0.0)],
+                ArrowStyle::Closed,
+                a,
+                -u,
+                false,
+                &style
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -4355,12 +4416,151 @@ mod tests {
         assert!(off.x.abs() < 1e-12 && off.y > 0.0);
     }
 
+    /// What a horizontal dimension from (100, 0) to (300, 0), or a radius or a diameter
+    /// across it, draws with `arrows`.
+    fn drawn(arrows: [ArrowStyle; 2], shape: Option<DimShape>) -> (Vec<Recorded>, DimStyle) {
+        let style = DimStyle {
+            arrows,
+            arrow_len: 12.0,
+            ..DimStyle::default()
+        };
+        let (a, b) = (pos2(100.0, 0.0), pos2(300.0, 0.0));
+        let dim = DimLayout {
+            id: None,
+            property: None,
+            constraint: Constraint::Distance {
+                a: EntityId(0),
+                b: EntityId(0),
+                value: 200.0,
+            },
+            label: Default::default(),
+            text_pos: pos2(200.0, 0.0),
+            handle: pos2(200.0, 0.0),
+            text_rect: Rect::from_center_size(pos2(200.0, 0.0), vec2(10.0, 8.0)),
+            angle: 0.0,
+            shape: shape.unwrap_or(DimShape::Linear {
+                p: [a, b],
+                d: [a, b],
+                start: [0.0; 2],
+                ends: [None; 2],
+            }),
+            driven: false,
+            cut: [false; 2],
+            style,
+            chain: None,
+            off_line: None,
+        };
+        let painter = painter();
+        let rec = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        paint_dimension(&rec, &dim, AnnotationState::Normal, &colors);
+        (rec.take(), style)
+    }
+
+    #[test]
+    fn a_heavy_tick_is_drawn_at_45_degrees_at_both_ends() {
+        let (rec, style) = drawn([ArrowStyle::HeavyTick; 2], None);
+        let bars: Vec<&Vec<Pos2>> = rec
+            .iter()
+            .filter_map(|r| match r {
+                Recorded::Polygon(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 2, "{rec:?}");
+        for (bar, x) in bars.into_iter().zip([100.0, 300.0]) {
+            assert_eq!(bar.len(), 4);
+            let middle = bar.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / 4.0;
+            assert!((middle - vec2(x, 0.0)).length() < 1e-3, "{middle:?}");
+            let (one, two) = (bar[1] - bar[0], bar[2] - bar[1]);
+            let (long, wide) = if one.length() > two.length() {
+                (one, two)
+            } else {
+                (two, one)
+            };
+            assert!((long.length() - style.arrow_len).abs() < 1e-3);
+            assert!((long.x.abs() - long.y.abs()).abs() < 1e-3, "{long:?}");
+            assert!(wide.length() > 1.0);
+        }
+        // Nothing of it is a line (the page prints every one thin): only the dimension line
+        // itself, which runs to both ends.
+        let lines: Vec<&Vec<Pos2>> = rec
+            .iter()
+            .filter_map(|r| match r {
+                Recorded::Line(p, _) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.iter().all(|l| l.iter().all(|p| p.y == 0.0)));
+        assert!(lines.contains(&&vec![pos2(100.0, 0.0), pos2(300.0, 0.0)]));
+    }
+
+    #[test]
+    fn a_dimension_takes_a_different_head_at_its_second_end() {
+        // The style's one arrow is both, until the second end has its own.
+        let mut draft = DraftStyle {
+            arrow: ArrowStyle::Tick,
+            ..DraftStyle::iso()
+        };
+        let of = |d: &DraftStyle| DimStyle::sized(d, Sizing::Paper).arrows;
+        assert_eq!(of(&draft), [ArrowStyle::Tick; 2]);
+        draft.arrow_far = Some(ArrowStyle::OpenDot);
+        let heads = [ArrowStyle::Tick, ArrowStyle::OpenDot];
+        assert_eq!(of(&draft), heads);
+        let ring = dot_radius(12.0);
+        for shape in [
+            None,
+            Some(DimShape::Diameter {
+                ends: [pos2(100.0, 0.0), pos2(300.0, 0.0)],
+            }),
+        ] {
+            let (rec, _) = drawn(heads, shape);
+            let lines: Vec<&Vec<Pos2>> = rec
+                .iter()
+                .filter_map(|r| match r {
+                    Recorded::Line(p, _) => Some(p),
+                    _ => None,
+                })
+                .collect();
+            // The tick across the first end, a ring round the second.
+            assert!(
+                lines.iter().any(|l| l.len() == 2
+                    && l[0].y != l[1].y
+                    && (l[0] + (l[1] - l[0]) * 0.5).distance(pos2(100.0, 0.0)) < 1e-3),
+                "{lines:?}"
+            );
+            let rings: Vec<_> = lines.iter().filter(|l| l.len() > 10).collect();
+            assert_eq!(rings.len(), 1);
+            for p in rings[0].iter() {
+                assert!((p.distance(pos2(300.0, 0.0)) - ring).abs() < 1e-3);
+            }
+            // The line stops at the ring's edge.
+            assert!(
+                lines.contains(&&vec![pos2(100.0, 0.0), pos2(300.0 - ring, 0.0)]),
+                "{lines:?}"
+            );
+        }
+        // A radius has one end, with the first head.
+        let radius = DimShape::Radius {
+            center: pos2(100.0, 0.0),
+            tip: pos2(300.0, 0.0),
+            from: pos2(100.0, 0.0),
+        };
+        let (rec, _) = drawn(heads, Some(radius));
+        let lines = rec.iter().filter_map(|r| match r {
+            Recorded::Line(p, _) => Some(p.len()),
+            _ => None,
+        });
+        assert!(lines.clone().all(|n| n == 2), "no ring");
+        assert_eq!(lines.count(), 2, "its line and one tick: {rec:?}");
+    }
+
     #[test]
     fn numbers_sit_mid_line_or_just_outside_a_tight_one() {
         // Text in the line, with arrowheads.
         let style = DimStyle {
             aligned: false,
-            arrow: ArrowStyle::Closed,
+            arrows: [ArrowStyle::Closed; 2],
             ..DimStyle::default()
         };
         let a = style.arrow_len;

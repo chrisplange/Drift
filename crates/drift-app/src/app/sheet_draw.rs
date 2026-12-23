@@ -764,6 +764,7 @@ fn choice<T: Copy + PartialEq>(
             label(first)
         })
         .width(ui.available_width())
+        .height(crate::theme::HEADS_MENU)
         .show_ui(ui, |ui| {
             for v in all {
                 let on = !mixed && first == *v;

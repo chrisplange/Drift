@@ -227,6 +227,8 @@ fn caps_at(
         wrap: f32::INFINITY,
         align: egui::Align::Center,
         first_line: box_size.y,
+        last_line: box_size.y,
+        first_width: box_size.x,
     }
 }
 

@@ -3,7 +3,7 @@
 //! it.
 
 use drift_core::{
-    Annotation, AnnotationRef, ArrowStyle, Document, LeaderEnd, NoteFrame, NoteStyle,
+    Annotation, AnnotationRef, ArrowStyle, Attach, Document, LeaderEnd, NoteFrame, NoteStyle,
     SheetAnnotation, SheetAnnotationId, SheetId, StyleOverride,
 };
 
@@ -22,6 +22,20 @@ pub struct LeaderLook {
     pub end: LeaderEnd,
     pub shoulder: bool,
     pub shoulder_len: f64,
+    pub size: Option<f64>,
+    pub attach: Attach,
+}
+
+impl LeaderLook {
+    fn of(l: &drift_core::Leader) -> Self {
+        Self {
+            end: l.end,
+            shoulder: l.shoulder,
+            shoulder_len: l.shoulder_len,
+            size: l.size,
+            attach: l.attach,
+        }
+    }
 }
 
 /// How a note or dimension looks, taken from one to give to others: its own settings over
@@ -75,6 +89,8 @@ impl Look {
             leader.end = from.end;
             leader.shoulder = from.shoulder;
             leader.shoulder_len = from.shoulder_len;
+            leader.size = from.size;
+            leader.attach = from.attach;
         }
     }
 }
@@ -91,7 +107,8 @@ enum Alike {
     },
     Dimension {
         height: f64,
-        arrow: ArrowStyle,
+        /// The heads at its two ends, as drawn.
+        arrows: [ArrowStyle; 2],
     },
 }
 
@@ -106,11 +123,15 @@ fn note_alike(doc: &Document, style: &NoteStyle, over: StyleOverride) -> Alike {
     }
 }
 
-fn dimension_alike(doc: &Document, over: StyleOverride) -> Alike {
+fn dimension_alike(doc: &Document, c: &drift_core::Constraint, over: StyleOverride) -> Alike {
     let style = over.apply(&doc.draft_style());
     Alike::Dimension {
         height: style.text_height,
-        arrow: style.arrow,
+        // (A radius has one end: whatever is set for a second is never drawn.)
+        arrows: match c {
+            drift_core::Constraint::Radius { .. } => [style.arrow; 2],
+            _ => [style.arrow, style.arrow_far.unwrap_or(style.arrow)],
+        },
     }
 }
 
@@ -119,14 +140,16 @@ fn alike(doc: &Document, of: Annotated) -> Option<Alike> {
         Annotated::Model(r @ AnnotationRef::Dimension(id)) => doc
             .constraint(id)
             .filter(|c| c.is_dimension())
-            .map(|_| dimension_alike(doc, doc.style_override(r))),
+            .map(|c| dimension_alike(doc, c, doc.style_override(r))),
         Annotated::Model(r @ AnnotationRef::Annotation(id)) => match doc.annotation(id)? {
             Annotation::Note { style, .. } => Some(note_alike(doc, style, doc.style_override(r))),
             _ => None,
         },
         Annotated::Sheet(sheet, id) => match doc.sheet_annotation(sheet, id)? {
             SheetAnnotation::Note { style, look, .. } => Some(note_alike(doc, style, *look)),
-            SheetAnnotation::Dimension { look, .. } => Some(dimension_alike(doc, *look)),
+            SheetAnnotation::Dimension { measure, look, .. } => {
+                Some(dimension_alike(doc, measure, *look))
+            }
             SheetAnnotation::Line { .. } => None,
         },
     }
@@ -147,11 +170,7 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
             Annotation::Note { style, leaders, .. } => Some(Look {
                 over: doc.style_override(r),
                 note: Some(*style),
-                leader: leaders.first().map(|l| LeaderLook {
-                    end: l.end,
-                    shoulder: l.shoulder,
-                    shoulder_len: l.shoulder_len,
-                }),
+                leader: leaders.first().map(LeaderLook::of),
             }),
             _ => None,
         },
@@ -164,11 +183,7 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
             } => Some(Look {
                 over: *look,
                 note: Some(*style),
-                leader: leaders.first().map(|l| LeaderLook {
-                    end: l.leader.end,
-                    shoulder: l.leader.shoulder,
-                    shoulder_len: l.leader.shoulder_len,
-                }),
+                leader: leaders.first().map(|l| LeaderLook::of(&l.leader)),
             }),
             SheetAnnotation::Dimension { look, .. } => Some(Look {
                 over: *look,
@@ -532,5 +547,69 @@ mod tests {
         );
         assert!(!ed.match_properties(&look, on(dim)));
         assert_eq!(ed.history.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn match_properties_carries_a_leaders_size_and_attachment() {
+        let mut doc = Document::new();
+        let lead = Leader {
+            size: Some(4.5),
+            attach: Attach::Underline,
+            ..Leader::to(Anchor::Free(V(0.0, 0.0)))
+        };
+        let mut note = |leaders| {
+            doc.add_annotation(Annotation::Note {
+                text: "N".into(),
+                at: V(10.0, 10.0),
+                leaders,
+                style: NoteStyle::default(),
+            })
+            .unwrap()
+        };
+        let from = note(vec![lead]);
+        let to = note(vec![Leader::to(Anchor::Free(V(5.0, 5.0))); 2]);
+        let mut ed = Editor::new(doc);
+        let look = look_of(&ed.doc, Annotated::Model(AnnotationRef::Annotation(from))).unwrap();
+        assert!(ed.match_properties(&look, Annotated::Model(AnnotationRef::Annotation(to))));
+        let Some(Annotation::Note { leaders, .. }) = ed.doc.annotation(to) else {
+            panic!("the note");
+        };
+        assert!(
+            leaders
+                .iter()
+                .all(|l| l.size == Some(4.5) && l.attach == Attach::Underline)
+        );
+    }
+
+    #[test]
+    fn select_similar_tells_apart_dimensions_by_their_second_head() {
+        let mut doc = Document::new();
+        let a = doc.add_point(V(0.0, 0.0));
+        let mut dims = Vec::new();
+        for k in 1..=3 {
+            let b = doc.add_point(V(100.0 * f64::from(k), 0.0));
+            let value = 100.0 * f64::from(k);
+            let dim = Constraint::Distance { a, b, value };
+            dims.push(AnnotationRef::Dimension(doc.add_constraint(dim).unwrap()));
+        }
+        let far = |arrow_far| StyleOverride {
+            arrow_far,
+            ..StyleOverride::default()
+        };
+        doc.set_style_override(dims[1], far(Some(ArrowStyle::OpenDot)));
+        // The same head as the first end's is no difference: they are drawn alike.
+        doc.set_style_override(dims[2], far(Some(doc.draft_style().arrow)));
+        let like = |r| similar(&doc, Annotated::Model(r));
+        assert_eq!(like(dims[0]), [dims[0], dims[2]].map(Annotated::Model));
+        assert_eq!(like(dims[1]), [Annotated::Model(dims[1])]);
+        // A radius never draws a second head, so one set there is no difference.
+        let radii = [10.0, 20.0].map(|value| {
+            let curve = doc.add_circle(a, value).unwrap();
+            let c = Constraint::Radius { curve, value };
+            AnnotationRef::Dimension(doc.add_constraint(c).unwrap())
+        });
+        doc.set_style_override(radii[1], far(Some(ArrowStyle::OpenDot)));
+        let like = similar(&doc, Annotated::Model(radii[0]));
+        assert!(radii.iter().all(|r| like.contains(&Annotated::Model(*r))));
     }
 }

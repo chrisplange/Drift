@@ -54,13 +54,14 @@ pub use document::{
     dimension_kind,
 };
 pub use drafting::{
-    Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DimNote, DraftStyle, Fill,
-    FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape, Leader, LeaderEnd,
-    LeaderShape, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Shown, Standard,
-    StyleOverride, Tolerance,
+    Anchor, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote, DraftStyle,
+    Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape, Leader,
+    LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis,
+    OutlineEdge, SPOT_REACH, Shown, SlopeFormat, SpotKind, SpotValue, Standard, StyleOverride,
+    Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
-pub use glam::DVec2;
+pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
 pub use layers::{Appearance, Layer, LayerId, LineType, LineWeight, Rgb};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};

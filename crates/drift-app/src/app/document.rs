@@ -272,6 +272,7 @@ impl DriftApp {
                 self.drawing.editor.prefs.temp_dims.openings == OpeningEnds::Jambs,
             ),
             ("ai", self.ai_link),
+            ("models", self.model_views),
         ];
         let mut prefs: Vec<String> = flags
             .iter()
@@ -439,6 +440,7 @@ impl DriftApp {
                     }
                 }
                 "ai" => self.ai_link = on,
+                "models" => self.model_views = on,
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
                 "upchk" => self.updates.auto_check = on,
@@ -687,6 +689,15 @@ impl DriftApp {
             .file_name()
             .is_some_and(|n| app::import_ui::importable(&n.to_string_lossy()))
         {
+            // (A 3D model, while those are off, asks nothing: reading it says how to turn
+            // them on.)
+            let model = path
+                .file_name()
+                .is_some_and(|n| drift_io::model::is_model(&n.to_string_lossy()));
+            if model && !self.model_views {
+                self.status_next = Some(app::model_ui::OFF.into());
+                return;
+            }
             self.dropped = Some(path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.
@@ -792,7 +803,7 @@ impl DriftApp {
             Pending::Open => {
                 // (Tests hand over their files themselves: no system dialog.)
                 #[cfg(not(test))]
-                self.files.open(app::import_ui::OPEN_FILE);
+                self.files.open(app::import_ui::open_file(self.model_views));
             }
             Pending::Recent(i) => {
                 if let Some(path) = self.recent.get(i).cloned() {
@@ -1320,6 +1331,7 @@ impl DriftApp {
         // an undo, a redo or a change of tool inside it would end up in that step.
         self.cancel_sheet_annotation_drag();
         self.cancel_note_drag();
+        self.drawing.picking_from = None;
         if self.tool.is_busy() {
             self.tool_cancel();
         }
@@ -1333,6 +1345,7 @@ impl DriftApp {
         // As any tool does a detail being called out, or a line being drawn on the paper.
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
+        self.drawing.picking_from = None;
         // On a sheet the Note, Dimension and Measure tools work on the paper (#432, #694).
         // A tool picked there by its key, the rail, a menu or the palette never gets here
         // unless it does (`tool_on_sheet`), nor does one a panel starts for the model

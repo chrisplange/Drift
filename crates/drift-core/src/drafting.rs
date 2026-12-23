@@ -504,6 +504,90 @@ pub enum OrdinateAxis {
     Y,
 }
 
+/// How a slope is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlopeFormat {
+    /// `1:12`: up one in twelve along.
+    #[default]
+    Ratio,
+    /// `8.3%`
+    Percent,
+    /// `4.8°`
+    Degrees,
+}
+
+impl SlopeFormat {
+    pub const ALL: [SlopeFormat; 3] = [
+        SlopeFormat::Ratio,
+        SlopeFormat::Percent,
+        SlopeFormat::Degrees,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SlopeFormat::Ratio => "1:12",
+            SlopeFormat::Percent => "%",
+            SlopeFormat::Degrees => "°",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SlopeFormat::Ratio => "ratio",
+            SlopeFormat::Percent => "percent",
+            SlopeFormat::Degrees => "degrees",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == s)
+    }
+}
+
+/// What a spot marker reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpotKind {
+    /// The height of its point above the point `datum` (the drawing's origin without one).
+    Level { datum: Option<EntityId> },
+    /// Its point's X and Y from the point `base` (the drawing's origin without one).
+    Coordinates { base: Option<EntityId> },
+    /// How steep the line it is on is.
+    Slope { show: SlopeFormat },
+}
+
+impl SpotKind {
+    /// The point it measures from, for the kinds that do.
+    pub fn from(self) -> Option<EntityId> {
+        match self {
+            SpotKind::Level { datum: from } | SpotKind::Coordinates { base: from } => from,
+            SpotKind::Slope { .. } => None,
+        }
+    }
+
+    /// The same, measuring from `to` (a slope measures from nothing).
+    pub fn measured_from(self, to: Option<EntityId>) -> Self {
+        match self {
+            SpotKind::Level { .. } => SpotKind::Level { datum: to },
+            SpotKind::Coordinates { .. } => SpotKind::Coordinates { base: to },
+            slope @ SpotKind::Slope { .. } => slope,
+        }
+    }
+}
+
+/// What a spot marker reads now ([`crate::Document::spot_value`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpotValue {
+    /// Height above the datum (mm).
+    Level(f64),
+    /// From the base point (mm).
+    Coordinates(DVec2),
+    /// Along the line, downhill.
+    Slope(DVec2, SlopeFormat),
+}
+
+/// The furthest a spot marker's label can be from its point (paper mm, each way).
+pub const SPOT_REACH: f64 = 10_000.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Annotation {
     /// Text, with an optional leader. With a leader, `at` is the text's offset from the
@@ -542,10 +626,12 @@ pub enum Annotation {
     /// A section mark: the cutting line from `a` to `b`, with a flag at each end carrying
     /// its letter and, if given, the sheet the section is drawn on. The flags point the way
     /// the section looks: to the left of a → b, or the right if `flip`. Linked to a `view`,
-    /// the flags read that view's number and sheet instead.
+    /// the flags read that view's number and sheet instead. `via` is the corners the line is
+    /// jogged through, from `a` to `b`; it looks square to its first stretch.
     Section {
         a: DVec2,
         b: DVec2,
+        via: Vec<DVec2>,
         label: String,
         sheet: String,
         flip: bool,
@@ -553,13 +639,15 @@ pub enum Annotation {
     },
     /// An elevation mark at `at`: a flag pointing the way the elevation looks (`angle`,
     /// degrees counter-clockwise from +x), with its number and, if given, its sheet. Linked
-    /// to a `view`, the flag reads that view's number and sheet instead.
+    /// to a `view`, the flag reads that view's number and sheet instead. `more` is the other
+    /// ways it looks, each with a number, a sheet and a view of its own.
     Elevation {
         at: DVec2,
         angle: f64,
         label: String,
         sheet: String,
         view: Option<ViewId>,
+        more: Vec<Arm>,
     },
     /// What makes a line a grid line: its name, in a bubble past each end that has a head
     /// (the line's own first end, then its second). `shift` sets a bubble to one side, on an
@@ -570,7 +658,33 @@ pub enum Annotation {
         heads: [bool; 2],
         shift: [f64; 2],
     },
+    /// A level, a coordinate or a slope read off the drawing at `at`. `label` is where its
+    /// text stands from there (paper mm; a level's stands at its own height, so only along).
+    /// `prefix` and `suffix` go round the value; `text`, if any, is written in its place.
+    Spot {
+        at: Anchor,
+        what: SpotKind,
+        label: DVec2,
+        prefix: String,
+        suffix: String,
+        text: String,
+    },
 }
+
+/// One of the ways an elevation mark looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    /// Degrees counter-clockwise from +x.
+    pub angle: f64,
+    pub label: String,
+    pub sheet: String,
+    pub view: Option<ViewId>,
+}
+
+/// The most ways an elevation mark looks besides its first.
+pub const MOST_ARMS: usize = 3;
+/// The most corners a section's cutting line has between its ends.
+pub const MOST_CORNERS: usize = 50;
 
 /// The most a grid bubble can be set to one side (paper mm).
 pub const GRID_SHIFT_MAX: f64 = 500.0;
@@ -589,10 +703,22 @@ impl Annotation {
             Annotation::ChamferCallout { line, .. } | Annotation::Grid { line, .. } => vec![*line],
             Annotation::Ordinate { origin, point, .. } => vec![*origin, *point],
             Annotation::Section { .. } | Annotation::Elevation { .. } => Vec::new(),
+            Annotation::Spot { at, what, .. } => {
+                at.entity().into_iter().chain(what.from()).collect()
+            }
         }
     }
 
-    /// The view a section or elevation mark points at.
+    /// The entities it is hidden with: a view that leaves all of them out leaves it out. (A
+    /// spot marker's datum isn't one: it is measured from, not on show.)
+    pub fn shown_with(&self) -> Vec<EntityId> {
+        match self {
+            Annotation::Spot { at, .. } => at.entity().into_iter().collect(),
+            _ => self.entities(),
+        }
+    }
+
+    /// The view a section or elevation mark points at (an elevation's first way).
     pub fn view(&self) -> Option<ViewId> {
         match self {
             Annotation::Section { view, .. } | Annotation::Elevation { view, .. } => *view,
@@ -600,12 +726,64 @@ impl Annotation {
         }
     }
 
-    /// Point a section or elevation mark at `to` (or at nothing); other annotations are left
-    /// as they are.
-    pub fn set_view(&mut self, to: Option<ViewId>) {
+    /// Every view a section or elevation mark points at, whichever way.
+    pub fn views(&self) -> impl Iterator<Item = ViewId> + '_ {
+        let more: &[Arm] = match self {
+            Annotation::Elevation { more, .. } => more,
+            _ => &[],
+        };
+        self.view()
+            .into_iter()
+            .chain(more.iter().filter_map(|arm| arm.view))
+    }
+
+    /// Let go of the links to the views `gone` says.
+    pub fn unlink(&mut self, gone: &dyn Fn(ViewId) -> bool) {
         if let Annotation::Section { view, .. } | Annotation::Elevation { view, .. } = self {
-            *view = to;
+            *view = view.filter(|v| !gone(*v));
         }
+        if let Annotation::Elevation { more, .. } = self {
+            for arm in more {
+                arm.view = arm.view.filter(|v| !gone(*v));
+            }
+        }
+    }
+
+    /// The points of a section's cutting line, end to end (none for other annotations). One
+    /// in the same place as the last is passed over.
+    pub fn cutting_line(&self) -> Vec<DVec2> {
+        let Annotation::Section { a, b, via, .. } = self else {
+            return Vec::new();
+        };
+        let mut out = vec![*a];
+        for p in via.iter().chain([b]) {
+            if out.last() != Some(p) {
+                out.push(*p);
+            }
+        }
+        out
+    }
+
+    /// The ways an elevation mark looks, its first way first (none for other annotations).
+    pub fn arms(&self) -> Vec<Arm> {
+        let Annotation::Elevation {
+            angle,
+            label,
+            sheet,
+            view,
+            more,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let first = Arm {
+            angle: *angle,
+            label: label.clone(),
+            sheet: sheet.clone(),
+            view: *view,
+        };
+        std::iter::once(first).chain(more.iter().cloned()).collect()
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -620,6 +798,11 @@ impl Annotation {
             Annotation::Section { .. } => "Section mark",
             Annotation::Elevation { .. } => "Elevation mark",
             Annotation::Grid { .. } => "Grid line",
+            Annotation::Spot { what, .. } => match what {
+                SpotKind::Level { .. } => "Level",
+                SpotKind::Coordinates { .. } => "Coordinates",
+                SpotKind::Slope { .. } => "Slope",
+            },
         }
     }
 
@@ -651,23 +834,49 @@ impl Annotation {
             Annotation::Ordinate { .. }
             | Annotation::CentreMark { .. }
             | Annotation::Centreline { .. } => {}
-            Annotation::Section { a, b, flip, .. } => {
-                *a = f(*a);
-                *b = f(*b);
+            Annotation::Section {
+                a, b, via, flip, ..
+            } => {
+                for p in [a, b].into_iter().chain(via) {
+                    *p = f(*p);
+                }
                 // Mirrored, the side it looks to swaps.
                 if mirrored {
                     *flip = !*flip;
                 }
             }
-            Annotation::Elevation { at, angle, .. } => {
-                let d = lin(DVec2::from_angle(angle.to_radians()));
+            Annotation::Elevation {
+                at, angle, more, ..
+            } => {
                 *at = f(*at);
-                *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
+                for angle in std::iter::once(angle).chain(more.iter_mut().map(|m| &mut m.angle)) {
+                    let d = lin(DVec2::from_angle(angle.to_radians()));
+                    *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
+                }
             }
             // (Its line runs the same way in the mirror, so left of it is the other side.)
             Annotation::Grid { shift, .. } => {
                 if mirrored {
                     *shift = shift.map(|s| if s == 0.0 { 0.0 } else { -s });
+                }
+            }
+            // (A turn or a mirror takes the label round its point; its distance is paper.)
+            Annotation::Spot {
+                at, label, what, ..
+            } => {
+                if !matches!(what, SpotKind::Level { .. }) {
+                    // (Only moved, it is left exactly as it is.)
+                    let turned = lin(*label);
+                    if turned.distance(*label) > 1e-9 * label.length() {
+                        let far = DVec2::splat(SPOT_REACH);
+                        *label = (turned.normalize_or_zero() * label.length()).clamp(-far, far);
+                    }
+                } else if lin(DVec2::X).x < 0.0 {
+                    // (It stands to one side of its point or the other.)
+                    label.x = -label.x;
+                }
+                if let Anchor::Free(p) = at {
+                    *p = f(*p);
                 }
             }
         }
@@ -714,6 +923,20 @@ impl Annotation {
                 *point = map(*point)?;
             }
             Annotation::Section { .. } | Annotation::Elevation { .. } => {}
+            Annotation::Spot { at, what, .. } => {
+                *at = match *at {
+                    Anchor::Free(p) => Anchor::Free(p),
+                    Anchor::Point(e) => Anchor::Point(map(e)?),
+                    Anchor::Curve { curve, t } => Anchor::Curve {
+                        curve: map(curve)?,
+                        t,
+                    },
+                };
+                // (Copied without its datum, it reads from the same one.)
+                if let Some(from) = what.from() {
+                    *what = what.measured_from(Some(map(from).unwrap_or(from)));
+                }
+            }
         }
         Some(a)
     }
@@ -744,6 +967,14 @@ impl Annotation {
                 swap(point);
             }
             Annotation::Section { .. } | Annotation::Elevation { .. } => {}
+            Annotation::Spot { at, what, .. } => {
+                if let Anchor::Point(e) | Anchor::Curve { curve: e, .. } = at {
+                    swap(e);
+                }
+                if what.from() == Some(from) {
+                    *what = what.measured_from(Some(into));
+                }
+            }
         }
     }
 }
@@ -1187,6 +1418,44 @@ impl DraftStyle {
         format!("{number}{unit}")
     }
 
+    /// A spot marker's value as it is written: `+2400`, `±0` or `-150`; `X` and `Y` on two
+    /// lines; `1:12`, `8.3%` or `4.8°`.
+    pub fn spot(&self, units: &Units, value: SpotValue) -> String {
+        match value {
+            SpotValue::Level(mm) => {
+                let size = self.length(units, mm.abs());
+                if size == self.length(units, 0.0) {
+                    format!("±{size}")
+                } else {
+                    format!("{}{size}", if mm < 0.0 { '-' } else { '+' })
+                }
+            }
+            SpotValue::Coordinates(p) => format!(
+                "X {}\nY {}",
+                self.length(units, p.x),
+                self.length(units, p.y)
+            ),
+            SpotValue::Slope(downhill, show) => {
+                let (run, rise) = (downhill.x.abs(), downhill.y.abs());
+                // (To a tenth, as `12` and not `12.0`.)
+                let tenth = |v: f64| {
+                    let t = format!("{v:.1}");
+                    t.strip_suffix(".0").map_or(t.clone(), str::to_owned)
+                };
+                let flat = rise <= run * 1e-9;
+                let upright = run <= rise * 1e-9;
+                match show {
+                    SlopeFormat::Degrees => units.format_angle(rise.atan2(run).to_degrees()),
+                    _ if upright => "Vertical".into(),
+                    SlopeFormat::Percent => format!("{}%", tenth(100.0 * rise / run)),
+                    SlopeFormat::Ratio if flat => "Level".into(),
+                    SlopeFormat::Ratio if rise <= run => format!("1:{}", tenth(run / rise)),
+                    SlopeFormat::Ratio => format!("{}:1", tenth(rise / run)),
+                }
+            }
+        }
+    }
+
     /// The value in the alternate units, if the style shows them (`[0.984"]`).
     pub fn alternate(&self, units: &Units, mm: f64) -> Option<String> {
         let length = self.alt_units?;
@@ -1235,11 +1504,16 @@ mod tests {
         let section = Annotation::Section {
             a: v(1.0, 0.0),
             b: v(1.0, 5.0),
+            via: vec![v(1.0, 2.0), v(3.0, 2.0)],
             label: "A".into(),
             sheet: String::new(),
             flip: false,
             view: None,
         };
+        assert_eq!(
+            section.mapped(&mirror_x).cutting_line(),
+            [v(-1.0, 0.0), v(-1.0, 2.0), v(-3.0, 2.0), v(-1.0, 5.0)]
+        );
         let Annotation::Section { a, b, flip, .. } = section.mapped(&mirror_x) else {
             panic!("the map keeps the annotation kind")
         };
@@ -1250,7 +1524,15 @@ mod tests {
             label: "1".into(),
             sheet: String::new(),
             view: None,
+            more: vec![Arm {
+                angle: 270.0,
+                label: "2".into(),
+                sheet: String::new(),
+                view: None,
+            }],
         };
+        let turned = elevation.mapped(&turn).arms();
+        assert!(turned[1].angle.abs() < 1e-9 || (turned[1].angle - 360.0).abs() < 1e-9);
         let Annotation::Elevation { at, angle, .. } = elevation.mapped(&turn) else {
             panic!("the map keeps the annotation kind")
         };
@@ -1322,6 +1604,204 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    /// A level on `at`, measured from `datum`.
+    fn level(at: EntityId, datum: Option<EntityId>) -> Annotation {
+        Annotation::Spot {
+            at: Anchor::Point(at),
+            what: SpotKind::Level { datum },
+            label: DVec2::new(20.0, 0.0),
+            prefix: String::new(),
+            suffix: String::new(),
+            text: String::new(),
+        }
+    }
+
+    fn reads(doc: &Document, id: AnnotationId) -> String {
+        let Some(Annotation::Spot { at, what, .. }) = doc.annotation(id) else {
+            panic!("a spot marker");
+        };
+        let value = doc.spot_value(at, *what).expect("a value");
+        doc.draft_style().spot(&doc.units(), value)
+    }
+
+    #[test]
+    fn a_level_reads_the_height_above_its_datum_and_follows_the_point() {
+        let mut doc = Document::new();
+        let ground = doc.add_point(DVec2::new(0.0, 500.0));
+        let floor = doc.add_point(DVec2::new(3000.0, 2900.0));
+        let id = doc.add_annotation(level(floor, Some(ground))).unwrap();
+        assert_eq!(reads(&doc, id), "+2400");
+        doc.set_point(floor, DVec2::new(100.0, 350.0)).unwrap();
+        assert_eq!(reads(&doc, id), "-150");
+        doc.set_point(ground, DVec2::new(0.0, 350.0)).unwrap();
+        assert_eq!(reads(&doc, id), "±0");
+        // From the drawing's origin without a datum.
+        doc.set_annotation(id, level(floor, None)).unwrap();
+        assert_eq!(reads(&doc, id), "+350");
+        // Merged into another point, it is that one's.
+        let other = doc.add_point(DVec2::new(0.0, 40.0));
+        doc.merge_points(floor, other).unwrap();
+        assert_eq!(reads(&doc, id), "+40");
+        // Without its datum it would read something else: it goes with it.
+        doc.set_annotation(id, level(other, Some(ground))).unwrap();
+        doc.begin();
+        doc.delete([ground]);
+        doc.commit("Delete");
+        assert!(doc.annotation(id).is_none());
+    }
+
+    #[test]
+    fn slopes_and_coordinates_read_as_written() {
+        let mm = Units::default();
+        let iso = DraftStyle::iso();
+        let slope = |x: f64, y: f64, show| iso.spot(&mm, SpotValue::Slope(DVec2::new(x, y), show));
+        use SlopeFormat::{Degrees, Percent, Ratio};
+        for (x, y, ratio, percent, degrees) in [
+            (1200.0, -100.0, "1:12", "8.3%", "4.76°"),
+            (-125.0, -10.0, "1:12.5", "8%", "4.57°"),
+            (100.0, -100.0, "1:1", "100%", "45°"),
+            (100.0, -250.0, "2.5:1", "250%", "68.2°"),
+            (100.0, 0.0, "Level", "0%", "0°"),
+            (0.0, -100.0, "Vertical", "Vertical", "90°"),
+        ] {
+            assert_eq!(slope(x, y, Ratio), ratio);
+            assert_eq!(slope(x, y, Percent), percent);
+            assert_eq!(slope(x, y, Degrees), degrees);
+        }
+        let at = SpotValue::Coordinates(DVec2::new(1250.0, -30.0));
+        assert_eq!(iso.spot(&mm, at), "X 1250\nY -30");
+        let arch = Units::architectural();
+        assert_eq!(
+            iso.spot(&arch, SpotValue::Level(-18.5 * 25.4)),
+            "-1'-6 1/2\""
+        );
+    }
+
+    #[test]
+    fn a_turned_marker_keeps_its_label_within_reach() {
+        let mut doc = Document::new();
+        let marker = |label| Annotation::Spot {
+            at: Anchor::Free(DVec2::ZERO),
+            what: SpotKind::Coordinates { base: None },
+            label,
+            prefix: String::new(),
+            suffix: String::new(),
+            text: String::new(),
+        };
+        let a = marker(DVec2::splat(8000.0));
+        let turn = DVec2::from_angle(45f64.to_radians());
+        let turned = a.mapped(&|p| turn.rotate(p));
+        doc.add_annotation(turned).unwrap();
+        // Moved, its label is exactly where it was.
+        let moved = marker(DVec2::new(3.3, 0.7)).mapped(&|p| p + DVec2::new(1e6, 0.1));
+        assert!(matches!(moved, Annotation::Spot { label, .. } if label == DVec2::new(3.3, 0.7)));
+        for bad in [f64::NAN, 1e5] {
+            assert!(doc.add_annotation(marker(DVec2::new(bad, 0.0))).is_err());
+        }
+    }
+
+    #[test]
+    fn a_slope_is_only_on_a_line() {
+        let mut doc = Document::new();
+        let (a, b) = (
+            doc.add_point(DVec2::ZERO),
+            doc.add_point(DVec2::new(1200.0, 100.0)),
+        );
+        let line = doc.add_line(a, b).unwrap();
+        let circle = doc.add_circle(a, 5.0).unwrap();
+        let slope = |at| Annotation::Spot {
+            at,
+            what: SpotKind::Slope {
+                show: SlopeFormat::Ratio,
+            },
+            label: DVec2::new(0.0, 5.0),
+            prefix: String::new(),
+            suffix: String::new(),
+            text: String::new(),
+        };
+        let on = |curve| slope(Anchor::Curve { curve, t: 0.5 });
+        let id = doc.add_annotation(on(line)).unwrap();
+        assert_eq!(reads(&doc, id), "1:12");
+        for bad in [
+            on(circle),
+            slope(Anchor::Point(a)),
+            slope(Anchor::Free(DVec2::ZERO)),
+        ] {
+            assert!(doc.add_annotation(bad).is_err());
+        }
+        // Whichever way the line runs, downhill is down.
+        doc.set_point(b, DVec2::new(-300.0, 100.0)).unwrap();
+        let Some(Annotation::Spot { at, what, .. }) = doc.annotation(id) else {
+            panic!("the slope");
+        };
+        assert_eq!(
+            doc.spot_value(at, *what),
+            Some(SpotValue::Slope(
+                DVec2::new(300.0, -100.0),
+                SlopeFormat::Ratio
+            ))
+        );
+        // A line that becomes an arc has no slope.
+        doc.begin();
+        let center = doc.add_point(DVec2::new(-150.0, 900.0));
+        doc.set_entity_kind(
+            line,
+            crate::EntityKind::Arc {
+                center,
+                start: a,
+                end: b,
+            },
+        )
+        .unwrap();
+        doc.commit("Arc");
+        assert!(doc.annotation(id).is_none());
+    }
+
+    #[test]
+    fn deleting_a_view_unlinks_the_arm_that_pointed_at_it() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let crop = crate::Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::splat(100.0),
+        };
+        let [north, west, east] =
+            ["North", "West", "East"].map(|n| doc.add_view(crate::View::new(n, crop, 10.0)));
+        let arm = |angle, label: &str, view| Arm {
+            angle,
+            label: label.into(),
+            sheet: String::new(),
+            view: Some(view),
+        };
+        let id = doc
+            .add_annotation(Annotation::Elevation {
+                at: DVec2::ZERO,
+                angle: 90.0,
+                label: "1".into(),
+                sheet: String::new(),
+                view: Some(north),
+                more: vec![arm(180.0, "2", west), arm(0.0, "3", east)],
+            })
+            .unwrap();
+        for v in [north, west, east] {
+            assert_eq!(doc.marks_of_view(v), [id]);
+        }
+        doc.begin();
+        doc.remove_view(west);
+        history.push(doc.commit("Delete view"));
+        let links = |doc: &Document| -> Vec<Option<ViewId>> {
+            let mark = doc.annotation(id).unwrap();
+            mark.arms().iter().map(|arm| arm.view).collect()
+        };
+        assert_eq!(links(&doc), [Some(north), None, Some(east)]);
+        assert!(doc.marks_of_view(west).is_empty());
+        assert!(history.undo(&mut doc));
+        assert_eq!(links(&doc), [Some(north), Some(west), Some(east)]);
+        // The first way is no different.
+        doc.remove_view(north);
+        assert_eq!(links(&doc), [None, Some(west), Some(east)]);
     }
 
     #[test]

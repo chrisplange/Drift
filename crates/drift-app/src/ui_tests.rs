@@ -74,7 +74,11 @@ mod library_types;
 mod link;
 /// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
 mod mark_styles;
+/// Jogged sections and elevations that look several ways (#805).
+mod mark_ways;
 mod measure;
+/// Views drawn from a 3D model (drift-releases#35).
+mod model_views;
 /// Several texts and notes at once; typing as one undo step (#643, #604).
 mod multi_text;
 /// Kept corners and fillet centres drawn as muted crosses (#501).
@@ -128,6 +132,8 @@ mod shell;
 mod smoke;
 /// Solves that ease into place, and the preference that turns it off (#514).
 mod solve_motion;
+/// Levels, coordinates and slopes (#805).
+mod spots;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 mod stacking;
 /// Text sizes in in, mm or pt (#645).
@@ -6686,6 +6692,7 @@ fn section_and_elevation_marks() {
                 sheet,
                 flip,
                 view: None,
+                ..
             },
         ] => {
             assert!(
@@ -11400,6 +11407,7 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
+    // (And views from 3D models since: off, its default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
@@ -11410,6 +11418,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("dock_spots=;", "")
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
+        .replace("models=0;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

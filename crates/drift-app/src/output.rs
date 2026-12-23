@@ -163,9 +163,10 @@ impl Space<'_> {
                 .constraint(id)
                 .map(|c| c.entities().collect())
                 .unwrap_or_default(),
-            drift_core::AnnotationRef::Annotation(id) => {
-                doc.annotation(id).map(|a| a.entities()).unwrap_or_default()
-            }
+            drift_core::AnnotationRef::Annotation(id) => doc
+                .annotation(id)
+                .map(|a| a.shown_with())
+                .unwrap_or_default(),
         };
         self.view.is_none_or(|v| doc.in_view(r, v))
             && self.only.is_none_or(|o| o.takes(r, &entities()))
@@ -1058,7 +1059,8 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                 | drift_core::Annotation::HoleCallout { .. }
                 | drift_core::Annotation::ChamferCallout { .. }
                 | drift_core::Annotation::Section { .. }
-                | drift_core::Annotation::Elevation { .. },
+                | drift_core::Annotation::Elevation { .. }
+                | drift_core::Annotation::Spot { .. },
             ) => s.notes,
             // (On a layer that doesn't print, its line isn't there to name.)
             Some(drift_core::Annotation::Grid { line, .. }) => {
@@ -1080,7 +1082,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             || !s.has(doc, drift_core::AnnotationRef::Annotation(layout.id))
             || doc
                 .annotation(layout.id)
-                .is_some_and(|a| s.leaves_out(doc, &a.entities()))
+                .is_some_and(|a| s.leaves_out(doc, &a.shown_with()))
         {
             continue;
         }
@@ -3194,6 +3196,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
                 label: "1".into(),
@@ -3246,6 +3249,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
                 label: "1".into(),

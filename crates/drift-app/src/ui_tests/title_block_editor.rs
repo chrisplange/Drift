@@ -70,8 +70,8 @@ fn show_on(h: &mut Harness<'_, DriftApp>, from: &str, to: &str) {
 fn on_row(h: &Harness<'_, DriftApp>, row: &str, role: Role) -> Vec<egui::Rect> {
     // (Sheet setup, behind, has rows of the same names: the settings are right of the list.)
     let left = h.get_by_label("Block and border").rect().right();
-    let labels = h.query_all_by_label(row).map(|n| n.rect());
-    let label = labels.filter(|r| r.left() > left).last();
+    let mut labels = h.query_all_by_label(row).map(|n| n.rect());
+    let label = labels.rfind(|r| r.left() > left);
     let label = label.unwrap_or_else(|| panic!("the {row} row"));
     let mut found: Vec<egui::Rect> = h
         .query_all_by_role(role)
@@ -86,10 +86,7 @@ fn on_row(h: &Harness<'_, DriftApp>, row: &str, role: Role) -> Vec<egui::Rect> {
 /// Bring the row named `row` into view.
 fn to_row(h: &mut Harness<'_, DriftApp>, row: &str) {
     let left = h.get_by_label("Block and border").rect().right();
-    let last = h
-        .query_all_by_label(row)
-        .filter(|n| n.rect().left() > left)
-        .last();
+    let last = h.query_all_by_label(row).rfind(|n| n.rect().left() > left);
     last.unwrap_or_else(|| panic!("the {row} row"))
         .scroll_to_me();
     h.run();

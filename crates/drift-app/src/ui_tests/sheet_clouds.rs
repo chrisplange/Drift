@@ -435,7 +435,7 @@ fn an_issued_revisions_clouds_refuse_edits() {
     let ctx = h.ctx.clone();
     click_paper(&mut h, edge);
     h.state_mut()
-        .arrange(&ctx, drift_edit::arrange::Arrange::ToBack);
+        .arrange(&ctx, drift_edit::stack::Arrange::ToBack);
     h.run();
     said(&h);
     assert_eq!(depth(&h), before);

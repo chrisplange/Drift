@@ -199,6 +199,191 @@ fn a_view_s_title_is_typed_on_the_sheet() {
     assert_eq!(views[0].scale, 9.0);
 }
 
+/// The example with a section mark across it, the mark's view made, and a sheet showing a
+/// view of the whole drawing and then the section's, both with their titles: the sheet, the
+/// section's view and its mark.
+fn section_on_a_sheet() -> Option<(
+    Harness<'static, DriftApp>,
+    drift_core::SheetId,
+    drift_core::ViewId,
+    drift_core::AnnotationId,
+)> {
+    let mut h = harness()?;
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Open example").click();
+    h.run();
+    h.get_by_label("Section mark").click();
+    h.run();
+    click_world(&mut h, DVec2::new(-10.0, 40.0));
+    click_world(&mut h, DVec2::new(130.0, 40.0));
+    let mark = h.state().drawing.editor.selected_annotation?;
+    h.get_by_label("Select").click();
+    h.run();
+    let view = h.state_mut().make_view_from_mark(mark)?;
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.get_all_by_label("New sheet").next().unwrap().click();
+    h.run();
+    h.state_mut().show_newest_sheet();
+    whole_view(&mut h);
+    h.run();
+    let id = h.state().current_sheet().unwrap();
+    h.state_mut().place_views(id, &[view], None);
+    h.run();
+    for i in 0..2 {
+        let app = h.state_mut();
+        let sheet = app.drawing.editor.doc.sheet(id).cloned().unwrap();
+        let mut v = app.drawing.editor.doc.placed_views(&sheet)[i].clone();
+        v.title = true;
+        app.update_sheet(id, sheet, Some((i, v)), false);
+    }
+    h.run();
+    Some((h, id, view, mark))
+}
+
+/// What a mark's flag reads: its view's number, and the sheet's.
+fn flag(h: &Harness<'_, DriftApp>, mark: drift_core::AnnotationId) -> (String, String) {
+    let doc = &h.state().drawing.editor.doc;
+    crate::notes::mark_reference(doc, doc.annotation(mark).unwrap()).unwrap()
+}
+
+fn kept_numbers(h: &Harness<'_, DriftApp>) -> Vec<Option<String>> {
+    let ports = sheet(h).viewports;
+    ports.into_iter().map(|p| p.number).collect()
+}
+
+fn depth(h: &Harness<'_, DriftApp>) -> usize {
+    h.state().drawing.editor.history.undo_depth()
+}
+
+#[test]
+fn typing_a_view_number_changes_its_section_flag() {
+    let Some((mut h, _, view, mark)) = section_on_a_sheet() else {
+        return;
+    };
+    // Placed second, it is 2, and each view has kept its number since it was placed.
+    assert_eq!(flag(&h, mark).0, "2");
+    let one_two = [Some("1".to_owned()), Some("2".to_owned())];
+    assert_eq!(kept_numbers(&h), one_two);
+    assert!(sheet(&h).viewports.iter().all(|p| p.id.is_some()));
+
+    // A click on the ring beside its title types its number there: one undo step.
+    let before = depth(&h);
+    type_in(&mut h, SheetField::ViewNumber(1), "7");
+    assert_eq!(flag(&h, mark).0, "2", "not until the typing ends");
+    key(&mut h, Key::Enter);
+    assert_eq!(flag(&h, mark).0, "7");
+    assert_eq!(
+        kept_numbers(&h),
+        [Some("1".to_owned()), Some("7".to_owned())]
+    );
+    assert_eq!(depth(&h), before + 1);
+    assert_eq!(
+        h.state().drawing.editor.history.undo_label(),
+        Some("View number")
+    );
+    save_png("drift_ui_view_number.png", &mut h);
+
+    // The other view's number is refused, with a message: nothing changes.
+    type_in(&mut h, SheetField::ViewNumber(1), "1");
+    key(&mut h, Key::Enter);
+    let status = h.state().status.as_ref().map(|s| (s.text.clone(), s.error));
+    assert_eq!(
+        status,
+        Some(("Another view on this sheet is number 1".to_owned(), true))
+    );
+    assert_eq!(flag(&h, mark).0, "7");
+    assert_eq!(depth(&h), before + 1);
+
+    // Undo puts the 2 back; redo the 7.
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(flag(&h, mark).0, "2");
+    assert_eq!(kept_numbers(&h), one_two);
+    h.state_mut().redo();
+    h.run();
+    assert_eq!(flag(&h, mark).0, "7");
+
+    // Drawn under the other view, it is still 7 and still the one picked: one more step.
+    {
+        let app = h.state_mut();
+        app.drawing.view.sheet_view = 1;
+        app.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
+    }
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::ArrangeViews(false));
+    h.run();
+    let order: Vec<_> = sheet(&h).viewports.iter().map(|p| p.view).collect();
+    assert_eq!(order[0], view, "first: under the other");
+    assert_eq!(sheet(&h).view_numbers(), ["7", "1"]);
+    assert_eq!(flag(&h, mark).0, "7");
+    assert_eq!(h.state().drawing.view.sheet_view, 0);
+    assert_eq!(depth(&h), before + 2);
+    assert_eq!(
+        h.state().drawing.editor.history.undo_label(),
+        Some("View to back")
+    );
+    // Already there: nothing to undo is added.
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::ArrangeViews(false));
+    h.run();
+    assert_eq!(depth(&h), before + 2);
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::ArrangeViews(true));
+    h.run();
+    assert_eq!(sheet(&h).view_numbers(), ["1", "7"]);
+    assert_eq!(h.state().drawing.view.sheet_view, 1);
+    assert_eq!(depth(&h), before + 3);
+}
+
+/// The Inspector's Number, under On this sheet: taken when the typing ends, refused with a
+/// message when another view on the sheet has it.
+#[test]
+fn a_view_number_is_typed_in_the_inspector() {
+    let Some((mut h, _, _, mark)) = section_on_a_sheet() else {
+        return;
+    };
+    {
+        let app = h.state_mut();
+        app.drawing.view.sheet_view = 1;
+        app.drawing.view.sheet_pick = crate::app::sheet_editor::SheetPick::View;
+        app.show_panel(Panel::Inspector);
+    }
+    h.run();
+    h.run();
+    let before = depth(&h);
+    let type_number = |h: &mut Harness<'_, DriftApp>, text: &str| {
+        let field = h.get_by_label("View number");
+        field.scroll_to_me();
+        h.run();
+        h.get_by_label("View number").click();
+        h.run();
+        h.key_combination_modifiers(EguiModifiers::COMMAND, &[Key::A]);
+        h.run();
+        h.event(Event::Text(text.into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+    };
+    type_number(&mut h, "12");
+    assert_eq!(flag(&h, mark).0, "12");
+    assert_eq!(depth(&h), before + 1);
+    // (The 1 on the way to 12 was never taken: the other view has it.)
+    assert!(h.state().status.as_ref().is_none_or(|s| !s.error));
+    type_number(&mut h, "1");
+    assert_eq!(flag(&h, mark).0, "12");
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(
+        status.as_deref(),
+        Some("Another view on this sheet is number 1")
+    );
+    assert_eq!(depth(&h), before + 1);
+}
+
 #[test]
 fn the_pointer_stays_through_alt_c_and_still_leaves_otherwise() {
     let ctx = egui::Context::default();

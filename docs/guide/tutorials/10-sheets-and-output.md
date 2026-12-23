@@ -286,11 +286,23 @@ the sheet's whole drawing area, after a change of paper size, say.
 
 If the views on a sheet have different scales, the title block's scale reads **As shown**.
 
-A view's number on a sheet is its place among the views under that sheet in the
-**Sheets** panel, from 1. A section or
+Each view on a sheet has a number, shown in the ring beside its title when the sheet has
+more than one view. A view takes the lowest free number when it's placed (1, 2, 3 on a new
+sheet) and then keeps it: placing or removing other views, or changing which is drawn over
+which, renumbers nothing. To change it, click the ring and type, or type it under **On this
+sheet → Number** in the Inspector; it can be letters too (`A1`), up to six characters. A
+number another view on the sheet already has is refused, with a message. A section or
 elevation mark linked to the view reads that number over the sheet's number (`2 / A-101`),
 on the canvas and in print. When a view is on several sheets, marks read the first one.
 See [Annotation](09-annotation.md) for **Make view**.
+
+Views are drawn in the order they were placed, the newest on top. With a view picked,
+**Object → Arrange → View to front** and **View to back** (also in the command palette)
+draw it over or under the sheet's other views.
+
+In a drawing saved by an older Drift, views are numbered by their order until the first
+time you place, remove or reorder a view on that sheet; from then on each keeps the number
+it had.
 
 **Align with** lines the picked view up with another one: **Left**, **Centre**, **Right**,
 **Top**, **Middle**, **Bottom**, **Drawings level** or **Drawings in line**.

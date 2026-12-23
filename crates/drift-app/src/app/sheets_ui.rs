@@ -4098,6 +4098,52 @@ impl DriftApp {
         self.drawing.view.sheet_view = index.saturating_sub(1);
     }
 
+    /// Draw the picked views of the sheet shown over its other views (`front`) or under
+    /// them, in the order they were in among themselves: one undo step. Every view keeps its
+    /// number, and the same views stay picked.
+    pub(crate) fn arrange_views(&mut self, front: bool, now: f64) {
+        let Some(id) = self.current_sheet() else {
+            return;
+        };
+        let Some(mut sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
+            return;
+        };
+        let picked = self.picked_views(&sheet);
+        if picked.is_empty() {
+            self.set_status("Pick a view on a sheet first".into(), true, now);
+            return;
+        }
+        let rest = (0..sheet.viewports.len()).filter(|i| !picked.contains(i));
+        let order: Vec<usize> = if front {
+            rest.chain(picked.iter().copied()).collect()
+        } else {
+            picked.iter().copied().chain(rest).collect()
+        };
+        if order.iter().enumerate().all(|(to, from)| to == *from) {
+            let place = if front { "front" } else { "back" };
+            self.set_status(format!("Already at the {place} of the sheet"), false, now);
+            return;
+        }
+        sheet.reorder_views(&order);
+        self.drawing.editor.doc.begin();
+        self.drawing.editor.doc.set_sheet(id, sheet);
+        self.drawing.editor.commit(match (front, picked.len()) {
+            (true, 1) => "View to front",
+            (true, _) => "Views to front",
+            (false, 1) => "View to back",
+            (false, _) => "Views to back",
+        });
+        // What is picked, and what the picked view is aligned with, is where it went.
+        let moved = |was: usize| order.iter().position(|from| *from == was);
+        let v = &mut self.drawing.view;
+        v.field_edit = None;
+        v.sheet_view = moved(v.sheet_view).unwrap_or(0);
+        v.align_with = v.align_with.and_then(moved);
+        if let Some((_, set)) = &mut v.view_set {
+            *set = set.iter().filter_map(|i| moved(*i)).collect();
+        }
+    }
+
     /// Delete a view from the model, and so from every sheet it is on.
     pub(crate) fn delete_view(&mut self, view: ViewId) {
         self.drawing.editor.doc.begin();
@@ -4570,6 +4616,7 @@ impl DriftApp {
             // How this sheet shows it.
             theme::section(ui, "On this sheet");
             self.placed_view_row(ui, sheet, original.id, swap);
+            self.view_number_row(ui, sheet, picked, &mut view);
             theme::row(ui, "Prints", |ui| {
                 egui::Grid::new("placed_view_show")
                     .num_columns(2)
@@ -4626,6 +4673,55 @@ impl DriftApp {
             );
         }
         typing
+    }
+
+    /// The picked view's number on `sheet`, typed: taken when the typing ends (Enter, or a
+    /// click elsewhere), and refused with a message if another view on the sheet has it.
+    fn view_number_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        sheet: &Sheet,
+        index: usize,
+        view: &mut PlacedView,
+    ) {
+        let id = ui.id().with(("view_number", index));
+        let typing: Option<String> = ui.data(|d| d.get_temp(id));
+        let mut text = typing.unwrap_or_else(|| view.number.clone());
+        let mut response = None;
+        theme::row(ui, "Number", |ui| {
+            let field = egui::TextEdit::singleline(&mut text)
+                .char_limit(drift_core::sheets::VIEW_NUMBER_LENGTH)
+                .desired_width(60.0);
+            response = Some(ui.add(field).on_hover_text(
+                "Its number on this sheet: in its title, and in the section and elevation \
+                 marks that point at it. It stays when views are added, removed or put in \
+                 another order",
+            ));
+        });
+        let Some(response) = response else {
+            return;
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "View number")
+        });
+        if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, text));
+            return;
+        }
+        ui.data_mut(|d| d.remove::<String>(id));
+        if !response.lost_focus() || text.trim() == view.number {
+            return;
+        }
+        match sheet.checked_view_number(index, &text) {
+            Ok(number) => view.number = number,
+            // (Emptied: as it was.)
+            Err(drift_core::ViewNumberError::Blank) => {}
+            Err(e) => {
+                let now = ui.input(|i| i.time);
+                let why = crate::app::sheet_fields::view_number_refusal(e, &text);
+                self.set_status(why, true, now);
+            }
+        }
     }
 
     /// Which view a placement on `sheet` shows, as a menu of the model's views (the ones

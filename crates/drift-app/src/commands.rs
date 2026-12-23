@@ -111,6 +111,9 @@ pub(crate) enum Command {
     Delete,
     DeleteView,
     RemoveFromSheet,
+    /// On a sheet: the picked views drawn over the sheet's other views (`true`), or under
+    /// them.
+    ArrangeViews(bool),
     Duplicate,
     Group,
     Rename,
@@ -2607,6 +2610,24 @@ fn table() -> Vec<Spec> {
         .global()
         .when(When::Arrangeable)
         .aliases(&["DRAWORDER", "DR"]),
+        Spec::new(
+            "arrange.view_to_front",
+            C::Arrange,
+            K::ArrangeViews(true),
+            "View to front",
+            "Draw the picked view over the other views on its sheet; every view keeps its number",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet),
+        Spec::new(
+            "arrange.view_to_back",
+            C::Arrange,
+            K::ArrangeViews(false),
+            "View to back",
+            "Draw the picked view under the other views on its sheet; every view keeps its number",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet),
         // Layers.
         Spec::new(
             "layers.panel",

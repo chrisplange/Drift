@@ -8,6 +8,7 @@ use drift_core::{
     LeaderShape, NoteFrame, NoteStyle, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
     SheetLeader, StyleOverride, TextAlign, Tolerance, View, Viewport,
 };
+use drift_core::{FillKind, FillStyle, Hatch};
 use drift_core::{LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use drift_io::{FORMAT_VERSION, Metadata, READER_VERSION, load, load_with_notes, save};
 use proptest::prelude::*;
@@ -310,6 +311,225 @@ fn every_kind_of_sheet_annotation_round_trips() {
         .collect();
     assert!(!taken.contains(&fresh.0), "{fresh} {taken:?}");
     assert!(back.tie_viewport(d.sheet, 0).is_some());
+}
+
+/// A hatch of `pattern` on the paper.
+fn hatch(pattern: &str) -> FillStyle {
+    FillStyle {
+        kind: FillKind::Hatch(Hatch::new(pattern)),
+        ..FillStyle::default()
+    }
+}
+
+fn paper() -> FillStyle {
+    FillStyle {
+        kind: FillKind::Paper,
+        ..FillStyle::default()
+    }
+}
+
+/// A triangle on the paper.
+fn triangle() -> PaperShape {
+    PaperShape::Polyline {
+        points: vec![V(40.0, 40.0), V(90.0, 40.0), V(90.0, 70.0)],
+        closed: true,
+    }
+}
+
+#[test]
+fn every_kind_of_region_and_the_drawing_order_round_trip() {
+    let mut d = drawing();
+    let circle = PaperShape::Circle {
+        center: V(150.0, 60.0),
+        radius: 12.5,
+    };
+    let mut set = hatch("ANSI31");
+    set.color = Some(Rgb([10, 20, 30]));
+    set.weight = Some(LineWeight(35));
+    if let FillKind::Hatch(h) = &mut set.kind {
+        h.scale = 1.5;
+        h.angle = 30.0;
+        h.origin = V(5.0, -7.5);
+        h.background = Some(Rgb([255, 244, 214]));
+        // (Kept without it: paper is full size.)
+        h.model = true;
+    }
+    let pen = PaperPen {
+        weight: LineWeight(50),
+        line_type: LineType::Dashed,
+        color: Some(Rgb([200, 0, 0])),
+    };
+    let tint = FillStyle {
+        color: Some(Rgb([0, 120, 200])),
+        opacity: 0.25,
+        ..FillStyle::solid()
+    };
+    let mut ids = Vec::new();
+    for shape in [triangle(), circle] {
+        for fill in [paper(), FillStyle::solid(), tint.clone(), set.clone()] {
+            for outline in [None, Some(PaperPen::default()), Some(pen)] {
+                ids.push(d.add(SheetAnnotation::Region {
+                    shape: shape.clone(),
+                    fill: fill.clone(),
+                    outline,
+                }));
+            }
+        }
+    }
+    let note = d.add(SheetAnnotation::note("NOTE", V(20.0, 20.0)));
+    let text = round_trip(&d.doc);
+    // The plainest says only its shape and what it is.
+    let plain = format!(
+        r#"{{"type":"region","id":"{}","points":[[40.0,40.0],[90.0,40.0],[90.0,70.0]],"fill":{{"type":"paper"}}}}"#,
+        ids[0]
+    );
+    assert!(text.contains(&plain), "{text}");
+    assert!(!text.contains("\"model\""), "{text}");
+    assert!(!text.contains("\"order\""), "the usual order isn't written");
+    // An order of their own is, the undermost first.
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    let mut order = s.drawing_order();
+    assert_eq!(order.last(), Some(&note));
+    order.rotate_right(1);
+    s.set_drawing_order(order.clone());
+    d.doc.set_sheet(d.sheet, s);
+    let text = round_trip(&d.doc);
+    assert!(
+        text.contains(&format!(r#""order":["{note}","{}","#, ids[0])),
+        "{text}"
+    );
+    assert_eq!(
+        load(&text)
+            .unwrap()
+            .0
+            .sheet(d.sheet)
+            .unwrap()
+            .drawing_order(),
+        order
+    );
+}
+
+/// A drawing with a paper triangle, a hatched circle with an outline, and a note arranged
+/// under them, as saved.
+fn regions() -> (Drawing, String, [SheetAnnotationId; 3]) {
+    let mut d = drawing();
+    let mut fill = hatch("ANSI31");
+    fill.color = Some(Rgb([10, 20, 30]));
+    fill.weight = Some(LineWeight(35));
+    if let FillKind::Hatch(h) = &mut fill.kind {
+        h.scale = 1.5;
+        h.origin = V(5.0, 7.5);
+    }
+    let a = d.add(SheetAnnotation::Region {
+        shape: triangle(),
+        fill: paper(),
+        outline: None,
+    });
+    let b = d.add(SheetAnnotation::Region {
+        shape: PaperShape::Circle {
+            center: V(150.0, 60.0),
+            radius: 12.5,
+        },
+        fill,
+        outline: Some(PaperPen {
+            line_type: LineType::Dashed,
+            ..PaperPen::default()
+        }),
+    });
+    let note = d.add(SheetAnnotation::note("NOTE", V(20.0, 20.0)));
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    s.set_drawing_order(vec![note, a, b]);
+    d.doc.set_sheet(d.sheet, s);
+    let text = save(&d.doc, &Metadata::default());
+    (d, text, [note, a, b])
+}
+
+#[test]
+fn a_region_far_off_the_paper_is_refused() {
+    let (_, text, _) = regions();
+    for (from, to) in [
+        ("[90.0,70.0]]", "[90.0,2.5e5]]"),
+        ("\"center\":[150.0,60.0]", "\"center\":[-1e300,60.0]"),
+        ("\"radius\":12.5", "\"radius\":1e9"),
+        ("\"origin\":[5.0,7.5]", "\"origin\":[5.0,2.5e5]"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {text}");
+        assert!(load(&text.replacen(from, to, 1)).is_err(), "{to}");
+    }
+    // Within reach it opens.
+    assert!(load(&text.replacen("[90.0,70.0]]", "[90.0,99999.0]]", 1)).is_ok());
+}
+
+#[test]
+fn a_bad_region_or_order_is_refused() {
+    let (_, text, [note, ..]) = regions();
+    assert!(load(&text).is_ok());
+    let fill = r#""fill":{"type":"paper"}"#;
+    for (from, to) in [
+        // Two corners, corners on one line, both shapes at once, or half of one.
+        (",[90.0,70.0]]", "]"),
+        ("[90.0,70.0]]", "[140.0,40.0]]"),
+        (fill, &format!(r#""radius":3.0,{fill}"#)),
+        ("\"radius\":12.5,", ""),
+        ("\"radius\":12.5", "\"radius\":0.0"),
+        // No fill, one this build doesn't know, a hatch of nothing, or numbers that can't be.
+        (&format!(",{fill}"), ""),
+        (fill, r#""fill":{"type":"gradient"}"#),
+        ("\"pattern\":\"ANSI31\",", ""),
+        ("\"scale\":1.5", "\"scale\":0.0"),
+        ("\"weight\":0.35", "\"weight\":-0.35"),
+        ("\"color\":\"#0a141e\"", "\"color\":\"navy\""),
+        ("\"linetype\":\"dashed\"", "\"linetype\":\"none\""),
+        (
+            "\"outline\":{\"weight\":0.25",
+            "\"outline\":{\"weight\":-1.0",
+        ),
+        // An order that names something else.
+        (&format!("\"order\":[\"{note}\""), "\"order\":[\"e1\""),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {text}");
+        assert!(load(&text.replacen(from, to, 1)).is_err(), "{from} → {to}");
+    }
+    // An opacity out of range is brought into it, and a `model` left on a hatch passed over.
+    let odd = text
+        .replacen(fill, r#""fill":{"type":"solid","opacity":7.0}"#, 1)
+        .replacen("\"scale\":1.5", "\"scale\":1.5,\"model\":true", 1);
+    let (doc, _) = load(&odd).unwrap();
+    for (_, s) in doc.sheets() {
+        for a in s.annotations.values() {
+            if let SheetAnnotation::Region { fill, .. } = a {
+                assert_eq!(fill.opacity, 1.0);
+                assert!(!matches!(&fill.kind, FillKind::Hatch(h) if h.model));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_order_naming_what_is_not_there_is_repaired() {
+    let (d, text, [note, a, b]) = regions();
+    let odd = text.replacen(
+        &format!("\"order\":[\"{note}\",\"{a}\",\"{b}\"]"),
+        &format!("\"order\":[\"a9999\",\"{note}\",\"{a}\",\"{note}\",\"{b}\"]"),
+        1,
+    );
+    assert_ne!(odd, text);
+    let (doc, _, notes) = load_with_notes(&odd).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(doc, d.doc);
+    // One it doesn't list (made by a build that knows nothing of it) has its usual place.
+    let short = text.replacen(
+        &format!("\"order\":[\"{note}\",\"{a}\",\"{b}\"]"),
+        &format!("\"order\":[\"{note}\",\"{b}\"]"),
+        1,
+    );
+    let (doc, _, notes) = load_with_notes(&short).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        doc.sheet(d.sheet).unwrap().drawing_order(),
+        [a, note, b],
+        "under what is drawn over fills"
+    );
 }
 
 #[test]
@@ -976,7 +1196,9 @@ fn a_dimension_its_geometry_no_longer_fits_is_dropped_not_refused() {
         .values()
         .filter_map(|a| match a {
             SheetAnnotation::Note { leaders, .. } => leaders.iter().find(|l| l.port.is_some()),
-            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
+            SheetAnnotation::Dimension { .. }
+            | SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. } => None,
         })
         .filter_map(|l| doc.sheet_leader_tip(sheet, l))
         .collect();
@@ -1213,6 +1435,19 @@ enum Made {
         color: Option<[u8; 3]>,
         ends: (usize, usize),
     },
+    Region {
+        /// A circle, not a polygon.
+        round: bool,
+        points: Vec<DVec2>,
+        radius: f64,
+        /// 0 solid, 1 paper, 2 a hatch.
+        kind: u8,
+        scale: f64,
+        color: Option<[u8; 3]>,
+        opacity: f64,
+        weight: Option<usize>,
+        outline: Option<usize>,
+    },
 }
 
 fn made() -> impl Strategy<Value = Made> {
@@ -1274,6 +1509,32 @@ fn made() -> impl Strategy<Value = Made> {
                     line_type,
                     color,
                     ends,
+                }
+            ),
+        (
+            any::<bool>(),
+            prop::collection::vec(point(), 3..8),
+            0.001..5_000.0f64,
+            0..3u8,
+            0.001..100.0f64,
+            prop::option::of(any::<[u8; 3]>()),
+            0.0..=1.0f64,
+            prop::option::of(0..LineWeight::CAD.len()),
+            prop::option::of(0..LineWeight::CAD.len()),
+        )
+            .prop_map(
+                |(round, points, radius, kind, scale, color, opacity, weight, outline)| {
+                    Made::Region {
+                        round,
+                        points,
+                        radius,
+                        kind,
+                        scale,
+                        color,
+                        opacity,
+                        weight,
+                        outline,
+                    }
                 }
             ),
     ]
@@ -1393,6 +1654,52 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 ends: [LeaderEnd::ALL[ends.0], LeaderEnd::ALL[ends.1]],
             }
         }
+        Made::Region {
+            round,
+            points,
+            radius,
+            kind,
+            scale,
+            color,
+            opacity,
+            weight,
+            outline,
+        } => {
+            let shape = PaperShape::Polyline {
+                points: points.clone(),
+                closed: true,
+            };
+            // (Corners on one line shut nothing in: a circle instead.)
+            let shape = if *round || !shape.has_area() {
+                PaperShape::Circle {
+                    center: points[0],
+                    radius: *radius,
+                }
+            } else {
+                shape
+            };
+            SheetAnnotation::Region {
+                shape,
+                fill: FillStyle {
+                    kind: match kind {
+                        0 => FillKind::Solid,
+                        1 => FillKind::Paper,
+                        _ => FillKind::Hatch(Hatch {
+                            scale: *scale,
+                            origin: points[1],
+                            ..Hatch::new("ANSI37")
+                        }),
+                    },
+                    color: color.map(Rgb),
+                    opacity: *opacity,
+                    weight: weight.map(|k| LineWeight::CAD[k]),
+                },
+                outline: outline.map(|k| PaperPen {
+                    weight: LineWeight::CAD[k],
+                    ..PaperPen::default()
+                }),
+            }
+        }
     }
 }
 
@@ -1418,12 +1725,23 @@ fn settled(doc: &Document) {
 proptest! {
         /// Any annotations the document accepts save and reload exactly.
     #[test]
-    fn whatever_is_put_on_a_sheet_round_trips(all in prop::collection::vec(made(), 0..12)) {
+    fn whatever_is_put_on_a_sheet_round_trips(
+        all in prop::collection::vec(made(), 0..12),
+        turned in 0..12usize,
+    ) {
         let mut d = drawing();
         for m in &all {
             let a = build(&d, m);
             d.add(a);
         }
+        // (In an order of their own, as often as not.)
+        let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+        let mut order = s.drawing_order();
+        let by = turned.min(order.len());
+        order.rotate_left(by);
+        s.set_drawing_order(order.clone());
+        d.doc.set_sheet(d.sheet, s);
+        prop_assert_eq!(d.doc.sheet(d.sheet).unwrap().drawing_order(), order);
         round_trip(&d.doc);
         settled(&d.doc);
     }

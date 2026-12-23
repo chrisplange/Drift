@@ -490,6 +490,9 @@ impl When {
             When::Clipboard => app.clipboard.is_some(),
             When::CanUndo => ed.history.can_undo(),
             When::CanRedo => ed.history.can_redo(),
+            When::Arrangeable if app.drawing.view.sheet_preview => {
+                !app.picked_sheet_annotations().is_empty()
+            }
             When::Arrangeable => app.drawing.editor.can_arrange(),
             When::RelationsOnSelection => !ed.selection_constraints().0.is_empty(),
             When::DimensionsOnSelection => !ed.selection_constraints().1.is_empty(),
@@ -556,7 +559,7 @@ impl When {
             When::Clipboard => "Nothing copied yet",
             When::CanUndo => "Nothing to undo",
             When::CanRedo => "Nothing to redo",
-            When::Arrangeable => "Pick a fill or a shape",
+            When::Arrangeable => "Pick something to arrange",
             When::RelationsOnSelection => "The selection has no relations",
             When::DimensionsOnSelection => "The selection has no dimensions",
             When::AlignableDimensions => "Pick two or more parallel dimensions",

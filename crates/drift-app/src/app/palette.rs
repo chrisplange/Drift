@@ -375,7 +375,7 @@ impl DriftApp {
             Command::Group => {
                 self.drawing.editor.make_group();
             }
-            Command::Arrange(how) => self.arrange(how, now),
+            Command::Arrange(how) => self.arrange(ctx, how),
             Command::ArrangeViews(front) => self.arrange_views(front, now),
             Command::Rename => self.start_rename(),
             Command::Ungroup => {

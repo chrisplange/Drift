@@ -68,6 +68,24 @@ impl SheetLayout {
         }
     }
 
+    /// The box round all that is drawn of it, on the map it was laid out for: its text (and
+    /// frame), lines, leaders and heads.
+    pub fn drawn_rect(&self) -> egui::Rect {
+        let points: Vec<Pos2> = match &self.shape {
+            SheetShape::Note(n) => {
+                let leaders = n.leaders.iter().flat_map(|l| l.points.iter());
+                leaders.chain(&n.outline).copied().collect()
+            }
+            SheetShape::Dimension(d) => dimension_segments(d).into_iter().flatten().collect(),
+            SheetShape::Line(l) => {
+                let heads = l.heads.iter().flatten();
+                heads.chain(&l.outline).copied().collect()
+            }
+        };
+        let text = self.text_rect().unwrap_or(egui::Rect::NOTHING);
+        text.union(egui::Rect::from_points(&points))
+    }
+
     /// Paint it with `pen` (the screen's painter, or a recorder).
     pub fn paint(&self, pen: &dyn Pen, state: AnnotationState, colors: &AnnotationColors) {
         match &self.shape {
@@ -553,6 +571,12 @@ pub fn layout_sheet_annotation_as(
             space: paper_space(paper),
             style,
         }),
+        SheetAnnotation::Region { shape, .. } => Some(SheetLayout {
+            id,
+            shape: SheetShape::Line(crate::sheet_lines::LineLayout::area(paper, shape)),
+            space: paper_space(paper),
+            style,
+        }),
     }
 }
 
@@ -576,11 +600,12 @@ pub fn layout_sheet_annotations_typing(
 ) -> Vec<SheetLayout> {
     let mut out: Vec<SheetLayout> = on
         .sheet
-        .annotations
-        .iter()
-        .filter_map(|(id, a)| {
-            let written = typing == Some(*id);
-            layout_sheet_annotation_as(painter, on, paper, *id, a, written)
+        .drawing_order()
+        .into_iter()
+        .filter_map(|id| {
+            let a = on.sheet.annotations.get(&id)?;
+            let written = typing == Some(id);
+            layout_sheet_annotation_as(painter, on, paper, id, a, written)
         })
         .collect();
     merge_sheet_chains(&mut out);
@@ -994,6 +1019,142 @@ pub(crate) mod tests {
                 "{place} of 02 in {block:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_hatched_region_prints_at_paper_size() {
+        use drift_core::{FillKind, FillStyle, Hatch, PaperShape};
+        let mut p = plan();
+        let hatched = |at: DVec2| SheetAnnotation::Region {
+            shape: PaperShape::rectangle(at, at + V(30.0, 30.0)),
+            fill: FillStyle {
+                kind: FillKind::Hatch(Hatch::new("ANSI31")),
+                ..FillStyle::default()
+            },
+            outline: None,
+        };
+        let id =
+            p.ed.doc
+                .add_sheet_annotation(p.sheet, hatched(V(20.0, 20.0)))
+                .unwrap();
+        // The lines on the page within the region at `at`, from its corner.
+        let lines = |p: &mut Plan, at: DVec2| -> Vec<[DVec2; 2]> {
+            let d = p.page(p.sheet);
+            assert!(!d.items.iter().any(|i| matches!(i.prim, Prim::Hatch(_))));
+            d.items
+                .iter()
+                .filter(|i| i.layer == "ANNOTATIONS")
+                .filter_map(|i| match i.prim {
+                    Prim::Line(a, b) => Some([a - at, b - at]),
+                    _ => None,
+                })
+                .collect()
+        };
+        let was = lines(&mut p, V(20.0, 20.0));
+        // The pattern's own spacing, whatever the drawing's scale and the view's (1:10).
+        let library = PatternLibrary::default();
+        let want = library.get("ANSI31").unwrap().min_spacing();
+        let across = V(1.0, -1.0).normalize();
+        let mut at: Vec<f64> = was.iter().map(|[a, _]| a.dot(across)).collect();
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert!(at.len() > 5);
+        for w in at.windows(2) {
+            assert!((w[1] - w[0] - want).abs() < 1e-6, "{at:?} {want}");
+        }
+        // Moved, its lines keep their place in it.
+        let a = p.ed.doc.sheet_annotation(p.sheet, id).unwrap().clone();
+        let by = V(13.7, 4.1);
+        let a = drift_edit::sheet_annotations::moved(&a, by, None);
+        p.ed.doc.set_sheet_annotation(p.sheet, id, a).unwrap();
+        let now = lines(&mut p, V(20.0, 20.0) + by);
+        assert_eq!(now.len(), was.len());
+        for l in &now {
+            assert!(
+                was.iter()
+                    .any(|w| w[0].distance(l[0]) < 1e-6 && w[1].distance(l[1]) < 1e-6),
+                "{l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_region_that_crosses_itself_fills_by_the_even_odd_rule() {
+        use drift_core::{FillKind, FillStyle, PaperShape};
+        let mut p = plan();
+        // A five-pointed star: its middle is wound twice, so it is clear.
+        let star: Vec<DVec2> = (0..5)
+            .map(|k| {
+                V(50.0, 50.0) + DVec2::from_angle(f64::from(k) * 0.8 * std::f64::consts::PI) * 30.0
+            })
+            .collect();
+        let shape = PaperShape::Polyline {
+            points: star.clone(),
+            closed: true,
+        };
+        let a = SheetAnnotation::Region {
+            shape,
+            fill: FillStyle {
+                kind: FillKind::Paper,
+                ..FillStyle::default()
+            },
+            outline: None,
+        };
+        let id = p.ed.doc.add_sheet_annotation(p.sheet, a).unwrap();
+        let d = p.page(p.sheet);
+        let triangles = d
+            .items
+            .iter()
+            .find_map(|i| match &i.prim {
+                Prim::Fill {
+                    triangles, rings, ..
+                } if rings[0].len() == 5 => Some(triangles.clone()),
+                _ => None,
+            })
+            .expect("the star");
+        let covers = |q: DVec2| {
+            triangles.iter().any(|[a, b, c]| {
+                let s = [(*a, *b), (*b, *c), (*c, *a)].map(|(u, v)| (v - u).perp_dot(q - u));
+                s.iter().all(|x| *x > 0.0) || s.iter().all(|x| *x < 0.0)
+            })
+        };
+        assert!(!covers(V(50.3, 50.2)), "its middle");
+        let arm = star[0] + (V(50.0, 50.0) - star[0]) * 0.3;
+        assert!(covers(arm), "its arm");
+        // It is picked where it is filled.
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let paper = ScreenMap {
+            rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+            camera: drift_render::Camera {
+                center: V(50.0, 50.0),
+                scale: 10.0,
+            },
+        };
+        let l = layout_sheet_annotations(&painter(), &p.ed.doc, &sheet, &paper);
+        let l = l.iter().find(|l| l.id == id).unwrap();
+        assert!(l.hit(paper.to_screen(arm)) && !l.hit(paper.to_screen(V(50.3, 50.2))));
+    }
+
+    #[test]
+    fn a_sheet_without_regions_prints_as_before() {
+        // Lines first whatever their ids, then notes and dimensions in the order they were
+        // made.
+        let mut p = plan();
+        p.note();
+        p.dimension();
+        let line = drift_core::PaperShape::line(V(20.0, 20.0), V(60.0, 20.0));
+        let line = SheetAnnotation::line(line, drift_core::PaperPen::default());
+        p.ed.doc.add_sheet_annotation(p.sheet, line).unwrap();
+        let d = p.page(p.sheet);
+        let own: Vec<&Prim> = d
+            .items
+            .iter()
+            .filter(|i| i.layer == "ANNOTATIONS")
+            .map(|i| &i.prim)
+            .collect();
+        assert!(matches!(own[0], Prim::Line(a, _) if *a == V(20.0, 20.0)));
+        let words: Vec<String> = texts(&d).into_iter().map(|(t, ..)| t).collect();
+        assert_eq!(words, ["DOOR", "1000"]);
     }
 
     #[test]

@@ -305,6 +305,10 @@ See [Annotation](09-annotation.md) for **Make view**.
 Views are drawn in the order they were placed, the newest on top. With a view picked,
 **Object → Arrange → View to front** and **View to back** (also in the view's right-click
 menu on the sheet and in the command palette) draw it over or under the sheet's other views.
+The sheet's own notes, dimensions, lines and fills are always over the views. With one or more
+of those picked, **Bring to front**, **Bring forward**, **Send backward** and **Send to back**
+(**Object → Arrange**, their keys, the right-click menu or the Inspector) move them over and
+under each other. Until you do, fills are under lines, and lines under notes and dimensions.
 
 In a drawing saved by an older Drift, views are numbered by their order until the first
 time you place, remove or reorder a view on that sheet; from then on each keeps the number
@@ -504,7 +508,24 @@ Drag a line to move it, or one of its square grips to move a corner, an end or a
 to change a radius. Lines are picked, boxed, copied, pasted, duplicated and deleted along
 with the sheet's notes and dimensions, and print as drawn, under them.
 
-The same four tools draw in the model once you are inside a view: double-click a view on
+#### Fills, hatches and white-outs on the paper
+
+**Fill** (H) on a sheet fills an area of the paper. Drag a rectangle, or click corners and
+close on the start (or press Enter or right-click). The bar at the top sets what it fills
+with, and pressing H again switches between solid and the hatch you last used:
+
+- **Solid:** a colour, as strong as its **Opacity**.
+- **Paper:** a white-out. It hides whatever part of a view is under it, on screen and in
+  print; nothing in the model changes.
+- **Hatch:** a pattern at its size on paper. One with a real size, such as brick, is set at
+  the drawing's scale.
+
+A fill belongs to the sheet and stays where you put it. Click anywhere inside to pick it, and
+the Inspector sets its fill and an **Outline** with a weight, line type and colour. Drag it, or
+its square grips, as you would a line. A double-click on a fill over a view still enters the
+view.
+
+The same five tools draw in the model once you are inside a view: double-click a view on
 the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**
 takes you back to the sheet. The model's other tools (**Pen**, **Polygon**, **Wall**,
 **Offset**, **Trim** and the rest) have nothing to draw on paper: picked on a sheet, they

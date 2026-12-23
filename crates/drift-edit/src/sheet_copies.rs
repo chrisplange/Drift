@@ -95,7 +95,7 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
             }
         }
         SheetAnnotation::Dimension { port, .. } => *port = f(*port),
-        SheetAnnotation::Line { .. } => {}
+        SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
     }
     a
 }
@@ -114,7 +114,7 @@ pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotati
             }
             SheetAnnotation::Dimension { port, .. } => among(*port),
             // (Drawn on the paper: the sheet's.)
-            SheetAnnotation::Line { .. } => false,
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => false,
         })
         .map(|(id, _)| *id)
         .collect()
@@ -153,7 +153,9 @@ impl Editor {
                     .iter()
                     .map(|l| self.doc.sheet_leader_tip(s, l))
                     .collect(),
-                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => Vec::new(),
+                SheetAnnotation::Dimension { .. }
+                | SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. } => Vec::new(),
             })
             .collect();
         let copies = SheetCopies {
@@ -278,7 +280,9 @@ impl Editor {
                     }
                     Some(a)
                 }
-                SheetAnnotation::Line { .. } => Some(moved_whole(a, by, None)),
+                SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {
+                    Some(moved_whole(a, by, None))
+                }
             })
             .collect();
         let left = copies.items.len() - items.len();
@@ -343,6 +347,18 @@ impl Editor {
                 made.annotations.push(id);
             }
         }
+        // They keep the order they were given in (it is what they were drawn in): where the
+        // sheet would draw them in another, they go on top of the rest in theirs.
+        if let Some(mut s) = self.doc.sheet(sheet).cloned() {
+            let order = s.drawing_order();
+            let (copies, rest): (Vec<_>, Vec<_>) = order
+                .into_iter()
+                .partition(|id| made.annotations.contains(id));
+            if copies != made.annotations {
+                s.set_drawing_order(rest.into_iter().chain(made.annotations.clone()).collect());
+                self.doc.set_sheet(sheet, s);
+            }
+        }
         made
     }
 
@@ -359,7 +375,10 @@ impl Editor {
         reach: f64,
     ) -> Option<usize> {
         let source = self.doc.sheet(from).filter(|_| from != to)?;
-        let ids = annotations_of_views(source, &[index]);
+        // (In the order they are drawn, which they keep on the other sheet.)
+        let own = annotations_of_views(source, &[index]);
+        let mut ids = source.drawing_order();
+        ids.retain(|id| own.contains(id));
         let items = ids
             .iter()
             .filter_map(|id| source.annotations.get(id).cloned());
@@ -800,5 +819,47 @@ mod tests {
         assert!(made.is_empty());
         assert_eq!(ed.history.undo_depth(), depth);
         assert!(ed.doc.sheet(sheets[2]).unwrap().viewports.is_empty());
+    }
+
+    #[test]
+    fn pasted_items_keep_their_order_among_themselves() {
+        use drift_core::{FillStyle, PaperPen, PaperShape};
+        let (mut ed, sheets, [_, note]) = setup();
+        let square = SheetAnnotation::Region {
+            shape: PaperShape::rectangle(V(0.0, 0.0), V(10.0, 10.0)),
+            fill: FillStyle::solid(),
+            outline: None,
+        };
+        let line = PaperShape::line(V(0.0, 5.0), V(10.0, 5.0));
+        let line = SheetAnnotation::line(line, PaperPen::default());
+        let [line, square] =
+            [line, square].map(|a| ed.doc.add_sheet_annotation(sheets[0], a).unwrap());
+        let kinds = |ed: &Editor, sheet: SheetId| -> Vec<&'static str> {
+            let s = ed.doc.sheet(sheet).unwrap();
+            let order = s.drawing_order();
+            order.iter().map(|a| s.annotations[a].type_name()).collect()
+        };
+        // In their usual order nothing is said of it where they go.
+        let usual = copies(&ed, sheets[0], &[square, line]);
+        ed.add_sheet_copies(sheets[1], &usual, DVec2::ZERO, 1.0, "Paste")
+            .unwrap();
+        assert_eq!(kinds(&ed, sheets[1]), ["Sheet fill", "Sheet line"]);
+        assert!(ed.doc.sheet(sheets[1]).unwrap().order.is_empty());
+        // The square brought over the line and the note: so are their copies, over the rest.
+        let turned = copies(&ed, sheets[0], &[line, note, square]);
+        let depth = ed.history.undo_depth();
+        ed.add_sheet_copies(sheets[1], &turned, DVec2::ZERO, 1.0, "Paste")
+            .unwrap();
+        assert_eq!(
+            kinds(&ed, sheets[1]),
+            [
+                "Sheet fill",
+                "Sheet line",
+                "Sheet line",
+                "Sheet leader note",
+                "Sheet fill"
+            ]
+        );
+        assert_eq!(ed.history.undo_depth(), depth + 1);
     }
 }

@@ -1,5 +1,5 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
-//! (format 45; linework on the paper from 52).
+//! (format 45; linework on the paper from 52, filled areas from 53).
 
 use drift_core::{
     Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
@@ -9,12 +9,14 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
+use drift_core::{FillKind, FillStyle};
 use drift_core::{LayerId, NoteFrame, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
 use crate::preds::{is_false, is_true, yes};
+use crate::walls::PocheRecord;
 use crate::{LoadError, parse_prefixed};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -277,8 +279,8 @@ const MEASURES: [&str; 8] = [
 ];
 
 /// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders), a
-/// dimension of model geometry through one of the sheet's viewports, or (v52) linework drawn
-/// on the paper.
+/// dimension of model geometry through one of the sheet's viewports, (v52) linework drawn on
+/// the paper, or (v53) a filled area of it.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SheetAnnotationRecord {
@@ -367,6 +369,95 @@ enum SheetAnnotationRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end: Option<String>,
     },
+    /// A filled area of the paper (v53), in paper mm: a closed polyline (`points`) or a
+    /// circle (`center` and `radius`), its `fill`, and the pen of its edge if it is drawn.
+    Region {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        /// `solid`, `paper` (hiding what is under it) or `hatch`, as a wall's poché is
+        /// written.
+        fill: PocheRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<PenRecord>,
+    },
+}
+
+/// The pen a region's edge is drawn in, as a line's is written.
+#[derive(Debug, Serialize, Deserialize)]
+struct PenRecord {
+    weight: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+}
+
+fn pen_record(pen: &PaperPen) -> PenRecord {
+    PenRecord {
+        weight: pen.weight.mm(),
+        linetype: (pen.line_type != LineType::Continuous).then(|| pen.line_type.name().to_owned()),
+        color: pen.color.map(Rgb::hex),
+    }
+}
+
+/// The pen of `id`'s line or edge.
+fn parse_pen(id: &str, r: PenRecord) -> Result<PaperPen, LoadError> {
+    let bad = |field| LoadError::InvalidField {
+        id: id.to_owned(),
+        field,
+    };
+    if !(r.weight.is_finite() && r.weight >= 0.0) {
+        return Err(bad("weight"));
+    }
+    Ok(PaperPen {
+        weight: LineWeight::nearest_cad(r.weight),
+        line_type: match r.linetype.as_deref() {
+            None => LineType::Continuous,
+            Some(t) => LineType::from_name(t)
+                .filter(|t| *t != LineType::None)
+                .ok_or_else(|| bad("linetype"))?,
+        },
+        color: r
+            .color
+            .map(|c| Rgb::parse(&c).ok_or_else(|| bad("color")))
+            .transpose()?,
+    })
+}
+
+/// The fill of region `id`. A poché can't be paper, takes any weight and names itself in its
+/// errors; a hatch on paper has one size, so any `model` is passed over.
+fn parse_region_fill(id: &str, mut r: PocheRecord) -> Result<FillStyle, LoadError> {
+    let bad = |field| LoadError::InvalidField {
+        id: id.to_owned(),
+        field,
+    };
+    if r.weight.is_some_and(|w| !(w.is_finite() && w >= 0.0)) {
+        return Err(bad("weight"));
+    }
+    let paper = match r.kind.as_str() {
+        "paper" => true,
+        "solid" | "hatch" => false,
+        _ => return Err(bad("fill")),
+    };
+    if paper {
+        "solid".clone_into(&mut r.kind);
+    }
+    let mut fill = crate::walls::parse_poche(id, r)?;
+    if paper {
+        fill.kind = FillKind::Paper;
+    }
+    if let FillKind::Hatch(h) = &mut fill.kind {
+        if !(h.scale.is_finite() && h.scale > 0.0) {
+            return Err(bad("scale"));
+        }
+        h.model = false;
+    }
+    Ok(fill)
 }
 
 fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetAnnotationRecord {
@@ -465,6 +556,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 ),
             };
             let head = |e: LeaderEnd| (e != LeaderEnd::None).then(|| e.key().to_owned());
+            let pen = pen_record(pen);
             SheetAnnotationRecord::Line {
                 id: id.to_string(),
                 points,
@@ -473,12 +565,38 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 radius,
                 from,
                 to,
-                weight: pen.weight.mm(),
-                linetype: (pen.line_type != LineType::Continuous)
-                    .then(|| pen.line_type.name().to_owned()),
-                color: pen.color.map(Rgb::hex),
+                weight: pen.weight,
+                linetype: pen.linetype,
+                color: pen.color,
                 start: head(ends[0]),
                 end: head(ends[1]),
+            }
+        }
+        SheetAnnotation::Region {
+            shape,
+            fill,
+            outline,
+        } => {
+            let (points, center, radius) = match shape {
+                PaperShape::Polyline { points, .. } => {
+                    (points.iter().map(|p| p.to_array()).collect(), None, None)
+                }
+                // (An arc shuts nothing in, so a region is never one.)
+                PaperShape::Circle { center, radius } | PaperShape::Arc { center, radius, .. } => {
+                    (Vec::new(), Some(center.to_array()), Some(*radius))
+                }
+            };
+            let mut record = crate::walls::poche_record(fill);
+            if fill.kind == FillKind::Paper {
+                "paper".clone_into(&mut record.kind);
+            }
+            SheetAnnotationRecord::Region {
+                id: id.to_string(),
+                points,
+                center,
+                radius,
+                fill: record,
+                outline: outline.as_ref().map(pen_record),
             }
         }
     }
@@ -647,28 +765,17 @@ fn parse_sheet_annotation(
                 (true, ..) => return Err(bad("closed")),
                 (false, ..) => return Err(bad("points")),
             };
-            if !(weight.is_finite() && weight >= 0.0) {
-                return Err(bad("weight"));
-            }
-            let line_type = match linetype.as_deref() {
-                None => LineType::Continuous,
-                Some(t) => LineType::from_name(t)
-                    .filter(|t| *t != LineType::None)
-                    .ok_or_else(|| bad("linetype"))?,
+            let pen = PenRecord {
+                weight,
+                linetype,
+                color,
             };
-            let color = color
-                .map(|c| Rgb::parse(&c).ok_or_else(|| bad("color")))
-                .transpose()?;
             let head = |e: Option<String>, field| match e {
                 None => Ok(LeaderEnd::None),
                 Some(e) => LeaderEnd::parse(&e).ok_or_else(|| bad(field)),
             };
             let a = SheetAnnotation::Line {
-                pen: PaperPen {
-                    weight: LineWeight::nearest_cad(weight),
-                    line_type,
-                    color,
-                },
+                pen: parse_pen(&id, pen)?,
                 // (Heads are read whatever the shape, so a bad one is refused; a shape
                 // with no ends keeps none.)
                 ends: {
@@ -680,6 +787,45 @@ fn parse_sheet_annotation(
                     }
                 },
                 shape,
+            };
+            (id, a)
+        }
+        SheetAnnotationRecord::Region {
+            id,
+            points,
+            center,
+            radius,
+            fill,
+            outline,
+        } => {
+            let bad = |field| LoadError::InvalidField {
+                id: id.clone(),
+                field,
+            };
+            let shape = match (points.is_empty(), center, radius) {
+                (false, None, None) => PaperShape::Polyline {
+                    points: points
+                        .into_iter()
+                        .map(|p| finite(&id, p))
+                        .collect::<Result<_, _>>()?,
+                    closed: true,
+                },
+                (true, Some(c), Some(radius)) => PaperShape::Circle {
+                    center: finite(&id, c)?,
+                    radius,
+                },
+                (false, ..) => return Err(bad("points")),
+                (true, None, None) => return Err(missing(&id, "points")),
+                (true, None, _) => return Err(missing(&id, "center")),
+                (true, _, None) => return Err(missing(&id, "radius")),
+            };
+            if !shape.has_area() {
+                return Err(bad("points"));
+            }
+            let a = SheetAnnotation::Region {
+                shape,
+                fill: parse_region_fill(&id, fill)?,
+                outline: outline.map(|pen| parse_pen(&id, pen)).transpose()?,
             };
             (id, a)
         }
@@ -754,6 +900,9 @@ pub(crate) struct SheetRecord {
     /// The notes, leaders and dimensions placed on the sheet (v45).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<SheetAnnotationRecord>,
+    /// The order they are drawn in, the undermost first, once one has been arranged (v53).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<String>,
 }
 
 pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
@@ -812,6 +961,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .iter()
             .map(|(id, a)| sheet_annotation_record(*id, a))
             .collect(),
+        order: s.order.iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -1005,6 +1155,12 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .collect(),
         colours,
         annotations,
+        // (One that isn't on the sheet, or is there twice, is let go when it is settled.)
+        order: r
+            .order
+            .iter()
+            .map(|id| Ok(SheetAnnotationId(parse_prefixed(id, 'a')?)))
+            .collect::<Result<_, LoadError>>()?,
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

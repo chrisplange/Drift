@@ -838,6 +838,7 @@ fn a_double_click_on_a_view_with_a_paper_tool_enters_it_to_draw_in_the_model() {
         (Key::R, ToolKind::Rectangle),
         (Key::C, ToolKind::Circle),
         (Key::A, ToolKind::Arc),
+        (Key::H, ToolKind::Fill),
     ] {
         let Some((mut h, p)) = on_sheet() else { return };
         let (before, curves) = (depth(&h), model_curves(&h));

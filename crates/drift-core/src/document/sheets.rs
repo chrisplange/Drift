@@ -30,7 +30,8 @@ impl Document {
             p.id = Some(new);
         }
         let annotations = std::mem::take(&mut sheet.annotations);
-        for (_, mut a) in annotations {
+        let mut renamed = BTreeMap::new();
+        for (was, mut a) in annotations {
             match &mut a {
                 SheetAnnotation::Note { leaders, .. } => {
                     for l in leaders {
@@ -38,10 +39,17 @@ impl Document {
                     }
                 }
                 SheetAnnotation::Dimension { port, .. } => *port = ports[port],
-                SheetAnnotation::Line { .. } => {}
+                SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
             }
             let aid = SheetAnnotationId(self.next_drafting());
             sheet.annotations.insert(aid, a);
+            renamed.insert(was, aid);
+        }
+        // (They are drawn in the order they were.)
+        for id in &mut sheet.order {
+            if let Some(new) = renamed.get(id) {
+                *id = *new;
+            }
         }
         self.touch_key(Key::Sheet(id));
         self.sheets.insert(id, sheet);
@@ -275,8 +283,8 @@ impl Document {
         Ok(())
     }
 
-    /// `a` as it is kept: a dimension's unused value is always 1, and a closed line has no
-    /// heads, so equal ones compare equal.
+    /// `a` as it is kept: a dimension's unused value is always 1, a closed line has no
+    /// heads, and a region's hatch is at its size on paper, so equal ones compare equal.
     fn kept(mut a: SheetAnnotation) -> SheetAnnotation {
         match &mut a {
             SheetAnnotation::Dimension { measure, .. } if measure.is_dimension() => {
@@ -284,6 +292,12 @@ impl Document {
             }
             SheetAnnotation::Line { shape, ends, .. } if !shape.is_open() => {
                 *ends = [crate::LeaderEnd::None; 2];
+            }
+            // (Paper is full size: a pattern has one size there.)
+            SheetAnnotation::Region { fill, .. } => {
+                if let crate::FillKind::Hatch(h) = &mut fill.kind {
+                    h.model = false;
+                }
             }
             _ => {}
         }
@@ -402,6 +416,7 @@ impl Document {
                 a.replace_entity(from, into);
                 !matches!(a, SheetAnnotation::Dimension { measure, .. } if measure.is_degenerate())
             });
+            sheet.tidy_order();
             self.touch_key(Key::Sheet(id));
             self.sheets.insert(id, sheet);
         }

@@ -483,9 +483,15 @@ impl DriftApp {
                 // (A detail being called out on a sheet is a tool to whoever is using it.)
                 let calling_out =
                     self.drawing.view.sheet_preview && self.drawing.view.detail_draft.is_some();
+                // (And so is one that draws on the paper.)
+                let drawing = self
+                    .paper_tool()
+                    .filter(|_| self.drawing.view.sheet_preview);
                 let lasso = kind == ToolKind::Select && self.drawing.editor.prefs.select_lasso;
                 if calling_out {
                     icons::glyph(ui.painter(), r, icons::Glyph::DetailView, accent);
+                } else if let Some(tool) = drawing {
+                    icons::tool(ui.painter(), r, tool.icon(), accent);
                 } else if lasso {
                     icons::glyph(ui.painter(), r, icons::Glyph::Lasso, accent);
                 } else {
@@ -496,6 +502,8 @@ impl DriftApp {
                 let name = ui.painter().layout_no_wrap(
                     if calling_out {
                         "Detail view".to_owned()
+                    } else if let Some(tool) = drawing {
+                        tool.label().to_owned()
                     } else if lasso {
                         "Lasso".to_owned()
                     } else {
@@ -550,6 +558,9 @@ impl DriftApp {
                     )
                 {
                     self.set_detail_shape(shape);
+                }
+                if self.paper_tool() == Some(crate::app::sheet_draw::PaperTool::Fill) {
+                    self.fill_style_bar(ui);
                 }
             }
             ToolKind::Select => self.selection_actions(ui),

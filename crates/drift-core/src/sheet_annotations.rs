@@ -4,7 +4,8 @@
 //! being moved on the paper and the view's scale; the text is a paper size.
 //!
 //! A sheet also holds linework of its own ([`SheetAnnotation::Line`]): lines, polylines,
-//! rectangles, circles and arcs drawn on the paper, tied to nothing in the model.
+//! rectangles, circles and arcs drawn on the paper, tied to nothing in the model; and filled
+//! areas of the paper ([`SheetAnnotation::Region`]).
 //!
 //! They are kept in their [`Sheet`](crate::Sheet), not among the model's annotations and
 //! constraints: a sheet dimension is never a constraint, so the solver never sees it.
@@ -13,7 +14,9 @@ use glam::DVec2;
 
 use crate::Constraint;
 use crate::document::EntityId;
-use crate::drafting::{Anchor, DimNote, Leader, LeaderEnd, NoteStyle, StyleOverride};
+use crate::drafting::{
+    Anchor, DimNote, FillKind, FillStyle, Leader, LeaderEnd, NoteStyle, StyleOverride,
+};
 use crate::layers::{LineType, LineWeight, Rgb};
 
 /// Stable identifier of a sheet annotation (`a3`), unique in the drawing.
@@ -308,6 +311,34 @@ impl PaperShape {
     }
 }
 
+impl PaperShape {
+    /// Whether it shuts in an area to fill: a circle, or a closed polyline whose corners
+    /// aren't all on one line.
+    pub fn has_area(&self) -> bool {
+        match self {
+            PaperShape::Circle { .. } => true,
+            PaperShape::Polyline {
+                points,
+                closed: true,
+            } => {
+                let Some(first) = points.first() else {
+                    return false;
+                };
+                let far = points
+                    .iter()
+                    .map(|p| *p - *first)
+                    .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                    .unwrap_or_default();
+                let along = far.normalize_or_zero();
+                points
+                    .iter()
+                    .any(|p| along.perp_dot(*p - *first).abs() > 1e-9 * far.length().max(1.0))
+            }
+            PaperShape::Polyline { .. } | PaperShape::Arc { .. } => false,
+        }
+    }
+}
+
 /// The most corners one polyline on a sheet may have.
 pub const MAX_PAPER_POINTS: usize = 10_000;
 
@@ -365,9 +396,48 @@ pub enum SheetAnnotation {
         pen: PaperPen,
         ends: [LeaderEnd; 2],
     },
+    /// A filled area of the paper: a colour, a hatch, or paper that hides what is under it
+    /// (a white-out). Like linework it is tied to nothing in the model. Its shape shuts in
+    /// an area ([`PaperShape::has_area`]); a hatch is at its size on paper. `outline`: the
+    /// pen its edge is drawn in, if it is.
+    Region {
+        shape: PaperShape,
+        fill: FillStyle,
+        outline: Option<PaperPen>,
+    },
 }
 
 impl SheetAnnotation {
+    /// The shape of what is drawn on the paper itself: linework's, or a region's.
+    pub fn paper_shape(&self) -> Option<&PaperShape> {
+        match self {
+            SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
+                Some(shape)
+            }
+            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => None,
+        }
+    }
+
+    /// Give linework or a region another shape (nothing happens to anything else).
+    pub fn set_paper_shape(&mut self, to: PaperShape) {
+        match self {
+            SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
+                *shape = to;
+            }
+            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => {}
+        }
+    }
+
+    /// Where its kind is drawn while a sheet's things have no order of their own: regions
+    /// (0) under linework (1) under everything else (2).
+    pub fn tier(&self) -> u8 {
+        match self {
+            SheetAnnotation::Region { .. } => 0,
+            SheetAnnotation::Line { .. } => 1,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => 2,
+        }
+    }
+
     /// Linework without heads.
     pub fn line(shape: PaperShape, pen: PaperPen) -> Self {
         SheetAnnotation::Line {
@@ -414,6 +484,10 @@ impl SheetAnnotation {
                 PaperShape::Circle { .. } => "Sheet circle",
                 PaperShape::Arc { .. } => "Sheet arc",
             },
+            SheetAnnotation::Region { fill, .. } => match fill.kind {
+                FillKind::Hatch(_) => "Sheet hatch",
+                FillKind::Solid | FillKind::Paper => "Sheet fill",
+            },
         }
     }
 
@@ -424,7 +498,7 @@ impl SheetAnnotation {
                 leaders.iter().filter_map(|l| l.port).collect()
             }
             SheetAnnotation::Dimension { port, .. } => vec![*port],
-            SheetAnnotation::Line { .. } => Vec::new(),
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
 
@@ -437,7 +511,7 @@ impl SheetAnnotation {
                 .filter_map(|l| l.leader.to.entity())
                 .collect(),
             SheetAnnotation::Dimension { measure, .. } => measure.entities().collect(),
-            SheetAnnotation::Line { .. } => Vec::new(),
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
 
@@ -445,7 +519,9 @@ impl SheetAnnotation {
     pub fn look(&self) -> StyleOverride {
         match self {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => *look,
-            SheetAnnotation::Line { .. } => StyleOverride::default(),
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {
+                StyleOverride::default()
+            }
         }
     }
 
@@ -454,7 +530,7 @@ impl SheetAnnotation {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => {
                 *look = to;
             }
-            SheetAnnotation::Line { .. } => {}
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
         }
     }
 
@@ -522,6 +598,27 @@ impl SheetAnnotation {
             SheetAnnotation::Line { shape, pen, .. } => {
                 shape.is_valid() && pen.line_type != LineType::None
             }
+            SheetAnnotation::Region {
+                shape,
+                fill,
+                outline,
+            } => {
+                shape.is_valid()
+                    && shape.has_area()
+                    && outline.is_none_or(|pen| pen.line_type != LineType::None)
+                    && (0.0..=1.0).contains(&fill.opacity)
+                    && match &fill.kind {
+                        FillKind::Solid | FillKind::Paper => true,
+                        // (A move takes the pattern's origin along with the shape.)
+                        FillKind::Hatch(h) => {
+                            h.scale.is_finite()
+                                && h.scale > 0.0
+                                && h.angle.is_finite()
+                                && h.origin.is_finite()
+                                && h.origin.abs().max_element() <= 2.0 * PAPER_REACH
+                        }
+                    }
+            }
         }
     }
 
@@ -536,7 +633,7 @@ impl SheetAnnotation {
                 Some(p) => port(p) && tie(Tie::Anchor(&l.leader.to)),
                 None => true,
             }),
-            SheetAnnotation::Line { .. } => true,
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => true,
         }
     }
 
@@ -577,7 +674,7 @@ impl SheetAnnotation {
                     look: *look,
                 })
             }
-            SheetAnnotation::Line { .. } => Some(self.clone()),
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Some(self.clone()),
         }
     }
 
@@ -594,7 +691,7 @@ impl SheetAnnotation {
                 }
             }
             SheetAnnotation::Dimension { measure, .. } => *measure = measure.map_entities(swap),
-            SheetAnnotation::Line { .. } => {}
+            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
         }
     }
 }
@@ -1427,5 +1524,158 @@ mod tests {
         // A closed polyline's outline comes back to where it began.
         let r = PaperShape::rectangle(V(0.0, 0.0), V(4.0, 3.0)).outline(0.01);
         assert_eq!((r.len(), r[0]), (5, r[4]));
+    }
+
+    /// A square of the paper, filled.
+    fn region(at: DVec2) -> SheetAnnotation {
+        SheetAnnotation::Region {
+            shape: PaperShape::rectangle(at, at + V(10.0, 10.0)),
+            fill: FillStyle::solid(),
+            outline: None,
+        }
+    }
+
+    #[test]
+    fn a_new_item_goes_under_the_notes_when_the_order_is_set() {
+        let mut f = fixture();
+        let sheet = f.sheet;
+        let mut add = |a| f.step(|doc| doc.add_sheet_annotation(sheet, a).unwrap());
+        let note = add(SheetAnnotation::note("N", V(10.0, 10.0)));
+        let line = add(SheetAnnotation::line(
+            PaperShape::line(V(0.0, 0.0), V(10.0, 0.0)),
+            PaperPen::default(),
+        ));
+        let fill = add(region(V(0.0, 0.0)));
+        let order = |f: &Fixture| f.doc.sheet(sheet).unwrap().drawing_order();
+        // As they are made: fills under lines under notes, and nothing kept to say so.
+        assert_eq!(order(&f), [fill, line, note]);
+        assert!(f.doc.sheet(sheet).unwrap().order.is_empty());
+        // The line under the fill, kept.
+        let set = |f: &mut Fixture, ids: Vec<SheetAnnotationId>| {
+            let mut s = f.doc.sheet(sheet).unwrap().clone();
+            s.set_drawing_order(ids);
+            f.step(|doc| doc.set_sheet(sheet, s));
+        };
+        set(&mut f, vec![line, fill, note]);
+        assert_eq!(order(&f), [line, fill, note]);
+        // One made since: under what is drawn over its kind, on top of its own.
+        let second = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, region(V(20.0, 0.0)))
+                .unwrap()
+        });
+        assert_eq!(order(&f), [second, line, fill, note]);
+        let top = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, SheetAnnotation::note("M", V(0.0, 0.0)))
+                .unwrap()
+        });
+        assert_eq!(order(&f), [second, line, fill, note, top]);
+        // A note at the back: a new fill goes under it.
+        set(&mut f, vec![note, second, line, fill, top]);
+        let third = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, region(V(40.0, 0.0)))
+                .unwrap()
+        });
+        assert_eq!(order(&f)[..2], [third, note]);
+        // Put back as they would be anyway, nothing is kept.
+        set(&mut f, vec![fill, second, third, line, note, top]);
+        assert!(f.doc.sheet(sheet).unwrap().order.is_empty());
+    }
+
+    #[test]
+    fn the_order_lets_go_of_what_is_gone() {
+        let mut f = fixture();
+        let sheet = f.sheet;
+        let (dim, note) = (f.width(), f.note());
+        let fill = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, region(V(0.0, 0.0)))
+                .unwrap()
+        });
+        let arrange = |f: &mut Fixture, ids: Vec<SheetAnnotationId>| {
+            let mut s = f.doc.sheet(sheet).unwrap().clone();
+            s.set_drawing_order(ids);
+            f.step(|doc| doc.set_sheet(sheet, s));
+        };
+        let kept = |f: &Fixture| f.doc.sheet(sheet).unwrap().order.clone();
+        arrange(&mut f, vec![note, dim, fill]);
+        assert_eq!(kept(&f), [note, dim, fill]);
+        // Its geometry deleted, the dimension goes, and from the order.
+        let point = f.points[0];
+        f.step(|doc| doc.delete([point]));
+        assert!(f.get(dim).is_none());
+        assert_eq!(kept(&f), [note, fill]);
+        assert!(f.history.undo(&mut f.doc));
+        assert_eq!(kept(&f), [note, dim, fill]);
+        // One whose two points are made one goes without the sheet being settled.
+        let (port, b) = (f.port, f.points[2]);
+        let (loose, a) = f.step(|doc| {
+            let a = doc.add_point(V(300.0, 0.0));
+            let measure = Constraint::Distance { a, b, value: 0.0 };
+            let dim = SheetAnnotation::dimension(port, measure, None);
+            (doc.add_sheet_annotation(sheet, dim).unwrap(), a)
+        });
+        arrange(&mut f, vec![note, loose, dim, fill]);
+        f.step(|doc| doc.merge_points(a, b).unwrap());
+        assert!(f.get(loose).is_none());
+        assert_eq!(kept(&f), [note, dim, fill]);
+        // The last of them gone, nothing is left of it.
+        f.step(|doc| {
+            for id in [note, dim, fill] {
+                doc.remove_sheet_annotation(sheet, id);
+            }
+        });
+        assert!(kept(&f).is_empty());
+    }
+
+    #[test]
+    fn a_duplicated_sheet_keeps_its_draw_order() {
+        let mut f = fixture();
+        let sheet = f.sheet;
+        let (dim, note) = (f.width(), f.note());
+        let fill = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, region(V(0.0, 0.0)))
+                .unwrap()
+        });
+        let mut s = f.doc.sheet(sheet).unwrap().clone();
+        s.set_drawing_order(vec![note, dim, fill]);
+        f.step(|doc| doc.set_sheet(sheet, s));
+        let kinds = |f: &Fixture, id: SheetId| -> Vec<&'static str> {
+            let s = f.doc.sheet(id).unwrap();
+            s.drawing_order()
+                .iter()
+                .map(|a| s.annotations[a].type_name())
+                .collect()
+        };
+        let copy = f.doc.sheet(sheet).unwrap().clone();
+        let new = f.step(|doc| doc.add_sheet(copy.clone()));
+        assert_eq!(kinds(&f, new), kinds(&f, sheet));
+        let ids = f.doc.sheet(new).unwrap().order.clone();
+        assert!(ids.iter().all(|id| ![dim, note, fill].contains(id)));
+        // Without its views the dimension stays behind, and the rest keep theirs.
+        let bare = Sheet {
+            viewports: Vec::new(),
+            ..copy
+        };
+        let new = f.step(|doc| doc.add_sheet(bare));
+        assert_eq!(kinds(&f, new), ["Sheet leader note", "Sheet fill"]);
+    }
+
+    #[test]
+    fn a_region_needs_an_area() {
+        let with = |points: Vec<DVec2>, closed| SheetAnnotation::Region {
+            shape: PaperShape::Polyline { points, closed },
+            fill: FillStyle::solid(),
+            outline: None,
+        };
+        let bent = vec![V(0.0, 0.0), V(10.0, 0.0), V(10.0, 5.0)];
+        assert!(with(bent.clone(), true).is_valid());
+        assert!(!with(bent, false).is_valid());
+        let level = vec![V(0.0, 1.0), V(10.0, 1.0), V(4.0, 1.0)];
+        assert!(!with(level, true).is_valid());
+        assert!(region(V(0.0, 0.0)).is_valid());
+        let mut faint = region(V(0.0, 0.0));
+        if let SheetAnnotation::Region { fill, .. } = &mut faint {
+            fill.opacity = 1.5;
+        }
+        assert!(!faint.is_valid());
     }
 }

@@ -19,10 +19,10 @@
 //!
 //! [`Rules::stacked_fills`]: drift_core::Rules
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use drift_core::{EntityId, FillId, InstanceId, LayerId, UnderlayId};
+use drift_core::{EntityId, FillId, InstanceId, LayerId, SheetAnnotationId, SheetId, UnderlayId};
 
 use crate::build::BuildHit;
 use crate::editor::Editor;
@@ -511,15 +511,54 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// Move the annotations `picked` of `sheet` among all it draws, as [`Self::arrange`] does
+    /// on a layer: one undoable step. `boxes` are what each covers on the paper (mm), to step
+    /// past the next one that overlaps. False (and no step) if nothing moved.
+    pub fn arrange_on_sheet(
+        &mut self,
+        sheet: SheetId,
+        picked: &[SheetAnnotationId],
+        boxes: &BTreeMap<SheetAnnotationId, drift_core::Bounds>,
+        how: Arrange,
+    ) -> bool {
+        let Some(mut s) = self.doc.sheet(sheet).cloned() else {
+            return false;
+        };
+        let was = s.drawing_order();
+        let list: Vec<_> = was
+            .iter()
+            .map(|id| {
+                let b = boxes.get(id).copied();
+                (*id, 0, b.unwrap_or(drift_core::Bounds::EMPTY))
+            })
+            .collect();
+        let now: Vec<SheetAnnotationId> = restack(&list, picked, how)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect();
+        if now == was {
+            return false;
+        }
+        s.set_drawing_order(now);
+        self.doc.begin();
+        self.doc.set_sheet(sheet, s);
+        self.commit(how.label())
+    }
+}
+
 /// A layer's things in their new order, the picked ones moved as `how` says (keeping their
 /// order among themselves).
-fn restack(list: &[Placed], picked: &[Unit], how: Arrange) -> Vec<Placed> {
-    let is_picked = |u: &Unit| picked.contains(u);
+fn restack<K: Copy + PartialEq>(
+    list: &[(K, i64, drift_core::Bounds)],
+    picked: &[K],
+    how: Arrange,
+) -> Vec<(K, i64, drift_core::Bounds)> {
+    let is_picked = |u: &K| picked.contains(u);
     let mut out = list.to_vec();
     match how {
         Arrange::ToFront | Arrange::ToBack => {
-            let (moving, rest): (Vec<Placed>, Vec<Placed>) =
-                out.into_iter().partition(|x| is_picked(&x.0));
+            let (moving, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|x| is_picked(&x.0));
             out = if how == Arrange::ToFront {
                 rest.into_iter().chain(moving).collect()
             } else {

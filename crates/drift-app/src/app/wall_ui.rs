@@ -76,8 +76,8 @@ impl DriftApp {
             .on_hover_text("Fill new walls: joined walls of one style on one layer are one area");
         if self.drawing.editor.prefs.wall_poche.on {
             let mut style = self.drawing.editor.prefs.wall_poche.style.clone();
-            let follows = self.new_fill_follows();
-            self.style_bar(ui, &mut style, follows);
+            let on = self.new_fill_on();
+            self.style_bar(ui, &mut style, on);
             self.drawing.editor.prefs.wall_poche.style = style;
         }
     }
@@ -192,7 +192,7 @@ impl DriftApp {
                 doc,
                 walls.iter().filter_map(|w| doc.wall(*w)).map(|w| w.layer),
             );
-            self.style_row(ui, &mut style, follows);
+            self.style_row(ui, &mut style, crate::app::fill_ui::FillOn::Layer(follows));
         }
         if (on, style.clone()) != was {
             self.drawing

@@ -928,7 +928,7 @@ impl DriftApp {
     }
 
     /// Bring the hatch patterns up to date with the drawing's own, before fills are drawn.
-    fn sync_patterns(&mut self) {
+    pub(crate) fn sync_patterns(&mut self) {
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
     }
@@ -2914,8 +2914,12 @@ impl DriftApp {
         {
             let taken = self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
             let view = &self.drawing.view;
+            // (A fill is picked all over: what is under it can still be entered.)
+            let on_fill = Self::sheet_annotation_at(&layouts, pos)
+                .and_then(|a| sheet.annotations.get(&a))
+                .is_some_and(|a| matches!(a, drift_core::SheetAnnotation::Region { .. }));
             if !taken
-                && on_views
+                && (on_views || on_fill)
                 && !ui.input(|i| i.modifiers.any())
                 && view.field_edit.is_none()
                 && self.drawing.note_edit.is_none()
@@ -3153,6 +3157,8 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(170.0);
                 self.sheet_note_menu(ui);
+                ui.separator();
+                self.arrange_menu(ui);
             });
         } else if !self.sheet_tool() && self.can_align_on_sheet().0 {
             // Several notes picked: line them up, or space them evenly (and the dimensions
@@ -3161,6 +3167,7 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.sheet_align_menus(ui);
+                self.arrange_menu(ui);
                 if dimensions {
                     ui.separator();
                     self.command_items(
@@ -3177,6 +3184,8 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.sheet_dimension_menu(ui);
+                ui.separator();
+                self.arrange_menu(ui);
             });
         } else if !self.sheet_tool() && self.can_align_dimensions().0 {
             // Several parallel dimensions picked: line them up, or space them evenly.
@@ -3189,6 +3198,17 @@ impl DriftApp {
                         Some(crate::commands::Command::SpaceDimensions),
                     ],
                 );
+                ui.separator();
+                self.arrange_menu(ui);
+            });
+        } else if !self.sheet_tool()
+            && !self.typing_sheet_note()
+            && !self.picked_sheet_annotations().is_empty()
+        {
+            // Anything else of the sheet's own: a line, a fill, or several of a kind.
+            response.context_menu(|ui| {
+                ui.set_min_width(170.0);
+                self.arrange_menu(ui);
             });
         } else if !self.sheet_tool()
             && self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::Paper

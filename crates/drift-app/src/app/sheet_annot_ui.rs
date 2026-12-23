@@ -689,6 +689,7 @@ impl DriftApp {
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
                     SheetAnnotation::Line { .. } => "Move sheet line",
+                    SheetAnnotation::Region { .. } => "Move sheet fill",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -1217,6 +1218,7 @@ impl DriftApp {
             (SheetAnnotation::Dimension { .. }, true) => "Edit sheet dimension text",
             (SheetAnnotation::Dimension { .. }, false) => "Edit sheet dimension",
             (SheetAnnotation::Line { .. }, _) => "Edit sheet line",
+            (SheetAnnotation::Region { .. }, _) => "Edit sheet fill",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1337,7 +1339,9 @@ impl DriftApp {
             SheetAnnotation::Note { leaders, .. } => {
                 leaders.iter().map(|l| self.leader_goes(sheet, l)).collect()
             }
-            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => Vec::new(),
+            SheetAnnotation::Dimension { .. }
+            | SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. } => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1622,7 +1626,22 @@ impl DriftApp {
                     open_settings: false,
                 };
             }
+            SheetAnnotation::Region { fill, outline, .. } => {
+                self.sync_patterns();
+                crate::app::sheet_draw::region_rows(
+                    ui,
+                    &self.hatch_patterns,
+                    draft.scale,
+                    &mut [(fill, outline)],
+                );
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
         }
+        theme::section(ui, "Arrange");
+        let arrange = Self::arrange_buttons(ui, "this sheet");
         ui.add_space(16.0);
         let delete = theme::danger_button(ui, "Delete")
             .on_hover_text("Delete it from this sheet (Delete)")
@@ -1630,7 +1649,15 @@ impl DriftApp {
         if delete {
             self.delete_picked_sheet_annotation();
         } else if a != original {
-            self.update_sheet_annotation(sheet, id, a, typing);
+            if matches!(a, SheetAnnotation::Region { .. }) {
+                self.update_sheet_regions(sheet, vec![(id, a)]);
+            } else {
+                self.update_sheet_annotation(sheet, id, a, typing);
+            }
+        }
+        // (After its change is written, which would put back what this moves.)
+        if let Some(how) = arrange.filter(|_| !delete) {
+            self.arrange(ui.ctx(), how);
         }
         if let Some(k) = remove {
             self.remove_sheet_leader(sheet, id, k);
@@ -1647,7 +1674,7 @@ impl DriftApp {
 }
 
 /// A box on screen as it is on the paper (mm), through the sheet's map.
-fn paper_box(paper: &ScreenMap, r: egui::Rect) -> drift_core::Bounds {
+pub(crate) fn paper_box(paper: &ScreenMap, r: egui::Rect) -> drift_core::Bounds {
     let mut b = drift_core::Bounds::from_point(paper.to_world(r.min));
     b.include(paper.to_world(r.max));
     b
@@ -1665,7 +1692,7 @@ pub(crate) fn tied_geometry(
         SheetAnnotation::Dimension { port, measure, .. } => {
             measure.entities().map(|e| (*port, e)).collect()
         }
-        SheetAnnotation::Line { .. } => Vec::new(),
+        SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
     }
 }
 

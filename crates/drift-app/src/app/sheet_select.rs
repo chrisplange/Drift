@@ -244,7 +244,9 @@ impl DriftApp {
                 SheetAnnotation::Note { .. } => note_views(sheet, a)
                     .is_some_and(|through| through.iter().all(|i| views.contains(i)))
                     .then_some(*id),
-                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
+                SheetAnnotation::Dimension { .. }
+                | SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. } => None,
             }
         }));
         ids.into_iter()
@@ -383,7 +385,9 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let sheet = doc.sheet(id)?;
         let layouts = self.sheet_layouts(ctx, sheet);
-        let items = ids.iter().filter_map(|a| {
+        // (In the order they are drawn, which the copies keep.)
+        let order = sheet.drawing_order();
+        let items = order.iter().filter(|a| ids.contains(a)).filter_map(|a| {
             let mut x = sheet.annotations.get(a)?.clone();
             let now = label_now(doc, &x, layouts.iter().find(|l| l.id == *a));
             if let SheetAnnotation::Dimension { label, .. } = &mut x {
@@ -401,7 +405,7 @@ impl DriftApp {
         let now = ctx.input(|i| i.time);
         let Some((copies, (id, views, ids))) = self.sheet_copies(ctx).zip(self.copied_from_sheet())
         else {
-            let text = "Pick views, notes, dimensions or lines on the sheet to copy";
+            let text = "Pick views, notes, dimensions, lines or fills on the sheet to copy";
             self.set_status(text.into(), false, now);
             return;
         };
@@ -420,7 +424,7 @@ impl DriftApp {
             && ids.iter().all(|a| {
                 matches!(
                     self.drawing.editor.doc.sheet_annotation(id, *a),
-                    Some(SheetAnnotation::Line { .. })
+                    Some(SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. })
                 )
             });
         let text = if !words.is_empty() {
@@ -475,7 +479,7 @@ impl DriftApp {
     pub(crate) fn duplicate_on_sheet(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Some(copies) = self.sheet_copies(ctx) else {
-            let text = "Pick views, notes, dimensions or lines on the sheet to duplicate";
+            let text = "Pick views, notes, dimensions, lines or fills on the sheet to duplicate";
             self.set_status(text.into(), false, now);
             return;
         };

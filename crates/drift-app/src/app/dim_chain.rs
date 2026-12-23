@@ -327,7 +327,7 @@ impl DriftApp {
             .filter_map(|id| {
                 let c = ed.doc.constraint(*id)?;
                 measure_dir(&ed.doc, c)?;
-                let value = style.length(&units, c.value()?);
+                let value = style.length(&units, ed.dimension_value(*id)?);
                 Some((
                     *id,
                     ed.doc.dim_note(*id).cloned().unwrap_or_default(),

@@ -114,9 +114,10 @@ impl Editor {
     /// Regenerate the offsets the open transaction touched: their records, their source
     /// curves (or those curves' points), or their pieces. Run after the walls (a source may
     /// be a wall's face). Nothing to do, and nothing paid, on a drawing without offsets.
-    pub(crate) fn follow_offsets(&mut self) {
+    /// Whether any was regenerated (so driven dimensions on them want measuring again).
+    pub(crate) fn follow_offsets(&mut self) -> bool {
         if !self.doc.has_offsets() || !self.doc.in_transaction() {
-            return;
+            return false;
         }
         let mut which: BTreeSet<OffsetId> = self
             .doc
@@ -147,7 +148,7 @@ impl Editor {
             }
         }
         if which.is_empty() {
-            return;
+            return false;
         }
         let report = drift_geom::offsets::regenerate_some(&mut self.doc, &which);
         if self.out.notice.is_none()
@@ -155,6 +156,7 @@ impl Editor {
         {
             self.out.notice = Some(n.clone());
         }
+        true
     }
 
     /// On opening a file: every offset made again, so what an older build edited outside

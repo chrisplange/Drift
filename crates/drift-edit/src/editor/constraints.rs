@@ -1063,6 +1063,23 @@ impl Editor {
         }
     }
 
+    /// Refuses a reference dimension that measures 0 now (or is off it only by rounding): a
+    /// length of 0 can't drive, and the value it keeps is an older one (see
+    /// `refresh_driven`), which would move the geometry.
+    pub(super) fn can_drive_as_drawn(&self, id: ConstraintId) -> Result<(), EditError> {
+        let reads_nothing = self.doc.constraint(id).is_some_and(|c| {
+            let nothing = !c.with_value(0.0).value_is_valid();
+            drift_solver::measure(&self.doc, c)
+                .is_some_and(|v| !c.with_value(v).value_is_valid() || (nothing && v.abs() < 1e-9))
+        });
+        if reads_nothing {
+            return Err(EditError::Invalid(
+                "it reads 0, which can't drive, so it stays a reference".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Make a dimension driven (a reference) or driving. Switching to driving keeps the current
     /// measurement and is refused if the dimension would over-define the sketch.
     pub fn set_driven(&mut self, id: ConstraintId, driven: bool) -> Result<(), EditError> {
@@ -1079,6 +1096,9 @@ impl Editor {
         }
         if self.doc.is_driven(id) == driven {
             return Ok(());
+        }
+        if !driven {
+            self.can_drive_as_drawn(id)?;
         }
         // One that holds an opening: at what it reads now.
         if !driven
@@ -1319,16 +1339,18 @@ impl Editor {
         }
     }
 
-    /// The text to edit a dimension with: its expression if linked, else its value.
+    /// The text to edit a dimension with: its expression if linked, else its value (for a
+    /// driven one, what it measures).
     pub fn dimension_edit_text(&self, id: ConstraintId) -> Option<String> {
         if let Some(e) = self.doc.expression(id) {
             return Some(drift_core::units::tidy_expression(e));
         }
         let c = self.doc.constraint(id)?;
         let units = self.doc.units();
+        let value = self.dimension_value(id)?;
         Some(match dimension_kind(c) {
-            Kind::Length => units.format_length(c.value()?),
-            kind => units.format(kind, c.value()?),
+            Kind::Length => units.format_length(value),
+            kind => units.format(kind, value),
         })
     }
 

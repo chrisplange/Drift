@@ -500,6 +500,8 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
+        // (What the solve and the repairs moved, or an older build saved out of date.)
+        editor.refresh_driven();
         editor.doc.commit("Load");
         let mut notices = Vec::new();
         if !cut.is_empty() {

@@ -368,7 +368,7 @@ mod tests {
 
     fn sheets(doc: &mut Document, n: usize) -> Vec<SheetId> {
         (0..n)
-            .map(|k| doc.add_sheet(Sheet::new(&format!("A-10{k}"))))
+            .map(|k| doc.add_sheet(Sheet::new(format!("A-10{k}"))))
             .collect()
     }
 

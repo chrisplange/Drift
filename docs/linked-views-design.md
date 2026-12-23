@@ -335,23 +335,14 @@ What follows from them:
   unmet relations are found by the drawing's analysis, as any conflict is.
 - **A size a target can't take, its guides staying, is refused** as anywhere else; so is one that
   a target which already can't follow can't take, rather than accepted to no effect.
-- **A target goes no further than its guides did.** Where guides change sides, a line across them
-  that nothing keeps level was sent far up and down them, the solver keeping it pointing as it
-  did. One that goes further is solved again with its points on the guides carried along first,
-  and the solve that moves it least stands.
-- **What walls and offsets make is taken to be moving** until the commit has made it again, so
-  what is drawn on its guides waits for that. A slider doesn't show it until release.
-- **Ties are judged by view, not by link** (§5.3 has them by link): nothing drawn on a view's
-  guides may be joined or related to anything the view follows. That also refuses projecting a
-  part of an elevation into itself. A relation to plan geometry that *no* link follows is allowed:
-  nothing marks it as plan. Geometry on a locked layer ties nothing.
-- **A tie already in a file** leaves its view's guides where they are, broken (*its view follows
-  what is drawn on its own guides*), and those of views that follow it; no later edit is refused
-  for it.
-- **The check for guides moved by hand stays before the guides follow;** a second one after it
-  looks at locked geometry alone.
-- **A slider and a drag** show the plan moving; what is drawn on guides follows on release.
-
+- **Sizes in the way of a target are put right one at a time:** a size it needs is taken while
+  others still stop it, with word that it can't follow yet.
+- **A line across two guides that change sides turns over with them.** Kept pointing as it did, as
+  an edit keeps lines, its ends could only run far up and down the guides. A line across two
+  guides may also turn where keeping its direction leaves the solve unfinished. (Not where a
+  chain of lines goes across: its lines each keep their direction.)
+- **What walls and offsets make is taken to be moving** in a commit that touches a wall, an
+  opening or the offset, until it has been made again; what is drawn on its guides waits for that.
 - **A corner that a fillet or chamfer rounds away is kept for the guide that follows it,** where
   its sides cross, as it is for a dimension.
 

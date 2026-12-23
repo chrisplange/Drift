@@ -1690,6 +1690,21 @@ mod props {
         Ok(())
     }
 
+    /// A line grown steep across its guides, which a solve that keeps its slope gives up on,
+    /// follows them all the same.
+    #[test]
+    fn a_steep_line_across_two_guides_follows() {
+        let end = |far, x, y| Edit::End(0, far, x, y);
+        let edits = [
+            end(false, 0.0, -408.8277573312277),
+            Edit::Target(0, 0.0, 897.1998242676483),
+            end(false, 740.7493009553427, 0.0),
+            end(false, 186.79848017938937, 382.3118205409916),
+            end(true, -225.96864333907038, 0.0),
+        ];
+        follows(&[589.0219530288852, 200.0, 200.0, 200.0], &edits).unwrap();
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
         #[test]

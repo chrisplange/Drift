@@ -490,7 +490,8 @@ impl Editor {
         let own = |id: &EntityId| order.target_of.get(id).is_some_and(|k| which.contains(k));
         let relations = self.relations_of(own);
         let scope = std::rc::Rc::new(all.clone());
-        let turned = self.turned_over(shifts);
+        // (Those whose guides changed sides.)
+        let turned = self.across_guides(shifts, |was, now| was * now < 0.0);
         out.report = self.solve_commit_in(Some(scope), Some(relations.clone()), &turned);
         if out.report.converged && self.stands(&all, &relations, &collapsed) {
             return out;
@@ -503,7 +504,18 @@ impl Editor {
             let relations = self.relations_of(|id| order.target_of.get(id) == Some(&k));
             let mut report =
                 self.solve_commit_in(Some(scope.clone()), Some(relations.clone()), &turned);
-            let stands = report.converged && self.stands(scope, &relations, &collapsed);
+            let mut stands = report.converged && self.stands(scope, &relations, &collapsed);
+            // (A steep line kept pointing as it did can be more than a solve finds: any line
+            // across two guides may turn, then, before it is said not to follow.)
+            let across = self.across_guides(shifts, |_, _| true);
+            if !stands && !across.is_empty() {
+                self.restore_geometry(&start);
+                let again =
+                    self.solve_commit_in(Some(scope.clone()), Some(relations.clone()), &across);
+                if again.converged && self.stands(scope, &relations, &collapsed) {
+                    (report, stands) = (again, true);
+                }
+            }
             if !stands {
                 self.restore_geometry(&start);
                 if report.converged {
@@ -519,9 +531,14 @@ impl Editor {
         out
     }
 
-    /// The lines whose ends are on two guides that changed sides (`shifts`: how far each
-    /// went): they turn over with them.
-    fn turned_over(&self, shifts: &Shifts) -> HashSet<EntityId> {
+    /// The lines whose ends are on two guides of a view, of those `which` takes: how far one end
+    /// is past the other along the view, before the guides moved (`shifts`) and after. None if
+    /// none moved.
+    fn across_guides(
+        &self,
+        shifts: &Shifts,
+        which: impl Fn(f64, f64) -> bool,
+    ) -> HashSet<EntityId> {
         // Each point on a guide that moved: where it goes along its view.
         let mut on: HashMap<EntityId, (LinkedViewId, DVec2, DVec2)> = HashMap::new();
         if shifts.is_empty() {
@@ -541,7 +558,7 @@ impl Editor {
         let over = |a: &EntityId, b: &EntityId| {
             let ((view, a0, a1), (other, b0, b1)) = (*on.get(a)?, *on.get(b)?);
             let along = self.doc.linked_view(view)?.to.along;
-            Some(view == other && (b0 - a0).dot(along) * (b1 - a1).dot(along) < 0.0)
+            Some(view == other && which((b0 - a0).dot(along), (b1 - a1).dot(along)))
         };
         let lines = self.doc.iter().filter_map(|(id, e)| match e.kind {
             EntityKind::Line { a, b } => Some((id, a, b)),

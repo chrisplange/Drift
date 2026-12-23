@@ -190,7 +190,8 @@ pub const EXTENSION: &str = "drift";
 /// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged);
 /// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles) and levels,
 /// coordinates and slopes (`"type": "spot"`), a section's corners (`via`) and the other ways an
-/// elevation looks (`more`).
+/// elevation looks (`more`); and how a placed view's title is set up (`title_offset` and the
+/// fields after it in `viewports`).
 /// Breaking: `reader` is 53 too.
 pub const FORMAT_VERSION: u32 = 53;
 /// The oldest version that reads what this build writes: the last breaking change, written as

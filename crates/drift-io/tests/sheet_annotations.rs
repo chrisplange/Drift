@@ -2340,3 +2340,46 @@ fn opening_a_drawing_keeps_its_views_switches_and_labels() {
     assert_eq!(switches(&back, on), (true, true));
     assert_eq!(back.placement(dim), Some(V(0.0, -8.0)));
 }
+
+/// A placed view's title setup (#805) is kept, nothing of it is written while it is as it
+/// always was, and an offset or a rule no title can have is refused.
+#[test]
+fn a_views_title_setup_round_trips() {
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let view = doc.add_view(drift_core::View::new("Plan", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    let mut port = drift_core::Viewport::new(view, V(200.0, 150.0));
+    port.title = true;
+    sheet.viewports = vec![port.clone(), port];
+    sheet.viewports[1].caption = drift_core::Caption {
+        offset: V(12.5, -4.0),
+        text: "Level 0".into(),
+        rule: Some(80.0),
+        bar: true,
+        references: true,
+    };
+    doc.add_sheet(sheet);
+    let text = save(&doc, &Metadata::default());
+    let set = r#""title_offset":[12.5,-4.0],"title_text":"Level 0","title_rule":80.0,"title_bar":true,"title_references":true"#;
+    assert_eq!(text.matches(set).count(), 1, "{text}");
+    assert_eq!(
+        text.matches("title_").count() - text.matches("title_block").count(),
+        5
+    );
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), text);
+    for (from, to) in [
+        ("[12.5,-4.0]", "[1e999,0.0]"),
+        ("[12.5,-4.0]", "[1e9,0.0]"),
+        ("\"title_rule\":80.0", "\"title_rule\":0.0"),
+        ("\"title_rule\":80.0", "\"title_rule\":5000.0"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1);
+        assert!(load(&text.replace(from, to)).is_err(), "{to}");
+    }
+}

@@ -408,6 +408,7 @@ fn viewport_like(
     let mut port = Viewport::new(new, at);
     port.title = from.title;
     port.border = from.border;
+    port.caption.clone_from(&from.caption);
     s.viewports.push(port);
     Some((from, s.viewports.len() - 1))
 }

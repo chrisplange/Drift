@@ -214,7 +214,13 @@ impl DriftApp {
                     [&r.rev, &r.description, &r.date, &r.by][i.min(3)].clone()
                 })
             }
-            SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| v.name.clone()),
+            SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| {
+                if v.caption.text.trim().is_empty() {
+                    v.name.clone()
+                } else {
+                    v.caption.text.clone()
+                }
+            }),
             SheetField::ViewScale(i) => scale(views.get(i)),
             SheetField::ViewNumber(i) => {
                 views.get(i).map_or_else(String::new, |v| v.number.clone())
@@ -316,8 +322,14 @@ impl DriftApp {
                 }
             }
             SheetField::ViewName(i) => {
+                // (A title with a text of its own keeps the view's name as it is; emptied, it
+                // shows the name again.)
                 if let Some(v) = views.get_mut(i) {
-                    v.name = text;
+                    if v.caption.text.trim().is_empty() {
+                        v.name = text;
+                    } else {
+                        v.caption.text = text;
+                    }
                 }
             }
             SheetField::Scale => rescale(&mut views, None)?,

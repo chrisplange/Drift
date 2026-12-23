@@ -702,7 +702,56 @@ impl Document {
             .zip(sheet.view_numbers())
             .filter_map(|(p, number)| {
                 let placed = PlacedView::new(p.view, self.views.get(&p.view)?, p);
-                Some(PlacedView { number, ..placed })
+                let referenced_on = if p.title && p.caption.references {
+                    self.view_referenced_on(p.view)
+                } else {
+                    Vec::new()
+                };
+                Some(PlacedView {
+                    number,
+                    referenced_on,
+                    ..placed
+                })
+            })
+            .collect()
+    }
+
+    /// The sheets, by their numbers (or names, without one), that show something referring to
+    /// view `id`: a section or elevation mark that points at it, or the view it is a detail of.
+    pub fn view_referenced_on(&self, id: ViewId) -> Vec<String> {
+        let marks = self.marks_of_view(id);
+        let parent = self.views.get(&id).and_then(|v| v.detail.as_ref()?.parent);
+        let shows = |p: &crate::Viewport| {
+            if p.view == id {
+                return false;
+            }
+            let Some(view) = self.views.get(&p.view) else {
+                return false;
+            };
+            let crop = view.crop();
+            let seen = |mark: &AnnotationId| {
+                let r = crate::AnnotationRef::Annotation(*mark);
+                view.notes
+                    && self.shown(r).sheets
+                    && self.in_view(r, p.view)
+                    && self.annotations.get(mark).is_some_and(|a| match a {
+                        crate::Annotation::Elevation { at, .. } => {
+                            crop.clip_segment(*at, *at).is_some()
+                        }
+                        a => a
+                            .cutting_line()
+                            .windows(2)
+                            .any(|w| crop.clip_segment(w[0], w[1]).is_some()),
+                    })
+            };
+            parent == Some(p.view) || marks.iter().any(seen)
+        };
+        self.sheets
+            .values()
+            .filter(|s| s.viewports.iter().any(shows))
+            .map(|s| match s.fields.number.trim() {
+                "" => s.name.clone(),
+                number => number.to_owned(),
             })
             .collect()
     }

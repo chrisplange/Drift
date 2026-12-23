@@ -415,6 +415,8 @@ mod tests {
             border: false,
             port: None,
             number: String::new(),
+            caption: Default::default(),
+            referenced_on: Vec::new(),
             detail: None,
         }
     }

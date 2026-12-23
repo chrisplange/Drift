@@ -670,7 +670,28 @@ pub struct Viewport {
     /// another order, so none of that renumbers it. `None`: by its place among the sheet's
     /// views (see [`Sheet::view_numbers`]), as every file before numbers were kept has it.
     pub number: Option<String>,
+    /// How its title is set up, where it has one.
+    pub caption: Caption,
 }
+
+/// How a placed view's title is set up; as it is by default, a title is under the frame's
+/// lower left: the view's name over a rule that fits it, and its scale.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caption {
+    /// How far it is from its usual spot (paper mm).
+    pub offset: DVec2,
+    /// Its own text, in place of the view's name; empty for the name.
+    pub text: String,
+    /// The rule's length (paper mm); `None` fits the text.
+    pub rule: Option<f64>,
+    /// A scale bar under the scale.
+    pub bar: bool,
+    /// A line naming the sheets with something on them that refers to the view.
+    pub references: bool,
+}
+
+/// The longest rule a view's title has (paper mm).
+pub const MOST_RULE: f64 = 1000.0;
 
 impl Viewport {
     pub fn new(view: ViewId, at: DVec2) -> Self {
@@ -681,6 +702,7 @@ impl Viewport {
             border: false,
             id: None,
             number: None,
+            caption: Caption::default(),
         }
     }
 }
@@ -755,6 +777,11 @@ pub struct PlacedView {
     /// [`Document::set_placed_view`](crate::Document::set_placed_view), not by
     /// [`Self::apply`]: whether it is free is the sheet's to say.
     pub number: String,
+    /// How its title is set up.
+    pub caption: Caption,
+    /// The sheets that refer to it (their numbers), where its title says so. Worked out by
+    /// [`Document::placed_views`](crate::Document::placed_views); never written back.
+    pub referenced_on: Vec<String>,
     /// Set for a detail view.
     pub detail: Option<Detail>,
 }
@@ -778,6 +805,8 @@ impl PlacedView {
             border: port.border,
             port: port.id,
             number: port.number.clone().unwrap_or_default(),
+            caption: port.caption.clone(),
+            referenced_on: Vec::new(),
             detail: view.detail.clone(),
         }
     }
@@ -813,6 +842,15 @@ impl PlacedView {
         port.at = self.frame.at;
         port.title = self.title;
         port.border = self.border;
+        port.caption.clone_from(&self.caption);
+    }
+
+    /// What its title on the sheet says: its own text, or its name.
+    pub fn caption_text(&self) -> &str {
+        match self.caption.text.trim() {
+            "" => self.title(),
+            own => own,
+        }
     }
 
     /// Its name, or `View` if it has none.

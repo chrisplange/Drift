@@ -614,6 +614,8 @@ struct CanvasView {
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
     /// A picked table's column edge being dragged, and what of it was last right-clicked.
     table_edge: Option<app::sheet_table_ui::TableEdgeDrag>,
+    /// A placed view's title being dragged.
+    title_drag: Option<app::title_ui::TitleDrag>,
     table_part: Option<sheet_tables::TablePart>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
@@ -741,6 +743,7 @@ impl Default for CanvasView {
             paper_draw: None,
             paper_grip: None,
             table_edge: None,
+            title_drag: None,
             table_part: None,
             sheet_tool_port: None,
             focus_sheet_note: false,

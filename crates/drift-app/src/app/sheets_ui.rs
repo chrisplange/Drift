@@ -2602,6 +2602,8 @@ impl DriftApp {
             return;
         }
         port.view = view;
+        // (A title of its own said what the view before was.)
+        port.caption.text.clear();
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         self.drawing.editor.commit("Change view");
@@ -3126,6 +3128,7 @@ impl DriftApp {
             || self.sheet_leader_input(ui, &response, rect, id, &layouts)
             || self.paper_grip_input(ui, &response, rect, &sheet, &views)
             || self.table_edge_input(ui, &response, rect, &layouts)
+            || self.title_drag_input(ui, &response, rect, id, &sheet, &views, &layouts)
         {
             self.drawing.view.sheet_anno_hover = None;
         } else if !{
@@ -4932,6 +4935,9 @@ impl DriftApp {
                         ui.end_row();
                     });
             });
+            if view.title {
+                typing |= crate::app::title_ui::caption_rows(ui, &mut view);
+            }
             // Where it is, typed: the middle of its frame, from the drawing area's lower left.
             let origin = drift_draft::sheet::drawing_area(sheet).min;
             let imperial = self.imperial();

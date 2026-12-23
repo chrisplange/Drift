@@ -196,16 +196,18 @@ pub(crate) fn on_drawing(view: &PlacedView, model: Bounds, at: DVec2) -> bool {
 fn occupied(sheet: &Sheet, placed: &[PlacedView], model: Bounds) -> Vec<Bounds> {
     placed
         .iter()
-        .map(|v| {
-            let mut b = if drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds()) {
+        .enumerate()
+        .map(|(i, v)| {
+            let b = if drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds()) {
                 drawing_extent(v, model)
             } else {
                 v.frame.bounds()
             };
-            if v.title {
-                b.min.y -= drift_draft::sheet::VIEW_TITLE_DEPTH;
+            // (With its title, wherever that is.)
+            match drift_draft::sheet::view_title_bounds(sheet, placed, i) {
+                Some(title) => b.union(title),
+                None => b,
             }
-            b
         })
         .collect()
 }
@@ -821,7 +823,11 @@ impl DriftApp {
                 continue;
             }
             let like = |q: &drift_core::Viewport| {
-                q.view == p.view && q.at == p.at && q.title == p.title && q.border == p.border
+                q.view == p.view
+                    && q.at == p.at
+                    && q.title == p.title
+                    && q.border == p.border
+                    && q.caption == p.caption
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {

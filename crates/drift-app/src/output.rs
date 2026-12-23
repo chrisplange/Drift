@@ -1479,7 +1479,7 @@ pub(crate) fn uncropped_sheet(
         drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
     }
     let imperial = !ed.doc.units().length.is_metric();
-    drift_draft::sheet::draw_views(sheet, views, imperial, &mut d);
+    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
     // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
     let logo = Some(ed.doc.logo())
         .filter(|svg| !svg.is_empty())

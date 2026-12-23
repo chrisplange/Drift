@@ -473,6 +473,7 @@ impl DriftApp {
             || self.cancel_sheet_leader()
             || self.cancel_detail()
             || self.cancel_table_edge()
+            || self.cancel_title_drag()
             || self.cancel_paper_points()
         {
             return true;

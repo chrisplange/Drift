@@ -1656,3 +1656,78 @@ mod move_points {
         same(&doc, &points, offset, "reopened");
     }
 }
+
+/// A view's title can name the sheets that refer to it: those that show a mark pointing at it
+/// or the view it is a detail of, by the numbers they have now.
+#[test]
+fn a_views_references_are_the_sheets_that_show_its_marks() {
+    use crate::{Detail, View, Viewport};
+    let mut doc = Document::new();
+    let crop = |x: f64| crate::Bounds {
+        min: DVec2::new(x, 0.0),
+        max: DVec2::new(x + 100.0, 100.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop(0.0), 10.0));
+    let far = doc.add_view(View::new("Yard", crop(1000.0), 10.0));
+    let section = doc.add_view(View::new("Section", crop(2000.0), 10.0));
+    let mut detail = View::new("Detail", crop(0.0), 5.0);
+    detail.detail = Some(Detail::new(plan, "1"));
+    let detail = doc.add_view(detail);
+    let mark = doc
+        .add_annotation(crate::Annotation::Section {
+            a: DVec2::new(-20.0, 50.0),
+            b: DVec2::new(120.0, 50.0),
+            via: Vec::new(),
+            label: "A".into(),
+            sheet: String::new(),
+            flip: false,
+            view: Some(section),
+        })
+        .unwrap();
+    let mut ids = Vec::new();
+    for (number, view) in [
+        ("A-101", plan),
+        ("A-102", far),
+        ("A-301", section),
+        ("", plan),
+    ] {
+        let mut s = crate::Sheet::new("Spare");
+        s.fields.number = number.into();
+        let mut port = Viewport::new(view, DVec2::splat(100.0));
+        port.title = true;
+        port.caption.references = true;
+        s.viewports.push(port);
+        ids.push(doc.add_sheet(s));
+    }
+    // Not the sheet it is on, nor one whose view doesn't reach the mark; a sheet without a
+    // number goes by its name.
+    assert_eq!(doc.view_referenced_on(section), ["A-101", "Spare"]);
+    assert_eq!(doc.view_referenced_on(detail), ["A-101", "Spare"]);
+    assert!(doc.view_referenced_on(plan).is_empty());
+    let on = |doc: &Document| {
+        let s = doc.sheet(ids[2]).unwrap();
+        doc.placed_views(s)[0].referenced_on.clone()
+    };
+    assert_eq!(on(&doc), ["A-101", "Spare"]);
+    // Renumbered, it follows; with the mark off sheets, or notes off in the view, it goes.
+    let mut s = doc.sheet(ids[0]).unwrap().clone();
+    s.fields.number = "A-111".into();
+    doc.set_sheet(ids[0], s);
+    assert_eq!(on(&doc), ["A-111", "Spare"]);
+    let r = crate::AnnotationRef::Annotation(mark);
+    let mut shown = doc.shown(r);
+    shown.sheets = false;
+    doc.set_shown(r, shown);
+    assert!(on(&doc).is_empty());
+    shown.sheets = true;
+    doc.set_shown(r, shown);
+    let mut quiet = doc.view(plan).unwrap().clone();
+    quiet.notes = false;
+    doc.set_view(plan, quiet);
+    assert!(on(&doc).is_empty());
+    // It is worked out only where the title asks for it.
+    let mut s = doc.sheet(ids[2]).unwrap().clone();
+    s.viewports[0].caption.references = false;
+    doc.set_sheet(ids[2], s);
+    assert!(on(&doc).is_empty());
+}

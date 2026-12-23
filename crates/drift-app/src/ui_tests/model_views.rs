@@ -118,10 +118,10 @@ fn a_file_that_is_no_model_says_so_and_no_views_draws_nothing() {
 /// Open the dialog on the bracket, `scale` times its size.
 fn dialog(h: &mut Harness<'_, DriftApp>, scale: f32) {
     let mut stl = BRACKET.to_vec();
-    for facet in stl[84..].chunks_exact_mut(50) {
-        for b in facet[12..48].chunks_exact_mut(4) {
-            let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * scale;
-            b.copy_from_slice(&v.to_le_bytes());
+    for facet in stl[84..].as_chunks_mut::<50>().0 {
+        for b in facet[12..48].as_chunks_mut().0 {
+            let v = f32::from_le_bytes(*b) * scale;
+            *b = v.to_le_bytes();
         }
     }
     h.state_mut().begin_model("bracket.stl", &stl, None, 0.0);

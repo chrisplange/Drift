@@ -301,11 +301,13 @@ fn read_binary_stl(bytes: &[u8], count: usize) -> Result<Mesh, String> {
         return Err(too_many());
     }
     let mut mesh = Mesh::default();
-    for facet in bytes[84..].chunks_exact(50).take(count) {
+    for facet in bytes[84..].as_chunks::<50>().0.iter().take(count) {
         // Past the facet's own normal, which files often leave zero.
         let numbers: Vec<f64> = facet[12..48]
-            .chunks_exact(4)
-            .map(|b| f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| f64::from(f32::from_le_bytes(*b)))
             .collect();
         push_facet(&mut mesh, &numbers);
     }
@@ -346,10 +348,7 @@ fn read_text_stl(text: &str) -> Result<Mesh, String> {
 
 fn push_facet(mesh: &mut Mesh, numbers: &[f64]) {
     let at = mesh.vertices.len() as u32;
-    mesh.vertices.extend(
-        numbers
-            .chunks_exact(3)
-            .map(|c| DVec3::new(c[0], c[1], c[2])),
-    );
+    mesh.vertices
+        .extend(numbers.as_chunks().0.iter().map(|c| DVec3::from_array(*c)));
     mesh.triangles.push([at, at + 1, at + 2]);
 }

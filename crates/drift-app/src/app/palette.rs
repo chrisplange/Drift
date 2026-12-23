@@ -180,7 +180,10 @@ impl DriftApp {
             .filter_map(|(i, e)| {
                 let recent = self.recent_commands.iter().position(|c| *c == e.command);
                 let best = match e.spec {
-                    Some(spec) => commands::rank(query, spec),
+                    Some(spec) => commands::rank(query, spec).or_else(|| {
+                        let import = self.model_views && spec.id == "file.import";
+                        (import && crate::app::model_ui::is_searched_by(query)).then_some(300)
+                    }),
                     None => commands::score(query, &e.title)
                         .max(commands::score(query, e.group).map(|s| s / 3)),
                 }?;

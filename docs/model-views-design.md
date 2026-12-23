@@ -1,7 +1,8 @@
 # Drawing views from 3D models: prototype note
 
 *For [drift-releases#35](https://github.com/chrisplange/drift-releases/issues/35). A prototype on
-its own branch, not for merge as it stands.*
+its own branch. Off until ticked in Preferences → Experimental (**Draw views from 3D models**); while it
+is off, the file pickers, the search and Preferences are as they were without it.*
 
 **What it does.** File → Import takes an OBJ or STL file, asks which views to draw, and brings them
 in as ordinary Drift curves, laid out in first or third angle, with a view of each on a new sheet.

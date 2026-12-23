@@ -974,6 +974,8 @@ pub struct DriftApp {
     updates: app::update_ui::Updates,
     /// AI assistants may edit the open drawing through the live link (a preference).
     ai_link: bool,
+    /// Import takes 3D models, to draw views of (a preference, off: experimental).
+    model_views: bool,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
 }
@@ -1182,6 +1184,7 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             ai_link: false,
+            model_views: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
         };

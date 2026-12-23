@@ -29,6 +29,8 @@ pub struct EditPrefs {
     pub dim_mode: DimMode,
     /// Chain dimensions end with an overall dimension (a reference) outside them.
     pub dim_overall: bool,
+    /// Which rows Along wall makes inside the overall.
+    pub dim_wall_rows: crate::temp_dims::WallRows,
     /// How the Fill tool fills.
     pub fill_style: crate::fills::FillStyle,
     /// Closed shapes the drawing tools make (rectangles, polygons, circles, ellipses, slots,

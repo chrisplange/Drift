@@ -451,6 +451,7 @@ impl DriftApp {
                 self.made_to_size(ui, first);
                 self.pattern_alignment(ui, first);
             }
+            self.shown_when_section(ui);
             theme::section(ui, "Arrange");
             self.arrange_icons(ui);
             if let Some(shape) = shape {

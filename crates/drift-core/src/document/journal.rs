@@ -24,6 +24,8 @@ pub(super) enum Key {
     Fill(FillId),
     Annotation(AnnotationId),
     DimNote(ConstraintId),
+    /// What a block made of an entity shows it by (#820).
+    ShownWhen(EntityId),
     Shown(crate::AnnotationRef),
     OnlyIn(crate::AnnotationRef),
     Style(crate::AnnotationRef),
@@ -65,6 +67,7 @@ pub(super) enum Record {
     Fill(Box<Fill>),
     Annotation(Box<Annotation>),
     DimNote(Box<DimNote>),
+    ShownWhen(crate::ShownWhen),
     Shown(crate::Shown),
     OnlyIn(BTreeSet<ViewId>),
     Style(Box<crate::StyleOverride>),
@@ -779,6 +782,7 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::DimNote),
+            Key::ShownWhen(id) => self.shown_when.get(&id).copied().map(Record::ShownWhen),
             Key::Shown(r) => self.shown.get(&r).copied().map(Record::Shown),
             Key::OnlyIn(r) => self.only_in.get(&r).cloned().map(Record::OnlyIn),
             Key::Style(r) => self
@@ -991,6 +995,12 @@ impl Document {
             (Key::DimNote(id), _) => {
                 self.dim_notes.remove(&id);
             }
+            (Key::ShownWhen(id), Some(Record::ShownWhen(s))) => {
+                self.shown_when.insert(id, s);
+            }
+            (Key::ShownWhen(id), _) => {
+                self.shown_when.remove(&id);
+            }
             (Key::Shown(r), Some(Record::Shown(s))) => {
                 self.shown.insert(r, s);
             }
@@ -1141,6 +1151,7 @@ impl Document {
         keys.extend(self.fills.keys().map(|id| Key::Fill(*id)));
         keys.extend(self.annotations.keys().map(|id| Key::Annotation(*id)));
         keys.extend(self.dim_notes.keys().map(|id| Key::DimNote(*id)));
+        keys.extend(self.shown_when.keys().map(|id| Key::ShownWhen(*id)));
         keys.extend(self.shown.keys().map(|r| Key::Shown(*r)));
         keys.extend(self.only_in.keys().map(|r| Key::OnlyIn(*r)));
         keys.extend(self.styles.keys().map(|r| Key::Style(*r)));

@@ -68,7 +68,7 @@ impl Tool for BlockTool {
             let bounds = ed.doc.block(copy.block).map_or(Bounds::EMPTY, |block| {
                 let items = block.drawn(copy.set).0.iter();
                 items
-                    .filter(|item| !matches!(item.shape, Shape::Point(_)))
+                    .filter(|item| !item.hidden && !matches!(item.shape, Shape::Point(_)))
                     .fold(Bounds::EMPTY, |b, item| {
                         b.union(copy.apply_shape(&item.shape).bounds())
                     })
@@ -128,7 +128,7 @@ impl Tool for BlockTool {
             .drawn(copy.set)
             .0
             .iter()
-            .filter(|item| !matches!(item.shape, Shape::Point(_)))
+            .filter(|item| !item.hidden && !matches!(item.shape, Shape::Point(_)))
             .map(|item| preview(copy.apply_shape(&item.shape)))
             .collect();
         items.push(preview_vertex(at));

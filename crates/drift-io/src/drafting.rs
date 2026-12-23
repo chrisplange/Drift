@@ -73,6 +73,12 @@ pub(crate) struct FillRecord {
     /// rest of the block's curves, and leaves it out.
     #[serde(default, skip_serializing_if = "is_false")]
     under: bool,
+    /// When a block shows it: a yes/no variable of the block's sketch (v52).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown_when: Option<crate::ShownWhen>,
+    /// A block's fill left out of what a copy draws (v52).
+    #[serde(default, skip_serializing_if = "is_false")]
+    hidden: bool,
 }
 
 /// A lost fill's last shape: each loop a list of edges, a line `[ax, ay, bx, by]` or an arc
@@ -195,6 +201,7 @@ pub(crate) fn block_fill_record(f: &Fill) -> FillRecord {
     // It filled a shape (v41).
     r.path = f.path.map(|_| "shape".to_owned());
     r.under = f.under;
+    r.hidden = f.hidden;
     r
 }
 
@@ -221,6 +228,8 @@ fn style_record(f: &Fill) -> FillRecord {
         path: None,
         last: None,
         under: false,
+        shown_when: f.shown.map(crate::ShownWhen::of),
+        hidden: false,
     };
     match &f.kind {
         FillKind::Paper => r.paper = true,
@@ -251,9 +260,10 @@ pub(crate) fn parse_block_fill(mut r: FillRecord, block: &str) -> Result<Fill, L
         r.id = block.to_owned();
     }
     let shape = r.path.take().is_some();
-    let under = r.under;
+    let (under, hidden) = (r.under, r.hidden);
     let mut fill = parse_fill_body(r)?;
     fill.under = under;
+    fill.hidden = hidden;
     fill.boundary.clear();
     fill.layer = LayerId::DEFAULT;
     fill.divided = false;
@@ -301,6 +311,10 @@ fn parse_fill_body(r: FillRecord) -> Result<Fill, LoadError> {
     };
     fill.last = match r.last {
         Some(last) => Some(std::sync::Arc::new(parse_last(&r.id, last)?)),
+        None => None,
+    };
+    fill.shown = match &r.shown_when {
+        Some(s) => Some(s.parse()?),
         None => None,
     };
     Ok(fill)

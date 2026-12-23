@@ -213,7 +213,7 @@ impl Tool for AlignTool {
             .chain(
                 self.picked_copies
                     .iter()
-                    .flat_map(|id| ed.doc.instance_items(*id).into_iter().map(|i| i.shape)),
+                    .flat_map(|id| ed.doc.instance_shown(*id).into_iter().map(|i| i.shape)),
             )
             .filter(|s| !matches!(s, Shape::Point(_)))
             .map(|s| lit(s, Emphasis::Selected))

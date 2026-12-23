@@ -53,7 +53,17 @@ fn slider_range(kind: Kind, v: f64) -> (f64, f64) {
 
 /// Whether a variable of `kind` at `v` gets a slider (see [`slider_range`]).
 fn has_slider(kind: Kind, v: f64) -> bool {
-    kind != Kind::Length || v > 0.0
+    kind != Kind::YesNo && (kind != Kind::Length || v > 0.0)
+}
+
+/// A variable's expression as its field shows it: a plain yes/no value as `Yes` or `No`.
+fn shown_expression(kind: Kind, expr: &str) -> String {
+    let tidy = drift_core::units::tidy_expression(expr);
+    match (kind, tidy.as_str()) {
+        (Kind::YesNo, "1") => "Yes".to_owned(),
+        (Kind::YesNo, "0") => "No".to_owned(),
+        _ => tidy,
+    }
 }
 
 impl DriftApp {
@@ -240,7 +250,7 @@ impl DriftApp {
                     *name = var.name.clone();
                 }
                 ui.label(egui::RichText::new("=").weak());
-                let shown = drift_core::units::tidy_expression(&var.expr);
+                let shown = shown_expression(var.kind, &var.expr);
                 let expr = self
                     .drawing
                     .params
@@ -273,6 +283,28 @@ impl DriftApp {
             });
             // A plain value gets a slider to scrub it; an expression shows what it comes to.
             match value {
+                // A plain yes/no value is a box to tick (#820).
+                Some(Ok(v))
+                    if var.kind == Kind::YesNo && self.drawing.editor.is_scrubbable(*id) =>
+                {
+                    ui.horizontal(|ui| {
+                        let indent = value_left - ui.cursor().left() + 4.0;
+                        ui.add_space(indent - ui.spacing().item_spacing.x);
+                        let mut on = drift_core::units::is_yes(v);
+                        let tick = crate::theme::checkbox(ui, &mut on, "Ticked").on_hover_text(
+                            "A yes/no value: what a block shows or hides by it, and 1 or 0 in \
+                             a formula",
+                        );
+                        if tick.changed()
+                            && let Err(e) = self
+                                .drawing
+                                .editor
+                                .set_variable(*id, if on { "yes" } else { "no" })
+                        {
+                            status = Some(format!("Can't set {}: {e}", var.name));
+                        }
+                    });
+                }
                 Some(Ok(v))
                     if self.drawing.editor.is_scrubbable(*id) && has_slider(var.kind, v) =>
                 {

@@ -4052,6 +4052,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                     .iter()
                     .filter(|e| !matches!(e.shape, Shape::Point(_)))
                     .map(|e| drift_core::BlockItem {
+                        hidden: false,
                         shape: e.shape,
                         style: drift_core::LineKind::Solid,
                         appearance: drift_core::Appearance {
@@ -4098,6 +4099,7 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
                         if !known {
                             keys.push(Some(key));
                             items.push(drift_core::BlockItem {
+                                hidden: false,
                                 shape: *shape,
                                 style: if import.fill_edges_construction {
                                     drift_core::LineKind::Construction

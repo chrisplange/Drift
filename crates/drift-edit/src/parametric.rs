@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use drift_core::blocks::AS_DRAWN;
 use drift_core::{
     Block, BlockId, BlockItem, DVec2, Document, EntityId, Fill, FillKind, Instance, InstanceId,
-    Kind, LayerId, Shape, ValueSet, Variable, VariableId, params,
+    Kind, LayerId, Shape, ShownWhen, ValueSet, Variable, VariableId, params,
 };
 
 use crate::editor::{EditError, Editor};
@@ -34,6 +34,19 @@ pub(crate) struct EditVariables {
     /// Which of the block's curves (by its lasting id) each entity the edit began with is,
     /// so what dimensions on copies measure stays what it is (#485).
     pub curves: BTreeMap<EntityId, u32>,
+}
+
+impl EditVariables {
+    /// A condition of the block's sketch, as the drawing has it while the block is edited:
+    /// naming the drawing's variable.
+    pub(crate) fn here(&self, shown: Option<ShownWhen>) -> Option<ShownWhen> {
+        let s = shown?;
+        let (mine, _) = self.of.iter().find(|(_, sid)| **sid == s.variable)?;
+        Some(ShownWhen {
+            variable: *mine,
+            ..s
+        })
+    }
 }
 
 /// The type the picked copies of a parametric block are of.
@@ -114,11 +127,79 @@ pub(crate) fn sketch_items_over(doc: &Document, under: &BTreeSet<EntityId>) -> V
         .filter_map(|id| {
             let e = doc.get(id)?;
             Some(BlockItem {
+                hidden: false,
                 shape: doc.shape(id)?,
                 style: e.style,
                 appearance: e.appearance,
                 under: under.contains(&id),
             })
+        })
+        .collect()
+}
+
+/// A value of a variable of kind `kind` as it is shown: tidied, and a plain yes/no value as
+/// `Yes` or `No`.
+pub(crate) fn shown_value(kind: Kind, expr: &str) -> String {
+    let text = drift_core::units::tidy_expression(expr);
+    match (kind, text.as_str()) {
+        (Kind::YesNo, "1") => "Yes".to_owned(),
+        (Kind::YesNo, "0") => "No".to_owned(),
+        _ => text,
+    }
+}
+
+/// When each of a sketch's curves is shown, curve for curve with [`sketch_items`].
+fn conditions(doc: &Document) -> Vec<Option<ShownWhen>> {
+    sketch_entities(doc)
+        .into_iter()
+        .map(|id| doc.shown_when(id))
+        .collect()
+}
+
+/// Whether `when` hides what it is on, with `doc`'s values (never when its variable is gone
+/// or can't be worked out).
+fn hides(doc: &Document, eval: &params::Evaluation, when: ShownWhen) -> bool {
+    matches!(eval.value(doc, when.variable), Some(Ok(v)) if !when.shows(v))
+}
+
+/// Mark what a block's yes/no values hide (#820), with the values `sketch` has: each of
+/// `items` (curve for curve with the sketch) by its own condition, and each of `fills` by
+/// its own or because a curve of its outline is hidden. Nothing moves: hiding comes after
+/// the solve.
+pub(crate) fn hide(sketch: &Document, items: &mut [BlockItem], fills: &mut [Fill]) {
+    let eval = params::evaluate(sketch);
+    let conditions = conditions(sketch);
+    let same = conditions.len() == items.len();
+    for (k, item) in items.iter_mut().enumerate() {
+        item.hidden = same && conditions[k].is_some_and(|c| hides(sketch, &eval, c));
+    }
+    if fills.is_empty() {
+        return;
+    }
+    let any = items.iter().any(|i| i.hidden);
+    // (A fill's outline is what it has with every curve shown.)
+    let areas = any.then(|| crate::blocks::ItemAreas::of(&shown_all(items)));
+    for fill in fills.iter_mut() {
+        let own = fill.shown.is_some_and(|c| hides(sketch, &eval, c));
+        let outline = areas.as_ref().is_some_and(|a| {
+            a.at(fill).is_some_and(|r| {
+                r.outer
+                    .curves()
+                    .into_iter()
+                    .any(|k| items.get(k).is_some_and(|i| i.hidden))
+            })
+        });
+        fill.hidden = own || outline;
+    }
+}
+
+/// `items` with none hidden: the block's curves as its sketch has them.
+pub(crate) fn shown_all(items: &[BlockItem]) -> Vec<BlockItem> {
+    items
+        .iter()
+        .map(|i| BlockItem {
+            hidden: false,
+            ..*i
         })
         .collect()
 }
@@ -199,7 +280,8 @@ pub fn carry_fills(from: &[BlockItem], fills: &[Fill], to: &[BlockItem]) -> Vec<
         curves.dedup();
         curves
     };
-    let (before, after) = (regions_of(from), regions_of(to));
+    // (Whatever is hidden: a fill keeps to its outline as the sketch has it.)
+    let (before, after) = (regions_of(&shown_all(from)), regions_of(&shown_all(to)));
     fills
         .iter()
         .map(|f| {
@@ -269,12 +351,34 @@ fn bake(
     if differ.is_empty() {
         return Ok((items.to_vec(), fills.to_vec()));
     }
-    let mut drawn = draw_with(sketch, &differ)?;
-    // (What lies under the block's fills is the block's to say, not its sketch's.)
-    for (now, was) in drawn.iter_mut().zip(items) {
-        now.under = was.under;
+    // Only a value something is worked out from moves anything: a yes/no value that only
+    // shows and hides leaves the block as it was solved (#820).
+    let (mut drawn, mut fills) = if differ.keys().any(|v| sketch.variable_drives(*v)) {
+        let mut drawn = draw_with(sketch, &differ)?;
+        // (What lies under the block's fills is the block's to say, not its sketch's.)
+        for (now, was) in drawn.iter_mut().zip(items) {
+            now.under = was.under;
+        }
+        let fills = carry_fills(items, fills, &drawn);
+        (drawn, fills)
+    } else {
+        // (Still refused when a value can't be worked out.)
+        let mut asked = sketch.sketch_copy();
+        for (v, e) in &differ {
+            asked
+                .set_variable_expr(*v, e)
+                .map_err(|e| EditError::Invalid(e.to_string()))?;
+        }
+        if let Some(e) = params::evaluate(&asked).first_error(&asked) {
+            return Err(EditError::Invalid(e));
+        }
+        (items.to_vec(), fills.to_vec())
+    };
+    let mut valued = sketch.sketch_copy();
+    for (v, e) in &differ {
+        let _ = valued.set_variable_expr(*v, e);
     }
-    let fills = carry_fills(items, fills, &drawn);
+    hide(&valued, &mut drawn, &mut fills);
     Ok((drawn, fills))
 }
 
@@ -958,12 +1062,22 @@ impl Editor {
         block
             .sets
             .retain(|set, s| !s.name.is_empty() || shown.contains(set));
+        // (A dimension on a curve the copy no longer shows goes with the change.)
+        let measured = |doc: &Document| doc.constraint_count() + doc.measurements().count();
+        let before = measured(&self.doc);
         self.doc.begin();
         self.doc.set_block(id, block);
         for (copy, i) in changed {
             let _ = self.doc.set_instance(copy, i);
         }
         self.commit(label);
+        let gone = before.saturating_sub(measured(&self.doc));
+        if gone > 0 && !self.out.has_message() {
+            self.out.inform(format!(
+                "{gone} dimension{} measured what the copy no longer shows: removed",
+                if gone == 1 { "" } else { "s" }
+            ));
+        }
     }
 
     /// Put a parametric block's sketch into the drawing as ordinary geometry at `at`, on
@@ -1036,6 +1150,11 @@ impl Editor {
         }
         let all: BTreeSet<EntityId> = sketch.iter().map(|(id, _)| id).collect();
         let made = self.doc.transplant(sketch, &all, at, layer);
+        // (A condition names the drawing's variable while the block is edited.)
+        for id in made.entities.values() {
+            let shown = self.doc.shown_when(*id);
+            self.doc.set_shown_when(*id, vars.here(shown));
+        }
         let brought = |ids: Vec<EntityId>| -> Vec<EntityId> {
             ids.into_iter()
                 .filter_map(|id| made.entities.get(&id).copied())
@@ -1057,6 +1176,7 @@ impl Editor {
         curves: &BTreeSet<EntityId>,
         at: DVec2,
         vars: Option<&EditVariables>,
+        fills: &mut [Fill],
     ) -> Option<(Document, BTreeSet<VariableId>, BTreeMap<EntityId, EntityId>)> {
         let mut scope: BTreeSet<EntityId> = curves.clone();
         scope.extend(self.doc.defining_points(curves.iter().copied()));
@@ -1066,18 +1186,52 @@ impl Editor {
             .filter(|(_, c)| c.entities().all(|e| scope.contains(&e)))
             .map(|(id, _)| id)
             .collect();
-        if among.is_empty() {
+        // What a yes/no value shows or hides is kept too (#820): the curves' conditions and
+        // the fills' (`fills`: the block's, still naming the drawing's variables).
+        let yes_no = |s: &ShownWhen| {
+            self.doc
+                .variable(s.variable)
+                .is_some_and(|v| v.kind == Kind::YesNo)
+        };
+        let shown_by: BTreeSet<VariableId> = curves
+            .iter()
+            .filter_map(|id| self.doc.shown_when(*id))
+            .chain(fills.iter().filter_map(|f| f.shown))
+            .filter(yes_no)
+            .map(|s| s.variable)
+            .collect();
+        if among.is_empty() && shown_by.is_empty() {
+            for fill in fills.iter_mut() {
+                fill.shown = None;
+            }
             return None;
         }
-        let used = self.doc.variables_used_by(among.iter().copied());
+        let mut used = self.doc.variables_used_by(among.iter().copied());
+        // (And the variables those values are worked out from.)
+        let mut todo: Vec<VariableId> = shown_by.iter().copied().collect();
+        while let Some(v) = todo.pop() {
+            if !used.insert(v) {
+                continue;
+            }
+            let names = self
+                .doc
+                .variable(v)
+                .and_then(|x| drift_core::expr::parse(&x.expr).ok())
+                .map(|e| e.identifiers())
+                .unwrap_or_default();
+            todo.extend(names.iter().filter_map(|n| self.doc.variable_named(n)));
+        }
         let mut sketch = Document::new();
         sketch.set_units(self.doc.units());
         let known = |v: &VariableId| vars.and_then(|vars| vars.of.get(v)).copied();
         let variable = |v: &VariableId| -> Option<Variable> { self.doc.variable(*v).cloned() };
         // Those the sketch had keep their ids (a copy's values name them); the rest are new.
+        // (Which of the sketch's each of the drawing's is.)
+        let mut ids: BTreeMap<VariableId, VariableId> = BTreeMap::new();
         for v in used.iter().filter(|v| known(v).is_some()) {
             if let (Some(id), Some(var)) = (known(v), variable(v)) {
                 let _ = sketch.insert_variable(id, var);
+                ids.insert(*v, id);
             }
         }
         // (Never under an id the sketch had before, in use now or not: a copy's value for a
@@ -1088,12 +1242,29 @@ impl Editor {
         for v in used.iter().filter(|v| known(v).is_none()) {
             if let Some(var) = variable(v) {
                 let _ = sketch.insert_variable(VariableId(free), var);
+                ids.insert(*v, VariableId(free));
                 free += 1;
             }
+        }
+        // A condition names the sketch's variable (one by anything but a yes/no value of
+        // the block's is let go).
+        let mine = |s: Option<ShownWhen>| {
+            let s = s.filter(yes_no)?;
+            Some(ShownWhen {
+                variable: *ids.get(&s.variable)?,
+                ..s
+            })
+        };
+        for fill in fills.iter_mut() {
+            fill.shown = mine(fill.shown);
         }
         let moved = sketch
             .transplant(&self.doc, curves, -at, LayerId::DEFAULT)
             .entities;
+        for id in moved.values() {
+            let shown = sketch.shown_when(*id);
+            sketch.set_shown_when(*id, mine(shown));
+        }
         // A variable that came in under another name has its own again.
         for (id, name) in vars.into_iter().flat_map(|vars| &vars.renamed) {
             if sketch.variable(*id).is_some() {
@@ -1108,10 +1279,12 @@ impl Editor {
 mod check;
 mod end_chairs;
 mod picker;
+mod shown;
 mod table;
 pub(crate) use check::keep_to_limits;
 pub use check::{Limit, TypeCheck, TypeProblem};
 pub use picker::{TypeRow, TypeValue};
+pub use shown::PickedShown;
 pub use table::{Pasted, TableRow, TypeTable};
 
 #[cfg(test)]

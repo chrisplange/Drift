@@ -94,10 +94,17 @@ fn copy_values(doc: &drift_core::Document, copy: &drift_core::Instance) -> Optio
     let values: serde_json::Map<String, Value> = sketch
         .variables()
         .map(|(id, v)| {
+            let written = drawn_with.get(&id).unwrap_or(&v.expr);
+            // (A plain yes/no value is true or false.)
+            let value = match (v.kind, written.trim()) {
+                (drift_core::Kind::YesNo, "1") => json!(true),
+                (drift_core::Kind::YesNo, "0") => json!(false),
+                _ => json!(written),
+            };
             (
                 v.name.clone(),
                 json!({
-                    "value": drawn_with.get(&id).unwrap_or(&v.expr),
+                    "value": value,
                     "own": own.is_some_and(|s| s.values.contains_key(&id)),
                 }),
             )
@@ -401,6 +408,15 @@ fn give_values(ed: &mut Editor, copies: BTreeSet<InstanceId>, a: &Value) -> Resu
                 ed.doc.units().literal(var.kind, x)
             }
             Value::String(t) => t.clone(),
+            // (A yes/no value: what the block shows or hides in the copy.)
+            Value::Bool(yes) if var.kind == drift_core::Kind::YesNo => {
+                if *yes { "yes" } else { "no" }.to_owned()
+            }
+            Value::Bool(_) => {
+                return Err(format!(
+                    "`{name}` is not a yes/no value: give a number or text, like \"900 mm\""
+                ));
+            }
             _ => return Err(format!("`{name}` is a number or text, like \"900 mm\"")),
         };
         let variable = var.variable;

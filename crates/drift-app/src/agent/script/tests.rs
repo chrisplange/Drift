@@ -1481,6 +1481,57 @@ fn values_change_reset_and_refuse() {
     assert!(e["error"].as_str().unwrap().contains("table.copy"), "{e}");
 }
 
+/// #820: a yes/no value of a block is set on a copy in a script (`Knob = no`) and over the
+/// `blocks` tool (true or false), and a copy lists it so.
+#[test]
+fn a_yes_no_value_is_set_in_a_script_and_by_the_blocks_tool() {
+    use drift_core::{DVec2, Shape};
+    let mut s = Session::new();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let p = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)]
+        .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let mut door: Vec<drift_core::EntityId> = (0..4)
+        .map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
+        .collect();
+    let c = ed.doc.add_point(DVec2::new(500.0, 200.0));
+    let knob = ed.doc.add_circle(c, 30.0).unwrap();
+    ed.commit("Door");
+    ed.selection = [knob].into();
+    ed.show_picked_by_new("Knob", true).unwrap();
+    door.push(knob);
+    ed.selection = door.into_iter().collect();
+    let copy = ed.make_block("Door").unwrap();
+    let knobs = |s: &Session| {
+        s.editor
+            .doc
+            .instance_shown(copy)
+            .iter()
+            .filter(|i| matches!(i.shape, Shape::Circle { .. }))
+            .count()
+    };
+    assert_eq!(knobs(&s), 1);
+    run(&mut s, &format!("values {copy} Knob = no"));
+    assert_eq!(knobs(&s), 0);
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [copy.to_string()], "values": { "Knob": true } }),
+    );
+    assert_eq!(knobs(&s), 1, "{set}");
+    let set = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "set_values", "copies": [copy.to_string()], "values": { "Knob": false } }),
+    );
+    assert_eq!(knobs(&s), 0);
+    let listed = set.to_string();
+    assert!(
+        listed.contains(r#""Knob":{"own":true,"value":false}"#),
+        "{listed}"
+    );
+}
+
 /// #607: the `blocks` tool itself: what make and a copy report, and set_values on several
 /// copies at once, with numbers and text.
 #[test]

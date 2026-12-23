@@ -94,6 +94,12 @@ pub struct Fill {
     /// the block's other fills, found among those curves alone, and draws beneath them (a
     /// chair's seat, part of it tucked under a table top). Always false in a drawing.
     pub under: bool,
+    /// When it is shown, as a fill of a parametric block (#820): none, always. (On a fill
+    /// of a block being edited in place, the variable is the drawing's.)
+    pub shown: Option<crate::ShownWhen>,
+    /// In a block: left out of what a copy draws (its own [`shown`](Self::shown) says so, or
+    /// a curve of its outline is hidden). Always false in a drawing.
+    pub hidden: bool,
 }
 
 /// A piece of a lost fill's [`LastShape`].
@@ -142,6 +148,8 @@ impl Fill {
             path: None,
             last: None,
             under: false,
+            shown: None,
+            hidden: false,
         }
     }
 }

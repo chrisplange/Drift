@@ -130,7 +130,7 @@ impl Editor {
             };
             // (Where the curves' points and line middles are: a box point there gives way.)
             let mut taken: Vec<DVec2> = Vec::new();
-            for (k, item) in items.iter().enumerate() {
+            for (k, item) in items.iter().enumerate().filter(|(_, i)| !i.hidden) {
                 let curve = block.curve_id(k);
                 taken.extend(spots(&item.shape).into_iter().map(|(_, at)| i.apply(at)));
                 if let Shape::Line { a, b } = item.shape {
@@ -381,6 +381,7 @@ mod tests {
 
     fn item(shape: Shape) -> BlockItem {
         BlockItem {
+            hidden: false,
             under: false,
             shape,
             style: drift_core::LineKind::Solid,

@@ -3324,7 +3324,16 @@ impl DriftApp {
         {
             let views = self.drawing.editor.doc.placed_views(sheet);
             let current = self.drawing.view.sheet_view;
-            let notes = sheet.annotations.keys().copied().collect();
+            // (Not a cloud that isn't drawn.)
+            let doc = &self.drawing.editor.doc;
+            let shown = |a: &drift_core::SheetAnnotation| match a {
+                drift_core::SheetAnnotation::Cloud(c) => {
+                    crate::sheet_clouds::drawn(doc, sheet, c).is_some()
+                }
+                _ => true,
+            };
+            let notes = sheet.annotations.iter().filter(|(_, a)| shown(a));
+            let notes = notes.map(|(id, _)| *id).collect();
             self.pick_views(id, &views, (0..views.len()).collect(), current);
             self.pick_sheet_annotations(notes);
         }
@@ -3343,6 +3352,12 @@ impl DriftApp {
         let moving: Vec<usize> = picked.iter().map(|(i, _)| *i).collect();
         let layouts = self.sheet_layouts(ctx, &sheet);
         let annos = self.annotations_to_move(&sheet, &layouts, &moving);
+        if self.say_locked(id, &self.picked_sheet_annotations())
+            && picked.is_empty()
+            && annos.is_empty()
+        {
+            return;
+        }
         if picked.is_empty() && annos.is_empty() {
             return;
         }

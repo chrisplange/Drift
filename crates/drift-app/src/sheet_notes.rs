@@ -24,7 +24,7 @@ use crate::overlay::ScreenMap;
 pub enum SheetShape {
     Note(NoteLayout),
     Dimension(DimLayout),
-    /// A line, a fill, a symbol or a table on the paper. The page draws it; this is its
+    /// A line, a fill, a symbol, a table or a revision cloud on the paper. The page draws it; this is its
     /// outline, for picking it and showing it picked.
     Line(crate::sheet_lines::LineLayout),
 }
@@ -359,6 +359,8 @@ struct SheetReads {
     fields: TitleFields,
     scale: String,
     place: Option<(usize, usize)>,
+    /// The sheet with the revisions it shows, a cloud's among them.
+    sheet: Sheet,
 }
 
 /// A sheet whose annotations are being laid out, with what its notes' `{fields}` read:
@@ -403,6 +405,7 @@ impl<'a> SheetFields<'a> {
         self.reads.get_or_init(|| SheetReads {
             fields: self.sheet.fields_with(self.doc.project()),
             scale: self.doc.sheet_scale_text(self.sheet),
+            sheet: self.doc.with_shown_revisions(self.sheet).into_owned(),
             place: self
                 .id
                 .or_else(|| sheet_id_of(self.doc, self.sheet))
@@ -460,12 +463,25 @@ impl<'a> SheetFields<'a> {
                     .map(|v| drift_core::sheets::scale_label(v.scale, imperial)),
                 "view_number" => view.as_ref().map(|v| v.number.clone()),
                 "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
-                    sheet_token(token, sheet, &reads.fields, project, &reads.scale, place)
+                    sheet_token(
+                        token,
+                        &reads.sheet,
+                        &reads.fields,
+                        project,
+                        &reads.scale,
+                        place,
+                    )
                 }),
                 _ => {
                     // (The place is read by its own fields only.)
-                    let read =
-                        sheet_token(token, sheet, &reads.fields, project, &reads.scale, (1, 1));
+                    let read = sheet_token(
+                        token,
+                        &reads.sheet,
+                        &reads.fields,
+                        project,
+                        &reads.scale,
+                        (1, 1),
+                    );
                     return read.map_or(Field::Unknown, Field::Reads);
                 }
             };
@@ -592,6 +608,12 @@ pub fn layout_sheet_annotation_as(
         SheetAnnotation::Region { shape, .. } => Some(SheetLayout {
             id,
             shape: SheetShape::Line(crate::sheet_lines::LineLayout::area(paper, shape)),
+            space: paper_space(paper),
+            style,
+        }),
+        SheetAnnotation::Cloud(c) => Some(SheetLayout {
+            id,
+            shape: SheetShape::Line(crate::sheet_clouds::layout(paper, doc, sheet, c)?),
             space: paper_space(paper),
             style,
         }),
@@ -1105,7 +1127,7 @@ pub(crate) mod tests {
         // Moved, its lines keep their place in it.
         let a = p.ed.doc.sheet_annotation(p.sheet, id).unwrap().clone();
         let by = V(13.7, 4.1);
-        let a = drift_edit::sheet_annotations::moved(&a, by, None);
+        let a = drift_edit::sheet_annotations::moved(&a, by, Default::default());
         p.ed.doc.set_sheet_annotation(p.sheet, id, a).unwrap();
         let now = lines(&mut p, V(20.0, 20.0) + by);
         assert_eq!(now.len(), was.len());

@@ -376,7 +376,8 @@ fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
                 }
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => {}
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Cloud(_) => {}
                 SheetAnnotation::Table(t) => {
                     for part in TableText::all(t) {
                         if let Some(text) = part.of(t) {

@@ -266,7 +266,9 @@ impl Editor {
         };
         let port = self.doc.tie_viewport(sheet, placed)?;
         for a in theirs {
-            let a = crate::sheet_copies::moved_whole(&a, at - from.at, None);
+            let now = crate::sheet_annotations::Now::default();
+            let mut a = crate::sheet_copies::moved_whole(&a, at - from.at, now);
+            self.renew_cloud(&mut a);
             let a = crate::sheet_copies::with_ports(a, &|p| if p == old { port } else { p });
             let _ = self.doc.add_sheet_annotation(sheet, a);
         }
@@ -374,6 +376,11 @@ impl Editor {
                     *at += paper;
                     true
                 }
+                SheetAnnotation::Cloud(c) => {
+                    c.port = Some(port);
+                    c.ring.iter_mut().for_each(|p| *p += offset);
+                    true
+                }
                 // (A line on the paper is tied to no view, so it is never among these.)
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
@@ -381,6 +388,7 @@ impl Editor {
                 | SheetAnnotation::Table(_) => false,
             };
             if kept {
+                self.renew_cloud(&mut a);
                 let _ = self.doc.add_sheet_annotation(sheet, a);
             }
         }

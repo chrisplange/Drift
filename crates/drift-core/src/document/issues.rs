@@ -76,6 +76,8 @@ impl Document {
         }
         self.touch_key(Key::Issues);
         self.issues.retain(|(i, _)| *i != id);
+        // (Its clouds stay, without it.)
+        self.settle_sheets();
     }
 
     /// The sheets that have a revision.
@@ -102,6 +104,74 @@ impl Document {
             s.revisions.retain(|r| r.issue != Some(id));
         }
         self.set_sheet(sheet, s);
+    }
+
+    /// `sheet`'s revisions as they are shown: its rows, and one for each of the drawing's that
+    /// has a cloud on the sheet and no row there. That one is worked out, never kept: it stands
+    /// before the first row of a later revision of the list, or last. With each, which of the
+    /// sheet's rows it is (`None`: from a cloud).
+    pub fn revision_rows(&self, sheet: &Sheet) -> Vec<(Option<usize>, Revision)> {
+        let mut rows: Vec<(Option<usize>, Revision)> = sheet
+            .revisions
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(k, r)| (Some(k), r))
+            .collect();
+        let clouds: BTreeSet<IssueId> = sheet
+            .annotations
+            .values()
+            .filter_map(|a| match a {
+                SheetAnnotation::Cloud(c) => c.issue,
+                _ => None,
+            })
+            .collect();
+        if clouds.is_empty() {
+            return rows;
+        }
+        let place = |id: IssueId| self.issues.iter().position(|(i, _)| *i == id);
+        for (at, (id, issue)) in self.issues.iter().enumerate() {
+            if !clouds.contains(id) || rows.iter().any(|(_, r)| r.issue == Some(*id)) {
+                continue;
+            }
+            let later = |(_, r): &(Option<usize>, Revision)| {
+                r.issue.and_then(place).is_some_and(|other| other > at)
+            };
+            let before = rows.iter().position(later).unwrap_or(rows.len());
+            rows.insert(before, (None, issue.row(*id)));
+        }
+        rows
+    }
+
+    /// `sheet` with its revisions as they are shown ([`Self::revision_rows`]), for whatever
+    /// draws or reads them from the sheet.
+    pub fn with_shown_revisions<'a>(&self, sheet: &'a Sheet) -> std::borrow::Cow<'a, Sheet> {
+        let clouds = sheet.annotations.values();
+        if !clouds
+            .into_iter()
+            .any(|a| matches!(a, SheetAnnotation::Cloud(c) if c.issue.is_some()))
+        {
+            return std::borrow::Cow::Borrowed(sheet);
+        }
+        let mut sheet = sheet.clone();
+        let rows = self.revision_rows(&sheet);
+        sheet.revisions = rows.into_iter().map(|(_, r)| r).collect();
+        std::borrow::Cow::Owned(sheet)
+    }
+
+    /// The revision a new cloud is for: the last that hasn't been issued.
+    pub fn open_issue(&self) -> Option<IssueId> {
+        let open = self.issues.iter().rev().find(|(_, i)| !i.issued);
+        open.map(|(id, _)| *id)
+    }
+
+    /// Whether `a` is a cloud of a revision that has been issued: it isn't changed until that
+    /// is unmarked.
+    pub fn cloud_locked(&self, a: &SheetAnnotation) -> Option<&Issue> {
+        let SheetAnnotation::Cloud(c) = a else {
+            return None;
+        };
+        self.issue(c.issue?).filter(|i| i.issued)
     }
 
     /// Whether any sheet has a revision of its own, not the list's.
@@ -284,6 +354,7 @@ mod tests {
             by: "XY".into(),
             to: "Client".into(),
             issued: true,
+            clouds: crate::CloudShow::TagOnly,
         };
         doc.set_issue(a, to.clone());
         history.push(doc.commit("Edit revision"));
@@ -364,6 +435,102 @@ mod tests {
                 "A 2026-12-23 First CP"
             ]
         );
+    }
+
+    fn cloud(issue: Option<IssueId>, port: Option<crate::PortId>) -> SheetAnnotation {
+        SheetAnnotation::Cloud(crate::RevisionCloud {
+            ring: [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)]
+                .map(DVec2::from)
+                .to_vec(),
+            port,
+            issue,
+            tag: Some(DVec2::new(5.0, 5.0)),
+            arc: 8.0,
+        })
+    }
+
+    #[test]
+    fn a_cloud_follows_its_view_and_goes_with_it() {
+        let mut doc = Document::new();
+        let crop = crate::Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::new(200.0, 100.0),
+        };
+        let view = doc.add_view(crate::View::new("Plan", crop, 1.0));
+        let mut s = Sheet::new("A-101");
+        s.viewports
+            .push(crate::Viewport::new(view, DVec2::new(200.0, 150.0)));
+        let on = doc.add_sheet(s);
+        let port = doc.tie_viewport(on, 0);
+        let id = doc.add_sheet_annotation(on, cloud(None, port)).unwrap();
+        let ring = |doc: &Document| {
+            let s = doc.sheet(on).unwrap();
+            let Some(SheetAnnotation::Cloud(c)) = s.annotations.get(&id) else {
+                panic!("a cloud");
+            };
+            doc.cloud_ring(s, c).unwrap()
+        };
+        assert_eq!(ring(&doc)[0], DVec2::new(100.0, 100.0));
+        let mut s = doc.sheet(on).unwrap().clone();
+        s.viewports[0].at.x += 30.0;
+        doc.set_sheet(on, s);
+        assert_eq!(ring(&doc)[0], DVec2::new(130.0, 100.0));
+        let mut v = doc.view(view).unwrap().clone();
+        v.scale = 2.0;
+        doc.set_view(view, v);
+        let r = ring(&doc);
+        assert_eq!(
+            (r[1] - r[0], r[2] - r[1]),
+            (DVec2::X * 50.0, DVec2::Y * 25.0)
+        );
+        let before = doc.clone();
+        let mut history = History::default();
+        doc.begin();
+        let mut s = doc.sheet(on).unwrap().clone();
+        s.viewports.clear();
+        doc.set_sheet(on, s);
+        history.push(doc.commit("Remove view"));
+        assert!(doc.sheet(on).unwrap().annotations.is_empty());
+        history.undo(&mut doc);
+        assert!(doc == before);
+    }
+
+    #[test]
+    fn removing_a_revision_leaves_its_clouds() {
+        let mut doc = Document::new();
+        let on = sheets(&mut doc, 1)[0];
+        let a = doc.add_issue(issue("A", "First"));
+        let id = doc.add_sheet_annotation(on, cloud(Some(a), None)).unwrap();
+        assert!(
+            doc.add_sheet_annotation(on, cloud(Some(IssueId(999)), None))
+                .is_err()
+        );
+        doc.remove_issue(a);
+        assert_eq!(doc.sheet_annotation(on, id), Some(&cloud(None, None)));
+    }
+
+    #[test]
+    fn a_cloud_lists_its_revision_once_and_in_order() {
+        let mut doc = Document::new();
+        let on = sheets(&mut doc, 1)[0];
+        let [a, b, c] = ["A", "B", "C"].map(|r| doc.add_issue(issue(r, "x")));
+        doc.put_issue_on(a, on, true);
+        doc.put_issue_on(c, on, true);
+        let shown = |doc: &Document| -> String {
+            let rows = doc.revision_rows(doc.sheet(on).unwrap());
+            rows.iter().map(|(_, r)| r.rev.as_str()).collect()
+        };
+        let clouds = [0, 1].map(|_| doc.add_sheet_annotation(on, cloud(Some(b), None)).unwrap());
+        assert_eq!(shown(&doc), "ABC");
+        assert_eq!(revs(&doc, on), "AC", "never kept");
+        let s = doc.sheet(on).unwrap();
+        assert_eq!(doc.with_shown_revisions(s).revision(), Some("C"));
+        let rows = doc.table_rows(crate::TableSource::Revisions, &["rev", "sheets"]);
+        assert_eq!(rows.len(), 3);
+        for id in clouds {
+            doc.remove_sheet_annotation(on, id);
+        }
+        assert_eq!(shown(&doc), "AC");
     }
 
     #[test]

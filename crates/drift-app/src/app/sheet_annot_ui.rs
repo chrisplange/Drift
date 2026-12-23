@@ -4,7 +4,7 @@
 use drift_core::{
     DVec2, LeaderEnd, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
 };
-use drift_edit::sheet_annotations::{OnSheet, SheetPort, ToSheet, moved};
+use drift_edit::sheet_annotations::{Now, OnSheet, SheetPort, ToSheet, moved};
 use eframe::egui::{self, PointerButton};
 
 use crate::annotations::{AnnotationColors, AnnotationState, DimOwn};
@@ -12,7 +12,7 @@ use crate::app::drafting_ui::{StyleRows, style_rows, tolerance_rows};
 use crate::app::note_ui::{LeaderRow, NoteTarget, leader_rows};
 use crate::app::sheet_editor::SheetPick;
 use crate::app::sheet_inspector::{leader_end_menu, sheet_note_rows};
-use crate::app::sheet_select::{AnnoMove, label_now};
+use crate::app::sheet_select::{AnnoMove, now_of};
 use crate::overlay::ScreenMap;
 use crate::sheet_notes::{self, SheetLayout};
 use crate::*;
@@ -32,8 +32,11 @@ pub(crate) struct AnnoDrag {
     pub was: SheetAnnotation,
     /// Where the drag began (screen).
     pub from: egui::Pos2,
-    /// A dimension's label offset when the drag began (paper mm), placed or not.
-    pub label: Option<DVec2>,
+    /// How it was on its sheet when the drag began: a dimension's label, the scale a cloud is
+    /// seen at.
+    pub now: Now,
+    /// It is a cloud held by its tag, which moves alone.
+    pub tag: bool,
     /// When it is one of several things picked, everything that moves: the annotations
     /// (itself among them) and the views. Both empty: it moves alone.
     pub annos: Vec<AnnoMove>,
@@ -55,7 +58,7 @@ impl DriftApp {
     fn snap_chain_move(&mut self, drag: &AnnoDrag, by: DVec2, rect: egui::Rect) -> DVec2 {
         self.drawing.view.sheet_dim_guide = None;
         let doc = &self.drawing.editor.doc;
-        let (Some(from), Some(sheet)) = (drag.label, doc.sheet(drag.sheet)) else {
+        let (Some(from), Some(sheet)) = (drag.now.label, doc.sheet(drag.sheet)) else {
             return by;
         };
         if !matches!(drag.was, SheetAnnotation::Dimension { .. }) {
@@ -110,7 +113,7 @@ impl DriftApp {
             // On the line, slid along it as far as the pointer went along it.
             let d = u * (pos - drag.from).dot(u);
             let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
-            let mut on = moved(&drag.was, by, drag.label);
+            let mut on = moved(&drag.was, by, drag.now);
             if let SheetAnnotation::Dimension { spot, .. } = &mut on {
                 *spot = None;
             }
@@ -216,6 +219,9 @@ impl DriftApp {
         let Some((sheet, id)) = self.picked_sheet_annotation() else {
             return false;
         };
+        if self.say_locked(sheet, &[id].into()) {
+            return true;
+        }
         self.drawing.editor.delete_sheet_annotation(sheet, id);
         self.drawing.view.sheet_annotation = None;
         self.drawing.view.sheet_pick = SheetPick::Paper;
@@ -520,11 +526,17 @@ impl DriftApp {
             && let Some(hit) = Self::sheet_annotation_at(layouts, from)
             && let Some(was) = self.drawing.editor.doc.sheet_annotation(id, hit).cloned()
         {
-            let label = label_now(
-                &self.drawing.editor.doc,
-                &was,
-                layouts.iter().find(|l| l.id == hit),
-            );
+            // (An issued revision's cloud isn't moved, nor anything dragged by it.)
+            if self.say_locked(id, &[hit].into()) {
+                self.pick_sheet_annotation(Some(hit));
+                return true;
+            }
+            let layout = layouts.iter().find(|l| l.id == hit);
+            let doc = &self.drawing.editor.doc;
+            let now = match doc.sheet(id) {
+                Some(sheet) => now_of(doc, sheet, &was, layout),
+                None => Now::default(),
+            };
             // One of several things picked takes them all along.
             let picked = self.picked_sheet_annotations();
             let (mut annos, mut views) = (Vec::new(), Vec::new());
@@ -561,6 +573,11 @@ impl DriftApp {
                     _ => None,
                 })
                 .filter(|_| annos.is_empty() && views.is_empty());
+            // By its tag, a cloud's tag moves alone.
+            let tag = annos.is_empty()
+                && views.is_empty()
+                && matches!(layout.map(|l| &l.shape), Some(crate::sheet_notes::SheetShape::Line(l))
+                    if crate::notes::in_polygon(&l.tag, from));
             let paper = self.paper_map(response.rect);
             let text = layouts
                 .iter()
@@ -590,7 +607,8 @@ impl DriftApp {
                 id: hit,
                 was,
                 from,
-                label,
+                now,
+                tag,
                 annos,
                 views,
                 alone,
@@ -612,7 +630,14 @@ impl DriftApp {
                         .doc
                         .set_sheet_annotation(drag.sheet, drag.id, to);
                 } else if drag.annos.is_empty() && drag.views.is_empty() {
-                    let mut to = moved(&drag.was, by, drag.label);
+                    let mut to = match &drag.was {
+                        SheetAnnotation::Cloud(c) if drag.tag => {
+                            let mut c = c.clone();
+                            c.tag = c.tag.map(|t| t + by);
+                            SheetAnnotation::Cloud(c)
+                        }
+                        was => moved(was, by, drag.now),
+                    };
                     // A dimension's label snaps level with another's (Ctrl: freely).
                     let free = ui.input(|i| i.modifiers.command);
                     self.drawing.view.sheet_dim_guide = None;
@@ -658,7 +683,7 @@ impl DriftApp {
                             drift_draft::sheet::drawing_area(sheet),
                             6.0 / zoom,
                         );
-                        to = moved(&drag.was, by + shift, drag.label);
+                        to = moved(&drag.was, by + shift, drag.now);
                         self.drawing.view.view_guides = guides;
                     }
                     // (Refused only if it isn't there any more: then it stays as it was.)
@@ -699,6 +724,8 @@ impl DriftApp {
                     SheetAnnotation::Region { .. } => "Move sheet fill",
                     SheetAnnotation::Symbol { .. } => "Move sheet symbol",
                     SheetAnnotation::Table(_) => "Move sheet table",
+                    SheetAnnotation::Cloud(_) if drag.tag => "Move revision tag",
+                    SheetAnnotation::Cloud(_) => "Move revision cloud",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -1236,6 +1263,7 @@ impl DriftApp {
             (SheetAnnotation::Region { .. }, _) => "Edit sheet fill",
             (SheetAnnotation::Symbol { .. }, _) => "Edit sheet symbol",
             (SheetAnnotation::Table(_), _) => "Edit table",
+            (SheetAnnotation::Cloud(_), _) => "Edit revision cloud",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1388,7 +1416,8 @@ impl DriftApp {
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => Vec::new(),
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1402,6 +1431,8 @@ impl DriftApp {
         let mut remove = None;
         // The viewport chosen for a scale bar to read.
         let mut bar_view = None;
+        // A cloud is to be for a revision made for it.
+        let mut new_revision = false;
         // What the Drafting style rows asked for.
         let style_change;
         crate::app::panels::title(ui, None, a.type_name(), &format!("On {label}"));
@@ -1675,6 +1706,14 @@ impl DriftApp {
                     open_settings: false,
                 };
             }
+            SheetAnnotation::Cloud(c) => {
+                let doc = &self.drawing.editor.doc;
+                new_revision = crate::app::cloud_ui::cloud_rows(ui, doc, &mut [c]);
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
             SheetAnnotation::Table(t) => {
                 let doc = &self.drawing.editor.doc;
                 crate::app::sheet_table_ui::table_rows(ui, doc, t, area, imperial);
@@ -1718,11 +1757,16 @@ impl DriftApp {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet fill");
             } else if matches!(a, SheetAnnotation::Symbol { .. }) {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet symbol");
+            } else if matches!(a, SheetAnnotation::Cloud(_)) {
+                self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit revision cloud");
             } else if matches!(a, SheetAnnotation::Table(_)) {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit table");
             } else {
                 self.update_sheet_annotation(sheet, id, a, typing);
             }
+        }
+        if new_revision && !delete {
+            self.new_cloud_revision(sheet, &[id]);
         }
         if let Some(index) = bar_view.filter(|_| !delete) {
             self.point_scale_bar(sheet, id, index);
@@ -1860,7 +1904,8 @@ pub(crate) fn tied_geometry(
         SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
         | SheetAnnotation::Symbol { .. }
-        | SheetAnnotation::Table(_) => Vec::new(),
+        | SheetAnnotation::Table(_)
+        | SheetAnnotation::Cloud(_) => Vec::new(),
     }
 }
 

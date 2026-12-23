@@ -122,7 +122,8 @@ impl DriftApp {
                             paper_section(ui, &mut sheet);
                             typing |= self.title_block_section(ui, &mut sheet);
                             let issues = self.drawing.editor.doc.issues();
-                            typing |= revisions_section(ui, &mut sheet, issues, &mut typed);
+                            let shown = self.drawing.editor.doc.revision_rows(&sheet);
+                            typing |= revisions_section(ui, &mut sheet, issues, shown, &mut typed);
                         });
                     });
             });
@@ -297,11 +298,13 @@ fn paper_section(ui: &mut egui::Ui, sheet: &mut Sheet) {
 
 /// The revision table, a row each, and a button for the next. Returns whether one of the
 /// sheet's own was typed in; `typed` is an entry of the drawing's list (`issues`) that was, by
-/// its row here.
+/// its row here. `shown`: the rows the sheet shows, with which of its own each is (none for one
+/// its clouds give it).
 fn revisions_section(
     ui: &mut egui::Ui,
     sheet: &mut Sheet,
     issues: &[(IssueId, Issue)],
+    shown: Vec<(Option<usize>, Revision)>,
     typed: &mut Option<(IssueId, Issue)>,
 ) -> bool {
     /// The widths of the columns either side of the description, which has the rest.
@@ -314,7 +317,7 @@ fn revisions_section(
     let mut remove = None;
     let gap = ui.spacing().item_spacing.x;
     let description = (ui.available_width() - REV - DATE - BY - REMOVE - 4.0 * gap).max(80.0);
-    if !sheet.revisions.is_empty() {
+    if !shown.is_empty() {
         ui.horizontal(|ui| {
             for (name, width) in [
                 ("Rev", REV),
@@ -333,7 +336,17 @@ fn revisions_section(
             }
         });
     }
-    for (k, r) in sheet.revisions.iter_mut().enumerate() {
+    let last = shown.last().map(|(_, r)| r.rev.clone());
+    let by_cloud: Vec<IssueId> = shown
+        .iter()
+        .filter(|(k, _)| k.is_none())
+        .filter_map(|(_, r)| r.issue)
+        .collect();
+    for (k, mut row) in shown {
+        let r = match k.and_then(|k| sheet.revisions.get_mut(k)) {
+            Some(own) => own,
+            None => &mut row,
+        };
         let entry = r.issue.and_then(|id| issues.iter().find(|(i, _)| *i == id));
         let issued = entry.is_some_and(|(_, i)| i.issued);
         ui.horizontal(|ui| {
@@ -348,21 +361,27 @@ fn revisions_section(
                     .add_enabled_ui(!issued, |ui| theme::field(ui, field))
                     .inner;
                 if entry.is_some() {
-                    field = field.on_hover_text("From the drawing's revisions");
+                    field = field.on_hover_text(if k.is_some() {
+                        "From the drawing's revisions"
+                    } else {
+                        "From a cloud on this sheet"
+                    });
                 }
                 let field = field.on_disabled_hover_text(crate::app::revisions_ui::ISSUED);
                 typing |= entry.is_none() && field.changed();
             }
             // (One of the drawing's goes off this sheet only, issued or not.)
-            if theme::delete_button(ui, "×", "Remove from this sheet").clicked() {
-                remove = Some(k);
+            if k.is_some() && theme::delete_button(ui, "×", "Remove from this sheet").clicked() {
+                remove = k;
             }
         });
         if let Some((id, was)) = entry.filter(|(_, i)| !i.reads_as(r)) {
             let to = Issue {
-                to: was.to.clone(),
-                issued: was.issued,
-                ..Issue::of(r)
+                rev: r.rev.clone(),
+                date: r.date.clone(),
+                description: r.description.clone(),
+                by: r.by.clone(),
+                ..was.clone()
             };
             *typed = Some((*id, to));
         }
@@ -373,7 +392,9 @@ fn revisions_section(
     let (mut add, mut from_list) = (false, None);
     ui.horizontal(|ui| {
         add = ui.button("Add revision").clicked();
-        let there = |id: IssueId| sheet.revisions.iter().any(|r| r.issue == Some(id));
+        let there = |id: IssueId| {
+            by_cloud.contains(&id) || sheet.revisions.iter().any(|r| r.issue == Some(id))
+        };
         let lacks: Vec<_> = issues.iter().filter(|(id, _)| !there(*id)).collect();
         if lacks.is_empty() {
             return;
@@ -394,8 +415,8 @@ fn revisions_section(
         sheet.revisions.push(row);
     }
     if add {
-        let rev = next_revision(sheet.revisions.last().map(|r| r.rev.as_str()));
-        let first = sheet.revisions.is_empty();
+        let rev = next_revision(last.as_deref());
+        let first = last.is_none();
         sheet.revisions.push(Revision {
             rev,
             date: today(),

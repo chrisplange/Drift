@@ -408,7 +408,8 @@ impl Document {
             TableSource::Sheets => self
                 .listed_sheets()
                 .map(|s| {
-                    let last = s.revisions.last();
+                    let shown = self.with_shown_revisions(s);
+                    let last = shown.revisions.last();
                     row(&|key| match key {
                         "number" => s.fields.number.clone(),
                         "name" => s.name.clone(),
@@ -478,7 +479,7 @@ impl Document {
         self.sheets().map(|(_, s)| s).filter(|s| s.listed)
     }
 
-    /// The revisions the listed sheets have, one of a kind (the same name, date and
+    /// The revisions the listed sheets show (a cloud's too), one of a kind (the same name, date and
     /// description), each with the numbers of the sheets that have it. Those of the drawing's
     /// list are in its order. If every date is one Drift writes, what only sheets have goes
     /// among them by date; else after them, in the order they are met.
@@ -492,10 +493,11 @@ impl Document {
         let mut seen = std::collections::HashMap::new();
         for s in self.listed_sheets() {
             let number = s.fields.number.as_str();
-            for r in s.revisions.iter().filter(|r| !r.is_blank()) {
+            let shown = self.with_shown_revisions(s);
+            for r in shown.revisions.iter().filter(|r| !r.is_blank()) {
                 let place = r.issue.and_then(|id| places.get(&id)).copied();
                 let at = *seen
-                    .entry((&r.rev, &r.date, &r.description))
+                    .entry((r.rev.clone(), r.date.clone(), r.description.clone()))
                     .or_insert(met.len());
                 match met.get_mut(at) {
                     Some((_, on, first)) => {

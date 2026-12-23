@@ -53,6 +53,8 @@ pub(crate) enum PaperTool {
     Symbol(SymbolPick),
     /// A table: one click, its top left corner.
     Table(TableSource),
+    /// A revision cloud: a rectangle dragged, or a polygon clicked corner by corner.
+    Cloud,
 }
 
 impl PaperTool {
@@ -88,6 +90,7 @@ impl PaperTool {
             PaperTool::Fill => "Fill",
             PaperTool::Symbol(pick) => pick.label(),
             PaperTool::Table(source) => source.label(),
+            PaperTool::Cloud => "Revision cloud",
         }
     }
 
@@ -99,12 +102,12 @@ impl PaperTool {
             PaperTool::Circle => "C",
             PaperTool::Arc => "A",
             PaperTool::Fill => "H",
-            PaperTool::Symbol(_) | PaperTool::Table(_) => "",
+            PaperTool::Symbol(_) | PaperTool::Table(_) | PaperTool::Cloud => "",
         }
     }
 
     /// The model tool for the same shape, whose icon it wears on the rail (none for a
-    /// symbol or a table).
+    /// symbol, a table or a cloud).
     pub(crate) fn icon(self) -> Option<ToolKind> {
         match self {
             PaperTool::Line => Some(ToolKind::Line),
@@ -112,7 +115,7 @@ impl PaperTool {
             PaperTool::Circle => Some(ToolKind::Circle),
             PaperTool::Arc => Some(ToolKind::Arc),
             PaperTool::Fill => Some(ToolKind::Fill),
-            PaperTool::Symbol(_) | PaperTool::Table(_) => None,
+            PaperTool::Symbol(_) | PaperTool::Table(_) | PaperTool::Cloud => None,
         }
     }
 
@@ -120,6 +123,7 @@ impl PaperTool {
     pub(crate) fn glyph(self) -> Glyph {
         match self {
             PaperTool::Table(_) => Glyph::Table,
+            PaperTool::Cloud => Glyph::Cloud,
             _ => Glyph::Symbol,
         }
     }
@@ -146,6 +150,10 @@ impl PaperTool {
             }
             PaperTool::Symbol(_) => "A symbol on this sheet's paper",
             PaperTool::Table(_) => "A table on this sheet's paper",
+            PaperTool::Cloud => {
+                "A cloud round what a revision changed: drag a box, or click its corners. \
+                 Inside a view it follows that view"
+            }
         }
     }
 
@@ -164,6 +172,7 @@ impl PaperTool {
                 SymbolPick::Block(_) => "Place block on sheet",
             },
             PaperTool::Table(_) => "Place table",
+            PaperTool::Cloud => "Draw revision cloud",
         }
     }
 }
@@ -190,14 +199,19 @@ pub(crate) struct PaperDraw {
 impl PaperDraw {
     /// Whether it is made corner by corner until it is finished.
     fn open_ended(&self) -> bool {
-        matches!(self.kind, PaperTool::Line | PaperTool::Fill)
+        matches!(self.kind, PaperTool::Line) || self.shuts_in()
+    }
+
+    /// Whether it is an area: a rectangle dragged, or corners clicked.
+    fn shuts_in(&self) -> bool {
+        matches!(self.kind, PaperTool::Fill | PaperTool::Cloud)
     }
 
     /// Whether Enter or a right-click would finish it as it is.
     fn can_finish(&self) -> bool {
         match self.kind {
             PaperTool::Line => self.points.len() >= 2,
-            PaperTool::Fill => self.boxed.is_none() && self.points.len() >= 3,
+            PaperTool::Fill | PaperTool::Cloud => self.boxed.is_none() && self.points.len() >= 3,
             PaperTool::Rectangle
             | PaperTool::Circle
             | PaperTool::Arc
@@ -236,10 +250,12 @@ impl PaperDraw {
             (PaperTool::Rectangle, [a]) if a.x != at.x && a.y != at.y => {
                 PaperShape::rectangle(*a, at)
             }
-            (PaperTool::Fill, [a]) if self.boxed.is_some() && a.x != at.x && a.y != at.y => {
+            (PaperTool::Fill | PaperTool::Cloud, [a])
+                if self.boxed.is_some() && a.x != at.x && a.y != at.y =>
+            {
                 PaperShape::rectangle(*a, at)
             }
-            (PaperTool::Fill, [_, _, ..]) => {
+            (PaperTool::Fill | PaperTool::Cloud, [_, _, ..]) => {
                 let mut points = self.points.clone();
                 if points.last() != Some(&at) && points.first() != Some(&at) {
                     points.push(at);
@@ -290,16 +306,25 @@ impl PaperDraw {
                 SymbolPick::Block(_) => "Block: click where it goes · Esc for Select",
             },
             (PaperTool::Table(source), _) => crate::sheet_tables::hint(source),
+            (PaperTool::Cloud, 0) => {
+                "Revision cloud: drag a box, or click its corners · Esc for Select"
+            }
+            (PaperTool::Cloud, n) if n >= 3 && self.boxed.is_none() => {
+                "Click the next corner, or the start to close · Enter or right-click finishes"
+            }
+            (PaperTool::Cloud, _) if self.boxed.is_none() => "Click the next corner · Esc cancels",
             (PaperTool::Fill, 0) if hatch => {
                 "Fill: drag a rectangle, or click corners · H: solid · Esc for Select"
             }
             (PaperTool::Fill, 0) => {
                 "Fill: drag a rectangle, or click corners · H: hatch · Esc for Select"
             }
-            (PaperTool::Fill, _) if self.boxed.is_some() => {
+            (PaperTool::Fill | PaperTool::Cloud, _) if self.boxed.is_some() => {
                 "Let go at the opposite corner · Shift: a square · Esc cancels"
             }
-            (PaperTool::Fill, _) => "Click the next corner, or the start to close · Esc cancels",
+            (PaperTool::Fill | PaperTool::Cloud, _) => {
+                "Click the next corner, or the start to close · Esc cancels"
+            }
             (PaperTool::Line, 0) => "Line: click where it starts · Esc for Select",
             (PaperTool::Line, 1) => "Click the next point · Shift: 45° steps · Esc cancels",
             (PaperTool::Line, _) => {
@@ -356,6 +381,7 @@ fn snap_points(
         match a {
             SheetAnnotation::Note { at, .. } => out.push(*at),
             SheetAnnotation::Dimension { .. } => {}
+            SheetAnnotation::Cloud(c) => out.extend(doc.cloud_ring(sheet, c).unwrap_or_default()),
             SheetAnnotation::Table(t) => {
                 let b = crate::sheet_tables::boxes(doc, t).outer;
                 let (lo, hi) = (b.min, b.max);
@@ -595,7 +621,7 @@ impl DriftApp {
         if draft.can_finish() {
             let shape = PaperShape::Polyline {
                 points: draft.points.clone(),
-                closed: draft.kind == PaperTool::Fill,
+                closed: draft.shuts_in(),
             };
             self.add_paper_line(&draft, shape);
         }
@@ -605,6 +631,10 @@ impl DriftApp {
     /// Put `shape` on the draft's sheet as one undoable step, pick it, and leave the tool in
     /// hand for the next. One the drawing refuses is said and not made.
     fn add_paper_line(&mut self, draft: &PaperDraw, shape: PaperShape) {
+        if draft.kind == PaperTool::Cloud {
+            self.add_cloud(draft, &shape);
+            return;
+        }
         let line = if draft.kind == PaperTool::Fill {
             SheetAnnotation::Region {
                 shape,
@@ -615,6 +645,25 @@ impl DriftApp {
             SheetAnnotation::line(shape, PaperPen::default())
         };
         self.add_paper_item(draft, |_| Some(line));
+    }
+
+    /// Put a revision cloud round `shape` on the draft's sheet.
+    fn add_cloud(&mut self, draft: &PaperDraw, shape: &PaperShape) {
+        let PaperShape::Polyline { points, .. } = shape else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        let Some(sheet) = doc.sheet(draft.sheet) else {
+            return;
+        };
+        let (mut cloud, view) = crate::sheet_clouds::new_cloud(doc, sheet, points.clone());
+        let on = draft.sheet;
+        self.add_paper_item(draft, move |doc| {
+            if let Some(i) = view {
+                cloud.port = Some(doc.tie_viewport(on, i)?);
+            }
+            Some(SheetAnnotation::Cloud(cloud))
+        });
     }
 
     /// The symbol a click at `at` puts down, and the index of the viewport a scale bar reads
@@ -742,7 +791,7 @@ impl DriftApp {
         let raw = map.to_world(pos);
         let reach = f64::from(SNAP_REACH) / map.camera.scale;
         // A fill dragged from the first is a rectangle, from where the button went down.
-        if draft.kind == PaperTool::Fill
+        if draft.shuts_in()
             && draft.points.is_empty()
             && response.drag_started_by(PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
@@ -764,12 +813,13 @@ impl DriftApp {
         // Shift holds a line to 45° steps and a rectangle square; else the point snaps to
         // what is on the paper (Alt: exactly where the pointer is).
         let held = match (draft.kind, &draft.points[..]) {
-            (PaperTool::Fill, [corner]) if shift && draft.boxed.is_some() => {
+            (PaperTool::Fill | PaperTool::Cloud, [corner]) if shift && draft.boxed.is_some() => {
                 Some(square_from(*corner, raw))
             }
-            (PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_), [.., last]) if shift => {
-                Some(on_step(*last, raw))
-            }
+            (
+                PaperTool::Line | PaperTool::Fill | PaperTool::Cloud | PaperTool::Symbol(_),
+                [.., last],
+            ) if shift => Some(on_step(*last, raw)),
             (PaperTool::Rectangle, [corner]) if shift => Some(square_from(*corner, raw)),
             _ => None,
         };
@@ -801,7 +851,7 @@ impl DriftApp {
             self.drawing.view.paper_draw = Some(draft);
             return true;
         }
-        if draft.kind == PaperTool::Fill && response.drag_stopped_by(PointerButton::Primary) {
+        if draft.shuts_in() && response.drag_stopped_by(PointerButton::Primary) {
             if let Some(press) = draft.boxed {
                 // A slow click, let go where it went down: its first corner.
                 if press.distance(pos) <= CLICK_REACH {
@@ -848,9 +898,11 @@ impl DriftApp {
         // on a view: see `paper_double_click`.)
         draft.fresh = draft.points.is_empty();
         let needs = match draft.kind {
-            PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_) | PaperTool::Table(_) => {
-                usize::MAX
-            }
+            PaperTool::Line
+            | PaperTool::Fill
+            | PaperTool::Cloud
+            | PaperTool::Symbol(_)
+            | PaperTool::Table(_) => usize::MAX,
             PaperTool::Rectangle | PaperTool::Circle => 1,
             PaperTool::Arc => 2,
         };
@@ -974,7 +1026,14 @@ impl DriftApp {
     fn paper_grips(&self, map: &ScreenMap) -> Vec<egui::Pos2> {
         let doc = &self.drawing.editor.doc;
         self.picked_paper_item()
+            .filter(|(_, _, a)| doc.cloud_locked(a).is_none())
             .and_then(|(sheet, _, a)| {
+                if let SheetAnnotation::Cloud(c) = a {
+                    let sheet = doc.sheet(sheet)?;
+                    // (Its corners show with its scallops only.)
+                    let drawn = crate::sheet_clouds::drawn(doc, sheet, c)?;
+                    return doc.cloud_ring(sheet, c).filter(|_| !drawn.arcs.is_empty());
+                }
                 Some(match a.paper_shape() {
                     Some(shape) => shape.grips(),
                     None => crate::sheet_symbols::grips(doc, doc.sheet(sheet)?, a),
@@ -1030,15 +1089,21 @@ impl DriftApp {
                 // (Shift holds a symbol's angle to 45° steps.)
                 let steps = ui.input(|i| i.modifiers.shift);
                 let doc = &self.drawing.editor.doc;
-                let to = match drag.was.paper_shape() {
-                    Some(shape) => shape.with_grip(drag.grip, at).map(|shape| {
-                        let mut to = drag.was.clone();
-                        to.set_paper_shape(shape);
-                        to
-                    }),
-                    None => doc.sheet(drag.sheet).and_then(|s| {
-                        crate::sheet_symbols::with_grip(doc, s, &drag.was, drag.grip, at, steps)
-                    }),
+                let to = if let SheetAnnotation::Cloud(c) = &drag.was {
+                    doc.sheet(drag.sheet)
+                        .and_then(|s| crate::sheet_clouds::with_corner(doc, s, c, drag.grip, at))
+                        .map(SheetAnnotation::Cloud)
+                } else {
+                    match drag.was.paper_shape() {
+                        Some(shape) => shape.with_grip(drag.grip, at).map(|shape| {
+                            let mut to = drag.was.clone();
+                            to.set_paper_shape(shape);
+                            to
+                        }),
+                        None => doc.sheet(drag.sheet).and_then(|s| {
+                            crate::sheet_symbols::with_grip(doc, s, &drag.was, drag.grip, at, steps)
+                        }),
+                    }
                 };
                 if let Some(to) = to {
                     let _ = self
@@ -1058,6 +1123,7 @@ impl DriftApp {
                     self.drawing.editor.commit(match drag.was {
                         SheetAnnotation::Region { .. } => "Edit sheet fill",
                         SheetAnnotation::Symbol { .. } => "Edit sheet symbol",
+                        SheetAnnotation::Cloud(_) => "Edit revision cloud",
                         _ => "Edit sheet line",
                     });
                 }

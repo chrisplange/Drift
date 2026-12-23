@@ -6,13 +6,13 @@ use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
 };
+use drift_core::{CloudShow, PaperTable, RevisionCloud, TableColumn, TableSource};
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
 use drift_core::{LayerId, NoteFrame, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
-use drift_core::{PaperTable, TableColumn, TableSource};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -117,6 +117,9 @@ pub(crate) struct IssueRecord {
     to: String,
     #[serde(default, skip_serializing_if = "is_false")]
     issued: bool,
+    /// How much of its clouds is drawn; left out while they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clouds: Option<String>,
 }
 
 pub(crate) fn issue_record((id, i): &(IssueId, Issue)) -> IssueRecord {
@@ -128,11 +131,19 @@ pub(crate) fn issue_record((id, i): &(IssueId, Issue)) -> IssueRecord {
         by: i.by.clone(),
         to: i.to.clone(),
         issued: i.issued,
+        clouds: (i.clouds != CloudShow::All).then(|| i.clouds.key().to_owned()),
     }
 }
 
 pub(crate) fn parse_issue(r: IssueRecord) -> Result<(IssueId, Issue), LoadError> {
     let id = parse_prefixed(&r.id, 'j').map(IssueId)?;
+    let clouds = match &r.clouds {
+        None => CloudShow::All,
+        Some(k) => CloudShow::parse(k).ok_or(LoadError::InvalidField {
+            id: r.id,
+            field: "clouds",
+        })?,
+    };
     let issue = Issue {
         rev: r.rev,
         date: r.date,
@@ -140,6 +151,7 @@ pub(crate) fn parse_issue(r: IssueRecord) -> Result<(IssueId, Issue), LoadError>
         by: r.by,
         to: r.to,
         issued: r.issued,
+        clouds,
     };
     Ok((id, issue))
 }
@@ -471,6 +483,20 @@ enum SheetAnnotationRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
     },
+    /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
+    /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
+    /// its first corner as that lies on the paper), and how long its scallops are (paper mm).
+    Cloud {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<String>,
+        points: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<[f64; 2]>,
+        arc: f64,
+    },
 }
 
 /// A table's column (v53): its source's name for it (none in a typed table), its own heading,
@@ -752,6 +778,14 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             header: t.header,
             title: t.title.clone(),
             height: t.text_height,
+        },
+        SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
+            id: id.to_string(),
+            port: c.port.map(|p| p.to_string()),
+            points: c.ring.iter().map(|p| p.to_array()).collect(),
+            issue: c.issue.map(|i| i.to_string()),
+            tag: c.tag.map(|t| t.to_array()),
+            arc: c.arc,
         },
     }
 }
@@ -1073,6 +1107,28 @@ fn parse_sheet_annotation(
                 return Err(bad(field));
             }
             (id, SheetAnnotation::Table(t))
+        }
+        SheetAnnotationRecord::Cloud {
+            id,
+            port,
+            points,
+            issue,
+            tag,
+            arc,
+        } => {
+            let port = port.map(|p| parse_prefixed(&p, 'r').map(PortId));
+            let issue = issue.map(|i| parse_prefixed(&i, 'j').map(IssueId));
+            let c = RevisionCloud {
+                ring: points.into_iter().map(DVec2::from_array).collect(),
+                port: port.transpose()?,
+                issue: issue.transpose()?,
+                tag: tag.map(DVec2::from_array),
+                arc,
+            };
+            if let Some(field) = c.fault() {
+                return Err(LoadError::InvalidField { id, field });
+            }
+            (id, SheetAnnotation::Cloud(c))
         }
     };
     if !a.is_valid() {

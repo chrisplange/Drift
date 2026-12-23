@@ -193,6 +193,8 @@ pub(crate) enum Command {
     StopTracing,
     /// Put a symbol on the sheet shown.
     SheetSymbol(crate::sheet_symbols::SymbolPick),
+    /// Draw a revision cloud on the sheet shown.
+    SheetCloud,
     /// Put a table of this on the sheet's paper.
     SheetTable(drift_core::TableSource),
     About,
@@ -2655,6 +2657,17 @@ fn table() -> Vec<Spec> {
         .menu("Remove point from chain")
         .when(When::SheetChain)
         .words("row string witness extension line join merge"),
+        Spec::new(
+            "sheet.revision_cloud",
+            C::Annotate,
+            K::SheetCloud,
+            "Revision cloud",
+            "A cloud round what a revision changed on this sheet, tagged with the drawing's open \
+             revision: drag a box, or click its corners",
+        )
+        .when(When::Sheet)
+        .aliases(&["REVCLOUD"])
+        .words("bubble change issue delta tag"),
         Spec::new(
             "annotate.chain_eq",
             C::Annotate,

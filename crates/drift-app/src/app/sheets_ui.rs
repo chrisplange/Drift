@@ -985,7 +985,7 @@ impl DriftApp {
     }
 
     /// A new sheet titled after the file.
-    fn fresh_sheet(&self, name: &str) -> Sheet {
+    pub(crate) fn fresh_sheet(&self, name: &str) -> Sheet {
         let mut sheet = Sheet::new(name);
         let last = self
             .drawing
@@ -1029,7 +1029,7 @@ impl DriftApp {
     }
 
     /// Add a new, empty sheet after the others, in the open undo step.
-    fn push_sheet(&mut self) -> SheetId {
+    pub(crate) fn push_sheet(&mut self) -> SheetId {
         let n = self.drawing.editor.doc.sheets().count() + 1;
         let mut sheet = self.fresh_sheet(&format!("Sheet {n}"));
         // The first sheet names the project after the file: every sheet's title.

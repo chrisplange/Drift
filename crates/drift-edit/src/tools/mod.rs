@@ -717,22 +717,19 @@ pub trait Tool {
         None
     }
 
-    /// The directions X and Y go in: the global ones, or along a line rested on during a move and
-    /// square to it.
+    /// The directions X and Y go in: the global ones, the coordinate base's, or during a move
+    /// locked to a line rested on, along it and square to it.
     fn axis_dirs(&self) -> [DVec2; 2] {
         local_axes::GLOBAL
     }
 
-    /// The directions X and Y follow in the moves to come, when no line is rested on (the
-    /// coordinate base's); none: the global ones.
+    /// The directions X and Y follow in the moves to come (the coordinate base's); none: the
+    /// global ones.
     fn set_base_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
 
-    /// Whether a line rested on during a move sets the move's X and Y (Preferences → Editing →
-    /// Moves follow a line passed over). Off: X and Y stay the coordinate base's, or global.
-    fn set_follow_lines(&mut self, _on: bool) {}
-
-    /// Where the axes of a line rested on are drawn, while X and Y follow it, locked or not: at
-    /// the base point, where it has been moved to. (The coordinate base's stay on it.)
+    /// Where the axes of a line rested on are drawn, while the move is locked to it (X or Y
+    /// pressed again): at the base point, where it has been moved to. (The coordinate base's
+    /// stay on it.)
     fn local_axes(&self) -> Option<DVec2> {
         None
     }

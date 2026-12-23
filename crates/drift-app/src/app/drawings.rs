@@ -152,6 +152,10 @@ impl DriftApp {
                 self.front -= 1;
             }
         }
+        // Nothing is kept of a drawing that was closed. (The new drawing that takes the last
+        // one's place has taken on its session already.)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session_files.forget(id);
     }
 
     /// Bring the next drawing (or the one before) to the front, wrapping at the ends.

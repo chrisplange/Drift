@@ -203,6 +203,9 @@ impl DriftApp {
         let drawing = self.make_drawing(doc, name, path, meta, clean);
         let was = std::mem::replace(&mut self.drawing, drawing);
         self.enter_drawing(&was);
+        // (Its place among the tabs, and so its autosaved session, is the new drawing's.)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session_files.hand_on(was.id, self.drawing.id);
         self.drawing.view.fit_target = Some(self.fit_bounds());
     }
 
@@ -467,39 +470,68 @@ impl DriftApp {
                 .take(MAX_RECENT)
                 .collect();
         }
-        // This window's session file: one left behind is taken over.
+        // This window's session files: what a window that has gone left behind is taken
+        // over, every drawing that was open in it.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sessions) = self.session_files.dir.clone() {
             let opening = self.session_files.opening.clone();
-            match app::session::Slot::claim(&sessions, opening.is_none(), opening.as_deref()) {
+            match app::session::Window::claim(&sessions, opening.is_none(), opening.as_deref()) {
                 Ok(claimed) => {
-                    self.session_files.slot = Some(claimed.slot);
-                    if !self.session_files.restoring {
-                        self.session_files.left_behind = claimed.others;
+                    self.session_files.window = Some(claimed.window);
+                    self.session_files.left_behind = claimed.others;
+                    // The file the window was opened for, as it was left unsaved: it isn't
+                    // opened again over it.
+                    if claimed.same_file {
+                        self.session_files.took_over = opening;
                     }
-                    if let Some(kept) = claimed.restored {
-                        // The file the window was opened for, as it was left unsaved: it isn't
-                        // opened again over it.
-                        if claimed.same_file {
-                            self.session_files.took_over = opening;
-                        }
+                    let found = !claimed.restored.is_empty();
+                    let mut restored: Vec<String> = Vec::new();
+                    for (slot, kept) in claimed.restored {
                         let name = kept.name.clone();
                         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
-                        self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir);
-                        // Said, so a drawing taken over doesn't appear unexplained (unless
-                        // a note about the last run already says so).
+                        // (The first takes the place of the blank drawing Drift starts
+                        // with; the rest get tabs of their own.)
+                        let beside = !restored.is_empty();
+                        let opened = self.restore_text(
+                            &kept.text,
+                            Some(kept.name),
+                            path,
+                            kept.dirty,
+                            dir.clone(),
+                            beside,
+                        );
+                        match opened {
+                            Ok(()) => {
+                                self.session_files.attach(self.drawing.id, slot);
+                                restored.push(name);
+                            }
+                            // Not kept as a file elsewhere: nothing is written over it.
+                            Err(true) => self.session_files.hold(slot),
+                            Err(false) => slot.close(),
+                        }
+                    }
+                    if !restored.is_empty() {
+                        self.show_drawing(claimed.front.min(restored.len() - 1));
+                        // Said, so drawings taken over don't appear unexplained (unless a
+                        // note about the last run already says so).
                         if self.unrestored.is_none()
                             && !self.drawing.editor.out.has_message()
                             && self.status_next.is_none()
                         {
-                            self.status_next =
-                                Some(format!("Restored {name} from your last session"));
+                            self.status_next = Some(match restored.as_slice() {
+                                [name] => format!("Restored {name} from your last session"),
+                                all => format!(
+                                    "Restored {} drawings from your last session",
+                                    all.len()
+                                ),
+                            });
                         }
-                        return;
                     }
+                    // The list of what is open is there from the start.
+                    self.list_sessions();
                     // Sessions there, none left behind: a new drawing. (None at all: the last
                     // session may be in eframe's storage, from a Drift before session files.)
-                    if !claimed.first {
+                    if found || !claimed.first {
                         return;
                     }
                 }
@@ -510,24 +542,26 @@ impl DriftApp {
             return;
         };
         let dirty = storage.get_string(KEY_DIRTY).as_deref() == Some("1");
-        self.restore_text(
-            &text,
-            storage.get_string(KEY_NAME),
-            storage.get_string(KEY_PATH),
-            dirty,
-            dir,
-        );
+        let name = storage.get_string(KEY_NAME);
+        let path = storage.get_string(KEY_PATH);
+        if let Err(hold) = self.restore_text(&text, name, path, dirty, dir, false) {
+            self.hold_session = hold;
+        }
     }
 
-    /// Restore a kept session's drawing `text`, named `name`, from `path`.
-    fn restore_text(
+    /// Restore a kept session's drawing `text`, named `name`, from `path`: in the place of
+    /// the drawing in front, or `beside` the open drawings in a tab of its own. One that
+    /// can't be opened is kept as a file in `dir` and said: the error is whether the stored
+    /// session must be left alone (it wasn't kept as a file).
+    pub(crate) fn restore_text(
         &mut self,
         text: &str,
         name: Option<String>,
         path: Option<String>,
         dirty: bool,
         dir: Option<std::path::PathBuf>,
-    ) {
+        beside: bool,
+    ) -> Result<(), bool> {
         match read_drawing(text) {
             Ok((doc, meta, _)) => {
                 let name = name.unwrap_or_else(|| UNTITLED.into());
@@ -542,11 +576,16 @@ impl DriftApp {
                     let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
                     format!("{stem}.drift")
                 };
-                self.replace_document(doc, name, path, meta, !dirty);
+                if beside {
+                    self.open_drawing(doc, name, path, meta, !dirty);
+                } else {
+                    self.replace_document(doc, name, path, meta, !dirty);
+                }
                 // A blank drawing kept from last time starts as new ones do now.
                 self.kept_blank_restored();
+                Ok(())
             }
-            Err(e) => self.hold_session = self.keep_unrestored(text, &e, dir),
+            Err(e) => Err(self.keep_unrestored(text, &e, dir)),
         }
     }
 
@@ -742,15 +781,9 @@ impl DriftApp {
                     *go = true;
                 }
             }
-            Pending::Quit => {
-                self.discard_session = self.drawing.discard_at.is_some();
-                self.quit_confirmed = true;
-            }
+            Pending::Quit => self.quit_confirmed = true,
             #[cfg(not(target_arch = "wasm32"))]
-            Pending::Update => {
-                self.discard_session = self.drawing.discard_at.is_some();
-                self.install_update_and_quit();
-            }
+            Pending::Update => self.install_update_and_quit(),
             Pending::Example => {
                 self.open_drawing(
                     demo::mounting_plate(),

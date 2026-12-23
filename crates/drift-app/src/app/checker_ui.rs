@@ -179,7 +179,7 @@ impl DriftApp {
                     .on_hover_text(
                         "Join each gap, pull each short end onto its curve and remove \
                              curves of no length, as one undo step. Any that would break a \
-                             relation or dimension are left",
+                             relation or dimension are left, and so is anything at an offset's own end",
                     )
                     .clicked()
                 {
@@ -202,17 +202,10 @@ impl DriftApp {
             }
         }
         if fix_all {
-            let (fixed, left) = self.drawing.editor.fix_issues(&issues);
-            let count = |n: usize| format!("{n} issue{}", if n == 1 { "" } else { "s" });
-            let text = if left == 0 {
-                format!("Fixed {}", count(fixed))
-            } else {
-                format!(
-                    "Fixed {}; {left} left (they conflict with the relations or dimensions \
-                     there)",
-                    count(fixed)
-                )
-            };
+            let ed = &mut self.drawing.editor;
+            let at_offsets = issues.iter().filter(|i| ed.at_offsets_end(i)).count();
+            let (fixed, left) = ed.fix_issues(&issues);
+            let text = fixed_all_text(fixed, left, at_offsets);
             self.set_status(text, left > 0 && fixed == 0, now);
         }
         if close || !open {
@@ -267,6 +260,26 @@ impl DriftApp {
     }
 }
 
+/// What Fix all says it did. Of the `left` ones, `at_offsets` are at an offset's end.
+fn fixed_all_text(fixed: usize, left: usize, at_offsets: usize) -> String {
+    let done = format!("Fixed {fixed} issue{}", if fixed == 1 { "" } else { "s" });
+    let offsets = "at an offset's end, which follows the curve it came from";
+    let conflict = "conflict with the relations or dimensions there";
+    match left.saturating_sub(at_offsets) {
+        _ if left == 0 => done,
+        0 => format!("{done}; {left} left ({offsets})"),
+        _ if at_offsets == 0 => format!("{done}; {left} left (they {conflict})"),
+        others => format!(
+            "{done}; {left} left ({at_offsets} {offsets}; {others} {conflict_s})",
+            conflict_s = if others == 1 {
+                "conflicts with the relations or dimensions there"
+            } else {
+                conflict
+            }
+        ),
+    }
+}
+
 /// Where an issue is: the middle of a gap, a short end, a curve of no length.
 fn issue_at(doc: &drift_core::Document, issue: &Issue) -> Option<DVec2> {
     match *issue {
@@ -275,5 +288,22 @@ fn issue_at(doc: &drift_core::Document, issue: &Issue) -> Option<DVec2> {
         }
         Issue::Short { point, .. } => doc.point(point).ok(),
         Issue::ZeroLength { curve } => doc.shape(curve).map(|s| s.bounds().center()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixed_all_text;
+
+    #[test]
+    fn fix_all_gives_the_reason_for_what_it_left() {
+        assert_eq!(fixed_all_text(2, 0, 0), "Fixed 2 issues");
+        let conflict = fixed_all_text(1, 1, 0);
+        assert!(conflict.contains("conflict") && !conflict.contains("offset"));
+        let offset = fixed_all_text(0, 2, 2);
+        assert!(offset.contains("offset") && !offset.contains("conflict"));
+        let both = fixed_all_text(1, 3, 2);
+        assert!(both.contains("3 left (2 at an offset's end"), "{both}");
+        assert!(both.contains("1 conflicts"), "{both}");
     }
 }

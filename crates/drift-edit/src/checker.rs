@@ -177,10 +177,17 @@ impl Editor {
                 }
             }
         }
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // (Those at an offset's end last: Fix leaves them, so they mustn't take an end that
+        // another gap could close on.)
+        let at_offset = |i: usize| self.offset_of(open[i].0).is_some();
+        let mut pairs: Vec<_> = pairs
+            .into_iter()
+            .map(|(d, i, j)| (at_offset(i) || at_offset(j), d, i, j))
+            .collect();
+        pairs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut used = vec![false; open.len()];
         let mut gaps = Vec::new();
-        for (d, i, j) in pairs {
+        for (_, d, i, j) in pairs {
             if used[i] || used[j] {
                 continue;
             }
@@ -247,16 +254,35 @@ impl Editor {
     pub fn fix_issue(&mut self, issue: &Issue) -> bool {
         let fixed = self.try_fix(issue, false, &mut Vec::new());
         if !fixed {
+            let why = if self.at_offsets_end(issue) {
+                "an end there belongs to an offset, which follows the curve it came from"
+            } else {
+                "it conflicts with the relations or dimensions there"
+            };
             self.out.notice = Some(format!(
-                "Couldn't fix the {}: it conflicts with the relations or dimensions there",
+                "Couldn't fix the {}: {why}",
                 issue.label().to_lowercase()
             ));
         }
         fixed
     }
 
+    /// Whether an issue is at an offset's own end: a gap there, or that end short of a curve.
+    /// Fix leaves these: an offset makes its ends where its source puts them, so one joined
+    /// would open again, or move the other curve off what holds it.
+    pub fn at_offsets_end(&self, issue: &Issue) -> bool {
+        match *issue {
+            Issue::Gap { keep, join, .. } => {
+                self.offset_of(keep).is_some() || self.offset_of(join).is_some()
+            }
+            Issue::Short { point, .. } => self.offset_of(point).is_some(),
+            Issue::ZeroLength { .. } => false,
+        }
+    }
+
     /// Fix every issue it can, as one undo step. Returns how many were fixed and how many
-    /// were left (those that would break a relation or dimension, or were already gone).
+    /// were left (those that would break a relation or dimension, those at an offset's end,
+    /// or those already gone).
     pub fn fix_issues(&mut self, issues: &[Issue]) -> (usize, usize) {
         let mut fixed = 0;
         let mut on_walls = Vec::new();
@@ -277,6 +303,9 @@ impl Editor {
         merge: bool,
         on_walls: &mut Vec<(EntityId, DVec2)>,
     ) -> bool {
+        if self.at_offsets_end(issue) {
+            return false;
+        }
         self.doc.begin();
         // The end a gap closes on, and the one moved onto a wall.
         let mut kept = None;
@@ -364,6 +393,8 @@ impl Editor {
             return false;
         }
         self.cut_ties();
+        self.follow_offsets();
+        // (After the offsets: a reference may measure one.)
         self.refresh_driven();
         self.follow_fills();
         let tx = self.doc.commit("Fix sketch");
@@ -483,6 +514,155 @@ mod tests {
             }
             assert_eq!(read(&ed), before, "all: {all}");
         }
+    }
+
+    /// An offset follows a source that a fix moves, and a reference dimension on it reads where
+    /// it is then; undo and redo take both along.
+    #[test]
+    fn an_offset_follows_a_fix() {
+        for all in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] = [v(0.0, 0.0), v(100.0, 0.0), v(100.4, 0.6), v(100.0, 80.0)]
+                .map(|at| ed.doc.add_point(at));
+            ed.doc.add_line(a, b).unwrap();
+            let source = ed.doc.add_line(c, d).unwrap();
+            ed.commit("Setup");
+            let x = ed.offset(source, 5.0, v(120.0, 40.0)).unwrap();
+            let piece = ed.offset_curves(x)[0];
+            let [low, _] = ends(&ed.doc.get(piece).unwrap().kind).unwrap();
+            let across = |b| Constraint::Distance { a, b, value: 0.0 };
+            let id = ed.add_driven_dimension(across(low), None).unwrap();
+            // (Held by more, so the corner is `b` and the source's end moves.)
+            ed.add_driven_dimension(across(b), None).unwrap();
+            let read = |ed: &Editor| {
+                let value = ed.doc.constraint(id).unwrap().value().unwrap();
+                (ed.doc.point(low).unwrap(), value)
+            };
+            let before = read(&ed);
+            let issues = ed.check_sketch(1.0);
+            assert!(
+                matches!(issues[..], [Issue::Gap { keep, .. }] if keep == b),
+                "{issues:?}"
+            );
+            if all {
+                assert_eq!(ed.fix_issues(&issues), (1, 0));
+            } else {
+                assert!(ed.fix_issue(&issues[0]));
+            }
+            let after = read(&ed);
+            assert!(after.0.distance(v(105.0, 0.0)) < 1e-6, "{after:?}");
+            assert!((after.1 - 105.0).abs() < 1e-6, "{after:?}");
+            assert!(ed.undo());
+            assert_eq!(read(&ed), before);
+            assert!(ed.redo());
+            assert_eq!(read(&ed), after);
+        }
+    }
+
+    /// Fix and Fix all leave the gaps at an offset's end: nothing moves, there is no undo
+    /// step, and the reason given is the offset.
+    fn leaves_gaps_at_offsets(ed: &mut Editor, tolerance: f64, gaps: usize) {
+        let issues = ed.check_sketch(tolerance);
+        assert_eq!(issues.len(), gaps, "{issues:?}");
+        let state = |ed: &Editor| (ed.doc.revision(), ed.history.recorded());
+        let before = state(ed);
+        for issue in &issues {
+            assert!(ed.at_offsets_end(issue), "{issue:?}");
+            assert!(!ed.fix_issue(issue));
+            let why = ed.out.notice.take().unwrap();
+            assert!(why.contains("offset") && !why.contains("conflict"), "{why}");
+        }
+        assert_eq!(ed.fix_issues(&issues), (0, gaps));
+        assert_eq!(state(ed), before, "nothing changed");
+        assert_eq!(ed.check_sketch(tolerance), issues);
+    }
+
+    /// The line (0,0) to (100,0) offset by 5, so the offset ends at (100, 5), and a line from
+    /// (100.4, 5.2), drawn before it or after. The line's ends.
+    fn a_line_near_an_offsets_end(ed: &mut Editor, line_first: bool) -> [EntityId; 2] {
+        let line = |ed: &mut Editor, a, b| {
+            ed.doc.begin();
+            let [a, b] = [a, b].map(|at| ed.doc.add_point(at));
+            let id = ed.doc.add_line(a, b).unwrap();
+            ed.commit("Line");
+            (id, [a, b])
+        };
+        let near = |ed: &mut Editor| line(ed, v(100.4, 5.2), v(150.0, 5.2)).1;
+        let first = line_first.then(|| near(ed));
+        let (source, _) = line(ed, v(0.0, 0.0), v(100.0, 0.0));
+        ed.offset(source, 5.0, v(50.0, 20.0)).unwrap();
+        first.unwrap_or_else(|| near(ed))
+    }
+
+    #[test]
+    fn fix_leaves_gaps_at_an_offsets_end() {
+        for line_first in [true, false] {
+            // Free, held by a reference, fixed in place, and dimensioned.
+            for held in 0..4 {
+                let mut ed = Editor::default();
+                let [a, b] = a_line_near_an_offsets_end(&mut ed, line_first);
+                let across = Constraint::Distance { a, b, value: 49.6 };
+                let at = ed.doc.point(a).unwrap();
+                match held {
+                    0 => {}
+                    1 => drop(ed.add_driven_dimension(across, None).unwrap()),
+                    2 => {
+                        let fix = Constraint::Fix { point: a, at };
+                        ed.add_constraints("Fix", &[fix]).unwrap();
+                    }
+                    _ => drop(ed.add_dimension(across, None).unwrap()),
+                }
+                leaves_gaps_at_offsets(&mut ed, 1.0, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn fix_leaves_gaps_between_offsets_and_from_a_line_to_its_own() {
+        // Between two offsets' ends (and their sources', far enough off to be no gap).
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let points = [v(0.0, 0.0), v(100.0, 0.0), v(105.3, 5.0), v(105.3, 80.0)]
+            .map(|at| ed.doc.add_point(at));
+        let one = ed.doc.add_line(points[0], points[1]).unwrap();
+        let two = ed.doc.add_line(points[2], points[3]).unwrap();
+        ed.commit("Setup");
+        ed.offset(one, 5.0, v(50.0, 20.0)).unwrap();
+        ed.offset(two, 5.0, v(50.0, 40.0)).unwrap();
+        leaves_gaps_at_offsets(&mut ed, 1.0, 1);
+
+        // A line within the tolerance of its own offset.
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let [a, b] = [v(0.0, 0.0), v(100.0, 0.0)].map(|at| ed.doc.add_point(at));
+        let source = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Setup");
+        ed.offset(source, 0.4, v(50.0, 20.0)).unwrap();
+        leaves_gaps_at_offsets(&mut ed, DEFAULT_TOLERANCE, 2);
+    }
+
+    /// An ordinary gap still closes where an offset's end is nearer, and Fix all counts only
+    /// it.
+    #[test]
+    fn an_ordinary_gap_closes_beside_an_offsets_end() {
+        let mut ed = Editor::default();
+        let [a, _] = a_line_near_an_offsets_end(&mut ed, true);
+        ed.doc.begin();
+        let [c, d] = [v(100.4, 5.9), v(100.4, 60.0)].map(|at| ed.doc.add_point(at));
+        ed.doc.add_line(c, d).unwrap();
+        ed.commit("Other");
+        let issues = ed.check_sketch(1.0);
+        assert!(
+            matches!(issues[0], Issue::Gap { keep, join, .. } if (keep, join) == (a, c)),
+            "{issues:?}"
+        );
+        // (The offset's end is then short of the line: left, not said to be fixed.)
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(ed.at_offsets_end(&issues[1]));
+        assert_eq!(ed.fix_issues(&issues), (1, 1));
+        assert!(!ed.doc.contains(c));
+        assert_eq!(ed.doc.point(a).unwrap(), v(100.4, 5.2));
     }
 
     #[test]

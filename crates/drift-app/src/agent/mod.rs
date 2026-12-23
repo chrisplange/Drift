@@ -23,6 +23,7 @@ mod files;
 mod geometry;
 mod inspect;
 mod layout;
+mod lettering;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;
@@ -30,6 +31,7 @@ pub(crate) mod raster;
 mod render;
 mod schema;
 mod script;
+pub(crate) mod sketch;
 mod walls;
 
 use std::path::PathBuf;

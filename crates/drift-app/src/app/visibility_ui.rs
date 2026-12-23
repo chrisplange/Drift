@@ -48,6 +48,15 @@ impl DriftApp {
 
     /// Shift+click: add a dimension or annotation to what is picked, or take it out.
     pub(crate) fn toggle_annotation_pick(&mut self, r: AnnotationRef) {
+        self.toggle_annotation_alone(r);
+        // (A grid line and its bubble are picked together.)
+        if let AnnotationRef::Annotation(id) = r {
+            let on = self.annotation_picked(r);
+            self.drawing.editor.pick_grid_line(id, on);
+        }
+    }
+
+    fn toggle_annotation_alone(&mut self, r: AnnotationRef) {
         if let Some(i) = self
             .drawing
             .editor

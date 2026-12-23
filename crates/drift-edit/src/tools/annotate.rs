@@ -757,3 +757,82 @@ impl Tool for ElevationTool {
         }
     }
 }
+
+/// Two clicks: a grid line, its bubble at the end clicked last (or where the last one that
+/// runs its way has them), named on from it.
+#[derive(Default)]
+pub struct GridTool {
+    first: Option<DVec2>,
+    hover: Option<DVec2>,
+    /// X / Y: the line runs along that axis.
+    lock: Option<Axis>,
+}
+
+impl Tool for GridTool {
+    fn kind(&self) -> ToolKind {
+        ToolKind::Grid
+    }
+
+    fn hint(&self) -> String {
+        if self.first.is_some() {
+            "Click where the grid line ends · X / Y: along an axis".into()
+        } else {
+            "Click where the grid line starts".into()
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.first.is_some()
+    }
+
+    fn refine_pointer(&self, p: &mut Pointer) {
+        if let Some(from) = self.first {
+            super::line::steer(from, self.lock, false, p);
+        }
+    }
+
+    fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
+        toggle_lock(&mut self.lock, self.first.is_some(), key)
+    }
+
+    fn axis_lock(&self) -> Option<(DVec2, Axis)> {
+        Some((self.first?, self.lock?))
+    }
+
+    fn handle(&mut self, input: Input, ed: &mut Editor) {
+        match input {
+            Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
+            Input::Click(p, _) => match self.first.take() {
+                Some(a) if a != p.pos() => {
+                    if let Some(id) = ed.draw_grid_line(a, p.pos()) {
+                        ed.selection.clear();
+                        ed.selected_fills.clear();
+                        ed.selected_annotation = Some(id);
+                        ed.pick_grid_line(id, true);
+                    }
+                    self.lock = None;
+                }
+                _ => self.first = Some(p.pos()),
+            },
+            Input::Finish => {
+                self.first = None;
+                self.lock = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel(&mut self, _ed: &mut Editor) -> bool {
+        self.lock = None;
+        self.first.take().is_some()
+    }
+
+    fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
+        match (self.first, self.hover) {
+            (Some(a), Some(b)) if a != b => {
+                vec![preview(Shape::Line { a, b }).with_kind(drift_core::LineKind::Center)]
+            }
+            _ => Vec::new(),
+        }
+    }
+}

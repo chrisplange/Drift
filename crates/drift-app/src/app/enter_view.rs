@@ -208,6 +208,7 @@ impl DriftApp {
         self.drawing.row_drag.clear();
         self.drawing.ext_drag = None;
         self.drawing.note_drag = None;
+        self.drawing.mark_drag = None;
         self.drawing.leader_grip = None;
         self.drawing.hatch_drag = None;
         self.drawing.view.crop_drag = None;

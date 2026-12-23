@@ -333,19 +333,31 @@ What follows from them:
 - **A target that can't follow** is put back to the bit and stays there through later edits, undo
   and saving, until an edit reaches it or its guides move again. Nothing about it is saved: its
   unmet relations are found by the drawing's analysis, as any conflict is.
-- **A size a target can't take, its guides staying, is refused** as anywhere else.
+- **A size a target can't take, its guides staying, is refused** as anywhere else; so is one that
+  a target which already can't follow can't take, rather than accepted to no effect.
+- **A target goes no further than its guides did.** Where guides change sides, a line across them
+  that nothing keeps level was sent far up and down them, the solver keeping it pointing as it
+  did. One that goes further is solved again with its points on the guides carried along first,
+  and the solve that moves it least stands.
+- **What walls and offsets make is taken to be moving** until the commit has made it again, so
+  what is drawn on its guides waits for that. A slider doesn't show it until release.
 - **Ties are judged by view, not by link** (§5.3 has them by link): nothing drawn on a view's
   guides may be joined or related to anything the view follows. That also refuses projecting a
   part of an elevation into itself. A relation to plan geometry that *no* link follows is allowed:
   nothing marks it as plan. Geometry on a locked layer ties nothing.
 - **A tie already in a file** leaves its view's guides where they are, broken (*its view follows
-  what is drawn on its own guides*); no later edit is refused for it.
+  what is drawn on its own guides*), and those of views that follow it; no later edit is refused
+  for it.
 - **The check for guides moved by hand stays before the guides follow;** a second one after it
   looks at locked geometry alone.
 - **A slider and a drag** show the plan moving; what is drawn on guides follows on release.
 
-Left out: §6.1's rows for blocks and groups exploded, and a mark that moves (nothing to do: the
-view has its own places), have no test of their own.
+- **A corner that a fillet or chamfer rounds away is kept for the guide that follows it,** where
+  its sides cross, as it is for a dimension.
+
+Left out: §6.1's rows for a trim with the tool, for blocks and groups exploded, and for a mark
+that moves (nothing to do: the view has its own places) have no test of their own. What is joined
+to an offset of a target follows on the next edit, as anything joined to an offset does.
 
 ## 6. When a link can't follow
 

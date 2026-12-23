@@ -54,6 +54,14 @@ impl DriftApp {
         if egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
             return;
         }
+        // Match properties in hand: Esc lets it go, and does nothing else.
+        if self.matching_properties()
+            && !self.tool.is_busy()
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.end_match_properties(ctx.input(|i| i.time));
+            return;
+        }
         // Ctrl/⌘+PgDn and PgUp step through the canvas tabs (the model, then each sheet),
         // wrapping at the ends.
         if !self.tool.is_busy() {

@@ -40,11 +40,13 @@ pub mod editor;
 #[cfg(test)]
 mod fill_tests;
 pub mod fills;
+pub mod find_text;
 pub mod fonts;
 pub mod frame_items;
 pub mod guides;
 pub mod labels;
 pub mod library;
+pub mod match_props;
 pub mod measure;
 pub mod modify;
 pub mod objects;

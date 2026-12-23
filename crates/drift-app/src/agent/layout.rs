@@ -3,6 +3,7 @@
 
 use drift_core::{DVec2, Document, InstanceId, OpeningId, Shape, Symbol, WallId};
 use drift_edit::editor::Editor;
+use drift_edit::library::cabinets::body;
 use drift_geom::walls::{Seg, regen::centreline};
 
 use super::library::{Role, role};
@@ -40,10 +41,11 @@ impl With {
     }
 }
 
-/// The corners of a copy's extent as it is placed (none for a copy of nothing).
+/// The corners of a copy's extent as it is placed, a cabinet's without its open doors (none
+/// for a copy of nothing).
 pub(super) fn footprint(doc: &Document, id: InstanceId) -> Option<[DVec2; 4]> {
     let i = doc.instance(id)?;
-    let b = doc.block(i.block)?.bounds_of(i.set);
+    let b = body(doc.block(i.block)?, i.set);
     if b.is_empty() {
         return None;
     }

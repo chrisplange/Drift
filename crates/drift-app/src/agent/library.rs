@@ -17,8 +17,7 @@ fn placed(c: Category) -> bool {
     !matches!(c, Category::Doors | Category::Windows)
 }
 
-/// `text` in words and numbers, lower case: `Sink Base – 36" Double Bowl` is sink, base, 36,
-/// double, bowl.
+/// `text` in words and numbers, lower case: `Table – Side 20" Round` is table, side, 20, round.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -270,11 +269,29 @@ pub(super) fn list(s: &Session, a: &Value) -> Res {
             let sizes: Vec<Value> = entries
                 .iter()
                 .map(|e| {
-                    let b = e.bounds();
-                    json!({
+                    let b = library::cabinets::body(&e.block, e.set);
+                    let mut v = json!({
                         "name": plain_name(e),
                         "size_mm": [num(b.max.x - b.min.x), num(b.max.y - b.min.y)],
-                    })
+                    });
+                    // (One with no list of sizes: what it takes to be another.)
+                    if let Some(sketch) = &e.block.sketch
+                        && e.block.sets.is_empty()
+                    {
+                        v["values"] = sketch
+                            .variables()
+                            .map(|(_, v)| {
+                                // (A plain yes/no value is true or false.)
+                                let is = match (v.kind, v.expr.trim()) {
+                                    (drift_core::Kind::YesNo, "1") => json!(true),
+                                    (drift_core::Kind::YesNo, "0") => json!(false),
+                                    _ => json!(v.expr),
+                                };
+                                json!({ "name": v.name, "is": is })
+                            })
+                            .collect();
+                    }
+                    v
                 })
                 .collect();
             // (Its back is on the wall where nothing of it is behind its base point.)

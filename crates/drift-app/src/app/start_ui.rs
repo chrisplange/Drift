@@ -1,6 +1,8 @@
 //! The start panel over an empty sketch (new, open, recent files, a few tips), the About
 //! window, and Preferences.
 
+use drift_io::model::Angle;
+
 use crate::app::new_drawing::NewUnits;
 use crate::*;
 
@@ -794,6 +796,25 @@ impl DriftApp {
             egui::RichText::new(
                 "Opening a file keeps its own units. One drawing's units are in File → \
                  Drawing settings.",
+            )
+            .small()
+            .weak(),
+        );
+        let angles = [
+            (Angle::Third, "Third angle (ASME)"),
+            (Angle::First, "First angle (ISO)"),
+        ];
+        let mut angle = None;
+        theme::row(ui, "3D views", |ui| {
+            angle = theme::segmented(ui, self.new_drawing.projection, &angles);
+        });
+        if let Some(angle) = angle {
+            self.new_drawing.projection = angle;
+        }
+        ui.label(
+            egui::RichText::new(
+                "How views drawn from a 3D model are set round the front one: in third angle \
+                 the top view goes above it, in first angle below.",
             )
             .small()
             .weak(),

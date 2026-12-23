@@ -53,11 +53,12 @@ impl Up {
 }
 
 /// How the views are set round the front one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Angle {
     /// ISO: the view from the left goes on the right, and the one from above goes below.
     First,
     /// ASME: each view goes on the side it is seen from.
+    #[default]
     Third,
 }
 
@@ -171,7 +172,7 @@ impl Options {
         Self {
             unit_mm: 1.0,
             up: Up::usual(name),
-            angle: Angle::Third,
+            angle: Angle::default(),
             sides: BTreeSet::from([Side::Front, Side::Top, Side::Right, Side::Isometric]),
             hidden: true,
             cut: 0.5,
@@ -362,16 +363,18 @@ pub const HIDDEN_LAYER: &str = "Model hidden";
 pub const CUT_LAYER: &str = "Model cut";
 pub const HATCH_LAYER: &str = "Model hatch";
 
-/// What a new view of the set needs to be put on a sheet.
+/// What [`add_to_document`] added.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Added {
+pub struct Placement {
     pub report: ImportReport,
+    /// A view round each, in the set's order, and the scale they are at (1 : `scale`).
     pub views: Vec<ViewId>,
+    pub scale: f64,
 }
 
 /// Add the views to a document, moved by `at`, inside the caller's transaction: curves, a hatch
 /// in what sections cut, and a view round each at 1 : `scale`.
-pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64) -> Added {
+pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64) -> Placement {
     let layer = |name: &str, line_type, weight| DxfLayer {
         name: name.into(),
         color: None,
@@ -455,5 +458,9 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
             doc.add_view(View::new(v.side.label(), crop, scale))
         })
         .collect();
-    Added { report, views }
+    Placement {
+        report,
+        views,
+        scale,
+    }
 }

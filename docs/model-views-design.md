@@ -28,6 +28,10 @@ Drift keeps nothing of the model.
 Try it without a window:
 `cargo run --release -p drift-io --example model_views -- part.stl out.svg`
 
+The dialog's preview is the sheet itself: the views are placed in a scratch drawing by the code that
+places them in the real one, and drawn by the sheet renderer. A test holds the two pages to be the
+same, item by item. (Over 5,000 curves it shows only the lines.)
+
 ## What was checked
 
 - Hidden lines against brute-force rays, on 40 random heaps of boxes from four sides.
@@ -38,6 +42,8 @@ Try it without a window:
 
 ## What it doesn't do
 
+- **Let you pick the front.** Only which way is up. A model that faces sideways has to be turned where
+  it was made. Next: turn it in the dialog, or click the face that is the front.
 - **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
 - **Follow the model.** A changed file is imported again, and dimensions on the old views don't
   move over. This is the biggest open question: see below.

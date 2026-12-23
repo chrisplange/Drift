@@ -184,9 +184,8 @@ pub(crate) fn paint_grips(painter: &egui::Painter, grips: &[(egui::Pos2, LeaderG
     }
 }
 
-/// A mark's label and the sheet it refers to.
 /// A section or elevation mark's label, and the view it points at or the sheet it names.
-fn mark_fields(
+pub(crate) fn mark_fields(
     ui: &mut egui::Ui,
     doc: &drift_core::Document,
     label: &mut String,
@@ -278,6 +277,9 @@ impl DriftApp {
         let idle = self.tool.kind() == ToolKind::Select
             && !self.tool.is_busy()
             && self.drawing.editor.prefs.pick_filter.annotations();
+        if idle && self.measured_from_input(ui, response, map, pos) {
+            return true;
+        }
         if idle && self.leader_input(ui, response, map, layouts, pos) {
             return true;
         }
@@ -309,7 +311,7 @@ impl DriftApp {
             && let Some(id) = note_at(origin)
             && !self.take_mark_grip(id, layouts, origin)
             && let Some(a) = self.drawing.editor.doc.annotation(id)
-            && !matches!(a, Annotation::Grid { .. })
+            && !matches!(a, Annotation::Grid { .. } | Annotation::Spot { .. })
             && let Some(label) = drift_edit::labels::label_world(&self.drawing.editor.doc, a)
         {
             self.drawing.note_drag = Some((id, map.to_world(origin) - label));
@@ -418,7 +420,7 @@ impl DriftApp {
     }
 
     /// Where a leader dropped at `pos` points: a snapped point, a spot on a curve, or free.
-    fn leader_anchor(&self, map: &ScreenMap, pos: egui::Pos2) -> Anchor {
+    pub(crate) fn leader_anchor(&self, map: &ScreenMap, pos: egui::Pos2) -> Anchor {
         let raw = map.to_world(pos);
         let tolerance = PICK_RADIUS / self.drawing.view.camera.scale;
         let options = drift_geom::SnapOptions {
@@ -702,6 +704,18 @@ impl DriftApp {
     ) {
         let accent = theme::accent(dark);
         paint_grips(painter, &self.note_grips(layouts), dark);
+        // A picked section's ends and corners.
+        if let Some(id) = self.drawing.editor.selected_annotation
+            && let Some(a) = self.drawing.editor.doc.annotation(id)
+            && let Some(l) = layouts.iter().find(|l| l.id == id)
+        {
+            for at in crate::app::mark_grips::corners(a, l) {
+                let grip = egui::Rect::from_center_size(at, egui::Vec2::splat(7.0));
+                painter.rect_filled(grip, 1.0, theme::neutrals(dark).panel);
+                let edge = egui::Stroke::new(1.5, accent);
+                painter.rect_stroke(grip, 1.0, edge, egui::StrokeKind::Middle);
+            }
+        }
         if let Some((_, LeaderGrip::New(from))) = self.drawing.leader_grip
             && let Some(to) = painter.ctx().input(|i| i.pointer.latest_pos())
         {
@@ -1384,6 +1398,7 @@ impl DriftApp {
             Annotation::Section { .. } => ToolKind::Section,
             Annotation::Elevation { .. } => ToolKind::Elevation,
             Annotation::Grid { .. } => ToolKind::Grid,
+            Annotation::Spot { .. } => ToolKind::Spot,
         };
         crate::app::panels::title(ui, Some(tool), a.type_name(), "");
         let mut edited = a.clone();
@@ -1642,59 +1657,20 @@ impl DriftApp {
                         .weak(),
                 );
             }
-            Annotation::Section {
-                a: from,
-                b: to,
-                label,
-                sheet,
-                flip,
-                view,
-            } => {
-                theme::section(ui, "Mark");
-                mark_fields(ui, &self.drawing.editor.doc, label, sheet, view, "A");
-                theme::row(ui, "Direction", |ui| {
-                    if ui
-                        .button("Flip")
-                        .on_hover_text("Look the other way across the cutting line")
-                        .clicked()
-                    {
-                        *flip = !*flip;
-                    }
-                    if ui
-                        .button("Swap ends")
-                        .on_hover_text("Run the cutting line the other way (the flags stay)")
-                        .clicked()
-                    {
-                        std::mem::swap(from, to);
-                        *flip = !*flip;
-                    }
-                });
+            Annotation::Section { .. } => {
+                crate::app::mark_ui::section_rows(ui, &self.drawing.editor.doc, &mut edited);
             }
-            Annotation::Elevation {
-                angle,
-                label,
-                sheet,
-                view,
-                ..
-            } => {
-                theme::section(ui, "Mark");
-                mark_fields(ui, &self.drawing.editor.doc, label, sheet, view, "1");
-                theme::row(ui, "Facing", |ui| {
-                    crate::theme::drag(
-                        ui,
-                        egui::DragValue::new(angle)
-                            .speed(1.0)
-                            .range(-360.0..=360.0)
-                            .suffix("°"),
-                    );
-                });
-                if let Some(k) = theme::preset_row(ui, &["→", "↑", "←", "↓"]) {
-                    *angle = 90.0 * k as f64;
-                }
+            Annotation::Elevation { .. } => {
+                crate::app::mark_ui::elevation_rows(ui, &self.drawing.editor.doc, &mut edited);
             }
             Annotation::Grid {
                 name, heads, shift, ..
             } => crate::app::grid_ui::grid_rows(ui, name, heads, shift),
+            Annotation::Spot { .. } => {
+                if crate::app::spot_ui::spot_rows(ui, &self.drawing.editor.doc, &mut edited) {
+                    self.pick_measured_from(ui, id);
+                }
+            }
         }
         if edited != a {
             self.drawing.editor.doc.begin();

@@ -188,7 +188,9 @@ pub const EXTENSION: &str = "drift";
 /// list or a view list, which are worked out from the drawing), a sheet that tables don't
 /// list (`"listed": false`), revision clouds on it (`"type": "cloud"`) with the drawing's
 /// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged);
-/// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles).
+/// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles) and levels,
+/// coordinates and slopes (`"type": "spot"`), a section's corners (`via`) and the other ways an
+/// elevation looks (`more`).
 /// Breaking: `reader` is 53 too; 54 = linked views: `linked_views` (where a view's source is
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
 /// follows it). Breaking: `reader` is 54 too.
@@ -2747,10 +2749,10 @@ fn read_sheets(
 fn unpoint_marks(doc: &mut Document) -> Result<(), LoadError> {
     let dead: Vec<_> = doc
         .annotations()
-        .filter(|(_, a)| a.view().is_some_and(|v| doc.view(v).is_none()))
+        .filter(|(_, a)| a.views().any(|v| doc.view(v).is_none()))
         .map(|(id, a)| {
             let mut a = a.clone();
-            a.set_view(None);
+            a.unlink(&|v| doc.view(v).is_none());
             (id, a)
         })
         .collect();
@@ -4452,6 +4454,7 @@ mod tests {
             200.0,
         ));
         doc.add_annotation(drift_core::Annotation::Section {
+            via: Vec::new(),
             a: DVec2::new(-50.0, 0.0),
             b: DVec2::new(50.0, 0.0),
             label: "A".into(),
@@ -4461,6 +4464,7 @@ mod tests {
         })
         .unwrap();
         doc.add_annotation(drift_core::Annotation::Elevation {
+            more: Vec::new(),
             at: DVec2::new(0.0, -60.0),
             angle: 90.0,
             label: "1".into(),

@@ -1,7 +1,8 @@
 //! Parts of a mark that are dragged on their own on the canvas: a grid line's bubbles, set
-//! to one side on an elbow.
+//! to one side on an elbow, the label of a level, coordinates or a slope, and the ends and
+//! corners of a section's cutting line.
 
-use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX};
+use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX, SPOT_REACH, SpotKind};
 use drift_edit::labels::line_ends;
 use eframe::egui::{self, PointerButton};
 
@@ -15,7 +16,14 @@ use crate::*;
 pub(crate) enum MarkGrip {
     /// The bubble at an end of a grid line (0 its first end, 1 its second).
     Bubble(usize),
+    /// The label of a level, coordinates or a slope.
+    Label,
+    /// An end or a corner of a section's cutting line, counted from its first end.
+    Corner(usize),
 }
+
+/// How near a corner's grip the pointer takes hold of it (points).
+const GRIP_REACH: f32 = 7.0;
 
 /// A mark being changed by one of its grips.
 #[derive(Clone, Debug)]
@@ -29,6 +37,28 @@ pub(crate) struct MarkDrag {
 
 /// Nearer the line than this (paper mm), a bubble goes back on it.
 const ON_LINE_MM: f64 = 1.5;
+
+/// The ends and corners of a section's cutting line as it is laid out, on screen.
+pub(crate) fn corners(a: &Annotation, l: &NoteLayout) -> Vec<egui::Pos2> {
+    match (a, l.marks.first()) {
+        (Annotation::Section { .. }, Some(Mark::Stroke(points))) => points.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The part of a mark under `p` that a drag there moves on its own (a section's corners only
+/// once it is `picked`, when their grips show).
+fn grip_at(a: &Annotation, l: &NoteLayout, p: egui::Pos2, picked: bool) -> Option<MarkGrip> {
+    match a {
+        Annotation::Section { .. } if picked => corners(a, l)
+            .iter()
+            .position(|c| c.distance(p) <= GRIP_REACH)
+            .map(MarkGrip::Corner),
+        Annotation::Grid { .. } => bubble_at(a, l, p).map(MarkGrip::Bubble),
+        Annotation::Spot { .. } => Some(MarkGrip::Label),
+        _ => None,
+    }
+}
 
 /// The bubble of a grid line under `p`: which end's.
 fn bubble_at(a: &Annotation, l: &NoteLayout, p: egui::Pos2) -> Option<usize> {
@@ -46,18 +76,27 @@ fn bubble_at(a: &Annotation, l: &NoteLayout, p: egui::Pos2) -> Option<usize> {
 }
 
 impl MarkDrag {
-    /// The mark with the grip brought to `at` (on screen).
-    fn to(&self, doc: &Document, space: &AnnoSpace, map: &ScreenMap, at: egui::Pos2) -> Annotation {
+    /// The mark with the grip brought to `at` (on screen), where `to` is in the drawing. A
+    /// corner that is `free` there (snapped to nothing) lines up with those beside it.
+    fn to(
+        &self,
+        doc: &Document,
+        space: &AnnoSpace,
+        map: &ScreenMap,
+        at: egui::Pos2,
+        (mut to, free): (DVec2, bool),
+    ) -> Annotation {
         let mut a = self.was.clone();
+        // Points on screen to a paper mm.
+        let mm = PT_PER_MM * space.zoom.map_or(1.0, |z| z.k);
+        let by = at - self.from;
         match (self.grip, &mut a) {
             (MarkGrip::Bubble(end), Annotation::Grid { line, shift, .. }) => {
                 if let Some((p, q)) = line_ends(doc, *line) {
                     let along = (map.to_screen(q) - map.to_screen(p)).normalized();
                     // (Left of the line, the screen's y going down.)
                     let left = egui::vec2(along.y, -along.x);
-                    let mm = PT_PER_MM * space.zoom.map_or(1.0, |z| z.k);
-                    let by = f64::from((at - self.from).dot(left) / mm);
-                    let to = shift[end] + by;
+                    let to = shift[end] + f64::from(by.dot(left) / mm);
                     if to.is_finite() {
                         shift[end] = if to.abs() < ON_LINE_MM {
                             0.0
@@ -67,7 +106,44 @@ impl MarkDrag {
                     }
                 }
             }
-            (MarkGrip::Bubble(_), _) => {}
+            (MarkGrip::Label, Annotation::Spot { label, what, .. }) => {
+                let far = DVec2::splat(SPOT_REACH);
+                let to = *label + DVec2::new(f64::from(by.x / mm), f64::from(-by.y / mm));
+                if to.is_finite() {
+                    *label = to.clamp(-far, far);
+                }
+                // (A level stands at its own height.)
+                if matches!(what, SpotKind::Level { .. }) {
+                    label.y = 0.0;
+                }
+            }
+            (MarkGrip::Corner(k), Annotation::Section { a, b, via, .. }) => {
+                let mut line = self.was.cutting_line();
+                if k < line.len() {
+                    // Level or plumb with a corner beside it when it nearly is.
+                    let near = f64::from(GRIP_REACH) / map.camera.scale;
+                    // (Not with one it was already about on: a small jog stays one.)
+                    let beside = [k.checked_sub(1), Some(k + 1)].into_iter().flatten();
+                    let beside = beside.filter_map(|i| line.get(i));
+                    for q in beside.filter(|q| free && q.distance(line[k]) > 2.0 * near) {
+                        for axis in 0..2 {
+                            if (to[axis] - q[axis]).abs() < near {
+                                to[axis] = q[axis];
+                            }
+                        }
+                    }
+                    line[k] = to;
+                    // (Dropped on the one beside it, a corner goes; the line keeps two ends.)
+                    let mut left = line.clone();
+                    left.dedup();
+                    if left.len() >= 2 {
+                        *a = left[0];
+                        *b = left[left.len() - 1];
+                        *via = left[1..left.len() - 1].to_vec();
+                    }
+                }
+            }
+            (MarkGrip::Bubble(_) | MarkGrip::Label | MarkGrip::Corner(_), _) => {}
         }
         a
     }
@@ -94,16 +170,17 @@ impl DriftApp {
         {
             return false;
         }
-        let Some(end) = layouts
+        let picked = self.drawing.editor.selected_annotation == Some(id);
+        let Some(grip) = layouts
             .iter()
             .find(|l| l.id == id)
-            .and_then(|l| bubble_at(&was, l, at))
+            .and_then(|l| grip_at(&was, l, at, picked))
         else {
             return false;
         };
         self.drawing.mark_drag = Some(MarkDrag {
             id,
-            grip: MarkGrip::Bubble(end),
+            grip,
             from: at,
             was,
         });
@@ -120,15 +197,31 @@ impl DriftApp {
         };
         let at = response.interact_pointer_pos();
         let done = !response.dragged_by(PointerButton::Primary);
+        let alt = response.ctx.input(|i| i.modifiers.alt);
         let ok = self.guarded("while moving the mark", |app| {
             if let Some(at) = at {
                 let space = app.anno_space(map);
+                // (With Alt, just where the pointer is.)
+                let raw = (map.to_world(at), false);
+                let to = match drag.grip {
+                    MarkGrip::Corner(_) if !alt => {
+                        let on = app.leader_anchor(map, at);
+                        let free = matches!(on, drift_core::Anchor::Free(_));
+                        let doc = &app.drawing.editor.doc;
+                        doc.anchor_pos(&on).map_or(raw, |p| (p, free))
+                    }
+                    _ => raw,
+                };
                 let ed = &mut app.drawing.editor;
-                let moved = drag.to(&ed.doc, &space, map, at);
+                let moved = drag.to(&ed.doc, &space, map, at, to);
                 let _ = ed.doc.set_annotation(drag.id, moved);
             }
             if done {
-                app.drawing.editor.commit("Move grid bubble");
+                app.drawing.editor.commit(match drag.grip {
+                    MarkGrip::Bubble(_) => "Move grid bubble",
+                    MarkGrip::Label => "Move label",
+                    MarkGrip::Corner(_) => "Move section line",
+                });
             }
         });
         if done || ok.is_none() {

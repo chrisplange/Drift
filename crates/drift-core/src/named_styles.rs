@@ -147,6 +147,10 @@ impl StyleOverride {
             trailing_zeros,
             leading_zero,
             alt_units,
+            unit,
+            decimals,
+            round,
+            angles,
             color,
         } = self;
         follow(text_height, was.text_height, now.text_height);
@@ -163,6 +167,10 @@ impl StyleOverride {
         follow(trailing_zeros, was.trailing_zeros, now.trailing_zeros);
         follow(leading_zero, was.leading_zero, now.leading_zero);
         follow(alt_units, was.alt_units, now.alt_units);
+        follow(unit, was.unit, now.unit);
+        follow(decimals, was.decimals, now.decimals);
+        follow(round, was.round, now.round);
+        follow(angles, was.angles, now.angles);
         follow(color, was.color, now.color);
     }
 }

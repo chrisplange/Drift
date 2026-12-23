@@ -2496,3 +2496,50 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
         .collect();
     assert_eq!(names, ["Door sizes", "Door sizes 2"]);
 }
+
+/// How a dimension writes its value (#805) is kept, on its own and in a named style; what no
+/// value can be written in is passed over.
+#[test]
+fn a_dimensions_units_round_trip() {
+    use drift_core::{AngleFormat, AnnotationRef, LengthFormat, NamedStyle};
+    let mut doc = Document::new();
+    let [a, b] = [V(0.0, 0.0), V(1000.0, 0.0)].map(|p| doc.add_point(p));
+    doc.add_line(a, b).unwrap();
+    let c = Constraint::Distance {
+        a,
+        b,
+        value: 1000.0,
+    };
+    let dim = AnnotationRef::Dimension(doc.add_constraint(c).unwrap());
+    let look = StyleOverride {
+        unit: Some(LengthFormat::Metre),
+        decimals: Some(3),
+        round: Some(12.7),
+        angles: Some(AngleFormat::Dms),
+        ..Default::default()
+    };
+    let style = NamedStyle {
+        name: "Levels".into(),
+        look,
+        note: None,
+    };
+    doc.add_named_style(style).unwrap();
+    doc.set_style_override(dim, look);
+    let saved = save(&doc, &Metadata::default());
+    let set = r#""unit":"m","decimals":3,"round":12.7,"angles":"dms""#;
+    assert_eq!(saved.matches(set).count(), 2, "{saved}");
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    let odd = saved.replace(
+        set,
+        r#""unit":"cubit","decimals":300,"round":-1.0,"angles":"grad""#,
+    );
+    let (odd, _) = load(&odd).unwrap();
+    let want = StyleOverride {
+        decimals: Some(drift_core::MOST_DECIMALS),
+        ..Default::default()
+    };
+    assert_eq!(odd.style_override(dim), want);
+    assert!(load(&save(&odd, &Metadata::default())).is_ok());
+}

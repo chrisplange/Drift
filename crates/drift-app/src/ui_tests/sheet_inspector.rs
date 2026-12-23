@@ -1122,3 +1122,57 @@ fn a_note_s_own_text_is_told_from_a_dimension_picked_with_it() {
     let says = "Different styles, 1 setting changed here";
     assert!(h.query_by_label(says).is_some());
 }
+
+/// What the sheet's dimension `id` says, as it is laid out.
+fn label(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> String {
+    let doc = &h.state().drawing.editor.doc;
+    let SheetAnnotation::Dimension { measure, note, .. } = annotation(h, p, id) else {
+        panic!("a dimension");
+    };
+    let own = crate::annotations::DimOwn {
+        style: look(&annotation(h, p, id)).apply(&doc.draft_style()),
+        note,
+        spot: None,
+    };
+    let c = crate::sheet_notes::measured(doc, &measure).expect("what it measures");
+    crate::annotations::dimension_label_own(doc, None, &c, Some(&own)).before
+}
+
+#[test]
+fn a_sheet_dimension_takes_two_decimals_of_its_own() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        // (1000 mm, drawn a third longer.)
+        p.ed.doc
+            .set_point(p.b, p.ed.doc.point(p.b).unwrap() + V(1000.0 / 3.0, 0.0))
+            .unwrap();
+        vec![p.dimension(), p.dimension()]
+    }) else {
+        return;
+    };
+    let was = label(&h, &p, ids[0]);
+    assert_eq!(was, "~1333.333");
+    h.state_mut().pick_sheet_annotations([ids[0]].into());
+    h.run();
+    h.run();
+    let steps = depth(&h);
+    type_on_row(&mut h, "Decimals", "2");
+    assert_eq!(look(&annotation(&h, &p, ids[0])).decimals, Some(2));
+    assert_eq!(label(&h, &p, ids[0]), "~1333.33");
+    assert_eq!(label(&h, &p, ids[1]), was, "the other is as it was");
+    assert_eq!(depth(&h), steps + 1, "one undo step");
+    // In metres, to the nearest 5 mm.
+    let menu = on_row(&h, "Units", Role::ComboBox)[0];
+    choose(&mut h, menu, "Metres");
+    let menu = on_row(&h, "Round to", Role::ComboBox)[0];
+    assert_eq!(menu_text(&h, menu), "Not rounded");
+    choose(&mut h, menu, "Nearest 5 mm");
+    type_on_row(&mut h, "Decimals", "3");
+    assert_eq!(label(&h, &p, ids[0]), "~1.335");
+    save_png("drift_ui_own_units.png", &mut h);
+    // Back to the drawing's.
+    h.get_by_label("Reset all").scroll_to_me();
+    h.run();
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert_eq!(label(&h, &p, ids[0]), was);
+}

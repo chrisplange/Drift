@@ -3719,8 +3719,13 @@ fn drafting_tools_annotate_the_plate() {
         })
         .expect("a hole callout");
     assert_eq!(
-        crate::notes::hole_callout_text(&h.state().drawing.editor.doc, callout.0, &callout.1)
-            .as_deref(),
+        crate::notes::hole_callout_text(
+            &h.state().drawing.editor.doc,
+            callout.0,
+            &callout.1,
+            &h.state().drawing.editor.doc.draft_style(),
+        )
+        .as_deref(),
         Some("4× Ø6.4 THRU")
     );
     assert_eq!(

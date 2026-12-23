@@ -8,8 +8,13 @@ use crate::*;
 
 /// The rows of a spot marker `a`: what it reads, from where, and the text round it. True when
 /// the point it measures from is to be picked.
-pub(crate) fn spot_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation) -> bool {
-    let said = notes::spot_text(doc, a, &doc.draft_style());
+pub(crate) fn spot_rows(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    a: &mut Annotation,
+    style: &drift_core::DraftStyle,
+) -> bool {
+    let said = notes::spot_text(doc, a, style);
     let Annotation::Spot {
         at,
         what,

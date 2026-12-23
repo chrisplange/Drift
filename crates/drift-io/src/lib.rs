@@ -196,7 +196,8 @@ pub const EXTENSION: &str = "drift";
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
 /// follows it), and how a placed view's title is set up (`title_offset` and the fields after
 /// it in `viewports`), and named styles (`named_styles`) with the one a dimension or a note
-/// follows (`named`). Breaking: `reader` is 54 too.
+/// follows (`named`), and how a value is written (`unit`, `decimals`, `round`, `angles`).
+/// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's

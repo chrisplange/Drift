@@ -2,11 +2,11 @@
 //! prefixes / suffixes / tolerances, and the drafting style.
 
 use drift_core::{
-    Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2, DimNote, Document,
-    DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
-    LeaderEnd, LeaderShape, LineWeight, MarkStyle, NamedStyle, NoteFrame, NoteStyle, OrdinateAxis,
-    OutlineEdge, Rgb, Shown, SlopeFormat, SpotKind, Standard, StyleId, StyleOverride, TextAlign,
-    Tolerance,
+    Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2,
+    DimNote, Document, DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch,
+    LastShape, LayerId, Leader, LeaderEnd, LeaderShape, LineWeight, MOST_DECIMALS, MarkStyle,
+    NamedStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb, Shown, SlopeFormat, SpotKind,
+    Standard, StyleId, StyleOverride, TextAlign, Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1187,6 +1187,18 @@ pub(crate) struct StyleRecord {
     leading_zero: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alt_units: Option<String>,
+    /// How its values are written (additions, #805): the unit, spelled as `alt_units` is, the
+    /// decimal places, the step in mm, and `dms` for angles in degrees, minutes and seconds.
+    /// One this build doesn't know, or that no value can be written in, is passed over: the
+    /// value is then as the drawing's units say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decimals: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    angles: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
 }
@@ -1222,6 +1234,13 @@ pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
                 .find(|(f, _)| *f == u)
                 .map_or_else(|| "none".to_owned(), |(_, n)| (*n).to_owned()),
         }),
+        unit: s.unit.and_then(|u| {
+            let known = LENGTH_FORMATS.iter().find(|(f, _)| *f == u);
+            known.map(|(_, n)| (*n).to_owned())
+        }),
+        decimals: s.decimals.map(u32::from),
+        round: s.round,
+        angles: s.angles.map(|a| a.key().to_owned()),
         color: s
             .color
             .map(|c| c.map_or_else(|| "none".to_owned(), Rgb::hex)),
@@ -1280,6 +1299,15 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
                     .ok_or_else(|| bad("alt_units"))?,
             )),
         },
+        unit: r.unit.as_deref().and_then(|u| {
+            let known = LENGTH_FORMATS.iter().find(|(_, n)| *n == u);
+            known.map(|(f, _)| *f)
+        }),
+        decimals: r
+            .decimals
+            .map(|d| u8::try_from(d).unwrap_or(MOST_DECIMALS).min(MOST_DECIMALS)),
+        round: r.round.filter(|v| v.is_finite() && *v > 0.0),
+        angles: r.angles.as_deref().and_then(AngleFormat::parse),
         color: match r.color.as_deref() {
             None => None,
             Some("none") => Some(None),
@@ -1459,6 +1487,11 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
             ),
             None => None,
         },
+        // (Each item's own only.)
+        unit: None,
+        decimals: None,
+        round: None,
+        angles: AngleFormat::Decimal,
         scale: positive(r.scale, "scale")?,
         color: match &r.color {
             Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),

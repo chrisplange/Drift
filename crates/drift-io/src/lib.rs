@@ -64,6 +64,7 @@ pub mod clip;
 mod drafting;
 mod layout;
 mod lost_layers;
+pub mod model;
 // DWG and DXF R2018 export.
 #[cfg(feature = "dwg")]
 pub mod cad;

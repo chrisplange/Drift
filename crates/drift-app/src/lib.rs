@@ -957,6 +957,8 @@ pub struct DriftApp {
     import_as: Option<app::import_ui::ImportAs>,
     /// A file waiting for the import dialog.
     pending_import: Option<app::import_ui::PendingImport>,
+    /// A 3D model waiting for the dialog that asks which views of it to draw.
+    pending_model: Option<app::model_ui::PendingModel>,
     /// A drawing dropped on the window (or passed on the command line), asking whether to
     /// open it as a new drawing, import it or trace over it.
     dropped: Option<FilePath>,
@@ -990,6 +992,8 @@ pub struct DriftApp {
     updates: app::update_ui::Updates,
     /// AI assistants may edit the open drawing through the live link (a preference).
     ai_link: bool,
+    /// Import takes 3D models, to draw views of (a preference, off: experimental).
+    model_views: bool,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
 }
@@ -1183,6 +1187,7 @@ impl DriftApp {
             angle_snap: None,
             import_as: None,
             pending_import: None,
+            pending_model: None,
             dropped: None,
             open_path: None,
             import_new: None,
@@ -1199,6 +1204,7 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             ai_link: false,
+            model_views: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
         };

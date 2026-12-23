@@ -82,7 +82,9 @@ mod wall_tests;
 
 pub use self::{
     align::AlignTool,
-    annotate::{CalloutTool, CentreMarkTool, ElevationTool, NoteTool, OrdinateTool, SectionTool},
+    annotate::{
+        CalloutTool, CentreMarkTool, ElevationTool, GridTool, NoteTool, OrdinateTool, SectionTool,
+    },
     base_point::BasePointTool,
     corners::{ChamferTool, FilletTool},
     curve_ops::{ExtendTool, SplitTool, TrimTool},
@@ -309,6 +311,8 @@ pub enum ToolKind {
     Section,
     /// An elevation's flag.
     Elevation,
+    /// A grid line: a centre line with its name in a bubble.
+    Grid,
     /// A view of the model: its crop.
     View,
     /// Measure distances, angles and areas without adding anything (#694).
@@ -332,7 +336,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 35] = [
+    pub const ALL: [ToolKind; 36] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -357,6 +361,7 @@ impl ToolKind {
         ToolKind::CentreMark,
         ToolKind::Section,
         ToolKind::Elevation,
+        ToolKind::Grid,
         ToolKind::View,
         ToolKind::Measure,
         ToolKind::Fill,
@@ -421,6 +426,7 @@ impl ToolKind {
             ToolKind::CentreMark => "Center mark",
             ToolKind::Section => "Section mark",
             ToolKind::Elevation => "Elevation mark",
+            ToolKind::Grid => "Grid line",
             ToolKind::View => "View",
             ToolKind::Measure => "Measure",
             ToolKind::Trim => "Trim",
@@ -477,6 +483,7 @@ impl ToolKind {
             ToolKind::CentreMark => "Center marks on circles; centre lines between features",
             ToolKind::Section => "A section's cutting line, with a lettered flag at each end",
             ToolKind::Elevation => "A numbered flag pointing the way an elevation looks",
+            ToolKind::Grid => "A center line with its name in a bubble: A, B, … or 1, 2, …",
             ToolKind::View => "Drag a crop of the model: a named view at a scale, for sheets",
             ToolKind::Measure => {
                 "Distance, angle and area between picks, shown and copied: nothing is added"
@@ -540,6 +547,7 @@ impl ToolKind {
             ToolKind::CentreMark => Box::<CentreMarkTool>::default(),
             ToolKind::Section => Box::<SectionTool>::default(),
             ToolKind::Elevation => Box::<ElevationTool>::default(),
+            ToolKind::Grid => Box::<GridTool>::default(),
             ToolKind::View => Box::<ViewTool>::default(),
             ToolKind::Measure => Box::<MeasureTool>::default(),
             ToolKind::Trim => Box::<TrimTool>::default(),

@@ -532,6 +532,7 @@ impl Editor {
                         let rest = self.doc.add_line(ph, b).map_err(doc_err)?;
                         self.doc.copy_look(id, rest);
                         self.doc.copy_figure(id, rest);
+                        self.share_grid(id, rest);
                         self.relate(Constraint::Collinear { a: id, b: rest });
                     }
                     #[expect(
@@ -1248,6 +1249,7 @@ impl Editor {
                     let rest = self.doc.add_line(m, b).map_err(doc_err)?;
                     self.doc.copy_look(id, rest);
                     self.doc.copy_figure(id, rest);
+                    self.share_grid(id, rest);
                     self.relate(Constraint::Collinear { a: id, b: rest });
                 }
                 EntityKind::Arc { center, start, end } => {

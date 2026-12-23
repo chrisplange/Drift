@@ -1457,7 +1457,13 @@ impl DriftApp {
             + ed.selected_fills.len()
             + ed.selected_texts.len()
             + annotations.len();
-        if n < 2 || (ed.selected_texts.is_empty() && annotations.is_empty()) {
+        // (A grid line picked by its bubble is one thing.)
+        let one_grid = n == 2
+            && ed
+                .selected_annotation
+                .and_then(|id| ed.grid_line(id))
+                .is_some_and(|line| ed.selection.contains(&line));
+        if n < 2 || one_grid || (ed.selected_texts.is_empty() && annotations.is_empty()) {
             return false;
         }
         let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -1731,6 +1737,7 @@ impl DriftApp {
             None => {}
         }
         self.centre_mark_button(ui);
+        self.grid_line_section(ui);
         self.constraint_buttons(ui);
         self.array_panel(ui, now);
         self.constraint_list(ui);

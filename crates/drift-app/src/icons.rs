@@ -377,6 +377,14 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.poly(&[(5.4, 12.0), (10.0, 3.5), (14.6, 12.0)], false);
             p.line((5.4, 12.0), (14.6, 12.0));
         }
+        ToolKind::Grid => {
+            // Two grid lines, a bubble at the head of each.
+            for x in [6.0, 14.0] {
+                p.circle(x, 4.6, 2.8);
+                p.dashed((x, 7.6), (x, 18.0));
+            }
+            p.dashed((2.0, 13.0), (18.0, 13.0));
+        }
         ToolKind::View => {
             // A dashed crop with its name tab, round a little plan.
             p.dashed((3.0, 6.0), (17.0, 6.0));

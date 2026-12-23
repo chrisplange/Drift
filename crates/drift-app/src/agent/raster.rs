@@ -1,10 +1,22 @@
 //! Drawing a page ([`Drawing`]) into pixels on the CPU, with tiny-skia.
 
+use super::sketch::{Frame, Hand, SketchStyle};
 use drift_core::{DVec2, Rgb, TextFont};
 use drift_draft::page::{Align, Drawing, Pen, Prim};
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
+
+/// What a picture export is on, and so what it is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Ground {
+    /// Nothing, in the drawing's own colours.
+    #[default]
+    Clear,
+    White,
+    /// Nothing, all in white ink: to go on something dark.
+    WhiteInk,
+}
 
 /// A picture of a page: page millimetres (y up, from the lower left) onto pixels.
 pub(crate) struct Canvas {
@@ -16,6 +28,10 @@ pub(crate) struct Canvas {
     /// No paper: masks clear to transparent instead of painting white.
     transparent: bool,
     page_height: f64,
+    /// Drawn in white, as strongly as each colour shows on paper.
+    white_ink: bool,
+    /// Clear pixels between the picture's edges and the page.
+    inset: f64,
 }
 
 fn color(c: Rgb, alpha: f64) -> Color {
@@ -42,6 +58,8 @@ impl Canvas {
             pen_k: k,
             transparent: false,
             page_height: page_size.y,
+            inset: 0.0,
+            white_ink: false,
         })
     }
 
@@ -54,7 +72,19 @@ impl Canvas {
             pen_k,
             transparent: true,
             page_height: page_size.y,
+            inset: 0.0,
+            white_ink: false,
         })
+    }
+
+    /// What a colour of the drawing is drawn with.
+    fn ink(&self, c: Rgb, alpha: f64) -> Paint<'static> {
+        if self.white_ink {
+            let (_, much) = super::sketch::off_paper(c);
+            paint(super::sketch::WHITE, alpha * much)
+        } else {
+            paint(c, alpha)
+        }
     }
 
     /// Wipe rings back to clear (a mask with no paper behind it).
@@ -79,8 +109,8 @@ impl Canvas {
 
     fn px(&self, p: DVec2) -> (f32, f32) {
         (
-            (p.x * self.k) as f32,
-            ((self.page_height - p.y) * self.k) as f32,
+            (p.x * self.k + self.inset) as f32,
+            ((self.page_height - p.y) * self.k + self.inset) as f32,
         )
     }
 
@@ -164,8 +194,13 @@ impl Canvas {
             dash: dash.and_then(|d| StrokeDash::new(d, 0.0)),
             ..Stroke::default()
         };
-        self.pixmap
-            .stroke_path(&path, &paint(c, 1.0), &stroke, Transform::identity(), None);
+        self.pixmap.stroke_path(
+            &path,
+            &self.ink(c, 1.0),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
     }
 
     /// Rings filled even–odd (holes inside outlines).
@@ -181,9 +216,22 @@ impl Canvas {
             b.close();
         }
         if let Some(path) = b.finish() {
-            self.pixmap
-                .fill_path(&path, &paint(c, alpha), rule, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &self.ink(c, alpha),
+                rule,
+                Transform::identity(),
+                None,
+            );
         }
+    }
+
+    /// An area in its colour, hiding what is under it (white ink doesn't by itself).
+    fn area(&mut self, rings: &[Vec<DVec2>], c: Rgb) {
+        if self.white_ink {
+            self.erase(rings);
+        }
+        self.fill(rings, c, 1.0, FillRule::EvenOdd);
     }
 
     /// A round dot `radius` pixels across.
@@ -192,7 +240,7 @@ impl Canvas {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
             self.pixmap.fill_path(
                 &path,
-                &paint(c, 1.0),
+                &self.ink(c, 1.0),
                 FillRule::Winding,
                 Transform::identity(),
                 None,
@@ -232,22 +280,7 @@ impl Canvas {
         c: Rgb,
         halo: f32,
     ) {
-        let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
-        let shift = match align {
-            Align::Left => 0.0,
-            Align::Center => width / 2.0,
-            Align::Right => width,
-        };
-        let start = at - DVec2::from_angle(angle) * shift;
-        let contours = drift_draft::outline::styled_text_contours(
-            text,
-            font,
-            style,
-            height,
-            start,
-            angle.to_degrees(),
-        );
-        let rings = drift_draft::outline::contour_rings(&contours);
+        let rings = text_rings(text, font, style, at, height, angle, align);
         if halo > 0.0 {
             for ring in &rings {
                 self.stroke(ring, true, Rgb([255, 255, 255]), halo, None);
@@ -256,13 +289,201 @@ impl Canvas {
         self.fill(&rings, c, 1.0, FillRule::Winding);
     }
 
+    /// Wipe a line of type, and `halo` pixels round its letters, back to `tones`.
+    #[allow(clippy::too_many_arguments)]
+    fn clear_text(
+        &mut self,
+        text: &str,
+        font: &TextFont,
+        style: drift_draft::page::TextStyle,
+        at: DVec2,
+        height: f64,
+        angle: f64,
+        align: Align,
+        halo: f32,
+        tones: &Pixmap,
+    ) {
+        let rings = text_rings(text, font, style, at, height, angle, align);
+        let p = back_to(tones);
+        let round = Stroke {
+            width: 2.0 * halo,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        for ring in &rings {
+            let Some(path) = self.path(ring, true) else {
+                continue;
+            };
+            let t = Transform::identity();
+            self.pixmap.stroke_path(&path, &p, &round, t, None);
+        }
+    }
+
     pub fn png(&self) -> Result<Vec<u8>, String> {
         self.pixmap.encode_png().map_err(|e| e.to_string())
     }
 }
 
+/// A paint that puts back what `tones`, a picture of the same size, has.
+pub(super) fn back_to(tones: &Pixmap) -> Paint<'_> {
+    Paint {
+        shader: tiny_skia::Pattern::new(
+            tones.as_ref(),
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Nearest,
+            1.0,
+            Transform::identity(),
+        ),
+        blend_mode: tiny_skia::BlendMode::Source,
+        anti_alias: true,
+        ..Paint::default()
+    }
+}
+
+/// The outlines of a line of type, in page mm.
+fn text_rings(
+    text: &str,
+    font: &TextFont,
+    style: drift_draft::page::TextStyle,
+    at: DVec2,
+    height: f64,
+    angle: f64,
+    align: Align,
+) -> Vec<Vec<DVec2>> {
+    let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
+    let shift = match align {
+        Align::Left => 0.0,
+        Align::Center => width / 2.0,
+        Align::Right => width,
+    };
+    let start = at - DVec2::from_angle(angle) * shift;
+    let contours = drift_draft::outline::styled_text_contours(
+        text,
+        font,
+        style,
+        height,
+        start,
+        angle.to_degrees(),
+    );
+    drift_draft::outline::contour_rings(&contours)
+}
+
+/// The patch of paper behind a dimension's text or an unframed note's. A picture has no paper
+/// to patch with, and a box cut out of the drawing would show: so the annotation's own lines
+/// stop at the patch, and what is drawn there is cleared only close round the letters, down
+/// to the tone of the area they are on.
+struct TextPatch {
+    /// Where the patch is among the page's items.
+    index: usize,
+    ring: Vec<DVec2>,
+    /// The items that are its text.
+    texts: Vec<usize>,
+}
+
+/// How far round letters a picture is cleared, for letters 1 tall.
+const HALO: f64 = 0.28;
+
+/// The patches behind text of a page. One with a frame drawn round it isn't among them: its
+/// inside is clear, as its frame says.
+fn text_patches(items: &[drift_draft::page::Item]) -> Vec<TextPatch> {
+    let annotation = |it: &drift_draft::page::Item| it.layer == crate::output::ANNOTATION_LAYER;
+    let mut out = Vec::new();
+    for (index, it) in items.iter().enumerate() {
+        let Prim::Fill {
+            rings, mask: true, ..
+        } = &it.prim
+        else {
+            continue;
+        };
+        let [ring] = &rings[..] else { continue };
+        if !annotation(it) || ring.len() < 3 {
+            continue;
+        }
+        let bounds = |p: &[DVec2]| {
+            (p.iter()).fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)))
+        };
+        let (lo, hi) = bounds(ring);
+        let near = (hi - lo).max_element() * 0.02;
+        let (mut texts, mut framed) = (Vec::new(), false);
+        // (What belongs to it follows it, up to the next one's.)
+        for (k, after) in items.iter().enumerate().skip(index + 1) {
+            match &after.prim {
+                _ if !annotation(after) => break,
+                Prim::Fill { mask: true, .. } => break,
+                Prim::Text { at, .. } if inside(ring, *at) => texts.push(k),
+                Prim::Polyline { points, .. } => {
+                    let (l, h) = bounds(points);
+                    framed |=
+                        (l - lo).abs().max_element() < near && (h - hi).abs().max_element() < near;
+                }
+                _ => {}
+            }
+        }
+        if !texts.is_empty() && !framed {
+            out.push(TextPatch {
+                index,
+                ring: ring.clone(),
+                texts,
+            });
+        }
+    }
+    out
+}
+
+/// Whether `p` is in a convex ring, whichever way it goes round.
+fn inside(ring: &[DVec2], p: DVec2) -> bool {
+    let next = ring.iter().cycle().skip(1);
+    let (mut left, mut right) = (false, false);
+    for (a, b) in ring.iter().zip(next) {
+        let side = (*b - *a).perp_dot(p - *a);
+        left |= side > 0.0;
+        right |= side < 0.0;
+    }
+    !(left && right)
+}
+
+/// The parts of a line outside a convex ring.
+fn outside(line: &[DVec2], ring: &[DVec2]) -> Vec<Vec<DVec2>> {
+    let area: f64 = (ring.iter().zip(ring.iter().cycle().skip(1)))
+        .map(|(a, b)| a.perp_dot(*b))
+        .sum();
+    let mut out: Vec<Vec<DVec2>> = Vec::new();
+    let mut add = |a: DVec2, b: DVec2| match out.last_mut() {
+        Some(l) if l.last() == Some(&a) => l.push(b),
+        _ => out.push(vec![a, b]),
+    };
+    for s in line.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        // How much of it is inside every edge.
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let side = |x: DVec2| (*q - *p).perp_dot(x - *p) * area.signum();
+            let (u, v) = (side(a), side(b));
+            if u < 0.0 && v < 0.0 {
+                to = -1.0;
+            } else if u < 0.0 {
+                from = from.max(u / (u - v));
+            } else if v < 0.0 {
+                to = to.min(u / (u - v));
+            }
+        }
+        if from >= to {
+            add(a, b);
+            continue;
+        }
+        if from > 0.0 {
+            add(a, a.lerp(b, from));
+        }
+        if to < 1.0 {
+            add(a.lerp(b, to), b);
+        }
+    }
+    out
+}
+
 /// Points along a primitive's curve, in page mm.
-fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
+pub(super) fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
     let tol = drift_core::tolerance::FLATTEN_MM;
     Some(match prim {
         Prim::Line(a, b) => (vec![*a, *b], false),
@@ -298,12 +519,59 @@ fn pen_px(canvas: &Canvas, pen: &Pen, line_type_scale: f64) -> (f32, Option<Vec<
 /// Draw a page, with `between` drawn over its filled areas and under everything else (as the
 /// canvas draws underlays).
 pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&mut Canvas)) {
+    draw(canvas, d, between, None);
+}
+
+/// [`draw_over`], by hand when a `sketch` style is given.
+fn draw(
+    canvas: &mut Canvas,
+    d: &Drawing,
+    between: impl FnOnce(&mut Canvas),
+    sketch: Option<SketchStyle>,
+) {
     let d = d.exploded();
+    let mut hand = sketch.map(|style| {
+        let paper = canvas.k / canvas.pen_k;
+        let frame = Frame {
+            paper,
+            px: canvas.pen_k,
+            inset: canvas.inset,
+            height: canvas.page_height * paper,
+        };
+        Hand::new(style, frame, &d, canvas.white_ink)
+    });
     let lts = if d.line_type_scale > 0.0 {
         d.line_type_scale
     } else {
         1.0
     };
+    // Patches behind text, where there is no paper.
+    let patches = if canvas.transparent {
+        text_patches(&d.items)
+    } else {
+        Vec::new()
+    };
+    // The picture with its areas and none of its lines: what is left round those letters.
+    let tones = (!patches.is_empty())
+        .then(|| {
+            let mut areas = Drawing::new(d.size);
+            areas.items = (d.items.iter())
+                .filter(|it| {
+                    matches!(it.prim, Prim::Fill { .. })
+                        && it.layer != crate::output::ANNOTATION_LAYER
+                })
+                .cloned()
+                .collect();
+            let mut c = Canvas {
+                pixmap: Pixmap::new(canvas.pixmap.width(), canvas.pixmap.height())?,
+                ..*canvas
+            };
+            // (A plain `fn`, so this has one type however deep it is called.)
+            let nothing: fn(&mut Canvas) = |_| {};
+            draw(&mut c, &areas, nothing, sketch);
+            Some(c.pixmap)
+        })
+        .flatten();
     // (From the first mask on, fills keep their place: one over a mask isn't hidden by it.)
     let first_mask = d
         .items
@@ -312,57 +580,161 @@ pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
         .unwrap_or(d.items.len());
     for it in &d.items[..first_mask] {
         if let Prim::Fill { rings, .. } = &it.prim {
-            canvas.fill(rings, it.pen.color, 1.0, FillRule::EvenOdd);
+            match &mut hand {
+                Some(hand) => hand.fill(&mut canvas.pixmap, rings, it.pen.color),
+                None => canvas.area(rings, it.pen.color),
+            }
         }
     }
     between(canvas);
     for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
             Prim::Fill { mask: false, .. } if k < first_mask => {}
+            Prim::Fill { mask: true, .. } if patches.iter().any(|p| p.index == k) => {
+                let texts = (patches.iter().filter(|p| p.index == k)).flat_map(|p| &p.texts);
+                for text in texts {
+                    draw_text(canvas, hand.as_mut(), &d.items[*text], tones.as_ref());
+                }
+            }
             Prim::Fill {
                 rings, mask: true, ..
-            } if canvas.transparent => canvas.erase(rings),
+            } if canvas.transparent => match &hand {
+                Some(hand) => hand.erase(&mut canvas.pixmap, rings),
+                None => canvas.erase(rings),
+            },
+            Prim::Fill {
+                rings, mask: false, ..
+            } if hand.is_some() => {
+                if let Some(hand) = &mut hand {
+                    hand.fill(&mut canvas.pixmap, rings, it.pen.color);
+                }
+            }
             Prim::Fill { rings, mask, .. } => {
                 let c = if *mask {
                     Rgb([255, 255, 255])
                 } else {
                     it.pen.color
                 };
-                canvas.fill(rings, c, 1.0, FillRule::EvenOdd);
+                canvas.area(rings, c);
             }
-            Prim::Text {
-                at,
-                height,
-                angle,
-                align,
-                text,
-                style,
-                font,
-            } => {
-                let font = font.clone().unwrap_or(TextFont::Sans);
-                for (i, line) in text.lines().enumerate() {
-                    let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
-                        * (i as f64 * height * drift_core::SketchText::SPACING);
-                    canvas.styled_text(
-                        line,
-                        &font,
-                        *style,
-                        *at + down,
-                        *height,
-                        *angle,
-                        *align,
-                        it.pen.color,
-                        0.0,
-                    );
-                }
-            }
+            Prim::Text { .. } => draw_text(canvas, hand.as_mut(), it, None),
             Prim::Insert { .. } => {}
             prim => {
-                if let Some((pts, closed)) = prim_polyline(prim) {
-                    let (w, dash) = pen_px(canvas, &it.pen, lts);
-                    canvas.stroke(&pts, closed, it.pen.color, w, dash);
+                let Some((pts, closed)) = prim_polyline(prim) else {
+                    continue;
+                };
+                // An annotation's lines stop at the patches still to come.
+                let mut cut = Vec::new();
+                if it.layer == crate::output::ANNOTATION_LAYER {
+                    for p in patches.iter().filter(|p| p.index > k) {
+                        let whole = cut.is_empty();
+                        let mut line = pts.clone();
+                        if closed && let Some(first) = pts.first() {
+                            line.push(*first);
+                        }
+                        let from = if whole {
+                            vec![line.clone()]
+                        } else {
+                            cut.clone()
+                        };
+                        let left: Vec<_> = from.iter().flat_map(|l| outside(l, &p.ring)).collect();
+                        if whole && left.len() == 1 && left[0] == line {
+                            continue;
+                        }
+                        cut = left;
+                        if cut.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                let pieces = if cut.is_empty() {
+                    vec![(pts, closed)]
+                } else {
+                    cut.into_iter().map(|l| (l, false)).collect()
+                };
+                for (pts, closed) in pieces {
+                    if let Some(hand) = &mut hand {
+                        let pattern = drift_draft::page::dash_pattern(it.pen.line_type);
+                        let to_paper = lts * canvas.k / canvas.pen_k;
+                        let dash = (!pattern.is_empty())
+                            .then(|| pattern.iter().map(|d| d.abs() * to_paper).collect());
+                        hand.stroke(&mut canvas.pixmap, &pts, closed, &it.pen, dash);
+                    } else {
+                        let (w, dash) = pen_px(canvas, &it.pen, lts);
+                        canvas.stroke(&pts, closed, it.pen.color, w, dash);
+                    }
                 }
             }
+        }
+    }
+}
+
+/// Draw a text item, by hand if there's a letter for each of its characters; or, given
+/// the picture's `tones`, wipe where it goes and close round its letters back to them.
+fn draw_text(
+    canvas: &mut Canvas,
+    mut hand: Option<&mut Hand>,
+    it: &drift_draft::page::Item,
+    tones: Option<&Pixmap>,
+) {
+    let Prim::Text {
+        at,
+        height,
+        angle,
+        align,
+        text,
+        style,
+        font,
+    } = &it.prim
+    else {
+        return;
+    };
+    let font = font.clone().unwrap_or(TextFont::Sans);
+    let halo = HALO * height;
+    for (i, line) in text.lines().enumerate() {
+        let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
+            * (i as f64 * height * drift_core::SketchText::SPACING);
+        if let Some(hand) = hand.as_deref_mut() {
+            let line = super::sketch::Line {
+                text: line,
+                at: *at + down,
+                height: *height,
+                width: drift_draft::outline::styled_line_width(line, &font, style.bold, *height),
+                angle: *angle,
+                align: *align,
+                look: *style,
+                color: it.pen.color,
+            };
+            if hand.letter(&mut canvas.pixmap, &line, tones.map(|t| (halo, t))) {
+                continue;
+            }
+        }
+        if let Some(tones) = tones {
+            let px = (halo * canvas.k) as f32;
+            canvas.clear_text(
+                line,
+                &font,
+                *style,
+                *at + down,
+                *height,
+                *angle,
+                *align,
+                px,
+                tones,
+            );
+        } else {
+            let c = it.pen.color;
+            canvas.styled_text(
+                line,
+                &font,
+                *style,
+                *at + down,
+                *height,
+                *angle,
+                *align,
+                c,
+                0.0,
+            );
         }
     }
 }
@@ -467,30 +839,40 @@ pub(crate) fn png_plan(d: &Drawing, n: f64, size: PngSize) -> Option<PngPlan> {
 }
 
 /// Draw model page `d` cropped to what's drawn, at `pen_k` pixels per paper mm.
-fn draw_cropped(d: &Drawing, n: f64, pen_k: f64) -> Result<Pixmap, String> {
+fn draw_cropped(
+    d: &Drawing,
+    n: f64,
+    pen_k: f64,
+    white_ink: bool,
+    sketch: Option<SketchStyle>,
+) -> Result<Pixmap, String> {
     let k = pen_k / n;
     let size = d.size;
+    let inset = sketch.map_or(0.0, |s| (s.margin() * pen_k).ceil());
     let (w, h) = (
-        ((size.x * k).ceil() as u32).max(1),
-        ((size.y * k).ceil() as u32).max(1),
+        ((size.x * k + 2.0 * inset).ceil() as u32).max(1),
+        ((size.y * k + 2.0 * inset).ceil() as u32).max(1),
     );
     let mut canvas = Canvas::clear(w, h, size, pen_k).ok_or("the picture is too big")?;
     canvas.k = k;
-    draw_over(&mut canvas, d, |_| {});
+    canvas.inset = inset;
+    canvas.white_ink = white_ink;
+    draw(&mut canvas, d, |_| {}, sketch);
     crop(&canvas.pixmap, PAD_PX).ok_or_else(|| "nothing to draw".into())
 }
 
 /// A model page (`d`, at 1 : 1 with its annotations and line types sized for 1 : `n`) as a
 /// PNG for slides and Canva, as it prints at 1 : `n` at the `size` asked for: cropped to
-/// what's drawn, on a clear background or (with `white`) on white, with its pixels per inch
+/// what's drawn, on the `ground` asked for, with its pixels per inch
 /// written in it. A width or height asked for is the picture's own, exactly.
 pub(crate) fn model_png(
     d: &Drawing,
     n: f64,
     size: PngSize,
-    white: bool,
+    ground: Ground,
+    sketch: Option<SketchStyle>,
 ) -> Result<Vec<u8>, String> {
-    let (pixmap, ppi) = model_picture(d, n, size, white)?;
+    let (pixmap, ppi) = model_picture(d, n, size, ground, sketch)?;
     let png = pixmap.encode_png().map_err(|e| e.to_string())?;
     Ok(with_ppi(png, ppi))
 }
@@ -500,11 +882,13 @@ pub(crate) fn model_picture(
     d: &Drawing,
     n: f64,
     size: PngSize,
-    white: bool,
+    ground: Ground,
+    sketch: Option<SketchStyle>,
 ) -> Result<(Pixmap, f64), String> {
     let n = if n > 0.0 { n } else { 1.0 };
+    let white_ink = ground == Ground::WhiteInk;
     let plan = png_plan(d, n, size).ok_or("nothing to draw")?;
-    let mut pixmap = draw_cropped(d, n, plan.pen_k)?;
+    let mut pixmap = draw_cropped(d, n, plan.pen_k, white_ink, sketch)?;
     let mut ppi = plan.ppi();
     // An exact width or height: what's drawn measured, drawn again to fit, then set in a
     // picture of just that size.
@@ -517,7 +901,7 @@ pub(crate) fn model_picture(
         let pad = 2 * PAD_PX;
         if got != want && got > pad && want > pad {
             let k = plan.pen_k * f64::from(want - pad) / f64::from(got - pad);
-            pixmap = draw_cropped(d, n, k)?;
+            pixmap = draw_cropped(d, n, k, white_ink, sketch)?;
             ppi = k * INCH;
         }
         let (w, h) = match size {
@@ -537,7 +921,7 @@ pub(crate) fn model_picture(
         );
         pixmap = exact;
     }
-    if white {
+    if ground == Ground::White {
         let mut paper = Pixmap::new(pixmap.width(), pixmap.height()).ok_or("too big")?;
         paper.fill(Color::WHITE);
         paper.draw_pixmap(
@@ -551,6 +935,24 @@ pub(crate) fn model_picture(
         pixmap = paper;
     }
     Ok((pixmap, ppi))
+}
+
+/// A model page as [`model_picture`] draws it, no more than `most` pixels: to look at while
+/// choosing how.
+pub(crate) fn preview(
+    d: &Drawing,
+    n: f64,
+    most: DVec2,
+    white_ink: bool,
+    sketch: Option<SketchStyle>,
+) -> Result<Pixmap, String> {
+    let n = if n > 0.0 { n } else { 1.0 };
+    let stray = sketch.map_or(0.0, |s| 2.0 * s.margin());
+    let page = d.size / n + DVec2::splat(stray);
+    if page.min_element() <= 0.0 {
+        return Err("nothing to draw".into());
+    }
+    draw_cropped(d, n, (most / page).min_element(), white_ink, sketch)
 }
 
 /// A picture's pixels as straight (not premultiplied) RGBA bytes, for the clipboard.
@@ -660,13 +1062,223 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_dimensions_text_clears_only_round_its_letters() {
+        // A line of the drawing passes high through a dimension's patch, clear of its
+        // letters; the dimension's own line passes through its middle.
+        let layer = |mut it: Item| {
+            it.layer = crate::output::ANNOTATION_LAYER.into();
+            it
+        };
+        let across = |y: f64| Prim::Line(DVec2::new(5.0, y), DVec2::new(105.0, y));
+        let corners = [(40.0, 20.0), (70.0, 20.0), (70.0, 40.0), (40.0, 40.0)];
+        let mut d = Drawing::new(DVec2::new(110.0, 60.0));
+        d.items = vec![
+            item(across(38.0)),
+            item(across(55.0)),
+            layer(item(across(30.0))),
+            layer(item(Prim::Fill {
+                rings: vec![corners.map(DVec2::from).to_vec()],
+                triangles: Vec::new(),
+                mask: true,
+            })),
+            layer(item(Prim::Text {
+                at: DVec2::new(50.0, 28.0),
+                height: 4.0,
+                angle: 0.0,
+                align: Align::Left,
+                text: "42".into(),
+                style: drift_draft::page::TextStyle::REGULAR,
+                font: None,
+            })),
+        ];
+        let ruled = SketchStyle {
+            looseness: 0.0,
+            overshoot: 0.0,
+            ..SketchStyle::default()
+        };
+        for sketch in [None, Some(ruled)] {
+            let pixmap = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, sketch).unwrap();
+            // (Cropped to the lines: 100 mm across, the top one 25 above the bottom one.)
+            let k = f64::from(pixmap.width() - 2 * PAD_PX) / 100.0;
+            let ink = |x: f64, y: f64| {
+                let (px, py) = ((x - 5.0) * k, (55.0 - y) * k);
+                (-4..=4).any(|dy| {
+                    let at = f64::from(PAD_PX) + py + f64::from(dy);
+                    let p = pixmap.pixel(PAD_PX + px as u32, at.max(0.0) as u32);
+                    p.is_some_and(|p| p.alpha() > 60)
+                })
+            };
+            assert!(ink(60.0, 38.0), "{sketch:?}: the drawing's line goes on");
+            assert!(ink(20.0, 30.0), "{sketch:?}: the dimension's line is there");
+            assert!(!ink(45.0, 30.0), "{sketch:?}: and stops at its text");
+            assert!(!ink(65.0, 30.0), "{sketch:?}: on both sides");
+        }
+    }
+
+    #[test]
+    fn a_dimensions_text_keeps_the_tone_it_is_on() {
+        let whole = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)].map(DVec2::from);
+        let patch = [(40.0, 20.0), (70.0, 20.0), (70.0, 40.0), (40.0, 40.0)].map(DVec2::from);
+        let fill = |ring: [DVec2; 4], mask| {
+            item(Prim::Fill {
+                rings: vec![ring.to_vec()],
+                triangles: Vec::new(),
+                mask,
+            })
+        };
+        let mut d = Drawing::new(DVec2::new(110.0, 60.0));
+        let mut tint = fill(whole, false);
+        tint.pen = tint.pen.with_color(Rgb([200, 220, 230]));
+        let mut mask = fill(patch, true);
+        mask.layer = crate::output::ANNOTATION_LAYER.into();
+        let mut text = item(Prim::Text {
+            at: DVec2::new(50.0, 28.0),
+            height: 4.0,
+            angle: 0.0,
+            align: Align::Left,
+            text: "42".into(),
+            style: drift_draft::page::TextStyle::REGULAR,
+            font: None,
+        });
+        text.layer = crate::output::ANNOTATION_LAYER.into();
+        d.items = vec![tint, mask, text];
+        let p = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, None).unwrap();
+        let clear = (100..500)
+            .flat_map(|y| (100..900).map(move |x| (x, y)))
+            .filter(|(x, y)| p.pixel(*x, *y).is_none_or(|p| p.alpha() < 255))
+            .count();
+        assert_eq!(clear, 0, "no holes in the tint");
+    }
+
+    #[test]
+    fn white_ink_is_all_white_and_as_strong_as_the_colour_was_dark() {
+        use super::super::sketch::Medium;
+        let whole = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)].map(DVec2::from);
+        let mut d = square_page();
+        let mut tint = item(Prim::Fill {
+            rings: vec![whole.to_vec()],
+            triangles: Vec::new(),
+            mask: false,
+        });
+        tint.pen = tint.pen.with_color(Rgb([150, 170, 190]));
+        d.items.insert(0, tint);
+        let by_hand = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        for sketch in [None].into_iter().chain(by_hand) {
+            let size = PngSize::Width(600);
+            let p = decode(&model_png(&d, 1.0, size, Ground::WhiteInk, sketch).unwrap());
+            let seen = p.pixels().iter().filter(|p| p.alpha() > 40);
+            for px in seen.map(|p| p.demultiply()) {
+                let least = px.red().min(px.green()).min(px.blue());
+                assert!(least >= 250, "{sketch:?}: {px:?}");
+            }
+            // The outline is strong, the tint in the middle isn't.
+            let most = p.pixels().iter().map(|p| p.alpha()).max().unwrap();
+            assert!(most > 200, "{sketch:?}: {most}");
+            let middle = p.pixel(p.width() / 2, p.height() / 2).unwrap().alpha();
+            assert!(middle < 170, "{sketch:?}: {middle}");
+            if sketch.is_none_or(|s| s.medium == Medium::Felt) {
+                assert!(middle > 10, "{sketch:?}: {middle}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_cut_where_it_crosses_a_patch() {
+        let ring = [(4.0, -1.0), (6.0, -1.0), (6.0, 1.0), (4.0, 1.0)].map(DVec2::from);
+        let line = [DVec2::ZERO, DVec2::new(10.0, 0.0)];
+        let cut = outside(&line, &ring);
+        assert_eq!(cut.len(), 2);
+        assert!(cut[0][1].distance(DVec2::new(4.0, 0.0)) < 1e-9);
+        assert!(cut[1][0].distance(DVec2::new(6.0, 0.0)) < 1e-9);
+        let clear = [DVec2::new(0.0, 5.0), DVec2::new(10.0, 5.0)];
+        assert_eq!(outside(&clear, &ring), [clear.to_vec()]);
+        let within = [DVec2::new(4.5, 0.0), DVec2::new(5.5, 0.0)];
+        assert!(outside(&within, &ring).is_empty());
+    }
+
+    /// The square page drawn by hand.
+    fn by_hand(style: SketchStyle) -> Vec<u8> {
+        model_png(
+            &square_page(),
+            1.0,
+            PngSize::Width(1200),
+            Ground::Clear,
+            Some(style),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_sketched_light_fill_is_clear_ink_not_a_pale_patch() {
+        use super::super::sketch::Tone;
+        for tone in [Tone::Marker, Tone::Lines, Tone::Wash, Tone::Water] {
+            let mut d = square_page();
+            let ring = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)];
+            let mut fill = item(Prim::Fill {
+                rings: vec![ring.map(DVec2::from).to_vec()],
+                triangles: Vec::new(),
+                mask: false,
+            });
+            fill.pen = fill.pen.with_color(Rgb([215, 215, 215]));
+            d.items.insert(0, fill);
+            let style = SketchStyle {
+                tone,
+                ..SketchStyle::default()
+            };
+            let p = decode(
+                &model_png(&d, 1.0, PngSize::Width(1200), Ground::Clear, Some(style)).unwrap(),
+            );
+            let (x, y) = (p.width() / 2, p.height() / 2);
+            for dx in 0..40 {
+                let px = p.pixel(x + dx, y).unwrap().demultiply();
+                assert!(px.alpha() < 120, "{tone:?}: {px:?}");
+                assert!(px.alpha() < 8 || px.red() < 60, "{tone:?}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_is_the_same_each_time_until_it_is_drawn_again() {
+        use super::super::sketch::Medium;
+        for medium in [Medium::Felt, Medium::Pencil] {
+            let style = SketchStyle {
+                medium,
+                ..SketchStyle::default()
+            };
+            let a = by_hand(style);
+            assert_eq!(decode(&a).width(), 1200);
+            assert!(a == by_hand(style), "the same picture");
+            assert!(a != by_hand(SketchStyle { seed: 2, ..style }), "another");
+        }
+    }
+
+    #[test]
+    fn a_sketchs_lines_run_past_their_corners_only_when_asked() {
+        // The square's outline alone is 100 mm across; lines that run on make it wider, so
+        // at a set PPI the picture is.
+        let width = |overshoot| {
+            let style = SketchStyle {
+                overshoot,
+                looseness: 0.0,
+                ..SketchStyle::default()
+            };
+            let size = PngSize::Ppi(254.0);
+            decode(&model_png(&square_page(), 1.0, size, Ground::Clear, Some(style)).unwrap())
+                .width()
+        };
+        assert!((1000..1030).contains(&width(0.0)), "{}", width(0.0));
+        assert!(width(3.0) > width(0.0) + 25, "{}", width(3.0));
+    }
+
     fn decode(bytes: &[u8]) -> Pixmap {
         Pixmap::decode_png(bytes).expect("a png")
     }
 
     #[test]
     fn a_picture_export_is_clear_round_the_drawing_and_cropped_to_it() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, false).unwrap());
+        let p =
+            decode(&model_png(&square_page(), 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         // The 100 x 50 mm square enlarged to 3000 px across, plus the line and the padding.
         assert!((3000..3030).contains(&p.width()), "{}", p.width());
         assert!((1500..1530).contains(&p.height()), "{}", p.height());
@@ -678,7 +1290,8 @@ mod tests {
 
     #[test]
     fn a_picture_export_on_white_has_no_clear_pixels() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, true).unwrap());
+        let p =
+            decode(&model_png(&square_page(), 1.0, PngSize::Auto, Ground::White, None).unwrap());
         assert!(p.pixels().iter().all(|px| px.alpha() == 255));
     }
 
@@ -691,7 +1304,7 @@ mod tests {
             }
         }
         d.size *= 100.0;
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         assert!(p.width() <= 6000 + 2 * PAD_PX + 64, "{}", p.width());
     }
 
@@ -709,7 +1322,7 @@ mod tests {
             triangles: Vec::new(),
             mask: true,
         }));
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         // The left edge is masked off, so the picture starts at the mask's right side.
         assert!(p.width() < 2600, "{}", p.width());
     }
@@ -726,7 +1339,14 @@ mod tests {
     #[test]
     fn a_ppi_sizes_the_picture_as_it_prints_and_is_written_in_it() {
         // 100 mm at 1 : 2 prints 50 mm: at 254 ppi, 500 px.
-        let bytes = model_png(&square_page(), 2.0, PngSize::Ppi(254.0), false).unwrap();
+        let bytes = model_png(
+            &square_page(),
+            2.0,
+            PngSize::Ppi(254.0),
+            Ground::Clear,
+            None,
+        )
+        .unwrap();
         let p = decode(&bytes);
         assert!((500..530).contains(&p.width()), "{}", p.width());
         assert_eq!(per_metre(&bytes), 10_000);
@@ -734,10 +1354,28 @@ mod tests {
 
     #[test]
     fn a_width_or_height_in_pixels_is_the_pictures_own() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Width(1200), false).unwrap());
+        let p = decode(
+            &model_png(
+                &square_page(),
+                1.0,
+                PngSize::Width(1200),
+                Ground::Clear,
+                None,
+            )
+            .unwrap(),
+        );
         assert_eq!(p.width(), 1200);
         assert!((595..615).contains(&p.height()), "{}", p.height());
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Height(900), true).unwrap());
+        let p = decode(
+            &model_png(
+                &square_page(),
+                1.0,
+                PngSize::Height(900),
+                Ground::White,
+                None,
+            )
+            .unwrap(),
+        );
         assert_eq!(p.height(), 900);
         assert!((1760..1820).contains(&p.width()), "{}", p.width());
         // The plan says so beforehand.

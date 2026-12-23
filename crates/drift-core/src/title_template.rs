@@ -13,6 +13,8 @@
 //! drawing opens the same anywhere. The logo itself stays the drawing's (one per drawing,
 //! beside the other title block settings); a template only says where it goes.
 
+pub mod edit;
+
 use glam::DVec2;
 
 use crate::Rgb;

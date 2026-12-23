@@ -94,6 +94,8 @@ pub(crate) enum Command {
     SpaceDimensions,
     /// Every dimension drawn in one chain with the picked one, picked.
     SelectDimensionChain,
+    /// A whole grid at once, from the spaces between its lines.
+    GridSystem,
     /// On a sheet: the next clicks add a point to the picked dimension's chain.
     AddChainPoint,
     /// On a sheet: the next clicks take a point out of it.
@@ -1001,7 +1003,7 @@ pub(crate) const RAIL: &[RailGroup] = {
                 },
                 Slot {
                     head: tool(T::Section),
-                    more: &[tool(T::Elevation), tool(T::CentreMark)],
+                    more: &[tool(T::Elevation), tool(T::Grid), tool(T::CentreMark)],
                 },
                 Slot::one(tool(T::View)),
             ],
@@ -2594,12 +2596,24 @@ fn table() -> Vec<Spec> {
         tool("annotate.callout", C::Annotate, ToolKind::Callout).when(When::Debug),
         tool("annotate.section", C::Annotate, ToolKind::Section),
         tool("annotate.elevation", C::Annotate, ToolKind::Elevation),
+        tool("annotate.grid", C::Annotate, ToolKind::Grid)
+            .aliases(&["GRIDLINE", "COLUMNGRID"])
+            .words("column axis bubble"),
         tool("annotate.centre_mark", C::Annotate, ToolKind::CentreMark).aliases(&[
             "DIMCENTER",
             "DCE",
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        Spec::new(
+            "annotate.grid_system",
+            C::Annotate,
+            K::GridSystem,
+            "Grid system…",
+            "A whole grid at once, from the spaces between its lines",
+        )
+        .when(When::Model)
+        .words("column axis lines bubbles rows columns"),
         // Measure without adding a dimension (#694).
         tool("annotate.measure", C::Annotate, ToolKind::Measure)
             .keys(const { &[cmd(Key::D)] })

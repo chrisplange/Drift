@@ -71,6 +71,15 @@ impl Editor {
         for id in std::mem::take(&mut self.selected_instances) {
             self.doc.remove_instance(id);
         }
+        // (A grid line picked by its bubble goes whole; one on a locked layer stays.)
+        let grid = |n: &drift_core::AnnotationId| self.grid_line(*n);
+        let locked =
+            |n: &drift_core::AnnotationId| grid(n).is_some_and(|line| self.is_locked(line));
+        let (held, notes): (Vec<_>, Vec<_>) = notes.into_iter().partition(locked);
+        let grids: Vec<EntityId> = notes.iter().filter_map(grid).collect();
+        if !held.is_empty() {
+            self.out.notice = Some("On a locked layer: unlock it to delete the grid line".into());
+        }
         for id in notes {
             self.doc.remove_annotation(id);
         }
@@ -95,6 +104,7 @@ impl Editor {
             .selection
             .iter()
             .copied()
+            .chain(grids.into_iter().filter(|l| !self.selection.contains(l)))
             .filter(|id| !kept_out.contains(id) && self.doc.contains(*id))
             .collect();
         self.delete_curves(curves);
@@ -127,6 +137,20 @@ impl Editor {
             self.doc.rollback();
             self.sync();
             return 0;
+        }
+        if picked.instances.is_empty()
+            && picked.texts.is_empty()
+            && picked.fills.is_empty()
+            && crate::grids::only_grids(
+                &source,
+                &picked.curves.iter().copied().collect(),
+                picked
+                    .annotations
+                    .iter()
+                    .filter_map(|n| source.annotation(*n)),
+            )
+        {
+            self.name_grids_on(&made.annotations);
         }
         self.commit("Duplicate");
         self.selection = picked
@@ -999,8 +1023,14 @@ impl Editor {
     /// rest stays picked).
     pub fn picked_locked_layer(&self) -> Option<&drift_core::Layer> {
         let locked = |layer| self.doc.layer(layer).filter(|l| l.locked);
+        let grids: Vec<EntityId> = self
+            .picked_notes()
+            .into_iter()
+            .filter_map(|n| self.grid_line(n))
+            .collect();
         self.selection
             .iter()
+            .chain(&grids)
             .map(|id| self.doc.layer_of(*id))
             .find(|l| l.locked)
             .or_else(|| {

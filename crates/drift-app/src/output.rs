@@ -24,7 +24,7 @@ use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 
 /// Layer names for drafting content in exports.
-const ANNOTATION_LAYER: &str = "ANNOTATIONS";
+pub(crate) const ANNOTATION_LAYER: &str = "ANNOTATIONS";
 /// Pen widths (mm) for thin drafting lines and for unweighted geometry.
 const THIN: f64 = 0.18;
 pub(crate) const HAIRLINE: f64 = 0.13;
@@ -1060,6 +1060,17 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                 | drift_core::Annotation::Section { .. }
                 | drift_core::Annotation::Elevation { .. },
             ) => s.notes,
+            // (On a layer that doesn't print, its line isn't there to name.)
+            Some(drift_core::Annotation::Grid { line, .. }) => {
+                s.notes
+                    && doc
+                        .get(*line)
+                        .filter(|e| e.style != LineKind::Construction || s.construction)
+                        .and_then(|e| Some((e, doc.layer(e.layer)?)))
+                        .is_some_and(|(e, layer)| {
+                            s.draws(e.layer, layer) && stroked(e.appearance, layer)
+                        })
+            }
             _ => true,
         };
         if !shown
@@ -3081,6 +3092,95 @@ mod tests {
             ),
             (1, 2, 1)
         );
+    }
+
+    /// A grid line through a plan at 1:50 and at 1:10 on one sheet: its bubble is the same
+    /// ring of paper in both, just past the line's end, and it goes with the view's notes and
+    /// with the line's layer.
+    #[test]
+    fn a_grid_bubble_is_the_same_size_on_paper_in_views_at_two_scales() {
+        let mut doc = Document::new();
+        let grids = doc.add_layer(drift_core::Layer::new("Grid"));
+        let (p, q) = (
+            doc.add_point(DVec2::new(0.0, 0.0)),
+            doc.add_point(DVec2::new(0.0, 500.0)),
+        );
+        let line = doc.add_line(p, q).unwrap();
+        doc.set_style(line, drift_core::LineKind::Center);
+        doc.set_entity_layer(line, grids).unwrap();
+        doc.add_annotation(drift_core::Annotation::Grid {
+            line,
+            name: "A".into(),
+            heads: [false, true],
+            shift: [0.0; 2],
+        })
+        .unwrap();
+        let crop = Bounds {
+            min: DVec2::new(-1000.0, -1000.0),
+            max: DVec2::new(1000.0, 1500.0),
+        };
+        let mut sheet = Sheet::new("A-101");
+        sheet.title_block = drift_core::TitleBlock::None;
+        for (scale, x) in [(50.0, 80.0), (10.0, 280.0)] {
+            let view = doc.add_view(drift_core::View::new("Plan", crop, scale));
+            sheet
+                .viewports
+                .push(drift_core::Viewport::new(view, DVec2::new(x, 150.0)));
+        }
+        let sheet = doc.add_sheet(sheet);
+        let mut ed = Editor::new(doc);
+        // Each ring as printed: its middle, its size, and its name's height.
+        let rings = |ed: &mut Editor| -> Vec<(DVec2, f64, f64)> {
+            let s = ed.doc.sheet(sheet).unwrap().clone();
+            let views = ed.doc.placed_views(&s);
+            let patterns = PatternLibrary::default();
+            let d = sheet_drawing(ed, &patterns, &painter(), &s, &views, (1, 1));
+            let names = d.items.iter().filter_map(|i| match &i.prim {
+                Prim::Text { text, height, .. } if text == "A" => Some(*height),
+                _ => None,
+            });
+            let bands = d.items.iter().filter_map(|i| match &i.prim {
+                Prim::Fill {
+                    rings, mask: false, ..
+                } if rings.len() == 2 => {
+                    let b: Bounds = rings[0].iter().map(|p| Bounds::from_point(*p)).collect();
+                    Some(((b.min + b.max) * 0.5, b.size().x))
+                }
+                _ => None,
+            });
+            bands.zip(names).map(|((c, w), h)| (c, w, h)).collect()
+        };
+        let found = rings(&mut ed);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let ((c50, w50, h50), (c10, w10, h10)) = (found[0], found[1]);
+        assert!((w50 - w10).abs() < 1e-3 && w50 > 5.0, "{w50} and {w10}");
+        assert!((h50 - h10).abs() < 1e-3, "{h50} and {h10}");
+        // The ring stands on the line's end, half its size on.
+        let s = ed.doc.sheet(sheet).unwrap().clone();
+        for (view, (c, w)) in ed.doc.placed_views(&s).iter().zip([(c50, w50), (c10, w10)]) {
+            let end = view.to_paper(DVec2::new(0.0, 500.0));
+            let gap = c - (end + DVec2::new(0.0, w / 2.0));
+            assert!(gap.length() < 0.05, "{c:?} past {end:?}");
+        }
+        // Without the view's notes, or its line's layer, it isn't drawn there.
+        let views: Vec<_> = ed.doc.views().map(|(id, v)| (id, v.clone())).collect();
+        let mut quiet = views[0].1.clone();
+        quiet.notes = false;
+        ed.doc.set_view(views[0].0, quiet);
+        assert_eq!(rings(&mut ed).len(), 1);
+        let mut bare = views[1].1.clone();
+        bare.hidden_layers.insert(grids);
+        ed.doc.set_view(views[1].0, bare);
+        assert_eq!(rings(&mut ed).len(), 0);
+        // Nor on a layer that doesn't print.
+        for (id, v) in views {
+            ed.doc.set_view(id, v);
+        }
+        assert_eq!(rings(&mut ed).len(), 2);
+        let mut layer = ed.doc.layer(grids).unwrap().clone();
+        layer.printable = false;
+        ed.doc.set_layer(grids, layer);
+        assert_eq!(rings(&mut ed).len(), 0);
     }
 
     /// A solid flag prints as one filled teardrop with its label and sheet in the paper's

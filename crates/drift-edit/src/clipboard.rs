@@ -503,12 +503,20 @@ pub fn is_fragment(text: &str) -> bool {
 impl Editor {
     /// What is selected, for copying (and for picking again after a cancelled copy).
     pub fn picked(&self) -> Picked {
+        let annotations = self.picked_notes_and_grids();
+        // (A grid line picked by its bubble is picked.)
+        let mut curves: Vec<EntityId> = self.selection.iter().copied().collect();
+        for line in annotations.iter().filter_map(|n| self.grid_line(*n)) {
+            if !curves.contains(&line) {
+                curves.push(line);
+            }
+        }
         Picked {
-            curves: self.selection.iter().copied().collect(),
+            curves,
             instances: self.selected_instances.iter().copied().collect(),
             texts: self.selected_texts.iter().copied().collect(),
             fills: self.selected_fills.iter().copied().collect(),
-            annotations: self.picked_notes(),
+            annotations,
         }
     }
 

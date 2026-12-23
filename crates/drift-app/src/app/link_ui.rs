@@ -1,12 +1,20 @@
-//! The live link: AI assistants (through `drift-mcp`) editing the drawing open here.
+//! The live link: AI assistants (through `drift-mcp`) editing the drawing in front here.
 //!
 //! With the preference on, Drift listens on localhost (see [`crate::agent::link`]). Calls
 //! run between frames on this window's editor, each one undo step, and what a call made is
 //! picked so it shows.
+//!
+//! The link follows the tab in front (#766). An assistant's first call after the user has
+//! switched drawings is refused, naming the one in front now, so that a job of many calls
+//! never lands half in one drawing and half in another unnoticed. Every other reply names
+//! the drawing it is about.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use crate::agent::{self, LiveChange, LiveDoc, link::LinkServer};
+use serde_json::{Value, json};
+
+use crate::agent::{self, LiveChange, LiveDoc, ToolOutput, link::LinkServer};
 use crate::*;
 
 /// The link while it is on, and what it last told assistants about this window.
@@ -22,6 +30,18 @@ pub(crate) struct Link {
     pub(crate) mcp_server: Option<PathBuf>,
     /// When this window last told assistants it is the one in use, and under which name.
     touched: (f64, String),
+    /// The drawing ([`Drawing::id`]) each connected assistant is working on: the one its last
+    /// call ran on, or was told of. (By connection: one assistant being told of a switch
+    /// doesn't tell the others.)
+    on: BTreeMap<u64, u64>,
+}
+
+fn refusal(error: String) -> ToolOutput {
+    ToolOutput {
+        json: json!({ "error": error }),
+        image: None,
+        is_error: true,
+    }
 }
 
 impl DriftApp {
@@ -31,6 +51,7 @@ impl DriftApp {
         if !self.ai_link {
             self.link.server = None;
             self.link.failed = None;
+            self.link.on.clear();
             return;
         }
         if self.link.server.is_none() && self.link.failed.is_none() {
@@ -72,30 +93,85 @@ impl DriftApp {
         }
     }
 
-    fn run_link_call(&mut self, ctx: &egui::Context, job: agent::link::Job, now: f64) {
-        let before: std::collections::BTreeSet<_> =
-            self.drawing.editor.doc.iter().map(|(id, _)| id).collect();
-        let dirty = self.is_dirty();
+    /// Run one tool on the drawing in front.
+    fn call_front(
+        &mut self,
+        ctx: &egui::Context,
+        tool: &str,
+        args: &Value,
+        root: Option<&Path>,
+    ) -> (ToolOutput, Option<LiveChange>) {
         let doc = LiveDoc {
             editor: &mut self.drawing.editor,
             path: self.drawing.file.path.clone(),
             meta: self.drawing.file.meta.clone(),
-            dirty,
             ctx: ctx.clone(),
             new_rules: self.new_rules,
         };
-        let (out, change) = agent::call_live(doc, &job.tool, &job.args, job.root.clone());
+        agent::call_live(doc, tool, args, root.map(Path::to_owned))
+    }
+
+    fn run_link_call(&mut self, ctx: &egui::Context, job: agent::link::Job, now: f64) {
+        // Another drawing is in front than the one this assistant was on, and it wasn't the
+        // assistant that put it there: told once, and on that drawing from then on.
+        let front = self.drawing.id;
+        if self
+            .link
+            .on
+            .insert(job.client, front)
+            .is_some_and(|on| on != front)
+        {
+            let name = &self.drawing.file.name;
+            job.reply(refusal(format!(
+                "the user switched to {name}: that drawing is in front in Drift now, not the \
+                 one you were working on. This call was not run and nothing was changed. If you \
+                 mean to work on {name}, call again (ids from the other drawing don't apply to \
+                 it); if not, ask the user to bring the other drawing back to the front."
+            )));
+            return;
+        }
+        // Opening a drawing changes the one in front, as clicking a tab does. Neither is done
+        // under a window or a question, which is about the drawing in front, and what the user
+        // is typing isn't cut off.
+        if matches!(job.tool.as_str(), "new_drawing" | "open_drawing")
+            && (self.any_dialog_open() || ctx.egui_wants_keyboard_input())
+        {
+            job.reply(refusal(
+                "the user has a window or a question open in Drift, or is typing: ask them to \
+                 finish, then call again (nothing was changed)"
+                    .into(),
+            ));
+            return;
+        }
+        let before: std::collections::BTreeSet<_> =
+            self.drawing.editor.doc.iter().map(|(id, _)| id).collect();
+        let root = job.root.as_deref();
+        let (mut out, change) = self.call_front(ctx, &job.tool, &job.args, root);
         match change {
-            Some(LiveChange::Replaced { path, meta }) => {
-                let doc = std::mem::take(&mut self.drawing.editor.doc);
-                let name = path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or(UNTITLED.into(), |n| n.to_string_lossy().into_owned());
+            Some(LiveChange::Opened { doc, path, meta }) => {
                 if let Some(p) = &path {
                     self.remember(p.clone());
                 }
-                self.replace_document(doc, name, path, meta, true);
+                if let Some(index) = path.as_deref().and_then(|p| self.tab_with_file(p)) {
+                    // Open already: it comes to the front as it is, as for the user, and the
+                    // reply is about what is there rather than what is in the file.
+                    self.show_drawing(index);
+                    let opened = out.json["opened"].take();
+                    out = self.call_front(ctx, "drawing_info", &json!({}), root).0;
+                    out.json["opened"] = opened;
+                    out.json["notes"] = json!([
+                        "it was open in Drift already: this is that drawing, with any changes \
+                         not saved yet"
+                    ]);
+                } else {
+                    let name = path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or(UNTITLED.into(), |n| n.to_string_lossy().into_owned());
+                    self.open_drawing(*doc, name, path, meta, true);
+                }
+                // The assistant's own switch, which it needn't be told of.
+                self.link.on.insert(job.client, self.drawing.id);
             }
             Some(LiveChange::Saved {
                 path,
@@ -131,6 +207,9 @@ impl DriftApp {
         {
             self.set_status(format!("Assistant: {e}"), false, now);
         }
+        if let Some(o) = out.json.as_object_mut() {
+            o.insert("drawing".into(), json!(self.drawing.file.name));
+        }
         job.reply(out);
         ctx.request_repaint();
     }
@@ -152,8 +231,8 @@ impl DriftApp {
         let click = ui
             .interact(pill.rect, ui.id().with("ai_link"), egui::Sense::click())
             .on_hover_text(if connected > 0 {
-                "An AI assistant is editing this drawing through drift-mcp. Its changes are \
-                 undo steps like yours. Click to disconnect it."
+                "An AI assistant is editing the drawing in front through drift-mcp. Its \
+                 changes are undo steps like yours. Click to disconnect it."
             } else {
                 "AI assistants (through drift-mcp) can connect to edit this drawing. Turn it \
                  off in Preferences → Experimental."
@@ -178,8 +257,9 @@ impl DriftApp {
         )
         .on_hover_text(
             "Claude and other assistants connected through drift-mcp work on the drawing \
-                 in this window, and you see each change as it is made. Only programs \
-                 running as you on this computer can connect.",
+                 in front in this window, and you see each change as it is made. After you \
+                 switch drawings, an assistant is told before it changes anything. Only \
+                 programs running as you on this computer can connect.",
         );
         if let Some(e) = &self.link.failed {
             ui.label(

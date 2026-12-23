@@ -468,7 +468,6 @@ fn a_live_save_reports_the_revision_it_saved() {
             editor: ed,
             path: None,
             meta: Default::default(),
-            dirty: false,
             ctx: eframe::egui::Context::default(),
             new_rules: Default::default(),
         };
@@ -1644,7 +1643,6 @@ fn blocks_work_over_the_link_and_wait_for_a_block_edit() {
             editor: ed,
             path: None,
             meta: Default::default(),
-            dirty: true,
             ctx: eframe::egui::Context::default(),
             new_rules: Default::default(),
         };

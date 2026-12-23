@@ -113,6 +113,317 @@ mod editing {
         assert_eq!(doc.view(plan).unwrap().size, v(1000.0, 500.0));
     }
 
+    /// Three views of their own on one sheet, with titles: the sheet and the views.
+    fn three_views(doc: &mut Document) -> (SheetId, [ViewId; 3]) {
+        use crate::sheets::{View, Viewport};
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let views = ["Plan", "Section", "Detail"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut sheet = Sheet::new("A-101");
+        for (i, view) in views.iter().enumerate() {
+            sheet
+                .viewports
+                .push(Viewport::new(*view, v(100.0 + 100.0 * i as f64, 150.0)));
+        }
+        (doc.add_sheet(sheet), views)
+    }
+
+    fn numbers(doc: &Document, sheet: SheetId) -> Vec<String> {
+        doc.sheet(sheet).unwrap().view_numbers()
+    }
+
+    /// A view's number is its own: putting the sheet's views in another order, in one undo
+    /// step, leaves every view's number, in its title and in the marks that point at it,
+    /// and what a sheet's annotations name it by.
+    #[test]
+    fn a_views_number_stays_when_views_are_reordered() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        doc.begin();
+        let (sheet, [plan, section, detail]) = three_views(&mut doc);
+        history.push(doc.commit("Set up"));
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3"]);
+        let ports: Vec<_> = doc.sheet(sheet).unwrap().viewports.clone();
+        assert!(
+            ports.iter().all(|p| p.id.is_some() && p.number.is_some()),
+            "each placed with an id and its number: {ports:?}"
+        );
+        let reference = |doc: &Document, view| doc.view_reference(view).map(|(n, _)| n);
+        assert_eq!(reference(&doc, section).as_deref(), Some("2"));
+
+        // The plan to the front: drawn last.
+        let before = doc.clone();
+        let mut s = doc.sheet(sheet).unwrap().clone();
+        s.reorder_views(&[1, 2, 0]);
+        doc.begin();
+        doc.set_sheet(sheet, s);
+        history.push(doc.commit("View to front"));
+        assert_eq!(history.undo_depth(), 2, "one step");
+        let now = doc.sheet(sheet).unwrap();
+        let order: Vec<ViewId> = now.viewports.iter().map(|p| p.view).collect();
+        assert_eq!(order, [section, detail, plan]);
+        assert_eq!(numbers(&doc, sheet), ["2", "3", "1"]);
+        for (view, n) in [(plan, "1"), (section, "2"), (detail, "3")] {
+            assert_eq!(reference(&doc, view).as_deref(), Some(n));
+            let i = order.iter().position(|o| *o == view).unwrap();
+            assert_eq!(doc.placed_views(now)[i].number, n);
+        }
+        let id_of = |s: &Sheet, view| s.viewports.iter().find(|p| p.view == view).unwrap().id;
+        for view in [plan, section, detail] {
+            assert_eq!(id_of(now, view), id_of(before.sheet(sheet).unwrap(), view));
+        }
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc, before);
+
+        // An order that isn't one (a view named twice, one left out) changes nothing.
+        let mut s = doc.sheet(sheet).unwrap().clone();
+        s.reorder_views(&[0, 0, 1]);
+        s.reorder_views(&[1, 0]);
+        assert_eq!(s, *doc.sheet(sheet).unwrap());
+    }
+
+    /// Taking a view off a sheet renumbers none of the others, and the next view placed
+    /// takes the lowest number that is free, wherever in the order it is put.
+    #[test]
+    fn a_placed_view_takes_the_lowest_free_number() {
+        use crate::sheets::Viewport;
+        let mut doc = Document::new();
+        let mut history = History::default();
+        doc.begin();
+        let (sheet, [plan, section, detail]) = three_views(&mut doc);
+        history.push(doc.commit("Set up"));
+        let mut s = doc.sheet(sheet).unwrap().clone();
+        s.viewports.remove(0);
+        doc.begin();
+        doc.set_sheet(sheet, s);
+        history.push(doc.commit("Remove view from sheet"));
+        assert_eq!(numbers(&doc, sheet), ["2", "3"]);
+        assert_eq!(doc.view_reference(section).unwrap().0, "2");
+        assert_eq!(doc.view_reference(plan), None);
+
+        // Placed again, under the others.
+        let mut s = doc.sheet(sheet).unwrap().clone();
+        s.viewports.insert(0, Viewport::new(plan, v(60.0, 60.0)));
+        doc.begin();
+        doc.set_sheet(sheet, s);
+        history.push(doc.commit("Place view"));
+        assert_eq!(history.undo_depth(), 3);
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3"]);
+        let placed = &doc.sheet(sheet).unwrap().viewports;
+        assert!(placed[0].id.is_some(), "an id at once");
+        let ids: BTreeSet<_> = placed.iter().filter_map(|p| p.id).collect();
+        assert_eq!(ids.len(), 3, "each its own");
+        // And a fourth, the same view a second time: 4.
+        let mut s = doc.sheet(sheet).unwrap().clone();
+        s.viewports.push(Viewport::new(detail, v(300.0, 60.0)));
+        doc.begin();
+        doc.set_sheet(sheet, s);
+        history.push(doc.commit("Place view"));
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3", "4"]);
+        assert_eq!(doc.view_reference(detail).unwrap().0, "3", "its first");
+    }
+
+    /// A number typed for a view is kept, the others stay, and one another view on the sheet
+    /// has is refused: nothing changes.
+    #[test]
+    fn a_typed_view_number_is_kept_unless_another_view_has_it() {
+        use crate::sheets::ViewNumberError;
+        let mut doc = Document::new();
+        let mut history = History::default();
+        doc.begin();
+        let (sheet, [plan, section, _]) = three_views(&mut doc);
+        history.push(doc.commit("Set up"));
+        let mut typed = doc.placed_views(doc.sheet(sheet).unwrap())[0].clone();
+        typed.number = " A1 ".into();
+        doc.begin();
+        doc.set_placed_view(sheet, 0, &typed);
+        history.push(doc.commit("View number"));
+        assert_eq!(history.undo_depth(), 2);
+        assert_eq!(numbers(&doc, sheet), ["A1", "2", "3"]);
+        assert_eq!(doc.view_reference(plan).unwrap().0, "A1");
+        assert_eq!(doc.view_reference(section).unwrap().0, "2");
+
+        let s = doc.sheet(sheet).unwrap().clone();
+        assert_eq!(s.checked_view_number(1, "A1"), Err(ViewNumberError::Taken));
+        assert_eq!(s.checked_view_number(1, "3"), Err(ViewNumberError::Taken));
+        assert_eq!(s.checked_view_number(1, "  "), Err(ViewNumberError::Blank));
+        assert_eq!(
+            s.checked_view_number(1, "1234567"),
+            Err(ViewNumberError::Long)
+        );
+        assert_eq!(s.checked_view_number(1, "2").as_deref(), Ok("2"), "its own");
+        // Written back with a number that is taken, the view keeps its own.
+        let before = doc.clone();
+        let mut taken = doc.placed_views(&s)[1].clone();
+        taken.number = "3".into();
+        doc.begin();
+        doc.set_placed_view(sheet, 1, &taken);
+        assert!(doc.commit("View number").is_empty());
+        assert_eq!(doc, before);
+    }
+
+    /// A sheet as a file from before numbers were kept has it (no ids, no numbers) is
+    /// numbered by place and stays as it is while its views only move; from the first time
+    /// one is taken off, the others keep the numbers they had. A number an older Drift
+    /// left on two views is the first one's.
+    #[test]
+    fn an_older_sheets_views_keep_their_numbers_from_the_first_change() {
+        use crate::sheets::{View, Viewport};
+        let mut doc = Document::new();
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let views = ["Plan", "Section", "Detail"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut old = Sheet::new("A-101");
+        for view in views {
+            old.viewports.push(Viewport::new(view, v(100.0, 150.0)));
+        }
+        let sheet = SheetId(900);
+        doc.insert_sheet(sheet, old.clone());
+        assert_eq!(*doc.sheet(sheet).unwrap(), old, "read as it was written");
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3"]);
+
+        let mut moved = old.clone();
+        moved.viewports[1].at = v(250.0, 150.0);
+        doc.set_sheet(sheet, moved.clone());
+        assert_eq!(*doc.sheet(sheet).unwrap(), moved, "still by place");
+
+        let mut fewer = moved.clone();
+        fewer.viewports.remove(0);
+        doc.set_sheet(sheet, fewer);
+        assert_eq!(numbers(&doc, sheet), ["2", "3"]);
+        let kept = doc.sheet(sheet).unwrap();
+        assert!(kept.viewports.iter().all(|p| p.id.is_some()));
+        // A copy of the sheet from before that, written back, loses none of it.
+        let mut stale = kept.clone();
+        for p in &mut stale.viewports {
+            (p.id, p.number) = (None, None);
+        }
+        stale.name = "A-102".into();
+        let was = kept.viewports.clone();
+        doc.set_sheet(sheet, stale);
+        assert_eq!(doc.sheet(sheet).unwrap().viewports, was);
+
+        // A number on two views (an older Drift's edit) is the first one's; the other is
+        // numbered by place, past the numbers that are kept.
+        let mut twice = Sheet::new("A-103");
+        for (view, n) in views.into_iter().zip([Some("1"), None, Some("1")]) {
+            let mut port = Viewport::new(view, v(100.0, 150.0));
+            port.number = n.map(str::to_owned);
+            twice.viewports.push(port);
+        }
+        assert_eq!(twice.view_numbers(), ["1", "2", "3"]);
+        let other = SheetId(901);
+        doc.insert_sheet(other, twice);
+        let read = doc.sheet(other).unwrap();
+        assert_eq!(read.viewports[2].number, None, "let go");
+        assert_eq!(read.view_numbers(), ["1", "2", "3"]);
+    }
+
+    /// A sheet from an older file showing one view twice, and another: taking the first
+    /// placement off leaves the second its number (it is the one still at its spot on the
+    /// paper), whichever place in the order it has now.
+    #[test]
+    fn a_view_shown_twice_on_an_older_sheet_keeps_its_number_when_the_other_goes() {
+        use crate::sheets::{View, Viewport};
+        let mut doc = Document::new();
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let [plan, section] = ["Plan", "Section"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut old = Sheet::new("A-101");
+        for (view, x) in [(plan, 100.0), (plan, 200.0), (section, 300.0)] {
+            old.viewports.push(Viewport::new(view, v(x, 150.0)));
+        }
+        let sheet = SheetId(900);
+        doc.insert_sheet(sheet, old.clone());
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3"]);
+
+        let mut fewer = old.clone();
+        fewer.viewports.remove(0);
+        doc.set_sheet(sheet, fewer);
+        assert_eq!(numbers(&doc, sheet), ["2", "3"]);
+        let kept = doc.sheet(sheet).unwrap();
+        assert_eq!(kept.viewports[0].at, v(200.0, 150.0));
+
+        // The same with the second taken off: the first is still 1.
+        let other = SheetId(901);
+        doc.insert_sheet(other, old.clone());
+        let mut fewer = old.clone();
+        fewer.viewports.remove(1);
+        doc.set_sheet(other, fewer);
+        assert_eq!(numbers(&doc, other), ["1", "3"]);
+
+        // And moved in the same step as the first goes, it is told by its place in the
+        // order, as before.
+        let third = SheetId(902);
+        doc.insert_sheet(third, old.clone());
+        let mut fewer = old;
+        fewer.viewports.remove(0);
+        fewer.viewports[0].at = v(250.0, 150.0);
+        doc.set_sheet(third, fewer);
+        assert_eq!(numbers(&doc, third), ["1", "3"]);
+    }
+
+    /// A number typed on a sheet from an older file is kept with every other view's, and
+    /// from then every viewport of the sheet has an id: in one undo step, which takes both
+    /// back.
+    #[test]
+    fn a_number_typed_on_an_older_sheet_gives_every_viewport_an_id() {
+        use crate::sheets::{View, Viewport};
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let views = ["Plan", "Section"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut old = Sheet::new("A-101");
+        for view in views {
+            old.viewports.push(Viewport::new(view, v(100.0, 150.0)));
+        }
+        let sheet = SheetId(900);
+        doc.insert_sheet(sheet, old.clone());
+        let before = doc.clone();
+
+        let mut typed = old.clone();
+        typed.set_view_number(1, "7").unwrap();
+        doc.begin();
+        doc.set_sheet(sheet, typed);
+        history.push(doc.commit("View number"));
+        let kept = doc.sheet(sheet).unwrap();
+        assert_eq!(kept.view_numbers(), ["1", "7"]);
+        let stored: Vec<_> = kept.viewports.iter().map(|p| p.number.as_deref()).collect();
+        assert_eq!(stored, [Some("1"), Some("7")]);
+        let ids: BTreeSet<_> = kept.viewports.iter().filter_map(|p| p.id).collect();
+        assert_eq!(
+            ids.len(),
+            2,
+            "each has an id of its own: {:?}",
+            kept.viewports
+        );
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc, before);
+
+        // A number that is too long, or not plain text, is never kept: by place again.
+        let mut odd = old;
+        odd.viewports[0].number = Some("SECTION-THROUGH-STAIR".into());
+        odd.viewports[1].number = Some("2\u{7}".into());
+        let other = SheetId(901);
+        doc.insert_sheet(other, odd);
+        let read = doc.sheet(other).unwrap();
+        assert!(read.viewports.iter().all(|p| p.number.is_none()));
+        assert_eq!(read.view_numbers(), ["1", "2"]);
+        assert_eq!(
+            read.checked_view_number(0, " A\u{7}1 ").as_deref(),
+            Ok("A1")
+        );
+    }
+
     /// A label dragged off its line (#780) is one undo step, and goes with its dimension.
     #[test]
     fn a_label_spot_undoes_and_goes_with_its_dimension() {

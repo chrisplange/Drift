@@ -714,6 +714,71 @@ impl DriftApp {
         }
     }
 
+    /// The views on the sheet shown, as they are before an undo or redo (see
+    /// [`Self::follow_stepped_views`]).
+    pub(crate) fn views_followed(&self) -> Option<(SheetId, Vec<drift_core::Viewport>)> {
+        let id = self.current_sheet()?;
+        Some((id, self.drawing.editor.doc.sheet(id)?.viewports.clone()))
+    }
+
+    /// After an undo or redo: a step that put the sheet's views in another order (View to
+    /// front, View to back) moved them between places, and the views picked are picked by
+    /// place. The ones picked before the step (`was`) are picked still, wherever they went.
+    /// A step that placed or removed a view leaves the pick where it is.
+    pub(crate) fn follow_stepped_views(
+        &mut self,
+        was: Option<(SheetId, Vec<drift_core::Viewport>)>,
+    ) {
+        let Some((id, was)) = was else {
+            return;
+        };
+        let Some(now) = self.drawing.editor.doc.sheet(id).map(|s| &s.viewports) else {
+            return;
+        };
+        if now.len() != was.len() {
+            return;
+        }
+        // Where each went: the one with its id, else (the step gave or took the ids) the
+        // first one left that is the same but for its id and number.
+        let mut taken = std::collections::BTreeSet::new();
+        let mut to: Vec<Option<usize>> = was
+            .iter()
+            .map(|p| {
+                let k = now.iter().position(|q| p.id.is_some() && q.id == p.id)?;
+                taken.insert(k);
+                Some(k)
+            })
+            .collect();
+        for (t, p) in to.iter_mut().zip(&was) {
+            if t.is_some() {
+                continue;
+            }
+            let like = |q: &drift_core::Viewport| {
+                q.view == p.view && q.at == p.at && q.title == p.title && q.border == p.border
+            };
+            let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
+            if let Some(k) = k {
+                taken.insert(k);
+                *t = Some(k);
+            }
+        }
+        let Some(to) = to.into_iter().collect::<Option<Vec<usize>>>() else {
+            return;
+        };
+        if to.iter().enumerate().all(|(from, to)| from == *to) {
+            return;
+        }
+        let moved = |i: usize| to.get(i).copied();
+        let v = &mut self.drawing.view;
+        v.sheet_view = moved(v.sheet_view).unwrap_or(v.sheet_view);
+        v.align_with = v.align_with.and_then(moved);
+        if let Some((sheet, set)) = &mut v.view_set
+            && *sheet == id
+        {
+            *set = set.iter().filter_map(|i| moved(*i)).collect();
+        }
+    }
+
     /// A copy of a sheet, right after it and numbered after it: its paper, title block and
     /// fields, without its revisions. With `views`, it gets copies of the views (each its own
     /// view, to change apart from the first); without, it starts empty.

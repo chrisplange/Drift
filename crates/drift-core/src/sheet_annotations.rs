@@ -903,8 +903,8 @@ mod tests {
         let mut f = fixture();
         let dim = f.width();
         let (sheet, view) = (f.sheet, f.view);
-        // Two viewports sharing an id (a careless copy): the later one loses it, so the
-        // dimension stays with the first.
+        // Two viewports sharing an id (a careless copy): the later one loses it and has one
+        // of its own, as a view newly placed, so the dimension stays with the first.
         f.step(|doc| {
             let mut s = doc.sheet(sheet).unwrap().clone();
             let mut twin = s.viewports[0].clone();
@@ -915,7 +915,8 @@ mod tests {
         });
         let s = f.doc.sheet(sheet).unwrap();
         assert_eq!(s.viewports[0].id, Some(f.port));
-        assert_eq!(s.viewports[1].id, None);
+        assert!(s.viewports[1].id.is_some_and(|id| id != f.port));
+        assert_eq!(s.view_numbers(), ["1", "2"]);
         assert!(f.get(dim).is_some());
         // An annotation slipped in naming a viewport that isn't there is dropped on the way in.
         let (a, b) = (f.points[0], f.points[1]);

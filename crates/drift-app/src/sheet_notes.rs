@@ -402,10 +402,7 @@ impl<'a> SheetFields<'a> {
                 "view_scale" => view
                     .as_ref()
                     .map(|v| drift_core::sheets::scale_label(v.scale, imperial)),
-                "view_number" => view
-                    .as_ref()
-                    .and_then(|_| sheet.port(port?))
-                    .map(|(i, _)| (i + 1).to_string()),
+                "view_number" => view.as_ref().map(|v| v.number.clone()),
                 "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
                     sheet_token(token, sheet, &reads.fields, project, &reads.scale, place)
                 }),

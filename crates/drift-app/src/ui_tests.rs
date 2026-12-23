@@ -35,6 +35,8 @@ mod detail_views;
 mod distribute;
 /// Screenshots for the user guide.
 mod docs;
+/// A view on a sheet entered, to work on the model in its frame.
+mod enter_view;
 /// Floating panels: where they open, snapping, and the drawing holding still as docks change.
 mod floating;
 /// Screenshots for judging the look, at every window size it has to look right at.

@@ -858,7 +858,7 @@ impl DriftApp {
         // A double-click on a grip starts its extension line automatically again; a click on
         // one keeps the dimension picked.
         if idle && let Some((id, end, ..)) = at.and_then(grip_at) {
-            if response.double_clicked_by(PointerButton::Primary) {
+            if self.canvas_double_clicked(response) {
                 self.guarded("while resetting the extension line", |app| {
                     let ed = &mut app.drawing.editor;
                     ed.doc.begin();
@@ -871,14 +871,14 @@ impl DriftApp {
                 return true;
             }
         }
-        if response.double_clicked_by(PointerButton::Primary)
+        if self.canvas_double_clicked(response)
             && let Some(id) = at.and_then(|p| dim_at(p).and_then(|d| d.id))
         {
             self.open_dimension_edit(id);
             return true;
         }
         // A wall's thickness dimension, an offset's distance: typing into it sets that.
-        if response.double_clicked_by(PointerButton::Primary)
+        if self.canvas_double_clicked(response)
             && let Some(q) = at.and_then(|p| dim_at(p).and_then(|d| d.property))
         {
             self.open_property_edit(q);
@@ -1955,8 +1955,7 @@ impl DriftApp {
             if response.clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::Click(released, mods));
             }
-            if response.double_clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer()
-            {
+            if self.canvas_double_clicked(response) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::DoubleClick(p));
             }
         } else {

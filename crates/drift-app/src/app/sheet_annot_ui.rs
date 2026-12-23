@@ -320,7 +320,8 @@ impl DriftApp {
     /// A double-click at `pos` on the sheet: on a sheet dimension that measures what a model
     /// dimension drives, or on a driving dimension of the model's seen through a view, that
     /// dimension's value, typed there (#426). Returns true if one opened, or a sheet
-    /// dimension that only measures was double-clicked (and the status bar says so).
+    /// dimension that only measures was double-clicked (and the status bar says so), or a
+    /// note of the model's seen through a view was (nothing opens: its text is the model's).
     pub(crate) fn sheet_double_click(
         &mut self,
         painter: &egui::Painter,
@@ -376,16 +377,18 @@ impl DriftApp {
         }
         let doc = &self.drawing.editor.doc;
         let map = self.paper_map(rect);
-        let Some(drift_core::AnnotationRef::Dimension(c)) =
-            sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
-                let shown = self.drawing.editor.view_shows(view.id);
-                sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
-            })
-        else {
-            return false;
-        };
-        self.open_dimension_edit_at(c, pos, true);
-        true
+        let hit = sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
+            let shown = self.drawing.editor.view_shows(view.id);
+            sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
+        });
+        match hit {
+            Some(drift_core::AnnotationRef::Dimension(c)) => {
+                self.open_dimension_edit_at(c, pos, true);
+                true
+            }
+            Some(drift_core::AnnotationRef::Annotation(_)) => true,
+            _ => false,
+        }
     }
 
     /// The sheet's right-click menu entries for the model's annotations: the one under the

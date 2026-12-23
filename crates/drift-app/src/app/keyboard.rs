@@ -233,7 +233,16 @@ impl DriftApp {
             {
                 // First Esc just clears a picked relation, dimension, annotation or view.
             } else if !self.tool_cancel() {
-                self.set_tool(ToolKind::Select);
+                // With nothing left in hand, Esc in a view goes back to its sheet. (Not
+                // with a button down: a label or grip being dragged is not the tool's.)
+                if self.in_view()
+                    && self.tool.kind() == ToolKind::Select
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
+                    self.leave_view();
+                } else {
+                    self.set_tool(ToolKind::Select);
+                }
             }
         }
         // Enter or Space with nothing in hand does the last command again (AutoCAD-style);
@@ -731,7 +740,7 @@ impl DriftApp {
                     self.drawing.typing = None;
                     let pointer = self.drawing.view.pointer.unwrap_or_else(|| {
                         let mut p = Pointer::new(
-                            self.drawing.view.camera.center,
+                            self.view_middle(),
                             PICK_RADIUS / self.drawing.view.camera.scale,
                         );
                         p.units = self.drawing.editor.doc.units();
@@ -804,11 +813,8 @@ impl DriftApp {
     pub(crate) fn step_canvas_tab(&mut self, forward: bool) {
         let mut tabs: Vec<Option<drift_core::SheetId>> = vec![None];
         tabs.extend(self.drawing.editor.doc.sheets().map(|(id, _)| Some(id)));
-        let here = if self.drawing.view.sheet_preview {
-            self.current_sheet()
-        } else {
-            None
-        };
+        // (Inside a view the tab is its sheet's.)
+        let here = self.shown_tab();
         let at = tabs.iter().position(|t| *t == here).unwrap_or(0);
         let n = tabs.len();
         let next = if forward {

@@ -1965,11 +1965,13 @@ impl DriftApp {
             })
             .collect();
         let current = self.current_sheet();
+        // (Inside a view, its sheet is the one shown.)
+        let shown_tab = self.shown_tab();
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
         use crate::app::sheet_editor::sheet_menu;
         let mut acts = SheetListActions::default();
         for (k, (id, label, number, name)) in sheets.iter().enumerate() {
-            let shown = self.drawing.view.sheet_preview && current == Some(*id);
+            let shown = shown_tab == Some(*id);
             // The views on it, as they nest under its row (as in a project browser).
             let doc = &self.drawing.editor.doc;
             let placed: Vec<(usize, ViewId, String, String)> = doc
@@ -2832,6 +2834,8 @@ impl DriftApp {
         // its own: a right-click that stops it opens no menu, and two quick clicks on one
         // of its extension lines are two points, not a double-click on the dimension.
         let chain_aiming = self.drawing.view.sheet_chain_aim.is_some();
+        // Whether the pointer was the views' this frame: nothing ahead of them took it.
+        let mut on_views = false;
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
@@ -2863,18 +2867,42 @@ impl DriftApp {
             && !self.callout_input(ui, &response, rect, id, &sheet, &views)
             && !self.sheet_field_input(ui, &response, rect, id, &sheet, &views)
         {
+            on_views = true;
             self.view_input(ui, &response, rect, id, &sheet, &views, &layouts);
         }
         // A double-click on a dimension that drives the model, seen through a view or as a
         // sheet dimension measuring what one drives: its value, typed on the sheet (#426).
         // (Where the button came up, as the canvas takes it.)
+        // On a view, with nothing of those under it: the view is entered, to work on the
+        // model in its frame (at the end of the frame, which is still the sheet's).
+        let mut enter = None;
         if !self.sheet_tool()
             && !chain_aiming
             && self.double_clicked(&response)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
         {
-            self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
+            let taken = self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
+            let view = &self.drawing.view;
+            if !taken
+                && on_views
+                && !ui.input(|i| i.modifiers.any())
+                && view.field_edit.is_none()
+                && self.drawing.note_edit.is_none()
+                && self.drawing.dimension_edit.is_none()
+                && let Some((index, grip)) = self.view_grip_at(rect, &sheet, &views, pos, false)
+                && !matches!(grip, ViewGrip::Resize(..))
+            {
+                // (Among the sheet's viewports: one whose view is missing is not placed.)
+                let doc = &self.drawing.editor.doc;
+                enter = sheet
+                    .viewports
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| doc.view(p.view).is_some())
+                    .nth(index)
+                    .map(|(at, _)| at);
+            }
         }
         self.view_drop(ui, &response, rect, id);
         if !chain_aiming {
@@ -2908,6 +2936,9 @@ impl DriftApp {
         self.paint_details(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_drop_ghost(ui, &response, rect, &views);
         self.sheet_field_editor(ui, &response, rect, id);
+        if let Some(index) = enter {
+            self.enter_view(id, index);
+        }
     }
 
     /// Build the page the preview paints, if the document or the sheet shown has changed
@@ -4060,9 +4091,16 @@ impl DriftApp {
     /// Show a view's crop on the canvas, in the model. From a sheet, the sheet is remembered
     /// for Back to sheet.
     pub(crate) fn zoom_to_view(&mut self, view: ViewId) {
+        // From inside a view on a sheet it is that sheet which is remembered, as it was
+        // when the view was entered and as it is looked at now.
+        let entered = self.end_entered(crate::app::enter_view::End::ToModel);
         if let Some(v) = self.drawing.editor.doc.view(view) {
             if self.drawing.view.sheet_preview {
                 self.drawing.view.left_sheet = self.leave_sheet();
+            } else if let Some(mut left) = entered.and_then(|e| e.left) {
+                left.preview = self.drawing.view.preview;
+                left.canvas = self.drawing.view.canvas_rect;
+                self.drawing.view.left_sheet = Some(left);
             }
             let crop = v.crop();
             // A little air round it, so its name and grips show.

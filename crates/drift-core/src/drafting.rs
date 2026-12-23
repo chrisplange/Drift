@@ -1523,7 +1523,10 @@ impl DraftStyle {
                 || (!u.length.is_fractional() && ((mm / s).round() * s - mm).abs() <= near)
         };
         let mut all = finer_fractions.into_iter().flatten().chain(places.clone());
-        let fine = all.find(says).or_else(|| places.last()).unwrap_or(own);
+        let fine = all
+            .find(says)
+            .or_else(|| places.clone().next_back())
+            .unwrap_or(own);
         self.write(&fine, mm)
     }
 
@@ -2236,7 +2239,7 @@ mod tests {
         assert_eq!(fives.length(&mm, -1.0), "0", "never -0");
         assert!(!fives.is_exact(&mm, 1232.0) && fives.is_exact(&mm, 1235.0));
         // A solved value a hair off a step is on it.
-        assert!(fives.is_exact(&mm, 1234.999_999_99));
+        assert!(fives.is_exact(&mm, 1_234.999_999_99));
         // In metres of its own, zeros kept: a level.
         let metres = with(StyleOverride {
             unit: Some(LengthFormat::Metre),

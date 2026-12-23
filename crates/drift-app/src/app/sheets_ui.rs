@@ -125,6 +125,14 @@ pub(crate) struct ViewDrag {
     annos: Vec<crate::app::sheet_select::AnnoMove>,
 }
 
+impl ViewDrag {
+    /// Whether the drag only moves frames about on its sheet: no view is panned or cropped,
+    /// so nothing changes on any other sheet.
+    pub(crate) fn moves_frames_only(&self) -> bool {
+        matches!(self.grip, ViewGrip::Move | ViewGrip::Fixed)
+    }
+}
+
 /// How far `paper` may move views whose frames span `frames` and keep them all inside the
 /// sheet's drawing area (a set wider than the area keeps to its lower side).
 pub(crate) fn contain_set(frames: drift_core::Bounds, sheet: &Sheet, paper: DVec2) -> DVec2 {

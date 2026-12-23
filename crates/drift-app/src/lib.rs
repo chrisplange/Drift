@@ -414,8 +414,8 @@ struct Drawing {
     /// The previewed page, as of a document revision.
     preview_cache: Option<(u64, drift_core::SheetId, drift_draft::page::Drawing)>,
     /// The page of the sheet traced under the one shown (see `ViewState::trace`), in its
-    /// tint: as of a document revision, for a sheet, at a strength.
-    trace_cache: Option<(u64, drift_core::SheetId, f32, drift_draft::page::Drawing)>,
+    /// tint.
+    trace_cache: Option<app::sheet_trace::TracedPage>,
     /// The relation symbols as last laid out on the canvas.
     glyph_cache: std::cell::RefCell<annotations::GlyphCache>,
     /// While a block is edited in place, the drawing as if editing had finished, that the

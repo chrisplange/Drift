@@ -1418,14 +1418,19 @@ fn tracing_a_sheet_lets_a_view_snap_to_where_the_other_sheets_view_is() {
     // The traced page is painted from a page of its own: the sheet's page, which is what
     // prints and exports, has nothing of it.
     assert_eq!(page(&h), before, "the page as it prints is the same");
-    let (_, traced, _, ghost) = h
+    let ghost = h
         .state()
         .drawing
         .trace_cache
         .clone()
         .expect("a traced page");
-    assert_eq!(traced, one);
-    assert!(!ghost.items.is_empty());
+    assert_eq!(ghost.sheet, one);
+    assert!(!ghost.page.items.is_empty());
+    // Its view's frame, which doesn't print, is outlined with it: what a view snaps to
+    // is there to see.
+    let frames = h.state().traced_frames();
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].center().distance(there) < 1e-9, "{frames:?}");
     let painter = h.ctx.layer_painter(egui::LayerId::background());
     let app = h.state_mut();
     let sheet = app.drawing.editor.doc.sheet(two).unwrap().clone();
@@ -1451,6 +1456,61 @@ fn tracing_a_sheet_lets_a_view_snap_to_where_the_other_sheets_view_is() {
     // The traced sheet's own view hasn't moved.
     let theirs = h.state().drawing.editor.doc.sheet(one).unwrap().viewports[0].at;
     assert!(theirs.distance(there) < 1e-9);
+    // The traced page was not built again while the view was dragged over it, though the
+    // document changed on every frame of the drag: nothing of that sheet did.
+    let built = |h: &Harness<'_, DriftApp>| h.state().drawing.trace_cache.as_ref().unwrap().built;
+    assert_eq!((ghost.built, built(&h)), (1, 1));
+    // A change to the traced sheet itself builds it again.
+    let app = h.state_mut();
+    let doc = &app.drawing.editor.doc;
+    let mut placed = doc.placed_views(doc.sheet(one).unwrap())[0].clone();
+    placed.frame.at += DVec2::new(5.0, 0.0);
+    app.drawing.editor.doc.begin();
+    app.drawing.editor.doc.set_placed_view(one, 0, &placed);
+    app.drawing.editor.commit("Move view on sheet");
+    h.run();
+    assert_eq!(built(&h), 2);
+    let frames = h.state().traced_frames();
+    assert!(frames[0].center().distance(placed.frame.at) < 1e-9);
+}
+
+#[test]
+fn a_traced_sheet_stays_traced_through_a_reorder_and_its_undo() {
+    let Some(mut h) = harness() else { return };
+    let (one, two, _) = sheets_to_trace(&mut h);
+    let number = |h: &Harness<'_, DriftApp>, id| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.sheet(id).unwrap().fields.number.clone()
+    };
+    let (first, second) = (number(&h, one), number(&h, two));
+    assert_ne!(first, second);
+    let traced = |h: &Harness<'_, DriftApp>| {
+        let t = h.state().traced_sheet().expect("a sheet traced");
+        (t, number(h, t))
+    };
+    h.state_mut().trace_sheet(one);
+    h.run();
+    assert_eq!(traced(&h), (one, first.clone()));
+    // Moved after the other, the sheets change ids: the same sheet is traced, under the
+    // same sheet.
+    h.state_mut().move_sheet(one, 1);
+    h.run();
+    assert_eq!(traced(&h), (two, first.clone()));
+    assert_eq!(h.state().current_sheet(), Some(one));
+    assert_eq!(number(&h, one), second);
+    // Undone and redone, they change back and again: still that sheet. (The sheet shown is
+    // shown by its place, as before.)
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.view.trace, Some(one));
+    assert_eq!(number(&h, one), first);
+    h.state_mut().redo();
+    assert_eq!(h.state().drawing.view.trace, Some(two));
+    h.run();
+    assert_eq!(traced(&h), (two, first));
+    // An undo that changes the traced sheet where it is leaves it traced.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.view.trace, Some(one));
 }
 
 #[test]
@@ -1510,11 +1570,19 @@ fn stop_tracing_clears_it() {
     sheet_row_menu(&mut h, one, "Trace under the current sheet");
     h.run();
     assert_eq!(h.state().traced_sheet(), Some(one));
+    h.state_mut().status = None;
     sheet_row_menu(&mut h, one, "Stop tracing");
     h.run();
-    assert_eq!(h.state().drawing.view.trace, None);
-    h.state_mut().trace_sheet(one);
     h.run();
+    assert_eq!(h.state().drawing.view.trace, None);
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Stopped tracing"));
+    // Started by the command: the sheet before the one shown.
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::TracePreviousSheet);
+    h.run();
+    assert_eq!(h.state().traced_sheet(), Some(one));
     assert!(crate::commands::When::Tracing.holds(h.state_mut()));
     let ctx = h.ctx.clone();
     h.state_mut()

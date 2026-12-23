@@ -273,6 +273,7 @@ impl DriftApp {
                 // drawing is made again, with its page.)
                 if self.drawing.finished_preview.take().is_some() {
                     self.drawing.preview_cache = None;
+                    self.drawing.trace_cache = None;
                 }
             }
         }
@@ -676,6 +677,31 @@ impl DriftApp {
             .collect();
     }
 
+    /// The sheet traced, as it is before an undo or redo (see
+    /// [`Self::follow_stepped_sheets`]).
+    pub(crate) fn sheets_followed(&self) -> Option<(SheetId, Sheet)> {
+        let id = self.drawing.view.trace?;
+        Some((id, self.drawing.editor.doc.sheet(id)?.clone()))
+    }
+
+    /// After an undo or redo: sheets move between ids when they are put in another order
+    /// or one is added before them, and a step back moves them again. The sheet traced
+    /// (`was`, from before the step) is traced still, wherever it went.
+    pub(crate) fn follow_stepped_sheets(&mut self, was: Option<(SheetId, Sheet)>) {
+        let Some((id, sheet)) = was else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        if doc.sheet(id) == Some(&sheet) {
+            return;
+        }
+        // (Changed where it is, not moved: no other sheet is what it was.)
+        let mut same = doc.sheets().filter(|(_, s)| **s == sheet).map(|(s, _)| s);
+        if let (Some(to), None) = (same.next(), same.next()) {
+            self.drawing.view.trace = Some(to);
+        }
+    }
+
     /// A copy of a sheet, right after it and numbered after it: its paper, title block and
     /// fields, without its revisions. With `views`, it gets copies of the views (each its own
     /// view, to change apart from the first); without, it starts empty.
@@ -744,7 +770,8 @@ impl DriftApp {
             self.drawing.view.active_sheet = None;
         }
         if self.drawing.view.trace == Some(id) {
-            self.stop_tracing();
+            self.drawing.view.trace = None;
+            self.drawing.trace_cache = None;
         }
         if self.drawing.editor.doc.sheets().next().is_none() {
             self.drawing.view.sheet_preview = false;

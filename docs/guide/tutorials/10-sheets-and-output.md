@@ -220,11 +220,14 @@ mark across each gap shows it. Dashed guides show what lined up. Hold Ctrl to pl
 
 To put a view where its counterpart sits on another sheet (the first floor plan where the
 ground floor plan is), trace that sheet: right-click its tab or its row in the Sheets panel
-and choose **Trace under the current sheet**. Its page shows faintly, in one blue tint,
-under the sheet you are laying out, and views you drag line up with its views as they do
-with this sheet's. The rail shows which sheet is traced: click that for a slider that sets
-how strongly it shows and a close button. **Stop tracing** is also on the sheet's menu and
-in the command palette. A traced sheet is never saved, printed or exported.
+and choose **Trace under the current sheet** (or, for the sheet before this one, search the
+commands for **Start tracing the previous sheet**). Its page shows faintly, in one blue
+tint, under the sheet you are laying out, with the frames of its views outlined, and a view
+you drag lines its frame and its drawing up with them. (Equal gaps are still found between
+this sheet's own views, and notes don't line up with a traced sheet.) The rail shows which
+sheet is traced, with a slider that sets how strongly it shows and a close button; on the
+slim rail, click the tile for them. **Stop tracing** is also on the sheet's menu and in the
+command palette. A traced sheet is never saved, printed or exported.
 
 ### The views on a sheet
 

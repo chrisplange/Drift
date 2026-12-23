@@ -171,6 +171,7 @@ pub(crate) enum Command {
     Preferences,
     DrawingSettings,
     SheetSetup,
+    TracePreviousSheet,
     StopTracing,
     About,
     UserGuide,
@@ -1874,6 +1875,16 @@ fn table() -> Vec<Spec> {
         )
         .when(When::BackToSheet)
         .words("return layout paper"),
+        Spec::new(
+            "view.trace_previous_sheet",
+            C::View,
+            K::TracePreviousSheet,
+            "Start tracing the previous sheet",
+            "Ghost the sheet before this one under it, to line views up with its views (any \
+             other sheet: right-click its tab). Nothing of it is saved or printed",
+        )
+        .when(When::Sheet)
+        .words("trace reference onion skin ghost overlay compare sheet underneath"),
         Spec::new(
             "view.stop_tracing",
             C::View,

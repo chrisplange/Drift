@@ -219,10 +219,16 @@ impl DriftApp {
         let room = (ui.available_height() - FOOT).max(0.0);
         // On a sheet, the rail holds what can be done on paper.
         if self.drawing.view.sheet_preview {
-            let (rect, _) = ui
-                .allocate_exact_size(egui::vec2(ui.available_width(), room), egui::Sense::hover());
-            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-            self.sheet_rail(&mut inner, layout.names, edge);
+            // (Scrolled when the window is too short for all of it, as the model's is.)
+            let output = egui::ScrollArea::vertical()
+                .id_salt("sheet_rail")
+                .max_height(room)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.sheet_rail(ui, layout.names, edge);
+                });
+            theme::fade_bottom(ui, &output, ui.visuals().panel_fill);
             self.rail_foot(ui, edge);
             return;
         }

@@ -378,6 +378,10 @@ struct Drawing {
     combine_memo: app::combine_ui::CombineMemo,
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
+    /// The Find and replace window.
+    find: app::find_replace::FindUi,
+    /// Match properties in hand: the look the notes and dimensions clicked next are given.
+    matching: Option<app::match_props::Matching>,
     /// A layer row being dragged to a new place in the order.
     layer_drag: Option<drift_core::LayerId>,
     /// The layer whose name is being edited.
@@ -1503,6 +1507,7 @@ impl eframe::App for DriftApp {
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();
         self.drawing.editor.drop_empty_texts(keep);
+        self.match_properties_tick(&ctx, now);
         // Esc closes the frontmost window; while a dialog is open the canvas takes no keys
         // (but undo and redo, beside Sheet setup).
         self.close_top_dialog(&ctx);

@@ -272,6 +272,7 @@ impl DriftApp {
                 self.drawing.editor.prefs.temp_dims.openings == OpeningEnds::Jambs,
             ),
             ("ai", self.ai_link),
+            ("models", self.model_views),
         ];
         let mut prefs: Vec<String> = flags
             .iter()
@@ -439,6 +440,7 @@ impl DriftApp {
                     }
                 }
                 "ai" => self.ai_link = on,
+                "models" => self.model_views = on,
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
                 "upchk" => self.updates.auto_check = on,
@@ -687,6 +689,15 @@ impl DriftApp {
             .file_name()
             .is_some_and(|n| app::import_ui::importable(&n.to_string_lossy()))
         {
+            // (A 3D model, while those are off, asks nothing: reading it says how to turn
+            // them on.)
+            let model = path
+                .file_name()
+                .is_some_and(|n| drift_io::model::is_model(&n.to_string_lossy()));
+            if model && !self.model_views {
+                self.status_next = Some(app::model_ui::OFF.into());
+                return;
+            }
             self.dropped = Some(path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.
@@ -792,7 +803,7 @@ impl DriftApp {
             Pending::Open => {
                 // (Tests hand over their files themselves: no system dialog.)
                 #[cfg(not(test))]
-                self.files.open(app::import_ui::OPEN_FILE);
+                self.files.open(app::import_ui::open_file(self.model_views));
             }
             Pending::Recent(i) => {
                 if let Some(path) = self.recent.get(i).cloned() {

@@ -615,7 +615,7 @@ impl DriftApp {
             // Read first: a file that can't be read leaves the drawing open now as it is.
             let doc = self.new_document();
             let name = format!("{}.{}", pending.stem(), drift_io::EXTENSION);
-            self.replace_document(doc, name, None, Metadata::default(), true);
+            self.open_drawing(doc, name, None, Metadata::default(), true);
         }
         self.abort_operation();
         let before: std::collections::BTreeSet<_> =

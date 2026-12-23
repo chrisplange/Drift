@@ -85,7 +85,7 @@ impl DriftApp {
             if save {
                 self.write_file(as_new, true);
             } else {
-                self.after_save = None;
+                self.stop_closing();
             }
         }
     }
@@ -266,6 +266,9 @@ impl DriftApp {
                 theme::dialog_title(ui, &format!("Save changes to {}?", self.drawing.file.name), false);
                 ui.label(match action {
                     Pending::Quit => "Your changes will be lost if you close without saving.",
+                    Pending::Close(_) => {
+                        "Your changes will be lost if you close the drawing without saving."
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     Pending::Update => {
                         "Drift closes to install the update. Your changes will be lost if you don't save them."
@@ -297,18 +300,14 @@ impl DriftApp {
                         self.after_save = Some((action, self.drawing.editor.doc.revision()));
                         self.save();
                     }
-                    Choice::Discard => {
-                        self.discard_session = action == Pending::Quit;
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            self.discard_session |= action == Pending::Update;
-                        }
-                        self.perform(action);
+                    Choice::Discard if action.closes_window() => {
+                        // This drawing is answered: on to the next with unsaved changes,
+                        // or (none left) out.
+                        self.drawing.discard_at = Some(self.drawing.editor.doc.revision());
+                        self.request(action);
                     }
-                    Choice::Cancel => {
-                        self.import_new = None;
-                        self.opened = None;
-                    }
+                    Choice::Discard => self.perform(action),
+                    Choice::Cancel => self.stop_closing(),
                 }
             }
         }
@@ -418,7 +417,8 @@ impl DriftApp {
     pub(crate) fn ui_signature(&self) -> impl PartialEq + use<> {
         let sel = &self.drawing.editor.selection;
         (
-            self.tool.kind(),
+            // (With which drawing is in front, and how many there are: the tabs show both.)
+            (self.tool.kind(), self.drawing.id, self.drawing_count()),
             self.drawing.editor.doc.revision(),
             (sel.len(), sel.first().copied(), sel.last().copied()),
             self.drawing.editor.hovered,

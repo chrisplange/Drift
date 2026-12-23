@@ -4333,6 +4333,7 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
 
 #[test]
 fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
+    use crate::agent::raster::Ground;
     use crate::app::sheets_ui::PngMode;
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();
@@ -4353,7 +4354,7 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     assert!(prompt.whole_drawing && prompt.selection.is_none());
     assert!(h.query_by_label("Selection").is_some());
     assert_eq!(h.state().png_mode, PngMode::Auto);
-    assert!(h.query_by_label("White background").is_some());
+    assert!(h.query_by_label("White").is_some());
     assert!(h.query_by_label_contains(" px at ").is_some());
     save_png("drift_ui_export_png_dialog.png", &mut h);
     let painter = h.ctx.layer_painter(egui::LayerId::background());
@@ -4373,13 +4374,43 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     assert_eq!(p.pixel(0, 0).unwrap().alpha(), 0);
     assert!(p.pixels().iter().any(|px| px.alpha() == 255));
     let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
+    // Drawn by hand: its choices show, and the preview follows them.
+    assert!(h.query_by_label("Overshoot").is_none());
+    h.get_by_label("Prairie").click();
+    h.run();
+    h.run();
+    assert!(h.state().png_sketch().is_some());
+    assert!(h.query_by_label("Looseness").is_some() && h.query_by_label("Overshoot").is_some());
+    save_png("drift_ui_export_png_sketch.png", &mut h);
+    let sketched = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
+    h.get_by_label("Redraw").click();
+    h.run();
+    let again = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
+    assert!(sketched != again, "Redraw draws it again");
+    // Its look is kept with the settings.
+    let kept = h.state().view_prefs();
+    let style = h.state().png_sketch_style;
+    h.get_by_label("Clean").click();
+    h.run();
+    assert!(h.state().png_sketch().is_none());
+    h.state_mut().png_sketch_style = crate::agent::sketch::SketchStyle::CONCEPT;
+    h.state_mut().apply_view_prefs(&kept);
+    let back = h.state().png_sketch().expect("by hand");
+    assert!(back.looks_like(&style), "{back:?}");
+    h.get_by_label("Clean").click();
+    h.run();
     // A width in pixels, exactly; on white, no clear pixels.
     h.get_by_label("Width").click();
     h.run();
     assert_eq!(h.state().png_mode, PngMode::Width);
-    h.get_by_label("White background").click();
+    h.get_by_label("Clear, white ink").click();
     h.run();
-    assert!(h.state().png_white);
+    h.run();
+    assert_eq!(h.state().png_ground, Ground::WhiteInk);
+    save_png("drift_ui_export_png_white_ink.png", &mut h);
+    h.get_by_label("White").click();
+    h.run();
+    assert_eq!(h.state().png_ground, Ground::White);
     let bytes = h
         .state_mut()
         .png_bytes(&painter, true)
@@ -11365,10 +11396,12 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
+    // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
         .view_prefs()
         .replace("rels=all;", "")
+        .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         .replace("snapoff=0;", "")

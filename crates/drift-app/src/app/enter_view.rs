@@ -1,7 +1,7 @@
 //! A view on a sheet, entered: a double-click on a placed view shows the model canvas in the
 //! view's frame, at the view's scale, with every tool, snap and key of the model, and the
 //! rest of the sheet dimmed round it. Esc with nothing in hand, a double-click outside the
-//! frame or Finish goes back to the sheet as it was.
+//! frame or Finish goes back to the sheet, with what was picked on it.
 //!
 //! While a view is entered the app is in the model (`CanvasView::sheet_preview` is false) for
 //! everything but the canvas itself, which draws the page, then the model clipped to the
@@ -30,6 +30,9 @@ pub(crate) struct EnteredView {
     /// Which of the sheet's viewports it is, and the view that viewport must still show.
     pub index: usize,
     pub view: ViewId,
+    /// How many times the sheet showed that view on entering: with one more or fewer, which
+    /// of them `index` is can no longer be told.
+    placements: usize,
     /// The sheet as it was left: what is picked again on going back.
     pub left: Option<LeftSheet>,
     /// The view the Views list had picked, which the model's Esc would otherwise let go of.
@@ -115,6 +118,7 @@ impl DriftApp {
         else {
             return;
         };
+        let placements = self.placements(sheet, view);
         let left = self.leave_sheet();
         let picked_view = self.drawing.picked_view;
         let v = &self.drawing.view;
@@ -144,6 +148,7 @@ impl DriftApp {
             sheet,
             index,
             view,
+            placements,
             left,
             picked_view,
             model,
@@ -176,7 +181,8 @@ impl DriftApp {
         self.status_next = Some(status);
     }
 
-    /// Leave the entered view for its sheet, as the sheet was.
+    /// Leave the entered view for its sheet, with what was picked on it; the paper stays
+    /// where it is looked at.
     pub(crate) fn leave_view(&mut self) {
         self.end_entered(End::ToSheet);
     }
@@ -245,16 +251,41 @@ impl DriftApp {
         } else if self.drawing.editor.doc.sheet(entered.sheet).is_none() {
             self.end_entered(End::ToModel);
             self.status_next = Some("The sheet is gone: back in the model".to_owned());
-        } else if self.entered_placed().is_none() {
-            self.end_entered(End::ToSheet);
-            self.status_next = Some("The view is no longer on the sheet".to_owned());
+        } else {
+            // (Following the view to another place among the sheet's views is not done: it
+            // is left, and the status line says which of the two happened.)
+            let now = self.placements(entered.sheet, entered.view);
+            if self.entered_placed().is_none() || now != entered.placements {
+                self.end_entered(End::ToSheet);
+                self.status_next = Some(
+                    if now == 0 {
+                        "The view is no longer on the sheet"
+                    } else {
+                        "The sheet's views changed: back on the sheet"
+                    }
+                    .to_owned(),
+                );
+            }
         }
     }
 
-    /// Keep the entered view's sheet after sheets moved between ids (`follow`).
+    /// How many of a sheet's viewports show `view`.
+    fn placements(&self, sheet: SheetId, view: ViewId) -> usize {
+        self.drawing
+            .editor
+            .doc
+            .sheet(sheet)
+            .map_or(0, |s| s.viewports.iter().filter(|p| p.view == view).count())
+    }
+
+    /// Keep the entered view's sheet, and the sheet as it was left, after sheets moved
+    /// between ids (`follow`).
     pub(crate) fn follow_entered(&mut self, follow: impl Fn(SheetId) -> SheetId) {
         if let Some(entered) = &mut self.drawing.view.entered_view {
             entered.sheet = follow(entered.sheet);
+            if let Some(left) = &mut entered.left {
+                left.sheet = follow(left.sheet);
+            }
         }
     }
 
@@ -401,14 +432,16 @@ impl DriftApp {
                     max: max.min(frame.max),
                 }
             })
-            .filter(|b| b.min.x < b.max.x && b.min.y < b.max.y);
+            // (A level or upright line has no size one way: it is fitted by the other.)
+            .filter(|b| b.min.x <= b.max.x && b.min.y <= b.max.y && b.min != b.max);
         let shown = part.unwrap_or(frame);
         let size = shown.size();
-        if !(size.x > 0.0 && size.y > 0.0) {
-            return;
-        }
-        let fit =
-            ((rect.width() - 48.0) / size.x as f32).min((rect.height() - 48.0) / size.y as f32);
+        let across = |room: f32, size: f64| (size > 0.0).then(|| (room - 48.0) / size as f32);
+        let fit = match (across(rect.width(), size.x), across(rect.height(), size.y)) {
+            (Some(w), Some(h)) => w.min(h),
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => return,
+        };
         let preview = &mut self.drawing.view.preview;
         preview.zoom = fit.clamp(0.05, 200.0);
         preview.center = (shown.min + shown.max) * 0.5;

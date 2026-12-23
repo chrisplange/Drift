@@ -7,7 +7,9 @@ use super::sheet_annotations::{
 use super::*;
 use crate::app::sheet_editor::SheetPick;
 use crate::sheet_notes::tests::Plan;
+use crate::theme::bar;
 use drift_core::PlacedView;
+use egui_kittest::kittest::NodeT;
 
 /// A point of the plan's view clear of its line, on the paper.
 const INSIDE: DVec2 = DVec2::new(200.0, 175.0);
@@ -880,4 +882,443 @@ fn a_view_entered_looks_right() {
         assert!(h.query_by_label("Finish").is_some(), "the chip");
         assert!(h.query_by_label_contains("Plan · 1:10").is_some());
     }
+}
+
+/// Enter whatever view is at [`INSIDE`] on the sheet shown.
+fn enter_shown(h: &mut Harness<'_, DriftApp>) {
+    let at = on_paper(h, INSIDE);
+    double_click(h, at);
+    h.run();
+    assert!(in_view(h), "a view is entered");
+}
+
+/// The tab of that name in the top bar, and whether it reads as the one shown.
+fn tab(h: &Harness<'_, DriftApp>, label: &str) -> (egui::Rect, bool) {
+    h.query_all_by_label(label)
+        .find(|n| n.rect().bottom() <= bar::TOP)
+        .map(|n| {
+            let node = n.accesskit_node();
+            let shown = node.is_selected() == Some(true)
+                || node.toggled() == Some(egui::accesskit::Toggled::True);
+            (n.rect(), shown)
+        })
+        .expect("the tab")
+}
+
+/// What is picked on the plan's sheet: how, which view, and the Views list's pick.
+fn picked(
+    h: &Harness<'_, DriftApp>,
+    sheet: drift_core::SheetId,
+) -> (SheetPick, Vec<usize>, Option<drift_core::ViewId>) {
+    let app = h.state();
+    let s = app.drawing.editor.doc.sheet(sheet).unwrap();
+    (
+        app.drawing.view.sheet_pick,
+        app.picked_views(s).into_iter().collect(),
+        app.drawing.picked_view,
+    )
+}
+
+#[test]
+fn the_tab_strip_shows_the_views_sheet_and_its_tab_finishes() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let at = on_paper(&h, INSIDE);
+    click(&mut h, at);
+    let was = picked(&h, p.sheet);
+    assert_eq!(was.0, SheetPick::View);
+    let label = {
+        let doc = &h.state().drawing.editor.doc;
+        crate::app::sheet_editor::sheet_label(doc.sheet(p.sheet).unwrap())
+    };
+    enter(&mut h, &p);
+    h.run();
+    assert!(tab(&h, &label).1, "the sheet's tab reads as shown");
+    assert!(!tab(&h, "Model").1, "the Model tab does not");
+    // The paper is looked at closer while inside; the tab, clicked, is Finish, and the
+    // paper stays there.
+    h.state_mut().drawing.view.preview.zoom *= 1.5;
+    h.run();
+    let inside = (h.state().drawing.view.preview.zoom, on_paper(&h, INSIDE));
+    let spot = tab(&h, &label).0.center();
+    click(&mut h, spot);
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view() && app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(p.sheet));
+    assert_eq!(picked(&h, p.sheet), was, "what was picked on the sheet");
+    let now = (h.state().drawing.view.preview.zoom, on_paper(&h, INSIDE));
+    assert_eq!(now.0, inside.0, "the paper stays as zoomed inside");
+    assert!((now.1 - inside.1).length() < 0.01, "{inside:?} -> {now:?}");
+    assert!(tab(&h, &label).1);
+
+    // The Model tab, clicked from inside, leaves for the model.
+    enter(&mut h, &p);
+    let spot = tab(&h, "Model").0.center();
+    click(&mut h, spot);
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view() && !app.drawing.view.sheet_preview);
+    assert!(tab(&h, "Model").1);
+}
+
+#[test]
+fn a_sheet_moved_while_inside_is_still_the_one_gone_back_to() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let at = on_paper(&h, INSIDE);
+    click(&mut h, at);
+    let was = picked(&h, p.sheet);
+    assert_eq!(was.0, SheetPick::View);
+    // The sheet with the view, whichever id it has.
+    let home = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.sheets()
+            .find(|(_, s)| !s.viewports.is_empty())
+            .map(|(id, _)| id)
+            .expect("the plan's sheet")
+    };
+
+    // Moved after the other sheet while inside: Finish goes to it, its view picked.
+    enter(&mut h, &p);
+    h.state_mut().move_sheet(p.sheet, 1);
+    h.run();
+    let moved = home(&h);
+    assert_ne!(moved, p.sheet, "the sheet has another id now");
+    assert!(in_view(&h), "still in the view");
+    assert_eq!(h.state().shown_tab(), Some(moved));
+    h.state_mut().leave_view();
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view() && app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(moved));
+    assert_eq!(picked(&h, moved), was, "the view is picked as before");
+
+    // Moved back while inside again, then Zoom to view: Back to sheet is that sheet, as it
+    // was picked and as it was looked at from inside.
+    enter_shown(&mut h);
+    h.state_mut().move_sheet(moved, 0);
+    h.run();
+    assert_eq!(home(&h), p.sheet);
+    h.state_mut().drawing.view.preview.zoom *= 1.5;
+    h.run();
+    let zoom = h.state().drawing.view.preview.zoom;
+    h.state_mut().zoom_to_view(p.view);
+    h.run();
+    h.run();
+    let app = h.state();
+    assert!(
+        !app.in_view() && !app.drawing.view.sheet_preview,
+        "the model"
+    );
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    assert_eq!(app.back_sheet(), Some(p.sheet), "Back to sheet is offered");
+    h.state_mut().back_to_sheet();
+    h.run();
+    let app = h.state();
+    assert!(app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(p.sheet));
+    assert_eq!(picked(&h, p.sheet), was);
+    assert_eq!(app.drawing.view.preview.zoom, zoom);
+}
+
+#[test]
+fn sheet_preview_add_view_and_a_view_placed_end_it() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let at = on_paper(&h, INSIDE);
+    click(&mut h, at);
+    let was = picked(&h, p.sheet);
+    let scale = h.state().drawing.view.camera.scale;
+    let ctx = h.ctx.clone();
+
+    // The Sheet preview command is Finish: the picks back, the paper where it is.
+    enter(&mut h, &p);
+    h.state_mut().drawing.view.preview.zoom *= 1.4;
+    h.run();
+    let zoom = h.state().drawing.view.preview.zoom;
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::SheetPreview);
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view() && app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(p.sheet));
+    assert_eq!(app.drawing.view.preview.zoom, zoom, "not fitted again");
+    assert_eq!(picked(&h, p.sheet), was);
+
+    // Add view leaves for the model with the View tool, the model's own camera back.
+    enter(&mut h, &p);
+    h.state_mut().start_add_view(p.sheet);
+    h.run();
+    let app = h.state();
+    assert!(
+        !app.in_view() && !app.drawing.view.sheet_preview,
+        "the model"
+    );
+    assert_eq!(app.tool.kind(), ToolKind::View);
+    assert_eq!(app.drawing.add_view_on, Some(p.sheet));
+    assert_eq!(app.drawing.view.camera.scale, scale);
+    h.state_mut().show_sheet(Some(p.sheet));
+    h.run();
+    h.run();
+
+    // A view placed from its menu shows a sheet without asking the view: it is left on the
+    // next frame, with nothing of it kept.
+    enter(&mut h, &p);
+    h.key_press(Key::L);
+    h.run();
+    let from = on_paper(&h, V(160.0, 170.0));
+    click(&mut h, from);
+    assert!(h.state().tool.is_busy(), "a line half drawn");
+    let (steps, count) = (depth(&h), lines(&h));
+    h.state_mut().run_view_action(
+        p.view,
+        None,
+        crate::app::sheets_ui::ViewAction::Place(p.other),
+    );
+    h.run();
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view(), "the view is left");
+    assert!(app.drawing.view.sheet_preview, "a sheet is shown");
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+    assert!(!app.tool.is_busy() && !app.drawing.editor.doc.in_transaction());
+    assert_eq!(app.drawing.view.camera.scale, scale, "the model's camera");
+    assert_eq!(lines(&h), count, "the half-drawn line is given up");
+    assert_eq!(depth(&h), steps + 1, "only the placing is a step");
+    assert_eq!(placed(&h, p.other).len(), 1);
+    assert!(h.state().drawing.finished_preview.is_none());
+}
+
+#[test]
+fn a_middle_double_click_and_zoom_to_selection_fit_in_the_frame() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    // (More in the model than the plan's line, so the line is not the whole of it.)
+    let far = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let a = ed.doc.add_point(V(1000.0, 0.0));
+        let b = ed.doc.add_point(V(4000.0, 300.0));
+        let far = ed.doc.add_line(a, b).unwrap();
+        let c = ed.doc.add_point(V(0.0, -300.0));
+        let d = ed.doc.add_point(V(100.0, -300.0));
+        ed.doc.add_line(c, d).unwrap();
+        assert!(ed.commit("More lines"));
+        far
+    };
+    h.run();
+    enter(&mut h, &p);
+    let framed = |h: &Harness<'_, DriftApp>| {
+        let canvas = h.state().drawing.view.canvas_rect;
+        (canvas, h.state().view_rect(canvas, &placed_view(h, &p)))
+    };
+
+    // Looked at far too close; a middle double-click shows the view's frame.
+    h.state_mut().drawing.view.preview.zoom = 20.0;
+    h.run();
+    let (canvas, frame) = framed(&h);
+    assert!(!canvas.contains_rect(frame));
+    let at = canvas.center();
+    h.hover_at(at);
+    h.run();
+    for _ in 0..4 {
+        h.step();
+    }
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Middle,
+                pressed,
+                modifiers: EguiModifiers::NONE,
+            });
+            h.step();
+        }
+    }
+    h.run();
+    let (canvas, frame) = framed(&h);
+    assert!(canvas.contains_rect(frame), "{frame:?} in {canvas:?}");
+    assert!(frame.width() > canvas.width() * 0.5, "{frame:?}");
+    assert_model_on_the_paper(&h, &p, "fitted by the middle button");
+    assert!(in_view(&h));
+
+    // Zoom to Selection shows the picked line across the canvas, still on the paper.
+    let on_line = on_paper(&h, V(180.0, 150.0));
+    click(&mut h, on_line);
+    assert_eq!(h.state().drawing.editor.selection.len(), 1);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::ZoomToSelection);
+    h.run();
+    let canvas = h.state().drawing.view.canvas_rect;
+    let (a, b) = (screen(&h, V(0.0, 0.0)), screen(&h, V(1000.0, 0.0)));
+    assert!(canvas.contains(a) && canvas.contains(b), "{a:?} {b:?}");
+    assert!(
+        b.x - a.x > canvas.width() * 0.8,
+        "the line fills the canvas: {a:?} to {b:?} in {canvas:?}"
+    );
+    assert_model_on_the_paper(&h, &p, "fitted to the line");
+
+    // Part of what is picked is outside the frame: only what is in the frame is fitted.
+    h.state_mut().drawing.editor.selection.insert(far);
+    h.run();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::ZoomToSelection);
+    h.run();
+    let (canvas, frame) = framed(&h);
+    let edge = frame.right();
+    assert!(
+        edge > canvas.center().x && edge <= canvas.right(),
+        "the frame's edge is where the fit ends: {frame:?} in {canvas:?}"
+    );
+    assert!(canvas.contains(screen(&h, V(0.0, 0.0))));
+    assert_model_on_the_paper(&h, &p, "fitted to what is in the frame");
+}
+
+#[test]
+fn a_view_before_it_removed_says_the_views_changed() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    // The plan's view placed twice more, the first of them before the one entered.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut sheet = ed.doc.sheet(p.sheet).unwrap().clone();
+        let port = |y| drift_core::Viewport::new(p.view, V(200.0, y));
+        sheet.viewports.insert(0, port(40.0));
+        sheet.viewports.push(port(260.0));
+        ed.doc.begin();
+        ed.doc.set_sheet(p.sheet, sheet);
+        ed.commit("Place views");
+    }
+    h.run();
+    enter_shown(&mut h);
+    let entered = h.state().drawing.view.entered_view.as_ref();
+    assert_eq!(entered.map(|e| e.index), Some(1), "the middle one");
+    // The first goes: the index would now be the third's, which shows the same view.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut sheet = ed.doc.sheet(p.sheet).unwrap().clone();
+        sheet.viewports.remove(0);
+        ed.doc.begin();
+        ed.doc.set_sheet(p.sheet, sheet);
+        ed.commit("Remove view from sheet");
+    }
+    h.step();
+    h.step();
+    let app = h.state();
+    assert!(!app.in_view(), "not carried to another placement");
+    assert!(app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(p.sheet));
+    let said = app.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(
+        said.as_deref(),
+        Some("The sheet's views changed: back on the sheet")
+    );
+
+    // The view deleted from the model: it is no longer on the sheet.
+    enter_shown(&mut h);
+    h.state_mut().delete_view(p.view);
+    h.step();
+    h.step();
+    let app = h.state();
+    assert!(!app.in_view() && app.drawing.view.sheet_preview);
+    let said = app.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(said.as_deref(), Some("The view is no longer on the sheet"));
+}
+
+#[test]
+fn find_from_inside_a_view_looks_in_the_model_and_showing_a_find_leaves() {
+    let Some((mut h, mut p)) = on_sheet() else {
+        return;
+    };
+    let sheet_note = p.note();
+    let (_, note) = crate::sheet_notes::tests::annotate_model(&mut p);
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.run();
+    h.run();
+    // (Clear of the model's note and dimension, which a double-click would open.)
+    let enter = |h: &mut Harness<'static, DriftApp>| {
+        let at = on_paper(h, V(120.0, 190.0));
+        double_click(h, at);
+        h.run();
+        assert!(in_view(h), "the view is entered");
+    };
+    use crate::app::find_replace::LookIn;
+    use drift_edit::find_text::TextSpot;
+    let ctx = h.ctx.clone();
+
+    // Inside a view the canvas is the model's: Find opens looking there.
+    enter(&mut h);
+    h.state_mut().open_find_replace(&ctx);
+    h.run();
+    assert_eq!(h.state().drawing.find.look_in, LookIn::Model);
+    assert!(in_view(&h), "opening Find does not leave the view");
+    // (Closed again: the window is over the view.)
+    h.state_mut().drawing.find.close();
+    // A find on the view's own sheet shows the sheet, with the note picked.
+    h.state_mut()
+        .show_found(TextSpot::SheetNote(p.sheet, sheet_note), 0.0);
+    h.run();
+    let app = h.state();
+    assert!(!app.in_view() && app.drawing.view.sheet_preview);
+    assert_eq!(app.current_sheet(), Some(p.sheet));
+    assert_eq!(app.picked_sheet_annotations(), [sheet_note].into());
+
+    // A find in the model shows the model, the note picked there.
+    enter(&mut h);
+    h.state_mut().show_found(TextSpot::Note(note), 0.0);
+    h.run();
+    h.run();
+    let app = h.state();
+    assert!(
+        !app.in_view() && !app.drawing.view.sheet_preview,
+        "the model"
+    );
+    assert_eq!(app.drawing.editor.selected_annotation, Some(note));
+    assert_eq!(app.tool.kind(), ToolKind::Select);
+}
+
+/// What building the dimmed page costs: the page is built again a moment after each change
+/// made inside a view. The mounting plate in four views on a sheet.
+/// `cargo test -p drift-app probe_entered_page_rebuild -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn probe_entered_page_rebuild() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().drawing.editor =
+        drift_edit::editor::Editor::new(drift_core::demo::mounting_plate());
+    let id = h.state_mut().add_sheet();
+    let crop = h.state().fit_bounds();
+    let view = {
+        let doc = &mut h.state_mut().drawing.editor.doc;
+        doc.add_view(drift_core::View::new("Plate", crop, 2.0))
+    };
+    for _ in 0..4 {
+        h.state_mut().place_view(id, view, None);
+    }
+    h.state_mut().show_sheet(Some(id));
+    h.run();
+    let sheet = h.state().drawing.editor.doc.sheet(id).unwrap().clone();
+    let painter = painter(&h);
+    let mut times: Vec<f64> = (0..25)
+        .map(|_| {
+            h.state_mut().drawing.preview_cache = None;
+            let start = std::time::Instant::now();
+            h.state_mut().refresh_preview_cache(&painter, id, &sheet);
+            start.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!(
+        "page rebuild, {} views: median {:.2} ms, worst {:.2} ms",
+        sheet.viewports.len(),
+        times[times.len() / 2],
+        times[times.len() - 1]
+    );
 }

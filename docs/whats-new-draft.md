@@ -34,7 +34,8 @@ a reference, and Drift says how many.
 - **Work on the model from a sheet.** Double-click a view on a sheet to enter it: the model
   shows in the view's frame, at the view's scale, with the rest of the sheet dimmed, and you
   draw and edit there with every tool, snap and key. **Esc** with nothing in hand, a
-  double-click outside the frame or **Finish** goes back to the sheet as you left it. The
+  double-click outside the frame or **Finish** goes back to the sheet with what you had picked
+  on it; the paper stays where you zoomed it. The
   wheel and the middle button still move the paper; **Zoom to Fit** and a middle double-click
   show the view's frame, and **Zoom to Selection** what is picked as far as it is in the
   frame. While inside, the model shows as the model has it: layers the view hides,

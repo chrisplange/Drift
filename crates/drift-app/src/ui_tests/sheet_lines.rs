@@ -1,4 +1,4 @@
-//! Lines drawn on a sheet's own paper: the sheet rail's Line, Rectangle, Circle and Arc, what
+//! Lines drawn on a sheet's own paper: the sheet rail's Sheet line, rectangle, circle and arc, what
 //! they print, and picking, moving, copying, editing and deleting what they made, with the
 //! sheet's notes.
 
@@ -144,8 +144,8 @@ fn page(h: &mut Harness<'_, DriftApp>) -> drift_draft::page::Drawing {
 fn a_line_drawn_on_a_sheet_prints_with_its_weight_and_arrowhead() {
     let Some((mut h, p)) = on_sheet() else { return };
     let before = depth(&h);
-    // Line, from the sheet's rail: two clicks on the paper and Enter.
-    h.get_by_label("Line").click();
+    // Sheet line, from the sheet's rail: two clicks on the paper and Enter.
+    h.get_by_label("Sheet line").click();
     h.run();
     assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
     click_paper(&mut h, V(40.0, 60.0));
@@ -394,10 +394,8 @@ fn a_sheet_line_is_picked_moved_copied_and_deleted_with_notes() {
     // A click on the line picks it; one beside it doesn't.
     click_paper(&mut h, V(65.0, 60.0));
     assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, line)));
-    assert!(
-        h.query_all_by_label("Sheet line").next().is_some(),
-        "named in the Inspector"
-    );
+    // (Named in the Inspector, as on the rail.)
+    assert_eq!(h.query_all_by_label("Sheet line").count(), 2);
     click_paper(&mut h, V(65.0, 80.0));
     assert_eq!(h.state().picked_sheet_annotation(), None);
     // Dragged by its middle it moves whole, in one step.
@@ -418,6 +416,14 @@ fn a_sheet_line_is_picked_moved_copied_and_deleted_with_notes() {
         "{edited:?}"
     );
     assert_eq!(depth(&h), before + 2);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(line_points(&h, &p, line), moved);
+    // An arrow key nudges it a millimetre of paper.
+    h.key_press(Key::ArrowRight);
+    h.run();
+    let nudged = line_points(&h, &p, line);
+    assert!(near(nudged[0], moved[0] + V(1.0, 0.0)), "{nudged:?}");
     h.state_mut().undo();
     h.run();
     assert_eq!(line_points(&h, &p, line), moved);

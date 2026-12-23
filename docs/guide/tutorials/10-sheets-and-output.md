@@ -35,8 +35,9 @@ and so on.
 
 The tabs over the canvas are the model and each sheet: click one to show it. On a sheet,
 scroll to zoom, drag with the middle button to pan, and press Shift+F to fit the
-sheet. The rail holds what you can do on paper: **Select**, **Add view** and **Back to
-model**. The **Model** tab or **Back to model** returns to the model, and Ctrl+PgDn and
+sheet. The rail holds what you can do on paper: **Select**, **Note**, **Dimension**,
+**Sheet line**, **Sheet rectangle**, **Sheet circle**, **Sheet arc**, **Add view**,
+**Detail view** and **Back to model**. The **Model** tab or **Back to model** returns to the model, and Ctrl+PgDn and
 Ctrl+PgUp step through the tabs (Esc never leaves a sheet); picking a drawing tool (from the
 **Draw**, **Build**, **Modify** or **Annotate** menu, or the command palette) takes you back to the model with it.
 
@@ -444,6 +445,34 @@ Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
 
+#### Lines on the paper
+
+**Sheet line**, **Sheet rectangle**, **Sheet circle** and **Sheet arc** on the sheet's rail
+draw on the paper itself, in paper millimetres. What they make belongs to the sheet and is tied to nothing in
+the model, so it stays where you put it whatever the views do: a matchline, a border round
+a group of views, a triangle round a revision.
+
+- **Sheet line:** click its points, then press Enter or right-click (or click the last point
+  again). More than two clicks make a polyline; click the start to close it. Hold Shift to
+  keep to 45° steps.
+- **Sheet rectangle:** click two opposite corners. Hold Shift for a square.
+- **Sheet circle:** click its centre, then a point on it.
+- **Sheet arc:** click its centre, where it starts, then where it ends. It goes the way you move
+  the pointer from its start.
+
+A point snaps to the corners and middles of the views' frames and the drawing area, to
+notes and to other lines (hold Alt to put it exactly where the pointer is). Esc lets go of
+the points clicked so far, then puts the tool down.
+
+Pick a line and the Inspector sets its **Weight**, **Line type** and **Color**, and for a
+shape with two ends the head at its **Start** and **End** (arrow, open arrow, dot or none).
+Drag a line to move it, or one of its square grips to move a corner, an end or a centre, or
+to change a radius. Lines are picked, boxed, copied, pasted, duplicated and deleted along
+with the sheet's notes and dimensions, and print as drawn, under them.
+
+The drawing tools in the menus (**Line**, **Rectangle** and the rest) still draw in the
+model: picking one takes you back there.
+
 #### Bringing the model's notes and dimensions onto a sheet
 
 A drawing annotated in the model can hand those notes and dimensions to a sheet, so each
@@ -632,6 +661,8 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
 - **Note** and **Dimension** on a sheet's tab make notes and reference dimensions that
   belong to that sheet: paper-size text, true model sizes, tied to the model through a
   view.
+- **Sheet line**, **Sheet rectangle**, **Sheet circle** and **Sheet arc** on a sheet's rail
+  draw on the paper itself, each with its own weight, line type, color and arrowheads.
 
 ## Next
 

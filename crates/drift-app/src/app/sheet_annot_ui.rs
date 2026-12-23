@@ -455,7 +455,7 @@ impl DriftApp {
             || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
-            || self.cancel_paper_draw()
+            || self.cancel_paper_points()
         {
             return true;
         }

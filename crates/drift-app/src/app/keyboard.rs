@@ -329,6 +329,8 @@ impl DriftApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.cancel_sheet_annotation_drag() {
                 // (A note or label being dragged went back to where it was.)
+            } else if self.end_paper_draw() {
+                // (A sheet line, rectangle, circle or arc being drawn was put down.)
             } else if self.sheet_tool() {
                 // (A Dimension tool's chain or baseline row is ended, and the tool kept.)
                 if self.tool.holds_viewport() {

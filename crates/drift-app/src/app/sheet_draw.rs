@@ -1,4 +1,5 @@
-//! Drawing on the paper itself: the sheet rail's Line, Rectangle, Circle and Arc, which make
+//! Drawing on the paper itself: the sheet rail's Sheet line, Sheet rectangle, Sheet circle
+//! and Sheet arc, which make
 //! the sheet's own linework ([`SheetAnnotation::Line`]) in paper millimetres, tied to nothing
 //! in the model. Also a picked line's grips, and its rows in the Inspector.
 //!
@@ -42,12 +43,13 @@ impl PaperTool {
         PaperTool::Arc,
     ];
 
+    /// Its name on the sheet's rail: not the model tool's, which goes back to the model.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            PaperTool::Line => "Line",
-            PaperTool::Rectangle => "Rectangle",
-            PaperTool::Circle => "Circle",
-            PaperTool::Arc => "Arc",
+            PaperTool::Line => "Sheet line",
+            PaperTool::Rectangle => "Sheet rectangle",
+            PaperTool::Circle => "Sheet circle",
+            PaperTool::Arc => "Sheet arc",
         }
     }
 
@@ -148,16 +150,16 @@ impl PaperDraw {
     /// What to do next.
     fn hint(&self) -> &'static str {
         match (self.kind, self.points.len()) {
-            (PaperTool::Line, 0) => "Line on the sheet: click where it starts · Esc for Select",
+            (PaperTool::Line, 0) => "Sheet line: click where it starts · Esc for Select",
             (PaperTool::Line, 1) => "Click the next point · Shift: 45° steps · Esc cancels",
             (PaperTool::Line, _) => {
                 "Click the next point, or the start to close · Enter or right-click finishes"
             }
-            (PaperTool::Rectangle, 0) => "Rectangle on the sheet: click a corner · Esc for Select",
+            (PaperTool::Rectangle, 0) => "Sheet rectangle: click a corner · Esc for Select",
             (PaperTool::Rectangle, _) => "Click the opposite corner · Shift: a square",
-            (PaperTool::Circle, 0) => "Circle on the sheet: click its centre · Esc for Select",
+            (PaperTool::Circle, 0) => "Sheet circle: click its centre · Esc for Select",
             (PaperTool::Circle, _) => "Click a point on the circle · Esc cancels",
-            (PaperTool::Arc, 0) => "Arc on the sheet: click its centre · Esc for Select",
+            (PaperTool::Arc, 0) => "Sheet arc: click its centre · Esc for Select",
             (PaperTool::Arc, 1) => "Click where the arc starts · Esc cancels",
             (PaperTool::Arc, _) => "Click where the arc ends · Esc cancels",
         }
@@ -246,7 +248,7 @@ fn square_from(corner: DVec2, p: DVec2) -> DVec2 {
 }
 
 impl DriftApp {
-    /// Line, Rectangle, Circle or Arc from the sheet's rail: the next clicks draw it on the
+    /// Sheet line, rectangle, circle or arc from the sheet's rail: the next clicks draw it on the
     /// paper of `sheet`.
     pub(crate) fn start_paper_draw(&mut self, sheet: SheetId, kind: PaperTool) {
         self.set_tool(ToolKind::Select);
@@ -266,10 +268,10 @@ impl DriftApp {
         self.drawing.view.paper_draw.as_ref().map(|d| d.kind)
     }
 
-    /// Esc while drawing on the paper, or dragging a line's grip: the points clicked so far
-    /// are let go (the tool stays in hand), then the tool; a grip goes back. Returns whether
-    /// there was anything to give up.
-    pub(crate) fn cancel_paper_draw(&mut self) -> bool {
+    /// Give up what is under way on the paper: a grip being dragged goes back, and a shape
+    /// being drawn lets go of the points clicked so far. The tool stays in hand (an undo in
+    /// the middle of a line doesn't put it down). Returns whether there was anything.
+    pub(crate) fn cancel_paper_points(&mut self) -> bool {
         if self.drawing.view.paper_grip.take().is_some() {
             self.drawing.editor.doc.rollback();
             self.drawing.editor.sync();
@@ -281,12 +283,14 @@ impl DriftApp {
                 d.anticlockwise = None;
                 true
             }
-            Some(_) => {
-                self.drawing.view.paper_draw = None;
-                true
-            }
-            None => false,
+            _ => false,
         }
+    }
+
+    /// Esc with nothing under way on the paper: the tool in hand there is put down. Returns
+    /// whether there was one.
+    pub(crate) fn end_paper_draw(&mut self) -> bool {
+        self.drawing.view.paper_draw.take().is_some()
     }
 
     /// Enter while a line is being drawn on the paper: it is finished with the points it
@@ -354,8 +358,8 @@ impl DriftApp {
         if response.clicked_by(PointerButton::Secondary) {
             if draft.kind == PaperTool::Line && draft.points.len() >= 2 {
                 self.finish_paper_line();
-            } else {
-                self.cancel_paper_draw();
+            } else if !self.cancel_paper_points() {
+                self.end_paper_draw();
             }
             return true;
         }

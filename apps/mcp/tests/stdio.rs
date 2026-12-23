@@ -395,6 +395,25 @@ fn works_on_the_drawing_open_in_drift() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `drift_link` names the drawing in front now, not the one that was when it connected (#766).
+/// It reads the window's link file: nothing here answers calls.
+#[test]
+fn the_link_tool_follows_the_drawing_in_front() {
+    use drift_app::agent::link::LinkServer;
+    let dir = temp_dir("front");
+    let links = dir.join("links");
+    std::fs::create_dir_all(&links).unwrap();
+    let mut window = LinkServer::start(&links, "plan.drift", || {}).expect("link");
+    let mut server = Server::start_linked(&dir, &links);
+    let (status, _) = server.call("drift_link", json!({}));
+    assert_eq!(status["drift_window"], "plan.drift", "{status}");
+    window.touch("other.drift");
+    let (status, _) = server.call("drift_link", json!({}));
+    assert_eq!(status["drift_window"], "other.drift", "{status}");
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn runs_a_script_on_the_drawing_open_in_drift() {
     use std::sync::atomic::{AtomicBool, Ordering};

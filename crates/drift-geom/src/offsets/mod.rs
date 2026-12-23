@@ -163,6 +163,11 @@ pub fn pieces(
         match shape {
             Shape::Line { a, b } => {
                 let (p, q) = if forward { (a, b) } else { (b, a) };
+                // Ends in one place give no direction to offset it from (NaN, or whatever
+                // rounding left), as for a pen curve with no length.
+                if tolerance::one_place(p.x, q.x) && tolerance::one_place(p.y, q.y) {
+                    return Err(OffsetError::Degenerate);
+                }
                 let n = (q - p).perp().normalize() * d;
                 pieces.push(exact(Shape::Line { a: p + n, b: q + n }));
             }

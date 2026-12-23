@@ -12,11 +12,14 @@ pub const LINK_TOOL: &str = "drift_link";
 
 pub fn link_tool_description() -> &'static str {
     "The live link to Drift. When the user has turned on Preferences → Updates & Labs → \
-     \"Let AI assistants edit the open drawing\" in Drift, every tool works on the drawing open in that \
-     window and the user sees each change as it happens; otherwise tools work on a drawing of \
-     this server's own (open and save files to share it). action: status (which drawing the \
-     tools are working on), connect (to the Drift window used last), or disconnect (work on \
-     files here instead)."
+     \"Let AI assistants edit the open drawing\" in Drift, every tool works on the drawing in front in that \
+     window (the link follows the tab the user has in front) and the user sees each change as \
+     it happens; otherwise tools work on a drawing of this server's own (open and save files to \
+     share it). The first call after the user switches tabs is refused, changes nothing and \
+     names the drawing now in front: call again only if you mean to work on that one. Every \
+     other reply names its drawing in `drawing`. Only drift_link is exempt. action: status \
+     (which drawing is in front, and so which one the tools work on), connect (to the Drift \
+     window used last), or disconnect (work on files here instead)."
 }
 
 pub fn link_tool_schema() -> Value {
@@ -85,11 +88,11 @@ impl Router {
         }
     }
 
-    fn status(&self) -> Value {
-        match &self.link {
+    fn status(&mut self) -> Value {
+        match &mut self.link {
             Link::Live(c) => json!({
-                "working_on": "the drawing open in Drift",
-                "drift_window": c.info.title,
+                "working_on": "the drawing in front in Drift",
+                "drift_window": c.front(),
             }),
             Link::Off => json!({
                 "working_on": "this server's own drawing (open and save .drift files to share it)",
@@ -150,7 +153,11 @@ impl Router {
                     if name == "drawing_info"
                         && let Some(o) = out.json.as_object_mut()
                     {
-                        o.insert("drift_window".into(), json!(client.info.title));
+                        // (The drawing the call ran on. A Drift from before replies named
+                        // it has only the name it had at connecting.)
+                        let name = o.get("drawing").cloned();
+                        let name = name.unwrap_or_else(|| json!(client.info.title));
+                        o.insert("drift_window".into(), name);
                     }
                     out
                 }

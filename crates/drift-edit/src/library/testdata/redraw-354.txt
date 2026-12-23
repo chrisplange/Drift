@@ -42,25 +42,6 @@ L 1193.8 22.224999999999998 2438.3999999999996 22.224999999999998 # Solid|Appear
 L 2438.3999999999996 22.224999999999998 2438.3999999999996 57.15 # Solid|Appearance { color: None, weight: None, line_type: None }
 L 2438.3999999999996 57.15 1193.8 57.15 # Solid|Appearance { color: None, weight: None, line_type: None }
 L 1193.8 57.15 1193.8 22.224999999999998 # Solid|Appearance { color: None, weight: None, line_type: None }
-entry Refrigerator – 30"
-L 0.0 -711.1999999999999 762.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 762.0 -711.1999999999999 762.0 0.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 762.0 0.0 0.0 0.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 0.0 0.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 -762.0 762.0 -762.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 762.0 -762.0 762.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 762.0 -711.1999999999999 0.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 -711.1999999999999 0.0 -762.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-entry Refrigerator – 36"
-L 0.0 -711.1999999999999 914.4 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 914.4 -711.1999999999999 914.4 0.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 914.4 0.0 0.0 0.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 0.0 0.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 -762.0 914.4 -762.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 914.4 -762.0 914.4 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 914.4 -711.1999999999999 0.0 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 0.0 -711.1999999999999 0.0 -762.0 # Solid|Appearance { color: None, weight: None, line_type: None }
-L 457.2 -762.0 457.2 -711.1999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
 entry Grab Bar – 18"
 L 19.049999999999997 -76.19999999999999 438.15 -76.19999999999999 # Solid|Appearance { color: None, weight: None, line_type: None }
 A 438.15 -57.15 19.049999999999997 -1.5707963267948966 1.5707963267948966 # Solid|Appearance { color: None, weight: None, line_type: None }

@@ -668,3 +668,87 @@ fn a_line_and_arc_offset_past_each_other_are_refused_with_the_sketch_unchanged()
     // Half as far, it is made.
     assert!(ed.offset(chord, 0.5, v(0.0, 9.3)).is_ok());
 }
+
+/// Two joined lines and their offset, 5 to the left; the lines and the offset.
+fn corner_offset(ed: &mut Editor) -> ([EntityId; 2], OffsetId) {
+    let ids = polyline(ed, &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0)], false);
+    let x = ed.offset(ids[0], 5.0, v(50.0, 5.0)).unwrap();
+    ([ids[0], ids[1]], x)
+}
+
+fn far_end(ed: &Editor, line: EntityId) -> EntityId {
+    match ed.doc.get(line).map(|e| e.kind) {
+        Some(EntityKind::Line { b, .. }) => b,
+        other => panic!("not a line: {other:?}"),
+    }
+}
+
+/// Every offset's points as numbers, and the drawing saved and opened again as it is.
+fn assert_reopens(ed: &Editor) {
+    assert_eq!(ed.doc.first_non_finite(), None);
+    let text = drift_io::save(&ed.doc, &drift_io::Metadata::default());
+    let (doc, _) = drift_io::load(&text).expect("the saved drawing opens");
+    assert_eq!(doc, ed.doc);
+    // Made again on opening, it is still all numbers.
+    assert_eq!(Editor::new(doc).doc.first_non_finite(), None);
+}
+
+/// A source line squeezed to nothing gave its offset points that weren't numbers, saved as
+/// `null`: the file then wouldn't open.
+#[test]
+fn a_source_line_squeezed_to_nothing_leaves_a_drawing_that_opens() {
+    let mut ed = Editor::default();
+    let ([_, second], x) = corner_offset(&mut ed);
+    let was = ed.doc.offset(x).unwrap().made.clone();
+    let end = far_end(&ed, second);
+    ed.doc.begin();
+    ed.doc.set_point(end, v(100.0, 0.0)).unwrap();
+    assert!(ed.commit("Squeeze"));
+    // The offset stays as it was, and says why.
+    assert!(
+        ed.out
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("too short")),
+        "{:?}",
+        ed.out.notice
+    );
+    assert_eq!(ed.doc.offset(x).unwrap().made, was);
+    assert_reopens(&ed);
+    // Undone and redone, the same; given its length back, the offset follows again.
+    assert!(ed.undo());
+    assert_reopens(&ed);
+    assert!(ed.redo());
+    assert_reopens(&ed);
+    assert!(ed.move_point_to(end, v(100.0, 80.0)));
+    assert!(all_at(&gaps(&ed, x), 5.0), "{:?}", gaps(&ed, x));
+    assert_reopens(&ed);
+}
+
+/// The way there by hand: an end's coordinates typed as the corner's.
+#[test]
+fn an_end_typed_onto_the_corner_leaves_a_drawing_that_opens() {
+    let mut ed = Editor::default();
+    let ([_, second], _) = corner_offset(&mut ed);
+    let end = far_end(&ed, second);
+    assert!(ed.move_point_to(end, v(100.0, 0.0)));
+    assert_reopens(&ed);
+}
+
+/// Offsetting a chain that already has a line with no length is refused, with nothing made.
+#[test]
+fn a_chain_with_a_line_of_no_length_is_not_offset() {
+    let mut ed = Editor::default();
+    let ids = polyline(
+        &mut ed,
+        &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0)],
+        false,
+    );
+    assert!(ed.move_point_to(far_end(&ed, ids[1]), v(100.0, 0.0)));
+    let before = ed.doc.clone();
+    assert!(matches!(
+        ed.offset(ids[0], 5.0, v(50.0, 5.0)),
+        Err(EditError::Invalid(why)) if why.contains("too short")
+    ));
+    assert_eq!(ed.doc, before);
+}

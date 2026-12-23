@@ -491,6 +491,11 @@ pub fn arms(
     }
 }
 
+/// How far on from a grid line's end its bubble's middle is, set `by` to one side.
+pub fn bubble_reach(by: f32, r: f32) -> f32 {
+    if by > 0.0 { by + 1.5 * r } else { r }
+}
+
 /// Lay out a grid line's bubble: a ring just past `end`, `out` the way the line runs there (a
 /// unit vector), holding `name` as large as it fits. `side` sets it to one side, the line going
 /// on to it by an elbow.
@@ -505,16 +510,11 @@ pub fn bubble(
 ) {
     let r = flag_radius(font);
     let by = side.length();
-    let foot = if by > 0.0 {
+    let c = end + side + out * bubble_reach(by, r);
+    if by > 0.0 {
         // Aslant to the side, then on the way the line went.
-        let elbow = end + out * by + side;
-        let foot = elbow + out * (0.5 * r);
-        marks.push(Mark::Stroke(vec![end, elbow, foot]));
-        foot
-    } else {
-        end
-    };
-    let c = foot + out * r;
+        marks.push(Mark::Stroke(vec![end, end + out * by + side, c - out * r]));
+    }
     let inner = r - ring_width(r);
     let ring = |r: f32| {
         let mut points = circle(c, r);

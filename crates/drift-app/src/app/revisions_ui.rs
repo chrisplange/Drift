@@ -9,7 +9,7 @@ use crate::*;
 
 /// The widths of an entry's columns beside its description, which has the rest.
 const REV: f32 = 36.0;
-const DATE: f32 = 84.0;
+const DATE: f32 = 94.0;
 const BUTTON: f32 = 20.0;
 
 /// What typing in entry `id` merges by.

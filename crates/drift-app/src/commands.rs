@@ -1980,34 +1980,6 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("trace reference onion skin ghost overlay compare sheet underneath"),
         Spec::new(
-            "sheet.north_arrow",
-            C::View,
-            K::SheetSymbol(SymbolPick::NorthArrow),
-            "North arrow",
-            "A north arrow on this sheet's paper: click where it goes",
-        )
-        .when(When::Sheet)
-        .words("symbol compass orientation"),
-        Spec::new(
-            "sheet.scale_bar",
-            C::View,
-            K::SheetSymbol(SymbolPick::ScaleBar),
-            "Scale bar",
-            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
-             follows that view's scale",
-        )
-        .when(When::Sheet)
-        .words("symbol graphic scale ruler"),
-        Spec::new(
-            "sheet.break_line",
-            C::View,
-            K::SheetSymbol(SymbolPick::BreakLine),
-            "Break line",
-            "A break line on this sheet's paper: click its two ends",
-        )
-        .when(When::Sheet)
-        .words("symbol zigzag cut"),
-        Spec::new(
             "view.stop_tracing",
             C::View,
             K::StopTracing,
@@ -2306,6 +2278,35 @@ fn table() -> Vec<Spec> {
         tool("draw.fill", C::Draw, ToolKind::Fill)
             .keys(const { &[plain(Key::H)] })
             .aliases(&["HATCH", "H", "BHATCH"]),
+        // On a sheet's paper.
+        Spec::new(
+            "sheet.north_arrow",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::NorthArrow),
+            "North arrow",
+            "A north arrow on this sheet's paper: click where it goes",
+        )
+        .when(When::Sheet)
+        .words("symbol compass orientation"),
+        Spec::new(
+            "sheet.scale_bar",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::ScaleBar),
+            "Scale bar",
+            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
+             follows that view's scale",
+        )
+        .when(When::Sheet)
+        .words("symbol graphic scale ruler"),
+        Spec::new(
+            "sheet.break_line",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::BreakLine),
+            "Break line",
+            "A break line on this sheet's paper: click its two ends",
+        )
+        .when(When::Sheet)
+        .words("symbol zigzag cut"),
         // Build.
         tool("build.wall", C::Build, ToolKind::Wall)
             .keys(const { &[plain(Key::W)] })

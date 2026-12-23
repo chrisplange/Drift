@@ -2251,7 +2251,7 @@ fn pieces_go_beside_one_another() {
             &mut s,
             &format!(
                 "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base 36\" against k.{wall}\n\
-                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = 0\n\
+                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = no\n\
                  place f \"Refrigerator 30\" right of dw gap 50"
             ),
         );

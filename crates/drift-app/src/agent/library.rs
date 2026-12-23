@@ -281,7 +281,15 @@ pub(super) fn list(s: &Session, a: &Value) -> Res {
                     {
                         v["values"] = sketch
                             .variables()
-                            .map(|(_, v)| json!({ "name": v.name, "is": v.expr }))
+                            .map(|(_, v)| {
+                                // (A plain yes/no value is true or false.)
+                                let is = match (v.kind, v.expr.trim()) {
+                                    (drift_core::Kind::YesNo, "1") => json!(true),
+                                    (drift_core::Kind::YesNo, "0") => json!(false),
+                                    _ => json!(v.expr),
+                                };
+                                json!({ "name": v.name, "is": is })
+                            })
                             .collect();
                     }
                     v

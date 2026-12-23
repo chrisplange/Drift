@@ -3,8 +3,8 @@
 //! block, and save.
 //!
 //! A cabinet has no list of sizes. A copy takes any `Width` and `Depth`; `Swing` is how far
-//! its doors open, `Open` (0 or 1) closes them, and `Knob` (0 or 1) hides their knobs. A
-//! copy's values can't remove a curve, so a hidden knob is drawn 0.025" across.
+//! its doors open, and `Open` and `Knob` are yes/no values (#820): doors that aren't open are
+//! shut, without their swing, and doors without knobs show none.
 
 use drift_core::{Block, Bounds, blocks::AS_DRAWN};
 
@@ -118,6 +118,10 @@ mod tests {
                             (id("Open"), open.to_string()),
                             (id("Knob"), knob.to_string()),
                         ]);
+                        let mut valued = sketch.sketch_copy();
+                        for (v, text) in &values {
+                            valued.set_variable_expr(*v, text).unwrap();
+                        }
                         let mut block = e.block.clone();
                         block.items = crate::parametric::draw_with(sketch, &values)
                             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
@@ -130,9 +134,25 @@ mod tests {
                             &e.block.fills,
                             &block.items,
                         );
+                        crate::parametric::hide(&valued, &mut block.items, &mut block.fills);
+                        // Of each door, the swing goes with Open; the knob's six curves and
+                        // two fills go with Knob.
+                        let doors = block.items.len() / 13;
+                        let hidden = block.items.iter().filter(|i| i.hidden).count();
+                        assert_eq!(hidden, doors * ((1 - open) + 6 * (1 - knob)), "{what}");
+                        let bare = block.fills.iter().filter(|f| f.hidden).count();
+                        assert_eq!(bare, doors * 2 * (1 - knob), "{what}");
                         let areas = crate::blocks::ItemAreas::of(&block.items);
-                        for f in block.fills.iter().filter(|_| knob == 1) {
+                        for f in block.fills.iter().filter(|f| !f.hidden) {
                             assert!(areas.at(f).is_some(), "{what}: {:?} has no area", f.seed);
+                        }
+                        // Shut (a door never quite closes: it stands at 0.1°), a cabinet
+                        // has only its doors and knobs past its front.
+                        if open == 0 {
+                            let out = -block.bounds_of(AS_DRAWN).min.y / INCH - depth;
+                            let tilt = width * 0.1f64.to_radians().sin();
+                            let door = 0.75 + tilt + if knob == 1 { 1.125 } else { 0.0 };
+                            assert!(out <= door.max(top) + 1e-6, "{what}: {out}");
                         }
                         let b = body(&block, AS_DRAWN);
                         let far = DVec2::new(width, -depth - top) * INCH;

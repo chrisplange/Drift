@@ -2396,6 +2396,7 @@ fn the_library_is_listed_and_placed_from() {
     assert_eq!(base["name"], "Base Cabinet – Single Door");
     assert_eq!(base["size_mm"], json!([609.6, 647.7]));
     assert_eq!(base["values"][0], json!({ "name": "Width", "is": "24 in" }));
+    assert_eq!(base["values"][3], json!({ "name": "Open", "is": true }));
     let none = ok(&mut s, "library", json!({ "search": "spaceship" }));
     assert!(none["note"].is_string());
     assert_eq!(s.editor.history.undo_depth(), 0, "looking changes nothing");

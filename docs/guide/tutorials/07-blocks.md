@@ -48,8 +48,8 @@ A base or wall cabinet has its own values in the **Inspector**, under **Values**
 |---|---|
 | **Width**, **Depth** | The cabinet's size: up to 48" wide with one door, 72" with two |
 | **Swing** | How far the doors open, 0° to 170° |
-| **Open** | 1 shows the doors open, 0 shut |
-| **Knob** | 1 shows the knobs, 0 hides them |
+| **Open** | Ticked, the doors stand open; unticked, they are shut |
+| **Knob** | Ticked, the doors have knobs |
 
 ## 3. Place copies
 

@@ -328,8 +328,8 @@ A name in quotes is a piece of the built-in library ([Blocks](../tutorials/07-bl
 kitchen, bath, furniture, lighting, laundry and utility, each to its real size. Loose names work:
 `"Bed Queen"`, `"queen bed"`. Where a family comes in metric and US sizes, you get the
 drawing's. A name without a size gives the family's first. Base and wall cabinets have no list of
-sizes: `with` says a `Width`, a `Depth`, and how far the doors `Swing` (`Open = 0` shuts them,
-`Knob = 0` hides the knobs). Their open doors don't count as their size, so a run of them touches. The result says what each name
+sizes: `with` says a `Width`, a `Depth`, and how far the doors `Swing` (`Open = no` shuts them,
+`Knob = no` hides the knobs). Their open doors don't count as their size, so a run of them touches. The result says what each name
 got (`from_library`). If a name could be several things (`"Table"`), the error lists them. If the drawing has a block
 of its own with that piece's name, the error says so: place yours by its id, or rename it. Doors and windows aren't
 among them: use `door` and `window`.

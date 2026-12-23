@@ -4,6 +4,7 @@
 
 use drift_core::blocks::AS_DRAWN;
 use drift_edit::library::{self, Category};
+use egui::accesskit::Role;
 
 use super::*;
 
@@ -408,7 +409,6 @@ fn a_cabinet_is_placed_from_its_tile_and_takes_values() {
         set(ed, "Swing", "60").unwrap();
         assert!(set(ed, "Width", "80 in").is_err());
         assert!(set(ed, "Swing", "180").is_err());
-        assert!(set(ed, "Open", "0.5").is_err());
         let i = *ed.doc.instance(copy).unwrap();
         let body = library::cabinets::body(ed.doc.block(i.block).unwrap(), i.set);
         assert!((body.size() - DVec2::new(30.0, 25.5) * library::INCH).length() < 1e-6);
@@ -419,9 +419,21 @@ fn a_cabinet_is_placed_from_its_tile_and_takes_values() {
         if units.length.is_metric() {
             save_png("drift_cabinet_values.png", &mut h);
         }
-        let ed = &mut h.state_mut().drawing.editor;
-        set(ed, "Open", "0").unwrap();
-        let shut = ed.instance_bounds(copy).size();
-        assert!(shut.y < 28.0 * library::INCH, "{shut:?}");
+        // Its boxes: shut, without a swing; then without knobs.
+        let shows = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.doc.instance_shown(copy);
+        assert_eq!(shows(&h).len(), 30);
+        h.get_by_role_and_label(Role::CheckBox, "Open").click();
+        h.run();
+        h.run();
+        assert_eq!(shows(&h).len(), 28);
+        h.get_by_role_and_label(Role::CheckBox, "Knob").click();
+        h.run();
+        h.run();
+        assert_eq!(shows(&h).len(), 16);
+        if units.length.is_metric() {
+            save_png("drift_cabinet_shut.png", &mut h);
+        }
+        let shut = h.state().drawing.editor.instance_bounds(copy).size();
+        assert!(shut.y < 25.6 * library::INCH, "{shut:?}");
     }
 }

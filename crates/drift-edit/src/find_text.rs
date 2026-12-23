@@ -85,6 +85,61 @@ impl Find {
     }
 }
 
+/// A text of a spot marker's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpotPart {
+    Prefix,
+    Suffix,
+    /// Shown in place of the value.
+    Text,
+}
+
+impl SpotPart {
+    pub const ALL: [SpotPart; 3] = [SpotPart::Prefix, SpotPart::Suffix, SpotPart::Text];
+
+    fn label(self) -> &'static str {
+        match self {
+            SpotPart::Prefix => "Level or spot prefix",
+            SpotPart::Suffix => "Level or spot suffix",
+            SpotPart::Text => "Level or spot text",
+        }
+    }
+
+    fn of(self, a: &Annotation) -> Option<&String> {
+        let Annotation::Spot {
+            prefix,
+            suffix,
+            text,
+            ..
+        } = a
+        else {
+            return None;
+        };
+        Some(match self {
+            SpotPart::Prefix => prefix,
+            SpotPart::Suffix => suffix,
+            SpotPart::Text => text,
+        })
+    }
+
+    fn of_mut(self, a: &mut Annotation) -> Option<&mut String> {
+        let Annotation::Spot {
+            prefix,
+            suffix,
+            text,
+            ..
+        } = a
+        else {
+            return None;
+        };
+        Some(match self {
+            SpotPart::Prefix => prefix,
+            SpotPart::Suffix => suffix,
+            SpotPart::Text => text,
+        })
+    }
+}
+
 /// `text` with `with` in place of each of `found` (in order, none overlapping), and how many
 /// there were. `None`: there were none.
 fn splice(text: &str, found: &[Range<usize>], with: &str) -> Option<(String, usize)> {
@@ -250,6 +305,8 @@ pub enum TextSpot {
     Note(AnnotationId),
     /// A hole callout's suffix (`THRU`).
     HoleSuffix(AnnotationId),
+    /// Of a level, coordinates or a slope.
+    Spot(AnnotationId, SpotPart),
     Dimension(ConstraintId, DimPart),
     SheetNote(SheetId, SheetAnnotationId),
     SheetDimension(SheetId, SheetAnnotationId, DimPart),
@@ -274,6 +331,7 @@ impl TextSpot {
             TextSpot::Text(_) => "Text".into(),
             TextSpot::Note(_) | TextSpot::SheetNote(..) => "Note".into(),
             TextSpot::HoleSuffix(_) => "Hole callout suffix".into(),
+            TextSpot::Spot(_, part) => part.label().into(),
             TextSpot::SheetTable(_, _, TableText::Title) => "Table title".into(),
             TextSpot::SheetTable(_, _, TableText::Heading(_)) => "Table heading".into(),
             TextSpot::SheetTable(..) => "Table cell".into(),
@@ -310,9 +368,10 @@ impl Scope {
             (Scope::Model, spot) => spot.sheet().is_none(),
             (Scope::Sheet(s), spot) => spot.sheet() == Some(*s),
             (Scope::Picked(p), TextSpot::Text(id)) => p.texts.contains(&id),
-            (Scope::Picked(p), TextSpot::Note(id) | TextSpot::HoleSuffix(id)) => {
-                p.annotations.contains(&AnnotationRef::Annotation(id))
-            }
+            (
+                Scope::Picked(p),
+                TextSpot::Note(id) | TextSpot::HoleSuffix(id) | TextSpot::Spot(id, _),
+            ) => p.annotations.contains(&AnnotationRef::Annotation(id)),
             (Scope::Picked(p), TextSpot::Dimension(id, _)) => {
                 p.annotations.contains(&AnnotationRef::Dimension(id))
             }
@@ -351,6 +410,13 @@ fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
             Annotation::Note { text, .. } => out.push((TextSpot::Note(id), text.clone())),
             Annotation::HoleCallout { suffix, .. } => {
                 out.push((TextSpot::HoleSuffix(id), suffix.clone()));
+            }
+            Annotation::Spot { .. } => {
+                for part in SpotPart::ALL {
+                    if let Some(text) = part.of(a) {
+                        out.push((TextSpot::Spot(id, part), text.clone()));
+                    }
+                }
             }
             _ => {}
         }
@@ -576,6 +642,16 @@ impl Editor {
                     Annotation::Note { text, .. } => *text = new,
                     Annotation::HoleCallout { suffix, .. } => *suffix = new,
                     _ => return false,
+                }
+                self.doc.set_annotation(id, a).is_ok()
+            }
+            TextSpot::Spot(id, part) => {
+                let Some(mut a) = self.doc.annotation(id).cloned() else {
+                    return false;
+                };
+                match part.of_mut(&mut a) {
+                    Some(text) => *text = new,
+                    None => return false,
                 }
                 self.doc.set_annotation(id, a).is_ok()
             }
@@ -962,5 +1038,34 @@ mod tests {
             ..Replaced::default()
         };
         assert_eq!(undone.summary(), "Nothing replaced: the change was undone");
+    }
+
+    #[test]
+    fn words_round_a_level_are_found_and_replaced() {
+        let mut doc = Document::new();
+        let p = doc.add_point(drift_core::DVec2::new(0.0, 100.0));
+        let id = doc
+            .add_annotation(Annotation::Spot {
+                at: drift_core::Anchor::Point(p),
+                what: drift_core::SpotKind::Level { datum: None },
+                label: drift_core::DVec2::X,
+                prefix: "FFL".into(),
+                suffix: "TYP".into(),
+                text: String::new(),
+            })
+            .unwrap();
+        let mut ed = Editor::new(doc);
+        let find = Find {
+            words: "ffl".into(),
+            ..Default::default()
+        };
+        let hits = find_text(&ed.doc, &find, &Scope::Drawing);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].spot, TextSpot::Spot(id, SpotPart::Prefix));
+        ed.replace_text(&find, "SSL", &Scope::Drawing);
+        assert!(
+            matches!(ed.doc.annotation(id), Some(Annotation::Spot { prefix, suffix, .. })
+                if prefix == "SSL" && suffix == "TYP")
+        );
     }
 }

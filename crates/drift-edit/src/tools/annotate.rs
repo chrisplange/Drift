@@ -1,7 +1,7 @@
 //! Drafting tools: notes with leaders, centre marks and centre lines, hole and chamfer
 //! callouts, and ordinate dimensions.
 
-use drift_core::{Annotation, Leader, OrdinateAxis};
+use drift_core::{Annotation, Leader, OrdinateAxis, SPOT_REACH, SlopeFormat, SpotKind};
 
 use super::*;
 use crate::labels;
@@ -569,14 +569,30 @@ fn toggle_lock(lock: &mut Option<Axis>, drawing: bool, key: ToolKey) -> bool {
     true
 }
 
-/// Two clicks: the ends of a section's cutting line. It gets the next free letter; which way
-/// it looks, and the sheet it refers to, are set in the inspector.
+/// Two clicks: the ends of a section's cutting line, with Shift+clicks between them for the
+/// corners it is jogged through. It gets the next free letter; which way it looks, and the
+/// sheet it refers to, are set in the inspector.
 #[derive(Default)]
 pub struct SectionTool {
     first: Option<DVec2>,
+    /// The corners so far.
+    via: Vec<DVec2>,
     hover: Option<DVec2>,
     /// X / Y: the cutting line runs along that axis.
     lock: Option<Axis>,
+}
+
+impl SectionTool {
+    /// Where the stretch being drawn starts.
+    fn from(&self) -> Option<DVec2> {
+        self.via.last().copied().or(self.first)
+    }
+
+    fn give_up(&mut self) -> bool {
+        self.lock = None;
+        self.via.clear();
+        self.first.take().is_some()
+    }
 }
 
 impl Tool for SectionTool {
@@ -586,7 +602,8 @@ impl Tool for SectionTool {
 
     fn hint(&self) -> String {
         if self.first.is_some() {
-            "Click where the cutting line ends · X / Y: along an axis".into()
+            "Click where the cutting line ends · Shift+click: a corner · X / Y: along an axis"
+                .into()
         } else {
             "Click where the section's cutting line starts".into()
         }
@@ -597,56 +614,79 @@ impl Tool for SectionTool {
     }
 
     fn refine_pointer(&self, p: &mut Pointer) {
-        if let Some(from) = self.first {
+        if let Some(from) = self.from() {
             super::line::steer(from, self.lock, false, p);
         }
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
+        if key == ToolKey::Backspace && self.first.is_some() {
+            // The last corner back, or the start.
+            if self.via.pop().is_none() {
+                self.first = None;
+            }
+            self.lock = None;
+            return true;
+        }
         toggle_lock(&mut self.lock, self.first.is_some(), key)
     }
 
     fn axis_lock(&self) -> Option<(DVec2, Axis)> {
-        Some((self.first?, self.lock?))
+        Some((self.from()?, self.lock?))
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         match input {
             Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
-            Input::Click(p, _) => match self.first.take() {
-                None => self.first = Some(p.pos()),
-                Some(a) if a != p.pos() => {
+            Input::Click(p, mods) => match (self.first, self.from()) {
+                (Some(a), Some(from)) => {
+                    if from == p.pos() {
+                        return;
+                    }
+                    if mods.shift {
+                        if self.via.len() < drift_core::MOST_CORNERS {
+                            self.via.push(p.pos());
+                        }
+                        self.lock = None;
+                        return;
+                    }
                     let mark = Annotation::Section {
                         a,
                         b: p.pos(),
+                        via: std::mem::take(&mut self.via),
                         label: labels::next_mark_label(&ed.doc, true),
                         sheet: String::new(),
                         flip: false,
                         view: None,
                     };
                     add_annotation(ed, mark, "Section mark");
-                    self.lock = None;
+                    self.give_up();
                 }
-                Some(a) => self.first = Some(a),
+                _ => self.first = Some(p.pos()),
             },
             Input::Finish => {
-                self.first = None;
-                self.lock = None;
+                self.give_up();
             }
             _ => {}
         }
     }
 
     fn cancel(&mut self, _ed: &mut Editor) -> bool {
-        self.lock = None;
-        self.first.take().is_some()
+        self.give_up()
     }
 
     fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
-        match (self.first, self.hover) {
-            (Some(a), Some(b)) if a != b => vec![preview_leader(a, b)],
-            _ => Vec::new(),
-        }
+        let points: Vec<DVec2> = self
+            .first
+            .into_iter()
+            .chain(self.via.iter().copied())
+            .chain(self.first.and(self.hover))
+            .collect();
+        points
+            .windows(2)
+            .filter(|w| w[0] != w[1])
+            .map(|w| preview_leader(w[0], w[1]))
+            .collect()
     }
 }
 
@@ -733,6 +773,7 @@ impl Tool for ElevationTool {
                         label: labels::next_mark_label(&ed.doc, false),
                         sheet: String::new(),
                         view: None,
+                        more: Vec::new(),
                     };
                     add_annotation(ed, mark, "Elevation mark");
                 }
@@ -832,6 +873,149 @@ impl Tool for GridTool {
             (Some(a), Some(b)) if a != b => {
                 vec![preview(Shape::Line { a, b }).with_kind(drift_core::LineKind::Center)]
             }
+            _ => Vec::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Levels, coordinates and slopes
+
+/// Click a point or a line, then where the text goes. Space: a level, coordinates or a slope.
+/// A new one measures from the same point as the last of its kind.
+#[derive(Default)]
+pub struct SpotTool {
+    kind: SpotTurn,
+    /// What was clicked, and where that is.
+    at: Option<(drift_core::Anchor, DVec2)>,
+    hover: Option<DVec2>,
+}
+
+/// Which marker Space has got to.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum SpotTurn {
+    #[default]
+    Level,
+    Coordinates,
+    Slope,
+}
+
+impl SpotTool {
+    /// What a new marker reads.
+    fn what(&self, ed: &Editor) -> SpotKind {
+        let kind = match self.kind {
+            SpotTurn::Level => SpotKind::Level { datum: None },
+            SpotTurn::Coordinates => SpotKind::Coordinates { base: None },
+            SpotTurn::Slope => SpotKind::Slope {
+                show: SlopeFormat::Ratio,
+            },
+        };
+        let same = |k: &SpotKind| std::mem::discriminant(k) == std::mem::discriminant(&kind);
+        ed.doc
+            .annotations()
+            .filter_map(|(_, a)| match a {
+                Annotation::Spot { what, .. } if same(what) => Some(*what),
+                _ => None,
+            })
+            .last()
+            .unwrap_or(kind)
+    }
+
+    /// What a click at `p` marks: a point or a spot on a curve; for a slope, a line.
+    fn target(&self, ed: &Editor, p: &Pointer) -> Option<drift_core::Anchor> {
+        if self.kind != SpotTurn::Slope {
+            return Some(leader_target(ed, p).unwrap_or(drift_core::Anchor::Free(p.pos())));
+        }
+        let line = super::reference_at(ed, p)
+            .filter(|id| labels::line_ends(&ed.doc, *id).is_some())
+            .or_else(|| {
+                p.on_curve()
+                    .filter(|id| labels::line_ends(&ed.doc, *id).is_some())
+            })?;
+        Some(labels::anchor_at(&ed.doc, None, Some(line), p.raw))
+    }
+}
+
+impl Tool for SpotTool {
+    fn kind(&self) -> ToolKind {
+        ToolKind::Spot
+    }
+
+    fn hint(&self) -> String {
+        if self.at.is_some() {
+            return "Click where the text goes".into();
+        }
+        match self.kind {
+            SpotTurn::Level => "Level: click a point or a line · Space: coordinates",
+            SpotTurn::Coordinates => "Coordinates: click a point or a line · Space: slope",
+            SpotTurn::Slope => "Slope: click a line · Space: level",
+        }
+        .into()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.at.is_some()
+    }
+
+    fn wants_snap(&self) -> bool {
+        // The second click only places the text.
+        self.at.is_none()
+    }
+
+    fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {
+        if key != ToolKey::Space || self.at.is_some() {
+            return false;
+        }
+        self.kind = match self.kind {
+            SpotTurn::Level => SpotTurn::Coordinates,
+            SpotTurn::Coordinates => SpotTurn::Slope,
+            SpotTurn::Slope => SpotTurn::Level,
+        };
+        true
+    }
+
+    fn handle(&mut self, input: Input, ed: &mut Editor) {
+        match input {
+            Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
+            Input::Click(p, _) => match self.at.take() {
+                None => {
+                    let to = self.target(ed, &p);
+                    self.at = to.and_then(|to| Some((to, ed.doc.anchor_pos(&to)?)));
+                    if self.at.is_none() {
+                        ed.out.notice = Some("Click a line".into());
+                    }
+                }
+                Some((at, from)) => {
+                    let paper = (p.pos() - from) / ed.doc.draft_style().scale;
+                    let label = paper.clamp(DVec2::splat(-SPOT_REACH), DVec2::splat(SPOT_REACH));
+                    let mark = Annotation::Spot {
+                        at,
+                        what: self.what(ed),
+                        // (A level stands at its own height.)
+                        label: match self.kind {
+                            SpotTurn::Level => DVec2::new(label.x, 0.0),
+                            _ => label,
+                        },
+                        prefix: String::new(),
+                        suffix: String::new(),
+                        text: String::new(),
+                    };
+                    let name = mark.type_name();
+                    add_annotation(ed, mark, name);
+                }
+            },
+            Input::Finish => self.at = None,
+            _ => {}
+        }
+    }
+
+    fn cancel(&mut self, _ed: &mut Editor) -> bool {
+        self.at.take().is_some()
+    }
+
+    fn preview(&self, _pointer: Option<&Pointer>) -> Vec<SketchItem> {
+        match (self.at, self.hover) {
+            (Some((_, a)), Some(b)) if a != b => vec![preview_leader(a, b)],
             _ => Vec::new(),
         }
     }

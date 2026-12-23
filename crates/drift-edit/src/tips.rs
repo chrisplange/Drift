@@ -21,6 +21,8 @@ pub(crate) enum TipOf {
     Note(AnnotationId, usize),
     /// A sheet note's leader `leader` (through a viewport, so `to` means the model).
     Sheet(SheetId, SheetAnnotationId, usize),
+    /// Where a spot marker is, as a leader's tip is.
+    Spot(AnnotationId),
 }
 
 /// A leader tip on a curve, and where it was.
@@ -111,6 +113,9 @@ impl Editor {
                 for (k, l) in leaders.iter().enumerate() {
                     take(TipOf::Note(id, k), &l.to);
                 }
+            }
+            if let Annotation::Spot { at, .. } = a {
+                take(TipOf::Spot(id), at);
             }
         }
         for (sheet, s) in self.doc.sheets() {
@@ -229,6 +234,10 @@ impl Editor {
                 Annotation::Note { leaders, .. } => leaders.get(k).map(|l| l.to),
                 _ => None,
             },
+            TipOf::Spot(id) => match self.doc.annotation(id)? {
+                Annotation::Spot { at, .. } => Some(*at),
+                _ => None,
+            },
             TipOf::Sheet(sheet, id, k) => match self.doc.sheet_annotation(sheet, id)? {
                 SheetAnnotation::Note { leaders, .. } => leaders.get(k).map(|l| l.leader.to),
                 _ => None,
@@ -246,6 +255,15 @@ impl Editor {
                         l.to = to;
                     }
                     // The curve is there and `t` finite: it validates.
+                    let _ = self.doc.set_annotation(id, a);
+                }
+            }
+            TipOf::Spot(id) => {
+                if let Some(mut a) = self.doc.annotation(id).cloned() {
+                    if let Annotation::Spot { at, .. } = &mut a {
+                        *at = to;
+                    }
+                    // (A slope moved onto an arc can't be: it goes with the line it was of.)
                     let _ = self.doc.set_annotation(id, a);
                 }
             }
@@ -541,5 +559,39 @@ mod tests {
         assert!(ed.undo());
         tips_at(&ed, tips, V(40.0, 0.0), Some(l));
         assert!(text(&ed).distance(was) < 1e-9);
+    }
+
+    /// A level part way along a line stays where it was when the line is split, on whichever
+    /// piece runs through it.
+    #[test]
+    fn a_level_stays_put_when_its_line_is_split() {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (a, b) = (
+            ed.doc.add_point(V(0.0, 0.0)),
+            ed.doc.add_point(V(100.0, 50.0)),
+        );
+        let line = ed.doc.add_line(a, b).unwrap();
+        let level = ed
+            .doc
+            .add_annotation(Annotation::Spot {
+                at: Anchor::Curve {
+                    curve: line,
+                    t: 0.8,
+                },
+                what: drift_core::SpotKind::Level { datum: None },
+                label: V(10.0, 0.0),
+                prefix: String::new(),
+                suffix: String::new(),
+                text: String::new(),
+            })
+            .unwrap();
+        ed.commit("Level");
+        ed.split_at(line, V(50.0, 25.0)).unwrap();
+        let Some(Annotation::Spot { at, .. }) = ed.doc.annotation(level) else {
+            panic!("the level is still there");
+        };
+        assert_ne!(at.entity(), Some(line), "it is on the far piece");
+        assert!(ed.doc.anchor_pos(at).unwrap().distance(V(80.0, 40.0)) < 1e-6);
     }
 }

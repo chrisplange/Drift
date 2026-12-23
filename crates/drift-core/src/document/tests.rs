@@ -323,6 +323,107 @@ mod editing {
         assert_eq!(read.view_numbers(), ["1", "2", "3"]);
     }
 
+    /// A sheet from an older file showing one view twice, and another: taking the first
+    /// placement off leaves the second its number (it is the one still at its spot on the
+    /// paper), whichever place in the order it has now.
+    #[test]
+    fn a_view_shown_twice_on_an_older_sheet_keeps_its_number_when_the_other_goes() {
+        use crate::sheets::{View, Viewport};
+        let mut doc = Document::new();
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let [plan, section] = ["Plan", "Section"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut old = Sheet::new("A-101");
+        for (view, x) in [(plan, 100.0), (plan, 200.0), (section, 300.0)] {
+            old.viewports.push(Viewport::new(view, v(x, 150.0)));
+        }
+        let sheet = SheetId(900);
+        doc.insert_sheet(sheet, old.clone());
+        assert_eq!(numbers(&doc, sheet), ["1", "2", "3"]);
+
+        let mut fewer = old.clone();
+        fewer.viewports.remove(0);
+        doc.set_sheet(sheet, fewer);
+        assert_eq!(numbers(&doc, sheet), ["2", "3"]);
+        let kept = doc.sheet(sheet).unwrap();
+        assert_eq!(kept.viewports[0].at, v(200.0, 150.0));
+
+        // The same with the second taken off: the first is still 1.
+        let other = SheetId(901);
+        doc.insert_sheet(other, old.clone());
+        let mut fewer = old.clone();
+        fewer.viewports.remove(1);
+        doc.set_sheet(other, fewer);
+        assert_eq!(numbers(&doc, other), ["1", "3"]);
+
+        // And moved in the same step as the first goes, it is told by its place in the
+        // order, as before.
+        let third = SheetId(902);
+        doc.insert_sheet(third, old.clone());
+        let mut fewer = old;
+        fewer.viewports.remove(0);
+        fewer.viewports[0].at = v(250.0, 150.0);
+        doc.set_sheet(third, fewer);
+        assert_eq!(numbers(&doc, third), ["1", "3"]);
+    }
+
+    /// A number typed on a sheet from an older file is kept with every other view's, and
+    /// from then every viewport of the sheet has an id: in one undo step, which takes both
+    /// back.
+    #[test]
+    fn a_number_typed_on_an_older_sheet_gives_every_viewport_an_id() {
+        use crate::sheets::{View, Viewport};
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let crop = crate::Bounds {
+            min: v(0.0, 0.0),
+            max: v(1000.0, 500.0),
+        };
+        let views = ["Plan", "Section"].map(|n| doc.add_view(View::new(n, crop, 50.0)));
+        let mut old = Sheet::new("A-101");
+        for view in views {
+            old.viewports.push(Viewport::new(view, v(100.0, 150.0)));
+        }
+        let sheet = SheetId(900);
+        doc.insert_sheet(sheet, old.clone());
+        let before = doc.clone();
+
+        let mut typed = old.clone();
+        typed.set_view_number(1, "7").unwrap();
+        doc.begin();
+        doc.set_sheet(sheet, typed);
+        history.push(doc.commit("View number"));
+        let kept = doc.sheet(sheet).unwrap();
+        assert_eq!(kept.view_numbers(), ["1", "7"]);
+        let stored: Vec<_> = kept.viewports.iter().map(|p| p.number.as_deref()).collect();
+        assert_eq!(stored, [Some("1"), Some("7")]);
+        let ids: BTreeSet<_> = kept.viewports.iter().filter_map(|p| p.id).collect();
+        assert_eq!(
+            ids.len(),
+            2,
+            "each has an id of its own: {:?}",
+            kept.viewports
+        );
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc, before);
+
+        // A number that is too long, or not plain text, is never kept: by place again.
+        let mut odd = old;
+        odd.viewports[0].number = Some("SECTION-THROUGH-STAIR".into());
+        odd.viewports[1].number = Some("2\u{7}".into());
+        let other = SheetId(901);
+        doc.insert_sheet(other, odd);
+        let read = doc.sheet(other).unwrap();
+        assert!(read.viewports.iter().all(|p| p.number.is_none()));
+        assert_eq!(read.view_numbers(), ["1", "2"]);
+        assert_eq!(
+            read.checked_view_number(0, " A\u{7}1 ").as_deref(),
+            Ok("A1")
+        );
+    }
+
     /// A label dragged off its line (#780) is one undo step, and goes with its dimension.
     #[test]
     fn a_label_spot_undoes_and_goes_with_its_dimension() {

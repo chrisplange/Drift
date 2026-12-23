@@ -558,8 +558,9 @@ pub struct Viewport {
     pub border: bool,
     /// What the sheet's annotations name it by, once one is tied to it (see
     /// [`Document::tie_viewport`](crate::Document::tie_viewport)). A document gives every
-    /// viewport one when it is placed; `None` only on a sheet read from an older file and
-    /// not changed since.
+    /// viewport one when it is placed; `None` only on a sheet read from an older file, until
+    /// its views are placed, removed or put in another order or one of them is given a
+    /// number (from then on every viewport of the sheet has one).
     pub id: Option<PortId>,
     /// Its number on the sheet, in its title's ring and in the marks that point at its view:
     /// kept once it is typed, or once the sheet's views are placed, removed or put in
@@ -583,6 +584,37 @@ impl Viewport {
 
 /// The most characters a view's number holds: what its ring has room for.
 pub const VIEW_NUMBER_LENGTH: usize = 6;
+
+/// The numbers of views in order, given the one each keeps (`None`, or blank, for one that
+/// keeps none): the one place a view's number is worked out (see [`Sheet::view_numbers`]).
+pub fn view_numbers_of<'a>(kept: impl Iterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    // (A number kept twice counts for the first: see `Sheet::settle_annotations`.)
+    let kept: Vec<Option<&str>> = kept
+        .map(|n| n.filter(|n| !n.trim().is_empty() && taken.insert(n)))
+        .collect();
+    let mut next = 0_u32;
+    kept.into_iter()
+        .map(|n| match n {
+            Some(n) => n.to_owned(),
+            None => loop {
+                next += 1;
+                let n = next.to_string();
+                if !taken.contains(n.as_str()) {
+                    break n;
+                }
+            },
+        })
+        .collect()
+}
+
+/// Whether `number`, trimmed, is one a view can keep: not blank, at most
+/// [`VIEW_NUMBER_LENGTH`] characters, and none of them a control character.
+fn view_number_fits(number: &str) -> bool {
+    !number.is_empty()
+        && number.chars().count() <= VIEW_NUMBER_LENGTH
+        && !number.chars().any(char::is_control)
+}
 
 /// Why a view can't have the number typed for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,26 +783,7 @@ impl Sheet {
     /// one took. So a sheet whose views keep none numbers them 1, 2, 3 in order, and no two
     /// views ever show the same number.
     pub fn view_numbers(&self) -> Vec<String> {
-        let mut taken: BTreeSet<&str> = BTreeSet::new();
-        // (A number kept twice counts for the first: see `settle_annotations`.)
-        let kept: Vec<Option<&str>> = self
-            .viewports
-            .iter()
-            .map(|p| p.number.as_deref().filter(|n| taken.insert(n)))
-            .collect();
-        let mut next = 0_u32;
-        kept.into_iter()
-            .map(|n| match n {
-                Some(n) => n.to_owned(),
-                None => loop {
-                    next += 1;
-                    let n = next.to_string();
-                    if !taken.contains(n.as_str()) {
-                        break n;
-                    }
-                },
-            })
-            .collect()
+        view_numbers_of(self.viewports.iter().map(|p| p.number.as_deref()))
     }
 
     /// Viewport `index`'s number (see [`Self::view_numbers`]).
@@ -799,6 +812,8 @@ impl Sheet {
     /// `text` as viewport `index`'s number: trimmed, and refused if it is blank, too long or
     /// another view's on this sheet.
     pub fn checked_view_number(&self, index: usize, text: &str) -> Result<String, ViewNumberError> {
+        // (A control character is never part of one.)
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
         let text = text.trim();
         if text.is_empty() {
             return Err(ViewNumberError::Blank);
@@ -823,7 +838,9 @@ impl Sheet {
         let number = self.checked_view_number(index, text)?;
         if index < self.viewports.len() {
             self.keep_view_numbers();
-            self.viewports[index].number = Some(number);
+        }
+        if let Some(p) = self.viewports.get_mut(index) {
+            p.number = Some(number);
         }
         Ok(())
     }
@@ -839,13 +856,14 @@ impl Sheet {
         }
         self.keep_view_numbers();
         let was = std::mem::take(&mut self.viewports);
-        self.viewports = order.iter().map(|i| was[*i].clone()).collect();
+        self.viewports = order.iter().filter_map(|i| was.get(*i).cloned()).collect();
     }
 
     /// Make the sheet consistent, as a document keeps it: no two viewports share an id or a
-    /// number (a later one loses its own; so does one whose number is blank, and its number
-    /// is by its place again; a number has no space before or after it), and no annotation is tied to a viewport the sheet doesn't
-    /// have, to geometry that is gone or to geometry it no longer fits (`tie` says which ties
+    /// number (a later one loses its own; so does one whose number is blank, longer than
+    /// [`VIEW_NUMBER_LENGTH`] or not plain text, and its number is by its place again; a
+    /// number has no space before or after it), and no annotation is tied to a viewport the
+    /// sheet doesn't have, to geometry that is gone or to geometry it no longer fits (`tie` says which ties
     /// to the model hold: see [`Document::settle_sheet`](crate::Document::settle_sheet)). A
     /// dimension tied to what is gone goes; a note loses those leaders and keeps its text.
     /// Returns whether anything changed.
@@ -869,7 +887,7 @@ impl Sheet {
                 continue;
             };
             let trimmed = n.trim();
-            if trimmed.is_empty() || !numbers.insert(trimmed.to_owned()) {
+            if !view_number_fits(trimmed) || !numbers.insert(trimmed.to_owned()) {
                 p.number = None;
                 changed = true;
             } else if trimmed.len() != n.len() {

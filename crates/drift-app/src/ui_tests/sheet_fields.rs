@@ -326,6 +326,22 @@ fn typing_a_view_number_changes_its_section_flag() {
         h.state().drawing.editor.history.undo_label(),
         Some("View to back")
     );
+    // Undone, the views are back in their order and the same view is picked, where it is
+    // now; and redone.
+    let picked = |h: &Harness<'_, DriftApp>| {
+        let s = sheet(h);
+        s.viewports[h.state().current_view(&s)].view
+    };
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(sheet(&h).view_numbers(), ["1", "7"]);
+    assert_eq!(h.state().drawing.view.sheet_view, 1);
+    assert_eq!(picked(&h), view, "the section still, not the other view");
+    h.state_mut().redo();
+    h.run();
+    assert_eq!(sheet(&h).view_numbers(), ["7", "1"]);
+    assert_eq!(h.state().drawing.view.sheet_view, 0);
+    assert_eq!(picked(&h), view);
     // Already there: nothing to undo is added.
     h.state_mut()
         .run_command(&ctx, crate::app::palette::Command::ArrangeViews(false));
@@ -372,6 +388,24 @@ fn a_view_number_is_typed_in_the_inspector() {
     type_number(&mut h, "12");
     assert_eq!(flag(&h, mark).0, "12");
     assert_eq!(depth(&h), before + 1);
+    // The same step as when it is typed on the ring.
+    assert_eq!(
+        h.state().drawing.editor.history.undo_label(),
+        Some("View number")
+    );
+    // Esc puts it back: nothing is taken.
+    h.get_by_label("View number").click();
+    h.run();
+    h.key_combination_modifiers(EguiModifiers::COMMAND, &[Key::A]);
+    h.run();
+    h.event(Event::Text("9".into()));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(flag(&h, mark).0, "12");
+    assert_eq!(depth(&h), before + 1);
+    assert_eq!(sheet(&h).view_numbers(), ["1", "12"]);
     // (The 1 on the way to 12 was never taken: the other view has it.)
     assert!(h.state().status.as_ref().is_none_or(|s| !s.error));
     type_number(&mut h, "1");

@@ -1009,9 +1009,17 @@ impl DriftApp {
                 _ => None,
             }
         };
+        // Only its number: the same step as when it is typed on its ring.
+        let numbered = |v: &(usize, PlacedView)| {
+            let was = doc.placed_views(&sheet).get(v.0)?.number.clone();
+            let mut only = v.1.clone();
+            only.number = was;
+            (doc.sheet(id) == Some(&sheet) && doc.placed_views(&sheet).get(v.0) == Some(&only))
+                .then_some("View number")
+        };
         let label = match typing {
             true => view.as_ref().and_then(placed).unwrap_or("Edit sheet text"),
-            false => "Edit sheet",
+            false => view.as_ref().and_then(numbered).unwrap_or("Edit sheet"),
         };
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
@@ -3119,6 +3127,17 @@ impl DriftApp {
                     self.sheet_align_menus(ui);
                     ui.separator();
                 }
+                // Which views are drawn over which, where there is more than one.
+                if views.len() > 1 {
+                    self.command_items(
+                        ui,
+                        &[
+                            Some(crate::commands::Command::ArrangeViews(true)),
+                            Some(crate::commands::Command::ArrangeViews(false)),
+                            None,
+                        ],
+                    );
+                }
                 chose = view_actions(ui, &actions);
             });
             if let Some(a) = chose {
@@ -4676,7 +4695,8 @@ impl DriftApp {
     }
 
     /// The picked view's number on `sheet`, typed: taken when the typing ends (Enter, or a
-    /// click elsewhere), and refused with a message if another view on the sheet has it.
+    /// click elsewhere), and refused with a message if another view on the sheet has it. Esc
+    /// puts it back.
     fn view_number_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -4684,9 +4704,18 @@ impl DriftApp {
         index: usize,
         view: &mut PlacedView,
     ) {
-        let id = ui.id().with(("view_number", index));
-        let typing: Option<String> = ui.data(|d| d.get_temp(id));
-        let mut text = typing.unwrap_or_else(|| view.number.clone());
+        // What is typed so far is this viewport's alone: not the next one picked, nor the
+        // one at the same place on another sheet.
+        let id = match view.port {
+            Some(port) => ui.id().with(("view_number", port)),
+            None => ui.id().with(("view_number", view.id, index)),
+        };
+        // (With the frame it was typed in: one left over from a field that lost its focus
+        // unseen, the sheet or the pick having changed, is gone.)
+        let frame = ui.ctx().cumulative_frame_nr();
+        let typing: Option<(u64, String)> = ui.data(|d| d.get_temp(id));
+        let typing = typing.filter(|(at, _)| frame.saturating_sub(*at) <= 1);
+        let mut text = typing.map_or_else(|| view.number.clone(), |(_, text)| text);
         let mut response = None;
         theme::row(ui, "Number", |ui| {
             let field = egui::TextEdit::singleline(&mut text)
@@ -4705,11 +4734,13 @@ impl DriftApp {
             egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "View number")
         });
         if response.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, text));
+            ui.data_mut(|d| d.insert_temp(id, (frame, text)));
             return;
         }
-        ui.data_mut(|d| d.remove::<String>(id));
-        if !response.lost_focus() || text.trim() == view.number {
+        ui.data_mut(|d| d.remove::<(u64, String)>(id));
+        // (Esc leaves the field too: with the number as it was.)
+        let abandoned = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !response.lost_focus() || abandoned || text.trim() == view.number {
             return;
         }
         match sheet.checked_view_number(index, &text) {

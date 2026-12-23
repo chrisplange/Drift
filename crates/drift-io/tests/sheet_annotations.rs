@@ -360,6 +360,62 @@ fn a_viewport_number_round_trips_and_a_duplicate_is_let_go() {
     assert_eq!(read.annotations, d.doc.sheet(d.sheet).unwrap().annotations);
 }
 
+/// A viewport's number no build writes (rule 3: a file made elsewhere, or edited by hand) is
+/// let go on reading, with nothing refused: one longer than a ring holds, or with a control
+/// character in it. That view is numbered by its place again, and the file saves and opens
+/// the same from then.
+#[test]
+fn a_viewport_number_too_long_or_not_text_is_let_go() {
+    let d = drawing();
+    let text = round_trip(&d.doc);
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let ports = json["sheets"][0]["viewports"].as_array_mut().unwrap();
+    ports[0]["number"] = "SECTION-THROUGH-STAIR".into();
+    ports[1]["number"] = "A\n2".into();
+    ports[2]["number"] = " C-3 ".into();
+    let (repaired, _, notes) = load_with_notes(&json.to_string()).unwrap();
+    assert!(notes.is_empty(), "nothing is lost: {notes:?}");
+    let read = repaired.sheet(d.sheet).unwrap();
+    let kept: Vec<Option<&str>> = read.viewports.iter().map(|p| p.number.as_deref()).collect();
+    assert_eq!(kept, [None, None, Some("C-3")]);
+    assert_eq!(read.view_numbers(), ["1", "2", "C-3"]);
+    let again = round_trip(&repaired);
+    assert_eq!(load(&again).unwrap().0, repaired);
+}
+
+/// A number typed on a sheet read from a file older than 51.2 (no ids, no numbers) is
+/// written with every other view's number, and every viewport of the sheet with an id.
+#[test]
+fn a_number_typed_on_an_older_files_sheet_writes_every_id() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v44.2.drift");
+    let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let (mut doc, _) = load(&old).unwrap();
+    let (id, mut sheet) = doc
+        .sheets()
+        .find(|(_, s)| !s.viewports.is_empty())
+        .map(|(id, s)| (id, s.clone()))
+        .expect("a sheet with a view");
+    assert!(
+        sheet
+            .viewports
+            .iter()
+            .all(|p| p.id.is_none() && p.number.is_none())
+    );
+    sheet.set_view_number(0, "7").unwrap();
+    doc.set_sheet(id, sheet);
+    let kept = doc.sheet(id).unwrap();
+    assert!(
+        kept.viewports
+            .iter()
+            .all(|p| p.id.is_some() && p.number.is_some()),
+        "{:?}",
+        kept.viewports
+    );
+    let text = round_trip(&doc);
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(back.sheet(id).unwrap().viewports, kept.viewports);
+}
+
 #[test]
 fn an_older_file_opens_unchanged() {
     // The last fixture written before sheets had annotations of their own.

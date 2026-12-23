@@ -297,8 +297,8 @@ on the canvas and in print. When a view is on several sheets, marks read the fir
 See [Annotation](09-annotation.md) for **Make view**.
 
 Views are drawn in the order they were placed, the newest on top. With a view picked,
-**Object → Arrange → View to front** and **View to back** (also in the command palette)
-draw it over or under the sheet's other views.
+**Object → Arrange → View to front** and **View to back** (also in the view's right-click
+menu on the sheet and in the command palette) draw it over or under the sheet's other views.
 
 In a drawing saved by an older Drift, views are numbered by their order until the first
 time you place, remove or reorder a view on that sheet; from then on each keeps the number

@@ -121,71 +121,43 @@ impl Document {
     }
 
     /// `sheet`'s viewports as they are kept when it takes the place of `was`. Each is found
-    /// among the ones that were there: by its id, else at the same place showing the same
-    /// view, else the first one left showing the same view. One found without an id or a
-    /// number (a copy of the sheet taken before it got them) has them back. And when the
-    /// viewports aren't the same ones in the same order, every one that was there keeps the
-    /// number it had, a new one takes the lowest free number, and each gets an id.
+    /// among the ones that were there (see [`Self::viewports_from`]). One found without an
+    /// id or a number (a copy of the sheet taken before it got them) has them back. And when
+    /// the viewports aren't the same ones in the same order, or any of them keeps a number,
+    /// every one that was there keeps the number it had, a new one takes the lowest free
+    /// number, and each gets an id.
     fn place_viewports(&mut self, was: &Sheet, sheet: &mut Sheet) {
-        let n = sheet.viewports.len();
-        let mut from: Vec<Option<usize>> = vec![None; n];
-        let mut used = vec![false; was.viewports.len()];
-        for (j, p) in sheet.viewports.iter().enumerate() {
-            if let Some((k, _)) = p.id.and_then(|id| was.port(id)) {
-                from[j] = Some(k);
-                used[k] = true;
-            }
-        }
-        let ids: BTreeSet<PortId> = sheet.viewports.iter().filter_map(|p| p.id).collect();
-        // (One that was there under an id the sheet still has is that one, found above.)
-        let free = |k: usize, used: &[bool]| {
-            !used[k] && was.viewports[k].id.is_none_or(|id| !ids.contains(&id))
-        };
-        for (j, p) in sheet.viewports.iter().enumerate() {
-            if p.id.is_none() && j < used.len() && free(j, &used) && was.viewports[j].view == p.view
-            {
-                from[j] = Some(j);
-                used[j] = true;
-            }
-        }
-        for (j, p) in sheet.viewports.iter().enumerate() {
-            if p.id.is_none()
-                && from[j].is_none()
-                && let Some(k) =
-                    (0..used.len()).find(|k| free(*k, &used) && was.viewports[*k].view == p.view)
-            {
-                from[j] = Some(k);
-                used[k] = true;
-            }
-        }
-        let same = n == was.viewports.len() && from.iter().enumerate().all(|(j, k)| *k == Some(j));
+        let from = Self::viewports_from(was, sheet);
+        let same = from.len() == was.viewports.len()
+            && from.iter().enumerate().all(|(j, k)| *k == Some(j));
         let numbers = was.view_numbers();
         let mut taken: BTreeSet<String> = sheet
             .viewports
             .iter()
             .filter_map(|p| p.number.clone())
             .collect();
-        for (j, p) in sheet.viewports.iter_mut().enumerate() {
-            let Some(k) = from[j] else {
+        for (p, k) in sheet.viewports.iter_mut().zip(&from) {
+            let Some((k, old)) = k.and_then(|k| Some((k, was.viewports.get(k)?))) else {
                 continue;
             };
-            let old = &was.viewports[k];
             if p.id.is_none() {
                 p.id = old.id;
             }
             if p.number.is_none() {
                 let kept = match same {
                     true => old.number.clone(),
-                    false => Some(numbers[k].clone()),
+                    false => numbers.get(k).cloned(),
                 };
                 p.number = kept.filter(|n| taken.insert(n.clone()));
             }
         }
-        if same {
+        // (A sheet from an older file whose views are as they were, none with a number
+        // kept, writes what it wrote.)
+        if same && sheet.viewports.iter().all(|p| p.number.is_none()) {
             return;
         }
-        for j in 0..n {
-            if sheet.viewports[j].number.is_none() {
+        for p in &mut sheet.viewports {
+            if p.number.is_none() {
                 // (Among the numbers as they stand: the ones kept, and none by place, since
                 // every view before this one keeps its own by now.)
                 let number = (1_u32..)
@@ -193,12 +165,60 @@ impl Document {
                     .find(|i| !taken.contains(i))
                     .unwrap_or_default();
                 taken.insert(number.clone());
-                sheet.viewports[j].number = Some(number);
+                p.number = Some(number);
             }
-            if sheet.viewports[j].id.is_none() {
-                sheet.viewports[j].id = Some(PortId(self.next_drafting()));
+            if p.id.is_none() {
+                p.id = Some(PortId(self.next_drafting()));
             }
         }
+    }
+
+    /// For each viewport of `sheet`, which of `was`'s it is, if any: the one with its id;
+    /// else, for one without an id, one just like it (showing the same view at the same
+    /// spot on the paper, titled and outlined the same: so of a view shown twice, the one
+    /// taken off is the one that goes); else one showing the same view. Each time the one
+    /// at the same place in the order comes first, then the first one left.
+    fn viewports_from(was: &Sheet, sheet: &Sheet) -> Vec<Option<usize>> {
+        let mut from: Vec<Option<usize>> = vec![None; sheet.viewports.len()];
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        for (f, p) in from.iter_mut().zip(&sheet.viewports) {
+            if let Some((k, _)) = p.id.and_then(|id| was.port(id)) {
+                *f = Some(k);
+                used.insert(k);
+            }
+        }
+        let ids: BTreeSet<PortId> = sheet.viewports.iter().filter_map(|p| p.id).collect();
+        for like in [true, false] {
+            for here in [true, false] {
+                for (j, (f, p)) in from.iter_mut().zip(&sheet.viewports).enumerate() {
+                    if p.id.is_some() || f.is_some() {
+                        continue;
+                    }
+                    let fits = |k: &usize| {
+                        was.viewports.get(*k).is_some_and(|old| {
+                            !used.contains(k)
+                                // (One that was there under an id the sheet still has is
+                                // that one, found above.)
+                                && old.id.is_none_or(|id| !ids.contains(&id))
+                                && old.view == p.view
+                                && (!like
+                                    || old.at == p.at
+                                        && old.title == p.title
+                                        && old.border == p.border)
+                        })
+                    };
+                    let k = match here {
+                        true => Some(j).filter(fits),
+                        false => (0..was.viewports.len()).find(fits),
+                    };
+                    if let Some(k) = k {
+                        *f = Some(k);
+                        used.insert(k);
+                    }
+                }
+            }
+        }
+        from
     }
 
     // ----- Sheet annotations (#432) ----------------------------------------------------------

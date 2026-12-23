@@ -285,12 +285,14 @@ impl crate::DriftApp {
     pub(crate) fn step_history(&mut self, undo: bool) {
         let before = self.drawing.editor.doc.logo().to_owned();
         let sheets = self.sheets_followed();
+        let views = self.views_followed();
         if undo {
             self.drawing.editor.undo();
         } else {
             self.drawing.editor.redo();
         }
         self.follow_stepped_sheets(sheets);
+        self.follow_stepped_views(views);
         let after = self.drawing.editor.doc.logo();
         if after != before {
             let after = after.to_owned();

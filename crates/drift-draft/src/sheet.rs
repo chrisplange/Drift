@@ -184,6 +184,9 @@ fn views_and_spots(
     spots: &mut Vec<FieldSpot>,
 ) {
     let several = views.len() > 1;
+    // (One made without its sheet has no number: the same rule as the sheet's then.)
+    let numbers =
+        drift_core::sheets::view_numbers_of(views.iter().map(|v| Some(v.number.as_str())));
     for (i, view) in views.iter().enumerate() {
         let frame = view.frame.bounds();
         let fills = fills_drawing_area(sheet, frame);
@@ -222,11 +225,7 @@ fn views_and_spots(
                     radius: 3.2,
                 },
             );
-            // (One made without its sheet has no number: its place among these.)
-            let number = match view.number.trim() {
-                "" => (i + 1).to_string(),
-                n => n.to_owned(),
-            };
+            let number = numbers.get(i).cloned().unwrap_or_default();
             // A long one is set smaller, to stay inside the ring.
             let height = 2.5 * (5.2 / styled_width(&number, 2.5, TextStyle::BOLD)).min(1.0);
             d.styled_text(

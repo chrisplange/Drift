@@ -151,21 +151,21 @@ impl DriftApp {
         self.memory = (used, now, warned);
     }
 
+    /// Whether the drawing in front has unsaved changes.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.drawing.file.clean_revision != Some(self.drawing.editor.doc.revision())
+        self.drawing.is_dirty()
     }
 
-    pub(crate) fn replace_document(
+    /// A drawing of `doc`, not yet among the tabs.
+    fn make_drawing(
         &mut self,
         mut doc: Document,
         name: String,
         path: Option<FilePath>,
         meta: Metadata,
         clean: bool,
-    ) {
-        self.tool_cancel();
-        self.tool = ToolKind::Select.create();
-        self.drawing_from_new = self.next_from_new.take();
+    ) -> Drawing {
+        let from_new = self.next_from_new.take();
         // A file from before drawings kept their rules had this computer's.
         if meta.older_rules {
             doc.set_rules(self.new_rules);
@@ -178,14 +178,54 @@ impl DriftApp {
             meta,
             clean_revision: clean.then_some(revision),
         };
-        // The tool preferences carry over to the next drawing: the open drawing's editor holds
-        // the app's copy. Everything else of the drawing that was open goes with it: its ids
-        // name other things, or nothing, in the next one. Preferences and view switches stay.
-        let canvas_rect = self.drawing.view.canvas_rect;
-        self.drawing = Drawing::new(doc, file, &self.drawing.editor.prefs);
-        // The canvas is where it was: readers before it draws again (the docks, the start
-        // panel) see last frame's rect, not an empty one.
-        self.drawing.view.canvas_rect = canvas_rect;
+        // The tool preferences carry over to the next drawing: the editor of the drawing in
+        // front holds the app's copy. Nothing else of that drawing does: its ids name other
+        // things, or nothing, in the next one. Preferences and view switches stay.
+        let mut drawing = Drawing::new(doc, file, &self.drawing.editor.prefs);
+        drawing.id = self.next_drawing;
+        self.next_drawing += 1;
+        drawing.from_new = from_new;
+        drawing
+    }
+
+    /// Put `doc` in the place of the drawing in front, which goes (unsaved changes and
+    /// all: the caller has asked). Opening a drawing beside the ones that are open is
+    /// [`Self::open_drawing`].
+    pub(crate) fn replace_document(
+        &mut self,
+        doc: Document,
+        name: String,
+        path: Option<FilePath>,
+        meta: Metadata,
+        clean: bool,
+    ) {
+        self.leave_drawing();
+        let drawing = self.make_drawing(doc, name, path, meta, clean);
+        let was = std::mem::replace(&mut self.drawing, drawing);
+        self.enter_drawing(&was);
+        // (Its place among the tabs, and so its autosaved session, is the new drawing's.)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session_files.hand_on(was.id, self.drawing.id);
+        self.drawing.view.fit_target = Some(self.fit_bounds());
+    }
+
+    /// Open `doc` as a drawing of its own, in front: in a new tab, or in the place of a new
+    /// drawing nothing has been done to.
+    pub(crate) fn open_drawing(
+        &mut self,
+        doc: Document,
+        name: String,
+        path: Option<FilePath>,
+        meta: Metadata,
+        clean: bool,
+    ) {
+        if self.blank() {
+            self.replace_document(doc, name, path, meta, clean);
+            return;
+        }
+        self.leave_drawing();
+        let drawing = self.make_drawing(doc, name, path, meta, clean);
+        self.add_drawing(drawing);
         self.drawing.view.fit_target = Some(self.fit_bounds());
     }
 
@@ -430,39 +470,68 @@ impl DriftApp {
                 .take(MAX_RECENT)
                 .collect();
         }
-        // This window's session file: one left behind is taken over.
+        // This window's session files: what a window that has gone left behind is taken
+        // over, every drawing that was open in it.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sessions) = self.session_files.dir.clone() {
             let opening = self.session_files.opening.clone();
-            match app::session::Slot::claim(&sessions, opening.is_none(), opening.as_deref()) {
+            match app::session::Window::claim(&sessions, opening.is_none(), opening.as_deref()) {
                 Ok(claimed) => {
-                    self.session_files.slot = Some(claimed.slot);
-                    if !self.session_files.restoring {
-                        self.session_files.left_behind = claimed.others;
+                    self.session_files.window = Some(claimed.window);
+                    self.session_files.left_behind = claimed.others;
+                    // The file the window was opened for, as it was left unsaved: it isn't
+                    // opened again over it.
+                    if claimed.same_file {
+                        self.session_files.took_over = opening;
                     }
-                    if let Some(kept) = claimed.restored {
-                        // The file the window was opened for, as it was left unsaved: it isn't
-                        // opened again over it.
-                        if claimed.same_file {
-                            self.session_files.took_over = opening;
-                        }
+                    let found = !claimed.restored.is_empty();
+                    let mut restored: Vec<String> = Vec::new();
+                    for (slot, kept) in claimed.restored {
                         let name = kept.name.clone();
                         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
-                        self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir);
-                        // Said, so a drawing taken over doesn't appear unexplained (unless
-                        // a note about the last run already says so).
+                        // (The first takes the place of the blank drawing Drift starts
+                        // with; the rest get tabs of their own.)
+                        let beside = !restored.is_empty();
+                        let opened = self.restore_text(
+                            &kept.text,
+                            Some(kept.name),
+                            path,
+                            kept.dirty,
+                            dir.clone(),
+                            beside,
+                        );
+                        match opened {
+                            Ok(()) => {
+                                self.session_files.attach(self.drawing.id, slot);
+                                restored.push(name);
+                            }
+                            // Not kept as a file elsewhere: nothing is written over it.
+                            Err(true) => self.session_files.hold(slot),
+                            Err(false) => slot.close(),
+                        }
+                    }
+                    if !restored.is_empty() {
+                        self.show_drawing(claimed.front.min(restored.len() - 1));
+                        // Said, so drawings taken over don't appear unexplained (unless a
+                        // note about the last run already says so).
                         if self.unrestored.is_none()
                             && !self.drawing.editor.out.has_message()
                             && self.status_next.is_none()
                         {
-                            self.status_next =
-                                Some(format!("Restored {name} from your last session"));
+                            self.status_next = Some(match restored.as_slice() {
+                                [name] => format!("Restored {name} from your last session"),
+                                all => format!(
+                                    "Restored {} drawings from your last session",
+                                    all.len()
+                                ),
+                            });
                         }
-                        return;
                     }
+                    // The list of what is open is there from the start.
+                    self.list_sessions();
                     // Sessions there, none left behind: a new drawing. (None at all: the last
                     // session may be in eframe's storage, from a Drift before session files.)
-                    if !claimed.first {
+                    if found || !claimed.first {
                         return;
                     }
                 }
@@ -473,24 +542,26 @@ impl DriftApp {
             return;
         };
         let dirty = storage.get_string(KEY_DIRTY).as_deref() == Some("1");
-        self.restore_text(
-            &text,
-            storage.get_string(KEY_NAME),
-            storage.get_string(KEY_PATH),
-            dirty,
-            dir,
-        );
+        let name = storage.get_string(KEY_NAME);
+        let path = storage.get_string(KEY_PATH);
+        if let Err(hold) = self.restore_text(&text, name, path, dirty, dir, false) {
+            self.hold_session = hold;
+        }
     }
 
-    /// Restore a kept session's drawing `text`, named `name`, from `path`.
-    fn restore_text(
+    /// Restore a kept session's drawing `text`, named `name`, from `path`: in the place of
+    /// the drawing in front, or `beside` the open drawings in a tab of its own. One that
+    /// can't be opened is kept as a file in `dir` and said: the error is whether the stored
+    /// session must be left alone (it wasn't kept as a file).
+    pub(crate) fn restore_text(
         &mut self,
         text: &str,
         name: Option<String>,
         path: Option<String>,
         dirty: bool,
         dir: Option<std::path::PathBuf>,
-    ) {
+        beside: bool,
+    ) -> Result<(), bool> {
         match read_drawing(text) {
             Ok((doc, meta, _)) => {
                 let name = name.unwrap_or_else(|| UNTITLED.into());
@@ -505,11 +576,16 @@ impl DriftApp {
                     let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
                     format!("{stem}.drift")
                 };
-                self.replace_document(doc, name, path, meta, !dirty);
+                if beside {
+                    self.open_drawing(doc, name, path, meta, !dirty);
+                } else {
+                    self.replace_document(doc, name, path, meta, !dirty);
+                }
                 // A blank drawing kept from last time starts as new ones do now.
                 self.kept_blank_restored();
+                Ok(())
             }
-            Err(e) => self.hold_session = self.keep_unrestored(text, &e, dir),
+            Err(e) => Err(self.keep_unrestored(text, &e, dir)),
         }
     }
 
@@ -550,23 +626,21 @@ impl DriftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
         let queued = std::mem::take(&mut *OPEN_QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
-        for path in self.open_requested(queued) {
-            let started = std::env::current_exe()
-                .and_then(|exe| std::process::Command::new(exe).arg(&path).spawn());
-            if let Err(e) = started {
-                log::error!("could not open a window for {}: {e}", path.display());
-            }
-        }
+        self.open_requested(queued);
     }
 
-    /// The window holds a new drawing nothing has been done to yet (and nothing is waiting to
-    /// open in it).
-    fn untouched(&self) -> bool {
+    /// The drawing in front is a new one nothing has been done to yet: the next drawing
+    /// opened takes its place instead of a tab of its own.
+    fn blank(&self) -> bool {
         self.drawing.file.path.is_none()
-            && self.open_path.is_none()
             && self.drawing.editor.doc.is_empty()
             && self.drawing.editor.history.recorded() == 0
             && !self.is_dirty()
+    }
+
+    /// [`Self::blank`], with nothing waiting to open in its place.
+    fn untouched(&self) -> bool {
+        self.blank() && self.open_path.is_none()
     }
 
     /// A file was dropped on the window: opened as [`Self::open_file`] does, but a sketch
@@ -579,27 +653,13 @@ impl DriftApp {
         }
     }
 
-    /// Open files the system asked for: the first into this window if it holds a new drawing
-    /// nothing has been done to yet (and nothing is waiting to open in it). Returns the rest,
-    /// to open in windows of their own; one already open here is left out.
+    /// Open files the system asked for, each in a tab of its own (one that is open already
+    /// comes to the front instead).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) -> Vec<FilePath> {
-        let mut untouched = self.untouched();
-        let mut here = self.drawing.file.path.clone();
-        let mut elsewhere = Vec::new();
+    pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) {
         for path in paths {
-            if here.as_ref() == Some(&path) || elsewhere.contains(&path) {
-                continue;
-            }
-            if untouched && path.is_file() {
-                untouched = false;
-                here = Some(path.clone());
-                self.open_file(path);
-            } else {
-                elsewhere.push(path);
-            }
+            self.open_file(path);
         }
-        elsewhere
     }
 
     /// Open a sketch by its path (the command line, or a file dropped on the window). A
@@ -625,6 +685,29 @@ impl DriftApp {
         }
     }
 
+    /// Read the sketch at `path` to open it; one that is open already comes to the front
+    /// without being read again.
+    fn open_sketch_path(&mut self, path: &FilePath) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(index) = self.tab_with_file(path) {
+            self.show_drawing(index);
+            let name = self.drawing.file.name.clone();
+            self.status_next = Some(format!("{name} is already open"));
+            return;
+        }
+        self.files.open_path(path);
+    }
+
+    /// Closing a drawing or the window was called off (Cancel, or a save that didn't
+    /// happen): nothing waits on a save, and every drawing is asked about afresh next time.
+    pub(crate) fn stop_closing(&mut self) {
+        self.after_save = None;
+        self.drawing.discard_at = None;
+        for drawing in &mut self.parked {
+            drawing.discard_at = None;
+        }
+    }
+
     /// The window was asked to close: with unsaved changes, hold it and ask first.
     pub(crate) fn handle_close(&mut self, ctx: &egui::Context) {
         if cfg!(target_arch = "wasm32") {
@@ -632,15 +715,14 @@ impl DriftApp {
         }
         let asked = ctx.input(|i| i.viewport().close_requested());
         if asked && !self.quit_confirmed {
-            if self.is_dirty() {
+            // (Each drawing with unsaved changes is asked about in turn, in front.)
+            self.request(Pending::Quit);
+            if !self.quit_confirmed {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 // Bring the window up so the question is seen.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
-                self.pending = Some(Pending::Quit);
-            } else {
-                self.quit_confirmed = true;
             }
         }
         if self.quit_confirmed && !asked && !self.quit_sent {
@@ -649,12 +731,24 @@ impl DriftApp {
         }
     }
 
-    /// Run `action` now, or ask first if it would discard unsaved changes.
+    /// Run `action` now, or ask first if it would discard unsaved changes: closing a
+    /// drawing that has some, or the window while any drawing does. The drawing asked about
+    /// comes to the front. Closing the window asks about each in turn: every answer comes
+    /// back here for the next one.
     pub(crate) fn request(&mut self, action: Pending) {
-        if self.is_dirty() {
-            self.pending = Some(action);
-        } else {
-            self.perform(action);
+        let ask = match action {
+            Pending::Close(id) => self
+                .tab_of(id)
+                .filter(|i| self.tab(*i).is_some_and(Drawing::is_dirty)),
+            _ if action.closes_window() => self.first_unsaved(),
+            _ => None,
+        };
+        match ask {
+            Some(index) => {
+                self.show_drawing(index);
+                self.pending = Some(action);
+            }
+            None => self.perform(action),
         }
     }
 
@@ -663,33 +757,24 @@ impl DriftApp {
             Pending::New => {
                 self.show_start = !cfg!(test);
                 let doc = self.new_document();
-                self.replace_document(doc, UNTITLED.into(), None, Metadata::default(), true);
+                self.open_drawing(doc, UNTITLED.into(), None, Metadata::default(), true);
             }
             Pending::Open => {
-                self.opening_revision = Some(self.drawing.editor.doc.revision());
                 // (Tests hand over their files themselves: no system dialog.)
                 #[cfg(not(test))]
                 self.files.open(app::import_ui::OPEN_FILE);
             }
             Pending::Recent(i) => {
                 if let Some(path) = self.recent.get(i).cloned() {
-                    self.opening_revision = Some(self.drawing.editor.doc.revision());
-                    self.files.open_path(&path);
+                    self.open_sketch_path(&path);
                 }
             }
             Pending::OpenPath => {
                 if let Some(path) = self.open_path.take() {
-                    self.opening_revision = Some(self.drawing.editor.doc.revision());
-                    self.files.open_path(&path);
+                    self.open_sketch_path(&path);
                 }
             }
-            Pending::Opened => {
-                if let Some(o) = self.opened.take() {
-                    let status = o.status.0.clone();
-                    self.show_opened(*o);
-                    self.status_next.get_or_insert(status);
-                }
-            }
+            Pending::Close(id) => self.close_drawing(id),
             Pending::ImportNew => {
                 // Made in the next frame (see `import_dialog`), which knows the time.
                 if let Some((_, go)) = &mut self.import_new {
@@ -700,7 +785,7 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             Pending::Update => self.install_update_and_quit(),
             Pending::Example => {
-                self.replace_document(
+                self.open_drawing(
                     demo::mounting_plate(),
                     "Mounting plate.drift".into(),
                     None,
@@ -733,7 +818,7 @@ impl DriftApp {
         // A value that isn't a number would make the file unreadable: write nothing.
         if let Some(id) = self.drawing.editor.doc.first_non_finite() {
             self.drawing.editor.out.notice = Some(not_saved_non_finite(id));
-            self.after_save = None;
+            self.stop_closing();
             return;
         }
         let saved = self.saved();
@@ -742,6 +827,8 @@ impl DriftApp {
             return;
         }
         self.drawing.saving = Some((saved.carried, self.drawing.editor.doc.revision()));
+        // The file is this drawing's, whichever is in front once it is written.
+        self.save_for = Some(self.drawing.id);
         let bytes = saved.text.into_bytes();
         // Only ever overwrite a sketch file: never an export or an imported drawing.
         match &self.drawing.file.path {
@@ -789,9 +876,9 @@ impl DriftApp {
     /// After saving the drawing at `path`: write its Blender profiles beside it, or delete
     /// the ones left from before when no block is a profile now. What to add to "Saved …".
     #[cfg(not(target_arch = "wasm32"))]
-    fn update_profiles_beside(&self, path: &std::path::Path) -> Result<String, String> {
+    fn update_profiles_beside(editor: &Editor, path: &std::path::Path) -> Result<String, String> {
         use drift_io::profiles::{Updated, update_beside};
-        let blocks = self.drawing.editor.blocks_as_drawn();
+        let blocks = editor.blocks_as_drawn();
         match update_beside(path, blocks.iter().map(|(id, b)| (*id, b))) {
             Ok(Updated::Written(n)) => Ok(format!(
                 " and {n} Blender profile{}",
@@ -921,6 +1008,13 @@ impl DriftApp {
                         self.use_picked(Picking::Patterns, &name, contents, now);
                         continue;
                     }
+                    // A drawing that is open already comes to the front as it is.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(index) = path.as_deref().and_then(|p| self.tab_with_file(p)) {
+                        self.show_drawing(index);
+                        self.set_status(format!("{name} is already open"), false, now);
+                        continue;
+                    }
                     let text = String::from_utf8_lossy(&contents);
                     let started = web_time::Instant::now();
                     match read_drawing(&text) {
@@ -946,59 +1040,57 @@ impl DriftApp {
                                 meta,
                                 status: (status, !dropped.is_empty()),
                             };
-                            // The document changed after the file was asked for (an edit
-                            // from the AI link while the picker was open, say): ask again
-                            // before those changes go.
-                            let asked_at = self.opening_revision.take();
-                            if self.is_dirty()
-                                && asked_at != Some(self.drawing.editor.doc.revision())
-                            {
-                                self.opened = Some(Box::new(opened));
-                                self.pending = Some(Pending::Opened);
-                            } else {
-                                let (status, warn) = opened.status.clone();
-                                self.set_status(status, warn, now);
-                                self.show_opened(opened);
-                            }
+                            let (status, warn) = opened.status.clone();
+                            self.set_status(status, warn, now);
+                            self.show_opened(opened);
                         }
                         Err(e) => self.set_status(format!("Could not open {name}: {e}"), true, now),
                     }
                 }
                 FileEvent::Saved { name, path } => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    let profiles = match path.as_deref().filter(|p| is_sketch_file(p)) {
-                        Some(p) => self.update_profiles_beside(p),
-                        None => Ok(String::new()),
-                    };
-                    #[cfg(target_arch = "wasm32")]
-                    let profiles: Result<String, String> = Ok(String::new());
-                    match profiles {
-                        Ok(more) => self.set_status(format!("Saved {name}{more}"), false, now),
-                        Err(more) => self.set_status(format!("Saved {name}{more}"), true, now),
-                    }
-                    self.drawing.file.name = name;
-                    #[cfg(not(target_arch = "wasm32"))]
                     self.block_folders.rescan();
                     if let Some(p) = &path {
                         self.remember(p.clone());
                     }
+                    // The file is of the drawing it was written from, which may not be the
+                    // one in front any more (and may have been closed since).
+                    let id = self.save_for.take().unwrap_or(self.drawing.id);
+                    let Some(drawing) = self.drawing_mut(id) else {
+                        self.set_status(format!("Saved {name}"), false, now);
+                        continue;
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let profiles = match path.as_deref().filter(|p| is_sketch_file(p)) {
+                        Some(p) => Self::update_profiles_beside(&drawing.editor, p),
+                        None => Ok(String::new()),
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let profiles: Result<String, String> = Ok(String::new());
+                    drawing.file.name = name.clone();
                     if path.is_some() {
-                        self.drawing.file.path = path;
+                        drawing.file.path = path;
                     }
                     // What was written: edits made while Save As's picker was open stay
                     // unsaved.
-                    let mut written = self.drawing.editor.doc.revision();
-                    if let Some((carried, revision)) = self.drawing.saving.take() {
+                    let now_at = drawing.editor.doc.revision();
+                    let mut written = now_at;
+                    if let Some((carried, revision)) = drawing.saving.take() {
                         // The next save compares with this file.
-                        self.drawing.file.meta.carried = carried;
+                        drawing.file.meta.carried = carried;
                         written = revision;
                     }
-                    self.drawing.file.clean_revision = Some(written);
-                    // Saved from the unsaved-changes prompt: carry on with what was asked.
+                    drawing.file.clean_revision = Some(written);
+                    match profiles {
+                        Ok(more) => self.set_status(format!("Saved {name}{more}"), false, now),
+                        Err(more) => self.set_status(format!("Saved {name}{more}"), true, now),
+                    }
+                    // Saved from the unsaved-changes prompt: carry on with what was asked
+                    // (closing the window, with the next unsaved drawing).
                     if let Some((action, revision)) = self.after_save.take()
-                        && revision == self.drawing.editor.doc.revision()
+                        && revision == now_at
                     {
-                        self.perform(action);
+                        self.request(action);
                     }
                 }
                 FileEvent::Exported { name } => {
@@ -1022,6 +1114,8 @@ impl DriftApp {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;
                     self.import_as = None;
+                    // A save that failed closes nothing.
+                    self.stop_closing();
                     // A recent file that has gone is dropped from the list.
                     self.recent.retain(|p| p.exists());
                     self.set_status(message, true, now);
@@ -1031,17 +1125,20 @@ impl DriftApp {
                     self.import_as = None;
                     self.picking = None;
                     self.picking_folder = None;
+                    // Save was the answer to "Save changes?" and its picker was closed:
+                    // nothing is closed after all, and what was answered is asked again.
+                    self.stop_closing();
                 }
             }
         }
     }
 
-    /// Make a drawing that was read the document.
+    /// Show a drawing that was read, in front.
     fn show_opened(&mut self, o: OpenedDrawing) {
         if let Some(p) = &o.path {
             self.remember(p.clone());
         }
-        self.replace_document(o.doc, o.name, o.path, o.meta, true);
+        self.open_drawing(o.doc, o.name, o.path, o.meta, true);
         // What opening it had to change is said after what the file lost, not in its place.
         // (`status_next` is set where an old drawing takes Drift's rules.)
         let info = self.drawing.editor.out.info.take();

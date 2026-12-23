@@ -62,6 +62,23 @@ impl DriftApp {
             self.end_match_properties(ctx.input(|i| i.time));
             return;
         }
+        // Ctrl+Tab and Ctrl+Shift+Tab step through the open drawings, wrapping at the ends
+        // (Ctrl on a Mac too, where ⌘+Tab is the system's).
+        if self.drawing_count() > 1 {
+            let step = ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Tab) {
+                    Some(false)
+                } else if i.consume_key(egui::Modifiers::CTRL, Key::Tab) {
+                    Some(true)
+                } else {
+                    None
+                }
+            });
+            if let Some(forward) = step {
+                self.step_drawing(forward);
+                return;
+            }
+        }
         // Ctrl/⌘+PgDn and PgUp step through the canvas tabs (the model, then each sheet),
         // wrapping at the ends.
         if !self.tool.is_busy() {

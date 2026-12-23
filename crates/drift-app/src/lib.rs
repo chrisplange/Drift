@@ -181,7 +181,8 @@ struct FileState {
     clean_revision: Option<u64>,
 }
 
-/// An action waiting for the user to confirm discarding unsaved changes.
+/// An action that may have to ask about unsaved changes first: closing a drawing or the
+/// window does. The rest open a drawing in a tab of its own, which loses nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
     New,
@@ -198,12 +199,23 @@ enum Pending {
     /// Close the window and install the downloaded update.
     #[cfg(not(target_arch = "wasm32"))]
     Update,
-    /// Show the drawing waiting in `opened`: it was read after the document changed while
-    /// its file picker was open.
-    Opened,
+    /// Close the drawing with this id (its tab).
+    Close(u64),
 }
 
-/// A drawing that was read from a file, waiting to replace the document.
+impl Pending {
+    /// Whether it closes the window, and so every open drawing.
+    fn closes_window(self) -> bool {
+        match self {
+            Pending::Quit => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Pending::Update => true,
+            _ => false,
+        }
+    }
+}
+
+/// A drawing that was read from a file, about to be shown.
 struct OpenedDrawing {
     doc: Document,
     name: String,
@@ -308,8 +320,19 @@ struct Status {
 /// `Default`: a new field needs no line there.
 #[derive(Default)]
 struct Drawing {
+    /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
+    /// What finishes later (a save being written) finds its drawing by it, wherever that
+    /// drawing is among the tabs by then.
+    id: u64,
     editor: Editor,
     file: FileState,
+    /// Whether it was started as a new drawing (File → New, an import as a new drawing, the
+    /// blank one at start), not opened or restored: only such a drawing, while nothing has
+    /// been done to it, follows a change to what new drawings start with.
+    from_new: bool,
+    /// Closing Drift, "Don't save" was the answer for this drawing as it was at this
+    /// document revision: it isn't asked about again while the others are.
+    discard_at: Option<u64>,
     /// While a Blender profile block is open for editing: the document revision last written
     /// to the profiles file beside the drawing, and when.
     live_profiles: Option<(u64, f64)>,
@@ -621,6 +644,17 @@ struct CanvasView {
 }
 
 impl Drawing {
+    /// Whether it has unsaved changes.
+    fn is_dirty(&self) -> bool {
+        self.file.clean_revision != Some(self.editor.doc.revision())
+    }
+
+    /// Whether closing the window still has to ask about it: unsaved changes that "Don't
+    /// save" hasn't been said to.
+    fn unanswered(&self) -> bool {
+        self.is_dirty() && self.discard_at != Some(self.editor.doc.revision())
+    }
+
     /// A drawing just opened or made: its editor with the app's tool preferences (the
     /// open drawing's editor holds the app's copy, so they carry over), nothing picked,
     /// typed into, dragged or shown yet, and a canvas view that fits it once the caller
@@ -700,8 +734,17 @@ impl Default for CanvasView {
 }
 
 pub struct DriftApp {
-    /// The open drawing, with its canvas view. (One for now: tabs bring the `Vec`.)
+    /// The drawing in front, with its canvas view: the one every tool, panel and command
+    /// works on.
     drawing: Drawing,
+    /// The other open drawings, in the order of their tabs (the one in front left out).
+    parked: Vec<Drawing>,
+    /// Where the drawing in front sits among the tabs.
+    front: usize,
+    /// The id the next drawing gets (see [`Drawing::id`]).
+    next_drawing: u64,
+    /// The drawing whose file is being written: where [`FileEvent::Saved`] lands.
+    save_for: Option<u64>,
     tool: Box<dyn Tool>,
     painter: CanvasPainter,
     /// What scrolling does over the canvas, and the gesture in progress.
@@ -737,11 +780,6 @@ pub struct DriftApp {
     /// What to do once the save in progress has finished (Save in the unsaved-changes
     /// prompt), and the document revision it was asked at.
     after_save: Option<(Pending, u64)>,
-    /// The document revision when a file was asked for (File → Open, a recent file): one
-    /// that arrives after the document has changed since asks before replacing it.
-    opening_revision: Option<u64>,
-    /// A drawing that was read, waiting for the unsaved-changes prompt ([`Pending::Opened`]).
-    opened: Option<Box<OpenedDrawing>>,
     /// Closing was confirmed (or nothing was unsaved): let the window close.
     quit_confirmed: bool,
     quit_sent: bool,
@@ -860,11 +898,7 @@ pub struct DriftApp {
     new_rules: drift_core::DrawingRules,
     /// The units and title block logo new drawings start with: kept on this computer.
     new_drawing: app::new_drawing::NewDrawing,
-    /// Whether the drawing open now was started as a new one (File → New, an import as a new
-    /// drawing, the blank one at start), not opened or restored: only such a drawing, while
-    /// nothing has been done to it, follows a change to what new drawings start with.
-    drawing_from_new: bool,
-    /// Set by `new_document`, taken by `replace_document`: the drawing it installs is new.
+    /// Set by `new_document`, taken where its drawing is made: that drawing is new.
     next_from_new: std::cell::Cell<bool>,
     /// The View menu's switches as of the last frame, to say in the status bar when one
     /// changes (by a key, a menu, the status bar or the palette).
@@ -992,6 +1026,10 @@ impl DriftApp {
         let files = Files::new(move || ctx.request_repaint());
 
         let mut app = Self {
+            parked: Vec::new(),
+            front: 0,
+            next_drawing: 1,
+            save_for: None,
             drawing: Drawing::new(
                 Document::new(),
                 FileState {
@@ -1001,8 +1039,8 @@ impl DriftApp {
                     clean_revision: Some(0),
                 },
                 // The app's starting tool preferences, as `Editor::new` sets them
-                // (`auto_relations` on). The tabs step turns this into the app's own
-                // `EditPrefs` field.
+                // (`auto_relations` on). The drawing in front holds the app's copy: it goes
+                // with the front from one drawing to the next (`DriftApp::enter_drawing`).
                 &EditPrefs {
                     auto_relations: true,
                     ..Default::default()
@@ -1036,8 +1074,6 @@ impl DriftApp {
             dock_view: Default::default(),
             recent: Vec::new(),
             after_save: None,
-            opening_revision: None,
-            opened: None,
             quit_confirmed: false,
             quit_sent: false,
             discard_session: false,
@@ -1102,7 +1138,6 @@ impl DriftApp {
             layer_on_pick: Default::default(),
             new_rules: drift_core::DrawingRules::default(),
             new_drawing: Default::default(),
-            drawing_from_new: true,
             next_from_new: Default::default(),
             view_seen: None,
             relations_seen: None,
@@ -1136,6 +1171,8 @@ impl DriftApp {
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
         };
+        // The blank drawing Drift starts with is a new one.
+        app.drawing.from_new = true;
         app.drawing.view.fit_target = Some(EMPTY_VIEW);
         log::info!("Drift {} started", drift_platform::VERSION);
         if let Some(mb) = drift_platform::memory::take_stop_note() {
@@ -1179,7 +1216,6 @@ impl DriftApp {
                 .nth(1)
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_file());
-            app.session_files.restoring = std::env::var_os(app::session::RESTORING).is_some();
         }
         // A soak test starts from an empty sketch.
         if let Some(storage) = cc.storage
@@ -1193,36 +1229,27 @@ impl DriftApp {
 }
 
 impl DriftApp {
-    /// Keep the drawing for next time: in this window's session file, or (without one, or if
-    /// it can't be written) in eframe's storage.
+    /// Keep the open drawings for next time: each in its session file, or (without session
+    /// files, or if the one in front can't be written) the drawing in front in eframe's
+    /// storage.
     fn save_document(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.save_sessions() {
+            // (A session from a Drift before session files isn't restored again.)
+            storage.set_string(KEY_DOCUMENT, String::new());
+            return;
+        }
+        // "Don't save" on closing the window: start fresh next time.
+        if self.discard_session || (self.quit_confirmed && self.drawing.discard_at.is_some()) {
+            storage.set_string(KEY_DOCUMENT, String::new());
+            return;
+        }
         // (With the last edit's fills followed: what is kept is a whole drawing.)
         self.drawing.editor.settle_areas();
         // A value that isn't a number would make the session unreadable: keep the last one.
         if let Some(id) = self.drawing.editor.doc.first_non_finite() {
             log::warn!("autosave skipped: {id} has a position that isn't a number");
             return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let dirty = self.is_dirty();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(slot) = &mut self.session_files.slot {
-            let stamp = app::session::Stamp {
-                revision: self.drawing.editor.doc.revision(),
-                name: self.drawing.file.name.clone(),
-                path: self.drawing.file.path.clone(),
-                dirty,
-            };
-            let (editor, file_meta) = (&mut self.drawing.editor, &self.drawing.file.meta);
-            let text = || session_text(editor, file_meta);
-            match slot.write(stamp, text) {
-                Ok(_) => {
-                    // (A session from a Drift before session files isn't restored again.)
-                    storage.set_string(KEY_DOCUMENT, String::new());
-                    return;
-                }
-                Err(e) => log::error!("autosave to the session file failed: {e}"),
-            }
         }
         storage.set_string(
             KEY_DOCUMENT,
@@ -1577,6 +1604,15 @@ impl eframe::App for DriftApp {
         self.begin_docks(wide);
         self.dock(ui, dock::Side::Left);
         self.dock(ui, dock::Side::Right);
+        // The open drawings as tabs over the canvas, once there is more than one.
+        if self.drawing_count() > 1 {
+            let tabs = egui::Panel::top("drawings")
+                .frame(frame(0, 0))
+                .exact_size(app::drawings::STRIP)
+                .show_separator_line(false)
+                .show(ui, |ui| self.drawing_tabs(ui));
+            theme::pane_edge(ui, tabs.response.rect, egui::Align2::CENTER_BOTTOM);
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // A view entered on a sheet that can no longer be shown is left first.
@@ -1650,6 +1686,15 @@ impl eframe::App for DriftApp {
         self.save_motion_pref(storage);
         #[cfg(not(target_arch = "wasm32"))]
         self.block_folders.save(storage);
+        // Every open drawing's file is among the recent ones: the next start brings back
+        // only the drawing in front and unsaved work, and the rest are opened from there.
+        let open: Vec<FilePath> = (0..self.drawing_count())
+            .filter_map(|i| self.tab(i)?.file.path.clone())
+            .filter(|p| !self.recent.contains(p))
+            .collect();
+        for path in open {
+            self.remember(path);
+        }
         let recent: Vec<String> = self
             .recent
             .iter()
@@ -1658,13 +1703,6 @@ impl eframe::App for DriftApp {
         storage.set_string(KEY_RECENT, recent.join("\n"));
         if self.hold_session {
             // The last session, which couldn't be opened or kept, stays as it was.
-        } else if self.discard_session {
-            // "Don't save" on quitting: start fresh next time.
-            storage.set_string(KEY_DOCUMENT, String::new());
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(slot) = &mut self.session_files.slot {
-                slot.discard();
-            }
         } else {
             self.save_document(storage);
         }

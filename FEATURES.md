@@ -6,8 +6,10 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Files
 - New / Open / Save / Save as for `.drift` drawings. `crates/drift-app/src/commands.rs`
+- Several drawings open at once, as tabs over the canvas (shown once more than one is open). New and Open make a tab; a new drawing nothing has been done to gives its place instead. Each drawing keeps its own undo history, picks and view. Click a tab or press Ctrl+Tab / Ctrl+Shift+Tab to switch (a switch cancels the tool in hand), drag to reorder, + for a new drawing. Close with the tab's ×, a middle click or Ctrl+W (Close drawing); right-click for Close the others. Closing a drawing with unsaved changes asks first, and closing the window asks about each such drawing in turn. A file that is already open comes to the front instead of opening twice. `crates/drift-app/src/app/drawings.rs`
 - Versioned `.drift` format with test fixtures. `crates/drift-core/src/document/mod.rs`
 - Crash recovery of unsaved work. `crates/drift-app/src/app/recovery.rs`
+- Every open drawing is autosaved to a session file of its own, written only when that drawing changed. The next start brings back the drawing that was in front and every drawing with unsaved changes, each in its tab; saved drawings in other tabs are not reopened, and their files are in Open recent. Drawings with unsaved changes left by another Drift window are offered, to open as tabs or delete. `crates/drift-app/src/app/session.rs`
 - Start panel with an example drawing. `crates/drift-app/src/app/start_ui.rs`
 - Import DXF. `crates/drift-io/src/dxf_import.rs`
 - Import DWG (read via acadrust). `crates/drift-io/src/dwg_import.rs`
@@ -225,6 +227,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Script rooms and walls are real walls, and doors, windows and openings real openings with their symbols (#314): a room shares every wall it lies against, a door takes `hinge left|right` and `swing in|out`, and what is placed but can't be held is noted. Over the AI link: `add_walls`, `set_walls`, `add_openings`. `crates/drift-app/src/agent/walls.rs`, `crates/drift-app/src/agent/script/run/walls.rs`
 - The built-in library over the AI link and in Drift script: `library` lists its pieces; `place queen "Bed Queen" against bed.north`, `right of`, `left of`, `in` a room or `at` a point; warnings for pieces that overlap, go into a wall, or stand in a doorway or a door's swing. `crates/drift-app/src/agent/library.rs`, `crates/drift-app/src/agent/layout.rs`, `crates/drift-app/src/agent/script/run/place.rs`
 - The drawing's scale over the AI link and in Drift script: `set_scale`, `scale 1:50`, `scale 1/4" = 1'-0"`; a script that starts a new drawing with text or dimensions and no scale gets the standard one that suits its size. `crates/drift-app/src/agent/edit.rs`, `crates/drift-app/src/agent/script/mod.rs`
+- Room labels in Drift script: `label bed "BED 1"` goes near the middle of the room, clear of furniture, door swings, walls, lines and other text, whatever line it is on; `centred` for the middle. `crates/drift-app/src/agent/clear_spot.rs`, `crates/drift-app/src/agent/script/run/label.rs`
 - AI link (Labs): an AI client drives the open window. `crates/drift-app/src/app/link_ui.rs`
 - UI control channel (`drift --control PORT`, localhost, token file): a script works the interface (resize, inspect widgets by name, pointer, keys, typing, window stills), with input fed to egui, never the OS; for demo recordings. Runs with its own settings (`DriftControl`). `crates/drift-app/src/control/mod.rs`
 - Blender add-on imports Drift profiles. `integrations/blender/drift_profiles` (unverified: behaviour)

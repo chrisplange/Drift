@@ -501,17 +501,18 @@ fn parts_are_cut_at_held_geometry() {
         ids.sort();
         ids
     };
-    let part = |own: &[EntityId], touched: &[EntityId]| crate::CutPart {
+    let part = |own: &[EntityId], beside: EntityId, touched: &[EntityId]| crate::CutPart {
         own: sorted(own),
+        beside: vec![beside],
         touched: sorted(touched),
     };
     assert_eq!(
         parts,
         [
-            part(&one, &guide),
-            part(&two, &guide),
-            part(&[far[0], hung[0]], &fixed),
-            part(&[far[1], hung[1]], &fixed),
+            part(&one, guide[0], &guide),
+            part(&two, guide[0], &guide),
+            part(&[far[0], hung[0]], fixed[1], &fixed),
+            part(&[far[1], hung[1]], fixed[1], &fixed),
         ]
     );
     for p in parts {

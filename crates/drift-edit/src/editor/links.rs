@@ -42,6 +42,8 @@ struct Target {
 pub(crate) struct LinkOrder {
     /// The drawing but for the targets.
     plan: Scope,
+    /// Of the plan, what a solve may move.
+    moves: HashSet<EntityId>,
     targets: Vec<Target>,
     target_of: HashMap<EntityId, usize>,
     /// The links that follow together, level by level: those of a level follow the plan, or
@@ -73,7 +75,16 @@ pub(crate) struct Followed {
     pub changed: bool,
 }
 
-/// Which targets to solve.
+/// Whether an edit's own relations on a target that can't be solved are met.
+enum Unmet {
+    No,
+    /// The guides won't have them.
+    Refused,
+    /// They could be, but for sizes the target had before.
+    ForOthers,
+}
+
+/// What solving some targets came to.
 struct Solved {
     report: SolveReport,
     /// Those that didn't meet their relations, put back as they were.
@@ -120,18 +131,35 @@ impl Editor {
         let parts_of = |ids: &mut dyn Iterator<Item = EntityId>| -> BTreeSet<usize> {
             ids.filter_map(|id| part_of.get(&id).copied()).collect()
         };
+        // The guides each part is on, or shares an end of. (Not those it only reaches through
+        // something else that is held: that moves nothing.)
+        let mut guide_of_end: HashMap<EntityId, Vec<LinkId>> = HashMap::new();
+        for (id, l) in doc.links() {
+            for end in l.made.into_iter().flat_map(|g| [g.a, g.b]) {
+                guide_of_end.entry(end).or_default().push(id);
+            }
+        }
         let guides: Vec<Vec<LinkId>> = parts
             .iter()
             .map(|p| {
-                let of = p.touched.iter();
-                of.filter_map(|id| doc.link_of_guide(*id)).collect()
+                let mut on: Vec<LinkId> = p
+                    .beside
+                    .iter()
+                    .flat_map(|id| {
+                        let ends = guide_of_end.get(id).into_iter().flatten().copied();
+                        doc.link_of_guide(*id).into_iter().chain(ends)
+                    })
+                    .collect();
+                on.sort_unstable();
+                on.dedup();
+                on
             })
             .collect();
         // The parts the offsets each part is joined to are made from.
         let made_from: Vec<BTreeSet<usize>> = parts
             .iter()
             .map(|p| {
-                let joined: HashSet<&EntityId> = p.touched.iter().collect();
+                let joined: HashSet<&EntityId> = p.beside.iter().collect();
                 doc.offsets()
                     .filter(|(_, o)| o.made.entities().any(|m| joined.contains(&m)))
                     .flat_map(|(_, o)| parts_of(&mut o.source.iter().copied()))
@@ -225,6 +253,7 @@ impl Editor {
             });
         }
         LinkOrder {
+            moves: plan.difference(&cut).copied().collect(),
             plan: std::rc::Rc::new(plan),
             targets,
             target_of,
@@ -336,7 +365,11 @@ impl Editor {
     /// [`follow_links`](Self::follow_links).
     pub(super) fn solve_commit_linked(&mut self) -> SolveReport {
         let order = self.link_order();
-        let mut report = self.solve_commit_in(Some(order.plan.clone()), None);
+        // (A saved state may hold something locked off a guide it was on: no solve moves either,
+        // and that is how it was saved.)
+        let restored = self.doc.restored_in_transaction();
+        let relations = restored.then(|| self.relations_of(|id| order.moves.contains(id)));
+        let mut report = self.solve_commit_in(Some(order.plan.clone()), relations, &HashSet::new());
         let reach = self.doc.solve_reach_in_transaction();
         let touched: BTreeSet<usize> = match &reach {
             Some(reach) => reach
@@ -349,6 +382,11 @@ impl Editor {
             return report;
         }
         let names = self.link_names();
+        let walls_change = self.doc.walls_touched_in_transaction()
+            || reach.as_ref().is_none_or(|reach| {
+                let owners = self.wall_owners();
+                self.doc.has_walls() && reach.iter().any(|id| owners.build(*id))
+            });
         // The guides about to move, and the targets that wait for them.
         let mut moving: HashSet<LinkId> = HashSet::new();
         let mut waits: BTreeSet<usize> = BTreeSet::new();
@@ -359,7 +397,19 @@ impl Editor {
                 };
                 // (What walls and offsets make follows them only later in the commit: it may
                 // yet move. Waiting for a guide that then stays does no harm.)
-                let generated = !matches!(l.source, LinkSource::Point(_) | LinkSource::Edge { .. });
+                let made_again = || match l.source {
+                    LinkSource::Point(_) | LinkSource::Edge { .. } => false,
+                    LinkSource::Jamb { .. } | LinkSource::Corner(_) => walls_change,
+                    LinkSource::OffsetVertex { .. } => {
+                        walls_change
+                            || !self.doc.offsets_touched_in_transaction().is_empty()
+                            || reach.as_ref().is_none_or(|reach| {
+                                source_roots(&self.doc, &l.source)
+                                    .iter()
+                                    .any(|r| reach.contains(r))
+                            })
+                    }
+                };
                 let off = || match (wanted(&self.doc, &names, l), l.made) {
                     (Ok(ends), Some(made)) => !in_place(&self.doc, made, ends, true),
                     _ => false,
@@ -371,7 +421,7 @@ impl Editor {
                         target.is_some_and(|t| waits.contains(t) || touched.contains(t))
                     })
                 };
-                if generated || off() || from_target() {
+                if made_again() || off() || from_target() {
                     moving.insert(*id);
                 }
             }
@@ -393,13 +443,15 @@ impl Editor {
                 self.links_waiting.extend(&order.targets[k].own);
             }
         } else {
-            self.links_refused = solved
-                .failed
-                .iter()
-                .any(|(k, _)| self.left_unmet(&order, *k));
-            for (_, r) in solved.failed {
+            for (k, r) in solved.failed {
                 report.converged = false;
-                report.unwritten |= r.unwritten;
+                // (Refused, it is as if nothing was written: the target is as it was.)
+                match self.left_unmet(&order, k) {
+                    Unmet::No => report.unwritten |= r.unwritten,
+                    Unmet::Refused => report.unwritten = true,
+                    // (Said once the edit is done.)
+                    Unmet::ForOthers => self.links_waiting.extend(&order.targets[k].own),
+                }
                 report.unsourced_failure |= r.unsourced_failure;
                 report.conflicts.extend(r.conflicts);
                 report.exposed.extend(r.exposed);
@@ -413,11 +465,8 @@ impl Editor {
     /// Solve targets `which` of `order`, each from the shape it has. One whose relations can't
     /// be met is put back as it was.
     ///
-    /// `shifts`: how far the guides that moved did. A target follows them, so it has no call to
-    /// go further than they went. One that does was sent off: a line whose guides changed sides
-    /// is kept pointing as it did, which its ends can only do by running far up and down them.
-    /// It is solved again with what is on each guide carried along first, and the solve that
-    /// moves it least stands.
+    /// `shifts`: how far the guides that moved did. A line whose guides changed sides isn't kept
+    /// pointing as it did: its ends could only do that by running far up and down them.
     fn solve_targets(&mut self, order: &LinkOrder, which: &[usize], shifts: &Shifts) -> Solved {
         let mut out = Solved {
             report: SolveReport {
@@ -441,17 +490,9 @@ impl Editor {
         let own = |id: &EntityId| order.target_of.get(id).is_some_and(|k| which.contains(k));
         let relations = self.relations_of(own);
         let scope = std::rc::Rc::new(all.clone());
-        out.report = self.solve_commit_in(Some(scope), Some(relations.clone()));
-        let went_far = |ed: &Self, k: usize, start: &Geometry| {
-            let t = &order.targets[k];
-            let far = t.guides.iter().filter_map(|g| shifts.get(g));
-            let far = far.map(|d| d.length()).fold(0.0, f64::max);
-            far > 0.0 && ed.moved_from(start, &t.own) > far * (1.0 + 1e-6)
-        };
-        if out.report.converged
-            && self.stands(&all, &relations, &collapsed)
-            && !which.iter().any(|k| went_far(self, *k, &start))
-        {
+        let turned = self.turned_over(shifts);
+        out.report = self.solve_commit_in(Some(scope), Some(relations.clone()), &turned);
+        if out.report.converged && self.stands(&all, &relations, &collapsed) {
             return out;
         }
         self.restore_geometry(&start);
@@ -460,25 +501,9 @@ impl Editor {
             let scope = &order.targets[k].scope;
             let start = self.geometry_of(scope);
             let relations = self.relations_of(|id| order.target_of.get(id) == Some(&k));
-            let mut report = self.solve_commit_in(Some(scope.clone()), Some(relations.clone()));
-            let mut stands = report.converged && self.stands(scope, &relations, &collapsed);
-            if went_far(self, k, &start) || !stands {
-                let (first, moved) = (self.geometry_of(scope), self.moved_from(&start, scope));
-                self.restore_geometry(&start);
-                if self.carry_along(&order.targets[k], shifts) {
-                    let again = self.solve_commit_in(Some(scope.clone()), Some(relations.clone()));
-                    let better = again.converged
-                        && self.stands(scope, &relations, &collapsed)
-                        && (!stands || self.moved_from(&start, scope) < moved);
-                    if better {
-                        (report, stands) = (again, true);
-                    } else {
-                        self.restore_geometry(&first);
-                    }
-                } else {
-                    self.restore_geometry(&first);
-                }
-            }
+            let mut report =
+                self.solve_commit_in(Some(scope.clone()), Some(relations.clone()), &turned);
+            let stands = report.converged && self.stands(scope, &relations, &collapsed);
             if !stands {
                 self.restore_geometry(&start);
                 if report.converged {
@@ -494,30 +519,38 @@ impl Editor {
         out
     }
 
-    /// How far the furthest point of `of` is from where it was in `start`.
-    fn moved_from(&self, start: &Geometry, of: &HashSet<EntityId>) -> f64 {
-        let was = start.points.iter().filter(|(id, _)| of.contains(id));
-        was.filter_map(|(id, p)| Some(self.doc.point(*id).ok()?.distance(*p)))
-            .fold(0.0, f64::max)
-    }
-
-    /// Move the points of `target` held on a guide as far as the guide went. Whether any was.
-    fn carry_along(&mut self, target: &Target, shifts: &Shifts) -> bool {
-        let mut moves: BTreeMap<EntityId, DVec2> = BTreeMap::new();
+    /// The lines whose ends are on two guides that changed sides (`shifts`: how far each
+    /// went): they turn over with them.
+    fn turned_over(&self, shifts: &Shifts) -> HashSet<EntityId> {
+        // Each point on a guide that moved: where it goes along its view.
+        let mut on: HashMap<EntityId, (LinkedViewId, DVec2, DVec2)> = HashMap::new();
+        if shifts.is_empty() {
+            return HashSet::new();
+        }
         for (id, c) in self.doc.constraints() {
             if let Constraint::PointOnCurve { point, curve } = *c
                 && !self.doc.is_driven(id)
-                && target.own.contains(&point)
-                && let Some(by) = self.doc.link_of_guide(curve).and_then(|l| shifts.get(&l))
+                && let Some(l) = self.doc.link_of_guide(curve)
+                && let Some(view) = self.doc.link(l).map(|l| l.view)
                 && let Ok(at) = self.doc.point(point)
             {
-                moves.insert(point, at + *by);
+                let by = shifts.get(&l).copied().unwrap_or(DVec2::ZERO);
+                on.insert(point, (view, at, at + by));
             }
         }
-        for (id, to) in &moves {
-            let _ = self.doc.set_point(*id, *to);
-        }
-        !moves.is_empty()
+        let over = |a: &EntityId, b: &EntityId| {
+            let ((view, a0, a1), (other, b0, b1)) = (*on.get(a)?, *on.get(b)?);
+            let along = self.doc.linked_view(view)?.to.along;
+            Some(view == other && (b0 - a0).dot(along) * (b1 - a1).dot(along) < 0.0)
+        };
+        let lines = self.doc.iter().filter_map(|(id, e)| match e.kind {
+            EntityKind::Line { a, b } => Some((id, a, b)),
+            _ => None,
+        });
+        lines
+            .filter(|(_, a, b)| over(a, b) == Some(true))
+            .map(|(id, ..)| id)
+            .collect()
     }
 
     /// The driving relations of what is `own`: not those between two things that hold still,
@@ -531,12 +564,31 @@ impl Editor {
         std::rc::Rc::new(relations)
     }
 
-    /// Whether the edit leaves a relation or size it added or changed on target `k` unmet: one
-    /// that couldn't follow before takes no edit that does nothing.
-    fn left_unmet(&self, order: &LinkOrder, k: usize) -> bool {
+    /// Whether the edit leaves a relation or size it added or changed on target `k`, just put
+    /// back as it was, unmet. One the guides themselves won't have is refused. One that only
+    /// other sizes of the target stand in the way of is taken: they may be put right next.
+    fn left_unmet(&mut self, order: &LinkOrder, k: usize) -> Unmet {
         let changed = self.doc.constraints_touched_in_transaction();
-        let unmet = self.unmet_in(&order.targets[k].scope);
-        unmet.iter().any(|id| changed.binary_search(id).is_ok())
+        let changed = |id: &ConstraintId| changed.binary_search(id).is_ok();
+        let scope = &order.targets[k].scope;
+        if !self.unmet_in(scope).iter().any(changed) {
+            return Unmet::No;
+        }
+        let size = |c: Option<&Constraint>| c.is_some_and(Constraint::is_dimension);
+        let mut relations = (*self.relations_of(|id| order.target_of.get(id) == Some(&k))).clone();
+        relations
+            .retain(|(id, _)| id.is_none_or(|id| changed(&id) || !size(self.doc.constraint(id))));
+        let start = self.geometry_of(scope);
+        let relations = std::rc::Rc::new(relations);
+        let none = HashSet::new();
+        let report = self.solve_commit_in(Some(scope.clone()), Some(relations.clone()), &none);
+        let could = report.converged && self.meets(scope, &relations);
+        self.restore_geometry(&start);
+        if could {
+            Unmet::ForOthers
+        } else {
+            Unmet::Refused
+        }
     }
 
     /// Whether what a solve wrote in `scope` meets its `relations`, and collapsed nothing that
@@ -679,9 +731,15 @@ impl Editor {
                 for (k, report) in self.solve_targets(&order, &which, &shifts).failed {
                     if moved(&order.targets[k]) || self.doc.restored_in_transaction() {
                         out.held += 1;
-                    } else if self.new_conflicts(&report) || self.left_unmet(&order, k) {
-                        out.refused = true;
-                        return out;
+                    } else {
+                        match self.left_unmet(&order, k) {
+                            Unmet::ForOthers => out.held += 1,
+                            Unmet::No if !self.new_conflicts(&report) => {}
+                            _ => {
+                                out.refused = true;
+                                return out;
+                            }
+                        }
                     }
                 }
                 self.follow_offsets();

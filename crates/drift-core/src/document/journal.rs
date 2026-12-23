@@ -539,6 +539,14 @@ impl Document {
         ids
     }
 
+    /// Whether the open transaction added, changed or removed a wall, an opening or a path: what
+    /// walls make may be made again.
+    pub fn walls_touched_in_transaction(&self) -> bool {
+        let keys = self.journal.iter().flat_map(|j| j.keys());
+        let mut keys = keys.filter(|k| matches!(k, Key::Wall(_) | Key::Opening(_) | Key::Path(_)));
+        keys.next().is_some()
+    }
+
     /// Whether the open transaction restored a saved state of the drawing (a whole-sketch
     /// option).
     pub fn restored_in_transaction(&self) -> bool {

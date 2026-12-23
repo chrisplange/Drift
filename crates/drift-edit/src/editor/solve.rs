@@ -119,21 +119,26 @@ impl Editor {
     /// [`solve_commit_linked`](Self::solve_commit_linked)).
     pub(crate) fn solve_commit(&mut self) -> SolveReport {
         self.links_waiting.clear();
-        self.links_refused = false;
         if self.doc.has_links() {
             return self.solve_commit_linked();
         }
-        self.solve_commit_in(None, None)
+        self.solve_commit_in(None, None, &HashSet::new())
     }
 
     /// [`solve_commit`](Self::solve_commit) of `scope` alone (closed: see
-    /// [`SolveOptions::scope`]) and its `relations`, or of the whole drawing.
+    /// [`SolveOptions::scope`]) and its `relations`, or of the whole drawing. The lines `turned`
+    /// aren't kept as they are.
     pub(super) fn solve_commit_in(
         &mut self,
         scope: Option<std::rc::Rc<HashSet<EntityId>>>,
         relations: Option<std::rc::Rc<drift_solver::Relations>>,
+        turned: &HashSet<EntityId>,
     ) -> SolveReport {
-        let kept = self.kept_shapes(&HashSet::new());
+        let mut kept = self.kept_shapes(&HashSet::new());
+        for id in turned {
+            kept.directions.remove(id);
+            kept.lengths.remove(id);
+        }
         let options = SolveOptions {
             lowering: self.lowering(),
             lengths: kept.lengths,
@@ -538,7 +543,6 @@ impl Editor {
     pub(crate) fn new_conflicts(&self, report: &SolveReport) -> bool {
         (!report.converged
             && (report.unwritten || self.new_conflict_named(report) || self.newly_failing(report)))
-            || self.links_refused
             || self.left_a_gap_unmet()
     }
 
@@ -643,7 +647,6 @@ impl Editor {
             self.solve_commit()
         } else {
             self.links_waiting.clear();
-            self.links_refused = false;
             SolveReport {
                 converged: true,
                 ..Default::default()

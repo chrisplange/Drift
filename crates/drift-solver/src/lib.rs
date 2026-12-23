@@ -1263,7 +1263,9 @@ pub fn connected_parts_with(
 pub struct CutPart {
     /// What is in this part and no other, in id order.
     pub own: Vec<EntityId>,
-    /// The cut geometry it is joined or related to, and whatever holds that where it is:
+    /// The cut geometry it is joined or related to. In id order.
+    pub beside: Vec<EntityId>,
+    /// That, and whatever holds it where it is:
     /// with `own`, a scope that can be solved. In id order.
     pub touched: Vec<EntityId>,
 }
@@ -1327,7 +1329,10 @@ pub fn parts_cut_at(
         };
         // (Whatever holds a cut point holds it wherever it is reached from.)
         let mut all: std::collections::BTreeSet<EntityId> = Default::default();
-        let mut ask = std::mem::take(&mut part.touched);
+        part.touched.sort_unstable();
+        part.touched.dedup();
+        part.beside = std::mem::take(&mut part.touched);
+        let mut ask = part.beside.clone();
         while let Some(id) = ask.pop() {
             if all.insert(id) {
                 ask.extend(points_of(&id));

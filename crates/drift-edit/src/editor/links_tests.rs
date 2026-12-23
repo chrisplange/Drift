@@ -1305,6 +1305,156 @@ fn what_is_across_two_guides_turns_over_with_them() {
     }
 }
 
+/// What hangs from a line across two guides keeps its shape, whatever the line's slope, and
+/// when the guides change sides.
+#[test]
+fn what_hangs_from_a_target_keeps_its_shape() {
+    for to in [1800.0, 1100.0, -300.0] {
+        let mut s = span();
+        let roof = line(&mut s.ed, v(500.0, -3000.0), v(1500.0, -2600.0));
+        s.ed.doc.begin();
+        let top = s.ed.doc.add_point(v(1500.0, -2100.0));
+        s.ed.doc.add_line(roof[2], top).unwrap();
+        assert!(s.ed.commit("Post"));
+        for (p, g) in [(roof[1], s.guides[0]), (roof[2], s.guides[1])] {
+            s.ed.add_constraints("On", &[on(p, g)]).unwrap();
+        }
+        let end = s.plan[2];
+        step(&mut s.ed, |ed| set_point(ed, end, v(to, 300.0)));
+        let [foot, top] = [roof[2], top].map(|p| s.ed.doc.point(p).unwrap());
+        assert!(near(foot.x, to));
+        assert!(
+            (top - foot).distance(v(0.0, 500.0)) < 1e-3,
+            "{to}: {foot} {top}"
+        );
+    }
+}
+
+/// Reached only through something locked, a guide ties nothing.
+#[test]
+fn a_guide_behind_locked_geometry_ties_nothing() {
+    let mut s = span();
+    let (_, l) = s.ed.doc.links().next().unwrap();
+    let q = l.made.unwrap().b;
+    s.ed.doc.begin();
+    let p = s.ed.doc.add_point(v(300.0, -500.0));
+    let axis = s.ed.doc.add_line(q, p).unwrap();
+    let locked = s.ed.doc.add_layer(drift_core::Layer::new("Axes"));
+    s.ed.doc.set_entity_layer(axis, locked).unwrap();
+    assert!(s.ed.commit("Axis"));
+    s.ed.doc.begin();
+    let mut layer = s.ed.doc.layer(locked).unwrap().clone();
+    layer.locked = true;
+    s.ed.doc.set_layer(locked, layer);
+    assert!(s.ed.commit("Lock"));
+    s.ed.doc.begin();
+    let corner = s.plan[1];
+    s.ed.doc.add_line(p, corner).unwrap();
+    assert!(s.ed.commit("Line"), "{:?}", s.ed.out.notice);
+}
+
+/// Two sizes in the way of one target are put right one at a time, the first with word that it
+/// still can't follow.
+#[test]
+fn two_sizes_in_the_way_are_put_right_in_turn() {
+    use drift_core::units::Kind;
+    let mut s = span();
+    let head = line(&mut s.ed, v(500.0, -1200.0), v(1500.0, -1200.0));
+    for (p, g) in [(head[1], s.guides[0]), (head[2], s.guides[1])] {
+        s.ed.add_constraints("On", &[on(p, g)]).unwrap();
+    }
+    s.ed.add_constraints("Level", &[Constraint::Horizontal { line: head[0] }])
+        .unwrap();
+    let high = Constraint::VerticalDistance {
+        a: s.sill[1],
+        b: head[1],
+        value: 800.0,
+    };
+    s.ed.add_dimension(high, None).unwrap();
+    let names = ["one", "two"];
+    let vars = names.map(|n| s.ed.add_variable(n, "1000", Kind::Length).unwrap());
+    s.ed.doc.begin();
+    for (l, name) in [s.sill, head].into_iter().zip(names) {
+        let size = Constraint::Distance {
+            a: l[1],
+            b: l[2],
+            value: 1000.0,
+        };
+        let id = s.ed.doc.add_constraint(size).unwrap();
+        s.ed.doc.set_expression(id, Some(name.into()));
+    }
+    assert!(s.ed.commit("Sizes"));
+    let end = s.plan[2];
+    set_point(&mut s.ed, end, v(1800.0, 300.0));
+    s.ed.out.notice = None;
+    assert!(
+        s.ed.set_variable(vars[0], "1200").is_err(),
+        "not what it needs"
+    );
+    step(&mut s.ed, |ed| {
+        ed.set_variable(vars[0], "1300").unwrap();
+        let said = ed.out.notice.take().unwrap_or_default();
+        assert!(said.contains("can't follow"), "{said}");
+    });
+    assert!(near(x(&s.ed, s.sill[2]), 1500.0));
+    step(&mut s.ed, |ed| ed.set_variable(vars[1], "1300").unwrap());
+    assert_eq!(s.ed.out.notice, None);
+    assert!(near(x(&s.ed, s.sill[2]), 1800.0) && near(x(&s.ed, head[2]), 1800.0));
+}
+
+/// A saved option with something locked left off a guide applies as it was saved.
+#[test]
+fn an_option_with_something_locked_off_its_guide_applies() {
+    let mut s = span();
+    let ground = line(&mut s.ed, v(1500.0, -3500.0), v(3000.0, -3500.0));
+    s.ed.add_constraints("On", &[on(ground[1], s.guides[1])])
+        .unwrap();
+    s.ed.doc.begin();
+    let locked = s.ed.doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Ground")
+    });
+    s.ed.doc.set_entity_layer(ground[0], locked).unwrap();
+    assert!(s.ed.commit("Lock"));
+    let end = s.plan[2];
+    set_point(&mut s.ed, end, v(1800.0, 300.0));
+    let was = bits(&s.ed);
+    let option = s.ed.save_option("Moved", true);
+    set_point(&mut s.ed, end, v(1500.0, 300.0));
+    assert!(s.ed.analysis().conflicts.is_empty());
+    s.ed.apply_variant(option).unwrap();
+    assert_eq!(bits(&s.ed), was);
+}
+
+/// Slid past what a target on a wall's guides can take, a variable stops at the last value it
+/// could: the walls stay, so it is solved as it goes.
+#[test]
+fn a_slider_stops_where_a_target_on_walls_does() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    wall(&mut ed, &[v(0.0, 0.0), v(1000.0, 0.0)], false);
+    let from = sources(&ed, &[v(0.0, -50.0), v(1000.0, -50.0)]);
+    let guides = link(&mut ed, view(), &from);
+    let brace = line(&mut ed, v(0.0, -3000.0), v(1000.0, -2250.0));
+    for (p, g) in [(brace[1], guides[0]), (brace[2], guides[1])] {
+        ed.add_constraints("On", &[on(p, g)]).unwrap();
+    }
+    let w = ed
+        .add_variable("w", "1250", drift_core::units::Kind::Length)
+        .unwrap();
+    let long = Constraint::Distance {
+        a: brace[1],
+        b: brace[2],
+        value: 1250.0,
+    };
+    size_by(&mut ed, long, "w");
+    assert!(ed.scrub_variable(w, 1100.0));
+    assert!(!ed.scrub_variable(w, 900.0));
+    ed.end_scrub();
+    let [a, b] = [brace[1], brace[2]].map(|p| ed.doc.point(p).unwrap());
+    assert!(near(a.distance(b), 1100.0), "{a} {b}");
+}
+
 // ----- Whatever is edited ------------------------------------------------------------------------
 
 mod props {
@@ -1504,6 +1654,10 @@ mod props {
                     let went = far[0].max(far[1]);
                     let shift = |g: usize| (guide(&ed, g) - guides_were[g]).abs();
                     let shift = shift(2 * k).max(shift(2 * k + 1));
+                    // (Kept at the slope it had, it goes up or down its guides too.)
+                    let was = [0, 1].map(|i| shapes[k][i].unwrap().map(f64::from_bits));
+                    let slope = (was[1][1] - was[0][1]) / (was[1][0] - was[0][0]);
+                    let shift = 2.0 * shift * slope.hypot(1.0);
                     prop_assert!(
                         went <= shift + 1e-3,
                         "sill {} went {}, its guides {}, after {:?}",

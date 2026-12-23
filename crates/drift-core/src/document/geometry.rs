@@ -300,6 +300,7 @@ impl Document {
             if let Some(e) = self.entities.get_mut(&id) {
                 e.kind = kind;
             }
+            self.reguide(id);
             if matches!(kind, EntityKind::Arc { .. }) {
                 self.normalize_arc(id);
             }
@@ -356,6 +357,7 @@ impl Document {
             if let Some(e) = self.entities.get_mut(&id) {
                 e.kind = kind;
             }
+            self.reguide(id);
             let stale: Vec<ConstraintId> = self
                 .constraints
                 .iter()
@@ -753,6 +755,7 @@ impl Document {
         self.prune_paths();
         self.prune_walls();
         self.prune_offsets();
+        self.prune_links();
     }
 
     /// Walls whose centreline is gone go, with what they made (and come back with it on
@@ -944,6 +947,7 @@ impl Document {
                 }
                 _ => {
                     self.annotations.remove(&id);
+                    self.unmark_linked_views(id);
                 }
             }
         }
@@ -965,15 +969,15 @@ impl Document {
     }
 
     /// Merge point `from` into point `into`: every reference to `from` is redirected and `from`
-    /// is removed. Fails (changing nothing) if that would collapse a curve, or if `from` is a
-    /// [constant](Self::constants)'s.
+    /// is removed. Fails (changing nothing) if that would collapse a curve, if `from` is a
+    /// [constant](Self::constants)'s, or if it would make a guide's end what a link follows.
     pub fn merge_points(&mut self, from: EntityId, into: EntityId) -> Result<(), DocumentError> {
         self.own_point(from)?;
         self.own_point(into)?;
         if from == into {
             return Ok(());
         }
-        if self.is_constant(from) {
+        if self.is_constant(from) || (self.is_link_source(from) && self.is_constant(into)) {
             return Err(DocumentError::Constant);
         }
         let users: Vec<_> = self.users_of(from).collect();
@@ -1056,6 +1060,7 @@ impl Document {
             }
         }
         self.retie_sheets(from, into);
+        self.relink(from, into);
         self.touch(from);
         self.entities.remove(&from);
         self.normalize_arcs_using(&BTreeSet::from([into]));

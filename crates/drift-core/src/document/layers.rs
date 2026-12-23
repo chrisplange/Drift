@@ -329,23 +329,33 @@ impl Document {
     }
 
     /// Geometry that relations read as a constant: a solve takes it where it is and never
-    /// moves it, whatever relates to it. The curves named by
-    /// [`set_constants`](Self::set_constants) and the points they use now, in id order.
+    /// moves it, whatever relates to it. The guides of the drawing's links (they follow their
+    /// sources, so a relation to one moves only the other side), the curves named by
+    /// [`set_constants`](Self::set_constants), and the points they use now, in id order.
     ///
     /// [Held](Self::held_entities) as a locked layer's geometry is, whatever layer it is on.
     /// Unlike that, alone it is nothing to solve, and a relation between two constants is
     /// redundant at best.
     pub fn constants(&self) -> BTreeSet<EntityId> {
-        self.constants_of(self.constants.iter())
+        self.constants_of(self.constants.iter().chain(self.links.lines()))
     }
 
     /// [`constants`](Self::constants) among `ids`, which is closed under shared points (as a
     /// solve's scope is), without going through the drawing's others.
     pub fn constants_in(&self, ids: &std::collections::HashSet<EntityId>) -> BTreeSet<EntityId> {
-        if self.constants.is_empty() {
+        if !self.has_constants() {
             return BTreeSet::new();
         }
-        self.constants_of(ids.iter().filter(|id| self.constants.contains(id)))
+        self.constants_of(ids.iter().filter(|id| self.is_constant_curve(**id)))
+    }
+
+    /// Whether the drawing has any [`constants`](Self::constants).
+    pub(super) fn has_constants(&self) -> bool {
+        !self.constants.is_empty() || self.links.lines().next().is_some()
+    }
+
+    fn is_constant_curve(&self, id: EntityId) -> bool {
+        self.constants.contains(&id) || self.links.is_line(id)
     }
 
     fn constants_of<'a>(&self, curves: impl Iterator<Item = &'a EntityId>) -> BTreeSet<EntityId> {
@@ -361,19 +371,19 @@ impl Document {
 
     /// Whether `id` is one of the [`constants`](Self::constants).
     pub fn is_constant(&self, id: EntityId) -> bool {
-        !self.constants.is_empty()
-            && (self.constants.contains(&id)
+        self.has_constants()
+            && (self.is_constant_curve(id)
                 || self
                     .constants
                     .iter()
+                    .chain(self.links.lines())
                     .filter_map(|c| self.entities.get(c))
                     .any(|e| e.kind.points().any(|p| p == id)))
     }
 
-    /// Make `curves`, and the points they use, the drawing's [`constants`](Self::constants),
-    /// in place of those it had. For what makes geometry from a source (a linked view's
-    /// guides): such geometry follows its source, so a relation to it moves only the other
-    /// side. Not content: it is neither saved nor undone.
+    /// Make `curves`, and the points they use, [`constants`](Self::constants) beside the
+    /// links' guides, in place of those named so before. For tests of what a constant does,
+    /// of any kind: it is neither saved nor undone, so nothing else should rely on it.
     pub fn set_constants(&mut self, curves: impl IntoIterator<Item = EntityId>) {
         let constants: BTreeSet<EntityId> = curves.into_iter().collect();
         if *self.constants == constants {

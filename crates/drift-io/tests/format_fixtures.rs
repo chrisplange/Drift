@@ -173,9 +173,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let offset_sources = if has_offsets { 10 } else { 0 };
         // (From 46 a collar round the column, its wall dimensioned.)
         let collar = usize::from(version >= 46);
+        // (From 54 a linked view: five guides and a line drawn on one, with their ends.)
+        let linked = usize::from(version >= 54);
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked,
             "{}",
             at("entities")
         );
@@ -194,7 +196,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let door_width = usize::from((version, addition) >= (51, 1));
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair + door_width,
+            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked,
             "{}",
             at("constraints")
         );
@@ -224,13 +226,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
-        // (53) The plan's title, set up; before, every title is as it always was.
+        // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
             .flat_map(|(_, s)| s.viewports.iter().map(|p| p.caption.clone()))
             .collect();
         for (k, caption) in captions.into_iter().enumerate() {
-            let want = if version >= 53 && k == 0 {
+            let want = if version >= 54 && k == 0 {
                 fixture_caption()
             } else {
                 Default::default()
@@ -240,6 +242,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // (53) Marks in the model.
         let marks: Vec<Annotation> = doc
             .annotations()
+            // (The last from 54 is the linked view's mark.)
+            .take(doc.annotations().count() - linked)
             .skip(ANNOTATIONS)
             .map(|(_, a)| a.clone())
             .collect();
@@ -248,7 +252,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         }
         assert_eq!(
             doc.annotations().count() - marks.len(),
-            ANNOTATIONS,
+            ANNOTATIONS + linked,
             "{}",
             at("annotations")
         );
@@ -909,6 +913,27 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             at("block shape fill")
         );
 
+        // A linked view (54): a link to each kind of source, all with their guides, which
+        // making them again leaves as they are.
+        let links: Vec<_> = doc.links().map(|(_, l)| *l).collect();
+        assert_eq!(links.len(), 5 * linked, "{}", at("links"));
+        assert_eq!(doc.linked_views().count(), linked, "{}", at("linked views"));
+        if linked > 0 {
+            let (_, view) = doc.linked_views().next().unwrap();
+            assert!(view.auto && view.mark.is_some(), "{}", at("the view"));
+            assert_eq!(view.range.depth, 5000.0, "{}", at("its range"));
+            let mut kinds: Vec<_> = links
+                .iter()
+                .map(|l| std::mem::discriminant(&l.source))
+                .collect();
+            kinds.dedup();
+            assert_eq!(kinds.len(), 5, "{}", at("kinds of source"));
+            assert!(links.iter().all(|l| l.made.is_some()), "{}", at("guides"));
+            let mut again = doc.clone();
+            let report = drift_geom::links::regenerate(&mut again);
+            assert_eq!(report, Default::default(), "{}", at("guides again"));
+        }
+
         // Saved, it is a current file that reads back the same.
         let saved = save(&doc, &meta);
         assert!(
@@ -976,7 +1001,7 @@ fn write_current_fixture() {
     assert_eq!(doc, fixture_drawing());
 }
 
-/// The plan's title on its sheet (53).
+/// The plan's title on its sheet (54).
 fn fixture_caption() -> drift_core::Caption {
     drift_core::Caption {
         offset: DVec2::new(15.0, -3.5),
@@ -1740,7 +1765,7 @@ fn fixture_drawing() -> Document {
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
     }
-    // (53, last again) The plan's title moved and set up.
+    // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
     doc.set_sheet(id, sheet);
@@ -1748,7 +1773,96 @@ fn fixture_drawing() -> Document {
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();
     }
+    // (54) And a linked view of what is drawn above.
+    add_linked_view(&mut doc);
     doc
+}
+
+/// A linked view (54) from an elevation mark: a link to each kind of source, one of them made
+/// by the view's range, and a line drawn on a guide.
+fn add_linked_view(doc: &mut Document) {
+    use drift_core::{EntityKind, Link, LinkSource, LinkedView, ViewPlace, ViewRange};
+    use drift_geom::links::{Names, point_source, regenerate};
+    let mark = doc
+        .add_annotation(Annotation::Elevation {
+            at: DVec2::new(7000.0, -1000.0),
+            angle: 90.0,
+            more: Default::default(),
+            label: "1".into(),
+            sheet: String::new(),
+            view: None,
+        })
+        .unwrap();
+    let view = doc
+        .add_linked_view(LinkedView {
+            from: ViewPlace::new(DVec2::new(7000.0, -1000.0), DVec2::X).unwrap(),
+            to: ViewPlace::new(DVec2::new(7000.0, -9000.0), DVec2::X).unwrap(),
+            reach: [-500.0, 3000.0],
+            mark: Some(mark),
+            range: ViewRange {
+                near: 0.0,
+                depth: 5000.0,
+                crop: [-500.0, 9000.0],
+            },
+            auto: true,
+        })
+        .unwrap();
+    let names = Names::of(doc);
+    // The first point of a wall's, then an offset's, with a name of the kind asked for.
+    let first = |points: Vec<EntityId>, kind: fn(&LinkSource) -> bool| {
+        let mut sources = points.iter().filter_map(|p| point_source(doc, &names, *p));
+        sources.find(kind).unwrap()
+    };
+    let corners = || {
+        doc.walls()
+            .flat_map(|(_, w)| w.made.points.values().copied())
+    };
+    let vertices = doc
+        .offsets()
+        .flat_map(|(_, o)| o.made.points.values().copied());
+    let circle = doc
+        .iter()
+        .find(|(_, e)| matches!(e.kind, EntityKind::Circle { .. }))
+        .unwrap()
+        .0;
+    let end = doc.iter().find(|(_, e)| e.kind.is_point()).unwrap().0;
+    let sources = [
+        LinkSource::Point(end),
+        first(corners().collect(), |s| {
+            matches!(s, LinkSource::Jamb { .. })
+        }),
+        first(corners().collect(), |s| matches!(s, LinkSource::Corner(_))),
+        LinkSource::Edge {
+            curve: circle,
+            right: true,
+        },
+        first(vertices.collect(), |s| {
+            matches!(s, LinkSource::OffsetVertex { .. })
+        }),
+    ];
+    let links: Vec<_> = sources
+        .into_iter()
+        .enumerate()
+        .map(|(i, source)| {
+            let auto = i == 2;
+            let link = Link {
+                auto,
+                ..Link::new(view, source)
+            };
+            doc.add_link(link).unwrap()
+        })
+        .collect();
+    regenerate(doc);
+    let guide = doc.link(links[1]).unwrap().made.unwrap();
+    let on = doc.point(guide.a).unwrap();
+    let a = doc.add_point(on + DVec2::new(0.0, 600.0));
+    let b = doc.add_point(on + DVec2::new(0.0, 2600.0));
+    let drawn = line(doc, a, b);
+    doc.add_constraint(Constraint::Collinear {
+        a: guide.line,
+        b: drawn,
+    })
+    .unwrap();
 }
 
 fn fixture_clouds(

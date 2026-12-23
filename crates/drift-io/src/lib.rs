@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 53,
+//!   "version": 54,
 //!   "reader": 53,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
@@ -84,6 +84,7 @@ mod preds;
 pub mod profiles;
 mod sheets;
 // What the CAD writers share: layer naming, line types, text escaping.
+mod links;
 mod offsets;
 mod style;
 pub mod svg;
@@ -190,10 +191,12 @@ pub const EXTENSION: &str = "drift";
 /// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged);
 /// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles) and levels,
 /// coordinates and slopes (`"type": "spot"`), a section's corners (`via`) and the other ways an
-/// elevation looks (`more`); and how a placed view's title is set up (`title_offset` and the
-/// fields after it in `viewports`).
-/// Breaking: `reader` is 53 too.
-pub const FORMAT_VERSION: u32 = 53;
+/// elevation looks (`more`).
+/// Breaking: `reader` is 53 too; 54 = linked views: `linked_views` (where a view's source is
+/// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
+/// follows it), and how a placed view's title is set up (`title_offset` and the fields after
+/// it in `viewports`). Breaking: `reader` is 54 too.
+pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
 /// own [`FORMAT_VERSION`] (a file without one, from before 42, gives its `version`).
@@ -224,8 +227,12 @@ pub const FORMAT_VERSION: u32 = 53;
 /// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`); 53 = more
 /// arrowheads and note frames, and filled areas, symbols, tables and clouds among a sheet's annotations
 /// (#805): a 52
-/// reader refuses a head, a frame or a kind of sheet annotation it doesn't know.
-pub const READER_VERSION: u32 = 53;
+/// reader refuses a head, a frame or a kind of sheet annotation it doesn't know; 54 = linked
+/// views. A 53 reader would pass over the links and keep them, but it takes a guide for a free
+/// line: an edit there could move the guide, and what is drawn on it, off its source, and
+/// making the guides again on opening doesn't bring back what was drawn on them. An addition
+/// that can't survive an older build's edits is breaking, so a 53 reader refuses the file.
+pub const READER_VERSION: u32 = 54;
 const FORMAT_TAG: &str = "drift";
 
 /// Document-level properties stored alongside the geometry.
@@ -1167,6 +1174,11 @@ struct FileRecord {
     /// Offsets of chains of curves and what they made (an addition at 44: fixture v44.1).
     #[serde(default)]
     offsets: Vec<offsets::OffsetRecord>,
+    /// Drawings made against another part of the drawing, and what in them follows it (v54).
+    #[serde(default)]
+    linked_views: Vec<links::LinkedViewRecord>,
+    #[serde(default)]
+    links: Vec<links::LinkRecord>,
     /// Which shape, as it was drawn, each curve joined end to end is in (an addition at 45:
     /// fixture v45.1, #439).
     #[serde(default)]
@@ -1543,6 +1555,10 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     offsets: Vec<offsets::OffsetRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    linked_views: Vec<links::LinkedViewRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    links: Vec<links::LinkRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     figures: Vec<FigureRecord>,
 }
 
@@ -1810,6 +1826,14 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .offsets()
             .map(|(id, o)| offsets::offset_record(doc, id, o))
             .collect(),
+        linked_views: doc
+            .linked_views()
+            .map(|(id, v)| links::linked_view_record(id, v))
+            .collect(),
+        links: doc
+            .links()
+            .map(|(id, l)| links::link_record(id, l))
+            .collect(),
         figures: figure_records(doc),
     }
 }
@@ -1968,6 +1992,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     said.extend(offsets::insert_all(&mut doc, file.offsets)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
+    links::insert_all(&mut doc, file.linked_views, file.links)?;
     read_views(&mut doc, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
@@ -3044,8 +3069,8 @@ mod tests {
         let text = save(&doc, &Metadata::default());
         let expected = r#"{
   "format": "drift",
-  "version": 53,
-  "reader": 53,
+  "version": 54,
+  "reader": 54,
   "meta": {"units":"mm"},
   "layers": [
     {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
@@ -3663,9 +3688,10 @@ mod tests {
         // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
         // 49 build refuses a dimension on a copy's box point (#485), and a 51 build would
         // show what a block's yes/no values hide (#820) and refuses linework among a sheet's
-        // annotations, and a 52 build refuses the heads and frames added at 53 (#805). Every
-        // file this build writes says so: its `reader` is 53, and by the rule every build
-        // reads by, a build at 52 refuses that.
+        // annotations, a 52 build refuses the heads and frames added at 53 (#805), and a 53
+        // build would take a linked view's guides for free lines. Every file this build writes
+        // says so: its `reader` is 54, and by the rule every build reads by, a build at 53
+        // refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));
@@ -3696,8 +3722,8 @@ mod tests {
             let text = save(&doc, &Metadata::default());
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             let reader = u32::try_from(value["reader"].as_u64().unwrap()).unwrap();
-            assert_eq!(reader, 53, "{text}");
-            assert!(refuses(reader, 52), "a 52 build refuses it");
+            assert_eq!(reader, 54, "{text}");
+            assert!(refuses(reader, 53), "a 53 build refuses it");
             assert!(!refuses(reader, FORMAT_VERSION));
             // The same rule, end to end in this build: a file asking for a newer reader
             // than this build is refused with "please update Drift".

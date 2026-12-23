@@ -55,7 +55,7 @@ impl DriftApp {
             .current_sheet()
             .and_then(|id| Some((id, self.drawing.editor.doc.sheet(id)?)));
         let Some((id, sheet)) = sheet.filter(|_| !picked.is_empty()) else {
-            let text = "Pick a note, dimension, line or fill";
+            let text = "Pick a note, dimension, table, line or fill";
             self.set_status(text.into(), true, now);
             return;
         };

@@ -1458,11 +1458,12 @@ pub(crate) fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (S
     if styled_width(text, height, style) <= room {
         return (text.to_owned(), height);
     }
-    let mut cut = text.to_owned();
-    while !cut.is_empty() && styled_width(&format!("{}...", cut.trim_end()), height, style) > room {
-        cut.pop();
-    }
-    (format!("{}...", cut.trim_end()), height)
+    // The most of it that fits (found by halving: it is measured whole each time).
+    let short = |end: usize| format!("{}...", text.get(..end).unwrap_or_default().trim_end());
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let fits = ends.partition_point(|end| styled_width(&short(*end), height, style) <= room);
+    let end = fits.checked_sub(1).and_then(|k| ends.get(k));
+    (short(end.copied().unwrap_or(0)), height)
 }
 
 /// A small tracked label in capitals.

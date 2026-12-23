@@ -300,6 +300,10 @@ impl DriftApp {
                     && let Some(SheetAnnotation::Table(t)) = sheet.annotations.get_mut(&id)
                 {
                     part.put(t, &text);
+                    // (Cut to what a table holds: typing goes on from there.)
+                    if let Some(kept) = part.of(t) {
+                        edit.text.clone_from(kept);
+                    }
                 }
             }
         }

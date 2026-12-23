@@ -478,7 +478,8 @@ impl DriftApp {
                 _ => None,
             })
             .collect();
-        if tables.len() == picked.len() {
+        let all_tables = tables.len() == picked.len();
+        if all_tables {
             crate::app::sheet_table_ui::header_and_height(ui, doc, &mut tables);
         }
         // (What is drawn on the paper has no drafting style of its own.)
@@ -542,6 +543,8 @@ impl DriftApp {
         } else {
             if fills {
                 self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");
+            } else if all_tables {
+                self.update_drawn_on_sheet(sheet, after, "Edit tables");
             } else {
                 self.update_sheet_annotations(sheet, after, label, typing);
             }

@@ -2901,7 +2901,7 @@ impl DriftApp {
         } else if self.sheet_chain_input(ui, &response, rect, id, &layouts)
             || self.sheet_leader_input(ui, &response, rect, id, &layouts)
             || self.paper_grip_input(ui, &response, rect, &sheet, &views)
-            || self.table_edge_input(ui, &response, rect)
+            || self.table_edge_input(ui, &response, rect, &layouts)
         {
             self.drawing.view.sheet_anno_hover = None;
         } else if !{

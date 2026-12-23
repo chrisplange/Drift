@@ -285,10 +285,10 @@ impl DriftApp {
                 let views = doc.placed_views(&s);
                 self.start_field(sheet, &s, &views, sheet_tables::field_of(id, part));
             }
-            Some(TablePart::Filled(_)) => {
+            Some(TablePart::Filled(_)) if t.source.is_live() => {
                 self.status_next = Some("Filled from the drawing".into());
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -300,6 +300,7 @@ impl DriftApp {
         ui: &egui::Ui,
         response: &egui::Response,
         rect: egui::Rect,
+        layouts: &[crate::sheet_notes::SheetLayout],
     ) -> bool {
         let map = self.paper_map(rect);
         if let Some(drag) = self.drawing.view.table_edge.clone() {
@@ -330,6 +331,11 @@ impl DriftApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             return true;
         }
+        // (Anything else held by the pointer goes on over an edge.)
+        let v = &self.drawing.view;
+        if v.sheet_anno_drag.is_some() || v.view_box.is_some() || v.view_drag.is_some() {
+            return false;
+        }
         let Some((sheet, id, t)) = self.picked_table() else {
             return false;
         };
@@ -340,8 +346,9 @@ impl DriftApp {
         );
         let near = |p: egui::Pos2| {
             let x = |e: &f64| map.to_screen(DVec2::new(*e, 0.0)).x;
-            (ruled.top()..=ruled.bottom())
-                .contains(&p.y)
+            // (Not where something else is drawn over the table.)
+            let its = Self::sheet_annotation_at(layouts, p).is_none_or(|top| top == id);
+            (its && (ruled.top()..=ruled.bottom()).contains(&p.y))
                 .then(|| {
                     let on = |e: &f64| (x(e) - p.x).abs() <= EDGE_REACH;
                     boxes.edges.iter().position(on)
@@ -361,6 +368,10 @@ impl DriftApp {
             });
             self.drawing.editor.doc.begin();
             return true;
+        }
+        // (A drag begun off the edges is another's, though it is over one by now.)
+        if response.dragged() || response.drag_started() || response.drag_stopped() {
+            return false;
         }
         if response.hover_pos().and_then(near).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

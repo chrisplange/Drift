@@ -391,7 +391,7 @@ impl DriftApp {
                 if looks_at_sheet {
                     theme::hint(
                         ui,
-                        "The sheet's own notes and dimensions. What its views show of the \
+                        "The sheet's own notes, dimensions and typed tables. What its views show of the \
                          model's is found in the model.",
                     );
                 }

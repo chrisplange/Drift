@@ -827,6 +827,8 @@ impl DriftApp {
             let table = drift_core::PaperTable::new(source, at);
             self.add_paper_item(&draft, |_| Some(SheetAnnotation::Table(table)));
             self.end_paper_draw();
+            // (A second quick click is no double-click on the new table.)
+            self.drawing.view.last_click = None;
             return true;
         }
         if let PaperTool::Symbol(pick) = draft.kind {

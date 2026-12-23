@@ -950,8 +950,8 @@ impl DriftApp {
             !on_tool && !calling_out && drawing.is_none(),
             "Select",
             "S",
-            "Pick a view, a note, a dimension, a line, a fill or the paper; drag a view, a \
-             note's text, a dimension's label, a line or a fill to move it",
+            "Pick a view, a note, a dimension, a table, a line, a fill or the paper; drag a \
+             view, a note's text, a dimension's label, a table, a line or a fill to move it",
             Err(ToolKind::Select),
         ) {
             self.set_tool(ToolKind::Select);

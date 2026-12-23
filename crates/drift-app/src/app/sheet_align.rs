@@ -355,6 +355,7 @@ impl DriftApp {
                     let line = text.trim().lines().next().unwrap_or_default();
                     format!("the note \u{201c}{}\u{201d}", theme::shortened(line, 24))
                 }
+                Some(SheetAnnotation::Table(_)) => "the table".into(),
                 _ => "the note".into(),
             },
         }

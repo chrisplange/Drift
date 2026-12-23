@@ -483,6 +483,8 @@ impl Document {
     /// else in the order they are met.
     fn listed_revisions(&self) -> Vec<(&crate::Revision, Vec<&str>)> {
         let mut out: Vec<(&crate::Revision, Vec<&str>)> = Vec::new();
+        // (It is asked for every frame, so not looked for one by one.)
+        let mut seen = std::collections::HashMap::new();
         for s in self.listed_sheets() {
             let number = s.fields.number.as_str();
             for r in &s.revisions {
@@ -490,11 +492,12 @@ impl Document {
                 if blank.iter().all(|t| t.trim().is_empty()) {
                     continue;
                 }
-                let same = |(o, _): &&mut (&crate::Revision, Vec<&str>)| {
-                    (&o.rev, &o.date, &o.description) == (&r.rev, &r.date, &r.description)
-                };
-                match out.iter_mut().find(same) {
-                    Some((_, on)) if on.contains(&number) => {}
+                let at = *seen
+                    .entry((&r.rev, &r.date, &r.description))
+                    .or_insert(out.len());
+                match out.get_mut(at) {
+                    // (A sheet's rows are met together.)
+                    Some((_, on)) if on.last() == Some(&number) => {}
                     Some((_, on)) => on.push(number),
                     None => out.push((r, vec![number])),
                 }

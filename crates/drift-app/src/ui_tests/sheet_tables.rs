@@ -346,7 +346,7 @@ fn dragging_a_column_edge_sets_its_width_in_one_undo_step() {
     h.key_press(Key::Escape);
     h.run();
     assert_eq!(widths(&h), [40.0; 3]);
-    button(&mut h, to, false);
+    button(&h, to, false);
     h.run();
     assert_eq!(widths(&h), [40.0; 3]);
     assert_eq!(depth(&h), before);
@@ -492,4 +492,58 @@ fn a_tables_rows_and_columns_are_added_and_taken_out() {
     h.run();
     assert_eq!(table(&h, &p, id).rows.len(), 5);
     assert_eq!(depth(&h), before + 5);
+}
+
+#[test]
+fn a_picked_tables_edges_leave_other_drags_alone() {
+    let mut id = None;
+    let Some((mut h, p)) = on_sheet(|p| id = Some(put(p, typed()))) else {
+        return;
+    };
+    let id = id.unwrap();
+    let inside = cell(&h, &p, id, (1, 0));
+    click_paper(&mut h, inside);
+    let before = depth(&h);
+    // Begun beside the first column's edge, with the first move onto it: the table moves.
+    let from = V(66.0, inside.y);
+    let (a, b) = (on_paper(&h, from), on_paper(&h, V(70.0, inside.y)));
+    h.hover_at(a);
+    h.run();
+    button(&h, a, true);
+    h.run();
+    for at in [
+        b,
+        on_paper(&h, V(76.0, inside.y)),
+        on_paper(&h, V(90.0, inside.y)),
+    ] {
+        h.hover_at(at);
+        h.run();
+    }
+    button(&h, on_paper(&h, V(90.0, inside.y)), false);
+    h.run();
+    let t = table(&h, &p, id);
+    assert!(t.at.x > 45.0, "it moved: {}", t.at);
+    assert!(t.columns.iter().all(|c| c.width == 40.0));
+    assert_eq!(depth(&h), before + 1);
+    assert!(!h.state().drawing.editor.doc.in_transaction());
+    undo(&mut h);
+    // A box let go of over an edge is done there.
+    click_paper(&mut h, inside);
+    drag_paper(&mut h, V(20.0, 225.0), V(70.0, 262.0));
+    assert!(h.state().drawing.view.view_box.is_none());
+    assert!(h.state().picked_sheet_annotations().is_empty());
+}
+
+#[test]
+fn a_double_click_places_a_table_and_types_nothing() {
+    let Some((mut h, p)) = on_sheet(|_| {}) else {
+        return;
+    };
+    h.state_mut().start_table(TableSource::Sheets);
+    h.run();
+    let at = on_paper(&h, V(30.0, 270.0));
+    double_click(&mut h, at);
+    assert_eq!(typing(&h), None);
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.sheet(p.sheet).unwrap().annotations.len(), 1);
 }

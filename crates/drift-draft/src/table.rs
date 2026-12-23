@@ -3,7 +3,7 @@
 
 use drift_core::{Bounds, DVec2};
 
-use crate::page::{Align, Drawing, Pen, Prim, TextStyle};
+use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
 use crate::sheet::fitted;
 
 /// The outer rule and the one under the headings, and the rest (mm).
@@ -121,7 +121,14 @@ fn write(d: &mut Drawing, layer: &str, cell: &Bounds, text: &str, height: f64, s
         return;
     }
     let room = cell.size().x - 1.2 * height;
+    // (Nothing in a column too narrow for any of it: never over the next one.)
+    if room <= 0.0 {
+        return;
+    }
     let (line, set) = fitted(line.trim_end(), height, style, room);
+    if styled_width(&line, set, style) > room + 1e-9 {
+        return;
+    }
     d.styled_text(
         layer,
         Pen::new(LIGHT),
@@ -293,6 +300,24 @@ mod tests {
             .unwrap();
         assert!(cut.0.ends_with("..."));
         assert!(texts.iter().any(|(t, ..)| t == "Two lines"));
+    }
+
+    #[test]
+    fn a_column_too_narrow_for_its_text_is_left_empty() {
+        for width in [2.0, 3.5, 4.0, 6.0, 9.0] {
+            let boxes = table_boxes(DVec2::ZERO, &[width, 40.0], 1, false, false, 2.5);
+            let t = TableTexts {
+                rows: vec![vec!["A long text".into(), "B".into()]],
+                ..TableTexts::default()
+            };
+            let mut d = Drawing::new(DVec2::splat(100.0));
+            draw_table(&t, &boxes, 2.5, "L", &mut d);
+            for (text, at, height, style) in texts(&d) {
+                let end = at.x + styled_width(&text, height, style);
+                let column = if text == "B" { width + 40.0 } else { width };
+                assert!(end <= column + 1e-6, "{text} in {width}");
+            }
+        }
     }
 
     #[test]

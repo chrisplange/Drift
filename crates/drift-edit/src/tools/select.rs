@@ -88,10 +88,11 @@ pub(super) struct Grab {
     pub(super) delta: DVec2,
     pub(super) picking_base: bool,
     pub(super) lock: Option<Lock>,
-    /// Along the line rested on last during the move, and square to it: X and Y follow them.
-    pub(super) line_axes: Option<[DVec2; 2]>,
-    /// Those X and Y follow with no line rested on, as when the move began (what moves may be
-    /// what they come from).
+    /// Along the line rested on last during the move, and square to it: what X or Y pressed
+    /// again goes by.
+    line_axes: Option<[DVec2; 2]>,
+    /// The coordinate base's, which X and Y follow (none: global), as when the move began (what
+    /// moves may be what they come from).
     base_axes: Option<[DVec2; 2]>,
     pub(super) typed: [Option<f64>; 2],
     /// The offset the geometry has been moved by so far in the open transaction.
@@ -197,7 +198,7 @@ impl Grab {
                 _ => d,
             },
             None if any_typed(self.typed) => {
-                let [x, y] = self.line_axes.unwrap_or(local_axes::GLOBAL);
+                let [x, y] = self.first_axes();
                 x * self.typed[0].unwrap_or(0.0) + y * self.typed[1].unwrap_or(0.0)
             }
             None => d,
@@ -221,41 +222,43 @@ impl Grab {
         }
     }
 
-    /// The line the pointer rested on last is the one X and Y follow, when `on` (the
-    /// preference). (Not while an offset is typed, which would change under the typing; and Alt
-    /// only hides it.)
-    fn follow_line(&mut self, p: &Pointer, on: bool) {
-        if !p.alt && !any_typed(self.typed) {
-            let last = p.lines.iter().flatten().last().filter(|_| on);
-            self.line_axes = last.and_then(local_axes::along_line).or(self.base_axes);
+    /// The directions X and Y go in until a line's are asked for: the coordinate base's, or
+    /// global.
+    fn first_axes(&self) -> [DVec2; 2] {
+        self.base_axes.unwrap_or(local_axes::GLOBAL)
+    }
+
+    /// Note the line the pointer rested on last, for X or Y pressed again. It steers nothing
+    /// until then. (Alt only hides it.)
+    fn note_line(&mut self, p: &Pointer) {
+        if !p.alt {
+            let last = p.lines.iter().flatten().last();
+            self.line_axes = last.and_then(local_axes::along_line);
         }
     }
 
     /// What X and Y do, for the hint.
     fn lock_hint(&self) -> &'static str {
         let base = self.base_axes.is_some();
-        match self.lock {
-            Some(l) if base && Some(l.axes) == self.base_axes => match l.axis {
-                Axis::X => "X locked along the base",
-                Axis::Y => "Y locked square to the base",
-            },
-            Some(l) if l.is_local() => match l.axis {
-                Axis::X => "X locked along the line",
-                Axis::Y => "Y locked square to the line",
-            },
-            Some(l) if self.line_axes.is_some_and(|a| a != local_axes::GLOBAL) => match l.axis {
-                Axis::X => "X locked, global",
-                Axis::Y => "Y locked, global",
-            },
-            Some(l) => match l.axis {
-                Axis::X => "X locked",
-                Axis::Y => "Y locked",
-            },
-            None if base && self.line_axes == self.base_axes => {
+        let Some(l) = self.lock else {
+            return if base {
                 "X: along the base · Y: square to it"
-            }
-            None if self.line_axes.is_some() => "X: along the line · Y: square to it",
-            None => "X / Y: lock",
+            } else {
+                "X / Y: lock"
+            };
+        };
+        let again = l.along_line(self.line_axes).is_some();
+        match (l.axis, l.by_line, base, again) {
+            (Axis::X, true, ..) => "X locked along the line",
+            (Axis::Y, true, ..) => "Y locked square to the line",
+            (Axis::X, _, true, true) => "X locked along the base · X again: along the line",
+            (Axis::Y, _, true, true) => "Y locked square to the base · Y again: square to the line",
+            (Axis::X, _, true, false) => "X locked along the base",
+            (Axis::Y, _, true, false) => "Y locked square to the base",
+            (Axis::X, _, false, true) => "X locked · X again: along the line",
+            (Axis::Y, _, false, true) => "Y locked · Y again: square to the line",
+            (Axis::X, _, false, false) => "X locked",
+            (Axis::Y, _, false, false) => "Y locked",
         }
     }
 
@@ -559,10 +562,8 @@ pub struct SelectTool {
     pub(super) rest: Option<Rest>,
     /// The box of what moves, when the move began.
     frame: Option<Bounds>,
-    /// The directions X and Y follow in the moves to come, unless a line is rested on.
+    /// The directions X and Y follow in the moves to come (the coordinate base's).
     base_axes: Option<[DVec2; 2]>,
-    /// A line rested on during a move doesn't set its X and Y (the preference is off).
-    ignore_lines: bool,
     /// What moves, turns or scales, as drawn when that began.
     outline: Option<Vec<Shape>>,
     /// The centroid of what moves, turns or scales, found when a new base point is asked for.
@@ -620,7 +621,6 @@ impl SelectTool {
             self.outline = Some(outline_of(ed, ids, instances));
             if let Some(grab) = &mut self.grab {
                 grab.base_axes = self.base_axes;
-                grab.line_axes = grab.line_axes.or(self.base_axes);
             }
         }
         if (self.grab.is_some() || self.spin.is_some()) && self.rest.is_none() {
@@ -1086,27 +1086,20 @@ impl Tool for SelectTool {
     }
 
     fn axis_dirs(&self) -> [DVec2; 2] {
-        let axes = self.grab.as_ref().and_then(|g| match g.lock {
-            Some(lock) => Some(lock.axes),
-            None => g.line_axes,
-        });
-        axes.unwrap_or(local_axes::GLOBAL)
+        self.grab.as_ref().map_or(local_axes::GLOBAL, |g| {
+            g.lock.map_or_else(|| g.first_axes(), |lock| lock.axes)
+        })
     }
 
     fn set_base_axes(&mut self, axes: Option<[DVec2; 2]>) {
         self.base_axes = axes;
     }
 
-    fn set_follow_lines(&mut self, on: bool) {
-        self.ignore_lines = !on;
-    }
-
     fn local_axes(&self) -> Option<DVec2> {
         let grab = self.grab.as_ref().filter(|g| !g.picking_base)?;
         // (The coordinate base's are drawn on it.)
-        let locked = grab.lock.filter(Lock::is_local).map(|l| l.axes);
-        let axes = locked.or(grab.line_axes);
-        (axes.is_some() && axes != grab.base_axes).then_some(grab.base + grab.applied)
+        let by_line = grab.lock.is_some_and(|l| l.by_line);
+        by_line.then_some(grab.base + grab.applied)
     }
 
     fn began_at(&self) -> &[Shape] {
@@ -1140,7 +1133,7 @@ impl Tool for SelectTool {
                 } else if grab.by_mouse.is_some() {
                     // A mouse drag takes a typed distance once it has left its base point.
                     if grab.left_base { &["Distance"] } else { &[] }
-                } else if grab.line_axes.is_some() {
+                } else if grab.base_axes.is_some() {
                     &["Along", "Across"]
                 } else {
                     &["dX", "dY"]
@@ -1233,7 +1226,7 @@ impl Tool for SelectTool {
         let lock = grab
             .lock
             .map_or(String::new(), |l| format!("  [{:?} locked]", l.axis));
-        Some(match (grab.lock, grab.line_axes) {
+        Some(match (grab.lock, grab.base_axes) {
             (Some(l), _) if l.is_local() => {
                 let name = ["Along", "Across"][l.slot()];
                 format!("{name} {}{lock}", length(d.dot(l.dir())))
@@ -1645,11 +1638,10 @@ impl SelectTool {
     /// Input to a drag of the selection with the mouse: it follows the pointer until the
     /// button is let go.
     fn mouse_move_input(&mut self, input: Input, ed: &mut Editor) {
-        let on = !self.ignore_lines;
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
-                grab.follow_line(&p, on);
+                grab.note_line(&p);
                 grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                 grab.heading(&p);
                 let offset = grab.offset();
@@ -1670,11 +1662,10 @@ impl SelectTool {
 
     /// Input to a modal move (G): it follows the pointer until a click or Enter confirms it.
     fn modal_move_input(&mut self, input: Input, ed: &mut Editor) {
-        let on = !self.ignore_lines;
         let Some(grab) = &mut self.grab else { return };
         match input {
             Input::Hover(p) | Input::Drag(p) => {
-                grab.follow_line(&p, on);
+                grab.note_line(&p);
                 if !grab.picking_base {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     let offset = grab.offset();
@@ -2078,9 +2069,9 @@ impl SelectTool {
             (ToolKey::X | ToolKey::Y, Some(grab)) if !grab.picking_base => {
                 let axis = if key == ToolKey::X { Axis::X } else { Axis::Y };
                 if let Some(p) = pointer {
-                    grab.follow_line(p, !self.ignore_lines);
+                    grab.note_line(p);
                 }
-                grab.lock = Lock::next(grab.lock, axis, grab.line_axes);
+                grab.lock = Lock::next(grab.lock, axis, grab.first_axes(), grab.line_axes);
                 let to = grab.offset();
                 grab.apply(to, ed);
                 if grab.applied != to && grab.by_mouse.is_none() {

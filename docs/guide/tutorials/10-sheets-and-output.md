@@ -613,7 +613,7 @@ all three, untick **In sheet index** in its **Sheet setup**.
 Double-click a cell, a heading or the title to type in it. **Tab** goes to the next, and `{number}`
 and the other fields work as they do in notes. Right-click for rows and columns, and drag a
 column's edge to change its width. The Inspector has the table's source, headings, text height and
-columns. A table too long for the sheet isn't split: the Inspector says that it runs off.
+columns; drag a column by its dots there to change the order. A table too long for the sheet isn't split: the Inspector says that it runs off.
 
 The same five tools draw in the model once you are inside a view: double-click a view on
 the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**

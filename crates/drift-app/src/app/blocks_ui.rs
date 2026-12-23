@@ -29,8 +29,10 @@ pub(crate) fn paint_block_fit(
     color: egui::Color32,
     extent: Option<f64>,
 ) {
+    // (Less what the block's values hide.)
+    let shown = || items.iter().filter(|i| !i.hidden);
     let mut b = drift_core::Bounds::EMPTY;
-    for item in items {
+    for item in shown() {
         let s = item.shape.bounds();
         b.include(s.min);
         b.include(s.max);
@@ -48,7 +50,7 @@ pub(crate) fn paint_block_fit(
         rect.center() + egui::vec2(d.x as f32, -d.y as f32)
     };
     let stroke = egui::Stroke::new(1.25, color);
-    for item in items {
+    for item in shown() {
         match item.shape {
             Shape::Line { a, b } => {
                 painter.line_segment([to(a), to(b)], stroke);
@@ -939,6 +941,109 @@ impl DriftApp {
         }
     }
 
+    /// When a block made of the picked curves and fills shows them (#820): always, or by
+    /// one of the drawing's yes/no values (the block's own, while it is edited). Shown while
+    /// a block is edited, and wherever the drawing has a yes/no value to show them by.
+    pub(crate) fn shown_when_section(&mut self, ui: &mut egui::Ui) {
+        use drift_core::ShownWhen;
+        let ed = &self.drawing.editor;
+        let Some(picked) = ed.picked_shown_when() else {
+            return;
+        };
+        let values = ed.yes_no_variables();
+        let editing = ed.block_edit.is_some();
+        if !editing && values.is_empty() {
+            return;
+        }
+        let said = |when: Option<ShownWhen>| match when {
+            None => "Always".to_owned(),
+            Some(s) => {
+                let name = values
+                    .iter()
+                    .find(|(v, _)| *v == s.variable)
+                    .map_or("", |(_, n)| n.as_str());
+                if s.is {
+                    format!("When {name}")
+                } else {
+                    format!("When not {name}")
+                }
+            }
+        };
+        theme::section(ui, "Shown in copies");
+        let mut choice: Option<Option<ShownWhen>> = None;
+        theme::row(ui, "Shown", |ui| {
+            let now = if picked.mixed {
+                "Varies".to_owned()
+            } else {
+                said(picked.when)
+            };
+            egui::ComboBox::from_id_salt("shown_when")
+                .icon(crate::theme::combo_icon)
+                .selected_text(now)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    let current = (!picked.mixed).then_some(picked.when);
+                    let mut options = vec![None];
+                    for (variable, _) in &values {
+                        for is in [true, false] {
+                            options.push(Some(ShownWhen {
+                                variable: *variable,
+                                is,
+                            }));
+                        }
+                    }
+                    for option in options {
+                        if ui
+                            .selectable_label(current == Some(option), said(option))
+                            .clicked()
+                        {
+                            choice = Some(option);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Which copies of a block made of this show it: all of them, or those \
+                     where a yes/no value of the block is ticked (or isn't). It does nothing \
+                     until this is in a block",
+                );
+        });
+        // A new yes/no value, named here: the picked show by it.
+        let kept = egui::Id::new("shown_when_new_value");
+        let mut name = ui.data(|d| d.get_temp::<String>(kept)).unwrap_or_default();
+        let mut add = false;
+        theme::row(ui, "New value", |ui| {
+            let button = 44.0;
+            let field = crate::theme::field(
+                ui,
+                egui::TextEdit::singleline(&mut name)
+                    .desired_width(ui.available_width() - button - ui.spacing().item_spacing.x)
+                    .hint_text("Knob"),
+            )
+            .on_hover_text(
+                "Name a new yes/no value and press Enter: this is shown in the copies where \
+                 it is ticked",
+            );
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let clicked = ui
+                .add_enabled(!name.trim().is_empty(), egui::Button::new("Add"))
+                .clicked();
+            add = (entered || clicked) && !name.trim().is_empty();
+        });
+        ui.data_mut(|d| d.insert_temp(kept, name.clone()));
+        let now = ui.input(|i| i.time);
+        if add {
+            match self.drawing.editor.show_picked_by_new(&name, true) {
+                Ok(_) => ui.data_mut(|d| d.remove::<String>(kept)),
+                Err(e) => self.set_status(format!("Can't add {}: {e}", name.trim()), true, now),
+            }
+        } else if let Some(when) = choice
+            && let Err(e) = self.drawing.editor.set_picked_shown_when(when)
+        {
+            self.set_status(format!("Can't change when it is shown: {e}"), true, now);
+        }
+    }
+
     fn copy_values_section(&mut self, ui: &mut egui::Ui) {
         /// What a value's limits allow, to add to its field's hover ("" for none).
         fn limits_said(l: &drift_core::ValueLimits, say: impl Fn(f64) -> String) -> String {
@@ -1029,6 +1134,41 @@ impl DriftApp {
                 .filter(|v| v.is_finite())
         };
         for v in &values {
+            // A yes/no value is a box to tick (#820).
+            if v.kind == drift_core::Kind::YesNo {
+                theme::row(ui, &v.name, |ui| {
+                    let was = v.value.is_some_and(drift_core::units::is_yes);
+                    let mut on = was;
+                    let tick = ui
+                        .add(crate::theme::Checkbox::new(&mut on, "").indeterminate(v.mixed))
+                        .on_hover_text(if v.own {
+                            "This copy's own choice. Tick it as its type has it (the block, \
+                             with no type) to follow that again"
+                        } else {
+                            "The block's choice: what it shows or hides in this copy. Tick or \
+                             untick it to give this copy its own"
+                        });
+                    let name = v.name.clone();
+                    tick.widget_info(move || {
+                        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, was, &name)
+                    });
+                    if tick.changed() {
+                        // (Some ticked, some not: a click ticks them all.)
+                        let yes = on || v.mixed;
+                        let text = if yes { "yes" } else { "no" };
+                        set = Some((v.variable, text.to_owned(), v.name.clone()));
+                    }
+                    if v.own
+                        && ui
+                            .small_button("Reset")
+                            .on_hover_text("The copy's own choice: back to its type's")
+                            .clicked()
+                    {
+                        revert = Some((v.variable, v.name.clone()));
+                    }
+                });
+                continue;
+            }
             let limits = v.limits;
             let step = limits.step.unwrap_or(unit_step);
             let snap = move |mm: f64| {

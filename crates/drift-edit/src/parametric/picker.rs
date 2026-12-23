@@ -3,7 +3,6 @@
 //! the picker's own commands on top of the type model's.
 
 use drift_core::SketchItem;
-use drift_core::units::tidy_expression;
 
 use super::*;
 
@@ -114,11 +113,12 @@ impl Editor {
                     .keys()
                     .filter_map(|v| {
                         let (text, was) = (all.get(v)?, now.get(v)?);
+                        let kind = sketch.variable(*v)?.kind;
                         Some(TypeValue {
                             variable: *v,
                             name: sketch.variable(*v)?.name.clone(),
-                            text: tidy_expression(text),
-                            now: tidy_expression(was),
+                            text: shown_value(kind, text),
+                            now: shown_value(kind, was),
                             differs: !same(
                                 all_numbers.get(v).copied().flatten(),
                                 now_numbers.get(v).copied().flatten(),
@@ -179,7 +179,9 @@ impl Editor {
             .flat_map(|i| {
                 items
                     .iter()
-                    .filter(|item| !matches!(item.shape, drift_core::Shape::Point(_)))
+                    .filter(|item| {
+                        !item.hidden && !matches!(item.shape, drift_core::Shape::Point(_))
+                    })
                     .map(|item| crate::tools::preview(i.apply_shape(&item.shape)))
             })
             .collect()

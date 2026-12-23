@@ -339,6 +339,7 @@ impl Sketch {
     fn push(&mut self, shape: Shape) -> &mut Self {
         let appearance = self.pen.unwrap_or(Pen::Normal).appearance();
         self.items.push(BlockItem {
+            hidden: false,
             shape,
             style: LineKind::Solid,
             appearance,

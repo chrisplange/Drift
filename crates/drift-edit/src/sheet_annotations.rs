@@ -609,15 +609,27 @@ fn leaders_of(doc: &drift_core::Document, id: drift_core::AnnotationId) -> &[Lea
     }
 }
 
+/// What of an annotation isn't written in it, for moving it: how things are on its sheet now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Now {
+    /// Where a dimension's label is, paper mm from its anchor.
+    pub label: Option<DVec2>,
+    /// The scale of the view a revision cloud is seen through.
+    pub scale: Option<f64>,
+}
+
 /// `a` with what a drag moves put `by` further (paper mm): a note's text, a dimension's
-/// label (from where it is now, `label_now` paper mm from its anchor, if it hasn't been
+/// label (from where it is now, `now.label` paper mm from its anchor, if it hasn't been
 /// placed yet), or the whole of what is drawn on the paper itself (a line, a fill, a symbol or a table).
-pub fn moved(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetAnnotation {
+///
+/// A revision cloud seen through a view moves as far on the paper: `now.scale` model mm to a
+/// paper mm; without that it stays on what it is round.
+pub fn moved(a: &SheetAnnotation, by: DVec2, now: Now) -> SheetAnnotation {
     let mut a = a.clone();
     match &mut a {
         SheetAnnotation::Note { at, .. } => *at += by,
         SheetAnnotation::Dimension { label, .. } => {
-            if let Some(from) = label.or(label_now) {
+            if let Some(from) = label.or(now.label) {
                 *label = Some(from + by);
             }
         }
@@ -631,6 +643,15 @@ pub fn moved(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetA
         }
         SheetAnnotation::Symbol { at, .. } => *at += by,
         SheetAnnotation::Table(t) => t.at += by,
+        SheetAnnotation::Cloud(c) => {
+            let by = match c.port {
+                None => by,
+                Some(_) => by * now.scale.unwrap_or(0.0),
+            };
+            for p in &mut c.ring {
+                *p += by;
+            }
+        }
     }
     a
 }
@@ -1871,7 +1892,7 @@ mod tests {
         let (id, note) = p.annotations().remove(0);
         let depth = p.ed.history.undo_depth();
         // Moved 5 right, 3 up.
-        let there = moved(&note, V(5.0, 3.0), None);
+        let there = moved(&note, V(5.0, 3.0), Now::default());
         p.ed.set_sheet_annotation(p.sheet, id, there.clone(), "Move sheet note")
             .unwrap();
         assert_eq!(p.ed.history.undo_depth(), depth + 1);
@@ -1924,7 +1945,14 @@ mod tests {
             None,
         );
         assert!(matches!(
-            moved(&d, V(1.0, 2.0), Some(V(0.0, -7.0))),
+            moved(
+                &d,
+                V(1.0, 2.0),
+                Now {
+                    label: Some(V(0.0, -7.0)),
+                    ..Now::default()
+                }
+            ),
             SheetAnnotation::Dimension { label: Some(l), .. } if l == V(1.0, -5.0)
         ));
     }
@@ -2009,7 +2037,8 @@ mod wall_tests {
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. }
-                | SheetAnnotation::Table(_) => None,
+                | SheetAnnotation::Table(_)
+                | SheetAnnotation::Cloud(_) => None,
             })
         };
         let near = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-6);

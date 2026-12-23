@@ -865,6 +865,10 @@ impl DriftApp {
         sheet.fields.number = number;
         sheet.name = format!("{} copy", sheet.name.trim());
         sheet.revisions.clear();
+        // (And no clouds, which are round what they changed.)
+        sheet
+            .annotations
+            .retain(|_, a| !matches!(a, drift_core::SheetAnnotation::Cloud(_)));
         self.drawing.editor.doc.begin();
         if views {
             let mut copies = std::collections::BTreeMap::new();
@@ -995,6 +999,18 @@ impl DriftApp {
         }
         self.symbol_button(ui, names, edge);
         self.table_button(ui, names, edge);
+        let cloud = crate::app::sheet_draw::PaperTool::Cloud;
+        if place(
+            ui,
+            drawing == Some(cloud),
+            cloud.label(),
+            "",
+            cloud.tip(),
+            Ok(cloud.glyph()),
+        ) && let Some(id) = self.current_sheet()
+        {
+            self.start_paper_draw(id, cloud);
+        }
         if place(
             ui,
             false,

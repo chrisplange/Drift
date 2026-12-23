@@ -9,6 +9,7 @@ use drift_core::{
     SheetLeader, StyleOverride, TextAlign, Tolerance, View, Viewport,
 };
 use drift_core::{Block, BlockId, FillKind, FillStyle, Hatch, PaperSymbol};
+use drift_core::{CloudShow, Issue, IssueId, RevisionCloud};
 use drift_core::{LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use drift_core::{PaperTable, TableColumn, TableSource};
 use drift_io::{FORMAT_VERSION, Metadata, READER_VERSION, load, load_with_notes, save};
@@ -498,6 +499,108 @@ fn a_bad_symbol_is_refused() {
         assert_eq!(text.matches(&from).count(), 1, "{from} in {text}");
         assert!(load(&text.replacen(&from, to, 1)).is_err(), "{from} → {to}");
     }
+}
+
+/// A drawing with a cloud through a view, with a tag and a revision, and one on the paper with
+/// neither, as saved.
+fn clouds() -> (Drawing, IssueId, String) {
+    let mut d = drawing();
+    let issue = d.doc.add_issue(Issue {
+        rev: "A".into(),
+        ..Issue::default()
+    });
+    let ring = vec![V(100.0, 200.0), V(900.0, 200.0), V(500.0, 700.0)];
+    d.add(SheetAnnotation::Cloud(RevisionCloud {
+        ring: ring.clone(),
+        port: Some(d.ports[1]),
+        issue: Some(issue),
+        tag: Some(V(40.0, 25.0)),
+        arc: 6.5,
+    }));
+    d.add(SheetAnnotation::Cloud(RevisionCloud {
+        ring: ring.iter().map(|p| *p * 0.25).collect(),
+        port: None,
+        issue: None,
+        tag: None,
+        arc: 8.0,
+    }));
+    let text = save(&d.doc, &Metadata::default());
+    (d, issue, text)
+}
+
+#[test]
+fn every_kind_of_cloud_round_trips() {
+    let (mut d, issue, _) = clouds();
+    let text = round_trip(&d.doc);
+    let port = d.ports[1];
+    for want in [
+        format!(
+            r#""port":"{port}","points":[[100.0,200.0],[900.0,200.0],[500.0,700.0]],"issue":"{issue}","tag":[40.0,25.0],"arc":6.5}}"#
+        ),
+        r#""points":[[25.0,50.0],[225.0,50.0],[125.0,175.0]],"arc":8.0}"#.to_owned(),
+    ] {
+        assert!(text.contains(&want), "{want} in {text}");
+    }
+    assert!(!text.contains("\"clouds\""), "shown isn't written");
+    for show in [CloudShow::TagOnly, CloudShow::Hidden] {
+        let was = d.doc.issue(issue).unwrap().clone();
+        let to = Issue {
+            clouds: show,
+            ..was
+        };
+        d.doc.set_issue(issue, to);
+        let text = round_trip(&d.doc);
+        assert!(text.contains(&format!("\"clouds\":\"{}\"", show.key())));
+    }
+    let text = text.replacen(r#""rev":"A""#, r#""rev":"A","clouds":"some""#, 1);
+    assert!(load(&text).is_err());
+}
+
+#[test]
+fn a_bad_cloud_is_refused() {
+    let (_, _, text) = clouds();
+    let paper = r#""points":[[25.0,50.0],[225.0,50.0],[125.0,175.0]]"#;
+    let many = format!(
+        "\"points\":[{}]",
+        vec!["[1.0,2.0],[3.0,4.0]"; 501].join(",")
+    );
+    for (from, to) in [
+        (paper, r#""points":[[25.0,50.0],[225.0,50.0]]"#),
+        (paper, r#""points":[[5.0,5.0],[5.0,5.0],[5.0,5.0]]"#),
+        (
+            paper,
+            r#""points":[[25.0,50.0],[1e300,50.0],[125.0,175.0]]"#,
+        ),
+        (paper, many.as_str()),
+        (r#""arc":8.0"#, r#""arc":0.0"#),
+        (r#""arc":8.0"#, r#""arc":100.5"#),
+        (r#","arc":8.0"#, ""),
+        (r#""tag":[40.0,25.0]"#, r#""tag":[40.0,2.5e5]"#),
+        (r#""issue":"j"#, r#""issue":"e"#),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {text}");
+        assert!(load(&text.replacen(from, to, 1)).is_err(), "{from} → {to}");
+    }
+}
+
+#[test]
+fn a_clouds_missing_view_or_revision_is_repaired_and_said() {
+    let (d, issue, text) = clouds();
+    let port = d.ports[1];
+    let gone = text.replacen(&format!(r#""issue":"{issue}""#), r#""issue":"j9999""#, 1);
+    let (doc, _, notes) = load_with_notes(&gone).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("revision"), "{notes:?}");
+    let all: Vec<_> = doc.sheet(d.sheet).unwrap().annotations.values().collect();
+    assert!(matches!(all[0], SheetAnnotation::Cloud(c) if c.issue.is_none() && c.tag.is_some()));
+    let gone = text.replacen(
+        &format!(r#""port":"{port}","points""#),
+        r#""port":"r9999","points""#,
+        1,
+    );
+    let (doc, _, notes) = load_with_notes(&gone).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(doc.sheet(d.sheet).unwrap().annotations.len(), 1);
 }
 
 /// A drawing with a sheet index and a typed table on its sheet, as saved.
@@ -995,7 +1098,7 @@ fn a_52_file_opens_and_saves_as_53() {
         leaders[0].leader.end = LeaderEnd::Box;
     }
     doc.set_sheet_annotation(sheet, id, note).unwrap();
-    // And a symbol, and a table.
+    // And a symbol, a table and a revision cloud.
     let arrow = SheetAnnotation::Symbol {
         what: PaperSymbol::NorthArrow { size: 15.0 },
         at: V(30.0, 30.0),
@@ -1004,6 +1107,15 @@ fn a_52_file_opens_and_saves_as_53() {
     doc.add_sheet_annotation(sheet, arrow).unwrap();
     let table = PaperTable::new(TableSource::Sheets, V(30.0, 200.0));
     doc.add_sheet_annotation(sheet, SheetAnnotation::Table(table))
+        .unwrap();
+    let cloud = RevisionCloud {
+        ring: vec![V(10.0, 10.0), V(60.0, 10.0), V(60.0, 40.0)],
+        port: None,
+        issue: None,
+        tag: None,
+        arc: 8.0,
+    };
+    doc.add_sheet_annotation(sheet, SheetAnnotation::Cloud(cloud))
         .unwrap();
     let saved = save(&doc, &meta);
     assert!(saved.contains(r#""type":"table""#), "{saved}");
@@ -1408,7 +1520,8 @@ fn a_dimension_its_geometry_no_longer_fits_is_dropped_not_refused() {
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => None,
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => None,
         })
         .filter_map(|l| doc.sheet_leader_tip(sheet, l))
         .collect();
@@ -1504,7 +1617,7 @@ fn a_bad_sheet_annotation_is_refused() {
         edit("\"port\":\"r", "\"port\":\"w"),
         edit("\"label\":[0.0,-8.0]", "\"label\":[0.0,1e999]"),
         edit("\"at\":[60.0,260.0]", "\"at\":[60.0,null]"),
-        edit("\"type\":\"note\"", "\"type\":\"cloud\""),
+        edit("\"type\":\"note\"", "\"type\":\"balloon\""),
         // A leader to geometry with no viewport to see it through.
         edit(
             "{\"leader\":{\"to\":{\"at\":[70.0,240.0]}}}",
@@ -1658,6 +1771,12 @@ enum Made {
         weight: Option<usize>,
         outline: Option<usize>,
     },
+    Cloud {
+        ring: Vec<DVec2>,
+        port: Option<usize>,
+        tag: Option<DVec2>,
+        arc: f64,
+    },
     Table {
         source: usize,
         at: DVec2,
@@ -1779,6 +1898,18 @@ fn made() -> impl Strategy<Value = Made> {
                 angle,
                 size,
                 port,
+            }),
+        (
+            prop::collection::vec(point(), 3..9),
+            prop::option::of(0..3usize),
+            prop::option::of(point()),
+            1.0..100.0f64,
+        )
+            .prop_map(|(ring, port, tag, arc)| Made::Cloud {
+                ring,
+                port,
+                tag,
+                arc,
             }),
         (
             0..TableSource::ALL.len(),
@@ -1916,6 +2047,23 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 },
                 ends: [LeaderEnd::ALL[ends.0], LeaderEnd::ALL[ends.1]],
             }
+        }
+        Made::Cloud {
+            ring,
+            port,
+            tag,
+            arc,
+        } => {
+            let mut ring = ring.clone();
+            // (Never all in one place.)
+            ring[0] = ring[1] + V(1.0, 0.0);
+            SheetAnnotation::Cloud(RevisionCloud {
+                ring,
+                port: port.map(|p| d.ports[p]),
+                issue: None,
+                tag: *tag,
+                arc: *arc,
+            })
         }
         Made::Table {
             source,

@@ -11,6 +11,7 @@
     clippy::unimplemented
 )]
 
+pub mod cloud;
 pub mod crop;
 pub mod font;
 pub mod hatch;

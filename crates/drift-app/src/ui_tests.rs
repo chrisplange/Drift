@@ -105,6 +105,7 @@ mod shapes;
 mod sheet_align;
 /// A sheet's own notes and dimensions: placed, picked, moved, edited and deleted (#432).
 mod sheet_annotations;
+mod sheet_clouds;
 mod sheet_fields;
 /// The sheet Inspector's rows for notes and dimensions: style, wrap, leader ends, tolerance,
 /// and several edited at once.

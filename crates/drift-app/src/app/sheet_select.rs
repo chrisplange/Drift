@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use drift_core::{Bounds, DVec2, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId};
+use drift_edit::sheet_annotations::Now;
 use drift_edit::sheet_copies::{SheetCopies, annotations_of_views, moved_whole};
 use eframe::egui::{self, PointerButton};
 
@@ -46,8 +47,8 @@ pub(crate) struct AnnoSet {
 pub(crate) struct AnnoMove {
     id: SheetAnnotationId,
     was: SheetAnnotation,
-    /// A dimension's label offset then (paper mm), placed or not.
-    label: Option<DVec2>,
+    /// How it was on its sheet then: a dimension's label, the scale a cloud is seen at.
+    now: Now,
 }
 
 impl AnnoMove {
@@ -59,8 +60,8 @@ impl AnnoMove {
         id: SheetAnnotationId,
     ) -> Option<Self> {
         let was = sheet.annotations.get(&id)?.clone();
-        let label = label_now(doc, &was, layouts.iter().find(|l| l.id == id));
-        Some(AnnoMove { id, was, label })
+        let now = now_of(doc, sheet, &was, layouts.iter().find(|l| l.id == id));
+        Some(AnnoMove { id, was, now })
     }
 
     pub(crate) fn id(&self) -> SheetAnnotationId {
@@ -87,6 +88,25 @@ fn counted(views: usize, annotations: usize) -> String {
         (0, _) => a,
         (_, 0) => v,
         _ => format!("{v} and {a}"),
+    }
+}
+
+/// What moving `a`, laid out as `layout` on `sheet`, needs to know of how it is there.
+pub(crate) fn now_of(
+    doc: &drift_core::Document,
+    sheet: &Sheet,
+    a: &SheetAnnotation,
+    layout: Option<&SheetLayout>,
+) -> Now {
+    Now {
+        label: label_now(doc, a, layout),
+        scale: match a {
+            SheetAnnotation::Cloud(c) => {
+                let view = c.port.and_then(|p| doc.port_view(sheet, p));
+                view.map(|v| v.scale)
+            }
+            _ => None,
+        },
     }
 }
 
@@ -144,6 +164,14 @@ impl DriftApp {
                     .iter()
                     .filter(|id| doc.sheet_annotation(set.sheet, **id).is_some()),
             );
+        }
+        // (Nor a cloud hidden since: what isn't seen isn't moved or deleted.)
+        let doc = &self.drawing.editor.doc;
+        if let Some(sheet) = self.current_sheet().and_then(|s| doc.sheet(s)) {
+            out.retain(|id| {
+                let a = sheet.annotations.get(id);
+                a.is_some_and(|a| crate::sheet_clouds::is_drawn(doc, sheet, a))
+            });
         }
         out
     }
@@ -236,8 +264,8 @@ impl DriftApp {
 
     /// The annotations that move as a move of `views` (and what is picked) begins: the picked
     /// ones, and notes whose leaders all point through `views` (they belong to those views,
-    /// as in Onshape; any other note stays, as in Revit). A dimension whose own view is among
-    /// `views` follows it already, so it is left out.
+    /// as in Onshape; any other note stays, as in Revit). A dimension or a cloud whose own view
+    /// is among `views` follows it already, so it is left out.
     pub(crate) fn annotations_to_move(
         &self,
         sheet: &Sheet,
@@ -256,14 +284,21 @@ impl DriftApp {
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Table(_) => None,
+                | SheetAnnotation::Table(_)
+                | SheetAnnotation::Cloud(_) => None,
             }
         }));
         ids.into_iter()
             .filter_map(|id| {
-                if let SheetAnnotation::Dimension { port, .. } = sheet.annotations.get(&id)?
-                    && sheet.port(*port).is_some_and(|(i, _)| views.contains(&i))
-                {
+                let a = sheet.annotations.get(&id)?;
+                let through = match a {
+                    SheetAnnotation::Dimension { port, .. } => Some(*port),
+                    SheetAnnotation::Cloud(c) => c.port,
+                    _ => None,
+                };
+                let view = through.and_then(|p| sheet.port(p));
+                // (An issued revision's cloud stays where it is.)
+                if view.is_some_and(|(i, _)| views.contains(&i)) || doc.cloud_locked(a).is_some() {
                     return None;
                 }
                 AnnoMove::of(doc, sheet, layouts, id)
@@ -285,7 +320,7 @@ impl DriftApp {
         }
         for m in annos {
             // (Refused only past the furthest a paper number may be: it stays.)
-            let _ = doc.set_sheet_annotation(sheet, m.id, moved_whole(&m.was, by, m.label));
+            let _ = doc.set_sheet_annotation(sheet, m.id, moved_whole(&m.was, by, m.now));
         }
     }
 
@@ -320,6 +355,21 @@ impl DriftApp {
         true
     }
 
+    /// Say it if one of `ids` on `sheet` is a cloud of a revision that has been issued, which
+    /// isn't changed. Returns whether one is.
+    pub(crate) fn say_locked(&mut self, sheet: SheetId, ids: &BTreeSet<SheetAnnotationId>) -> bool {
+        let doc = &self.drawing.editor.doc;
+        let issue = ids
+            .iter()
+            .filter_map(|id| doc.sheet_annotation(sheet, *id))
+            .find_map(|a| doc.cloud_locked(a));
+        let Some(issue) = issue else {
+            return false;
+        };
+        self.status_next = Some(format!("Revision {} is issued", issue.rev.trim()));
+        true
+    }
+
     /// Take annotations and views off `id` in one step, and unpick them.
     fn remove_from_sheet(
         &mut self,
@@ -328,9 +378,19 @@ impl DriftApp {
         views: &BTreeSet<usize>,
         label: &str,
     ) {
+        self.say_locked(id, ids);
         let ed = &mut self.drawing.editor;
+        // (An issued revision's clouds stay, but go with a view that goes.)
+        let locked = |a: &SheetAnnotationId| {
+            let a = ed.doc.sheet_annotation(id, *a);
+            a.is_some_and(|a| ed.doc.cloud_locked(a).is_some())
+        };
+        let ids: Vec<SheetAnnotationId> = ids.iter().copied().filter(|a| !locked(a)).collect();
+        if ids.is_empty() && views.is_empty() {
+            return;
+        }
         ed.doc.begin();
-        for a in ids {
+        for a in &ids {
             ed.doc.remove_sheet_annotation(id, *a);
         }
         if let Some(mut s) = ed.doc.sheet(id).cloned()
@@ -439,6 +499,7 @@ impl DriftApp {
                             | SheetAnnotation::Region { .. }
                             | SheetAnnotation::Symbol { .. }
                             | SheetAnnotation::Table(_)
+                            | SheetAnnotation::Cloud(_)
                     )
                 )
             });

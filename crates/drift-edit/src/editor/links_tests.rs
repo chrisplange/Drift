@@ -1047,9 +1047,9 @@ fn a_variable_of_two_views_in_a_chain_changes_both() {
         value: 1250.0,
     };
     size_by(&mut s.ed, across, "w*1.25");
-    step(&mut s.ed, |ed| ed.set_variable(w, "1700").unwrap());
+    step(&mut s.ed, |ed| ed.set_variable(w, "700").unwrap());
     let [a, b] = [brace[1], brace[2]].map(|p| s.ed.doc.point(p).unwrap());
-    assert!(near(b.x - a.x, 1700.0) && near(a.distance(b), 2125.0));
+    assert!(near(b.x - a.x, 700.0) && near(a.distance(b), 875.0));
 }
 
 /// What can't follow takes no edit that would do nothing: a size it can't have is refused, by

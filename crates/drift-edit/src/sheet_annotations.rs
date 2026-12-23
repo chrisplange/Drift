@@ -796,6 +796,8 @@ mod tests {
                             shape: drift_core::LeaderShape::Straight,
                             shoulder: true,
                             shoulder_len: drift_core::Leader::SHOULDER,
+                            size: None,
+                            attach: drift_core::Attach::Top,
                         },
                     }],
                     style: Default::default(),

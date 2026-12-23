@@ -18,7 +18,7 @@ fn mm_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<
 
 /// [`mm_field`] at a width, for several values at once: `mixed` shows "Mixed" until it is
 /// changed.
-fn mm_field_mixed(
+pub(crate) fn mm_field_mixed(
     ui: &mut egui::Ui,
     width: f32,
     value: &mut f64,
@@ -28,6 +28,9 @@ fn mm_field_mixed(
     let field = egui::DragValue::new(value)
         .speed(0.05)
         .range(range)
+        // (A file's own value past the range stays until another is typed: showing it is not
+        // an edit.)
+        .clamp_existing_to_range(false)
         .max_decimals(3);
     let field = if mixed {
         field.custom_formatter(|_, _| "Mixed".to_owned())
@@ -94,6 +97,7 @@ impl DriftApp {
                 .icon(crate::theme::combo_icon)
                 .selected_text(style.arrow.label())
                 .width(ui.available_width())
+                .height(crate::theme::HEADS_MENU)
                 .show_ui(ui, |ui| {
                     for a in ArrowStyle::ALL {
                         ui.selectable_value(&mut style.arrow, a, a.label());
@@ -542,6 +546,11 @@ fn style_row(
     reset
 }
 
+/// Whether a dimension has a head at each of two ends: all but a radius.
+pub(crate) fn has_two_ends(c: &drift_core::Constraint) -> bool {
+    c.is_dimension() && !matches!(c, drift_core::Constraint::Radius { .. })
+}
+
 /// What the Drafting style rows are shown for: the picked dimensions and annotations of the
 /// model, or of a sheet.
 pub(crate) struct StyleRows<'a> {
@@ -554,6 +563,8 @@ pub(crate) struct StyleRows<'a> {
     /// The Arrows row. Not for notes alone: a note's leaders each have an end of their own,
     /// and only the arrow size reaches them.
     pub arrows: bool,
+    /// Each of them has two ends (dimensions, none of them a radius): the heads can differ.
+    pub two_ends: bool,
     /// The rows for what shows a number: Text, Zeros and Dual units.
     pub numbers: bool,
     /// The rows for extension lines.
@@ -580,6 +591,49 @@ pub(crate) fn differ<T: PartialEq>(values: impl IntoIterator<Item = T>) -> bool 
 /// Whether the picked ones are drawn with different values of one setting.
 fn varies<T: PartialEq>(shown: &[DraftStyle], of: impl Fn(&DraftStyle) -> T) -> bool {
     differ(shown.iter().map(of))
+}
+
+/// What was chosen in a menu of a dimension's heads.
+enum HeadChoice {
+    Head(ArrowStyle),
+    /// A head of its own for each end.
+    Apart,
+}
+
+/// A menu of heads showing what `heads` are ("Mixed" when they differ); with `split` it ends
+/// with "Different ends". `own`: the row has a reset arrow beside it.
+fn head_menu(
+    ui: &mut egui::Ui,
+    salt: &str,
+    own: bool,
+    heads: &[ArrowStyle],
+    split: bool,
+) -> Option<HeadChoice> {
+    let shown = heads.first().copied().unwrap_or_default();
+    let mixed = differ(heads.iter().copied());
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(salt)
+        .icon(crate::theme::combo_icon)
+        .selected_text(if mixed { "Mixed" } else { shown.label() })
+        .width(style_menu_width(ui, own))
+        .height(crate::theme::HEADS_MENU)
+        .show_ui(ui, |ui| {
+            for a in ArrowStyle::ALL {
+                if ui
+                    .selectable_label(!mixed && shown == a, a.label())
+                    .clicked()
+                {
+                    chosen = Some(HeadChoice::Head(a));
+                }
+            }
+            if split {
+                ui.separator();
+                if ui.selectable_label(false, "Different ends").clicked() {
+                    chosen = Some(HeadChoice::Apart);
+                }
+            }
+        });
+    chosen
 }
 
 /// The Drafting style section: each setting shows what the picked ones are drawn with (the
@@ -631,25 +685,37 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
             *edit = Some(Box::new(|o| o.text_height = None));
         }
     }
+    // With different ends there is a row for each, called as a sheet line's are.
+    let apart = rows.two_ends && set(|o| o.arrow_far.is_some());
     let own_arrow = set(|o| o.arrow.is_some());
-    let mixed = varies(&all, |s| s.arrow);
+    let heads: Vec<ArrowStyle> = all.iter().map(|s| s.arrow).collect();
+    let name = if apart { "Start" } else { "Arrows" };
     if rows.arrows
-        && style_row(ui, "Arrows", own_arrow, |ui| {
-            egui::ComboBox::from_id_salt("own_arrow")
-                .icon(crate::theme::combo_icon)
-                .selected_text(if mixed { "Mixed" } else { shown.arrow.label() })
-                .width(style_menu_width(ui, own_arrow))
-                .show_ui(ui, |ui| {
-                    for a in ArrowStyle::ALL {
-                        let on = !mixed && shown.arrow == a;
-                        if ui.selectable_label(on, a.label()).clicked() {
-                            *edit = Some(Box::new(move |o| o.arrow = Some(a)));
-                        }
-                    }
-                });
+        && style_row(ui, name, own_arrow, |ui| {
+            let split = rows.two_ends && !apart;
+            match head_menu(ui, "own_arrow", own_arrow, &heads, split) {
+                Some(HeadChoice::Head(a)) => *edit = Some(Box::new(move |o| o.arrow = Some(a))),
+                // (Each begins with the head it has.)
+                Some(HeadChoice::Apart) => {
+                    *edit = Some(Box::new(move |o| {
+                        o.arrow_far = Some(o.apply(&drawing).arrow);
+                    }));
+                }
+                None => {}
+            }
         })
     {
         *edit = Some(Box::new(|o| o.arrow = None));
+    }
+    if rows.arrows && apart {
+        let heads: Vec<ArrowStyle> = all.iter().map(|s| s.arrow_far.unwrap_or(s.arrow)).collect();
+        if style_row(ui, "End", true, |ui| {
+            if let Some(HeadChoice::Head(a)) = head_menu(ui, "own_arrow_far", true, &heads, false) {
+                *edit = Some(Box::new(move |o| o.arrow_far = Some(a)));
+            }
+        }) {
+            *edit = Some(Box::new(|o| o.arrow_far = None));
+        }
     }
     let mut v = shown.arrow_size;
     let mixed = varies(&all, |s| s.arrow_size);
@@ -874,6 +940,10 @@ impl DriftApp {
         let extension = refs
             .iter()
             .all(|r| matches!(r, AnnotationRef::Dimension(_)));
+        let two_ends = refs.iter().all(|r| match r {
+            AnnotationRef::Dimension(id) => doc.constraint(*id).is_some_and(has_two_ends),
+            AnnotationRef::Annotation(_) => false,
+        });
         let change = style_rows(
             ui,
             &StyleRows {
@@ -881,6 +951,7 @@ impl DriftApp {
                 own: &own,
                 text_height: !notes,
                 arrows: !only_notes,
+                two_ends,
                 numbers,
                 extension,
                 unit: doc.units().text_size_unit(),

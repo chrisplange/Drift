@@ -318,7 +318,10 @@ impl DriftApp {
                 LeaderGrip::Tip(k)
                 | LeaderGrip::Bend(k)
                 | LeaderGrip::Shoulder(k)
-                | LeaderGrip::Curve(k) => self.drawing.view.sheet_leader = Some((id, k)),
+                | LeaderGrip::Curve(k) => {
+                    self.drawing.view.sheet_leader = Some((id, k));
+                    self.drawing.view.sheet_note_typing = None;
+                }
             }
         } else if response.clicked_by(PointerButton::Secondary) {
             // (Its note's menu.)

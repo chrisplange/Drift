@@ -9,6 +9,7 @@ use drift_draft::page::{Pen, Prim};
 use eframe::egui::{self, Pos2};
 
 use crate::annotations::{AnnotationColors, AnnotationState, Pen as Painter};
+use crate::heads::Part;
 use crate::overlay::ScreenMap;
 
 /// The included angle of a line's arrowhead: slim, as a leader's.
@@ -92,33 +93,29 @@ enum Body {
     },
 }
 
-/// `shape` with each end that has a closed arrowhead pulled back into the head by `by` mm
-/// (`pull[k]`: whether end `k` is), so a heavy line's square end doesn't show past the tip.
-/// An end whose last piece is too short for that is left. An arc keeps the turn it has (a
-/// whole turn stays whole: it isn't worked out again from its two angles).
-fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> Body {
+/// `shape` with each end pulled back into its head by `by` mm (0: not at all), so a heavy
+/// line's square end doesn't show past the tip and no line runs through an open head. An end
+/// whose last piece is too short for that is left. An arc keeps the turn it has (a whole turn
+/// stays whole: it isn't worked out again from its two angles).
+fn pulled_back(shape: &PaperShape, by: [f64; 2]) -> Body {
     match shape {
         PaperShape::Polyline { points, closed } => {
             let mut points = points.clone();
-            if pull[0]
-                && let [first, next, ..] = points[..]
+            let back = |tip: DVec2, next: DVec2, by: f64| {
+                let d = next - tip;
+                (by > 0.0 && d.length() > by * 1.5).then(|| tip + d.normalize() * by)
+            };
+            if let [first, next, ..] = points[..]
+                && let Some(to) = back(first, next, by[0])
+                && let Some(p) = points.first_mut()
             {
-                let d = next - first;
-                if d.length() > by * 1.5
-                    && let Some(p) = points.first_mut()
-                {
-                    *p = first + d.normalize() * by;
-                }
+                *p = to;
             }
-            if pull[1]
-                && let [.., before, last] = points[..]
+            if let [.., before, last] = points[..]
+                && let Some(to) = back(last, before, by[1])
+                && let Some(p) = points.last_mut()
             {
-                let d = before - last;
-                if d.length() > by * 1.5
-                    && let Some(p) = points.last_mut()
-                {
-                    *p = last + d.normalize() * by;
-                }
+                *p = to;
             }
             Body::Polyline {
                 points,
@@ -136,13 +133,11 @@ fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> Body {
             to,
         } => {
             let (mut start, mut sweep) = (*from, PaperShape::arc_sweep(*from, *to));
-            let turn = by / *radius;
-            let pulls = f64::from(u8::from(pull[0]) + u8::from(pull[1]));
-            if turn * pulls * 1.5 < sweep {
-                if pull[0] {
-                    start += turn;
-                }
-                sweep -= turn * pulls;
+            let turn = by.map(|by| by / *radius);
+            let both = turn[0] + turn[1];
+            if both * 1.5 < sweep {
+                start += turn[0];
+                sweep -= both;
             }
             Body::Arc {
                 center: *center,
@@ -154,26 +149,42 @@ fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> Body {
     }
 }
 
-/// A head's outline at `end`, `len` mm long: an arrowhead's three corners (tip in the
-/// middle), or a dot's ring.
-fn head_points(kind: LeaderEnd, end: End, len: f64) -> Vec<DVec2> {
-    let base = end.tip - end.toward * len;
-    let n = end.toward.perp() * len * HEAD_HALF_ANGLE_DEG.to_radians().tan();
-    match kind {
-        LeaderEnd::Arrow | LeaderEnd::OpenArrow => vec![base + n, end.tip, base - n],
-        LeaderEnd::Dot => (0..DOT_SIDES)
-            .map(|k| {
-                let a = std::f64::consts::TAU * k as f64 / DOT_SIDES as f64;
-                end.tip + DVec2::from_angle(a) * len / 3.5
-            })
-            .collect(),
-        LeaderEnd::None => Vec::new(),
-    }
+/// The radius of a line's dot or ring, for heads `len` long.
+fn dot_radius(len: f64) -> f64 {
+    len / 3.5
+}
+
+/// A piece of a head on the paper: a filled shape's corners, or a stroke's points.
+enum HeadPiece {
+    Fill(Vec<DVec2>),
+    Line(Vec<DVec2>),
+}
+
+/// The pieces of head `kind` at `end`, `len` mm long.
+fn head_pieces(kind: LeaderEnd, end: End, len: f64) -> Vec<HeadPiece> {
+    let left = end.toward.perp();
+    let at = |p: DVec2| end.tip - end.toward * p.x + left * p.y;
+    let half = len * HEAD_HALF_ANGLE_DEG.to_radians().tan();
+    crate::heads::parts(kind.head(), len, half, dot_radius(len))
+        .into_iter()
+        .map(|part| match part {
+            Part::Fill(points) => HeadPiece::Fill(points.into_iter().map(at).collect()),
+            Part::Line { points, .. } => HeadPiece::Line(points.into_iter().map(at).collect()),
+            Part::Disc(r) => HeadPiece::Fill(
+                (0..DOT_SIDES)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * k as f64 / DOT_SIDES as f64;
+                        end.tip + DVec2::from_angle(a) * r
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
 }
 
 /// What line `shape` in `pen` with heads `ends` puts on the page, in paper mm: its stroke
-/// in its weight, dashes and colour, then its heads (filled ones as fills, an open
-/// arrowhead as a solid stroke of the line's weight). `arrow_size` is the drawing's.
+/// in its weight, dashes and colour, then its heads (filled ones as fills, open ones as
+/// solid strokes of the line's weight). `arrow_size` is the drawing's.
 pub fn page_prims(
     shape: &PaperShape,
     pen: &PaperPen,
@@ -194,10 +205,13 @@ pub fn page_prims(
     };
     let len = head_length(pen, arrow_size);
     let at = ends_of(shape, len);
-    let has = |k: usize| at.is_some() && ends[k] != LeaderEnd::None;
     // A closed arrowhead covers the line's end: the line stops inside it.
-    let pull = [0, 1].map(|k| has(k) && ends[k] == LeaderEnd::Arrow);
-    let body = pulled_back(shape, pull, len * 0.5);
+    let by = [0, 1].map(|k| match ends[k] {
+        _ if at.is_none() => 0.0,
+        LeaderEnd::Arrow => len * 0.5,
+        end => crate::heads::stop(end.head(), len, dot_radius(len)),
+    });
+    let body = pulled_back(shape, by);
     let prim = match body {
         Body::Polyline { points, closed } => match points[..] {
             [a, b] if !closed => Prim::Line(a, b),
@@ -218,31 +232,28 @@ pub fn page_prims(
     };
     let mut out = vec![(stroke, prim)];
     for (k, end) in at.into_iter().flatten().enumerate() {
-        let points = head_points(ends[k], end, len);
-        match ends[k] {
-            LeaderEnd::None => {}
-            LeaderEnd::OpenArrow => out.push((
-                solid,
-                Prim::Polyline {
+        for piece in head_pieces(ends[k], end, len) {
+            let prim = match piece {
+                HeadPiece::Line(points) => Prim::Polyline {
                     points,
                     closed: false,
                 },
-            )),
-            LeaderEnd::Arrow | LeaderEnd::Dot => {
-                // (A fan from its first corner.)
-                let triangles = match points.split_first() {
-                    Some((first, rest)) => rest.windows(2).map(|w| [*first, w[0], w[1]]).collect(),
-                    None => Vec::new(),
-                };
-                out.push((
-                    solid,
+                HeadPiece::Fill(points) => {
+                    // (A fan from its first corner.)
+                    let triangles = match points.split_first() {
+                        Some((first, rest)) => {
+                            rest.windows(2).map(|w| [*first, w[0], w[1]]).collect()
+                        }
+                        None => Vec::new(),
+                    };
                     Prim::Fill {
                         rings: vec![points],
                         triangles,
                         mask: false,
-                    },
-                ));
-            }
+                    }
+                }
+            };
+            out.push((solid, prim));
         }
     }
     out
@@ -287,12 +298,22 @@ impl LineLayout {
             .into_iter()
             .flatten()
             .enumerate()
-            .filter(|(k, _)| ends[*k] != LeaderEnd::None)
-            .map(|(k, end)| {
-                head_points(ends[k], end, len)
-                    .into_iter()
-                    .map(|p| paper.to_screen(p))
-                    .collect()
+            .flat_map(|(k, end)| {
+                let kind = ends[k];
+                head_pieces(kind, end, len).into_iter().map(move |piece| {
+                    let points = match piece {
+                        HeadPiece::Line(points) => points,
+                        // (Picked and shown along its outline: all the way round. An
+                        // arrowhead's base and a dot's last side were never.)
+                        HeadPiece::Fill(mut points) => {
+                            if !matches!(kind, LeaderEnd::Arrow | LeaderEnd::Dot) {
+                                points.extend(points.first().copied());
+                            }
+                            points
+                        }
+                    };
+                    points.into_iter().map(|p| paper.to_screen(p)).collect()
+                })
             })
             .collect();
         Self {
@@ -509,6 +530,68 @@ mod tests {
         };
         let prims = page_prims(&none, &pen(25), [LeaderEnd::Arrow; 2], 3.0);
         assert_eq!(prims.len(), 1);
+    }
+
+    #[test]
+    fn a_sheet_line_takes_the_new_heads() {
+        let paper = ScreenMap {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0)),
+            camera: drift_render::Camera {
+                center: V(100.0, 75.0),
+                scale: 10.0,
+            },
+        };
+        let len = 3.5;
+        let shapes = [
+            PaperShape::line(V(90.0, 75.0), V(110.0, 75.0)),
+            PaperShape::Arc {
+                center: V(60.0, 75.0),
+                radius: 50.0,
+                from: -0.5,
+                to: 0.0,
+            },
+        ];
+        for shape in &shapes {
+            for kind in [
+                LeaderEnd::Tick,
+                LeaderEnd::HeavyTick,
+                LeaderEnd::OpenDot,
+                LeaderEnd::Box,
+                LeaderEnd::Triangle,
+                LeaderEnd::Loop,
+            ] {
+                let prims = page_prims(shape, &pen(25), [LeaderEnd::None, kind], len);
+                assert_eq!(prims.len(), 2, "{kind:?}: the line and its head");
+                let filled = matches!(prims[1].1, Prim::Fill { .. });
+                let want = matches!(
+                    kind,
+                    LeaderEnd::HeavyTick | LeaderEnd::Box | LeaderEnd::Triangle
+                );
+                assert_eq!(filled, want, "{kind:?}");
+                assert_eq!(prims[1].0.line_type, LineType::Continuous);
+                // How far short of its end the stroke stops.
+                let short = match &prims[0].1 {
+                    Prim::Line(_, b) => 110.0 - b.x,
+                    Prim::Arc { start, sweep, .. } => -(start + sweep) * 50.0,
+                    other => panic!("{other:?}"),
+                };
+                let want = match kind {
+                    LeaderEnd::OpenDot => len / 3.5,
+                    LeaderEnd::Loop => len,
+                    _ => 0.0,
+                };
+                assert!((short - want).abs() < 1e-9, "{kind:?}: {short}");
+                // It is picked by its head: every side of it, a box's four among them.
+                let l = LineLayout::of(&paper, shape, &pen(25), [LeaderEnd::None, kind], len);
+                assert_eq!(l.heads.len(), 1);
+                if filled {
+                    assert_eq!(l.heads[0].first(), l.heads[0].last(), "{kind:?}");
+                }
+                for w in l.heads[0].windows(2) {
+                    assert!(l.hit(w[0] + (w[1] - w[0]) * 0.5, 1.0), "{kind:?}");
+                }
+            }
+        }
     }
 
     #[test]

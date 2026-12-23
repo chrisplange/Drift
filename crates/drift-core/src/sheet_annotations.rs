@@ -498,8 +498,10 @@ impl SheetAnnotation {
                             crate::LeaderShape::Bent(b) => paper(b),
                             crate::LeaderShape::Curved(k) => k.is_finite(),
                         };
+                        let size_ok = l.leader.size_is_valid();
                         to_ok
                             && shape_ok
+                            && size_ok
                             && l.leader.shoulder_len.is_finite()
                             && l.leader.shoulder_len >= 0.0
                     })

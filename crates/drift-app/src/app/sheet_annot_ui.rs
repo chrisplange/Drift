@@ -9,7 +9,7 @@ use eframe::egui::{self, PointerButton};
 
 use crate::annotations::{AnnotationColors, AnnotationState, DimOwn};
 use crate::app::drafting_ui::{StyleRows, style_rows, tolerance_rows};
-use crate::app::note_ui::NoteTarget;
+use crate::app::note_ui::{LeaderRow, NoteTarget, leader_rows};
 use crate::app::sheet_editor::SheetPick;
 use crate::app::sheet_inspector::{leader_end_menu, sheet_note_rows};
 use crate::app::sheet_select::{AnnoMove, label_now};
@@ -1200,7 +1200,18 @@ impl DriftApp {
         if doc.sheet_annotation(sheet, id).is_none_or(|was| *was == a) {
             return;
         }
+        let sizes = |a: &SheetAnnotation| match a {
+            SheetAnnotation::Note { leaders, .. } => {
+                leaders.iter().map(|l| l.leader.size).collect()
+            }
+            _ => Vec::new(),
+        };
+        let resized = doc
+            .sheet_annotation(sheet, id)
+            .is_some_and(|was| sizes(was) != sizes(&a));
         let label = match (&a, typing) {
+            // (A field of its own, so not one step with the text's typing.)
+            (SheetAnnotation::Note { .. }, true) if resized => "Edit sheet leader end size",
             (SheetAnnotation::Note { .. }, true) => "Edit sheet note text",
             (SheetAnnotation::Note { .. }, false) => "Edit sheet note",
             (SheetAnnotation::Dimension { .. }, true) => "Edit sheet dimension text",
@@ -1458,10 +1469,23 @@ impl DriftApp {
                             let row = egui::Button::selectable(on, name).truncate();
                             if ui.add(row).clicked() {
                                 self.drawing.view.sheet_leader = Some((id, k));
+                                self.drawing.view.sheet_note_typing = None;
                             }
                         });
                     });
                 }
+                // For the picked leader, or all of them.
+                let mut rows: Vec<LeaderRow<'_>> = leaders
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(k, _)| picked_leader.is_none_or(|p| p == *k))
+                    .map(|(_, l)| LeaderRow {
+                        leader: &mut l.leader,
+                        arrow_size: look.apply(&draft).arrow_size,
+                        framed: style.frame != drift_core::NoteFrame::None,
+                    })
+                    .collect();
+                typing |= leader_rows(ui, &mut rows);
                 if ui
                     .button("Add leader")
                     .on_hover_text(
@@ -1488,6 +1512,7 @@ impl DriftApp {
                         own: &[*look],
                         text_height: false,
                         arrows: false,
+                        two_ends: false,
                         numbers: false,
                         extension: false,
                         unit,
@@ -1579,6 +1604,7 @@ impl DriftApp {
                         own: &[*look],
                         text_height: true,
                         arrows: true,
+                        two_ends: crate::app::drafting_ui::has_two_ends(measure),
                         numbers: true,
                         extension: true,
                         unit: units.text_size_unit(),

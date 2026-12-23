@@ -10,7 +10,7 @@ use drift_core::{
 use eframe::egui;
 
 use crate::app::drafting_ui::{StyleRows, differ, style_rows, tolerance_rows};
-use crate::app::note_ui::WRAP_START;
+use crate::app::note_ui::{LeaderRow, WRAP_START, leader_rows};
 use crate::*;
 
 /// One change to how the picked notes' text is set.
@@ -18,6 +18,8 @@ pub(crate) type NoteEdit = Box<dyn Fn(&mut NoteStyle)>;
 
 /// The undo step a run of typing in several dimensions' tolerance makes.
 const TYPED_TOLERANCES: &str = "Edit sheet dimension tolerances";
+/// The undo step a run of typing in several notes' leader end size makes.
+const TYPED_END_SIZES: &str = "Edit sheet leader end sizes";
 
 /// How the picked sheet notes' text is set: its height, alignment, wrap width, frame, weight
 /// and background. Each row shows the first note's value, or that they differ; what is
@@ -156,6 +158,7 @@ pub(crate) fn leader_end_menu(
     if let Some(w) = width {
         menu = menu.width(w);
     }
+    menu = menu.height(crate::theme::HEADS_MENU);
     menu.show_ui(ui, |ui| {
         for e in LeaderEnd::ALL {
             let on = !mixed && first == e;
@@ -269,6 +272,7 @@ impl DriftApp {
         let units = doc.units();
         let mut after = picked.clone();
         let mut label = "Edit sheet annotations";
+        let mut typing = false;
         // Notes: how their text is set, and their leaders' ends.
         let styles: Vec<NoteStyle> = picked
             .iter()
@@ -307,6 +311,33 @@ impl DriftApp {
                     }
                 }
             }
+            let mut rows: Vec<LeaderRow<'_>> = after
+                .iter_mut()
+                .filter_map(|(_, a)| match a {
+                    SheetAnnotation::Note {
+                        leaders,
+                        style,
+                        look,
+                        ..
+                    } => Some((
+                        leaders,
+                        look.apply(&draft).arrow_size,
+                        style.frame != NoteFrame::None,
+                    )),
+                    _ => None,
+                })
+                .flat_map(|(leaders, arrow_size, framed)| {
+                    leaders.iter_mut().map(move |l| LeaderRow {
+                        leader: &mut l.leader,
+                        arrow_size,
+                        framed,
+                    })
+                })
+                .collect();
+            if leader_rows(ui, &mut rows) {
+                typing = true;
+                label = TYPED_END_SIZES;
+            }
         }
         // Dimensions: their tolerance, while they measure one kind of thing (a length's is
         // in the drawing's unit, an angle's in degrees).
@@ -324,7 +355,6 @@ impl DriftApp {
         if dimensions {
             label = "Edit sheet dimensions";
         }
-        let mut typing = false;
         if dimensions
             && let Some(&(angle, was)) = measured.first()
             && !differ(measured.iter().map(|(angle, _)| *angle))
@@ -384,6 +414,10 @@ impl DriftApp {
                     own: &own,
                     text_height: dimensions,
                     arrows: !notes,
+                    two_ends: picked.iter().all(|(_, a)| {
+                        matches!(a, SheetAnnotation::Dimension { measure, .. }
+                            if crate::app::drafting_ui::has_two_ends(measure))
+                    }),
                     numbers: dimensions,
                     extension: dimensions,
                     unit: units.text_size_unit(),

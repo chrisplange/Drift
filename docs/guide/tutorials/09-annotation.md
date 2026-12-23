@@ -43,18 +43,26 @@ click what the leader points to.
 
 The **Inspector**'s **Leaders** section has a row for each leader, with:
 
-- its end: **Arrow**, **Open arrow**, **Dot** or **None**;
+- its end: **Arrow**, **Open arrow**, **Tick**, **Heavy tick**, **Dot**, **Open dot**,
+  **Box**, **Triangle** (a datum triangle), **Loop** or **None**;
 - its shape: **Straight**, **Bent** (through a bend you can drag), or **Curved** (drag its
   middle to bow it);
 - a tick box for a shoulder: a short level line into the text, as on Revit and SolidWorks
   notes (its length is set on the canvas);
 - **×** to remove it.
 
+Two rows under the list go for the leader you have picked, or for all of them with none
+picked. **End size**, ticked, gives the end a size of its own instead of the note's arrow
+size. **Attach** is where the leader meets the text: **Top** (its first line), **Middle**,
+**Bottom** (its last line) or **Underline**, which runs on under the first line. In a frame
+there is nothing to underline, so it isn't offered there.
+
 ### The text
 
 The **Inspector**'s **Style** section sets the note's text: a **Size** of its own (or the
 drafting style's), **B**old and *I*talic, **Align** (left, centre or right), **Wrap** to a
-width, a **Frame** (a box or a rounded box) and **Fill background**, which makes it opaque: paper
+width, a **Frame** (a box, a rounded box, a circle, a hexagon, a slot or a triangle, sized to
+the text) and **Fill background**, which makes it opaque: paper
 behind the text so it reads over hatches and lines. Double-click a note to edit its text.
 
 ## 2. A centre mark
@@ -192,8 +200,8 @@ settings… → Drafting**:
 
 - **ISO 129** or **ASME Y14.5**. ISO writes text aligned above the dimension line; ASME
   writes it horizontal, in a break in the line.
-- Text height, **Arrows** (closed, open, tick, dot) and **Arrow size**, extension line gap
-  and overshoot (**Ext. gap**, **Ext. past**), leading and trailing **Zeros**, and
+- Text height, **Arrows** (closed, open, tick, heavy tick, dot, open dot, box, triangle, loop
+  or none) and **Arrow size**, extension line gap and overshoot (**Ext. gap**, **Ext. past**), leading and trailing **Zeros**, and
   **Dual units**.
 - **Marks**, how section and elevation marks are drawn: **Teardrop ring** (a ring with a
   solid pointer, the label over a short rule and the sheet under it), **Solid teardrop**
@@ -227,8 +235,11 @@ the drawing, so a later change to the drawing's style still reaches it.
 - Text height (0.5 to 100 mm), arrows and arrow size, a dimension's extension gap and how
   far its lines run past, aligned text, zeros, dual units and colour can be overridden. The
   standard and the scale belong to the drawing.
+- For a different head at each end of a dimension, choose **Different ends** at the foot of
+  its **Arrows** menu: the row becomes **Start** and **End**. The reset arrow beside **End**
+  makes them the same again. (A radius has one end.)
 - A note on its own has no **Arrows** row: each of its leaders has an end of its own. Its
-  **Arrow size** sets how big those ends are.
+  **Arrow size** sets how big those ends are, except for a leader with an **End size**.
 - With several picked, a row says **Mixed** where they differ.
 - A note keeps its own text size in its **Style** section, as before.
 - **Drawing style…** at the foot of the section opens the drawing's settings.

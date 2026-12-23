@@ -3,9 +3,9 @@
 //! space (like dimensions); centre marks and centre lines are world geometry drawn by the GPU.
 
 use drift_core::{
-    Annotation, AnnotationId, DVec2, Document, DraftStyle, Emphasis, EntityId, EntityKind, Leader,
-    LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteStyle, OrdinateAxis, Shape, SketchItem,
-    TextAlign,
+    Annotation, AnnotationId, Attach, DVec2, Document, DraftStyle, Emphasis, EntityId, EntityKind,
+    Leader, LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteStyle, OrdinateAxis, Shape,
+    SketchItem, TextAlign,
 };
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};
 
@@ -34,9 +34,17 @@ pub struct NoteText {
     pub italic: bool,
     pub wrap: f32,
     pub align: egui::Align,
-    /// The height of its first line (where leaders land).
+    /// The heights of its first and last lines, and the first one's width (where leaders
+    /// land).
     pub first_line: f32,
+    pub last_line: f32,
+    pub first_width: f32,
 }
+
+/// Room round a text's own box in its bounds: beside it, and over and under it.
+const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
+/// Room between a text's bounds and its frame.
+const FRAME_ROOM: f32 = 2.0;
 
 impl NoteText {
     /// The text laid out in `color`.
@@ -196,6 +204,8 @@ fn galley(
 pub struct LeaderPath {
     pub points: Vec<Pos2>,
     pub end: LeaderEnd,
+    /// How long its end is (points), where it has a size of its own.
+    pub size: Option<f32>,
     /// A bent leader's bend (its handle).
     pub bend: Option<Pos2>,
     /// Where the leader meets its shoulder (the handle that sets the shoulder's length), and
@@ -245,6 +255,9 @@ pub struct NoteLayout {
     /// A note's frame round its text, and whether paper shows behind the text.
     pub frame: NoteFrame,
     pub mask: bool,
+    /// The outline of a frame leaders land on and the background fills (a circle, a hexagon,
+    /// a slot or a triangle); empty for the others.
+    pub outline: Vec<Pos2>,
     /// Centre lines, on screen (for picking; the GPU draws them).
     pub segments: Vec<[Pos2; 2]>,
     /// The pieces of a section or elevation mark.
@@ -271,6 +284,7 @@ impl NoteLayout {
             .text
             .as_ref()
             .is_some_and(|t| t.rect.expand(text).contains(p))
+            || in_polygon(&self.outline, p)
         {
             return true;
         }
@@ -515,7 +529,7 @@ fn place_text(
         egui::Align::Center,
         Color32::WHITE,
     );
-    let first_line = set.rows.first().map_or(font, |r| r.size.y);
+    let lines = Lines::of(&set, font);
     let galley = set;
     let rot = egui::emath::Rot2::from_angle(angle);
     let h = galley.size() / 2.0;
@@ -532,13 +546,33 @@ fn place_text(
         text,
         center,
         angle,
-        rect: rect.expand2(vec2(3.0, 1.0)),
+        rect: rect.expand2(TEXT_ROOM),
         size: font,
         bold: false,
         italic: false,
         wrap: f32::INFINITY,
         align: egui::Align::Center,
-        first_line,
+        first_line: lines.first,
+        last_line: lines.last,
+        first_width: lines.first_width,
+    }
+}
+
+/// What leaders need to know of a text's lines as it is set.
+struct Lines {
+    first: f32,
+    last: f32,
+    first_width: f32,
+}
+
+impl Lines {
+    fn of(set: &egui::Galley, size: f32) -> Self {
+        let height = |r: Option<&egui::epaint::text::PlacedRow>| r.map_or(size, |r| r.size.y);
+        Self {
+            first: height(set.rows.first()),
+            last: height(set.rows.last()),
+            first_width: set.rows.first().map_or(0.0, |r| r.size.x),
+        }
     }
 }
 
@@ -574,35 +608,69 @@ fn place_note_text(
         align,
         Color32::WHITE,
     );
-    let first_line = set.rows.first().map_or(size, |r| r.size.y);
+    let lines = Lines::of(&set, size);
     let rect = Rect::from_center_size(center, set.size());
     NoteText {
         text,
         center,
         angle: 0.0,
-        rect: rect.expand2(vec2(3.0, 1.0)),
+        rect: rect.expand2(TEXT_ROOM),
         size,
         bold: style.bold,
         italic: style.italic,
         wrap,
         align,
-        first_line,
+        first_line: lines.first,
+        last_line: lines.last,
+        first_width: lines.first_width,
+    }
+}
+
+/// Where a level line at `y` leaves the convex `outline`, on its left or its right side.
+fn crossing(outline: &[Pos2], y: f32, left: bool) -> Option<f32> {
+    let xs = outline.windows(2).filter_map(|w| {
+        let (a, b) = (w[0], w[1]);
+        if (a.y > y) == (b.y > y) {
+            return None;
+        }
+        Some(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+    });
+    if left {
+        xs.min_by(f32::total_cmp)
+    } else {
+        xs.max_by(f32::total_cmp)
     }
 }
 
 /// A note's leader on screen: from its tip, through its bend or along its curve, to the
-/// nearer side of the text's first line, with a shoulder if it has one.
-fn note_leader(tip: Pos2, bend: Option<Pos2>, l: &Leader, text: &NoteText) -> LeaderPath {
+/// nearer side of the text (of its `outline`, if its frame has one) at the line it is
+/// attached to, with a shoulder if it has one. One that underlines runs on under the first
+/// line; in a frame it lands as one at the top does.
+fn note_leader(
+    tip: Pos2,
+    bend: Option<Pos2>,
+    l: &Leader,
+    text: &NoteText,
+    frame: NoteFrame,
+    outline: &[Pos2],
+    sizing: Sizing,
+) -> LeaderPath {
     let from = bend.unwrap_or(tip);
     let left = from.x <= text.center.x;
-    let landing = egui::pos2(
-        if left {
-            text.rect.left()
-        } else {
-            text.rect.right()
-        },
-        text.rect.top() + 1.0 + text.first_line / 2.0,
-    );
+    let inner = text.rect.shrink2(TEXT_ROOM);
+    let underlines = l.attach == Attach::Underline && frame == NoteFrame::None;
+    let y = match l.attach {
+        Attach::Underline if underlines => inner.top() + text.first_line,
+        Attach::Top | Attach::Underline => text.rect.top() + 1.0 + text.first_line / 2.0,
+        Attach::Middle => text.rect.center().y,
+        Attach::Bottom => inner.bottom() - text.last_line / 2.0,
+    };
+    let side = if left {
+        text.rect.left()
+    } else {
+        text.rect.right()
+    };
+    let landing = egui::pos2(crossing(outline, y, left).unwrap_or(side), y);
     let reach = l.shoulder_len as f32 * PT_PER_MM;
     let shoulder = landing + vec2(if left { -reach } else { reach }, 0.0);
     let into = if l.shoulder { shoulder } else { landing };
@@ -632,9 +700,26 @@ fn note_leader(tip: Pos2, bend: Option<Pos2>, l: &Leader, text: &NoteText) -> Le
     if l.shoulder {
         points.push(landing);
     }
+    if underlines {
+        // To the far end of the first line, which may be narrower than the box.
+        let spare = inner.width() - text.first_width;
+        let start = inner.left()
+            + match text.align {
+                egui::Align::Min => 0.0,
+                egui::Align::Center => spare / 2.0,
+                egui::Align::Max => spare,
+            };
+        let far = if left {
+            start + text.first_width
+        } else {
+            start
+        };
+        points.push(egui::pos2(far, y));
+    }
     LeaderPath {
         points,
         end: l.end,
+        size: l.size.map(|mm| crate::annotations::head_points(mm, sizing)),
         bend,
         shoulder: l.shoulder.then_some(into),
         landing,
@@ -660,6 +745,7 @@ fn callout_leader(tip: Pos2, text: &NoteText, end: LeaderEnd) -> LeaderPath {
         landing: points[2],
         points: points.to_vec(),
         end,
+        size: None,
         bend: None,
         shoulder: None,
         curve: None,
@@ -698,14 +784,19 @@ pub fn layout_note(
 ) -> NoteLayout {
     let shown = if text.is_empty() { " " } else { text };
     let t = place_note_text(painter, shown.to_owned(), pos, style, font, sizing);
+    let outline = match style.frame {
+        NoteFrame::None | NoteFrame::Box | NoteFrame::Rounded => Vec::new(),
+        frame => frame_outline(t.rect.expand(FRAME_ROOM), frame),
+    };
     NoteLayout {
         id,
         leaders: leaders
             .iter()
-            .map(|(l, tip, bend)| note_leader(*tip, *bend, l, &t))
+            .map(|(l, tip, bend)| note_leader(*tip, *bend, l, &t, style.frame, &outline, sizing))
             .collect(),
         frame: style.frame,
         mask: style.mask,
+        outline,
         text: Some(t),
         segments: Vec::new(),
         marks: Vec::new(),
@@ -731,6 +822,7 @@ pub fn layout_annotations(
             leaders: Vec::new(),
             frame: NoteFrame::None,
             mask: false,
+            outline: Vec::new(),
             segments: centre_segments(doc, a)
                 .into_iter()
                 .map(|(p, q)| [s(p), s(q)])
@@ -887,6 +979,7 @@ pub fn layout_annotations(
                 layout.leaders.push(LeaderPath {
                     points: vec![sp + away * ORDINATE_GAP, se],
                     end: LeaderEnd::None,
+                    size: None,
                     bend: None,
                     shoulder: None,
                     landing: se,
@@ -928,23 +1021,28 @@ pub fn paint_annotation(
     if layout.mask
         && let Some(t) = &layout.text
     {
-        let r = t.rect.expand(2.0);
-        pen.mask(
-            vec![
+        let r = t.rect.expand(FRAME_ROOM);
+        let behind = match layout.outline.split_last() {
+            // (It ends where it starts.)
+            Some((_, ring)) => ring.to_vec(),
+            None => vec![
                 r.left_top(),
                 r.right_top(),
                 r.right_bottom(),
                 r.left_bottom(),
             ],
-            colors.text_background,
-        );
+        };
+        pen.mask(behind, colors.text_background);
     }
     for leader in &layout.leaders {
         paint_leader(pen, leader, stroke, color, style);
     }
     if let Some(t) = &layout.text {
-        if layout.frame != NoteFrame::None {
-            pen.line(&frame_outline(t.rect.expand(2.0), layout.frame), stroke);
+        if !layout.outline.is_empty() {
+            pen.line(&layout.outline, stroke);
+        } else if layout.frame != NoteFrame::None {
+            let r = t.rect.expand(FRAME_ROOM);
+            pen.line(&frame_outline(r, layout.frame), stroke);
         }
         let galley = t.galley(pen.painter(), color);
         let rot = egui::emath::Rot2::from_angle(t.angle);
@@ -1008,26 +1106,78 @@ pub fn paint_leader(
     if points.len() < 2 {
         return;
     }
-    pen.line(points, stroke);
+    let head = leader.end.head();
+    let len = leader.size.unwrap_or(style.arrow_len);
+    let dot = f64::from((len / 3.5).max(2.0));
+    let stop = crate::heads::stop(head, f64::from(len), dot) as f32;
+    let shaft = crate::annotations::pull_back(points, stop);
+    if shaft.len() >= 2 {
+        pen.line(&shaft, stroke);
+    }
     let (tip, next) = (points[0], points[1]);
     let d = (tip - next).normalized();
     let d = if d.is_finite() { d } else { vec2(1.0, 0.0) };
-    let len = style.arrow_len;
-    let base = tip - d * len;
-    let n = d.rot90() * crate::annotations::arrow_half_width(len);
-    match leader.end {
-        LeaderEnd::Arrow => pen.polygon(vec![tip, base + n, base - n], color),
-        LeaderEnd::OpenArrow => {
-            pen.line(&[base + n, tip, base - n], stroke);
-        }
-        LeaderEnd::Dot => pen.dot(tip, (len / 3.5).max(2.0), color),
-        LeaderEnd::None => {}
-    }
+    let half = f64::from(crate::annotations::arrow_half_width(len));
+    let parts = crate::heads::parts(head, f64::from(len), half, dot);
+    crate::heads::paint(pen, parts, tip, d, stroke, color);
 }
 
-/// The outline of a note's frame.
+/// The outline of a note's frame round `r`, ending where it starts.
 fn frame_outline(r: Rect, frame: NoteFrame) -> Vec<Pos2> {
+    // Round `c` from `from` for `sweep` (degrees, clockwise on screen) in `n` chords.
+    let arc = |c: Pos2, radius: f32, from: f32, sweep: f32, n: usize| {
+        (0..=n).map(move |i| {
+            let a = (from + sweep * i as f32 / n as f32).to_radians();
+            c + vec2(a.cos(), a.sin()) * radius
+        })
+    };
     match frame {
+        NoteFrame::Circle => {
+            // Its chords clear the corners.
+            let n = 48;
+            let half_chord = std::f32::consts::PI / n as f32;
+            let radius = r.size().length() / 2.0 / half_chord.cos();
+            let mut points: Vec<Pos2> = arc(r.center(), radius, 0.0, 360.0, n).collect();
+            points.truncate(n);
+            points.push(points[0]);
+            points
+        }
+        NoteFrame::Hexagon => {
+            let (c, h) = (r.center(), r.height() / 2.0);
+            // A regular one's flats are this long to each side, and its points this far on.
+            let side = h / 3.0_f32.sqrt();
+            let flat = side.max(r.width() / 2.0);
+            let point = flat + side;
+            let mut points = vec![
+                c + vec2(-flat, -h),
+                c + vec2(flat, -h),
+                c + vec2(point, 0.0),
+                c + vec2(flat, h),
+                c + vec2(-flat, h),
+                c + vec2(-point, 0.0),
+            ];
+            points.push(points[0]);
+            points
+        }
+        NoteFrame::Slot => {
+            let radius = r.height() / 2.0;
+            let mut points: Vec<Pos2> = arc(r.right_center(), radius, -90.0, 180.0, 16).collect();
+            points.extend(arc(r.left_center(), radius, 90.0, 180.0, 16));
+            points.push(points[0]);
+            points
+        }
+        NoteFrame::Triangle => {
+            // As wide at the text's top as the text is.
+            let side = r.width() + r.height() * 2.0 / 3.0_f32.sqrt();
+            let foot = r.center_bottom();
+            let left = foot - vec2(side / 2.0, 0.0);
+            vec![
+                left,
+                foot - vec2(0.0, side * 3.0_f32.sqrt() / 2.0),
+                foot + vec2(side / 2.0, 0.0),
+                left,
+            ]
+        }
         NoteFrame::Rounded => {
             let k = (r.height().min(r.width()) * 0.3).min(6.0);
             let mut points = Vec::new();
@@ -1064,6 +1214,8 @@ impl NoteText {
             size: z.len(self.size),
             wrap: z.len(self.wrap),
             first_line: z.len(self.first_line),
+            last_line: z.len(self.last_line),
+            first_width: z.len(self.first_width),
             ..self
         }
     }
@@ -1076,6 +1228,7 @@ impl LeaderPath {
         Self {
             points: self.points.into_iter().map(p).collect(),
             end: self.end,
+            size: self.size.map(|s| z.len(s)),
             bend: self.bend.map(p),
             shoulder: self.shoulder.map(p),
             landing: p(self.landing),
@@ -1110,6 +1263,7 @@ impl NoteLayout {
             leaders: self.leaders.into_iter().map(|l| l.mapped(z)).collect(),
             frame: self.frame,
             mask: self.mask,
+            outline: self.outline.into_iter().map(|p| z.p(p)).collect(),
             segments: self
                 .segments
                 .into_iter()
@@ -1348,5 +1502,239 @@ mod tests {
             anchor_at(&doc, Some(p), None, DVec2::ZERO),
             Anchor::Point(p)
         );
+    }
+
+    /// A note at (200, 100) on screen in `style`, with `leaders` whose tips are given.
+    fn note(text: &str, style: NoteStyle, leaders: &[(Leader, Pos2)]) -> NoteLayout {
+        let leaders: Vec<_> = leaders.iter().map(|(l, tip)| (*l, *tip, None)).collect();
+        layout_note(
+            &painter(),
+            AnnotationId(1),
+            text,
+            egui::pos2(200.0, 100.0),
+            &leaders,
+            &style,
+            12.0,
+            Sizing::Screen,
+        )
+    }
+
+    fn framed(frame: NoteFrame) -> NoteStyle {
+        NoteStyle {
+            frame,
+            ..NoteStyle::default()
+        }
+    }
+
+    fn attached(attach: Attach) -> Leader {
+        Leader {
+            attach,
+            ..Leader::to(Anchor::Free(DVec2::ZERO))
+        }
+    }
+
+    const LEFT: Pos2 = Pos2::new(20.0, 180.0);
+    const RIGHT: Pos2 = Pos2::new(500.0, 180.0);
+
+    #[test]
+    fn a_note_in_a_hexagon_frame_fits_its_text() {
+        for frame in [
+            NoteFrame::Hexagon,
+            NoteFrame::Circle,
+            NoteFrame::Slot,
+            NoteFrame::Triangle,
+        ] {
+            for text in ["A", "A much longer note than that\nand its second line"] {
+                let leaders = [
+                    (attached(Attach::Top), LEFT),
+                    (attached(Attach::Middle), RIGHT),
+                    (attached(Attach::Bottom), LEFT),
+                    (attached(Attach::Underline), RIGHT),
+                ];
+                let l = note(text, framed(frame), &leaders);
+                let t = l.text.as_ref().unwrap();
+                assert_eq!(l.outline.first(), l.outline.last(), "closed");
+                for c in [
+                    t.rect.left_top(),
+                    t.rect.right_top(),
+                    t.rect.right_bottom(),
+                    t.rect.left_bottom(),
+                ] {
+                    assert!(in_polygon(&l.outline, c), "{frame:?} {text}: {c:?}");
+                }
+                for leader in &l.leaders {
+                    let on = l
+                        .outline
+                        .windows(2)
+                        .map(|w| {
+                            crate::sheet_lines::distance_to_segment(leader.landing, w[0], w[1])
+                        })
+                        .fold(f32::MAX, f32::min);
+                    assert!(on < 0.01, "{frame:?} {text}: lands {on} off the frame");
+                }
+                // Its sides follow where the leaders come from, and it picks all over.
+                assert!(l.leaders[0].landing.x < t.rect.left());
+                assert!(l.leaders[1].landing.x > t.rect.right());
+                assert!(l.hit(l.outline[0] + (t.center - l.outline[0]) * 0.02));
+                // In a frame there is nothing to underline.
+                assert_eq!(l.leaders[3].landing.y, l.leaders[0].landing.y);
+                assert_eq!(l.leaders[3].points.last(), Some(&l.leaders[3].landing));
+            }
+        }
+    }
+
+    #[test]
+    fn a_leader_meets_the_text_where_it_is_attached() {
+        let text = "ONE\nA MUCH LONGER SECOND LINE\nTHREE";
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            for tip in [LEFT, RIGHT] {
+                for shoulder in [true, false] {
+                    let style = NoteStyle {
+                        align,
+                        ..NoteStyle::default()
+                    };
+                    let leaders = Attach::ALL.map(|a| {
+                        let mut l = attached(a);
+                        l.shoulder = shoulder;
+                        (l, tip)
+                    });
+                    let l = note(text, style, &leaders);
+                    let t = l.text.as_ref().unwrap();
+                    let galley = t.galley(&painter(), Color32::WHITE);
+                    // The text as painted: its rows on screen.
+                    let origin = t.center - galley.rect.center().to_vec2();
+                    let row = |i: usize| galley.rows[i].rect().translate(origin.to_vec2());
+                    let side = if tip == LEFT {
+                        t.rect.left()
+                    } else {
+                        t.rect.right()
+                    };
+                    let [top, middle, bottom, under] = &l.leaders[..] else {
+                        panic!("four leaders");
+                    };
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+                    assert!(near(top.landing.y, row(0).center().y));
+                    assert_eq!(top.landing.y, t.rect.top() + 1.0 + t.first_line / 2.0);
+                    assert!(near(middle.landing.y, t.center.y));
+                    assert!(near(bottom.landing.y, row(2).center().y));
+                    assert!(near(under.landing.y, row(0).bottom()));
+                    for leader in &l.leaders {
+                        assert_eq!(leader.landing.x, side, "on the near side");
+                    }
+                    for leader in &l.leaders[..3] {
+                        assert_eq!(leader.points.last(), Some(&leader.landing));
+                    }
+                    // Underline runs level under all of the first line.
+                    let [.., from, to] = under.points[..] else {
+                        panic!("a line");
+                    };
+                    assert_eq!((from, to.y), (under.landing, under.landing.y));
+                    let (a, b) = (from.x.min(to.x), from.x.max(to.x));
+                    assert!(
+                        a <= row(0).left() + 0.6 && b >= row(0).right() - 0.6,
+                        "{align:?} {tip:?}: {a}..{b} under {:?}",
+                        row(0)
+                    );
+                    // And no further than its far end.
+                    let far = if tip == LEFT {
+                        row(0).right()
+                    } else {
+                        row(0).left()
+                    };
+                    assert!(near(to.x, far), "{align:?} {tip:?}: {to:?} at {far}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn box_and_rounded_notes_are_drawn_as_before() {
+        for frame in [NoteFrame::Box, NoteFrame::Rounded, NoteFrame::None] {
+            let style = NoteStyle {
+                mask: true,
+                ..framed(frame)
+            };
+            let l = note("NOTE\nTWO", style, &[(attached(Attach::Top), LEFT)]);
+            let t = l.text.as_ref().unwrap();
+            assert!(l.outline.is_empty());
+            let landing = egui::pos2(t.rect.left(), t.rect.top() + 1.0 + t.first_line / 2.0);
+            assert_eq!(l.leaders[0].landing, landing);
+            let reach = Leader::SHOULDER as f32 * PT_PER_MM;
+            assert_eq!(
+                l.leaders[0].points,
+                [LEFT, landing - vec2(reach, 0.0), landing]
+            );
+            let painter = painter();
+            let pen = crate::annotations::Recorder::new(&painter);
+            let colors = AnnotationColors::new(false);
+            paint_annotation(
+                &pen,
+                &l,
+                AnnotationState::Normal,
+                &colors,
+                &DimStyle::default(),
+            );
+            let rec = pen.take();
+            let r = t.rect.expand(2.0);
+            let corners = vec![
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ];
+            use crate::annotations::Recorded;
+            assert!(rec.contains(&Recorded::Mask(corners.clone())), "{frame:?}");
+            let mut outline = corners;
+            outline.push(outline[0]);
+            let boxed = rec.contains(&Recorded::Line(outline, 1.0));
+            assert_eq!(boxed, frame == NoteFrame::Box);
+            if frame == NoteFrame::Rounded {
+                let k = (r.height().min(r.width()) * 0.3).min(6.0);
+                let round = rec.iter().find_map(|x| match x {
+                    Recorded::Line(p, _) if p.len() == 29 => Some(p),
+                    _ => None,
+                });
+                let round = round.expect("its outline");
+                assert!(round[0].distance(r.right_top() - vec2(k, 0.0)) < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_leaders_end_has_its_own_size() {
+        let mut l = attached(Attach::Top);
+        l.end = LeaderEnd::OpenDot;
+        l.size = Some(5.0);
+        let n = note("N", NoteStyle::default(), &[(l, LEFT)]);
+        let len = 5.0 * PT_PER_MM;
+        assert_eq!(n.leaders[0].size, Some(len));
+        let painter = painter();
+        let pen = crate::annotations::Recorder::new(&painter);
+        let stroke = Stroke::new(1.0, Color32::BLACK);
+        paint_leader(
+            &pen,
+            &n.leaders[0],
+            stroke,
+            Color32::BLACK,
+            &DimStyle::default(),
+        );
+        let rec = pen.take();
+        let [
+            crate::annotations::Recorded::Line(shaft, _),
+            crate::annotations::Recorded::Line(ring, _),
+        ] = &rec[..]
+        else {
+            panic!("{rec:?}");
+        };
+        // The line stops at the ring's edge.
+        let r = len / 3.5;
+        assert!((shaft[0].distance(LEFT) - r).abs() < 1e-3);
+        assert!(ring.iter().all(|p| (p.distance(LEFT) - r).abs() < 1e-3));
+        // Taken onto a canvas at twice the size, it is twice as big.
+        let z = Zoom {
+            c: Pos2::ZERO,
+            k: 2.0,
+        };
+        assert_eq!(n.mapped(&z).leaders[0].size, Some(len * 2.0));
     }
 }

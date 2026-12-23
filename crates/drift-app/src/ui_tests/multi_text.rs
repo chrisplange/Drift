@@ -316,6 +316,8 @@ fn a_leaders_row_is_one_line_with_its_delete_at_the_end() {
         shape: drift_core::LeaderShape::Straight,
         shoulder: true,
         shoulder_len: drift_core::Leader::SHOULDER,
+        size: None,
+        attach: drift_core::Attach::Top,
     };
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
@@ -360,4 +362,43 @@ fn a_leaders_row_is_one_line_with_its_delete_at_the_end() {
         (leaders[0].end, leaders[1].end),
         (drift_core::LeaderEnd::Dot, drift_core::LeaderEnd::Arrow)
     );
+}
+
+#[test]
+fn a_model_notes_frame_is_picked_from_a_menu() {
+    let Some(mut h) = inspector() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let id = ed
+        .doc
+        .add_annotation(Annotation::Note {
+            text: "NOTE".into(),
+            at: DVec2::new(10.0, 10.0),
+            leaders: vec![drift_core::Leader::to(drift_core::Anchor::Free(
+                DVec2::new(0.0, -10.0),
+            ))],
+            style: NoteStyle::default(),
+        })
+        .unwrap();
+    ed.commit("Note");
+    ed.selection.clear();
+    ed.selected_annotation = Some(id);
+    for _ in 0..3 {
+        h.run();
+    }
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let row = h.get_by_label("Frame").rect();
+    h.get_all_by_role(Role::ComboBox)
+        .find(|n| (n.rect().center().y - row.center().y).abs() < 4.0)
+        .expect("the Frame menu")
+        .click();
+    h.run();
+    h.get_by_label("Hexagon").click();
+    h.run();
+    h.run();
+    let Some(Annotation::Note { style, .. }) = h.state().drawing.editor.doc.annotation(id) else {
+        panic!("the note");
+    };
+    assert_eq!(style.frame, drift_core::NoteFrame::Hexagon);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
 }

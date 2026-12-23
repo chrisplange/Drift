@@ -505,10 +505,54 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         }
         assert_eq!(
             own - lines.len(),
-            if version >= 45 { 2 } else { 0 },
+            match version {
+                53.. => 3,
+                45.. => 2,
+                _ => 0,
+            },
             "{}",
             at("sheet annotations")
         );
+        if version >= 53 {
+            // (53) Heads, frames and leader settings.
+            let own = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+            let heads = own().find_map(|a| match a {
+                drift_core::SheetAnnotation::Dimension { look, .. } => {
+                    Some((look.arrow, look.arrow_far))
+                }
+                _ => None,
+            });
+            use drift_core::{ArrowStyle, Attach, LeaderEnd, NoteFrame};
+            assert_eq!(
+                heads,
+                Some((Some(ArrowStyle::Tick), Some(ArrowStyle::OpenDot))),
+                "{}",
+                at("a dimension's two heads")
+            );
+            let delta = own().find_map(|a| match a {
+                drift_core::SheetAnnotation::Note { style, leaders, .. }
+                    if style.frame == NoteFrame::Triangle =>
+                {
+                    leaders.first().map(|l| l.leader)
+                }
+                _ => None,
+            });
+            let delta = delta.unwrap_or_else(|| panic!("{}", at("the delta")));
+            assert_eq!(
+                (delta.end, delta.size, delta.attach),
+                (LeaderEnd::Box, Some(4.0), Attach::Bottom),
+                "{}",
+                at("the delta's leader")
+            );
+            assert!(
+                own().any(
+                    |a| matches!(a, drift_core::SheetAnnotation::Line { ends, .. }
+                    if *ends == [LeaderEnd::Dot, LeaderEnd::Triangle])
+                ),
+                "{}",
+                at("the arc's heads")
+            );
+        }
         // (50.4) The sheet's dimension has its label off its line.
         let spot = doc
             .sheets()
@@ -1285,6 +1329,8 @@ fn fixture_drawing() -> Document {
             shape: drift_core::LeaderShape::Straight,
             shoulder: true,
             shoulder_len: drift_core::Leader::SHOULDER,
+            size: None,
+            attach: drift_core::Attach::Top,
         }],
         style: Default::default(),
     })
@@ -1593,7 +1639,8 @@ fn distance(doc: &Document, a: EntityId, b: EntityId) -> f64 {
 
 /// The sheet's own annotations (45): a dimension of the room's width through the plan's
 /// viewport, with a suffix and its own text height, and a framed, bold note with a leader to
-/// a wall through the viewport and one to a point on the paper.
+/// a wall through the viewport and one to a point on the paper. (52) Lines on the paper. (53)
+/// The heads, frame and leader settings of #805.
 fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: EntityId) {
     use drift_core::{
         Anchor, DimNote, LeaderEnd, NoteFrame, NoteStyle, SheetAnnotation, SheetLeader,
@@ -1618,6 +1665,9 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
             },
             look: StyleOverride {
                 text_height: Some(2.5),
+                // (53) A head of its own at each end.
+                arrow: Some(drift_core::ArrowStyle::Tick),
+                arrow_far: Some(drift_core::ArrowStyle::OpenDot),
                 ..StyleOverride::default()
             },
         },
@@ -1647,7 +1697,8 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
     )
     .unwrap();
     // (52) Linework on the paper: a heavy phantom matchline with an arrowhead at its far
-    // end, a dashed red circle, and a quarter arc with a dot at its start.
+    // end, a dashed red circle, and a quarter arc with a dot at its start (and, 53, a datum
+    // triangle at its end).
     use drift_core::{LineType, PaperPen, PaperShape};
     for (shape, pen, ends) in [
         (
@@ -1686,12 +1737,31 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
                 to: 1.5,
             },
             PaperPen::default(),
-            [LeaderEnd::Dot, LeaderEnd::None],
+            [LeaderEnd::Dot, LeaderEnd::Triangle],
         ),
     ] {
         doc.add_sheet_annotation(sheet, SheetAnnotation::Line { shape, pen, ends })
             .unwrap();
     }
+    // (53) A delta, its leader ending in a box of its own size at the last line's middle.
+    let mut delta = SheetLeader::on_paper(DVec2::new(250.0, 40.0));
+    delta.leader.end = LeaderEnd::Box;
+    delta.leader.size = Some(4.0);
+    delta.leader.attach = drift_core::Attach::Bottom;
+    doc.add_sheet_annotation(
+        sheet,
+        SheetAnnotation::Note {
+            text: "2".into(),
+            at: DVec2::new(270.0, 50.0),
+            leaders: vec![delta],
+            style: NoteStyle {
+                frame: NoteFrame::Triangle,
+                ..NoteStyle::default()
+            },
+            look: StyleOverride::default(),
+        },
+    )
+    .unwrap();
 }
 
 /// Offsets (44.1): a 400 × 300 rectangle offset 50 outward, its distance dimension shown,

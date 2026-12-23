@@ -241,22 +241,62 @@ pub enum LeaderEnd {
     /// An arrowhead of two lines, not filled.
     OpenArrow,
     Dot,
+    /// An oblique stroke.
+    Tick,
+    /// An oblique stroke with a width of its own.
+    HeavyTick,
+    /// A ring.
+    OpenDot,
+    /// A filled square.
+    Box,
+    /// A filled datum triangle, its base on the tip.
+    Triangle,
+    /// An open oval.
+    Loop,
     None,
 }
 
 impl LeaderEnd {
-    pub const ALL: [LeaderEnd; 4] = [
+    pub const ALL: [LeaderEnd; 10] = [
         LeaderEnd::Arrow,
         LeaderEnd::OpenArrow,
+        LeaderEnd::Tick,
+        LeaderEnd::HeavyTick,
         LeaderEnd::Dot,
+        LeaderEnd::OpenDot,
+        LeaderEnd::Box,
+        LeaderEnd::Triangle,
+        LeaderEnd::Loop,
         LeaderEnd::None,
     ];
+
+    /// The head it is drawn as: dimensions, leaders and lines on a sheet share one set.
+    pub fn head(self) -> ArrowStyle {
+        match self {
+            LeaderEnd::Arrow => ArrowStyle::Closed,
+            LeaderEnd::OpenArrow => ArrowStyle::Open,
+            LeaderEnd::Dot => ArrowStyle::Dot,
+            LeaderEnd::Tick => ArrowStyle::Tick,
+            LeaderEnd::HeavyTick => ArrowStyle::HeavyTick,
+            LeaderEnd::OpenDot => ArrowStyle::OpenDot,
+            LeaderEnd::Box => ArrowStyle::Box,
+            LeaderEnd::Triangle => ArrowStyle::Triangle,
+            LeaderEnd::Loop => ArrowStyle::Loop,
+            LeaderEnd::None => ArrowStyle::None,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             LeaderEnd::Arrow => "Arrow",
             LeaderEnd::OpenArrow => "Open arrow",
             LeaderEnd::Dot => "Dot",
+            LeaderEnd::Tick => "Tick",
+            LeaderEnd::HeavyTick => "Heavy tick",
+            LeaderEnd::OpenDot => "Open dot",
+            LeaderEnd::Box => "Box",
+            LeaderEnd::Triangle => "Triangle",
+            LeaderEnd::Loop => "Loop",
             LeaderEnd::None => "None",
         }
     }
@@ -266,6 +306,12 @@ impl LeaderEnd {
             LeaderEnd::Arrow => "arrow",
             LeaderEnd::OpenArrow => "open",
             LeaderEnd::Dot => "dot",
+            LeaderEnd::Tick => "tick",
+            LeaderEnd::HeavyTick => "heavy_tick",
+            LeaderEnd::OpenDot => "open_dot",
+            LeaderEnd::Box => "box",
+            LeaderEnd::Triangle => "triangle",
+            LeaderEnd::Loop => "loop",
             LeaderEnd::None => "none",
         }
     }
@@ -297,6 +343,51 @@ impl LeaderShape {
     }
 }
 
+/// Where on a note's text a leader lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Attach {
+    /// The middle of its first line.
+    #[default]
+    Top,
+    /// The middle of the text.
+    Middle,
+    /// The middle of its last line.
+    Bottom,
+    /// The foot of its first line, running on under it.
+    Underline,
+}
+
+impl Attach {
+    pub const ALL: [Attach; 4] = [
+        Attach::Top,
+        Attach::Middle,
+        Attach::Bottom,
+        Attach::Underline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Attach::Top => "Top",
+            Attach::Middle => "Middle",
+            Attach::Bottom => "Bottom",
+            Attach::Underline => "Underline",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Attach::Top => "top",
+            Attach::Middle => "middle",
+            Attach::Bottom => "bottom",
+            Attach::Underline => "underline",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == s)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leader {
     pub to: Anchor,
@@ -306,6 +397,10 @@ pub struct Leader {
     pub shoulder: bool,
     /// How long the shoulder is (paper mm).
     pub shoulder_len: f64,
+    /// How big its end is (paper mm); `None` is the note's arrow size.
+    pub size: Option<f64>,
+    /// Where on the text it lands.
+    pub attach: Attach,
 }
 
 impl Leader {
@@ -320,7 +415,14 @@ impl Leader {
             shape: LeaderShape::Straight,
             shoulder: true,
             shoulder_len: Self::SHOULDER,
+            size: None,
+            attach: Attach::Top,
         }
+    }
+
+    /// Whether its end's size, if it has one, is one that can be drawn.
+    pub fn size_is_valid(&self) -> bool {
+        self.size.is_none_or(|s| s.is_finite() && s > 0.0)
     }
 }
 
@@ -331,16 +433,35 @@ pub enum NoteFrame {
     None,
     Box,
     Rounded,
+    Circle,
+    /// Flat at the top and bottom, a point at each side.
+    Hexagon,
+    /// A box with half-round ends.
+    Slot,
+    /// Upright, its base under the text (a revision delta).
+    Triangle,
 }
 
 impl NoteFrame {
-    pub const ALL: [NoteFrame; 3] = [NoteFrame::None, NoteFrame::Box, NoteFrame::Rounded];
+    pub const ALL: [NoteFrame; 7] = [
+        NoteFrame::None,
+        NoteFrame::Box,
+        NoteFrame::Rounded,
+        NoteFrame::Circle,
+        NoteFrame::Hexagon,
+        NoteFrame::Slot,
+        NoteFrame::Triangle,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             NoteFrame::None => "None",
             NoteFrame::Box => "Box",
             NoteFrame::Rounded => "Rounded",
+            NoteFrame::Circle => "Circle",
+            NoteFrame::Hexagon => "Hexagon",
+            NoteFrame::Slot => "Slot",
+            NoteFrame::Triangle => "Triangle",
         }
     }
 
@@ -349,6 +470,10 @@ impl NoteFrame {
             NoteFrame::None => "none",
             NoteFrame::Box => "box",
             NoteFrame::Rounded => "rounded",
+            NoteFrame::Circle => "circle",
+            NoteFrame::Hexagon => "hexagon",
+            NoteFrame::Slot => "slot",
+            NoteFrame::Triangle => "triangle",
         }
     }
 
@@ -718,15 +843,53 @@ pub enum ArrowStyle {
     /// An architectural tick (oblique stroke).
     Tick,
     Dot,
+    /// A tick with a width of its own.
+    HeavyTick,
+    /// A ring.
+    OpenDot,
+    /// A filled square.
+    Box,
+    /// A filled datum triangle, its base on the tip.
+    Triangle,
+    /// An open oval.
+    Loop,
+    None,
 }
 
 impl ArrowStyle {
-    pub const ALL: [ArrowStyle; 4] = [
+    pub const ALL: [ArrowStyle; 10] = [
         ArrowStyle::Closed,
         ArrowStyle::Open,
         ArrowStyle::Tick,
+        ArrowStyle::HeavyTick,
         ArrowStyle::Dot,
+        ArrowStyle::OpenDot,
+        ArrowStyle::Box,
+        ArrowStyle::Triangle,
+        ArrowStyle::Loop,
+        ArrowStyle::None,
     ];
+
+    /// Whether it sits on the tip, the same whichever way the line runs.
+    pub fn centred(self) -> bool {
+        matches!(
+            self,
+            ArrowStyle::Tick
+                | ArrowStyle::HeavyTick
+                | ArrowStyle::Dot
+                | ArrowStyle::OpenDot
+                | ArrowStyle::Box
+                | ArrowStyle::None
+        )
+    }
+
+    /// Whether it is never turned round to point in from outside a short dimension.
+    pub fn fits_any_length(self) -> bool {
+        matches!(
+            self,
+            ArrowStyle::Tick | ArrowStyle::HeavyTick | ArrowStyle::None
+        )
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -734,6 +897,12 @@ impl ArrowStyle {
             ArrowStyle::Open => "Open arrow",
             ArrowStyle::Tick => "Tick",
             ArrowStyle::Dot => "Dot",
+            ArrowStyle::HeavyTick => "Heavy tick",
+            ArrowStyle::OpenDot => "Open dot",
+            ArrowStyle::Box => "Box",
+            ArrowStyle::Triangle => "Triangle",
+            ArrowStyle::Loop => "Loop",
+            ArrowStyle::None => "None",
         }
     }
 
@@ -743,6 +912,12 @@ impl ArrowStyle {
             ArrowStyle::Open => "open",
             ArrowStyle::Tick => "tick",
             ArrowStyle::Dot => "dot",
+            ArrowStyle::HeavyTick => "heavy_tick",
+            ArrowStyle::OpenDot => "open_dot",
+            ArrowStyle::Box => "box",
+            ArrowStyle::Triangle => "triangle",
+            ArrowStyle::Loop => "loop",
+            ArrowStyle::None => "none",
         }
     }
 
@@ -810,6 +985,9 @@ pub struct DraftStyle {
     pub standard: Standard,
     pub text_height: f64,
     pub arrow: ArrowStyle,
+    /// The head at a dimension's second end; `None` is the same as `arrow`. Only a
+    /// dimension's own setting: the drawing's style never has one.
+    pub arrow_far: Option<ArrowStyle>,
     pub arrow_size: f64,
     /// Gap between the geometry and an extension line.
     pub extension_gap: f64,
@@ -840,6 +1018,7 @@ impl DraftStyle {
             standard: Standard::Iso,
             text_height: 3.5,
             arrow: ArrowStyle::Closed,
+            arrow_far: None,
             arrow_size: 2.5,
             extension_gap: 0.8,
             extension_overshoot: 2.0,
@@ -858,6 +1037,7 @@ impl DraftStyle {
             standard: Standard::Asme,
             text_height: 3.175,
             arrow: ArrowStyle::Closed,
+            arrow_far: None,
             arrow_size: 3.175,
             extension_gap: 1.5,
             extension_overshoot: 3.175,
@@ -892,6 +1072,8 @@ impl DraftStyle {
 pub struct StyleOverride {
     pub text_height: Option<f64>,
     pub arrow: Option<ArrowStyle>,
+    /// The head at the second end, where it is not the first one's.
+    pub arrow_far: Option<ArrowStyle>,
     pub arrow_size: Option<f64>,
     pub extension_gap: Option<f64>,
     pub extension_overshoot: Option<f64>,
@@ -915,6 +1097,7 @@ impl StyleOverride {
         [
             self.text_height.is_some(),
             self.arrow.is_some(),
+            self.arrow_far.is_some(),
             self.arrow_size.is_some(),
             self.extension_gap.is_some(),
             self.extension_overshoot.is_some(),
@@ -934,6 +1117,7 @@ impl StyleOverride {
         DraftStyle {
             text_height: self.text_height.unwrap_or(style.text_height),
             arrow: self.arrow.unwrap_or(style.arrow),
+            arrow_far: self.arrow_far.or(style.arrow_far),
             arrow_size: self.arrow_size.unwrap_or(style.arrow_size),
             extension_gap: self.extension_gap.unwrap_or(style.extension_gap),
             extension_overshoot: self
@@ -1092,6 +1276,8 @@ mod tests {
                     shape: LeaderShape::Straight,
                     shoulder: true,
                     shoulder_len: Leader::SHOULDER,
+                    size: None,
+                    attach: Attach::Top,
                 }],
                 style: Default::default(),
             })
@@ -1133,6 +1319,8 @@ mod tests {
                     shape: LeaderShape::Straight,
                     shoulder: true,
                     shoulder_len: Leader::SHOULDER,
+                    size: None,
+                    attach: Attach::Top,
                 }],
                 style: Default::default(),
             })

@@ -5,7 +5,7 @@ use drift_core::{
     Anchor, Annotation, AnnotationId, Arm, Bounds, DVec2, Document, LineKind, SlopeFormat,
     SpotKind, View,
 };
-use drift_io::{LoadError, Metadata, READER_VERSION, load, load_with_notes, save};
+use drift_io::{FORMAT_VERSION, LoadError, Metadata, READER_VERSION, load, load_with_notes, save};
 
 const V: fn(f64, f64) -> DVec2 = DVec2::new;
 
@@ -314,8 +314,8 @@ fn an_older_mark_is_straight_and_looks_one_way() {
         "{text}"
     );
     let old = text
-        .replace("\"version\": 53", "\"version\": 52")
-        .replace("\"reader\": 53", "\"reader\": 52");
+        .replace(&format!("\"version\": {FORMAT_VERSION}"), "\"version\": 52")
+        .replace(&format!("\"reader\": {READER_VERSION}"), "\"reader\": 52");
     assert_ne!(old, text);
     let (back, _, notes) = load_with_notes(&old).unwrap();
     assert!(notes.is_empty(), "{notes:?}");

@@ -177,9 +177,8 @@ solve of only the parts a commit touched (§5.2's `solve_commit_in`, slice 3).
 
 Left for later slices:
 
-- **Slice 2 derives the constants from the link records**, as walls and offsets derive what they
-  own. `set_constants` is a stand-in: it is neither saved, undone nor rolled back, so a record
-  that isn't named again after one of those would lose its protection without a word.
+- **Slice 2 derives the constants from the link records** (done, §5.7), as walls and offsets
+  derive what they own. `set_constants` stays for tests only.
 - **An edit that would move a guide is undone,** whatever command made it, as one that would
   change a locked layer's geometry is: both are *held* (`Document::held_entities`). Drag,
   rotate and scale stretch what shares a guide's end instead. What slice 3 needs of it, for the
@@ -270,6 +269,51 @@ bump**: an older build would treat guides as free lines and could move the targe
 an additive table can't meet rule 3 of `docs/file-format.md` without re-solving on open. The
 guides layer is found by its id, never by its name: a user's own layer called "Projection
 guides" stays theirs.
+
+### 5.7 Slice 2 as built
+
+The records are in `drift_core::links`, the resolvers and the generator in `drift_geom::links`,
+the file tables in `drift_io::links` (format 54, reader 54; `docs/file-format.md`). Nothing in
+the app makes a view yet, and **no edit makes guides follow yet**: that is slice 3. Until then
+only opening a drawing brings them up to date.
+
+Where it differs from the sections above, which are the plan it was built from (the owner agreed
+to the view's frame, the first layer and the hedges on 2026-12-23):
+
+- **A link has no frame of its own;** it takes its view's. Every link is in a view, a two-point
+  view too, so moving a view's end is one change, and no link can disagree with its view. A
+  view whose mark is deleted loses the mark, not its record, so that its tied guides can go on
+  following (§6.2). Turning its automatic guides off then is slice 6's.
+- **An edge is named `{ curve, right }`,** not by a direction, which would go stale when its
+  view is turned.
+- **Guides are on the drawing's first layer,** not one of their own. The layer was there to lock
+  them, and links do that now; without it there is nothing to hide from the Layers panel or to
+  keep out of an export. A layer of their own can still be added in slice 4 if hiding the first
+  layer turns out to hide too much.
+- **Owned, but not as walls' faces are.** Guides are not in `generated_entities`, which the
+  solver leaves out: they must be in it, as constants. `Document::link_of_guide` says whose a
+  guide is, and there is no `Owner::Guide`.
+- **A source's id is never handed out again,** across a save too: the drawing reserves it on
+  opening. Else a broken guide would come back to life on whatever was drawn next.
+- **Two merged points:** a link follows the one kept, in the same step. A merge that would put
+  a source on a guide's end is refused: the guide would follow itself.
+- **A guide joined to geometry on a locked layer** stays where it is, broken, rather than take
+  that geometry along. This is a reason §6.2's table doesn't have yet.
+- **A block copy's points are refused as sources** until slice 8 gives them a lasting name: their
+  ids last only while a dimension measures them.
+- **Crossings are the weakest name.** A wall crossing has no point of its own, only its number
+  among those of two curves. After a cut it is looked for on pieces made since the link was,
+  and never elsewhere on the same walls. One case can still jump: a curved wall crossed twice by
+  one wall, trimmed past the first crossing, makes the second one the first. Settle it before
+  slice 5 offers wall corners.
+- **On opening,** what is drawn on a guide that moved is solved along with it, view after view.
+- **The §10 hedges.** The first is in: a view's two ends are places (`at`, `along`) that can
+  gain an axis. The other two would cost the same later as now, so they are left out: another
+  kind of link would be a breaking change to the file whether or not links had a `kind`, and a
+  source's depth is `LinkedView::local(p).y`, worked out from the source whenever it is wanted.
+
+For slice 3: an edit that moves a view's end moves its guides, which the check at commit undoes.
+It needs the way past the check that §5.1 asks for.
 
 ## 6. When a link can't follow
 
@@ -375,7 +419,7 @@ under `crates/drift-edit/src/editor/` or `crates/drift-core/` also runs the heav
 |---|---|---|---|
 | 0 | **Proof and prototype, not merged.** Done 2026-12-09 and 2026-12-10 | the demo headless; no-link perf unchanged; decision 1 recoverable | — |
 | 1 | Solver: relations to constant lines, pinned in `stay`. Replaces locked-layer pinning, closes the cid-0 gap, and removes the ~9 ms stage-1 solve for guides nothing is drawn against (the rest with slice 3) | a merging relation on a guide (Vertical, Horizontal, Coincident) can't move it; a commit with guides runs no whole-drawing stage-1 solve (perf baselines in the PR body); a drawing with no guides solves bit for bit as on `main`; unit and property tests | solver |
-| 2 | Records and file: `Link`, `LinkedView`, every source kind's lasting name (§4), generator, repair on load, undo; breaking bump; the §10 hedges if decision 16 says so | round trip, hostile files, fixture; a view range change is its own undo step; nothing view-related in DXF output | gated |
+| 2 | **Built 2026-12-23 (§5.7).** Records and file: `Link`, `LinkedView`, every source kind's lasting name (§4), generator, repair on load, undo; breaking bump; the §10 hedges if decision 16 says so | round trip, hostile files, fixture; a view range change is its own undo step; nothing view-related in DXF output | gated |
 | 3 | Staged commit, the roots cycle walk, the tie rule, failures. Leaves the stage for automatic guides in `commit` | every row of §6.1 has a test; the property test in CI, heavy in release | solver |
 | 4 | Project tool from two points and from a mark, guides on the canvas, entry points, broken state, with sketch, curve, edge and offset sources; no view range, no automatic guides | §2 steps 1, 2, 4 (sketch sources only) and 5, from smoke tests; a mark's view gets no automatic guides yet | auto |
 | 5 | Openings, wall corners and faces as sources | the demo, from a smoke test | auto |
@@ -440,7 +484,8 @@ Slices 4-6 fix those comments.
    | Entry points | Section mark flyout, palette "Project", mark menu "Draw linked view" |
    | Guides layer | hidden from the Layers panel; found by its id, not its name |
 
-8. **Where views live.** *Open, recommended:* a document record and a breaking bump (§5.5, §5.6).
+8. **Where views live.** *Built in slice 2 as recommended, to confirm:* a document record and a
+   breaking bump (§5.5, §5.6).
 9. **Hidden-line guides.** *Open.* Later, dashed, from the same sweep? Recommended: yes, in
    slice 8, off by default, so the owner's "visible only" stays the default.
 10. **Two-point views and automatic guides.** *Prototype: off.* A two-point view gets its record
@@ -461,8 +506,9 @@ Slices 4-6 fix those comments.
 15. **Mark and view.** *Open.* Should moving or turning a mark move its view (§7)? Recommended:
     yes, as Revit does: the mark and its view are one thing; the guides follow the new frame in
     the same step, and tied guides that can't follow break with a reason.
-16. **The §10 hedges.** *Open.* Build them into slice 2's record? Recommended: yes for 1 and 2,
-    which are nearly free; 3 at the cost of one float per link.
+16. **The §10 hedges.** *Decided 2026-12-23:* the first only, built in slice 2. The recommendation was 1
+    and 2, and 3 at the cost of a float per link; building it showed that 2 and 3 cost no less
+    now than later (§5.7).
 
 ## 10. Toward true projected views
 

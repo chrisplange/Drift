@@ -14,6 +14,7 @@ pub mod combine;
 mod index;
 pub mod intersect;
 mod lasso;
+pub mod links;
 pub mod offset;
 pub mod offsets;
 mod primitives;

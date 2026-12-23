@@ -47,6 +47,8 @@ mod items;
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;
+#[cfg(test)]
+mod links_tests;
 mod muted_points;
 pub(crate) mod ways;
 pub use muted_points::MutedKind;
@@ -500,6 +502,7 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
+        let guides = editor.repair_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
         editor.doc.commit("Load");
@@ -521,11 +524,45 @@ impl Editor {
                  were rebuilt"
             ));
         }
+        let guides_moved = guides.moved + guides.created;
+        if guides_moved > 0 {
+            notices.push(format!(
+                "Linked views were brought up to date: {guides_moved} {}",
+                if guides_moved == 1 { "guide" } else { "guides" }
+            ));
+        }
+        if !guides.broken.is_empty() {
+            let n = guides.broken.len();
+            notices.push(format!(
+                "{n} {} of linked views can't follow their sources and stay where they were",
+                if n == 1 { "guide" } else { "guides" }
+            ));
+        }
         if !notices.is_empty() {
             editor.out.inform(notices.join(" · "));
         }
         editor.sync();
         editor
+    }
+
+    /// On opening a file: every guide put where its source is, after the walls and offsets it
+    /// may follow, and what is drawn on the guides brought along.
+    fn repair_links(&mut self) -> drift_geom::links::Report {
+        let mut all = drift_geom::links::Report::default();
+        // (What was drawn in one view may be the source of the next: as many rounds as there
+        // are views reach the end of any chain of them.)
+        for _ in 0..=self.doc.linked_views().count() {
+            let round = drift_geom::links::regenerate(&mut self.doc);
+            all.moved += round.moved;
+            all.created += round.created;
+            all.broken = round.broken;
+            if !round.changed {
+                break;
+            }
+            self.solve_commit();
+            self.repair_offsets();
+        }
+        all
     }
 
     /// The document revision [`analysis`](Self::analysis) is of.

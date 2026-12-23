@@ -638,7 +638,7 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
                     "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken. save_type: the new type's name. insert_file: the block to take from the file" },
                     "base": coord(),
                     "block": id("place, save_file: block id (\"b1\") or name"),
-                    "library": { "type": "string", "description": "place: a piece of the built-in library by name, in place of `block` (\"Bed Queen\", \"Sink Base 36\")" },
+                    "library": { "type": "string", "description": "place: a piece of the built-in library by name, in place of `block` (\"Bed Queen\", \"Sink Base Double Door\")" },
                     "at": coord(),
                     "angle": { "type": "number", "description": "place: degrees counter-clockwise (default 0)" },
                     "mirror": { "type": "boolean", "description": "place: mirrored left to right, before turning (default false)" },

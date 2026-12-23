@@ -9,6 +9,7 @@ mod faces;
 mod lines;
 mod mesh;
 mod project;
+mod solid;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -24,6 +25,7 @@ pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
 pub use mesh::{MAX_TRIANGLES, Mesh};
 pub use project::{Camera, Drawn};
+pub use solid::{Lens, Shot, Solid};
 pub use turn::Turn;
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};

@@ -3,7 +3,7 @@
 
 use drift_core::DVec3;
 
-use super::Side;
+use super::{Camera, Side};
 
 /// Directions this near to one of the axes (0.06°, as a cosine) are along it: a file's rounding
 /// may set a square face that far off.
@@ -44,9 +44,18 @@ impl Turn {
     }
 
     /// A direction in the views, as the file has it.
-    pub(super) fn undone(&self, v: DVec3) -> DVec3 {
+    pub fn undone(&self, v: DVec3) -> DVec3 {
         let [x, y, z] = self.axes;
         x * v.x + y * v.y + z * v.z
+    }
+
+    /// A camera placed about the views' axes, in the file's.
+    pub fn camera(&self, c: Camera) -> Camera {
+        Camera {
+            right: self.undone(c.right),
+            up: self.undone(c.up),
+            toward: self.undone(c.toward),
+        }
     }
 
     /// Whether it is made of quarter turns alone.

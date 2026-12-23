@@ -8,7 +8,7 @@ use drift_core::{Bounds, DVec2, DVec3};
 use super::mesh::Mesh;
 use super::project::{CREASE, normals};
 use super::turn::{Turn, square};
-use super::{Frame, Side, ViewSet};
+use super::{Side, ViewSet};
 
 /// Triangles whose normals are this near (0.06°, as a cosine) are one flat face.
 const FLAT: f64 = 1.0 - 5e-7;
@@ -154,6 +154,46 @@ impl Faces {
         Self { of, faces }
     }
 
+    /// The face a triangle is in.
+    pub(super) fn of(&self, triangle: usize) -> u32 {
+        self.of[triangle]
+    }
+
+    pub(super) fn same(&self, t: usize, o: usize) -> bool {
+        self.of[t] == self.of[o]
+    }
+
+    /// Whether a triangle is part of a round surface.
+    pub(super) fn is_round(&self, triangle: usize) -> bool {
+        self.faces[self.of[triangle] as usize].round.is_some()
+    }
+
+    /// What clicking a face makes the front, on a model turned as `turn` has it and looked at
+    /// from anywhere: `toward` is the way to the looker, in the file's axes.
+    pub fn target(&self, face: u32, turn: &Turn, toward: DVec3) -> Target {
+        self.target_in(Side::Isometric, face, turn, turn.apply(toward))
+    }
+
+    /// The faces a target lights up: its own, or the facets of its round surface that stand for
+    /// the same side.
+    pub fn lit(&self, target: &Target, turn: &Turn) -> BTreeSet<u32> {
+        let Some(round) = self.faces[target.face as usize].round else {
+            return BTreeSet::from([target.face]);
+        };
+        let whole = target.view != Side::Isometric;
+        (0..self.faces.len() as u32)
+            .filter(|f| self.faces[*f as usize].round == Some(round))
+            .filter(|f| {
+                whole || {
+                    let n = turn.apply(self.faces[*f as usize].normal);
+                    [n, -n]
+                        .iter()
+                        .any(|n| nearest_side(*n).camera().toward == target.toward)
+                }
+            })
+            .collect()
+    }
+
     /// How far the flat faces square to the front of `turn` are off level and upright (under 45°
     /// either way): 0 if some are neither, or there are none to speak of.
     fn off_level(&self, turn: &Turn) -> f64 {
@@ -256,7 +296,8 @@ impl Seen {
                 }
                 let target = &mut target_of[*face as usize];
                 if *target == 0 {
-                    let found = target_in(view.side, *face, faces, &set.frame);
+                    let turn = &set.frame.turn;
+                    let found = faces.target_in(view.side, *face, turn, camera.toward);
                     let mut add = || {
                         seen.targets.push(found);
                         seen.targets.len() as u32
@@ -332,39 +373,46 @@ impl Seen {
     }
 }
 
-/// What clicking `face` in the view from `view` makes the front: the face itself if it is flat;
-/// for one that is round, the side it is seen from, or in the isometric view, that it is mostly
-/// on.
-fn target_in(view: Side, face: u32, faces: &Faces, frame: &Frame) -> Target {
-    let camera = view.camera();
-    let f = &faces.faces[face as usize];
-    let n = frame.turn.apply(f.normal);
-    // (A face wound the wrong way, or an open one seen from inside.)
-    let n = if n.dot(camera.toward) < 0.0 { -n } else { n };
-    let sides = [
-        Side::Front,
-        Side::Right,
-        Side::Top,
-        Side::Left,
-        Side::Bottom,
-        Side::Back,
-    ];
-    let along = |s: &Side| s.camera().toward.dot(n);
-    let toward = match square(n) {
-        Some(n) => n,
-        None if f.round.is_none() => n,
-        None if view != Side::Isometric => camera.toward,
-        None => sides
-            .iter()
-            .max_by(|a, b| along(a).total_cmp(&along(b)))
-            .map_or(n, |s| s.camera().toward),
-    };
-    Target {
-        view,
-        side: sides.into_iter().find(|s| s.camera().toward == toward),
-        toward,
-        face,
+impl Faces {
+    /// What clicking `face` in the view from `view` makes the front: the face itself if it is
+    /// flat; for one that is round, the side it is seen from, or in the isometric view, that it
+    /// is mostly on.
+    fn target_in(&self, view: Side, face: u32, turn: &Turn, looker: DVec3) -> Target {
+        let f = &self.faces[face as usize];
+        let n = turn.apply(f.normal);
+        // (A face wound the wrong way, or an open one seen from inside.)
+        let n = if n.dot(looker) < 0.0 { -n } else { n };
+        let toward = match square(n) {
+            Some(n) => n,
+            None if f.round.is_none() => n,
+            None if view != Side::Isometric => looker,
+            None => nearest_side(n).camera().toward,
+        };
+        Target {
+            view,
+            side: SIDES.into_iter().find(|s| s.camera().toward == toward),
+            toward,
+            face,
+        }
     }
+}
+
+const SIDES: [Side; 6] = [
+    Side::Front,
+    Side::Right,
+    Side::Top,
+    Side::Left,
+    Side::Bottom,
+    Side::Back,
+];
+
+/// The side that faces most the way `n` does.
+fn nearest_side(n: DVec3) -> Side {
+    let along = |s: &Side| s.camera().toward.dot(n);
+    SIDES
+        .into_iter()
+        .max_by(|a, b| along(a).total_cmp(&along(b)))
+        .unwrap_or(Side::Front)
 }
 
 impl Target {

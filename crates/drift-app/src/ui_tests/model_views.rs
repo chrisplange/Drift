@@ -538,7 +538,6 @@ fn a_slanted_face_is_offered_and_sections_are_not() {
     let options = &mut h.state_mut().pending_model.as_mut().unwrap().options;
     options.sides = [Side::SectionFront].into();
     h.run();
-    assert!(h.query_by_label_contains("Click a face").is_none());
     let p = on_view(&h, Side::SectionFront, egui::vec2(-0.4, 0.48));
     h.hover_at(p);
     h.run();
@@ -606,4 +605,181 @@ fn the_files_unit_is_chosen_from_a_menu() {
     h.get_by_label("Inches (in)").click();
     h.run();
     assert!(size_said(&h, "3048 × 2032 × 2616.2"));
+}
+
+/// Drag from a place on the model in 3D, `by` points in ten steps.
+fn drag_model(h: &mut Harness<'_, DriftApp>, by: egui::Vec2) {
+    let from = h
+        .state()
+        .pending_model
+        .as_ref()
+        .unwrap()
+        .solid_shown()
+        .center();
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    for k in 1..=10 {
+        h.hover_at(from + by * (k as f32 / 10.0));
+        h.run_steps(1);
+    }
+    button(h, from + by, false);
+    h.run();
+}
+
+/// The first place on the model in 3D where the line under it says this.
+fn on_model(h: &mut Harness<'_, DriftApp>, said: &str) -> egui::Pos2 {
+    let rect = h.state().pending_model.as_ref().unwrap().solid_shown();
+    for j in 1..16 {
+        for i in 1..16 {
+            let p = rect.min + rect.size() * egui::vec2(i as f32 / 16.0, j as f32 / 16.0);
+            h.hover_at(p);
+            h.run();
+            if h.query_by_label(said).is_some() {
+                return p;
+            }
+        }
+    }
+    panic!("nowhere says {said}");
+}
+
+#[test]
+fn the_model_is_turned_about_in_3d_and_a_face_clicked_there() {
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        let p = on_model(&mut h, "Click to make the right side the front");
+        save_png(&format!("drift_ui_model_3d_{dark}.png"), &mut h);
+        // A drag turns it to look at, and changes nothing about the views.
+        assert!(
+            h.query_by_label("Click to make the back the front")
+                .is_none()
+        );
+        drag_model(&mut h, egui::vec2(170.0, -30.0));
+        assert!(size_said(&h, "120 × 80 × 103"));
+        assert!(
+            h.state().pending_model.as_ref().unwrap().options.turn == drift_io::model::Turn::NONE
+        );
+        save_png(&format!("drift_ui_model_3d_behind_{dark}.png"), &mut h);
+        // Reset looks at it from the front again.
+        h.get_by_label("Reset").click();
+        h.run();
+        h.hover_at(p);
+        h.run();
+        let said = "Click to make the right side the front";
+        assert!(h.query_by_label(said).is_some());
+        // A click on a face makes it the front.
+        button(&h, p, true);
+        h.run_steps(1);
+        button(&h, p, false);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        save_png(&format!("drift_ui_model_3d_turned_{dark}.png"), &mut h);
+    }
+}
+
+/// The swing round to a new front: half way there it is between the two, the new front's still
+/// lit, and at its end all is as if it had been so from the start. Not with Animate solves off.
+#[test]
+fn the_model_swings_round_to_its_new_front() {
+    for animate in [true, false] {
+        if !crate::test_gpu::available() {
+            return;
+        }
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_step_dt(0.05)
+            .with_max_steps(200)
+            .wgpu_setup(crate::test_gpu::setup())
+            .build_eframe(|cc| DriftApp::new(cc));
+        h.state_mut().model_views = true;
+        h.state_mut().animate_solves = animate;
+        dialog(&mut h, 1.0);
+        let start = h.render().unwrap();
+        let p = on_model(&mut h, "Click to make the right side the front");
+        button(&h, p, true);
+        h.run_steps(1);
+        button(&h, p, false);
+        h.run_steps(1);
+        // The views are the new ones from the very next frame.
+        h.run_steps(1);
+        assert!(size_said(&h, "80 × 120 × 103"));
+        let mut frames = Vec::new();
+        for k in 0..9 {
+            if animate {
+                save_png(&format!("drift_ui_model_swing_{k}.png"), &mut h);
+            }
+            frames.push(h.render().unwrap());
+            h.run_steps(1);
+        }
+        h.hover_at(egui::pos2(2.0, 2.0));
+        h.run();
+        let end = h.render().unwrap();
+        let rect = h
+            .state()
+            .pending_model
+            .as_ref()
+            .unwrap()
+            .solid_shown()
+            .shrink(2.0);
+        let across = end.width() as usize;
+        let differ = |a: &[u8], b: &[u8]| {
+            let mut n = 0;
+            for y in rect.top() as usize..rect.bottom() as usize {
+                for x in rect.left() as usize..rect.right() as usize {
+                    let k = (y * across + x) * 4;
+                    n += usize::from(a[k..k + 4] != b[k..k + 4]);
+                }
+            }
+            n
+        };
+        assert!(differ(&start, &end) > 1000);
+        let moving = frames
+            .windows(2)
+            .filter(|w| differ(&w[0], &w[1]) > 1000)
+            .count();
+        if animate {
+            assert!((5..=8).contains(&moving), "{moving}");
+        } else {
+            assert_eq!(moving, 0);
+        }
+    }
+}
+
+#[test]
+fn the_arrow_keys_turn_the_model_about() {
+    let Some(mut h) = harness_sized(480.0, 360.0) else {
+        return;
+    };
+    dialog(&mut h, 1.0);
+    let model = "The model in 3D: arrow keys turn it";
+    for _ in 0..40 {
+        if h.get_by_label(model).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    assert!(h.get_by_label(model).is_focused());
+    let before = h.render().unwrap();
+    for _ in 0..6 {
+        h.key_press(Key::ArrowRight);
+        h.run();
+    }
+    assert!(
+        h.get_by_label(model).is_focused(),
+        "the arrows stay with it"
+    );
+    assert!(before != h.render().unwrap());
+    save_png("drift_ui_model_3d_small.png", &mut h);
+    // Tab goes on.
+    h.key_press(Key::Tab);
+    h.run();
+    assert!(!h.get_by_label(model).is_focused());
 }

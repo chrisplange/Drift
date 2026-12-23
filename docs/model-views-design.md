@@ -35,7 +35,10 @@ same, item by item. (Over 5,000 curves it shows only the lines.)
 
 ## Choosing the front
 
-Point at a face in any view of the preview: it lights up, a line under the preview says what a click
+Beside the sheet is the model itself, shaded, in 3D. Drag it to turn it about (or the arrow keys;
+pinch, or Ctrl and the wheel, to go nearer). Turning it is only for looking: the views don't change.
+
+Point at a face, there or in any view on the sheet: it lights up, a line under the two says what a click
 does ("Click to make the right side the front"), and a click makes it the front. Beside that line
 are quarter turns either way, for a front that isn't upright, and **Undo** (also Ctrl+Z) and
 **Reset**. **Make front: Top, Right, Left, Bottom, Back** does the same by keyboard, and for sides
@@ -51,14 +54,22 @@ no view shows. The choice of Z or Y as up is gone: the file's type still sets ho
 - **Round faces** (`faces.rs`) have no one direction. Clicked in a flat view they stand for that view's
   side; in the isometric view, for the side each part of them is nearest. They light up whole,
   not facet by facet.
-- **What lights up is what is seen**: each view is looked at pixel by pixel for the nearest face.
+- **What lights up is what is seen**: each view is looked at pixel by pixel for the nearest face. A
+  face pointed at on the sheet lights up on the model too.
+- **The model swings round** to a new front, over 0.4 s, the clicked face lit until it is nearly there,
+  while the new sheet fades in. The sheet is the new one from the first frame, so nothing waits for
+  it. Preferences → Interface → Animate solves turns the swing off, as does reduced motion in the browser.
+- **The word "Front"** lies on the ground before the front, and goes round with it.
+- **The 3D picture** (`solid.rs`, `model_3d.rs`) is made on the CPU by the same means as finding what is
+  pointed at, with its edges drawn over it as lines. No new dependency, the same on the web, and no
+  depth buffer to ask of the graphics card. 12 ms a frame for the bracket at 640 × 640, 44 ms for 500,000
+  triangles.
 - **Sections can't be clicked**: what they show is mostly the inside.
 
 Turned down:
 
-- **A small turnable 3D view.** It shows every side, but it is a second picture beside the sheet, needs a
-  shaded renderer, and leaves less room in small windows. The preview has the views already, and is
-  the answer as well as the question.
+- **The sheet alone, clicked.** Built first. It works, but only the isometric view shows what shape
+  the thing is, small, and only from one side. The owner asked for a true 3D view.
 - **Clicking a whole view to make it the front.** Simpler, but no use for slanted faces, and in the
   isometric view it would mean nothing.
 - **Arrows that spin the model.** Whether → turns the model or the looker is a coin toss. The sides'

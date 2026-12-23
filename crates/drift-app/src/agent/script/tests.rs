@@ -2055,7 +2055,12 @@ fn library_names_find_what_they_say() {
         ("Bed 160 x 200 cm", true, "Bed – 160 × 200 cm"),
         ("Bed – Queen", false, "Bed – Queen"),
         ("Sink base 36", false, "Sink Base – 36 Double Bowl"),
-        ("Base cabinets 24", false, "Base Cabinet – 24"),
+        ("Base cabinets", false, "Base Cabinet – Single Door"),
+        (
+            "double door wall cabinet",
+            true,
+            "Wall Cabinet – Double Door",
+        ),
         ("Toilet", false, "Toilet – Elongated"),
         ("Coffee table", false, "Table – Coffee 48 × 24"),
         ("Coffee table", true, "Table – Coffee 120 × 60 cm"),
@@ -2090,7 +2095,10 @@ fn library_names_find_what_they_say() {
         ("Table", ["Dining Table", "Table – Coffee"]),
         ("tables", ["Dining Table", "Table – Coffee"]),
         ("dining", ["Dining Table", "Chair – Dining"]),
-        ("cabinet 24", ["Base Cabinet – 24", "Wall Cabinet – 24"]),
+        (
+            "cabinet",
+            ["Base Cabinet – Single Door", "Wall Cabinet – Single Door"],
+        ),
     ] {
         let e = find(asked, true).unwrap_err();
         assert!(
@@ -2192,7 +2200,7 @@ fn pieces_go_beside_one_another() {
             &mut s,
             &format!(
                 "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base 36\" against k.{wall}\n\
-                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet 24\" left of sink mirror\n\
+                 place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = 0\n\
                  place f \"Refrigerator 30\" right of dw gap 50"
             ),
         );
@@ -2223,6 +2231,34 @@ fn pieces_go_beside_one_another() {
         };
         for name in ["dw", "b", "f"] {
             assert!(close(back(name), back("sink")), "{wall}: {name}");
+        }
+    }
+}
+
+/// Cabinets with their doors open go side by side by their own widths: a door or its knob
+/// past the side leaves no gap, and an open door overlaps nothing.
+#[test]
+fn cabinets_touch_with_their_doors_open() {
+    for kind in ["Base", "Wall"] {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!(
+                "room k 5 m x 5 m at 0,0 walls 200 fixed\n\
+                 place a \"{kind} cabinet double door\" against k.north centred\n\
+                 place b \"{kind} cabinet single door\" right of a with Width = 18 in, Swing = 120\n\
+                 place c \"{kind} cabinet single door\" left of a mirror\n\
+                 place d \"Island 48 x 36\" at 2.5 m,3.4 m"
+            ),
+        );
+        assert_eq!(warnings(&v), Vec::<String>::new(), "{kind}");
+        let at = |name: &str| copy(&s, &v, name).at;
+        assert!(close(at("a").x, 2500.0 - 18.0 * 25.4), "{kind}");
+        assert!(close(at("b").x - at("a").x, 36.0 * 25.4), "{kind}");
+        // (Mirrored: its base point is at its right, on the other's left side.)
+        assert!(close(at("c").x, at("a").x), "{kind}");
+        for name in ["b", "c"] {
+            assert!(close(at(name).y, at("a").y), "{kind}: {name}");
         }
     }
 }
@@ -2595,6 +2631,7 @@ fn the_documented_furniture_runs() {
          place queen \"Bed Queen\" against bed.north\nplace n1 \"Nightstand\" right of queen\n\
          place wc \"Toilet\" against bath.east offset 450 from bath.se\n\
          place sink \"Sink base 36\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
+         place base \"Base cabinet single door\" right of dw with Width = 18 in, Swing = 45\n\
          place t1 \"Dining table 6 seats\" in dining\nplace sofa \"Sofa\" at 2 m,-3 m angle 90",
     );
     assert_eq!(warnings(&v), Vec::<String>::new());

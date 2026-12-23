@@ -371,3 +371,57 @@ fn a_tables_end_chairs_are_ticked_in_the_inspector() {
     h.run();
     assert!(h.query_by_label("End chairs").is_none());
 }
+
+/// A cabinet's tile places it, in a metric drawing too, and it has its sizes and doors as
+/// values, kept within their limits.
+#[test]
+fn a_cabinet_is_placed_from_its_tile_and_takes_values() {
+    for units in [
+        drift_core::Units::architectural(),
+        drift_core::Units::metric(),
+    ] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().drawing.editor.doc.set_units(units);
+        h.state_mut().show_panel(Panel::Blocks);
+        h.state_mut().library_category = Some(Category::Kitchen);
+        h.run();
+        h.get_by_label("Base Cabinet – Single Door");
+        h.get_by_label("Wall Cabinet – Double Door");
+        h.get_by_label("Base Cabinet – Double Door").click();
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Block);
+        click_world(&mut h, DVec2::ZERO);
+        h.key_press(Key::Escape);
+        h.run();
+        let copy = h.state().drawing.editor.doc.instances().next().unwrap().0;
+        h.state_mut().drawing.editor.selected_instances = [copy].into();
+        h.state_mut().show_panel(Panel::Inspector);
+        h.run();
+        let ed = &mut h.state_mut().drawing.editor;
+        let names: Vec<_> = ed.copy_values().into_iter().map(|v| v.name).collect();
+        assert_eq!(names, ["Width", "Depth", "Swing", "Open", "Knob"]);
+        let set = |ed: &mut drift_edit::editor::Editor, name: &str, text: &str| {
+            let v = ed.copy_values().into_iter().find(|v| v.name == name);
+            ed.set_copy_value(v.expect(name).variable, text)
+        };
+        set(ed, "Width", "30 in").unwrap();
+        set(ed, "Swing", "60").unwrap();
+        assert!(set(ed, "Width", "80 in").is_err());
+        assert!(set(ed, "Swing", "180").is_err());
+        assert!(set(ed, "Open", "0.5").is_err());
+        let i = *ed.doc.instance(copy).unwrap();
+        let body = library::cabinets::body(ed.doc.block(i.block).unwrap(), i.set);
+        assert!((body.size() - DVec2::new(30.0, 25.5) * library::INCH).length() < 1e-6);
+        let bounds = h.state().fit_bounds();
+        h.state_mut().drawing.view.fit_target = Some(bounds);
+        h.run();
+        h.run();
+        if units.length.is_metric() {
+            save_png("drift_cabinet_values.png", &mut h);
+        }
+        let ed = &mut h.state_mut().drawing.editor;
+        set(ed, "Open", "0").unwrap();
+        let shut = ed.instance_bounds(copy).size();
+        assert!(shut.y < 28.0 * library::INCH, "{shut:?}");
+    }
+}

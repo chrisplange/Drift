@@ -1,0 +1,174 @@
+//! Base and wall cabinets with doors: parametric blocks drawn in Drift, kept as its own
+//! files (`cabinets/*.drift`) and read once. To change one, open its file in Drift, use Edit
+//! block, and save.
+//!
+//! A cabinet has no list of sizes. A copy takes any `Width` and `Depth`; `Swing` is how far
+//! its doors open, `Open` (0 or 1) closes them, and `Knob` (0 or 1) hides their knobs. A
+//! copy's values can't remove a curve, so a hidden knob is drawn 0.025" across.
+
+use drift_core::{Block, Bounds, blocks::AS_DRAWN};
+
+use super::{Category, Entry};
+
+/// A cabinet's own outline (its countertop's, for a base cabinet) is its block's first
+/// curves; its doors come after.
+const OUTLINE: usize = 4;
+
+/// Each cabinet: its family, its type, its file, and its size as drawn (inches).
+const CABINETS: [(&str, &str, &str, (f64, f64)); 4] = [
+    (
+        "Base Cabinet",
+        "Single Door",
+        include_str!("cabinets/base-single.drift"),
+        (24.0, 24.0),
+    ),
+    (
+        "Base Cabinet",
+        "Double Door",
+        include_str!("cabinets/base-double.drift"),
+        (36.0, 24.0),
+    ),
+    (
+        "Wall Cabinet",
+        "Single Door",
+        include_str!("cabinets/wall-single.drift"),
+        (24.0, 12.0),
+    ),
+    (
+        "Wall Cabinet",
+        "Double Door",
+        include_str!("cabinets/wall-double.drift"),
+        (36.0, 12.0),
+    ),
+];
+
+#[expect(
+    clippy::expect_used,
+    reason = "reads files compiled into the library, once; the library tests read every one"
+)]
+pub fn entries() -> Vec<Entry> {
+    CABINETS
+        .iter()
+        .map(|(family, type_name, file, nominal)| {
+            let (doc, _) = drift_io::load(file).expect("a library cabinet's file reads");
+            let (_, block) = doc.blocks().next().expect("the file holds the cabinet");
+            Entry::of_type(
+                Category::Kitchen,
+                family,
+                *type_name,
+                *nominal,
+                block.clone(),
+                AS_DRAWN,
+                None,
+            )
+        })
+        .collect()
+}
+
+/// The room `block` takes up with `set`'s values, in its own coordinates: for one of these
+/// cabinets the cabinet itself, without the doors that swing out from it, so cabinets in a
+/// run touch. For any other block, all it draws.
+pub fn body(block: &Block, set: u32) -> Bounds {
+    let cabinet = CABINETS.iter().any(|(family, type_name, ..)| {
+        block
+            .name
+            .strip_prefix(family)
+            .and_then(|rest| rest.strip_prefix(" – "))
+            == Some(type_name)
+    });
+    let (items, _) = block.drawn(set);
+    if !cabinet || items.len() <= OUTLINE {
+        return block.bounds_of(set);
+    }
+    let mut b = Bounds::EMPTY;
+    for item in &items[..OUTLINE] {
+        let of = item.shape.bounds();
+        b.include(of.min);
+        b.include(of.max);
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use drift_core::{DVec2, FillKind};
+
+    use super::super::INCH;
+    use super::*;
+
+    /// At any size, swing and setting, a cabinet's body is its width and depth from its base
+    /// point, its lines don't lie on one another, and each fill still finds an area.
+    #[test]
+    fn cabinets_draw_right_at_any_size() {
+        for e in entries() {
+            let sketch = e.block.sketch.as_ref().expect("a sketch");
+            let id = |name: &str| sketch.variable_named(name).expect(name);
+            let top = if e.family == "Base Cabinet" { 1.5 } else { 0.0 };
+            for width in [12.0, 18.25, 24.0, 33.0, 48.0] {
+                for (depth, swing) in [(12.0, 0), (24.0, 35), (24.0, 90), (13.5, 110), (24.0, 170)]
+                {
+                    for (open, knob) in [(1, 1), (0, 1), (1, 0)] {
+                        let what = format!("{} {width} x {depth}, {swing}, {open}{knob}", e.name);
+                        let values = BTreeMap::from([
+                            (id("Width"), format!("{width} in")),
+                            (id("Depth"), format!("{depth} in")),
+                            (id("Swing"), format!("{swing}°")),
+                            (id("Open"), open.to_string()),
+                            (id("Knob"), knob.to_string()),
+                        ]);
+                        let mut block = e.block.clone();
+                        block.items = crate::parametric::draw_with(sketch, &values)
+                            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        assert_eq!(block.items.len(), e.block.items.len(), "{what}");
+                        for (now, was) in block.items.iter_mut().zip(&e.block.items) {
+                            now.under = was.under;
+                        }
+                        block.fills = crate::parametric::carry_fills(
+                            &e.block.items,
+                            &e.block.fills,
+                            &block.items,
+                        );
+                        let areas = crate::blocks::ItemAreas::of(&block.items);
+                        for f in block.fills.iter().filter(|_| knob == 1) {
+                            assert!(areas.at(f).is_some(), "{what}: {:?} has no area", f.seed);
+                        }
+                        let b = body(&block, AS_DRAWN);
+                        let far = DVec2::new(width, -depth - top) * INCH;
+                        assert!(
+                            b.min.distance(DVec2::new(0.0, far.y)) < 1e-6
+                                && b.max.distance(DVec2::new(far.x, 0.0)) < 1e-6,
+                            "{what}: {b:?}"
+                        );
+                        block.sketch = None;
+                        let mut ed = crate::editor::Editor::new(drift_core::Document::new());
+                        ed.doc.begin();
+                        let id = ed.doc.add_block(block);
+                        ed.commit("Add block");
+                        ed.place_copy(id, AS_DRAWN, DVec2::ZERO, 0.0, false);
+                        ed.selected_instances = ed.doc.instances().map(|(id, _)| id).collect();
+                        ed.explode_selected();
+                        assert_eq!(ed.overlapping().len(), 0, "{what}: lines on one another");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A wall cabinet is above the cut plane: only its knobs hide what is beneath.
+    #[test]
+    fn only_a_wall_cabinets_knobs_are_opaque() {
+        for (e, knobs) in entries().iter().skip(2).zip([1, 2]) {
+            let (items, fills) = e.drawn();
+            // (A stem and a head each.)
+            assert_eq!(fills.len(), 2 * knobs, "{}", e.name);
+            let areas = crate::blocks::ItemAreas::of(items);
+            for f in fills {
+                assert_eq!(f.kind, FillKind::Paper);
+                let size = areas.at(f).expect("a knob's area").bounds.size();
+                assert!(size.max_element() < 2.0 * INCH, "{}: {size:?}", e.name);
+            }
+        }
+    }
+}

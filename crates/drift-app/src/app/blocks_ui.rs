@@ -599,7 +599,9 @@ impl DriftApp {
                         for e in row {
                             let added =
                                 self.drawing.editor.doc.block_named(&e.block.name).is_some();
-                            let what = if e.block.is_parametric() {
+                            let what = if e.block.is_parametric() && e.block.sets.is_empty() {
+                                format!("{}\nA copy takes any size in the Inspector", e.name)
+                            } else if e.block.is_parametric() {
                                 format!(
                                     "{}\nA size of the block {}: a copy takes any other in the \
                                  Inspector",

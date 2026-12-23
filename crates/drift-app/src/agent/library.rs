@@ -270,11 +270,21 @@ pub(super) fn list(s: &Session, a: &Value) -> Res {
             let sizes: Vec<Value> = entries
                 .iter()
                 .map(|e| {
-                    let b = e.bounds();
-                    json!({
+                    let b = library::cabinets::body(&e.block, e.set);
+                    let mut v = json!({
                         "name": plain_name(e),
                         "size_mm": [num(b.max.x - b.min.x), num(b.max.y - b.min.y)],
-                    })
+                    });
+                    // (One with no list of sizes: what it takes to be another.)
+                    if let Some(sketch) = &e.block.sketch
+                        && e.block.sets.is_empty()
+                    {
+                        v["values"] = sketch
+                            .variables()
+                            .map(|(_, v)| json!({ "name": v.name, "is": v.expr }))
+                            .collect();
+                    }
+                    v
                 })
                 .collect();
             // (Its back is on the wall where nothing of it is behind its base point.)

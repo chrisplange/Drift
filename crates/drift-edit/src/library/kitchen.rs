@@ -1,13 +1,13 @@
 //! Kitchen cabinets and appliances in plan. Each is based at its back-left corner on the
-//! wall and reaches down into the room; islands are based at their centre.
+//! wall and reaches down into the room; islands are based at their centre. Base and wall
+//! cabinets with doors are in [`super::cabinets`].
 
 use super::{Category, Entry, Pen, Sketch, inches};
 
 /// How far a countertop runs past the cabinet fronts.
 const OVERHANG: f64 = 1.5;
-/// Standard depths.
+/// The standard depth.
 const BASE_DEPTH: f64 = 24.0;
-const WALL_DEPTH: f64 = 12.0;
 
 /// A countertop `width` × `depth` (front edge included) with its light fill, at `x0`.
 fn counter(s: &mut Sketch, x0: f64, width: f64, depth: f64) {
@@ -33,21 +33,6 @@ fn sink(s: &mut Sketch, cx: f64, back: f64, width: f64, depth: f64, bowls: usize
         s.circle((bx + bowl / 2.0, (y0 + y1) / 2.0), 1.0);
     }
     s.circle((cx, y1 + back / 2.0), 0.75);
-}
-
-/// A base cabinet with its countertop.
-pub fn base_cabinet(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    counter(&mut s, 0.0, width, depth + OVERHANG);
-    s
-}
-
-/// A wall cabinet: above the cut plane, so hidden.
-pub fn wall_cabinet(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    s.pen(Pen::Hidden);
-    s.rect(0.0, -depth, width, 0.0);
-    s
 }
 
 /// A tall (pantry or oven) cabinet: full height, marked with an X.
@@ -131,26 +116,7 @@ pub fn island(width: f64, depth: f64, overhang: f64, bowls: usize) -> Sketch {
 
 pub fn entries() -> Vec<Entry> {
     let c = Category::Kitchen;
-    let mut v = Vec::new();
-    let widths = [9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0, 33.0, 36.0];
-    for w in widths {
-        v.push(Entry::new(
-            c,
-            "Base Cabinet",
-            inches(w),
-            (w, BASE_DEPTH),
-            base_cabinet(w, BASE_DEPTH),
-        ));
-    }
-    for w in widths {
-        v.push(Entry::new(
-            c,
-            "Wall Cabinet",
-            inches(w),
-            (w, WALL_DEPTH),
-            wall_cabinet(w, WALL_DEPTH),
-        ));
-    }
+    let mut v = super::cabinets::entries();
     for w in [18.0, 24.0, 30.0, 36.0] {
         v.push(Entry::new(
             c,

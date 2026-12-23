@@ -3239,13 +3239,16 @@ mod tests {
         assert_eq!(rings(&mut ed).len(), 0);
     }
 
+    /// The ends of a line on the paper, if it is drawn.
+    type DrawnLine = Option<(DVec2, DVec2)>;
+
     /// A grid line across a plan, its bubbles as printed there: each ring's middle and radius on
     /// the paper, and the line as it is drawn.
     fn cropped_grid(
         ends: (DVec2, DVec2),
         shift: [f64; 2],
         view: drift_core::View,
-    ) -> (Vec<(DVec2, f64)>, Option<(DVec2, DVec2)>, Bounds) {
+    ) -> (Vec<(DVec2, f64)>, DrawnLine, Bounds) {
         let mut doc = Document::new();
         let (p, q) = (doc.add_point(ends.0), doc.add_point(ends.1));
         let line = doc.add_line(p, q).unwrap();

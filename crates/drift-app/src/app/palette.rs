@@ -510,6 +510,7 @@ impl DriftApp {
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
             Command::SheetSymbol(pick) => self.start_symbol(pick),
+            Command::SheetTable(source) => self.start_table(source),
             Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),

@@ -20,6 +20,7 @@
 //! `keymap.rs`, read through [`Spec::shortcuts`].
 
 use crate::sheet_symbols::SymbolPick;
+use drift_core::TableSource;
 use std::sync::LazyLock;
 
 use eframe::egui::Key;
@@ -190,6 +191,8 @@ pub(crate) enum Command {
     StopTracing,
     /// Put a symbol on the sheet shown.
     SheetSymbol(crate::sheet_symbols::SymbolPick),
+    /// Put a table of this on the sheet's paper.
+    SheetTable(drift_core::TableSource),
     About,
     UserGuide,
     ReportProblem,
@@ -570,8 +573,8 @@ impl When {
             When::PickedDimension => "Pick a dimension",
             When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
-            When::AlignableOnSheet => "Pick two or more views or notes on a sheet",
-            When::SpaceableOnSheet => "Pick three or more views or notes on a sheet",
+            When::AlignableOnSheet => "Pick two or more views, notes or tables on a sheet",
+            When::SpaceableOnSheet => "Pick three or more views, notes or tables on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
             When::MatchSource => "Pick one note or dimension first",
             When::SimilarSource => "Pick one note, dimension or text first",
@@ -2307,6 +2310,42 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .words("symbol zigzag cut"),
+        Spec::new(
+            "sheet.index",
+            C::Draw,
+            K::SheetTable(TableSource::Sheets),
+            "Sheet index",
+            "A list of the drawing's sheets on this sheet's paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table drawing list register"),
+        Spec::new(
+            "sheet.revision_list",
+            C::Draw,
+            K::SheetTable(TableSource::Revisions),
+            "Revision list",
+            "A list of every sheet's revisions on this sheet's paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table issues register"),
+        Spec::new(
+            "sheet.view_list",
+            C::Draw,
+            K::SheetTable(TableSource::Views),
+            "View list",
+            "A list of the views on the drawing's sheets on this sheet's paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table drawings register"),
+        Spec::new(
+            "sheet.table",
+            C::Draw,
+            K::SheetTable(TableSource::Typed),
+            "Typed table",
+            "A table you type on this sheet's paper: double-click a cell to type in it",
+        )
+        .when(When::Sheet)
+        .words("grid cells rows columns"),
         // Build.
         tool("build.wall", C::Build, ToolKind::Wall)
             .keys(const { &[plain(Key::W)] })

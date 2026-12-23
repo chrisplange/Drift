@@ -103,7 +103,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+T | **Text** | A line of text drawn as outlines, convertible to curves |
 | H | **Fill / hatch** | Fill or hatch a closed area: click inside it |
 
-With no key (use the Draw menu or the command palette): **North arrow**, **Scale bar**, **Break line**.
+With no key (use the Draw menu or the command palette): **North arrow**, **Scale bar**, **Break line**, **Sheet index**, **Revision list**, **View list**, **Typed table**.
 
 ## Build
 

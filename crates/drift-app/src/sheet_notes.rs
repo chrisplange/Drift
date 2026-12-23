@@ -24,8 +24,8 @@ use crate::overlay::ScreenMap;
 pub enum SheetShape {
     Note(NoteLayout),
     Dimension(DimLayout),
-    /// A line drawn on the paper. The page draws it (in its own pen); this is its outline,
-    /// for picking it and showing it picked.
+    /// A line, a fill, a symbol or a table on the paper. The page draws it; this is its
+    /// outline, for picking it and showing it picked.
     Line(crate::sheet_lines::LineLayout),
 }
 
@@ -395,6 +395,10 @@ impl<'a> SheetFields<'a> {
         }
     }
 
+    pub fn doc(&self) -> &'a Document {
+        self.doc
+    }
+
     fn reads(&self) -> &SheetReads {
         self.reads.get_or_init(|| SheetReads {
             fields: self.sheet.fields_with(self.doc.project()),
@@ -423,6 +427,25 @@ impl<'a> SheetFields<'a> {
         if !text.contains('{') {
             return Cow::Borrowed(text);
         }
+        let filled = self.filled(text, leaders);
+        if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(filled)
+        }
+    }
+
+    /// A table's typed `text` as it is drawn and printed: as a note with no leaders reads
+    /// ([`Self::fill`]), but one that reads nothing is nothing (its cell is still there).
+    pub fn fill_cell(&self, text: &str) -> String {
+        if text.contains('{') {
+            self.filled(text, &[])
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn filled(&self, text: &str, leaders: &[SheetLeader]) -> String {
         let (doc, sheet) = (self.doc, self.sheet);
         let reads = self.reads();
         let project = doc.project();
@@ -448,12 +471,7 @@ impl<'a> SheetFields<'a> {
             };
             read.map_or(Field::Nothing, Field::Reads)
         };
-        let filled = fill_fields(text, value);
-        if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
-            Cow::Borrowed(text)
-        } else {
-            Cow::Owned(filled)
-        }
+        fill_fields(text, value)
     }
 }
 
@@ -577,6 +595,16 @@ pub fn layout_sheet_annotation_as(
             space: paper_space(paper),
             style,
         }),
+        SheetAnnotation::Table(t) => {
+            let b = crate::sheet_tables::boxes(doc, t).outer;
+            let shape = drift_core::PaperShape::rectangle(b.min, b.max);
+            Some(SheetLayout {
+                id,
+                shape: SheetShape::Line(crate::sheet_lines::LineLayout::area(paper, &shape)),
+                space: paper_space(paper),
+                style,
+            })
+        }
         SheetAnnotation::Symbol { what, at, angle } => {
             let scale = crate::sheet_symbols::view_scale(doc, sheet, what);
             Some(SheetLayout {

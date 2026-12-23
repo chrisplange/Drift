@@ -107,7 +107,8 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
         } => *port = f(*port),
         SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
-        | SheetAnnotation::Symbol { .. } => {}
+        | SheetAnnotation::Symbol { .. }
+        | SheetAnnotation::Table(_) => {}
     }
     a
 }
@@ -132,7 +133,8 @@ pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotati
             // (Drawn on the paper: the sheet's.)
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => false,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => false,
         })
         .map(|(id, _)| *id)
         .collect()
@@ -174,7 +176,8 @@ impl Editor {
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => Vec::new(),
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Table(_) => Vec::new(),
             })
             .collect();
         let copies = SheetCopies {
@@ -311,7 +314,8 @@ impl Editor {
                 _ if a.block().is_some_and(|b| doc.block(b).is_none()) => None,
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => Some(moved_whole(a, by, None)),
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Table(_) => Some(moved_whole(a, by, None)),
             })
             .collect();
         let left = copies.items.len() - items.len();

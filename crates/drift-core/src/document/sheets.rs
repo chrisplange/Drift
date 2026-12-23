@@ -45,7 +45,8 @@ impl Document {
                 } => *port = ports[port],
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => {}
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Table(_) => {}
             }
             let aid = SheetAnnotationId(self.next_drafting());
             sheet.annotations.insert(aid, a);

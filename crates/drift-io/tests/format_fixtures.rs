@@ -506,7 +506,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 9,
+                53.. => 10,
                 45.. => 2,
                 _ => 0,
             },
@@ -516,6 +516,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         if version >= 53 {
             // (53) Heads, frames and leader settings.
             let own = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+            // A sheet index with a row typed after its own, on a sheet left out of it.
+            let table = own().find_map(|a| match a {
+                drift_core::SheetAnnotation::Table(t) => Some(t),
+                _ => None,
+            });
+            assert_eq!(table, Some(&fixture_table()), "{}", at("the table"));
+            let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
+            assert!(!listed[0], "{}", at("listed"));
             // Symbols, one of each kind.
             let symbols: Vec<&str> = own()
                 .filter(|a| matches!(a, drift_core::SheetAnnotation::Symbol { .. }))
@@ -1562,7 +1570,28 @@ fn fixture_drawing() -> Document {
     add_sheet_regions(&mut doc);
     // (53) And symbols.
     add_sheet_symbols(&mut doc);
+    // (53) And a table, on a sheet left out of it.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet.listed = false;
+    doc.set_sheet(id, sheet);
+    let table = drift_core::SheetAnnotation::Table(fixture_table());
+    doc.add_sheet_annotation(id, table).unwrap();
     doc
+}
+
+/// A sheet index (53) with a heading, a title and a text height of its own, and a
+/// consultant's sheet typed after the drawing's.
+fn fixture_table() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Sheets;
+    let mut t = drift_core::PaperTable::new(source, DVec2::new(300.0, 90.0));
+    t.set_title("Drawing list");
+    t.set_heading(1, "Drawing");
+    t.set_width(1, 55.0);
+    t.text_height = Some(2.0);
+    t.insert_row(0);
+    t.set_cell(0, 0, "S-101");
+    t.set_cell(0, 1, "Foundations");
+    t
 }
 
 /// A small title block template (50.5): a strip with a rule across it, the title stretching

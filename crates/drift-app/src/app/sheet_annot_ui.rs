@@ -461,6 +461,7 @@ impl DriftApp {
             || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
+            || self.cancel_table_edge()
             || self.cancel_paper_points()
         {
             return true;
@@ -474,6 +475,15 @@ impl DriftApp {
         self.drawing.editor.doc.rollback();
         self.drawing.editor.sync();
         true
+    }
+
+    /// Whether annotation `id` of `sheet` lines up by its box as it is dragged, and others with
+    /// it: a note, or a table.
+    fn lines_up(&self, sheet: SheetId, id: SheetAnnotationId) -> bool {
+        matches!(
+            self.drawing.editor.doc.sheet_annotation(sheet, id),
+            Some(SheetAnnotation::Note { .. } | SheetAnnotation::Table(_))
+        )
     }
 
     /// The annotation of `layouts` under `pos`: the topmost (drawn last).
@@ -554,8 +564,8 @@ impl DriftApp {
             let paper = self.paper_map(response.rect);
             let text = layouts
                 .iter()
-                .find(|l| l.id == hit && matches!(l.shape, sheet_notes::SheetShape::Note(_)))
-                .and_then(SheetLayout::text_rect)
+                .find(|l| l.id == hit && self.lines_up(id, l.id))
+                .and_then(SheetLayout::pick_rect)
                 .map(|r| paper_box(&paper, r));
             // By its line, a dimension of a chain takes the chain along (Alt: it alone).
             let mut chain_drag = false;
@@ -622,7 +632,7 @@ impl DriftApp {
                         *l = snapped;
                         self.drawing.view.sheet_dim_guide = guide;
                     }
-                    // A note's text lines up with the other notes', the views' frames and
+                    // A note's text or a table lines up with the others, the views' frames and
                     // the drawing area, and evens the gaps between them (Ctrl: freely).
                     self.drawing.view.view_guides.clear();
                     if let Some(text) = drag.text
@@ -632,11 +642,8 @@ impl DriftApp {
                         let paper = self.paper_map(response.rect);
                         let mut targets: Vec<drift_core::Bounds> = layouts
                             .iter()
-                            .filter(|l| {
-                                l.id != drag.id
-                                    && matches!(l.shape, sheet_notes::SheetShape::Note(_))
-                            })
-                            .filter_map(SheetLayout::text_rect)
+                            .filter(|l| l.id != drag.id && self.lines_up(drag.sheet, l.id))
+                            .filter_map(SheetLayout::pick_rect)
                             .map(|r| paper_box(&paper, r))
                             .collect();
                         let views = self.drawing.editor.doc.placed_views(sheet);
@@ -691,6 +698,7 @@ impl DriftApp {
                     SheetAnnotation::Line { .. } => "Move sheet line",
                     SheetAnnotation::Region { .. } => "Move sheet fill",
                     SheetAnnotation::Symbol { .. } => "Move sheet symbol",
+                    SheetAnnotation::Table(_) => "Move sheet table",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -723,13 +731,18 @@ impl DriftApp {
                             .map(|k| (hit, k));
                     self.show_panel(crate::dock::Panel::Inspector);
                     // A double-click on a note: its text, typed on the sheet.
-                    if self.double_clicked(response)
-                        && matches!(
-                            self.drawing.editor.doc.sheet_annotation(id, hit),
-                            Some(SheetAnnotation::Note { .. })
-                        )
-                    {
-                        self.start_note_edit(NoteTarget::Sheet(id, hit), false, Some(pos));
+                    // On a table: the cell, heading or title there.
+                    if self.double_clicked(response) {
+                        match self.drawing.editor.doc.sheet_annotation(id, hit) {
+                            Some(SheetAnnotation::Note { .. }) => {
+                                self.start_note_edit(NoteTarget::Sheet(id, hit), false, Some(pos));
+                            }
+                            Some(SheetAnnotation::Table(_)) => {
+                                let at = self.paper_map(response.rect).to_world(pos);
+                                self.type_in_table(id, hit, at);
+                            }
+                            _ => {}
+                        }
                     }
                     return true;
                 }
@@ -743,7 +756,8 @@ impl DriftApp {
                 None => {}
             }
         }
-        if over.is_some() {
+        // (A drag begun off them all is a box's, though its first move is already over one.)
+        if over.is_some() && !response.drag_started_by(PointerButton::Primary) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             return true;
         }
@@ -1221,6 +1235,7 @@ impl DriftApp {
             (SheetAnnotation::Line { .. }, _) => "Edit sheet line",
             (SheetAnnotation::Region { .. }, _) => "Edit sheet fill",
             (SheetAnnotation::Symbol { .. }, _) => "Edit sheet symbol",
+            (SheetAnnotation::Table(_), _) => "Edit table",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1372,7 +1387,8 @@ impl DriftApp {
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => Vec::new(),
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1659,6 +1675,14 @@ impl DriftApp {
                     open_settings: false,
                 };
             }
+            SheetAnnotation::Table(t) => {
+                let doc = &self.drawing.editor.doc;
+                crate::app::sheet_table_ui::table_rows(ui, doc, t, area, imperial);
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
             SheetAnnotation::Symbol { what, angle, .. } => {
                 let doc = &self.drawing.editor.doc;
                 bar_view = symbol_rows(ui, doc, sheet, (what, angle), imperial);
@@ -1694,6 +1718,8 @@ impl DriftApp {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet fill");
             } else if matches!(a, SheetAnnotation::Symbol { .. }) {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet symbol");
+            } else if matches!(a, SheetAnnotation::Table(_)) {
+                self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit table");
             } else {
                 self.update_sheet_annotation(sheet, id, a, typing);
             }
@@ -1833,7 +1859,8 @@ pub(crate) fn tied_geometry(
         }
         SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
-        | SheetAnnotation::Symbol { .. } => Vec::new(),
+        | SheetAnnotation::Symbol { .. }
+        | SheetAnnotation::Table(_) => Vec::new(),
     }
 }
 

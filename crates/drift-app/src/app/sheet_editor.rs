@@ -994,6 +994,7 @@ impl DriftApp {
             }
         }
         self.symbol_button(ui, names, edge);
+        self.table_button(ui, names, edge);
         if place(
             ui,
             false,

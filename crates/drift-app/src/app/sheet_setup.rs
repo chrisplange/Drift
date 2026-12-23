@@ -240,6 +240,10 @@ fn sheet_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
             .response
             .on_hover_text("Common statuses");
     });
+    theme::checkbox(ui, &mut sheet.listed, "In sheet index").on_hover_text(
+        "Whether the drawing's sheet indexes, and its revision and view lists, take this sheet \
+         in",
+    );
     typing
 }
 

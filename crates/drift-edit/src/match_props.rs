@@ -152,7 +152,8 @@ fn alike(doc: &Document, of: Annotated) -> Option<Alike> {
             }
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         },
     }
 }
@@ -194,7 +195,8 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
             }),
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         },
     }
 }

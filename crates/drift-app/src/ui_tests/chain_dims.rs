@@ -403,7 +403,8 @@ fn links(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(f64, f64, drift_core::DimN
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));

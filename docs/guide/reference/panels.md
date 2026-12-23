@@ -184,7 +184,8 @@ either back.
 With bare paper picked on the sheet, the **Inspector** has a line on how the sheet is set up
 ("A3 landscape · Color"), **Sheet setup…** and **Delete sheet**. **Sheet setup…** (also when
 you right-click the sheet, its tab or its bare paper) opens its number, name, status, paper,
-plot style, title block and revisions. Pick a view there and the
+plot style, title block and revisions, and **In sheet index**: whether the drawing's sheet
+indexes, revision lists and view lists include it. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
 layers and crop, shared by every sheet it's on) and **On this sheet** (which view it
 shows, title, border, position, alignment). Its actions (**Fit scale to frame**, **Fit frame

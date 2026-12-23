@@ -2901,6 +2901,7 @@ impl DriftApp {
         } else if self.sheet_chain_input(ui, &response, rect, id, &layouts)
             || self.sheet_leader_input(ui, &response, rect, id, &layouts)
             || self.paper_grip_input(ui, &response, rect, &sheet, &views)
+            || self.table_edge_input(ui, &response, rect)
         {
             self.drawing.view.sheet_anno_hover = None;
         } else if !{
@@ -3117,6 +3118,7 @@ impl DriftApp {
             && let Some(pos) = response.interact_pointer_pos()
         {
             self.note_model_annotation_at(painter, rect, sheet, pos);
+            self.note_table_part(rect, pos);
         }
         if self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View
             && let Some(picked) = views.get(self.current_view(sheet)).map(|v| v.id)
@@ -3171,6 +3173,13 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(170.0);
                 self.sheet_note_menu(ui);
+                ui.separator();
+                self.arrange_menu(ui);
+            });
+        } else if !self.sheet_tool() && self.picked_table().is_some() {
+            response.context_menu(|ui| {
+                ui.set_min_width(170.0);
+                self.table_menu(ui);
                 ui.separator();
                 self.arrange_menu(ui);
             });

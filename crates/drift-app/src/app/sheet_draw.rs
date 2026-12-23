@@ -17,9 +17,11 @@ use eframe::egui::{self, PointerButton};
 
 use crate::app::drafting_ui::differ;
 use crate::app::sheet_editor::SheetPick;
+use crate::icons::Glyph;
 use crate::overlay::ScreenMap;
 use crate::sheet_symbols::SymbolPick;
 use crate::*;
+use drift_core::TableSource;
 
 /// How near the pointer (screen points) a point on the paper takes it.
 const SNAP_REACH: f32 = 10.0;
@@ -49,10 +51,12 @@ pub(crate) enum PaperTool {
     Fill,
     /// A symbol: one click, or a break line's two ends.
     Symbol(SymbolPick),
+    /// A table: one click, its top left corner.
+    Table(TableSource),
 }
 
 impl PaperTool {
-    /// The tools with a button of their own on the sheet's rail (symbols share one).
+    /// The tools with a button of their own on the sheet's rail (symbols share one, and tables).
     pub(crate) const ALL: [PaperTool; 5] = [
         PaperTool::Line,
         PaperTool::Rectangle,
@@ -83,6 +87,7 @@ impl PaperTool {
             PaperTool::Arc => "Arc",
             PaperTool::Fill => "Fill",
             PaperTool::Symbol(pick) => pick.label(),
+            PaperTool::Table(source) => source.label(),
         }
     }
 
@@ -94,12 +99,12 @@ impl PaperTool {
             PaperTool::Circle => "C",
             PaperTool::Arc => "A",
             PaperTool::Fill => "H",
-            PaperTool::Symbol(_) => "",
+            PaperTool::Symbol(_) | PaperTool::Table(_) => "",
         }
     }
 
     /// The model tool for the same shape, whose icon it wears on the rail (none for a
-    /// symbol).
+    /// symbol or a table).
     pub(crate) fn icon(self) -> Option<ToolKind> {
         match self {
             PaperTool::Line => Some(ToolKind::Line),
@@ -107,7 +112,15 @@ impl PaperTool {
             PaperTool::Circle => Some(ToolKind::Circle),
             PaperTool::Arc => Some(ToolKind::Arc),
             PaperTool::Fill => Some(ToolKind::Fill),
-            PaperTool::Symbol(_) => None,
+            PaperTool::Symbol(_) | PaperTool::Table(_) => None,
+        }
+    }
+
+    /// The icon of one that has no model tool.
+    pub(crate) fn glyph(self) -> Glyph {
+        match self {
+            PaperTool::Table(_) => Glyph::Table,
+            _ => Glyph::Symbol,
         }
     }
 
@@ -132,6 +145,7 @@ impl PaperTool {
                  click corners. H again switches solid and hatch"
             }
             PaperTool::Symbol(_) => "A symbol on this sheet's paper",
+            PaperTool::Table(_) => "A table on this sheet's paper",
         }
     }
 
@@ -149,6 +163,7 @@ impl PaperTool {
                 SymbolPick::BreakLine => "Place break line",
                 SymbolPick::Block(_) => "Place block on sheet",
             },
+            PaperTool::Table(_) => "Place table",
         }
     }
 }
@@ -183,9 +198,11 @@ impl PaperDraw {
         match self.kind {
             PaperTool::Line => self.points.len() >= 2,
             PaperTool::Fill => self.boxed.is_none() && self.points.len() >= 3,
-            PaperTool::Rectangle | PaperTool::Circle | PaperTool::Arc | PaperTool::Symbol(_) => {
-                false
-            }
+            PaperTool::Rectangle
+            | PaperTool::Circle
+            | PaperTool::Arc
+            | PaperTool::Symbol(_)
+            | PaperTool::Table(_) => false,
         }
     }
 
@@ -272,6 +289,7 @@ impl PaperDraw {
                 SymbolPick::BreakLine => "Click where it ends · Shift: 45° steps · Esc cancels",
                 SymbolPick::Block(_) => "Block: click where it goes · Esc for Select",
             },
+            (PaperTool::Table(source), _) => crate::sheet_tables::hint(source),
             (PaperTool::Fill, 0) if hatch => {
                 "Fill: drag a rectangle, or click corners · H: solid · Esc for Select"
             }
@@ -309,10 +327,15 @@ pub(crate) struct PaperGripDrag {
 }
 
 /// The points on `sheet`'s paper a point being placed snaps to: the corners, side middles
-/// and middle of each view's frame and of the drawing area, each note's text, and each
-/// line's corners, ends and centre (a circle's quarter points too). `skip`: a line being
+/// and middle of each view's frame and of the drawing area, each note's text, each table's
+/// corners, and each line's corners, ends and centre (a circle's quarter points too). `skip`: a line being
 /// edited, which doesn't snap to itself.
-fn snap_points(sheet: &Sheet, views: &[PlacedView], skip: Option<SheetAnnotationId>) -> Vec<DVec2> {
+fn snap_points(
+    doc: &drift_core::Document,
+    sheet: &Sheet,
+    views: &[PlacedView],
+    skip: Option<SheetAnnotationId>,
+) -> Vec<DVec2> {
     let boxes = views
         .iter()
         .map(|v| v.frame.bounds())
@@ -333,6 +356,11 @@ fn snap_points(sheet: &Sheet, views: &[PlacedView], skip: Option<SheetAnnotation
         match a {
             SheetAnnotation::Note { at, .. } => out.push(*at),
             SheetAnnotation::Dimension { .. } => {}
+            SheetAnnotation::Table(t) => {
+                let b = crate::sheet_tables::boxes(doc, t).outer;
+                let (lo, hi) = (b.min, b.max);
+                out.extend([lo, hi, DVec2::new(lo.x, hi.y), DVec2::new(hi.x, lo.y)]);
+            }
             SheetAnnotation::Symbol { what, at, angle } => {
                 out.push(*at);
                 if let drift_core::PaperSymbol::BreakLine { length } = what {
@@ -723,7 +751,12 @@ impl DriftApp {
             let corner = if alt {
                 from
             } else {
-                snapped(&snap_points(sheet, views, None), from, reach).0
+                snapped(
+                    &snap_points(&self.drawing.editor.doc, sheet, views, None),
+                    from,
+                    reach,
+                )
+                .0
             };
             draft.points.push(corner);
             draft.boxed = Some(press);
@@ -744,7 +777,7 @@ impl DriftApp {
             Some(p) => (p, false),
             None if alt => (raw, false),
             None => {
-                let mut points = snap_points(sheet, views, None);
+                let mut points = snap_points(&self.drawing.editor.doc, sheet, views, None);
                 // (Its own start, to close it.)
                 if draft.open_ended() && draft.points.len() >= 3 {
                     points.push(draft.points[0]);
@@ -789,6 +822,13 @@ impl DriftApp {
                 return true;
             }
         }
+        if let PaperTool::Table(source) = draft.kind {
+            // One, then the tool is put down: tables aren't placed in runs.
+            let table = drift_core::PaperTable::new(source, at);
+            self.add_paper_item(&draft, |_| Some(SheetAnnotation::Table(table)));
+            self.end_paper_draw();
+            return true;
+        }
         if let PaperTool::Symbol(pick) = draft.kind {
             if pick == SymbolPick::BreakLine && draft.points.is_empty() {
                 draft.points.push(at);
@@ -806,7 +846,9 @@ impl DriftApp {
         // on a view: see `paper_double_click`.)
         draft.fresh = draft.points.is_empty();
         let needs = match draft.kind {
-            PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_) => usize::MAX,
+            PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_) | PaperTool::Table(_) => {
+                usize::MAX
+            }
             PaperTool::Rectangle | PaperTool::Circle => 1,
             PaperTool::Arc => 2,
         };
@@ -874,6 +916,13 @@ impl DriftApp {
                         crate::annotations::AnnotationState::Preview,
                         &colors,
                     );
+                }
+                // A table as big as it will be.
+                if let PaperTool::Table(source) = draft.kind {
+                    let table = drift_core::PaperTable::new(source, at);
+                    let b = crate::sheet_tables::boxes(&self.drawing.editor.doc, &table).outer;
+                    let r = egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
+                    painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
                 }
                 match draft.shape_with(at) {
                     _ if symbol.is_some() => {}
@@ -967,7 +1016,12 @@ impl DriftApp {
                 let at = if ui.input(|i| i.modifiers.alt) {
                     raw
                 } else {
-                    snapped(&snap_points(sheet, views, Some(drag.id)), raw, reach).0
+                    snapped(
+                        &snap_points(&self.drawing.editor.doc, sheet, views, Some(drag.id)),
+                        raw,
+                        reach,
+                    )
+                    .0
                 };
                 // (A place that would leave no shape, a radius of nothing, is passed over:
                 // the line stays as the drag last left it.)

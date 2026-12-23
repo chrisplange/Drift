@@ -115,6 +115,7 @@ impl DriftApp {
         let marks = [
             app::sheet_select::COPIED_DIMENSION,
             app::sheet_select::COPIED_LINE,
+            app::sheet_select::COPIED_TABLE,
             app::sheet_select::COPIED_VIEW,
         ];
         if marks.contains(&text.trim()) {

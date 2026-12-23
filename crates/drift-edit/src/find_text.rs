@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use drift_core::{
-    Annotation, AnnotationId, AnnotationRef, ConstraintId, DimNote, Document, SheetAnnotation,
-    SheetAnnotationId, SheetId, TextId,
+    Annotation, AnnotationId, AnnotationRef, ConstraintId, DimNote, Document, PaperTable,
+    SheetAnnotation, SheetAnnotationId, SheetId, TextId,
 };
 
 use crate::editor::Editor;
@@ -56,12 +56,12 @@ impl Find {
         out
     }
 
-    /// [`Find::matches`] in the words kept at `spot`. In a sheet's note a `{field}` is one
+    /// [`Find::matches`] in the words kept at `spot`. In a sheet's note or table a `{field}` is one
     /// thing: the words are found around the fields, or with a whole field among them, never
     /// inside one (`view` isn't found in `{view}`; `{view}` is).
     pub fn matches_at(&self, spot: TextSpot, text: &str) -> Vec<Range<usize>> {
         let mut found = self.matches(text);
-        if matches!(spot, TextSpot::SheetNote(..)) {
+        if matches!(spot, TextSpot::SheetNote(..) | TextSpot::SheetTable(..)) {
             let fields = field_spans(text);
             found.retain(|m| {
                 fields.iter().all(|f| {
@@ -201,6 +201,48 @@ impl DimPart {
     }
 }
 
+/// What of a table on a sheet some words are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TableText {
+    Title,
+    Heading(usize),
+    /// A typed cell: its row and column.
+    Cell(usize, usize),
+}
+
+impl TableText {
+    /// The words themselves, as the table keeps them.
+    pub fn of(self, t: &PaperTable) -> Option<&String> {
+        match self {
+            TableText::Title => Some(&t.title),
+            TableText::Heading(c) => t.columns.get(c).map(|c| &c.title),
+            TableText::Cell(r, c) => t.rows.get(r)?.get(c),
+        }
+    }
+
+    /// Put `text` there, cut to what a table can have.
+    pub fn put(self, t: &mut PaperTable, text: &str) {
+        match self {
+            TableText::Title => t.set_title(text),
+            TableText::Heading(c) => t.set_heading(c, text),
+            TableText::Cell(r, c) => t.set_cell(r, c, text),
+        }
+    }
+
+    /// Every one of `t`'s: its title, headings and typed cells, in the order they are read.
+    pub fn all(t: &PaperTable) -> Vec<TableText> {
+        let columns = 0..t.columns.len();
+        let cells = (0..t.rows.len()).flat_map(|r| {
+            let columns = 0..t.columns.len();
+            columns.map(move |c| TableText::Cell(r, c))
+        });
+        std::iter::once(TableText::Title)
+            .chain(columns.map(TableText::Heading))
+            .chain(cells)
+            .collect()
+    }
+}
+
 /// Where some words are kept in the drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TextSpot {
@@ -211,13 +253,17 @@ pub enum TextSpot {
     Dimension(ConstraintId, DimPart),
     SheetNote(SheetId, SheetAnnotationId),
     SheetDimension(SheetId, SheetAnnotationId, DimPart),
+    /// A sheet table's own words (never the rows the drawing gives it).
+    SheetTable(SheetId, SheetAnnotationId, TableText),
 }
 
 impl TextSpot {
     /// The sheet it is on (`None`: in the model).
     pub fn sheet(self) -> Option<SheetId> {
         match self {
-            TextSpot::SheetNote(s, _) | TextSpot::SheetDimension(s, _, _) => Some(s),
+            TextSpot::SheetNote(s, _)
+            | TextSpot::SheetDimension(s, _, _)
+            | TextSpot::SheetTable(s, _, _) => Some(s),
             _ => None,
         }
     }
@@ -228,6 +274,9 @@ impl TextSpot {
             TextSpot::Text(_) => "Text".into(),
             TextSpot::Note(_) | TextSpot::SheetNote(..) => "Note".into(),
             TextSpot::HoleSuffix(_) => "Hole callout suffix".into(),
+            TextSpot::SheetTable(_, _, TableText::Title) => "Table title".into(),
+            TextSpot::SheetTable(_, _, TableText::Heading(_)) => "Table heading".into(),
+            TextSpot::SheetTable(..) => "Table cell".into(),
             TextSpot::Dimension(_, part) | TextSpot::SheetDimension(_, _, part) => {
                 format!("Dimension {}", part.label())
             }
@@ -267,11 +316,15 @@ impl Scope {
             (Scope::Picked(p), TextSpot::Dimension(id, _)) => {
                 p.annotations.contains(&AnnotationRef::Dimension(id))
             }
-            (Scope::Picked(p), TextSpot::SheetNote(s, id) | TextSpot::SheetDimension(s, id, _)) => {
-                p.on_sheet
-                    .as_ref()
-                    .is_some_and(|(sheet, ids)| *sheet == s && ids.contains(&id))
-            }
+            (
+                Scope::Picked(p),
+                TextSpot::SheetNote(s, id)
+                | TextSpot::SheetDimension(s, id, _)
+                | TextSpot::SheetTable(s, id, _),
+            ) => p
+                .on_sheet
+                .as_ref()
+                .is_some_and(|(sheet, ids)| *sheet == s && ids.contains(&id)),
         }
     }
 }
@@ -287,7 +340,7 @@ pub struct Hit {
 }
 
 /// Every place in `scope` with words of its own, and those words: the model's texts, notes,
-/// hole callouts' suffixes and dimension texts, then each sheet's notes and dimension texts.
+/// hole callouts' suffixes and dimension texts, then each sheet's notes, dimension texts and tables' own words.
 fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
     let mut out = Vec::new();
     for (id, t) in doc.texts() {
@@ -324,6 +377,14 @@ fn spots(doc: &Document, scope: &Scope) -> Vec<(TextSpot, String)> {
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. } => {}
+                SheetAnnotation::Table(t) => {
+                    for part in TableText::all(t) {
+                        if let Some(text) = part.of(t) {
+                            let spot = TextSpot::SheetTable(sheet, *id, part);
+                            out.push((spot, text.clone()));
+                        }
+                    }
+                }
             }
         }
     }
@@ -525,7 +586,9 @@ impl Editor {
                 self.doc.set_dim_note(id, Some(note));
                 true
             }
-            TextSpot::SheetNote(sheet, id) | TextSpot::SheetDimension(sheet, id, _) => {
+            TextSpot::SheetNote(sheet, id)
+            | TextSpot::SheetDimension(sheet, id, _)
+            | TextSpot::SheetTable(sheet, id, _) => {
                 let Some(mut a) = self.doc.sheet_annotation(sheet, id).cloned() else {
                     return false;
                 };
@@ -535,6 +598,13 @@ impl Editor {
                         SheetAnnotation::Dimension { note, .. },
                         TextSpot::SheetDimension(_, _, part),
                     ) => *part.of_mut(note) = new,
+                    (SheetAnnotation::Table(t), TextSpot::SheetTable(_, _, part)) => {
+                        // (Refused, not cut: a replace never loses words it wasn't given.)
+                        if new.chars().count() > drift_core::tables::MAX_TEXT {
+                            return false;
+                        }
+                        part.put(t, &new);
+                    }
                     _ => return false,
                 }
                 self.doc.set_sheet_annotation(sheet, id, a).is_ok()
@@ -820,6 +890,54 @@ mod tests {
             find("view").matches_at(TextSpot::Note(f.note), "{view}"),
             vec![1..5]
         );
+    }
+
+    #[test]
+    fn find_and_replace_reaches_typed_cells_and_not_live_rows() {
+        use drift_core::{PaperTable, TableSource};
+        let mut f = fixture();
+        let mut t = PaperTable::new(TableSource::Sheets, V(20.0, 280.0));
+        t.insert_row(0);
+        t.set_cell(0, 0, "A-101 {sheet}");
+        t.set_cell(0, 1, "A-101");
+        t.set_heading(1, "Sheet name");
+        let table = SheetAnnotation::Table(t);
+        let id = f.ed.doc.add_sheet_annotation(f.sheet, table).unwrap();
+        let read = |ed: &Editor| match ed.doc.sheet_annotation(f.sheet, id) {
+            Some(SheetAnnotation::Table(t)) => t.clone(),
+            other => panic!("a table: {other:?}"),
+        };
+        let spots = |ed: &Editor, what: &str| -> Vec<TableText> {
+            find_text(&ed.doc, &find(what), &Scope::Sheet(f.sheet))
+                .into_iter()
+                .filter_map(|h| match h.spot {
+                    TextSpot::SheetTable(_, _, part) => Some(part),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The sheet is A-101 too: its row in the index is the drawing's, not the table's.
+        assert_eq!(
+            spots(&f.ed, "A-101"),
+            [TableText::Cell(0, 0), TableText::Cell(0, 1)]
+        );
+        // (`{sheet}` is a field: kept whole.)
+        assert_eq!(
+            spots(&f.ed, "sheet"),
+            [TableText::Title, TableText::Heading(1)]
+        );
+        // A replace may empty a cell, and is one step.
+        let depth = f.ed.history.undo_depth();
+        let on = Scope::Sheet(f.sheet);
+        let done = f.ed.replace_text(&find("A-101"), "", &on);
+        assert_eq!((done.count, done.places, done.left), (2, 2, 0));
+        assert_eq!(read(&f.ed).rows, [[" {sheet}", "", "", ""]]);
+        assert_eq!(f.ed.history.undo_depth(), depth + 1);
+        // One past what a cell holds is left, not cut.
+        let long = "x".repeat(drift_core::tables::MAX_TEXT + 1);
+        let done = f.ed.replace_text(&find("Sheet name"), &long, &on);
+        assert_eq!((done.count, done.left), (0, 1));
+        assert_eq!(read(&f.ed).heading(1), "Sheet name");
     }
 
     #[test]

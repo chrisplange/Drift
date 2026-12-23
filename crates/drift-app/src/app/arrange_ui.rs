@@ -42,6 +42,7 @@ impl DriftApp {
             || v.sheet_grab.is_some()
             || v.callout_drag.is_some()
             || v.paper_grip.is_some()
+            || v.table_edge.is_some()
             || v.paper_draw.as_ref().is_some_and(|d| !d.points.is_empty())
     }
 

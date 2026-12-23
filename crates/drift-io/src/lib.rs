@@ -183,7 +183,9 @@ pub const EXTENSION: &str = "drift";
 /// frames `circle`, `hexagon`, `slot` and `triangle`; filled areas of a sheet's paper
 /// (`"type": "region"` in its `annotations`: a closed polyline or a circle, its `fill` and
 /// its `outline`) and symbols on it (`"type": "symbol"`: a north arrow, a scale bar, a break
-/// line or a block), and a sheet's `order` (what it draws over what, once arranged).
+/// line or a block) and tables on it (`"type": "table"`: typed, or a sheet index, a revision
+/// list or a view list, which are worked out from the drawing), a sheet that tables don't
+/// list (`"listed": false`), and a sheet's `order` (what it draws over what, once arranged).
 /// Breaking: `reader` is 53 too.
 pub const FORMAT_VERSION: u32 = 53;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -214,7 +216,7 @@ pub const FORMAT_VERSION: u32 = 53;
 /// block would then show everything in every copy, with nothing to tell. An addition that
 /// can't survive an older build's edits is breaking, so a 51 reader refuses the file. It
 /// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`); 53 = more
-/// arrowheads and note frames, and filled areas and symbols among a sheet's annotations
+/// arrowheads and note frames, and filled areas, symbols and tables among a sheet's annotations
 /// (#805): a 52
 /// reader refuses a head, a frame or a kind of sheet annotation it doesn't know.
 pub const READER_VERSION: u32 = 53;

@@ -4,8 +4,9 @@
 use drift_core::PlacedView;
 use drift_core::sheets::scale_label;
 use drift_core::{
-    Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, TemplateBorder,
-    TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock, TitleBlockTemplate, TitleFields,
+    Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, SheetAnnotationId,
+    TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
+    TitleBlockTemplate, TitleFields,
 };
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
@@ -129,6 +130,10 @@ pub enum SheetField {
     ViewScale(usize),
     /// A placed view's number, in the ring beside its title.
     ViewNumber(usize),
+    /// A table's typed cell (its row and column), a heading of it, or its title.
+    TableCell(SheetAnnotationId, usize, usize),
+    TableHeading(SheetAnnotationId, usize),
+    TableTitle(SheetAnnotationId),
 }
 
 /// Where a field is on the paper (mm).
@@ -1444,7 +1449,7 @@ const VALUE: f64 = 2.5;
 const TRACK: f64 = 0.16;
 
 /// `text` set to fit `room`: shrunk a little if need be, then cut short.
-fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (String, f64) {
+pub(crate) fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (String, f64) {
     let width = styled_width(text, height, style);
     if width <= room || room <= 0.0 {
         return (text.to_owned(), height);

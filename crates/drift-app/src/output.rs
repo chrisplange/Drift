@@ -1122,6 +1122,7 @@ fn sheet_annotations(
             d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
         }
     };
+    let on = crate::sheet_notes::SheetFields::of(doc, sheet);
     // (Laid out together, so dimensions on one line are drawn as one chain.)
     for layout in crate::sheet_notes::layout_sheet_annotations(painter, doc, sheet, &paper) {
         match sheet.annotations.get(&layout.id) {
@@ -1144,6 +1145,12 @@ fn sheet_annotations(
                         d,
                     );
                 }
+            }
+            Some(SheetAnnotation::Table(t)) => {
+                use crate::sheet_tables as tables;
+                let (texts, boxes) = (tables::texts(&on, t), tables::boxes(doc, t));
+                let height = tables::text_height(doc, t);
+                drift_draft::table::draw_table(&texts, &boxes, height, ANNOTATION_LAYER, d);
             }
             Some(SheetAnnotation::Symbol { what, at, angle }) => {
                 if let drift_core::PaperSymbol::Block { block, scale } = *what {

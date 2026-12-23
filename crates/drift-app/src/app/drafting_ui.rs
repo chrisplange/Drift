@@ -500,7 +500,7 @@ const RESET: f32 = 22.0;
 
 /// The width a menu or a field takes in a [`style_row`]: what is left of the row, less the reset arrow
 /// of a setting the picked ones set themselves.
-fn style_menu_width(ui: &egui::Ui, overridden: bool) -> f32 {
+pub(crate) fn style_menu_width(ui: &egui::Ui, overridden: bool) -> f32 {
     let reset = if overridden {
         RESET + ui.spacing().item_spacing.x
     } else {
@@ -509,7 +509,7 @@ fn style_menu_width(ui: &egui::Ui, overridden: bool) -> f32 {
     (ui.available_width() - reset).max(60.0)
 }
 
-fn style_row(
+pub(crate) fn style_row(
     ui: &mut egui::Ui,
     label: &str,
     overridden: bool,

@@ -54,6 +54,7 @@ mod picks;
 mod sheet_lines;
 mod sheet_notes;
 mod sheet_symbols;
+mod sheet_tables;
 mod soak;
 #[cfg(test)]
 mod test_gpu;
@@ -601,6 +602,9 @@ struct CanvasView {
     /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
     paper_draw: Option<app::sheet_draw::PaperDraw>,
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
+    /// A picked table's column edge being dragged, and what of it was last right-clicked.
+    table_edge: Option<app::sheet_table_ui::TableEdgeDrag>,
+    table_part: Option<sheet_tables::TablePart>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -718,6 +722,8 @@ impl Default for CanvasView {
             callout_drag: None,
             paper_draw: None,
             paper_grip: None,
+            table_edge: None,
+            table_part: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,

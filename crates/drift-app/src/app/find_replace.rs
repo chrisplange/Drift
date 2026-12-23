@@ -229,7 +229,9 @@ impl DriftApp {
             }
             TextSpot::Note(id) | TextSpot::HoleSuffix(id) => AnnotationRef::Annotation(id),
             TextSpot::Dimension(id, _) => AnnotationRef::Dimension(id),
-            TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) => return None,
+            TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) | TextSpot::SheetTable(..) => {
+                return None;
+            }
         };
         if !self.show_dimensions {
             Some("Dimensions and notes are switched off on the canvas (Alt+D shows them)")
@@ -258,7 +260,10 @@ impl DriftApp {
     }
 
     fn pick_found(&mut self, spot: TextSpot) {
-        if let TextSpot::SheetNote(sheet, id) | TextSpot::SheetDimension(sheet, id, _) = spot {
+        if let TextSpot::SheetNote(sheet, id)
+        | TextSpot::SheetDimension(sheet, id, _)
+        | TextSpot::SheetTable(sheet, id, _) = spot
+        {
             self.show_sheet(Some(sheet));
             self.ensure_select_tool();
             self.pick_sheet_annotations([id].into());
@@ -295,7 +300,7 @@ impl DriftApp {
                 }
                 return;
             }
-            TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) => {}
+            TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) | TextSpot::SheetTable(..) => {}
         }
         self.zoom_to_selection();
     }
@@ -386,7 +391,7 @@ impl DriftApp {
                 if looks_at_sheet {
                     theme::hint(
                         ui,
-                        "The sheet's own notes and dimensions. What its views show of the \
+                        "The sheet's own notes, dimensions and typed tables. What its views show of the \
                          model's is found in the model.",
                     );
                 }

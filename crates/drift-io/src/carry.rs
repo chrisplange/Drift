@@ -269,8 +269,9 @@ fn entries_have_extra(o: &Entries, b: &Entries) -> bool {
     })
 }
 
-/// The fields a list's records are known by, in order of preference.
-const KEYS: [&str; 2] = ["id", "of"];
+/// The fields a list's records are known by, in order of preference (`key`: a sheet table's
+/// columns).
+const KEYS: [&str; 3] = ["id", "of", "key"];
 
 /// Each item's `key`, as written, when every item is a record that has one and no two share
 /// it.
@@ -521,6 +522,18 @@ mod tests {
         let (text, lost) = merge(o, b, r#"[{"id":"b","x":1}]"#);
         assert_eq!(text, r#"[{"id":"b","x":1,"more":[1]}]"#);
         assert!(lost);
+        // A sheet table's columns, by what they show: moved, and one changed for another.
+        let o = r#"[{"key":"number","width":1.0,"new":1},{"key":"name","width":2.0}]"#;
+        let b = r#"[{"key":"number","width":1.0},{"key":"name","width":2.0}]"#;
+        let n = r#"[{"key":"name","width":2.0},{"key":"number","width":1.0}]"#;
+        let (text, lost) = merge(o, b, n);
+        assert_eq!(
+            text,
+            r#"[{"key":"name","width":2.0},{"key":"number","width":1.0,"new":1}]"#
+        );
+        assert!(!lost);
+        let n = r#"[{"key":"rev","width":1.0},{"key":"name","width":2.0}]"#;
+        assert_eq!(merge(o, b, n), (n.to_owned(), true));
         // A record of another type under `b`'s id doesn't take `b`'s fields.
         let o = r#"[{"type":"line","id":"b","new":1}]"#;
         let b = r#"[{"type":"line","id":"b"}]"#;

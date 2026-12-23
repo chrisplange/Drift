@@ -379,7 +379,7 @@ fn a_sheet_notes_field_is_not_replaced_from_inside() {
     type_in(&mut h, "Find", "view");
     assert!(h.query_by_label("Found 1 time in 1 place").is_some());
     assert!(
-        h.query_by_label("The sheet's own notes and dimensions. What its views show of the model's is found in the model.")
+        h.query_by_label("The sheet's own notes, dimensions and typed tables. What its views show of the model's is found in the model.")
             .is_some()
     );
     type_in(&mut h, "Replace with", "elevation");

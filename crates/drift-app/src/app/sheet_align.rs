@@ -20,6 +20,7 @@ use crate::*;
 enum Item {
     /// A view, by its place on the sheet.
     View(usize),
+    /// A note, or a table.
     Note(SheetAnnotationId),
 }
 
@@ -82,7 +83,11 @@ impl DriftApp {
         let id = self.current_sheet()?;
         let sheet = self.drawing.editor.doc.sheet(id)?;
         let is_note = |a: &SheetAnnotationId| {
-            matches!(sheet.annotations.get(a), Some(SheetAnnotation::Note { .. }))
+            let a = sheet.annotations.get(a);
+            matches!(
+                a,
+                Some(SheetAnnotation::Note { .. } | SheetAnnotation::Table(_))
+            )
         };
         let views = self.picked_views(sheet);
         let current = (self.drawing.view.sheet_pick == SheetPick::View)
@@ -133,6 +138,7 @@ impl DriftApp {
                         SheetAnnotation::Note { at, .. } => {
                             note_box(*at, layouts.iter().find(|l| l.id == a), &paper)
                         }
+                        SheetAnnotation::Table(t) => crate::sheet_tables::boxes(doc, t).outer,
                         SheetAnnotation::Dimension { .. }
                         | SheetAnnotation::Line { .. }
                         | SheetAnnotation::Region { .. }
@@ -349,6 +355,7 @@ impl DriftApp {
                     let line = text.trim().lines().next().unwrap_or_default();
                     format!("the note \u{201c}{}\u{201d}", theme::shortened(line, 24))
                 }
+                Some(SheetAnnotation::Table(_)) => "the table".into(),
                 _ => "the note".into(),
             },
         }

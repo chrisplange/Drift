@@ -543,6 +543,27 @@ one, and the tool stays in hand until Esc.
 Pick a symbol to move it, or drag its grip to turn and size it; the Inspector has its size and
 angle. A scale bar goes along when its view is moved, copied or taken off the sheet.
 
+#### Tables on the paper
+
+**Table** on the sheet's rail opens a menu of four. One click puts the table's top left corner,
+and the tool is put down.
+
+- **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
+  latest revision and its date.
+- **Revision list:** the revisions of every sheet. One that several sheets share is one row naming
+  them all.
+- **View list:** each view placed on a sheet, by its number.
+- **Typed table:** rows and columns of your own.
+
+The first three follow the drawing: rename a sheet and its row changes. **Add row** in the
+Inspector adds a row you type after them, for a sheet someone else draws. To leave a sheet out of
+all three, untick **In sheet index** in its **Sheet setup**.
+
+Double-click a cell, a heading or the title to type in it. **Tab** goes to the next, and `{number}`
+and the other fields work as they do in notes. Right-click for rows and columns, and drag a
+column's edge to change its width. The Inspector has the table's source, headings, text height and
+columns. A table too long for the sheet isn't split: the Inspector says that it runs off.
+
 The same five tools draw in the model once you are inside a view: double-click a view on
 the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**
 takes you back to the sheet. The model's other tools (**Pen**, **Polygon**, **Wall**,

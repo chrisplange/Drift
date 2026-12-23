@@ -33,6 +33,7 @@ pub mod shape;
 pub mod shared;
 pub mod sheet_annotations;
 pub mod sheets;
+pub mod tables;
 pub mod texts;
 pub mod title_template;
 pub mod tolerance;
@@ -79,6 +80,7 @@ pub use sheets::{
     SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
     Viewport,
 };
+pub use tables::{PaperTable, TableColumn, TableSource};
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{
     Pin, RevisionTable, TemplateBorder, TemplateDraw, TemplateItem, TextLook, TitleBlockTemplate,

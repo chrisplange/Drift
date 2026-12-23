@@ -4,8 +4,9 @@
 use drift_core::PlacedView;
 use drift_core::sheets::scale_label;
 use drift_core::{
-    Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, TemplateBorder,
-    TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock, TitleBlockTemplate, TitleFields,
+    Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, SheetAnnotationId,
+    TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
+    TitleBlockTemplate, TitleFields,
 };
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
@@ -129,6 +130,10 @@ pub enum SheetField {
     ViewScale(usize),
     /// A placed view's number, in the ring beside its title.
     ViewNumber(usize),
+    /// A table's typed cell (its row and column), a heading of it, or its title.
+    TableCell(SheetAnnotationId, usize, usize),
+    TableHeading(SheetAnnotationId, usize),
+    TableTitle(SheetAnnotationId),
 }
 
 /// Where a field is on the paper (mm).
@@ -1444,7 +1449,7 @@ const VALUE: f64 = 2.5;
 const TRACK: f64 = 0.16;
 
 /// `text` set to fit `room`: shrunk a little if need be, then cut short.
-fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (String, f64) {
+pub(crate) fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (String, f64) {
     let width = styled_width(text, height, style);
     if width <= room || room <= 0.0 {
         return (text.to_owned(), height);
@@ -1453,11 +1458,12 @@ fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (String, f64)
     if styled_width(text, height, style) <= room {
         return (text.to_owned(), height);
     }
-    let mut cut = text.to_owned();
-    while !cut.is_empty() && styled_width(&format!("{}...", cut.trim_end()), height, style) > room {
-        cut.pop();
-    }
-    (format!("{}...", cut.trim_end()), height)
+    // The most of it that fits (found by halving: it is measured whole each time).
+    let short = |end: usize| format!("{}...", text.get(..end).unwrap_or_default().trim_end());
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let fits = ends.partition_point(|end| styled_width(&short(*end), height, style) <= room);
+    let end = fits.checked_sub(1).and_then(|k| ends.get(k));
+    (short(end.copied().unwrap_or(0)), height)
 }
 
 /// A small tracked label in capitals.

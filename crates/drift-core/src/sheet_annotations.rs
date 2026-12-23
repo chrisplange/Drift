@@ -5,7 +5,8 @@
 //!
 //! A sheet also holds linework of its own ([`SheetAnnotation::Line`]): lines, polylines,
 //! rectangles, circles and arcs drawn on the paper, tied to nothing in the model; and filled
-//! areas of the paper ([`SheetAnnotation::Region`]) and symbols ([`SheetAnnotation::Symbol`]).
+//! areas of the paper ([`SheetAnnotation::Region`]) , symbols ([`SheetAnnotation::Symbol`]) and tables
+//! ([`SheetAnnotation::Table`]).
 //!
 //! They are kept in their [`Sheet`](crate::Sheet), not among the model's annotations and
 //! constraints: a sheet dimension is never a constraint, so the solver never sees it.
@@ -17,6 +18,7 @@ use crate::drafting::{
     Anchor, DimNote, FillKind, FillStyle, Leader, LeaderEnd, NoteStyle, StyleOverride,
 };
 use crate::layers::{LineType, LineWeight, Rgb};
+use crate::tables::PaperTable;
 use crate::{BlockId, Constraint};
 
 /// Stable identifier of a sheet annotation (`a3`), unique in the drawing.
@@ -415,6 +417,8 @@ pub enum SheetAnnotation {
         at: DVec2,
         angle: f64,
     },
+    /// A table: typed, or filled from the drawing. Tied to nothing.
+    Table(PaperTable),
 }
 
 /// A symbol a sheet can have on its paper. Sizes and lengths are paper mm.
@@ -460,7 +464,8 @@ impl SheetAnnotation {
             }
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Dimension { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         }
     }
 
@@ -472,17 +477,19 @@ impl SheetAnnotation {
             }
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Dimension { .. }
-            | SheetAnnotation::Symbol { .. } => {}
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => {}
         }
     }
 
     /// Where its kind is drawn while a sheet's things have no order of their own: regions
-    /// (0) under linework and symbols (1) under everything else (2).
+    /// (0) under tables (1) under linework and symbols (2) under everything else (3).
     pub fn tier(&self) -> u8 {
         match self {
             SheetAnnotation::Region { .. } => 0,
-            SheetAnnotation::Line { .. } | SheetAnnotation::Symbol { .. } => 1,
-            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => 2,
+            SheetAnnotation::Table(_) => 1,
+            SheetAnnotation::Line { .. } | SheetAnnotation::Symbol { .. } => 2,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => 3,
         }
     }
 
@@ -542,6 +549,7 @@ impl SheetAnnotation {
                 PaperSymbol::BreakLine { .. } => "Break line",
                 PaperSymbol::Block { .. } => "Sheet block",
             },
+            SheetAnnotation::Table(_) => "Sheet table",
         }
     }
 
@@ -556,7 +564,7 @@ impl SheetAnnotation {
                 what: PaperSymbol::ScaleBar { port, .. },
                 ..
             } => vec![*port],
-            SheetAnnotation::Symbol { .. } => Vec::new(),
+            SheetAnnotation::Symbol { .. } | SheetAnnotation::Table(_) => Vec::new(),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
@@ -570,7 +578,7 @@ impl SheetAnnotation {
                 .filter_map(|l| l.leader.to.entity())
                 .collect(),
             SheetAnnotation::Dimension { measure, .. } => measure.entities().collect(),
-            SheetAnnotation::Symbol { .. } => Vec::new(),
+            SheetAnnotation::Symbol { .. } | SheetAnnotation::Table(_) => Vec::new(),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
@@ -581,7 +589,8 @@ impl SheetAnnotation {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => *look,
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => StyleOverride::default(),
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => StyleOverride::default(),
         }
     }
 
@@ -592,7 +601,8 @@ impl SheetAnnotation {
             }
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => {}
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => {}
         }
     }
 
@@ -681,6 +691,7 @@ impl SheetAnnotation {
                         }
                     }
             }
+            SheetAnnotation::Table(t) => t.is_valid(),
             SheetAnnotation::Symbol { what, at, angle } => {
                 let long = |mm: f64| mm.is_finite() && mm > 0.0 && mm <= PAPER_REACH;
                 paper(*at)
@@ -706,7 +717,9 @@ impl SheetAnnotation {
                 Some(p) => port(p) && tie(Tie::Anchor(&l.leader.to)),
                 None => true,
             }),
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => true,
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Table(_) => true,
             SheetAnnotation::Symbol { what, .. } => match what {
                 PaperSymbol::ScaleBar { port: p, .. } => port(*p),
                 PaperSymbol::Block { block, .. } => tie(Tie::Block(*block)),
@@ -753,7 +766,9 @@ impl SheetAnnotation {
                     look: *look,
                 })
             }
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Some(self.clone()),
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Table(_) => Some(self.clone()),
             SheetAnnotation::Symbol { .. } => self.holds(port, tie).then(|| self.clone()),
         }
     }
@@ -773,7 +788,8 @@ impl SheetAnnotation {
             SheetAnnotation::Dimension { measure, .. } => *measure = measure.map_entities(swap),
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => {}
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => {}
         }
     }
 }

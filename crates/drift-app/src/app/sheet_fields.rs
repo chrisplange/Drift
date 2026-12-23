@@ -2,7 +2,7 @@
 //! table or a view's title types there. What is clicked is what changes: a title or company
 //! the project gives changes for every sheet, unless the sheet has its own.
 
-use drift_core::{DVec2, PlacedView, Revision, Sheet, SheetId};
+use drift_core::{DVec2, PlacedView, Revision, Sheet, SheetAnnotation, SheetId};
 use drift_draft::sheet::{FieldSpot, SheetField, field_spots};
 
 use crate::*;
@@ -86,6 +86,9 @@ fn name(field: SheetField) -> &'static str {
         SheetField::ViewName(_) => "View name",
         SheetField::ViewScale(_) => "View scale",
         SheetField::ViewNumber(_) => "View number",
+        SheetField::TableTitle(_) => "Table title",
+        SheetField::TableHeading(..) => "Table heading",
+        SheetField::TableCell(..) => "Table cell",
     }
 }
 
@@ -186,6 +189,19 @@ impl DriftApp {
             SheetField::ViewNumber(i) => {
                 views.get(i).map_or_else(String::new, |v| v.number.clone())
             }
+            // (A heading as the table keeps it: the default given back would refill the box
+            // as soon as it is emptied.)
+            SheetField::TableTitle(_)
+            | SheetField::TableHeading(..)
+            | SheetField::TableCell(..) => {
+                let text = crate::sheet_tables::part_of(field).and_then(|(id, part)| {
+                    match sheet.annotations.get(&id)? {
+                        SheetAnnotation::Table(t) => part.of(t).cloned(),
+                        _ => None,
+                    }
+                });
+                text.unwrap_or_default()
+            }
         }
     }
 
@@ -277,6 +293,19 @@ impl DriftApp {
                     None => return Err(format!("{typed} isn't a paper size")),
                 }
             }
+            SheetField::TableTitle(_)
+            | SheetField::TableHeading(..)
+            | SheetField::TableCell(..) => {
+                if let Some((id, part)) = crate::sheet_tables::part_of(edit.field)
+                    && let Some(SheetAnnotation::Table(t)) = sheet.annotations.get_mut(&id)
+                {
+                    part.put(t, &text);
+                    // (Cut to what a table holds: typing goes on from there.)
+                    if let Some(kept) = part.of(t) {
+                        edit.text.clone_from(kept);
+                    }
+                }
+            }
         }
         let doc = &mut self.drawing.editor.doc;
         let before = doc.placed_views(&sheet);
@@ -295,6 +324,7 @@ impl DriftApp {
                 SheetField::Paper => "Edit sheet",
                 SheetField::ViewName(_) => "Rename view",
                 SheetField::ViewNumber(_) => "View number",
+                f if crate::sheet_tables::part_of(f).is_some() => "Edit table text",
                 _ => "Edit sheet text",
             }
         };
@@ -328,7 +358,30 @@ impl DriftApp {
         }
     }
 
-    fn start_field(&mut self, id: SheetId, sheet: &Sheet, views: &[PlacedView], field: SheetField) {
+    /// Where the fields Tab goes round are while `field` is typed: a table's own words, or
+    /// the sheet's fields.
+    fn spots_with(&self, sheet: &Sheet, views: &[PlacedView], field: SheetField) -> Vec<FieldSpot> {
+        let Some((id, _)) = crate::sheet_tables::part_of(field) else {
+            return self.sheet_field_spots(sheet, views);
+        };
+        let Some(SheetAnnotation::Table(t)) = sheet.annotations.get(&id) else {
+            return Vec::new();
+        };
+        let mut t = t.clone();
+        // (A title being typed is still there while it is empty.)
+        if matches!(field, SheetField::TableTitle(_)) && t.title.trim().is_empty() {
+            t.title = "-".into();
+        }
+        crate::sheet_tables::spots(&self.drawing.editor.doc, id, &t)
+    }
+
+    pub(crate) fn start_field(
+        &mut self,
+        id: SheetId,
+        sheet: &Sheet,
+        views: &[PlacedView],
+        field: SheetField,
+    ) {
         let kept = self.field_kept(sheet, field);
         let text = self.field_text(sheet, views, field, kept);
         self.drawing.view.field_edit = Some(FieldEdit {
@@ -419,7 +472,7 @@ impl DriftApp {
         };
         let now = ctx.input(|i| i.time);
         let views = self.drawing.editor.doc.placed_views(&sheet);
-        let spots = self.sheet_field_spots(&sheet, &views);
+        let spots = self.spots_with(&sheet, &views, edit.field);
         let spot = spots.iter().find(|s| s.field == edit.field).copied();
         let Some(spot) = spot.filter(|_| edit.sheet == id) else {
             self.finish_field(edit, true, now);

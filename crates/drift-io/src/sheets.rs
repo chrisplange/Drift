@@ -12,6 +12,7 @@ use drift_core::{
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
 use drift_core::{LayerId, NoteFrame, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
+use drift_core::{PaperTable, TableColumn, TableSource};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -280,7 +281,7 @@ const MEASURES: [&str; 8] = [
 
 /// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders), a
 /// dimension of model geometry through one of the sheet's viewports, (v52) linework drawn on
-/// the paper, or (v53) a filled area of it or a symbol on it.
+/// the paper, or (v53) a filled area of it, a symbol or a table on it.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SheetAnnotationRecord {
@@ -407,6 +408,35 @@ enum SheetAnnotationRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scale: Option<f64>,
     },
+    /// A table on the paper (v53), its top left at `at`. `source` says what fills it (rows
+    /// the drawing gives aren't written); `rows` are the typed ones.
+    Table {
+        id: String,
+        at: [f64; 2],
+        source: String,
+        columns: Vec<ColumnRecord>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<Vec<String>>,
+        /// Whether the headings are drawn; written only when not.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        header: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+        /// Its text's height (paper mm); left out while it is the drafting style's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f64>,
+    },
+}
+
+/// A table's column (v53): its source's name for it (none in a typed table), its own heading,
+/// and its width (paper mm).
+#[derive(Debug, Serialize, Deserialize)]
+struct ColumnRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    title: String,
+    width: f64,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -660,6 +690,24 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 scale,
             }
         }
+        SheetAnnotation::Table(t) => SheetAnnotationRecord::Table {
+            id: id.to_string(),
+            at: t.at.to_array(),
+            source: t.source.key().into(),
+            columns: t
+                .columns
+                .iter()
+                .map(|c| ColumnRecord {
+                    key: c.key.clone(),
+                    title: c.title.clone(),
+                    width: c.width,
+                })
+                .collect(),
+            rows: t.rows.clone(),
+            header: t.header,
+            title: t.title.clone(),
+            height: t.text_height,
+        },
     }
 }
 
@@ -946,6 +994,41 @@ fn parse_sheet_annotation(
             };
             (id, a)
         }
+        SheetAnnotationRecord::Table {
+            id,
+            at,
+            source,
+            columns,
+            rows,
+            header,
+            title,
+            height,
+        } => {
+            let bad = |field| LoadError::InvalidField {
+                id: id.clone(),
+                field,
+            };
+            let t = PaperTable {
+                at: finite(&id, at)?,
+                source: TableSource::parse(&source).ok_or_else(|| bad("source"))?,
+                columns: columns
+                    .into_iter()
+                    .map(|c| TableColumn {
+                        key: c.key,
+                        title: c.title,
+                        width: c.width,
+                    })
+                    .collect(),
+                rows,
+                header,
+                title,
+                text_height: height,
+            };
+            if let Some(field) = t.fault() {
+                return Err(bad(field));
+            }
+            (id, SheetAnnotation::Table(t))
+        }
     };
     if !a.is_valid() {
         return Err(LoadError::NonFinite(id_text));
@@ -987,6 +1070,9 @@ pub(crate) struct SheetRecord {
     size: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "is_false")]
     portrait: bool,
+    /// Whether tables list it (v53); written only when they don't.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    listed: bool,
     /// Before v18 a sheet had one view, written as these four fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<f64>,
@@ -1033,6 +1119,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             _ => None,
         },
         portrait: s.portrait,
+        listed: s.listed,
         scale: None,
         center: None,
         dimensions: None,
@@ -1247,6 +1334,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         name: r.name,
         paper,
         portrait: r.portrait,
+        listed: r.listed,
         viewports,
         title_block,
         template,

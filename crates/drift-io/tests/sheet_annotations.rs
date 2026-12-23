@@ -10,6 +10,7 @@ use drift_core::{
 };
 use drift_core::{Block, BlockId, FillKind, FillStyle, Hatch, PaperSymbol};
 use drift_core::{LineType, LineWeight, PaperPen, PaperShape, Rgb};
+use drift_core::{PaperTable, TableColumn, TableSource};
 use drift_io::{FORMAT_VERSION, Metadata, READER_VERSION, load, load_with_notes, save};
 use proptest::prelude::*;
 
@@ -499,6 +500,111 @@ fn a_bad_symbol_is_refused() {
     }
 }
 
+/// A drawing with a sheet index and a typed table on its sheet, as saved.
+fn tables() -> (Drawing, String) {
+    let mut d = drawing();
+    let mut index = PaperTable::new(TableSource::Sheets, V(20.0, 280.0));
+    index.set_heading(1, "Drawing");
+    index.text_height = Some(2.5);
+    index.insert_row(0);
+    index.set_cell(0, 0, "S-101");
+    index.set_cell(0, 1, "Foundations");
+    d.add(SheetAnnotation::Table(index));
+    let mut typed = PaperTable::new(TableSource::Typed, V(200.0, 280.0));
+    typed.header = false;
+    typed.set_cell(3, 2, "{number}");
+    d.add(SheetAnnotation::Table(typed));
+    let text = save(&d.doc, &Metadata::default());
+    (d, text)
+}
+
+#[test]
+fn every_kind_of_table_round_trips() {
+    let (d, _) = tables();
+    let text = round_trip(&d.doc);
+    for want in [
+        r#""at":[20.0,280.0],"source":"sheets","columns":[{"key":"number","width":20.0},{"key":"name","title":"Drawing","#,
+        r#""rows":[["S-101","Foundations","",""]],"title":"Sheet index","height":2.5}"#,
+        r#""source":"typed","columns":[{"width":40.0},{"width":40.0},{"width":40.0}],"rows":"#,
+        r#"["","","{number}"]],"header":false}"#,
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    assert_eq!(text.matches("\"header\"").count(), 1, "only when it is off");
+}
+
+#[test]
+fn a_reserved_table_source_opens_and_saves_unchanged() {
+    let (d, text) = tables();
+    let mut seen = 0;
+    for source in TableSource::ALL.into_iter().filter(|s| s.is_reserved()) {
+        // One of a newer Drift's, with a column this build doesn't know.
+        let newer = text
+            .replacen(
+                r#""source":"sheets""#,
+                &format!(r#""source":"{}""#, source.key()),
+                1,
+            )
+            .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1);
+        assert_ne!(newer, text);
+        let (doc, meta, notes) = load_with_notes(&newer).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(save(&doc, &meta), newer);
+        let sheet = doc.sheet(d.sheet).unwrap();
+        assert!(
+            sheet
+                .annotations
+                .values()
+                .any(|a| matches!(a, SheetAnnotation::Table(t) if t.source == source))
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 8);
+}
+
+#[test]
+fn a_sheet_left_out_of_the_index_round_trips() {
+    let mut d = drawing();
+    assert!(!round_trip(&d.doc).contains("\"listed\""));
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    s.listed = false;
+    d.doc.set_sheet(d.sheet, s);
+    let text = round_trip(&d.doc);
+    assert_eq!(text.matches("\"listed\":false").count(), 1);
+    assert!(!load(&text).unwrap().0.sheet(d.sheet).unwrap().listed);
+}
+
+#[test]
+fn a_bad_table_is_refused() {
+    let (_, text) = tables();
+    let long = format!("\"title\":\"{}\"", "x".repeat(2_001));
+    let columns = r#""columns":[{"width":40.0},{"width":40.0},{"width":40.0}]"#;
+    let many = format!("\"columns\":[{}]", vec!["{\"width\":3.0}"; 41].join(","));
+    for (from, to) in [
+        (r#""source":"sheets""#, r#""source":"moon""#),
+        (r#""source":"sheets","#, ""),
+        (r#"["S-101","Foundations","",""]"#, r#"["S-101"]"#),
+        (columns, r#""columns":[]"#),
+        (columns, many.as_str()),
+        (
+            r#""key":"number","width":20.0"#,
+            r#""key":"number","width":0.0"#,
+        ),
+        (
+            r#""key":"number","width":20.0"#,
+            r#""key":"number","width":1e999"#,
+        ),
+        (r#""key":"number","width":20.0"#, r#""width":20.0"#),
+        (r#""key":"number""#, r#""key":"name""#),
+        (r#""at":[20.0,280.0]"#, r#""at":[20.0,2.5e5]"#),
+        (r#""height":2.5"#, r#""height":0.1"#),
+        (r#""title":"Sheet index""#, long.as_str()),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {text}");
+        assert!(load(&text.replacen(from, to, 1)).is_err(), "{from} → {to}");
+    }
+}
+
 /// A drawing with a paper triangle, a hatched circle with an outline, and a note arranged
 /// under them, as saved.
 fn regions() -> (Drawing, String, [SheetAnnotationId; 3]) {
@@ -889,14 +995,18 @@ fn a_52_file_opens_and_saves_as_53() {
         leaders[0].leader.end = LeaderEnd::Box;
     }
     doc.set_sheet_annotation(sheet, id, note).unwrap();
-    // And a symbol.
+    // And a symbol, and a table.
     let arrow = SheetAnnotation::Symbol {
         what: PaperSymbol::NorthArrow { size: 15.0 },
         at: V(30.0, 30.0),
         angle: 0.0,
     };
     doc.add_sheet_annotation(sheet, arrow).unwrap();
+    let table = PaperTable::new(TableSource::Sheets, V(30.0, 200.0));
+    doc.add_sheet_annotation(sheet, SheetAnnotation::Table(table))
+        .unwrap();
     let saved = save(&doc, &meta);
+    assert!(saved.contains(r#""type":"table""#), "{saved}");
     assert!(saved.contains(r#""end":"box""#), "{saved}");
     assert!(saved.contains(r#""kind":"north_arrow""#), "{saved}");
     assert!(saved.contains(&format!("\n  \"reader\": {READER_VERSION},")));
@@ -1297,7 +1407,8 @@ fn a_dimension_its_geometry_no_longer_fits_is_dropped_not_refused() {
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         })
         .filter_map(|l| doc.sheet_leader_tip(sheet, l))
         .collect();
@@ -1547,6 +1658,16 @@ enum Made {
         weight: Option<usize>,
         outline: Option<usize>,
     },
+    Table {
+        source: usize,
+        at: DVec2,
+        /// Each column's width and heading.
+        columns: Vec<(f64, String)>,
+        rows: Vec<String>,
+        header: bool,
+        title: String,
+        height: Option<f64>,
+    },
     Symbol {
         /// 0 an arrow, 1 a scale bar, 2 a break line, 3 the block.
         kind: u8,
@@ -1659,6 +1780,26 @@ fn made() -> impl Strategy<Value = Made> {
                 size,
                 port,
             }),
+        (
+            0..TableSource::ALL.len(),
+            point(),
+            prop::collection::vec((2.0..200.0f64, text()), 1..5),
+            prop::collection::vec(text(), 0..4),
+            any::<bool>(),
+            text(),
+            prop::option::of(0.5..20.0f64),
+        )
+            .prop_map(
+                |(source, at, columns, rows, header, title, height)| Made::Table {
+                    source,
+                    at,
+                    columns,
+                    rows,
+                    header,
+                    title,
+                    height,
+                }
+            ),
     ]
 }
 
@@ -1775,6 +1916,41 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 },
                 ends: [LeaderEnd::ALL[ends.0], LeaderEnd::ALL[ends.1]],
             }
+        }
+        Made::Table {
+            source,
+            at,
+            columns,
+            rows,
+            header,
+            title,
+            height,
+        } => {
+            let source = TableSource::ALL[*source];
+            let live = source.is_live();
+            let columns: Vec<TableColumn> = columns
+                .iter()
+                .enumerate()
+                .map(|(k, (width, title))| TableColumn {
+                    key: if live {
+                        format!("column {k}")
+                    } else {
+                        String::new()
+                    },
+                    title: title.clone(),
+                    width: *width,
+                })
+                .collect();
+            let n = columns.len();
+            SheetAnnotation::Table(PaperTable {
+                at: *at,
+                source,
+                rows: rows.iter().map(|t| vec![t.clone(); n]).collect(),
+                columns,
+                header: *header,
+                title: title.clone(),
+                text_height: *height,
+            })
         }
         Made::Symbol {
             kind,

@@ -493,7 +493,7 @@ impl DriftApp {
                 } else if let Some(tool) = drawing {
                     match tool.icon() {
                         Some(kind) => icons::tool(ui.painter(), r, kind, accent),
-                        None => icons::glyph(ui.painter(), r, icons::Glyph::Symbol, accent),
+                        None => icons::glyph(ui.painter(), r, tool.glyph(), accent),
                     }
                 } else if lasso {
                     icons::glyph(ui.painter(), r, icons::Glyph::Lasso, accent);

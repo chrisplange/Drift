@@ -737,6 +737,8 @@ pub struct Sheet {
     pub name: String,
     pub paper: PaperSize,
     pub portrait: bool,
+    /// Whether tables list it (a sheet index, a revision list, a view list).
+    pub listed: bool,
     /// The views placed on the sheet, in drawing order.
     pub viewports: Vec<Viewport>,
     pub title_block: TitleBlock,
@@ -764,6 +766,7 @@ impl Sheet {
             name: name.into(),
             paper: PaperSize::A3,
             portrait: false,
+            listed: true,
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,
@@ -776,7 +779,8 @@ impl Sheet {
     }
 
     /// Its annotations in the order they are drawn while none has been arranged: regions,
-    /// linework, then notes and dimensions, each kind in the order it was made.
+    /// tables,
+    /// linework and symbols, then notes and dimensions, each kind in the order it was made.
     fn default_order(&self) -> Vec<SheetAnnotationId> {
         let mut ids: Vec<SheetAnnotationId> = self.annotations.keys().copied().collect();
         ids.sort_by_key(|id| (self.tier(*id), *id));

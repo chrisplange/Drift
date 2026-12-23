@@ -190,7 +190,13 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         .iter()
         .filter(|(_, a)| matches!(a, SheetAnnotation::Symbol { .. }))
         .count();
-    if symbols == picked.len() {
+    let tables = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Table(_)))
+        .count();
+    if tables == picked.len() {
+        "sheet tables"
+    } else if symbols == picked.len() {
         "sheet symbols"
     } else if fills == picked.len() {
         "sheet fills"
@@ -198,7 +204,7 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         "sheet notes"
     } else if lines == picked.len() {
         "sheet lines"
-    } else if notes + lines + fills + symbols == 0 {
+    } else if notes + lines + fills + symbols + tables == 0 {
         "sheet dimensions"
     } else {
         "sheet annotations"
@@ -322,7 +328,8 @@ impl DriftApp {
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => None,
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Table(_) => None,
             })
             .collect();
         let notes = styles.len() == picked.len();
@@ -336,7 +343,8 @@ impl DriftApp {
                     SheetAnnotation::Dimension { .. }
                     | SheetAnnotation::Line { .. }
                     | SheetAnnotation::Region { .. }
-                    | SheetAnnotation::Symbol { .. } => &[],
+                    | SheetAnnotation::Symbol { .. }
+                    | SheetAnnotation::Table(_) => &[],
                 })
                 .map(|l| l.leader.end)
                 .collect();
@@ -398,7 +406,8 @@ impl DriftApp {
                 SheetAnnotation::Note { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
-                | SheetAnnotation::Symbol { .. } => None,
+                | SheetAnnotation::Symbol { .. }
+                | SheetAnnotation::Table(_) => None,
             })
             .collect();
         let dimensions = measured.len() == picked.len();
@@ -461,6 +470,18 @@ impl DriftApp {
             let patterns = &self.hatch_patterns;
             crate::app::sheet_draw::region_rows(ui, patterns, draft.scale, &mut rows);
         }
+        // Tables: their headings and text, while every one picked is a table.
+        let mut tables: Vec<_> = after
+            .iter_mut()
+            .filter_map(|(_, a)| match a {
+                SheetAnnotation::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let all_tables = tables.len() == picked.len();
+        if all_tables {
+            crate::app::sheet_table_ui::header_and_height(ui, doc, &mut tables);
+        }
         // (What is drawn on the paper has no drafting style of its own.)
         let drawn = |a: &SheetAnnotation| {
             !matches!(
@@ -503,7 +524,8 @@ impl DriftApp {
                     | SheetAnnotation::Dimension { look, .. } => edit(look),
                     SheetAnnotation::Line { .. }
                     | SheetAnnotation::Region { .. }
-                    | SheetAnnotation::Symbol { .. } => {}
+                    | SheetAnnotation::Symbol { .. }
+                    | SheetAnnotation::Table(_) => {}
                 }
             }
         }
@@ -521,6 +543,8 @@ impl DriftApp {
         } else {
             if fills {
                 self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");
+            } else if all_tables {
+                self.update_drawn_on_sheet(sheet, after, "Edit tables");
             } else {
                 self.update_sheet_annotations(sheet, after, label, typing);
             }

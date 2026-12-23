@@ -397,7 +397,8 @@ fn tied(h: &Harness<'_, DriftApp>, sheet: SheetId) -> (usize, usize) {
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => 0,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => 0,
         })
         .sum();
     (dimensions, leaders)
@@ -834,7 +835,8 @@ fn two_notes_placed_without_typing_leave_no_empty_note_for_undo() {
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => String::new(),
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => String::new(),
         })
         .collect();
     assert_eq!(
@@ -2438,7 +2440,8 @@ fn dimensions_on(
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
-            | SheetAnnotation::Symbol { .. } => None,
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_) => None,
         })
         .collect()
 }

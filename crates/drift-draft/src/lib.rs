@@ -20,6 +20,7 @@ pub mod page;
 pub mod pattern;
 pub mod sheet;
 pub mod symbols;
+pub mod table;
 
 pub use hatch::{HatchArc, Hatching, Placement, TileCount, count_tiles, hatch, tessellate};
 pub use pattern::{

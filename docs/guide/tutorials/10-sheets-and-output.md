@@ -78,8 +78,8 @@ with the dialog open. Esc or **×** closes the dialog.
   (the ISO border and centring marks, no title block) or **None** (blank paper: nothing
   printed, for boards and sheets placed into a layout program; the drawing area is the paper
   less a 5 mm print margin). Drawings that chose **None** before blank paper came in open as
-  **Border only**, so they print as before. **Template** loads a title block from a file, or
-  saves this one. Then the fields:
+  **Border only**, so they print as before. **Template** loads a title block from a file,
+  saves this one, or opens it to [edit](#edit-a-title-block). Then the fields:
   title, company, drawn by, checked, material and date (**Today** fills it in). The scale,
   the sheet number ("1 / 2") and the revision fill themselves in. You can also click any of
   the title block's text on the sheet and type there.
@@ -88,6 +88,25 @@ with the dialog open. Esc or **×** closes the dialog.
   For a revision that goes on several sheets, use the drawing's own list instead: see
   [One list of revisions](#one-list-of-revisions).
 - **Project settings…:** what every sheet shares, the logo included (see below).
+
+### Edit a title block
+
+**Sheet setup → Title block → Edit…** opens the sheet's title block in an editor. It works on
+a copy, so any of the built-in styles is a fine place to start.
+
+- **Click** something in the preview, or in the list, to pick it. **Drag** it to move it, or drag
+  one of its grips to resize it. It comes to rest on the edges of what is around it; hold **Alt**
+  to place it freely. The arrow keys nudge it, and **Delete** deletes it.
+- **Add** puts in a line, box, fill, text, field, cell, click spot or logo. The settings beside
+  the list are the picked item's. The button at the end of a text's row inserts one of the
+  sheet's fields, such as `{number}`.
+- **Block and border**, at the top of the list, has the block's name, size and place, the
+  revision table's style, and the border.
+- **Shown on** tries it on other paper, and **With a logo** with or without one. Across the
+  sheet, **Keeps to** says which side an item stays by as the paper gets wider.
+
+**Apply** puts it on this sheet, in one undo step. **On every sheet**, back in Sheet setup, puts
+it on the others. **Save as…** writes it to a file for other drawings.
 
 ### The project
 

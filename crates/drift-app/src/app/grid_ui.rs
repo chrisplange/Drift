@@ -226,7 +226,7 @@ impl DriftApp {
                         .clicked();
                 });
             });
-        if go || entered.get() {
+        if (go || entered.get()) && !self.closed_layer_refused() {
             let now = ctx.input(|i| i.time);
             let [x, y] = at;
             let made = (|| {

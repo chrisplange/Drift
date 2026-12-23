@@ -383,6 +383,7 @@ impl DriftApp {
                     self.drawing.editor.selected_annotation = Some(id);
                     self.drawing.selected_constraint = None;
                     self.drawing.editor.selection.clear();
+                    self.drawing.editor.pick_grid_line(id, true);
                     self.drawing.editor.selected_fills.clear();
                     self.drawing.editor.selected_instances.clear();
                     self.drawing.editor.selected_texts.clear();

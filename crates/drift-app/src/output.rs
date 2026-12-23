@@ -1065,8 +1065,11 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                 s.notes
                     && doc
                         .get(*line)
-                        .and_then(|e| Some((e.layer, doc.layer(e.layer)?)))
-                        .is_some_and(|(id, layer)| s.draws(id, layer))
+                        .filter(|e| e.style != LineKind::Construction || s.construction)
+                        .and_then(|e| Some((e, doc.layer(e.layer)?)))
+                        .is_some_and(|(e, layer)| {
+                            s.draws(e.layer, layer) && stroked(e.appearance, layer)
+                        })
             }
             _ => true,
         };

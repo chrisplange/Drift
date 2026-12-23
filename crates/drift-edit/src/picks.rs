@@ -80,6 +80,12 @@ impl Riders {
         self.texts.is_empty() && self.notes.is_empty()
     }
 
+    /// Whether nothing rides along but grid lines' names, which go where their lines do.
+    pub(crate) fn only_names(&self) -> bool {
+        let name = |n: &(_, Annotation, _)| matches!(n.1, Annotation::Grid { .. });
+        self.texts.is_empty() && self.notes.iter().all(name)
+    }
+
     /// Whether grid lines are all that is picked, `curves` being the curves picked with these:
     /// copies of them are further lines of the same grid.
     fn only_grids(&self, doc: &Document, curves: &BTreeSet<EntityId>) -> bool {
@@ -417,7 +423,10 @@ impl Editor {
                 notes.push(new);
             }
         }
-        if riders.only_grids(&self.doc, &self.selection) {
+        if self.selected_instances.is_empty()
+            && self.selected_fills.is_empty()
+            && riders.only_grids(&self.doc, &self.selection)
+        {
             self.name_grids_on(&notes);
         }
         (texts, notes)

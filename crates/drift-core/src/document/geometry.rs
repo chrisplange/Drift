@@ -316,11 +316,7 @@ impl Document {
             }
             // A sheet's own dimension that the new kind can't be measured by goes too.
             self.settle_sheets();
-            if !matches!(kind, EntityKind::Line { .. })
-                && let Some(grid) = self.grid_of(id)
-            {
-                self.remove_annotation(grid);
-            }
+            self.drop_unfit_annotations(id);
         }
         Ok(())
     }
@@ -371,11 +367,7 @@ impl Document {
             }
             // A sheet's own dimension that the new kind can't be measured by goes too.
             self.settle_sheets();
-            if !matches!(kind, EntityKind::Line { .. })
-                && let Some(grid) = self.grid_of(id)
-            {
-                self.remove_annotation(grid);
-            }
+            self.drop_unfit_annotations(id);
         }
         Ok(())
     }

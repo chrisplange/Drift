@@ -808,6 +808,7 @@ impl Tool for GridTool {
                         ed.selection.clear();
                         ed.selected_fills.clear();
                         ed.selected_annotation = Some(id);
+                        ed.pick_grid_line(id, true);
                     }
                     self.lock = None;
                 }

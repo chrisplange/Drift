@@ -326,6 +326,7 @@ impl DriftApp {
         self.drawing.view.detail_draft = None;
         // (A line's grip held mid-drag goes back: its step isn't left open on another sheet.)
         self.cancel_paper_points();
+        self.cancel_note_drag();
         self.drawing.view.paper_draw = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview

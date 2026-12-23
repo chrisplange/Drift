@@ -85,6 +85,15 @@ impl DriftApp {
         let Some(was) = self.drawing.editor.doc.annotation(id).cloned() else {
             return false;
         };
+        // (A line on a locked layer stays as it is, and so does what names it.)
+        if self
+            .drawing
+            .editor
+            .grid_line(id)
+            .is_some_and(|line| self.drawing.editor.is_locked(line))
+        {
+            return false;
+        }
         let Some(end) = layouts
             .iter()
             .find(|l| l.id == id)
@@ -99,6 +108,7 @@ impl DriftApp {
             was,
         });
         self.drawing.editor.selected_annotation = Some(id);
+        self.drawing.editor.pick_grid_line(id, true);
         self.drawing.editor.doc.begin();
         true
     }
@@ -124,6 +134,24 @@ impl DriftApp {
         if done || ok.is_none() {
             self.drawing.mark_drag = None;
         }
+        true
+    }
+
+    /// Give up a note, a mark or a part of one being dragged: it goes back, and the step its
+    /// drag holds open with it (an undo or another sheet inside that step would end up in it).
+    /// True if there was one.
+    pub(crate) fn cancel_note_drag(&mut self) -> bool {
+        let d = &mut self.drawing;
+        let held = [
+            d.note_drag.take().is_some(),
+            d.mark_drag.take().is_some(),
+            d.leader_grip.take().is_some(),
+        ];
+        if !held.contains(&true) {
+            return false;
+        }
+        d.editor.doc.rollback();
+        d.editor.sync();
         true
     }
 

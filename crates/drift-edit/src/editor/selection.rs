@@ -71,8 +71,14 @@ impl Editor {
         for id in std::mem::take(&mut self.selected_instances) {
             self.doc.remove_instance(id);
         }
-        // (A grid line picked by its bubble goes whole.)
-        let grids: Vec<EntityId> = notes.iter().filter_map(|n| self.grid_line(*n)).collect();
+        // (A grid line picked by its bubble goes whole; one on a locked layer stays.)
+        let grid = |n: &AnnotationId| self.grid_line(*n);
+        let locked = |n: &AnnotationId| grid(n).is_some_and(|line| self.is_locked(line));
+        let (held, notes): (Vec<_>, Vec<_>) = notes.into_iter().partition(locked);
+        let grids: Vec<EntityId> = notes.iter().filter_map(grid).collect();
+        if !held.is_empty() {
+            self.out.notice = Some("On a locked layer: unlock it to delete the grid line".into());
+        }
         for id in notes {
             self.doc.remove_annotation(id);
         }
@@ -133,6 +139,7 @@ impl Editor {
         }
         if picked.instances.is_empty()
             && picked.texts.is_empty()
+            && picked.fills.is_empty()
             && crate::grids::only_grids(
                 &source,
                 &picked.curves.iter().copied().collect(),
@@ -1015,8 +1022,14 @@ impl Editor {
     /// rest stays picked).
     pub fn picked_locked_layer(&self) -> Option<&drift_core::Layer> {
         let locked = |layer| self.doc.layer(layer).filter(|l| l.locked);
+        let grids: Vec<EntityId> = self
+            .picked_notes()
+            .into_iter()
+            .filter_map(|n| self.grid_line(n))
+            .collect();
         self.selection
             .iter()
+            .chain(&grids)
             .map(|id| self.doc.layer_of(*id))
             .find(|l| l.locked)
             .or_else(|| {

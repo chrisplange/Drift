@@ -105,16 +105,15 @@ pub(crate) fn only_grids<'a>(
     curves: &BTreeSet<EntityId>,
     notes: impl Iterator<Item = &'a Annotation>,
 ) -> bool {
-    let mut any = false;
+    let mut lines = BTreeSet::new();
     for a in notes {
-        if !matches!(a, Annotation::Grid { .. }) {
+        let Annotation::Grid { line, .. } = a else {
             return false;
-        }
-        any = true;
+        };
+        lines.insert(*line);
     }
-    any && curves
-        .iter()
-        .all(|c| doc.get(*c).is_some_and(|e| e.kind.is_point()) || doc.grid_of(*c).is_some())
+    let point = |c: &EntityId| doc.get(*c).is_some_and(|e| e.kind.is_point());
+    !lines.is_empty() && curves.iter().all(|c| lines.contains(c) || point(c))
 }
 
 /// A grid to make at once.
@@ -195,8 +194,61 @@ impl Editor {
         }
     }
 
+    /// Pick the line of the grid line whose name `id` is along with it, or let go of it: the
+    /// two are moved, copied and turned as one. (Not a line that can't be picked.)
+    pub fn pick_grid_line(&mut self, id: AnnotationId, on: bool) {
+        let Some(line) = self.grid_line(id) else {
+            return;
+        };
+        if !on {
+            self.selection.remove(&line);
+        } else if self.can_stay_picked(line) {
+            self.selection.insert(line);
+        }
+    }
+
+    /// A grid line cut in two, `rest` its far piece: each keeps the bubble at its own outer
+    /// end, and there is none at the cut (inside the open transaction).
+    pub(crate) fn share_grid(&mut self, line: EntityId, rest: EntityId) {
+        let Some((
+            id,
+            Annotation::Grid {
+                name, heads, shift, ..
+            },
+        )) = self
+            .doc
+            .grid_of(line)
+            .and_then(|id| Some((id, self.doc.annotation(id)?.clone())))
+        else {
+            return;
+        };
+        let piece = |line, heads: [bool; 2]| Annotation::Grid {
+            line,
+            name: name.clone(),
+            heads,
+            shift: [0, 1].map(|k| if heads[k] { shift[k] } else { 0.0 }),
+        };
+        let r = drift_core::AnnotationRef::Annotation;
+        if heads[1]
+            && let Ok(far) = self.doc.add_annotation(piece(rest, [false, true]))
+        {
+            self.doc.set_shown(r(far), self.doc.shown(r(id)));
+            self.doc
+                .set_style_override(r(far), self.doc.style_override(r(id)));
+        }
+        if heads[0] || !heads[1] {
+            let _ = self.doc.set_annotation(id, piece(line, [heads[0], false]));
+        } else {
+            self.doc.remove_annotation(id);
+        }
+    }
+
     /// The lines picked that could be made grid lines: not walls', and not grid lines yet.
+    /// None when more are picked than a grid has.
     pub fn lines_for_grid(&self) -> Vec<EntityId> {
+        if self.selection.is_empty() || self.selection.len() > MOST {
+            return Vec::new();
+        }
         let walls = self.doc.wall_owners();
         self.selection
             .iter()
@@ -333,6 +385,13 @@ impl Editor {
                 1,
             )
         });
+        // (Spaces that are each a number can still add up to none.)
+        if [left, right, low, high]
+            .iter()
+            .any(|v| !(v.abs() <= drift_core::bounds::FAR_MM))
+        {
+            return Err(EditError::Invalid("the grid can't be drawn there".into()));
+        }
         let mut names = g.first.clone();
         self.doc.begin();
         let mut made = Vec::new();
@@ -568,9 +627,53 @@ mod tests {
         );
         ed.undo();
         assert!(ed.doc.is_empty() && names(&ed).is_empty());
+        let far = GridSystem {
+            across: vec![1e308, 1e308],
+            ..g
+        };
+        assert!(ed.draw_grid_system(&far).is_err() && ed.doc.is_empty());
         for bad in ["", "0", "-5", "0 @ 6000", "x @ 6000", "200 @ 10", "abc"] {
             assert!(parse_spaces(bad, plain).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_cut_grid_line_keeps_its_bubbles_at_its_outer_ends() {
+        let mut ed = Editor::default();
+        let id = ed.draw_grid_line(V(0.0, 0.0), V(0.0, 100.0)).unwrap();
+        let line = ed.grid_line(id).unwrap();
+        ed.split(line, V(0.0, 40.0)).unwrap();
+        let grids: Vec<_> = ed
+            .doc
+            .annotations()
+            .filter_map(|(_, a)| match a {
+                Annotation::Grid {
+                    line, name, heads, ..
+                } => Some((line_ends(&ed.doc, *line)?.1, name.as_str(), *heads)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grids, [(V(0.0, 100.0), "A", [false, true])]);
+        ed.undo();
+        assert_eq!(ed.grid_line(id), Some(line));
+    }
+
+    #[test]
+    fn a_grid_line_on_a_locked_layer_stays() {
+        let mut ed = Editor::default();
+        let id = ed.draw_grid_line(V(0.0, 0.0), V(0.0, 100.0)).unwrap();
+        let line = ed.grid_line(id).unwrap();
+        let layer = ed.doc.get(line).unwrap().layer;
+        let mut locked = ed.doc.layer(layer).unwrap().clone();
+        locked.locked = true;
+        ed.update_layers(&[(layer, locked)], "Lock");
+        ed.selected_annotation = Some(id);
+        ed.pick_grid_line(id, true);
+        assert!(ed.selection.is_empty(), "it can't be picked");
+        ed.delete_selection();
+        assert!(ed.doc.contains(line) && ed.doc.annotation(id).is_some());
+        assert!(ed.out.notice.is_some());
+        assert!(ed.picked_locked_layer().is_some());
     }
 
     #[test]

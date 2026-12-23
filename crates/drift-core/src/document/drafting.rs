@@ -104,6 +104,19 @@ impl Document {
         Ok(())
     }
 
+    /// Annotations on `id`, which has become another kind of curve, that can't be on one go.
+    pub(super) fn drop_unfit_annotations(&mut self, id: EntityId) {
+        let unfit: Vec<AnnotationId> = self
+            .annotations
+            .iter()
+            .filter(|(_, a)| a.entities().contains(&id) && self.validate_annotation(a).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        for a in unfit {
+            self.remove_annotation(a);
+        }
+    }
+
     /// The grid line that `line` is, if it is one.
     pub fn grid_of(&self, line: EntityId) -> Option<AnnotationId> {
         self.annotations

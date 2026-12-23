@@ -214,3 +214,76 @@ fn the_grid_tool_on_a_sheet_stays_there() {
     assert!(h.state().drawing.view.sheet_preview);
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
 }
+
+/// Hold the first grid line's bubble part way through a drag.
+fn bubble_held(h: &mut Harness<'_, DriftApp>) -> Pos2 {
+    h.state_mut().switch_tool(ToolKind::Select);
+    h.run();
+    let (id, _) = grids(h).remove(0);
+    let from = bubble(h, id);
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    h.run();
+    for k in 1..=3 {
+        h.hover_at(from - egui::vec2(12.0 * k as f32, 0.0));
+        h.run();
+    }
+    assert_ne!(shift(h, 0), [0.0, 0.0], "it follows the pointer");
+    from - egui::vec2(36.0, 0.0)
+}
+
+#[test]
+fn undo_and_escape_give_up_a_bubble_in_hand() {
+    // Esc puts it back, with no undo step.
+    let Some(mut h) = two_drawn() else { return };
+    let steps = depth(&h);
+    let at = bubble_held(&mut h);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(shift(&h, 0), [0.0, 0.0]);
+    button(&h, at, false);
+    h.run();
+    assert_eq!((shift(&h, 0), depth(&h)), ([0.0, 0.0], steps));
+    // Undo takes back the last step, not part of the drag: redo brings it all back, and the
+    // drawing opens again.
+    let at = bubble_held(&mut h);
+    h.state_mut().undo();
+    h.run();
+    button(&h, at, false);
+    h.run();
+    assert_eq!((names(&h), depth(&h)), (vec!["A".into()], steps - 1));
+    h.state_mut().redo();
+    h.run();
+    assert_eq!(names(&h), ["A", "B"]);
+    let doc = &h.state().drawing.editor.doc;
+    let saved = drift_io::save(doc, &Default::default());
+    assert_eq!(drift_io::load(&saved).unwrap().0, *doc);
+}
+
+#[test]
+fn a_grid_line_picked_by_its_bubble_moves_and_deletes_whole() {
+    let Some(mut h) = two_drawn() else { return };
+    h.state_mut().switch_tool(ToolKind::Select);
+    h.run();
+    let (id, a) = grids(&h).remove(0);
+    let Annotation::Grid { line, .. } = a else {
+        unreachable!("grid lines alone")
+    };
+    let at = bubble(&h, id);
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    h.run();
+    button(&h, at, false);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.selected_annotation, Some(id));
+    assert!(ed.selection.contains(&line), "its line with it");
+    // The Inspector shows the grid line, not two things.
+    h.get_by_label("Not a grid line");
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(names(&h), ["B"]);
+    assert!(!h.state().drawing.editor.doc.contains(line));
+}

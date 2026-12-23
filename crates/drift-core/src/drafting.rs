@@ -561,7 +561,19 @@ pub enum Annotation {
         sheet: String,
         view: Option<ViewId>,
     },
+    /// What makes a line a grid line: its name, in a bubble past each end that has a head
+    /// (the line's own first end, then its second). `shift` sets a bubble to one side, on an
+    /// elbow (paper mm, to the left of the line's direction), where grid lines crowd.
+    Grid {
+        line: EntityId,
+        name: String,
+        heads: [bool; 2],
+        shift: [f64; 2],
+    },
 }
+
+/// The most a grid bubble can be set to one side (paper mm).
+pub const GRID_SHIFT_MAX: f64 = 500.0;
 
 impl Annotation {
     /// Sketch entities the annotation depends on.
@@ -574,7 +586,7 @@ impl Annotation {
                 vec![*curve]
             }
             Annotation::Centreline { a, b } => vec![*a, *b],
-            Annotation::ChamferCallout { line, .. } => vec![*line],
+            Annotation::ChamferCallout { line, .. } | Annotation::Grid { line, .. } => vec![*line],
             Annotation::Ordinate { origin, point, .. } => vec![*origin, *point],
             Annotation::Section { .. } | Annotation::Elevation { .. } => Vec::new(),
         }
@@ -607,6 +619,7 @@ impl Annotation {
             Annotation::Ordinate { .. } => "Ordinate dimension",
             Annotation::Section { .. } => "Section mark",
             Annotation::Elevation { .. } => "Elevation mark",
+            Annotation::Grid { .. } => "Grid line",
         }
     }
 
@@ -651,6 +664,12 @@ impl Annotation {
                 *at = f(*at);
                 *angle = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
             }
+            // (Its line runs the same way in the mirror, so left of it is the other side.)
+            Annotation::Grid { shift, .. } => {
+                if mirrored {
+                    *shift = shift.map(|s| if s == 0.0 { 0.0 } else { -s });
+                }
+            }
         }
         a
     }
@@ -687,7 +706,9 @@ impl Annotation {
                 *a = map(*a)?;
                 *b = map(*b)?;
             }
-            Annotation::ChamferCallout { line, .. } => *line = map(*line)?,
+            Annotation::ChamferCallout { line, .. } | Annotation::Grid { line, .. } => {
+                *line = map(*line)?;
+            }
             Annotation::Ordinate { origin, point, .. } => {
                 *origin = map(*origin)?;
                 *point = map(*point)?;
@@ -717,7 +738,7 @@ impl Annotation {
                 swap(a);
                 swap(b);
             }
-            Annotation::ChamferCallout { line, .. } => swap(line),
+            Annotation::ChamferCallout { line, .. } | Annotation::Grid { line, .. } => swap(line),
             Annotation::Ordinate { origin, point, .. } => {
                 swap(origin);
                 swap(point);
@@ -1252,6 +1273,55 @@ mod tests {
         // A centre mark needs its circle.
         let mark = Annotation::CentreMark { curve: e2 };
         assert_eq!(mark.with_entities(&map, &pos), None);
+    }
+
+    #[test]
+    fn a_grid_survives_undo_and_is_listed_among_annotations() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        doc.begin();
+        let lines = square(&mut doc);
+        history.push(doc.commit("Square"));
+        doc.begin();
+        let grid = |name: &str| Annotation::Grid {
+            line: lines[1],
+            name: name.into(),
+            heads: [false, true],
+            shift: [0.0, 5.0],
+        };
+        let id = doc.add_annotation(grid("A")).unwrap();
+        history.push(doc.commit("Grid line"));
+        let listed: Vec<_> = doc.annotations().map(|(i, a)| (i, a.clone())).collect();
+        assert_eq!(listed, [(id, grid("A"))]);
+        assert_eq!(doc.grid_of(lines[1]), Some(id));
+        assert_eq!(doc.grid_of(lines[0]), None);
+        doc.begin();
+        doc.set_annotation(id, grid("B")).unwrap();
+        history.push(doc.commit("Rename"));
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.annotation(id), Some(&grid("A")));
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.annotations().count(), 0);
+        assert!(history.redo(&mut doc) && history.redo(&mut doc));
+        assert_eq!(doc.annotation(id), Some(&grid("B")));
+        // It goes with its line, and comes back with it.
+        doc.begin();
+        doc.delete([lines[1]]);
+        history.push(doc.commit("Delete"));
+        assert!(doc.annotation(id).is_none());
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.annotation(id), Some(&grid("B")));
+        // Only a line can be one.
+        let point = doc.add_point(DVec2::ZERO);
+        assert!(
+            doc.add_annotation(Annotation::Grid {
+                line: point,
+                name: "C".into(),
+                heads: [true; 2],
+                shift: [0.0; 2],
+            })
+            .is_err()
+        );
     }
 
     #[test]

@@ -406,6 +406,7 @@ struct Drawing {
     combine_memo: app::combine_ui::CombineMemo,
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
+    grid_ui: app::grid_ui::GridUi,
     /// The Find and replace window.
     find: app::find_replace::FindUi,
     /// Match properties in hand: the look the notes and dimensions clicked next are given.
@@ -422,6 +423,8 @@ struct Drawing {
     sketch_items: frame_items::ItemsCache,
     /// An annotation label being dragged, and the grab offset (world units).
     note_drag: Option<(drift_core::AnnotationId, DVec2)>,
+    /// A part of a mark dragged on its own (a grid line's bubble).
+    mark_drag: Option<app::mark_grips::MarkDrag>,
     /// A picked note's leader (its index), a grip of the picked note being dragged, and a note
     /// waiting for a click to say what a new leader points to.
     selected_leader: Option<(drift_core::AnnotationId, usize)>,

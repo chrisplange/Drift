@@ -386,6 +386,48 @@ pub fn flag(
     )));
 }
 
+/// Lay out a grid line's bubble: a ring just past `end`, `out` the way the line runs there (a
+/// unit vector), holding `name` as large as it fits. `side` sets it to one side, the line going
+/// on to it by an elbow.
+pub fn bubble(
+    painter: &egui::Painter,
+    end: Pos2,
+    out: Vec2,
+    side: Vec2,
+    name: &str,
+    font: f32,
+    marks: &mut Vec<Mark>,
+) {
+    let r = flag_radius(font);
+    let by = side.length();
+    let foot = if by > 0.0 {
+        // Aslant to the side, then on the way the line went.
+        let elbow = end + out * by + side;
+        let foot = elbow + out * (0.5 * r);
+        marks.push(Mark::Stroke(vec![end, elbow, foot]));
+        foot
+    } else {
+        end
+    };
+    let c = foot + out * r;
+    let inner = r - ring_width(r);
+    let ring = |r: f32| {
+        let mut points = circle(c, r);
+        points.pop();
+        points
+    };
+    marks.push(Mark::Band {
+        outer: ring(r),
+        hole: ring(inner),
+    });
+    let name = name.trim();
+    if !name.is_empty() {
+        let size = fit_in(painter, name, 0.95 * r, true, 0.0, inner, r);
+        let text = caps_at(painter, name, c, Anchor::Middle, size, true);
+        marks.push(Mark::Text(text, size));
+    }
+}
+
 /// The largest a sheet inside the circle is set, as a share of its label's size.
 const SHEET_TO_LABEL: f32 = 0.65;
 

@@ -71,6 +71,8 @@ impl Editor {
         for id in std::mem::take(&mut self.selected_instances) {
             self.doc.remove_instance(id);
         }
+        // (A grid line picked by its bubble goes whole.)
+        let grids: Vec<EntityId> = notes.iter().filter_map(|n| self.grid_line(*n)).collect();
         for id in notes {
             self.doc.remove_annotation(id);
         }
@@ -95,6 +97,7 @@ impl Editor {
             .selection
             .iter()
             .copied()
+            .chain(grids.into_iter().filter(|l| !self.selection.contains(l)))
             .filter(|id| !kept_out.contains(id) && self.doc.contains(*id))
             .collect();
         self.delete_curves(curves);
@@ -127,6 +130,19 @@ impl Editor {
             self.doc.rollback();
             self.sync();
             return 0;
+        }
+        if picked.instances.is_empty()
+            && picked.texts.is_empty()
+            && crate::grids::only_grids(
+                &source,
+                &picked.curves.iter().copied().collect(),
+                picked
+                    .annotations
+                    .iter()
+                    .filter_map(|n| source.annotation(*n)),
+            )
+        {
+            self.name_grids_on(&made.annotations);
         }
         self.commit("Duplicate");
         self.selection = picked

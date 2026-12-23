@@ -388,7 +388,12 @@ pub fn centre_items(
         } else {
             Emphasis::Normal
         };
-        for (p, q) in centre_segments(doc, a) {
+        // (A grid line is drawn with the sketch; its bubble picked or pointed at lights it up.)
+        let lit = match a {
+            Annotation::Grid { line, .. } if emphasis != Emphasis::Normal => line_ends(doc, *line),
+            _ => None,
+        };
+        for (p, q) in centre_segments(doc, a).into_iter().chain(lit) {
             out.push(
                 SketchItem::new(Shape::Line { a: p, b: q })
                     .with_kind(LineKind::Center)
@@ -913,6 +918,37 @@ pub fn layout_annotations(
                     font,
                     &mut layout.marks,
                 );
+            }
+            Annotation::Grid {
+                line,
+                name,
+                heads,
+                shift,
+            } => {
+                // (With its line hidden, there is nothing to name.)
+                let Some((p, q)) = line_ends(doc, *line).filter(|_| doc.is_visible(*line)) else {
+                    continue;
+                };
+                let (sp, sq) = (s(p), s(q));
+                let along = (sq - sp).normalized();
+                if !along.is_finite() {
+                    continue;
+                }
+                let left = vec2(along.y, -along.x);
+                for (k, end, out) in [(0, sp, -along), (1, sq, along)] {
+                    if heads[k] {
+                        let side = left * (shift[k] as f32 * PT_PER_MM);
+                        crate::flags::bubble(
+                            painter,
+                            end,
+                            out,
+                            side,
+                            name,
+                            font,
+                            &mut layout.marks,
+                        );
+                    }
+                }
             }
             Annotation::HoleCallout { curve, at, suffix } => {
                 let (Some((c, r)), Some(text)) =

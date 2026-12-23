@@ -43,6 +43,7 @@ pub mod fills;
 pub mod find_text;
 pub mod fonts;
 pub mod frame_items;
+pub mod grids;
 pub mod guides;
 pub mod labels;
 pub mod library;

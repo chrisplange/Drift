@@ -1731,6 +1731,7 @@ impl DriftApp {
             None => {}
         }
         self.centre_mark_button(ui);
+        self.grid_line_section(ui);
         self.constraint_buttons(ui);
         self.array_panel(ui, now);
         self.constraint_list(ui);

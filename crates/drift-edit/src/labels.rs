@@ -165,6 +165,11 @@ pub fn label_world(doc: &Document, a: &Annotation) -> Option<DVec2> {
         // A mark is dragged whole, by its first end.
         Annotation::Section { a, .. } => Some(*a),
         Annotation::Elevation { at, .. } => Some(*at),
+        // (It goes where its line does; its bubbles are dragged to one side on their own.)
+        Annotation::Grid { line, heads, .. } => {
+            let (a, b) = line_ends(doc, *line)?;
+            Some(if heads[0] && !heads[1] { a } else { b })
+        }
     }
 }
 
@@ -187,7 +192,9 @@ pub fn with_label_at(doc: &Document, a: &Annotation, to: DVec2) -> Option<Annota
                 OrdinateAxis::Y => to.x - o.x,
             };
         }
-        Annotation::CentreMark { .. } | Annotation::Centreline { .. } => return None,
+        Annotation::CentreMark { .. } | Annotation::Centreline { .. } | Annotation::Grid { .. } => {
+            return None;
+        }
         Annotation::Section { a, b, .. } => {
             *b += to - *a;
             *a = to;

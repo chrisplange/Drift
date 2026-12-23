@@ -43,6 +43,8 @@ mod find_replace;
 mod floating;
 /// Screenshots for judging the look, at every window size it has to look right at.
 mod fresh;
+/// Grid lines with bubbles (#805).
+mod grids;
 /// The last-resort guard: a panic in a tool, a command or a file's reader (#440).
 mod guard;
 /// Aligning a hatch on a shape: handles, Pattern alignment, Align to edge, Alt-click.

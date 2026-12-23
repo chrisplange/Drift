@@ -93,7 +93,23 @@ impl Document {
                 return Err(DocumentError::Missing(e));
             }
         }
+        if let Annotation::Grid { line, .. } = a
+            && !matches!(self.entities[line].kind, EntityKind::Line { .. })
+        {
+            return Err(DocumentError::WrongKind {
+                id: *line,
+                expected: "a line",
+            });
+        }
         Ok(())
+    }
+
+    /// The grid line that `line` is, if it is one.
+    pub fn grid_of(&self, line: EntityId) -> Option<AnnotationId> {
+        self.annotations
+            .iter()
+            .find(|(_, a)| matches!(a, Annotation::Grid { line: l, .. } if *l == line))
+            .map(|(id, _)| *id)
     }
 
     pub fn add_annotation(&mut self, a: Annotation) -> Result<AnnotationId, DocumentError> {

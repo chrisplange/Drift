@@ -281,6 +281,9 @@ impl DriftApp {
         if idle && self.leader_input(ui, response, map, layouts, pos) {
             return true;
         }
+        if self.mark_grip_input(response, map) {
+            return true;
+        }
         let blocked = |p: egui::Pos2| {
             dims.iter().any(|d| d.text_rect.contains(p))
                 || glyphs.iter().any(|g| g.rect.contains(p))
@@ -304,12 +307,17 @@ impl DriftApp {
             && response.drag_started_by(PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some(id) = note_at(origin)
+            && !self.take_mark_grip(id, layouts, origin)
             && let Some(a) = self.drawing.editor.doc.annotation(id)
+            && !matches!(a, Annotation::Grid { .. })
             && let Some(label) = drift_edit::labels::label_world(&self.drawing.editor.doc, a)
         {
             self.drawing.note_drag = Some((id, map.to_world(origin) - label));
             self.drawing.editor.selected_annotation = Some(id);
             self.drawing.editor.doc.begin();
+        }
+        if self.drawing.mark_drag.is_some() {
+            return true;
         }
         if let Some((id, grab)) = self.drawing.note_drag {
             let at = response.interact_pointer_pos().map(|p| map.to_world(p));
@@ -648,6 +656,12 @@ impl DriftApp {
             let style = space.style(&draft);
             let state = if self.annotation_picked(r)
                 || self.drawing.note_drag.is_some_and(|d| d.0 == l.id)
+                || self.mark_in_hand(l.id)
+                || self
+                    .drawing
+                    .editor
+                    .grid_line(l.id)
+                    .is_some_and(|line| self.drawing.editor.selection.contains(&line))
             {
                 AnnotationState::Selected
             } else if self.drawing.editor.hovered_annotation == Some(l.id) {
@@ -1368,6 +1382,7 @@ impl DriftApp {
             Annotation::Ordinate { .. } => ToolKind::Ordinate,
             Annotation::Section { .. } => ToolKind::Section,
             Annotation::Elevation { .. } => ToolKind::Elevation,
+            Annotation::Grid { .. } => ToolKind::Grid,
         };
         crate::app::panels::title(ui, Some(tool), a.type_name(), "");
         let mut edited = a.clone();
@@ -1676,6 +1691,9 @@ impl DriftApp {
                     *angle = 90.0 * k as f64;
                 }
             }
+            Annotation::Grid {
+                name, heads, shift, ..
+            } => crate::app::grid_ui::grid_rows(ui, name, heads, shift),
         }
         if edited != a {
             self.drawing.editor.doc.begin();
@@ -1683,6 +1701,9 @@ impl DriftApp {
             // A value dragged or typed is one undo step.
             let key = format!("notes {}", id.0);
             self.commit_typing("Edit note", Some(&key));
+        }
+        if matches!(a, Annotation::Grid { .. }) {
+            self.not_a_grid_line(ui, id);
         }
         self.visibility_section(ui);
         self.style_section(ui);

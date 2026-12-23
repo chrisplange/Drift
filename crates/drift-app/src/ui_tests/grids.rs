@@ -1,0 +1,216 @@
+//! Grid lines: drawn and named by the tool, their bubbles dragged, made from drawn lines, and
+//! a whole grid from its window.
+
+use drift_core::{Annotation, AnnotationId, EntityId, LineKind};
+use egui_kittest::kittest::NodeT;
+
+use super::*;
+use crate::commands::Command;
+use crate::notes::Mark;
+
+/// The grid lines, in the order made.
+fn grids(h: &Harness<'_, DriftApp>) -> Vec<(AnnotationId, Annotation)> {
+    let doc = &h.state().drawing.editor.doc;
+    doc.annotations()
+        .filter(|(_, a)| matches!(a, Annotation::Grid { .. }))
+        .map(|(id, a)| (id, a.clone()))
+        .collect()
+}
+
+fn names(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let name = |(_, a)| match a {
+        Annotation::Grid { name, .. } => name,
+        _ => unreachable!("grid lines alone"),
+    };
+    grids(h).into_iter().map(name).collect()
+}
+
+fn shift(h: &Harness<'_, DriftApp>, k: usize) -> [f64; 2] {
+    match grids(h)[k].1 {
+        Annotation::Grid { shift, .. } => shift,
+        _ => unreachable!("grid lines alone"),
+    }
+}
+
+fn depth(h: &Harness<'_, DriftApp>) -> usize {
+    h.state().drawing.editor.history.undo_depth()
+}
+
+/// The middle of a grid line's first bubble, on screen.
+fn bubble(h: &Harness<'_, DriftApp>, id: AnnotationId) -> Pos2 {
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let layouts = h.state().layout_notes(&painter, &screen_map(h));
+    let l = layouts.iter().find(|l| l.id == id).expect("laid out");
+    let text = l.marks.iter().find_map(|m| match m {
+        Mark::Text(t, _) => Some(t.rect.center()),
+        _ => None,
+    });
+    text.expect("a name")
+}
+
+fn drag_by(h: &mut Harness<'_, DriftApp>, from: Pos2, by: egui::Vec2) {
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    h.run();
+    for k in 1..=4 {
+        h.hover_at(from + by * (k as f32 / 4.0));
+        h.run();
+    }
+    button(h, from + by, false);
+    h.run();
+}
+
+/// Two upright grid lines drawn with the tool, 40 apart.
+fn two_drawn() -> Option<Harness<'static, DriftApp>> {
+    let mut h = harness()?;
+    h.state_mut().switch_tool(ToolKind::Grid);
+    h.run();
+    for x in [-20.0, 20.0] {
+        click_world(&mut h, DVec2::new(x, -30.0));
+        click_world(&mut h, DVec2::new(x, 30.0));
+    }
+    Some(h)
+}
+
+#[test]
+fn the_grid_tool_names_the_second_line_b() {
+    let Some(mut h) = two_drawn() else { return };
+    assert_eq!(names(&h), ["A", "B"]);
+    assert_eq!(depth(&h), 2, "an undo step each");
+    let ed = &h.state().drawing.editor;
+    let (id, second) = grids(&h).remove(1);
+    let Annotation::Grid { line, heads, .. } = second else {
+        unreachable!("grid lines alone")
+    };
+    assert_eq!(heads, [false, true], "a bubble where it was clicked last");
+    assert_eq!(ed.doc.get(line).unwrap().style, LineKind::Center);
+    assert_eq!(ed.selected_annotation, Some(id), "it is picked");
+    // Across them, the other set starts.
+    click_world(&mut h, DVec2::new(-40.0, 0.0));
+    click_world(&mut h, DVec2::new(40.0, 0.0));
+    assert_eq!(names(&h), ["A", "B", "1"]);
+    // Its name is typed in the Inspector, and the next goes on from it.
+    let field = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("1"))
+        .expect("the name's field");
+    field.focus();
+    h.run();
+    h.event(Event::Text("0".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    click_world(&mut h, DVec2::new(-40.0, 10.0));
+    click_world(&mut h, DVec2::new(40.0, 10.0));
+    assert_eq!(names(&h), ["A", "B", "10", "11"]);
+}
+
+#[test]
+fn a_bubble_dragged_sideways_takes_an_elbow() {
+    let Some(mut h) = two_drawn() else { return };
+    h.state_mut().switch_tool(ToolKind::Select);
+    h.run();
+    let (id, _) = grids(&h).remove(0);
+    let steps = depth(&h);
+    let before = bubble(&h, id);
+    drag_by(&mut h, before, egui::vec2(-40.0, 25.0));
+    assert_eq!(depth(&h), steps + 1, "one undo step");
+    let [start, end] = shift(&h, 0);
+    assert_eq!(start, 0.0);
+    assert!(end > 1.5, "to the left of a line going up: {end}");
+    assert!(
+        (end * 2.0).fract().abs() < 1e-9,
+        "in half millimetres: {end}"
+    );
+    let after = bubble(&h, id);
+    assert!(
+        (after.x - before.x + 40.0).abs() < 2.0,
+        "{before:?} {after:?}"
+    );
+    // Back near the line, it goes on it again.
+    drag_by(&mut h, after, egui::vec2(39.0, 0.0));
+    assert_eq!(shift(&h, 0), [0.0, 0.0]);
+    // The line didn't move.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert_eq!(depth(&h), steps);
+}
+
+#[test]
+fn picked_lines_are_made_grid_lines_and_back() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let lines: Vec<EntityId> = [20.0, -20.0]
+        .map(|x| {
+            let (p, q) = (
+                ed.doc.add_point(DVec2::new(x, -30.0)),
+                ed.doc.add_point(DVec2::new(x, 30.0)),
+            );
+            ed.doc.add_line(p, q).unwrap()
+        })
+        .into();
+    ed.commit("Lines");
+    ed.selection = lines.iter().copied().collect();
+    h.run();
+    h.get_by_label("Make 2 grid lines").click();
+    h.run();
+    assert_eq!(names(&h), ["A", "B"]);
+    assert!(
+        matches!(grids(&h)[0].1, Annotation::Grid { line, .. } if line == lines[1]),
+        "left to right"
+    );
+    // One line picked shows its grid line, and can be let go.
+    h.state_mut().drawing.editor.selection = [lines[0]].into();
+    h.run();
+    h.get_by_label("Not a grid line").click();
+    h.run();
+    assert_eq!(names(&h), ["A"]);
+    assert!(h.state().drawing.editor.doc.contains(lines[0]));
+}
+
+#[test]
+fn a_grid_system_is_drawn_from_its_window() {
+    let Some(mut h) = harness() else { return };
+    let run = |h: &mut Harness<'_, DriftApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::GridSystem);
+        h.run();
+    };
+    run(&mut h);
+    let type_in = |h: &mut Harness<'_, DriftApp>, label: &str, text: &str| {
+        h.get_by_label(label).focus();
+        h.run();
+        h.event(Event::Text(text.into()));
+        h.run();
+    };
+    type_in(&mut h, "Spaces across", "3 @ 60, 45");
+    type_in(&mut h, "Spaces up", "5o");
+    assert!(names(&h).is_empty());
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(names(&h).is_empty(), "a space mistyped: the window stays");
+    assert!(h.state().any_dialog_open());
+    h.get_by_label("Spaces up").focus();
+    h.run();
+    h.key_press(Key::Backspace);
+    h.event(Event::Text("0".into()));
+    h.run();
+    h.get_by_label("Draw grid").click();
+    h.run();
+    assert_eq!(names(&h), ["1", "2", "3", "4", "5", "A", "B"]);
+    assert!(!h.state().any_dialog_open());
+    assert_eq!(depth(&h), 1, "one undo step");
+}
+
+#[test]
+fn the_grid_tool_on_a_sheet_stays_there() {
+    let Some((mut h, _)) = super::sheet_annotations::on_sheet() else {
+        return;
+    };
+    h.state_mut().switch_tool(ToolKind::Grid);
+    h.run();
+    assert!(h.state().drawing.view.sheet_preview);
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+}

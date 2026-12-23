@@ -25,6 +25,7 @@ mod edit;
 pub(crate) mod enter_view;
 pub(crate) mod fill_ui;
 pub(crate) mod find_replace;
+pub(crate) mod grid_ui;
 mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
@@ -34,6 +35,7 @@ pub(crate) mod keymap_ui;
 mod layer_guard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
+pub(crate) mod mark_grips;
 pub(crate) mod mark_views;
 pub(crate) mod match_props;
 mod measure_ui;

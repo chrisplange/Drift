@@ -338,6 +338,7 @@ impl DriftApp {
             Command::ChainEq => self.toggle_chain_eq(ctx, now),
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
+            Command::GridSystem => self.open_grid_system(),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),
             Command::HideAnnotations => {

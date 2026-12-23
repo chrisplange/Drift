@@ -101,6 +101,8 @@ impl DriftApp {
         let logo = Some(doc.logo())
             .filter(|svg| !svg.is_empty())
             .and_then(|svg| drift_draft::logo::parse(svg).ok());
+        // (With the rows its clouds give it: a revision's field is one of those shown.)
+        let sheet = &doc.with_shown_revisions(sheet);
         field_spots(sheet, doc.project(), views, self.imperial(), logo.as_ref())
     }
 
@@ -145,11 +147,12 @@ impl DriftApp {
             }
             SheetField::Client | SheetField::ProjectNumber | SheetField::Address => Kept::Project,
             SheetField::Rev | SheetField::Revision(..) => {
+                let rows = self.drawing.editor.doc.revision_rows(sheet);
                 let row = match field {
-                    SheetField::Revision(k, _) => sheet.revisions.get(k),
-                    _ => sheet.revisions.last(),
+                    SheetField::Revision(k, _) => rows.get(k),
+                    _ => rows.last(),
                 };
-                let issue = row.and_then(|r| r.issue);
+                let issue = row.and_then(|(_, r)| r.issue);
                 issue.map_or(Kept::Sheet, Kept::Issue)
             }
             _ => Kept::Sheet,
@@ -199,12 +202,18 @@ impl DriftApp {
             SheetField::Client => p.client.clone(),
             SheetField::ProjectNumber => p.number.clone(),
             SheetField::Address => p.address.clone(),
-            SheetField::Rev => sheet.revision().unwrap_or_default().to_owned(),
+            SheetField::Rev => {
+                let sheet = self.drawing.editor.doc.with_shown_revisions(sheet);
+                sheet.revision().unwrap_or_default().to_owned()
+            }
             SheetField::Scale => scale(views.first()),
             SheetField::Paper => sheet.paper.label(),
-            SheetField::Revision(k, i) => sheet.revisions.get(k).map_or_else(String::new, |r| {
-                [&r.rev, &r.description, &r.date, &r.by][i.min(3)].clone()
-            }),
+            SheetField::Revision(k, i) => {
+                let sheet = self.drawing.editor.doc.with_shown_revisions(sheet);
+                sheet.revisions.get(k).map_or_else(String::new, |r| {
+                    [&r.rev, &r.description, &r.date, &r.by][i.min(3)].clone()
+                })
+            }
             SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| v.name.clone()),
             SheetField::ViewScale(i) => scale(views.get(i)),
             SheetField::ViewNumber(i) => {
@@ -299,7 +308,10 @@ impl DriftApp {
                 }
             },
             SheetField::Revision(k, i) => {
-                if let Some(r) = sheet.revisions.get_mut(k) {
+                // (Which of its own rows the one shown there is.)
+                let own = self.drawing.editor.doc.revision_rows(&sheet);
+                let own = own.get(k).and_then(|(own, _)| *own);
+                if let Some(r) = own.and_then(|k| sheet.revisions.get_mut(k)) {
                     *[&mut r.rev, &mut r.description, &mut r.date, &mut r.by][i.min(3)] = text;
                 }
             }

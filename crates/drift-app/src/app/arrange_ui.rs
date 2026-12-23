@@ -59,6 +59,17 @@ impl DriftApp {
             self.set_status(text.into(), true, now);
             return;
         };
+        // (An issued revision's clouds stay as they are.)
+        let doc = &self.drawing.editor.doc;
+        let locked = |a: &drift_core::SheetAnnotationId| {
+            let a = sheet.annotations.get(a);
+            a.is_some_and(|a| doc.cloud_locked(a).is_some())
+        };
+        let (held, picked): (Vec<_>, Vec<_>) = picked.into_iter().partition(locked);
+        if picked.is_empty() {
+            self.say_locked(id, &held.into_iter().collect());
+            return;
+        }
         let paper = self.paper_map(self.drawing.view.canvas_rect);
         let boxes = self
             .sheet_layouts(ctx, sheet)

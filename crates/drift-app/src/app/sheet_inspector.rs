@@ -194,7 +194,13 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         .iter()
         .filter(|(_, a)| matches!(a, SheetAnnotation::Table(_)))
         .count();
-    if tables == picked.len() {
+    let clouds = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Cloud(_)))
+        .count();
+    if clouds == picked.len() {
+        "revision clouds"
+    } else if tables == picked.len() {
         "sheet tables"
     } else if symbols == picked.len() {
         "sheet symbols"
@@ -204,7 +210,7 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         "sheet notes"
     } else if lines == picked.len() {
         "sheet lines"
-    } else if notes + lines + fills + symbols + tables == 0 {
+    } else if notes + lines + fills + symbols + tables + clouds == 0 {
         "sheet dimensions"
     } else {
         "sheet annotations"
@@ -227,7 +233,11 @@ impl DriftApp {
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
-            .filter(|(id, a)| doc.sheet_annotation(sheet, *id).is_some_and(|was| was != a))
+            .filter(|(id, a)| {
+                // (An issued revision's cloud stays as it is.)
+                let was = doc.sheet_annotation(sheet, *id);
+                was.is_some_and(|was| was != a && doc.cloud_locked(was).is_none())
+            })
             .collect();
         if changed.is_empty() {
             return;
@@ -265,7 +275,11 @@ impl DriftApp {
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
-            .filter(|(id, a)| doc.sheet_annotation(sheet, *id).is_some_and(|was| was != a))
+            .filter(|(id, a)| {
+                // (An issued revision's cloud stays as it is.)
+                let was = doc.sheet_annotation(sheet, *id);
+                was.is_some_and(|was| was != a && doc.cloud_locked(was).is_none())
+            })
             .collect();
         if changed.is_empty() {
             return;
@@ -329,7 +343,8 @@ impl DriftApp {
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. }
-                | SheetAnnotation::Table(_) => None,
+                | SheetAnnotation::Table(_)
+                | SheetAnnotation::Cloud(_) => None,
             })
             .collect();
         let notes = styles.len() == picked.len();
@@ -344,7 +359,8 @@ impl DriftApp {
                     | SheetAnnotation::Line { .. }
                     | SheetAnnotation::Region { .. }
                     | SheetAnnotation::Symbol { .. }
-                    | SheetAnnotation::Table(_) => &[],
+                    | SheetAnnotation::Table(_)
+                    | SheetAnnotation::Cloud(_) => &[],
                 })
                 .map(|l| l.leader.end)
                 .collect();
@@ -407,7 +423,8 @@ impl DriftApp {
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. }
-                | SheetAnnotation::Table(_) => None,
+                | SheetAnnotation::Table(_)
+                | SheetAnnotation::Cloud(_) => None,
             })
             .collect();
         let dimensions = measured.len() == picked.len();
@@ -482,6 +499,16 @@ impl DriftApp {
         if all_tables {
             crate::app::sheet_table_ui::header_and_height(ui, doc, &mut tables);
         }
+        // Clouds: their revision, scallops and tags, while every one picked is a cloud.
+        let mut clouds: Vec<_> = after
+            .iter_mut()
+            .filter_map(|(_, a)| match a {
+                SheetAnnotation::Cloud(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let all_clouds = clouds.len() == picked.len();
+        let new_revision = all_clouds && crate::app::cloud_ui::cloud_rows(ui, doc, &mut clouds);
         // (What is drawn on the paper has no drafting style of its own.)
         let drawn = |a: &SheetAnnotation| {
             !matches!(
@@ -525,7 +552,8 @@ impl DriftApp {
                     SheetAnnotation::Line { .. }
                     | SheetAnnotation::Region { .. }
                     | SheetAnnotation::Symbol { .. }
-                    | SheetAnnotation::Table(_) => {}
+                    | SheetAnnotation::Table(_)
+                    | SheetAnnotation::Cloud(_) => {}
                 }
             }
         }
@@ -545,6 +573,12 @@ impl DriftApp {
                 self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");
             } else if all_tables {
                 self.update_drawn_on_sheet(sheet, after, "Edit tables");
+            } else if all_clouds {
+                self.update_drawn_on_sheet(sheet, after, "Edit revision clouds");
+                if new_revision {
+                    let ids: Vec<_> = picked.iter().map(|(id, _)| *id).collect();
+                    self.new_cloud_revision(sheet, &ids);
+                }
             } else {
                 self.update_sheet_annotations(sheet, after, label, typing);
             }

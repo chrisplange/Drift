@@ -218,6 +218,7 @@ pub fn layout(
         outline,
         heads: strokes,
         filled: boxed,
+        tag: Vec::new(),
     }
 }
 

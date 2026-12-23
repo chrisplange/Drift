@@ -8,6 +8,7 @@ use drift_core::{
 };
 
 use crate::editor::{EditError, Editor};
+use crate::sheet_annotations::Now;
 use crate::sheet_leaders::{port_at, stand_in_ports};
 
 /// A view as it was placed on the sheet it was copied off, whole (its id is what the copied
@@ -79,9 +80,9 @@ pub struct FittedCopies {
 
 /// `a` moved whole by `by` (paper mm), as part of a group: a note with its leaders' paper
 /// tips (one through a view stays on what it points at), a dimension's label (from
-/// `label_now` if it hasn't been placed), or a line drawn on the paper.
-pub fn moved_whole(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetAnnotation {
-    let mut a = crate::sheet_annotations::moved(a, by, label_now);
+/// `now.label` if it hasn't been placed), or a line drawn on the paper.
+pub fn moved_whole(a: &SheetAnnotation, by: DVec2, now: Now) -> SheetAnnotation {
+    let mut a = crate::sheet_annotations::moved(a, by, now);
     if let SheetAnnotation::Note { leaders, .. } = &mut a {
         for l in leaders.iter_mut().filter(|l| l.port.is_none()) {
             if let Anchor::Free(p) = &mut l.leader.to {
@@ -105,6 +106,7 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
             what: PaperSymbol::ScaleBar { port, .. },
             ..
         } => *port = f(*port),
+        SheetAnnotation::Cloud(c) => c.port = c.port.map(f),
         SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
         | SheetAnnotation::Symbol { .. }
@@ -130,6 +132,7 @@ pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotati
                 what: PaperSymbol::ScaleBar { port, .. },
                 ..
             } => among(*port),
+            SheetAnnotation::Cloud(c) => c.port.is_some_and(among),
             // (Drawn on the paper: the sheet's.)
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
@@ -173,6 +176,11 @@ impl Editor {
                     .iter()
                     .map(|l| self.doc.sheet_leader_tip(s, l))
                     .collect(),
+                // (Its corners on the paper, for where its view isn't shown.)
+                SheetAnnotation::Cloud(c) => {
+                    let ring = self.doc.cloud_ring(s, c).unwrap_or_default();
+                    ring.into_iter().map(Some).collect()
+                }
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
@@ -288,11 +296,11 @@ impl Editor {
                     measure
                         .entities()
                         .all(|e| doc.contains(e))
-                        .then(|| moved_whole(&with_ports(a.clone(), &|_| to), by, None))
+                        .then(|| moved_whole(&with_ports(a.clone(), &|_| to), by, Now::default()))
                 }
                 SheetAnnotation::Note { .. } => {
                     // (Moved first: a leader re-attached to the paper is where it goes already.)
-                    let mut a = moved_whole(a, by, None);
+                    let mut a = moved_whole(a, by, Now::default());
                     if let SheetAnnotation::Note { leaders, .. } = &mut a {
                         *leaders = leaders
                             .iter()
@@ -308,14 +316,43 @@ impl Editor {
                     ..
                 } => {
                     let to = s.viewports.get(place(*port)?)?.id?;
-                    Some(moved_whole(&with_ports(a.clone(), &|_| to), by, None))
+                    Some(moved_whole(
+                        &with_ports(a.clone(), &|_| to),
+                        by,
+                        Now::default(),
+                    ))
+                }
+                SheetAnnotation::Cloud(c) => {
+                    let mut c = c.clone();
+                    if let Some(port) = c.port {
+                        match place(port).and_then(|i| Some((i, s.viewports.get(i)?))) {
+                            Some((i, p)) => {
+                                // (With its view copied too it is on the same of the model.)
+                                if !views.contains(&i) {
+                                    let scale = doc.view(p.view)?.scale;
+                                    c.ring.iter_mut().for_each(|q| *q += by * scale);
+                                }
+                                c.port = Some(p.id?);
+                            }
+                            // Its view isn't there: on the paper, where it would have been.
+                            None => {
+                                let ring: Option<Vec<DVec2>> = tips.iter().copied().collect();
+                                c.ring = ring.filter(|r| !r.is_empty())?;
+                                c.ring.iter_mut().for_each(|q| *q += by);
+                                c.port = None;
+                            }
+                        }
+                    } else {
+                        c.ring.iter_mut().for_each(|q| *q += by);
+                    }
+                    Some(SheetAnnotation::Cloud(c))
                 }
                 // (One whose block has gone since is left out.)
                 _ if a.block().is_some_and(|b| doc.block(b).is_none()) => None,
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. }
-                | SheetAnnotation::Table(_) => Some(moved_whole(a, by, None)),
+                | SheetAnnotation::Table(_) => Some(moved_whole(a, by, Now::default())),
             })
             .collect();
         let left = copies.items.len() - items.len();
@@ -342,6 +379,11 @@ impl Editor {
             .fit_sheet_copies(copies, sheet, by, reach)
             .ok_or_else(|| EditError::Invalid("the sheet is gone".into()))?;
         self.doc.begin();
+        // (A copy of an issued revision's cloud is a new cloud.)
+        let mut fitted = fitted;
+        for a in &mut fitted.items {
+            self.renew_cloud(a);
+        }
         let made = self.place_fitted(sheet, &fitted);
         if made.is_empty() {
             self.doc.rollback();
@@ -350,6 +392,16 @@ impl Editor {
             self.commit(label);
         }
         Ok(made)
+    }
+
+    /// `a`, a copy about to be put down: a cloud of a revision that has been issued is for the
+    /// one that is open now, as a new cloud is, or for none.
+    pub(crate) fn renew_cloud(&self, a: &mut SheetAnnotation) {
+        if self.doc.cloud_locked(a).is_some()
+            && let SheetAnnotation::Cloud(c) = a
+        {
+            c.issue = self.doc.open_issue();
+        }
     }
 
     /// Put `fitted` on `sheet` (the sheet it was fitted to, with the viewports it had then),
@@ -478,6 +530,132 @@ mod tests {
             .iter()
             .map(|id| ed.doc.sheet_annotation(sheet, *id).unwrap().clone());
         ed.copy_from_sheet(sheet, &[], items).unwrap()
+    }
+
+    fn cloud(
+        ring: [DVec2; 3],
+        port: Option<PortId>,
+        issue: drift_core::IssueId,
+    ) -> SheetAnnotation {
+        SheetAnnotation::Cloud(drift_core::RevisionCloud {
+            ring: ring.to_vec(),
+            port,
+            issue: Some(issue),
+            tag: None,
+            arc: 8.0,
+        })
+    }
+
+    fn ring_of(a: Option<&SheetAnnotation>) -> (Vec<DVec2>, Option<PortId>) {
+        match a {
+            Some(SheetAnnotation::Cloud(c)) => (c.ring.clone(), c.port),
+            other => panic!("a cloud: {other:?}"),
+        }
+    }
+
+    const RING: [DVec2; 3] = [
+        DVec2::new(100.0, 0.0),
+        DVec2::new(300.0, 0.0),
+        DVec2::new(200.0, 80.0),
+    ];
+
+    #[test]
+    fn a_cloud_moves_on_the_paper_and_through_its_view() {
+        let (mut ed, sheets, _) = setup();
+        let issue = ed.doc.add_issue(drift_core::Issue::default());
+        let port = ed.doc.tie_viewport(sheets[0], 0);
+        let by = V(10.0, 0.0);
+        let on_paper = moved_whole(&cloud(RING, None, issue), by, Now::default());
+        assert_eq!(ring_of(Some(&on_paper)).0[0], V(110.0, 0.0));
+        let now = Now {
+            scale: Some(50.0),
+            ..Now::default()
+        };
+        let tied = cloud(RING, port, issue);
+        let through = moved_whole(&tied, by, now);
+        assert_eq!(ring_of(Some(&through)).0[0], V(600.0, 0.0));
+        // Its view moved: it is on the same of the model.
+        let id = ed
+            .doc
+            .add_sheet_annotation(sheets[0], tied.clone())
+            .unwrap();
+        let mut s = ed.doc.sheet(sheets[0]).unwrap().clone();
+        s.viewports[0].at += by;
+        ed.doc.set_sheet(sheets[0], s);
+        assert_eq!(ed.doc.sheet_annotation(sheets[0], id), Some(&tied));
+    }
+
+    #[test]
+    fn a_cloud_pasted_where_its_view_is_not_shown_lies_on_the_paper() {
+        let (mut ed, sheets, _) = setup();
+        let issue = ed.doc.add_issue(drift_core::Issue::default());
+        let port = ed.doc.tie_viewport(sheets[0], 0);
+        let id = ed
+            .doc
+            .add_sheet_annotation(sheets[0], cloud(RING, port, issue))
+            .unwrap();
+        let c = copies(&ed, sheets[0], &[id]);
+        let put = |ed: &mut Editor, on: SheetId| {
+            let by = V(5.0, 7.0);
+            let made = ed.add_sheet_copies(on, &c, by, 1.0, "Paste").unwrap();
+            ring_of(ed.doc.sheet_annotation(on, made.annotations[0]))
+        };
+        // The view's middle, model (500, 0), is at (200, 150) at 1:10.
+        assert_eq!(
+            put(&mut ed, sheets[2]),
+            (
+                vec![V(165.0, 157.0), V(185.0, 157.0), V(175.0, 165.0)],
+                None
+            )
+        );
+        // Where it is shown, through it there: 5 mm of paper is 50 of the model.
+        let (ring, port) = put(&mut ed, sheets[1]);
+        assert_eq!(ring[0], V(150.0, 70.0));
+        assert!(port.is_some());
+    }
+
+    #[test]
+    fn a_copy_of_an_issued_cloud_takes_the_open_revision() {
+        let (mut ed, sheets, _) = setup();
+        let issued = drift_core::Issue {
+            issued: true,
+            ..drift_core::Issue::default()
+        };
+        let old = ed.doc.add_issue(issued);
+        let port = ed.doc.tie_viewport(sheets[0], 0);
+        let id = ed
+            .doc
+            .add_sheet_annotation(sheets[0], cloud(RING, port, old))
+            .unwrap();
+        let c = copies(&ed, sheets[0], &[id]);
+        let issue_of =
+            |ed: &Editor, on: SheetId, id: SheetAnnotationId| match ed.doc.sheet_annotation(on, id)
+            {
+                Some(SheetAnnotation::Cloud(c)) => c.issue,
+                other => panic!("a cloud: {other:?}"),
+            };
+        let paste = |ed: &mut Editor| {
+            let made = ed.add_sheet_copies(sheets[0], &c, V(5.0, 5.0), 1.0, "Paste");
+            made.unwrap().annotations[0]
+        };
+        let none = paste(&mut ed);
+        assert_eq!(issue_of(&ed, sheets[0], none), None);
+        let open = ed.doc.add_issue(drift_core::Issue::default());
+        let new = paste(&mut ed);
+        assert_eq!(issue_of(&ed, sheets[0], new), Some(open));
+        // Moved to another sheet with its view, it is the same cloud.
+        ed.move_viewport_to_sheet(sheets[0], 0, sheets[2], DVec2::ZERO, 1.0)
+            .unwrap();
+        let on = ed.doc.sheet(sheets[2]).unwrap();
+        let theirs: Vec<_> = on
+            .annotations
+            .values()
+            .filter_map(|a| match a {
+                SheetAnnotation::Cloud(c) => Some(c.issue),
+                _ => None,
+            })
+            .collect();
+        assert!(theirs.contains(&Some(old)), "{theirs:?}");
     }
 
     #[test]

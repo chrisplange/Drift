@@ -511,6 +511,14 @@ impl DriftApp {
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
             Command::SheetSymbol(pick) => self.start_symbol(pick),
+            Command::SheetCloud => {
+                if let Some(id) = self
+                    .current_sheet()
+                    .filter(|_| self.drawing.view.sheet_preview)
+                {
+                    self.start_paper_draw(id, crate::app::sheet_draw::PaperTool::Cloud);
+                }
+            }
             Command::SheetTable(source) => self.start_table(source),
             Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,

@@ -309,6 +309,8 @@ pub struct LineLayout {
     pub heads: Vec<Vec<Pos2>>,
     /// It is an area: picked anywhere inside too.
     pub filled: bool,
+    /// A revision cloud's tag, picked anywhere inside.
+    pub tag: Vec<Pos2>,
 }
 
 impl LineLayout {
@@ -352,6 +354,7 @@ impl LineLayout {
                 .collect(),
             heads,
             filled: false,
+            tag: Vec::new(),
         }
     }
 
@@ -374,6 +377,7 @@ impl LineLayout {
     /// is picked inside too, where it is filled.
     pub fn hit(&self, p: Pos2, reach: f32) -> bool {
         self.filled && crate::notes::in_polygon(&self.outline, p)
+            || crate::notes::in_polygon(&self.tag, p)
             || self
                 .outline
                 .windows(2)
@@ -390,7 +394,7 @@ impl LineLayout {
             let heads: Vec<Pos2> = self.heads.iter().flatten().copied().collect();
             return egui::Rect::from_points(&heads);
         }
-        egui::Rect::from_points(&self.outline)
+        egui::Rect::from_points(&self.outline).union(egui::Rect::from_points(&self.tag))
     }
 
     /// Paint it picked, hovered or held by the pointer as a copy, over the page (which draws

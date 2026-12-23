@@ -408,7 +408,8 @@ impl Document {
             TableSource::Sheets => self
                 .listed_sheets()
                 .map(|s| {
-                    let last = s.revisions.last();
+                    let shown = self.shown_revisions(s);
+                    let last = shown.last();
                     row(&|key| match key {
                         "number" => s.fields.number.clone(),
                         "name" => s.name.clone(),
@@ -478,7 +479,7 @@ impl Document {
         self.sheets().map(|(_, s)| s).filter(|s| s.listed)
     }
 
-    /// The revisions the listed sheets have, one of a kind (the same name, date and
+    /// The revisions the listed sheets show (a cloud's too), one of a kind (the same name, date and
     /// description), each with the numbers of the sheets that have it. Those of the drawing's
     /// list are in its order. If every date is one Drift writes, what only sheets have goes
     /// among them by date; else after them, in the order they are met.
@@ -490,9 +491,12 @@ impl Document {
             self.issues().iter().map(|(id, _)| *id).zip(0..).collect();
         let mut met: Vec<Met> = Vec::new();
         let mut seen = std::collections::HashMap::new();
-        for s in self.listed_sheets() {
-            let number = s.fields.number.as_str();
-            for r in s.revisions.iter().filter(|r| !r.is_blank()) {
+        let shown: Vec<_> = self
+            .listed_sheets()
+            .map(|s| (s.fields.number.as_str(), self.shown_revisions(s)))
+            .collect();
+        for (number, rows) in &shown {
+            for r in rows.iter().filter(|r| !r.is_blank()) {
                 let place = r.issue.and_then(|id| places.get(&id)).copied();
                 let at = *seen
                     .entry((&r.rev, &r.date, &r.description))
@@ -504,11 +508,11 @@ impl Document {
                             (a, b) => a.or(b),
                         };
                         // (A sheet's rows are met together.)
-                        if on.last() != Some(&number) {
+                        if on.last() != Some(number) {
                             on.push(number);
                         }
                     }
-                    None => met.push((r.clone(), vec![number], place)),
+                    None => met.push((r.clone(), vec![*number], place)),
                 }
             }
         }

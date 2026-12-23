@@ -26,12 +26,18 @@ const GRIP_REACH: f32 = 7.0;
 /// The steps Shift holds a line's direction to.
 const ANGLE_STEP: f64 = std::f64::consts::FRAC_PI_4;
 
-/// Said at the foot of a sheet while a line is being drawn on its paper.
+/// Said at the foot of a sheet while a paper tool is in hand with nothing begun: a
+/// double-click on a view then enters it with the model's tool for the same shape.
 pub(crate) const ON_THE_SHEET: &str =
     "Drawing on the sheet, not in the model · double-click a view to draw in the model";
+/// Said there once a shape is begun (a double-click is then the shape's).
+pub(crate) const ON_THE_SHEET_BEGUN: &str = "Drawing on the sheet, not in the model";
 /// Said, after its name, of a tool picked on a sheet that has nothing to do on paper.
-pub(crate) const IN_THE_MODEL: &str =
-    "works in the model, not on a sheet · double-click a view to enter it";
+pub(crate) const IN_THE_MODEL: &str = "works in the model, not on a sheet";
+/// How to get to the model from there, with nothing in hand; and with a tool in hand, whose
+/// clicks a double-click would be.
+pub(crate) const ENTER_A_VIEW: &str = "double-click a view to enter it";
+pub(crate) const ESC_THEN_ENTER: &str = "Esc, then double-click a view to enter it";
 
 /// What is drawn on the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +141,9 @@ pub(crate) struct PaperDraw {
     pub hover: Option<(DVec2, bool)>,
     /// An arc's way round from its start, once the pointer has shown it.
     pub anticlockwise: Option<bool>,
+    /// The last click was the first on the tool with nothing begun: a second right after
+    /// it, on a view, is a double-click that enters the view.
+    pub fresh: bool,
 }
 
 impl PaperDraw {
@@ -299,22 +308,98 @@ impl DriftApp {
             self.start_paper_draw(sheet, tool);
             return true;
         }
-        match kind {
-            ToolKind::Select | ToolKind::Note | ToolKind::Dimension | ToolKind::Measure => false,
-            ToolKind::View => {
-                self.start_add_view(sheet);
-                true
-            }
-            _ => {
-                self.status_next = Some(format!("{} {IN_THE_MODEL}", kind.label()));
-                true
-            }
+        if kind == ToolKind::View {
+            self.start_add_view(sheet);
+            return true;
         }
+        let refused = self.tool_refused_on_sheet(kind);
+        if refused {
+            self.say_in_the_model(kind);
+        }
+        refused
+    }
+
+    /// Whether `kind`, picked now, would not be taken: a sheet is shown and the tool has
+    /// nothing to do on its paper.
+    pub(crate) fn tool_refused_on_sheet(&self, kind: ToolKind) -> bool {
+        self.drawing.view.sheet_preview
+            && self.current_sheet().is_some()
+            && PaperTool::of(kind).is_none()
+            && !matches!(
+                kind,
+                ToolKind::Select
+                    | ToolKind::Note
+                    | ToolKind::Dimension
+                    | ToolKind::Measure
+                    | ToolKind::View
+            )
+    }
+
+    /// Say that `kind` works in the model and how to get there. With a tool in hand on the
+    /// sheet, whose clicks a double-click would be, that is after an Esc.
+    fn say_in_the_model(&mut self, kind: ToolKind) {
+        let begun = (self.drawing.view.paper_draw.as_ref()).is_some_and(|d| !d.points.is_empty());
+        let how = if self.sheet_tool() || begun || self.drawing.view.detail_draft.is_some() {
+            ESC_THEN_ENTER
+        } else {
+            ENTER_A_VIEW
+        };
+        self.status_next = Some(format!("{} {IN_THE_MODEL} · {how}", kind.label()));
+    }
+
+    /// A tool a panel starts for the model (a block to place, a picture to calibrate),
+    /// while a sheet is shown: it is not started and the sheet stays, as for a tool picked
+    /// there. Returns whether it was refused.
+    pub(crate) fn model_tool_refused_on_sheet(&mut self, kind: ToolKind) -> bool {
+        if !self.drawing.view.sheet_preview {
+            return false;
+        }
+        self.say_in_the_model(kind);
+        true
     }
 
     /// What the foot of a sheet says while a line is being drawn on its paper.
     pub(crate) fn paper_draw_notice(&self) -> Option<&'static str> {
-        self.paper_tool().map(|_| ON_THE_SHEET)
+        let draft = self.drawing.view.paper_draw.as_ref()?;
+        Some(if draft.points.is_empty() {
+            ON_THE_SHEET
+        } else {
+            ON_THE_SHEET_BEGUN
+        })
+    }
+
+    /// What to do next with the tool in hand on the paper, if one is.
+    pub(crate) fn paper_draw_hint(&self) -> Option<&'static str> {
+        self.drawing.view.paper_draw.as_ref().map(PaperDraw::hint)
+    }
+
+    /// A double-click on a view with a paper tool that had nothing begun: the tool is put
+    /// down, so the double-click is the sheet's and enters the view. Returns the model's
+    /// tool for the same shape, to take up in the view.
+    pub(crate) fn paper_double_click(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        sheet: &Sheet,
+        views: &[PlacedView],
+    ) -> Option<ToolKind> {
+        let draft = self.drawing.view.paper_draw.as_ref()?;
+        if !draft.fresh || draft.points.len() > 1 || !self.double_clicked(response) {
+            return None;
+        }
+        let pos = crate::release_pos(ui, PointerButton::Primary)
+            .or_else(|| response.interact_pointer_pos())?;
+        if ui.input(|i| i.modifiers.any()) {
+            return None;
+        }
+        let (_, grip) = self.view_grip_at(rect, sheet, views, pos, false)?;
+        if matches!(grip, crate::app::sheets_ui::ViewGrip::Resize(..)) {
+            return None;
+        }
+        let kind = draft.kind.icon();
+        self.drawing.view.paper_draw = None;
+        Some(kind)
     }
 
     /// Line, Rectangle, Circle or Arc on a sheet: the next clicks draw it on the paper of
@@ -329,6 +414,7 @@ impl DriftApp {
             points: Vec::new(),
             hover: None,
             anticlockwise: None,
+            fresh: false,
         });
     }
 
@@ -400,6 +486,7 @@ impl DriftApp {
             points: Vec::new(),
             hover: None,
             anticlockwise: None,
+            fresh: false,
             ..draft.clone()
         });
     }
@@ -477,6 +564,9 @@ impl DriftApp {
             self.drawing.view.paper_draw = Some(draft);
             return true;
         }
+        // (A second click right after the first on an untouched tool may be a double-click
+        // on a view: see `paper_double_click`.)
+        draft.fresh = draft.points.is_empty();
         let needs = match draft.kind {
             PaperTool::Line => usize::MAX,
             PaperTool::Rectangle | PaperTool::Circle => 1,
@@ -790,6 +880,7 @@ mod tests {
             points: points.to_vec(),
             hover: None,
             anticlockwise: None,
+            fresh: false,
         }
     }
 

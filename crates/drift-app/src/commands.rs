@@ -36,7 +36,6 @@ use drift_edit::tools::ToolKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Tool(ToolKind),
-    /// On a sheet: draw a line, rectangle, circle or arc on its paper.
     /// The select tool as Lasso (a drag from nothing draws a lasso).
     LassoSelect,
     Arrange(Arrange),

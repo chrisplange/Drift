@@ -19,6 +19,9 @@ use crate::*;
 
 /// The width of a leader's own end menu in its row of the Inspector.
 const LEADER_END_WIDTH: f32 = 84.0;
+/// How near the standing message at the foot of a sheet the pointer comes before the
+/// message steps aside.
+const TOAST_ASIDE: f32 = 12.0;
 
 /// A sheet annotation being dragged: a note's text, or a dimension's label.
 #[derive(Clone, Debug)]
@@ -1097,7 +1100,8 @@ impl DriftApp {
 
     /// The message at the foot of the sheet, as at the foot of the model: the status while
     /// it lasts, else, while a line is being drawn on the paper, that it is the sheet's and
-    /// not the model's (which stays for as long as the tool is in hand).
+    /// not the model's (which stays for as long as the tool is in hand, and steps aside
+    /// while the pointer is where it would be, so the paper under it can be drawn on).
     pub(crate) fn paint_sheet_toast(
         &self,
         ui: &egui::Ui,
@@ -1105,7 +1109,16 @@ impl DriftApp {
         rect: egui::Rect,
     ) {
         let toast_id = crate::overlay::toast_rect_id();
+        let aside_id = toast_id.with("stepped_aside");
         ui.ctx().data_mut(|d| d.remove::<egui::Rect>(toast_id));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.remove::<String>(crate::overlay::toast_text_id()));
+        let aside: Option<egui::Rect> = ui.ctx().data_mut(|d| {
+            let was = d.get_temp(aside_id);
+            d.remove::<egui::Rect>(aside_id);
+            was
+        });
         let now = ui.input(|i| i.time);
         let status = self.status.as_ref().filter(|s| now < s.until);
         let (text, error, fade) = match status {
@@ -1126,6 +1139,19 @@ impl DriftApp {
                 None => return,
             },
         };
+        // The standing message is where the pointer is working: not painted until the
+        // pointer has left the place it had (or would have).
+        if status.is_none()
+            && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let place = aside.unwrap_or_else(|| {
+                crate::overlay::toast_place(painter, rect, text).expand(TOAST_ASIDE)
+            });
+            if place.contains(pointer) {
+                ui.ctx().data_mut(|d| d.insert_temp(aside_id, place));
+                return;
+            }
+        }
         let shown = crate::overlay::toast(
             painter,
             rect,
@@ -1136,6 +1162,9 @@ impl DriftApp {
             fade,
         );
         ui.ctx().data_mut(|d| d.insert_temp(toast_id, shown));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(crate::overlay::toast_text_id(), text.to_owned()));
     }
 
     /// What to do next, at the top of the sheet.

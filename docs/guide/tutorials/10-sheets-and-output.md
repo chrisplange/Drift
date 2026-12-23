@@ -38,10 +38,13 @@ scroll to zoom, drag with the middle button to pan, and press Shift+F to fit the
 sheet. The rail holds what you can do on paper: **Select**, **Note**, **Dimension**,
 **Line**, **Rectangle**, **Circle**, **Arc**, **Add view**,
 **Detail view** and **Back to model**. The **Model** tab or **Back to model** returns to the model, and Ctrl+PgDn and
-Ctrl+PgUp step through the tabs (Esc never leaves a sheet). Picking a tool never leaves a sheet either:
-**Line**, **Rectangle**, **Circle** and **Arc** (by their keys, the rail, a menu or the command palette) draw
-on the paper there, and a tool that only works in the model says so and is not taken. To draw in the
-model from a sheet, double-click a view to enter it.
+Ctrl+PgUp step through the tabs (Esc never leaves a sheet). Picking a drawing tool never takes you
+from a sheet to the model either: **Line**, **Rectangle**, **Circle** and **Arc** (by their keys, the
+rail, a menu or the command palette) draw on the paper there, **Measure** measures through the views,
+and a tool that only works in the model (from a menu, a key or a panel, such as a block to place) says
+so and is not taken. To draw in the model from a sheet, double-click a view to enter it; with
+**Line**, **Rectangle**, **Circle** or **Arc** in hand and nothing begun, the double-click enters
+the view with that tool, as the message at the foot of the sheet says.
 
 Sheets are in the order of their tabs, which is the order they print in. To change it,
 drag a tab (or a row of the **Sheets** list) to where it should go. Right-click a tab or
@@ -680,7 +683,8 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
   view.
 - **Line**, **Rectangle**, **Circle** and **Arc** on a sheet draw on the paper itself, each
   with its own weight, line type, color and arrowheads; inside a view (double-click it)
-  they draw in the model. Picking a tool never leaves the sheet.
+  they draw in the model. Picking a drawing tool never takes you from the sheet to the
+  model.
 
 ## Next
 

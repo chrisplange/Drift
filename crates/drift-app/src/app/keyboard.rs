@@ -321,13 +321,19 @@ impl DriftApp {
                 return;
             }
         }
-        // S, N and D: the tools that work on paper, by the keys they have in the model.
+        // A view being dragged, or a box being dragged round views, holds the pointer (and
+        // a drag holds a step open): no tool is taken until it is let go of.
+        let view = &self.drawing.view;
+        let dragging = view.view_drag.is_some() || view.view_box.is_some();
+        // S, N, D and Measure: the tools that work on paper, by the keys they have in the
+        // model.
         for (id, tool) in [
             ("edit.select", ToolKind::Select),
             ("annotate.note", ToolKind::Note),
             ("annotate.dimension", ToolKind::Dimension),
+            ("annotate.measure", ToolKind::Measure),
         ] {
-            if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
+            if !dragging && ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
                 self.set_tool(tool);
                 return;
             }
@@ -344,6 +350,7 @@ impl DriftApp {
                         | ToolKind::Measure
                         | ToolKind::View
                 )
+                && !dragging
                 && Self::key_down(ctx, key, spec)
             {
                 self.switch_tool(kind);

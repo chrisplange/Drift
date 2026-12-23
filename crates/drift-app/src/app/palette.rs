@@ -219,7 +219,10 @@ impl DriftApp {
             ed.doc.add_point(drift_core::DVec2::new(3.0, 4.0));
             panic!("a command's bug (injected)");
         }
-        if commands::spec(command).is_some_and(|s| s.repeatable) {
+        // (A tool that was not taken, having nothing to do on a sheet, is not what Enter
+        // repeats.)
+        let refused = matches!(command, Command::Tool(kind) if self.tool_refused_on_sheet(kind));
+        if !refused && commands::spec(command).is_some_and(|s| s.repeatable) {
             self.last_command = Some(command);
         }
         let painter = ctx.layer_painter(egui::LayerId::background());

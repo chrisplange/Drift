@@ -563,6 +563,11 @@ fn toast(h: &Harness<'_, DriftApp>) -> Option<egui::Rect> {
     h.ctx.data(|d| d.get_temp(crate::overlay::toast_rect_id()))
 }
 
+/// What the message at the foot of the sheet said this frame, if it was painted.
+fn toast_text(h: &Harness<'_, DriftApp>) -> Option<String> {
+    h.ctx.data(|d| d.get_temp(crate::overlay::toast_text_id()))
+}
+
 /// Enter the plan's view by a double-click in it.
 fn enter(h: &mut Harness<'_, DriftApp>) {
     let at = on_paper(h, V(200.0, 175.0));
@@ -622,7 +627,7 @@ fn l_on_a_sheet_draws_a_line_on_the_paper_and_stays_on_the_sheet() {
 
 #[test]
 fn the_hint_says_a_line_is_drawn_on_the_sheet() {
-    use crate::app::sheet_draw::ON_THE_SHEET;
+    use crate::app::sheet_draw::{ON_THE_SHEET, ON_THE_SHEET_BEGUN};
     let Some((mut h, _)) = on_sheet() else { return };
     h.state_mut().status = None;
     h.run();
@@ -634,6 +639,16 @@ fn the_hint_says_a_line_is_drawn_on_the_sheet() {
     assert_eq!(h.state().paper_draw_notice(), Some(ON_THE_SHEET));
     assert!(ON_THE_SHEET.contains("on the sheet, not in the model"));
     assert!(ON_THE_SHEET.contains("double-click a view"));
+    assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET), "as painted");
+    // The status bar gives the tool's step, not the Select tool's.
+    assert!(
+        h.query_by_label_contains("Line on the sheet: click where it starts")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label_contains("Drag a view to move it")
+            .is_none()
+    );
     let canvas = h.state().drawing.view.canvas_rect;
     let shown = toast(&h).expect("the message");
     assert!(canvas.contains_rect(shown), "{shown:?} in {canvas:?}");
@@ -649,14 +664,47 @@ fn the_hint_says_a_line_is_drawn_on_the_sheet() {
     h.step();
     assert_ne!(toast(&h), Some(shown));
     assert!(toast(&h).is_some());
+    assert_eq!(toast_text(&h).as_deref(), Some("Something else"));
     h.state_mut().status = None;
     h.run();
     assert_eq!(toast(&h), Some(shown));
+    // It steps aside while the pointer works where it is, and is back when the pointer
+    // has left.
+    h.hover_at(shown.center());
+    h.run();
+    assert_eq!(toast(&h), None, "the paper under it shows");
+    assert_eq!(toast_text(&h), None);
+    h.hover_at(shown.center_top() - egui::vec2(0.0, 6.0));
+    h.run();
+    assert_eq!(toast(&h), None, "not flickering at its edge");
+    h.hover_at(canvas.center());
+    h.run();
+    assert_eq!(toast(&h), Some(shown));
+    // Once a line is begun a double-click is the line's, and the message says no more
+    // than that the line is the sheet's.
+    click_paper(&mut h, V(40.0, 60.0));
+    h.hover_at(canvas.center());
+    h.run();
+    assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET_BEGUN));
+    assert!(!ON_THE_SHEET_BEGUN.contains("double-click"));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET));
     // The tool put down: nothing more to say.
     h.key_press(Key::Escape);
     h.run();
     assert_eq!(h.state().paper_draw_notice(), None);
     assert_eq!(toast(&h), None);
+    // Nor with the Note, Dimension or Measure tool, which work through the views.
+    for (key, tool) in [(Key::N, ToolKind::Note), (Key::D, ToolKind::Dimension)] {
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().tool.kind(), tool);
+        assert_eq!(h.state().paper_draw_notice(), None);
+        assert_eq!((toast(&h), toast_text(&h)), (None, None), "{tool:?}");
+    }
+    h.key_press(Key::S);
+    h.run();
 
     // Inside an entered view the tool is the model's, and so is what is said.
     enter(&mut h);
@@ -721,11 +769,185 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
     assert!(annotations(&h, p.sheet).is_empty());
     assert_eq!(depth(&h), before);
     assert_eq!(h.state().drawing.editor.doc.revision(), rev);
+    // A tool that was not taken is not what Enter repeats, back in the model.
+    assert_ne!(
+        h.state().last_command,
+        Some(Command::Tool(ToolKind::Wall)),
+        "never used"
+    );
     // The tools that work on a sheet are taken as they were.
     h.key_press(Key::N);
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Note);
     assert!(h.state().drawing.view.sheet_preview);
+    // With one of them in hand a double-click is the tool's: the way to the model is
+    // after an Esc, and the message says so.
+    h.state_mut().status = None;
+    h.key_press(Key::O);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Note, "still the Note tool");
+    let said = status(&h);
+    assert!(
+        said.starts_with("Offset works in the model")
+            && said.contains("Esc, then double-click a view to enter it"),
+        "{said}"
+    );
+    h.key_press(Key::S);
+    h.run();
+
+    // Measure works on a sheet: from the palette or by its key it is taken there.
+    h.state_mut()
+        .run_command(&ctx, Command::Tool(ToolKind::Measure));
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Measure);
+    assert!(
+        h.state().drawing.view.sheet_preview,
+        "Measure: on the sheet"
+    );
+    h.key_press(Key::S);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::D);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Measure, "by its key");
+    assert!(h.state().drawing.view.sheet_preview);
+    h.key_press(Key::S);
+    h.run();
+
+    // A tool a panel starts for the model is not started from a sheet either: a block to
+    // place, a block's base point.
+    let block = drift_core::BlockId(1);
+    h.state_mut().status = None;
+    h.state_mut().start_placing_type(block, 0);
+    h.run();
+    assert!(
+        h.state().drawing.view.sheet_preview,
+        "Place block: on the sheet"
+    );
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert_eq!(h.state().drawing.editor.place_block, None);
+    let said = status(&h);
+    assert!(
+        said.starts_with("Place block works in the model")
+            && said.contains("double-click a view to enter it"),
+        "{said}"
+    );
+    h.state_mut().status = None;
+    h.state_mut().start_make_block("Table");
+    h.run();
+    assert!(
+        h.state().drawing.view.sheet_preview,
+        "Make block: on the sheet"
+    );
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert!(status(&h).contains("works in the model"), "{}", status(&h));
+}
+
+#[test]
+fn a_double_click_on_a_view_with_a_paper_tool_enters_it_to_draw_in_the_model() {
+    // What the message at the foot of the sheet says to do, done.
+    for (key, model) in [
+        (Key::L, ToolKind::Line),
+        (Key::R, ToolKind::Rectangle),
+        (Key::C, ToolKind::Circle),
+        (Key::A, ToolKind::Arc),
+    ] {
+        let Some((mut h, p)) = on_sheet() else { return };
+        let (before, curves) = (depth(&h), model_curves(&h));
+        h.key_press(key);
+        h.run();
+        assert!(h.state().paper_tool().is_some());
+        let at = on_paper(&h, V(200.0, 175.0));
+        super::sheet_annotations::double_click(&mut h, at);
+        h.run();
+        assert!(h.state().in_view(), "{model:?}: the view is entered");
+        assert_eq!(h.state().paper_tool(), None, "the paper tool is put down");
+        assert_eq!(h.state().tool.kind(), model, "with the model's tool");
+        assert!(lines(&h, p.sheet).is_empty(), "nothing drawn on the paper");
+        assert_eq!(model_curves(&h), curves, "nor in the model yet");
+        assert_eq!(depth(&h), before, "no step");
+    }
+
+    let Some((mut h, p)) = on_sheet() else { return };
+    // Off every view a double-click is the tool's: the sheet stays and the tool is kept.
+    h.key_press(Key::L);
+    h.run();
+    let off = on_paper(&h, V(40.0, 60.0));
+    super::sheet_annotations::double_click(&mut h, off);
+    assert!(!h.state().in_view());
+    assert!(h.state().drawing.view.sheet_preview);
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Line));
+    h.key_press(Key::Escape);
+    h.run();
+    // A line begun and ended on a view by two quick clicks is a line: the view is not
+    // entered.
+    click_paper(&mut h, V(40.0, 60.0));
+    let on = on_paper(&h, V(200.0, 175.0));
+    super::sheet_annotations::double_click(&mut h, on);
+    assert!(!h.state().in_view(), "a line's last two clicks");
+    assert_eq!(lines(&h, p.sheet).len(), 1);
+    // As is a rectangle whose second corner is clicked twice there.
+    h.key_press(Key::R);
+    h.run();
+    click_paper(&mut h, V(40.0, 40.0));
+    let on = on_paper(&h, V(220.0, 150.0));
+    super::sheet_annotations::double_click(&mut h, on);
+    assert!(!h.state().in_view(), "a rectangle's second corner");
+    assert_eq!(lines(&h, p.sheet).len(), 2);
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Rectangle));
+}
+
+#[test]
+fn a_tool_key_during_a_view_drag_waits_for_the_drag() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let before = depth(&h);
+    let frame = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.sheet(p.sheet).expect("the sheet").viewports[0].clone()
+    };
+    let was = frame(&h);
+    let (from, to) = (on_paper(&h, V(200.0, 150.0)), on_paper(&h, V(230.0, 160.0)));
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=3 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    assert!(h.state().drawing.view.view_drag.is_some(), "a view in hand");
+    // R, N and L with the button still down: no tool is taken, and the drag goes on.
+    for key in [Key::R, Key::N, Key::L] {
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().paper_tool(), None, "{key:?}");
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{key:?}");
+        assert!(h.state().drawing.view.view_drag.is_some(), "{key:?}");
+    }
+    for k in 4..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    button(&h, to, false);
+    h.run();
+    assert!(h.state().drawing.view.view_drag.is_none());
+    assert_ne!(frame(&h), was, "the view moved");
+    assert_eq!(depth(&h), before + 1, "in one step of its own");
+    let history = &h.state().drawing.editor.history;
+    assert_eq!(history.undo_label(), Some("Move view on sheet"));
+    assert!(lines(&h, p.sheet).is_empty(), "nothing drawn");
+    // The key after the drag takes the tool, and its shape is a step of its own.
+    h.key_press(Key::R);
+    h.run();
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Rectangle));
+    click_paper(&mut h, V(40.0, 40.0));
+    click_paper(&mut h, V(80.0, 70.0));
+    assert_eq!(lines(&h, p.sheet).len(), 1);
+    assert_eq!(depth(&h), before + 2);
+    h.state_mut().undo();
+    h.run();
+    assert!(lines(&h, p.sheet).is_empty());
+    assert_ne!(frame(&h), was, "the view stays moved");
 }
 
 #[test]

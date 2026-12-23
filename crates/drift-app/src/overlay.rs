@@ -966,6 +966,12 @@ pub fn toast_rect_id() -> egui::Id {
     egui::Id::new("toast_rect")
 }
 
+/// What the sheet's toast said this frame, for the tests.
+#[cfg(test)]
+pub fn toast_text_id() -> egui::Id {
+    egui::Id::new("toast_text")
+}
+
 /// What a toast is about, which its dot shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -1037,19 +1043,8 @@ pub fn toast(
 ) -> Rect {
     let n = crate::theme::neutrals(dark);
     let radius = crate::theme::radius::MENU;
-    let wrap = (rect.width() * 0.7).clamp(120.0, 560.0);
-    let galley = painter.layout(
-        text.to_owned(),
-        FontId::proportional(crate::theme::size::BODY),
-        n.text.gamma_multiply(fade),
-        wrap,
-    );
-    let size = vec2(galley.size().x + 42.0, (galley.size().y + 16.0).max(32.0));
-    let at = egui::pos2(
-        rect.center().x - size.x / 2.0,
-        rect.bottom() - TOAST_FOOT - size.y,
-    );
-    let mut r = Rect::from_min_size(at, size);
+    let (galley, mut r) = toast_layout(painter, rect, text, n.text.gamma_multiply(fade));
+    let (at, size) = (r.min, r.size());
     if let Some(avoid) = avoid
         && r.expand(TOAST_GAP - 0.5).intersects(avoid)
     {
@@ -1097,6 +1092,34 @@ pub fn toast(
         n.text.gamma_multiply(fade),
     );
     r
+}
+
+/// A toast's text laid out, and its usual place at the foot of `rect`.
+fn toast_layout(
+    painter: &egui::Painter,
+    rect: Rect,
+    text: &str,
+    color: Color32,
+) -> (std::sync::Arc<egui::Galley>, Rect) {
+    let wrap = (rect.width() * 0.7).clamp(120.0, 560.0);
+    let galley = painter.layout(
+        text.to_owned(),
+        FontId::proportional(crate::theme::size::BODY),
+        color,
+        wrap,
+    );
+    let size = vec2(galley.size().x + 42.0, (galley.size().y + 16.0).max(32.0));
+    let at = egui::pos2(
+        rect.center().x - size.x / 2.0,
+        rect.bottom() - TOAST_FOOT - size.y,
+    );
+    (galley, Rect::from_min_size(at, size))
+}
+
+/// Where a toast saying `text` would be painted at the foot of `rect`, with nothing to
+/// keep clear of.
+pub fn toast_place(painter: &egui::Painter, rect: Rect, text: &str) -> Rect {
+    toast_layout(painter, rect, text, Color32::PLACEHOLDER).1
 }
 
 /// A small curved arrow: what dragging here does is turn.

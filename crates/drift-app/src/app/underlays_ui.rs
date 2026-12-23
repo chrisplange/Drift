@@ -332,6 +332,7 @@ impl DriftApp {
                          them",
                     )
                     .clicked()
+                    && !self.model_tool_refused_on_sheet(ToolKind::Calibrate)
                 {
                     self.drawing.editor.selected_underlay = Some(id);
                     self.set_tool(ToolKind::Calibrate);
@@ -340,6 +341,7 @@ impl DriftApp {
                     .button("Move…")
                     .on_hover_text("Click a point on the underlay, then where it goes")
                     .clicked()
+                    && !self.model_tool_refused_on_sheet(ToolKind::MoveUnderlay)
                 {
                     self.drawing.editor.selected_underlay = Some(id);
                     self.set_tool(ToolKind::MoveUnderlay);

@@ -2846,6 +2846,10 @@ impl DriftApp {
         // its own: a right-click that stops it opens no menu, and two quick clicks on one
         // of its extension lines are two points, not a double-click on the dimension.
         let chain_aiming = self.drawing.view.sheet_chain_aim.is_some();
+        // A double-click on a view with a paper tool that had nothing begun puts the tool
+        // down and enters the view as any double-click does, with the model's tool for the
+        // same shape: what the message at the foot of the sheet says to do.
+        let carried = self.paper_double_click(ui, &response, rect, &sheet, &views);
         // As are those of a line being drawn on the paper: its right-click finishes it, and
         // two quick clicks end it where they are.
         let drawing = self.drawing.view.paper_draw.is_some();
@@ -2958,6 +2962,9 @@ impl DriftApp {
         self.sheet_field_editor(ui, &response, rect, id);
         if let Some(index) = enter {
             self.enter_view(id, index);
+            if let Some(kind) = carried.filter(|_| self.in_view()) {
+                self.set_tool(kind);
+            }
         }
     }
 

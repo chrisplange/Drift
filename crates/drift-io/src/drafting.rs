@@ -5,7 +5,7 @@ use drift_core::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2, DimNote, Document,
     DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
     LeaderEnd, LeaderShape, LineWeight, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge,
-    Rgb, Shown, Standard, StyleOverride, TextAlign, Tolerance,
+    Rgb, Shown, SlopeFormat, SpotKind, Standard, StyleOverride, TextAlign, Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -358,23 +358,50 @@ pub(crate) struct LeaderRecord {
     attach: Option<String>,
 }
 
+fn anchor_record(a: &Anchor) -> AnchorRecord {
+    match *a {
+        Anchor::Free(p) => AnchorRecord {
+            at: Some(p.to_array()),
+            ..Default::default()
+        },
+        Anchor::Point(e) => AnchorRecord {
+            point: Some(e.to_string()),
+            ..Default::default()
+        },
+        Anchor::Curve { curve, t } => AnchorRecord {
+            curve: Some(curve.to_string()),
+            t: Some(t),
+            ..Default::default()
+        },
+    }
+}
+
+/// The anchor in field `field` of the record `id`.
+fn parse_anchor(id: &str, field: &'static str, r: &AnchorRecord) -> Result<Anchor, LoadError> {
+    let missing = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    Ok(match (r.at, &r.point, &r.curve) {
+        (Some(p), None, None) => {
+            let p = DVec2::from_array(p);
+            if !p.is_finite() {
+                return Err(LoadError::NonFinite(id.to_owned()));
+            }
+            Anchor::Free(p)
+        }
+        (None, Some(p), None) => Anchor::Point(parse_id(p)?),
+        (None, None, Some(c)) => Anchor::Curve {
+            curve: parse_id(c)?,
+            t: r.t.ok_or_else(|| missing("t"))?,
+        },
+        _ => return Err(missing(field)),
+    })
+}
+
 pub(crate) fn leader_record(l: &Leader) -> LeaderRecord {
     LeaderRecord {
-        to: match l.to {
-            Anchor::Free(p) => AnchorRecord {
-                at: Some(p.to_array()),
-                ..Default::default()
-            },
-            Anchor::Point(e) => AnchorRecord {
-                point: Some(e.to_string()),
-                ..Default::default()
-            },
-            Anchor::Curve { curve, t } => AnchorRecord {
-                curve: Some(curve.to_string()),
-                t: Some(t),
-                ..Default::default()
-            },
-        },
+        to: anchor_record(&l.to),
         end: (l.end != LeaderEnd::Arrow).then(|| l.end.key().to_owned()),
         bend: match l.shape {
             LeaderShape::Bent(b) => Some(b.to_array()),
@@ -402,15 +429,7 @@ pub(crate) fn parse_leader(id: &str, l: &LeaderRecord) -> Result<Leader, LoadErr
             .then_some(p)
             .ok_or_else(|| LoadError::NonFinite(id.to_owned()))
     };
-    let to = match (l.to.at, &l.to.point, &l.to.curve) {
-        (Some(p), None, None) => Anchor::Free(finite(p)?),
-        (None, Some(p), None) => Anchor::Point(parse_id(p)?),
-        (None, None, Some(c)) => Anchor::Curve {
-            curve: parse_id(c)?,
-            t: l.to.t.ok_or_else(|| missing("t"))?,
-        },
-        _ => return Err(missing("to")),
-    };
+    let to = parse_anchor(id, "to", &l.to)?;
     let end = match &l.end {
         Some(e) => LeaderEnd::parse(e).ok_or_else(|| missing("end"))?,
         None => LeaderEnd::Arrow,
@@ -540,6 +559,34 @@ pub(crate) enum AnnotationRecord {
         #[serde(default, skip_serializing_if = "no_shift")]
         shift: [f64; 2],
     },
+    /// A level, coordinates or a slope (v53).
+    Spot {
+        id: String,
+        /// Where it is, as a leader's `to`.
+        at: AnchorRecord,
+        /// `level`, `coordinates` or `slope`.
+        reads: String,
+        /// The point a level or coordinates are measured from; absent is the origin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// How a slope is written: `percent` or `degrees`; absent is a ratio.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show: Option<String>,
+        /// Where its text stands from there (paper mm).
+        #[serde(default, skip_serializing_if = "no_offset")]
+        label: [f64; 2],
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prefix: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        suffix: String,
+        /// Written in place of the value.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+    },
+}
+
+fn no_offset(v: &[f64; 2]) -> bool {
+    *v == [0.0; 2]
 }
 
 fn no_shift(shift: &[f64; 2]) -> bool {
@@ -645,6 +692,34 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             name: name.clone(),
             heads: *heads,
             shift: *shift,
+        },
+        Annotation::Spot {
+            at,
+            what,
+            label,
+            prefix,
+            suffix,
+            text,
+        } => AnnotationRecord::Spot {
+            id,
+            at: anchor_record(at),
+            reads: match what {
+                SpotKind::Level { .. } => "level",
+                SpotKind::Coordinates { .. } => "coordinates",
+                SpotKind::Slope { .. } => "slope",
+            }
+            .into(),
+            from: what.from().map(|p| p.to_string()),
+            show: match what {
+                SpotKind::Slope { show } if *show != SlopeFormat::Ratio => {
+                    Some(show.key().to_owned())
+                }
+                _ => None,
+            },
+            label: label.to_array(),
+            prefix: prefix.clone(),
+            suffix: suffix.clone(),
+            text: text.clone(),
         },
     }
 }
@@ -853,6 +928,52 @@ pub(crate) fn parse_annotation(
                     name,
                     heads,
                     shift,
+                },
+            )
+        }
+        AnnotationRecord::Spot {
+            id,
+            at,
+            reads,
+            from,
+            show,
+            label,
+            prefix,
+            suffix,
+            text,
+        } => {
+            let invalid = |field| LoadError::InvalidField {
+                id: id.clone(),
+                field,
+            };
+            let from = from.map(|p| parse_id(&p)).transpose()?;
+            let what = match reads.as_str() {
+                "level" => SpotKind::Level { datum: from },
+                "coordinates" => SpotKind::Coordinates { base: from },
+                "slope" => SpotKind::Slope {
+                    show: match show {
+                        Some(s) => SlopeFormat::parse(&s).ok_or_else(|| invalid("show"))?,
+                        None => SlopeFormat::Ratio,
+                    },
+                },
+                _ => return Err(invalid("reads")),
+            };
+            let at = parse_anchor(&id, "at", &at)?;
+            if matches!(at, Anchor::Curve { t, .. } if !t.is_finite()) {
+                return Err(LoadError::NonFinite(id));
+            }
+            if !label.iter().all(|v| v.abs() <= drift_core::SPOT_REACH) {
+                return Err(invalid("label"));
+            }
+            (
+                id,
+                Annotation::Spot {
+                    at,
+                    what,
+                    label: DVec2::from_array(label),
+                    prefix,
+                    suffix,
+                    text,
                 },
             )
         }

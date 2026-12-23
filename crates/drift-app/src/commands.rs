@@ -995,7 +995,7 @@ pub(crate) const RAIL: &[RailGroup] = {
             slots: &[
                 Slot {
                     head: tool(T::Dimension),
-                    more: &[tool(T::Ordinate)],
+                    more: &[tool(T::Ordinate), tool(T::Spot)],
                 },
                 Slot {
                     head: tool(T::Note),
@@ -2590,6 +2590,8 @@ fn table() -> Vec<Spec> {
         tool("annotate.ordinate", C::Annotate, ToolKind::Ordinate)
             .aliases(&["DIMORDINATE", "DOR"])
             .when(When::Debug),
+        tool("annotate.spot", C::Annotate, ToolKind::Spot)
+            .words("elevation height datum coordinates slope gradient fall pitch"),
         tool("annotate.note", C::Annotate, ToolKind::Note)
             .keys(const { &[plain(Key::N)] })
             .aliases(&["LEADER", "LE", "MLEADER", "MLD"]),

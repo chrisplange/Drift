@@ -116,7 +116,7 @@ impl Editor {
             return true;
         };
         self.doc.annotation(id).is_some_and(|a| {
-            let on = a.entities();
+            let on = a.shown_with();
             !on.is_empty() && on.iter().all(|e| scope.contains(e))
         })
     }

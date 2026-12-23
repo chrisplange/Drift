@@ -1,7 +1,7 @@
 //! Parts of a mark that are dragged on their own on the canvas: a grid line's bubbles, set
-//! to one side on an elbow.
+//! to one side on an elbow, and the label of a level, coordinates or a slope.
 
-use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX};
+use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX, SPOT_REACH, SpotKind};
 use drift_edit::labels::line_ends;
 use eframe::egui::{self, PointerButton};
 
@@ -15,6 +15,8 @@ use crate::*;
 pub(crate) enum MarkGrip {
     /// The bubble at an end of a grid line (0 its first end, 1 its second).
     Bubble(usize),
+    /// The label of a level, coordinates or a slope.
+    Label,
 }
 
 /// A mark being changed by one of its grips.
@@ -29,6 +31,15 @@ pub(crate) struct MarkDrag {
 
 /// Nearer the line than this (paper mm), a bubble goes back on it.
 const ON_LINE_MM: f64 = 1.5;
+
+/// The part of a mark under `p` that a drag there moves on its own.
+fn grip_at(a: &Annotation, l: &NoteLayout, p: egui::Pos2) -> Option<MarkGrip> {
+    match a {
+        Annotation::Grid { .. } => bubble_at(a, l, p).map(MarkGrip::Bubble),
+        Annotation::Spot { .. } => Some(MarkGrip::Label),
+        _ => None,
+    }
+}
 
 /// The bubble of a grid line under `p`: which end's.
 fn bubble_at(a: &Annotation, l: &NoteLayout, p: egui::Pos2) -> Option<usize> {
@@ -49,15 +60,16 @@ impl MarkDrag {
     /// The mark with the grip brought to `at` (on screen).
     fn to(&self, doc: &Document, space: &AnnoSpace, map: &ScreenMap, at: egui::Pos2) -> Annotation {
         let mut a = self.was.clone();
+        // Points on screen to a paper mm.
+        let mm = PT_PER_MM * space.zoom.map_or(1.0, |z| z.k);
+        let by = at - self.from;
         match (self.grip, &mut a) {
             (MarkGrip::Bubble(end), Annotation::Grid { line, shift, .. }) => {
                 if let Some((p, q)) = line_ends(doc, *line) {
                     let along = (map.to_screen(q) - map.to_screen(p)).normalized();
                     // (Left of the line, the screen's y going down.)
                     let left = egui::vec2(along.y, -along.x);
-                    let mm = PT_PER_MM * space.zoom.map_or(1.0, |z| z.k);
-                    let by = f64::from((at - self.from).dot(left) / mm);
-                    let to = shift[end] + by;
+                    let to = shift[end] + f64::from(by.dot(left) / mm);
                     if to.is_finite() {
                         shift[end] = if to.abs() < ON_LINE_MM {
                             0.0
@@ -67,7 +79,18 @@ impl MarkDrag {
                     }
                 }
             }
-            (MarkGrip::Bubble(_), _) => {}
+            (MarkGrip::Label, Annotation::Spot { label, what, .. }) => {
+                let far = DVec2::splat(SPOT_REACH);
+                let to = *label + DVec2::new(f64::from(by.x / mm), f64::from(-by.y / mm));
+                if to.is_finite() {
+                    *label = to.clamp(-far, far);
+                }
+                // (A level stands at its own height.)
+                if matches!(what, SpotKind::Level { .. }) {
+                    label.y = 0.0;
+                }
+            }
+            (MarkGrip::Bubble(_) | MarkGrip::Label, _) => {}
         }
         a
     }
@@ -94,16 +117,16 @@ impl DriftApp {
         {
             return false;
         }
-        let Some(end) = layouts
+        let Some(grip) = layouts
             .iter()
             .find(|l| l.id == id)
-            .and_then(|l| bubble_at(&was, l, at))
+            .and_then(|l| grip_at(&was, l, at))
         else {
             return false;
         };
         self.drawing.mark_drag = Some(MarkDrag {
             id,
-            grip: MarkGrip::Bubble(end),
+            grip,
             from: at,
             was,
         });
@@ -128,7 +151,10 @@ impl DriftApp {
                 let _ = ed.doc.set_annotation(drag.id, moved);
             }
             if done {
-                app.drawing.editor.commit("Move grid bubble");
+                app.drawing.editor.commit(match drag.grip {
+                    MarkGrip::Bubble(_) => "Move grid bubble",
+                    MarkGrip::Label => "Move label",
+                });
             }
         });
         if done || ok.is_none() {

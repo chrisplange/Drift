@@ -17,6 +17,7 @@ button down, for the others. The place shows the one used last.
 | **Trim** | Extend, Split |
 | **Fillet** | Chamfer |
 | **Linear array** | Circular array |
+| **Dimension** | Level or spot |
 | **Section mark** | Elevation mark, Grid line, Center mark |
 
 Esc cancels the step in progress; pressed again, it returns to **Select**. While a block or
@@ -91,6 +92,7 @@ With two or more closed shapes picked, **Modify → Combine** and the quick bar 
 | **Section mark** | — | Two clicks for the cutting line, with a lettered flag at each end. X / Y keep it to an axis. |
 | **Elevation mark** | — | Click where it goes, then towards what it looks at. X / Y keep it to an axis; Alt allows any angle. |
 | **Grid line** | — | Two clicks for a center line with its name in a bubble (A, B, … or 1, 2, …). X / Y keep it to an axis. |
+| **Level or spot** | — | Click a point or a line, then where the text goes: its height above a datum. Space switches to its coordinates, or to a line's slope. |
 | **View** | — | Drag a rectangle, or click two corners: a view of the model with that crop, at the last view's scale, to place on sheets. It's picked, with its grips, to name and reframe. See [Sheets and output](../tutorials/10-sheets-and-output.md#3-draw-a-view-on-the-canvas). |
 
 ## Tools started from panels

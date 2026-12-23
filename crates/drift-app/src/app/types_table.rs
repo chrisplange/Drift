@@ -308,6 +308,14 @@ impl DriftApp {
                                 ui.add_space(MOVE + ui.spacing().item_spacing.x);
                                 heading(ui, name, NAME);
                                 for (v, column) in &table.columns {
+                                    // (A yes/no value has no least, most or step.)
+                                    if table.yes_no.contains(v) {
+                                        ui.allocate_exact_size(
+                                            egui::vec2(VALUE, theme::ROW_HEIGHT),
+                                            egui::Sense::hover(),
+                                        );
+                                        continue;
+                                    }
                                     let now = self.limit_text(t.block, *v, limit);
                                     let (typed, _) = cell(
                                         ui,
@@ -776,6 +784,41 @@ impl DriftApp {
             act = Some(Act::Rename(row.id, name));
         }
         for ((v, column), now) in table.columns.iter().zip(&row.cells) {
+            // A yes/no value is a box to tick (#820).
+            if let (true, Some(was)) = (
+                table.yes_no.contains(v),
+                drift_core::units::yes_no_word(now),
+            ) {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(VALUE, theme::ROW_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(VALUE);
+                        let mut on = was;
+                        let tick = ui
+                            .add(crate::theme::Checkbox::new(&mut on, ""))
+                            .on_hover_text(format!(
+                                "Whether {column} is ticked for {}: every copy of the type \
+                                 follows",
+                                row.name
+                            ));
+                        let label = format!("{column} of type {}", row.name);
+                        tick.widget_info(move || {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                true,
+                                was,
+                                &label,
+                            )
+                        });
+                        if tick.changed() {
+                            let text = if on { "yes" } else { "no" };
+                            act = Some(Act::Value(row.id, *v, text.to_owned()));
+                        }
+                    },
+                );
+                continue;
+            }
             let (typed, has) = cell(
                 ui,
                 &mut t.typing,

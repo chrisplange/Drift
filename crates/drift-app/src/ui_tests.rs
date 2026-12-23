@@ -130,6 +130,8 @@ mod updates;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;
 mod weld;
+/// A block's yes/no values: shown by one, and ticked on a copy (#820).
+mod yes_no_values;
 
 /// The app at 1280 × 800, or `None` (the test skips) without a graphics adapter; with
 /// `DRIFT_REQUIRE_GPU=1` that fails instead ([`crate::test_gpu`]).
@@ -4195,6 +4197,7 @@ fn a_profile_block_open_for_editing_is_written_live_without_saving() {
     let block = ed.doc.add_block(drift_core::Block {
         name: "Bead".into(),
         items: vec![drift_core::BlockItem {
+            hidden: false,
             under: false,
             shape: drift_core::Shape::Line {
                 a: DVec2::ZERO,
@@ -4252,6 +4255,7 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     let line = |a: (f64, f64), b: (f64, f64)| drift_core::BlockItem {
+        hidden: false,
         under: false,
         shape: drift_core::Shape::Line {
             a: DVec2::new(a.0, a.1),
@@ -5685,7 +5689,7 @@ fn start_panel_recent_files_and_the_quit_prompt() {
     save_png("drift_ui_quit_prompt.png", &mut h);
     h.get_by_label("Don't save").click();
     h.run();
-    assert!(h.state().quit_confirmed && h.state().discard_session);
+    assert!(h.state().quit_confirmed && h.state().drawing.discard_at.is_some());
     let mut storage = MemoryStorage::default();
     eframe::App::save(h.state_mut(), &mut storage);
     assert_eq!(storage.get_string(crate::KEY_DOCUMENT).as_deref(), Some(""));

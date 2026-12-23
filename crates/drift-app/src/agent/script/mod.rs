@@ -50,7 +50,8 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   parallel a b | perpendicular a b | equal a b [c…] | collinear a b | tangent a b | concentric a b | coincident p q
   horizontal l (or p q) | vertical l | symmetric p q about axis | midpoint p of l | on p curve | fix p [at 0,0]
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim x ref
-  label bed \"BEDROOM 1\"   |   text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
+  label bed \"BEDROOM 1\" [centred]    (a room's goes where it covers nothing, near the middle, once all else is drawn: don't work out a place for it with `text`)
+  text \"N\" at 0,12 m [align centre] [angle 90]    (sized for the drawing's scale; `height 250` only for a size of its own)
   hatch bed.walls ANSI31 [scale 2] [angle 45]   |   fill bed #f0f0f0 [opacity 0.5]    (`.walls`: what the walls are filled with; they come solid)
   trim slab inside bay   |   trim bay outside slab    (removes what lies inside/outside the closed shape, cut by it alone; union: trim A inside B, trim B inside A; notch A minus B: trim A inside B, trim B outside A; overlap: outside, outside)
   use e12 as north_wall    (existing geometry; raw ids like e12 also work wherever a name does)
@@ -60,7 +61,7 @@ Swings into the room named and hinges by the nearer corner unless told; left and
 appliances, toilets, tubs, lights …; the `library` tool lists them. `against` a room's side or a wall's face turns it to face the room, so never work out the angle yourself)
   place dw \"Dishwasher\" right of sink [gap 20 mm]   |   place t \"Dining table 6 seats\" in kitchen [angle 90]    (beside a piece, as seen facing the wall, backs in line; or in the middle of a room. A block of yours can go there too)
   type c1 \"King\"   |   type c1 none   |   type c1 save \"Wide\"    (a parametric block's copy becomes of another of its block's types, or of none; `save` makes its values a new type of the block, which it is then of)
-  values c1 W = 900 mm, D = 450   |   values c1 reset    (change the values a parametric block's copy is drawn with, or go back to the block's; also chair.copy or an id like i5; a value the block can't be drawn with fails the script)
+  values c1 W = 900 mm, D = 450   |   values c1 reset    (change the values a parametric block's copy is drawn with, or go back to the block's; also chair.copy or an id like i5; a yes/no value, which shows or hides part of the block, is `Knob = yes` or `Knob = no`; a value the block can't be drawn with fails the script)
   insert chair from \"chair.drift\" [block \"Dining chair\"]    (a .drift, .dwg or .dxf file as a block to place: its only block, the whole drawing, or the block named; its parametric blocks keep their variables, types and limits)
   save chair to \"chair.drift\" [type \"Wide\"]    (a block, by name or id b1, to a file of its own: .drift keeps all of it, .dwg and .dxf its shape; written once every line has succeeded)
   explode c1 [to group]    (c1 becomes curves c1[1] … that later lines can use; also explode chair.copy or an id like i5)
@@ -262,6 +263,13 @@ fn run_at(
         }
         if outcome.is_ok() {
             r.check_layout();
+            if let Err((line, m)) = r.place_labels() {
+                let st = statements.iter().find(|st| st.line == line);
+                outcome = Err(st.map_or_else(
+                    || errors::ScriptError::new(line, "", m.clone()),
+                    |st| r.error(st, m.clone()),
+                ));
+            }
         }
         *size = Some(r.size());
         outcome.map(|()| {

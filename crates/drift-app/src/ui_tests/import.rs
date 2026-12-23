@@ -162,8 +162,10 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A dropped drawing opened as a new drawing gets a tab of its own: the drawing open now
+/// stays, unsaved changes and all, with nothing to ask.
 #[test]
-fn opening_a_dropped_drawing_as_new_guards_unsaved_changes() {
+fn opening_a_dropped_drawing_as_new_leaves_unsaved_changes_alone() {
     let Some(mut h) = harness() else { return };
     // Something unsaved in the drawing open now.
     h.state_mut()
@@ -172,21 +174,7 @@ fn opening_a_dropped_drawing_as_new_guards_unsaved_changes() {
     assert!(h.state().is_dirty());
     let path = temp_file("guard", "plan.dxf", line_dxf(100.0).as_bytes());
 
-    // Open as new drawing asks first; Cancel keeps the drawing.
-    drop_file(&mut h, &path);
-    h.get_by_label("Open as new drawing").click();
-    h.run_steps(3);
-    h.get_by_label("Open").click();
-    h.run_steps(2);
-    assert!(h.state().pending.is_some(), "asks to save first");
-    h.get_by_label("Cancel").click();
-    h.run_steps(2);
-    assert!(h.state().pending.is_none());
-    assert!(h.state().import_new.is_none(), "the import is given up");
-    let got = lines(h.state());
-    assert!(got.len() == 1 && (got[0] - 30.0).abs() < 1e-6, "{got:?}");
-
-    // Don't save: the dropped drawing opens as a new drawing of its own, unsaved.
+    // The dropped drawing opens as a new drawing of its own, unsaved.
     drop_file(&mut h, &path);
     h.get_by_label("Open as new drawing").click();
     h.run_steps(3);
@@ -199,19 +187,32 @@ fn opening_a_dropped_drawing_as_new_guards_unsaved_changes() {
     assert_eq!(pending.mode, ImportAs::NewDrawing);
     h.get_by_label("Drawn at");
     h.get_by_label("Open").click();
-    h.run_steps(2);
-    assert!(h.state().pending.is_some(), "asks to save first");
-    h.get_by_label("Don't save").click();
     h.run_steps(4);
     let app = h.state();
+    assert!(
+        app.pending.is_none(),
+        "nothing is lost, so nothing is asked"
+    );
     assert!(app.pending_import.is_none());
+    // The drawing that was open is still there, in the first tab.
+    assert_eq!(app.drawing_count(), 2);
+    let old = app.tab(0).unwrap();
+    assert!(old.is_dirty());
+    assert_eq!(
+        old.editor
+            .doc
+            .iter()
+            .filter(|(_, e)| !e.kind.is_point())
+            .count(),
+        1
+    );
     let got = lines(app);
     assert!(got.len() == 1 && (got[0] - 100.0).abs() < 1e-6, "{got:?}");
     assert_eq!(app.drawing.file.name, "plan.drift");
     assert!(app.drawing.file.path.is_none(), "saving asks where");
     assert!(app.is_dirty());
 
-    // With nothing unsaved it opens straight away.
+    // With nothing unsaved it opens the same way.
     let path2 = temp_file("guard", "second.dxf", line_dxf(70.0).as_bytes());
     h.state_mut().drawing.file.clean_revision = Some(h.state().drawing.editor.doc.revision());
     drop_file(&mut h, &path2);

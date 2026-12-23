@@ -726,6 +726,7 @@ mod tests {
         let block = p.ed.doc.add_block(Block {
             name: "Bar".into(),
             items: vec![BlockItem {
+                hidden: false,
                 under: false,
                 shape: drift_core::Shape::Line {
                     a: V(0.0, 0.0),
@@ -862,10 +863,10 @@ mod tests {
         else {
             panic!("a dimension: {made:?}");
         };
-        // Through the viewport it was clicked in, which got its id for it.
+        // Through the viewport it was clicked in, by the id it has had since it was placed.
         let sheet = p.ed.doc.sheet(p.sheet).unwrap();
         assert_eq!(sheet.viewports[0].id, Some(*port));
-        assert_eq!(sheet.viewports[1].id, None);
+        assert_ne!(sheet.viewports[1].id, Some(*port));
         assert!(matches!(
             measure,
             Constraint::HorizontalDistance { .. } | Constraint::Distance { .. }
@@ -1041,7 +1042,7 @@ mod tests {
         };
         let sheet = p.ed.doc.sheet(p.sheet).unwrap();
         assert_eq!(sheet.viewports[1].id, Some(*port));
-        assert_eq!(sheet.viewports[0].id, None);
+        assert_ne!(sheet.viewports[0].id, Some(*port));
         // Outside every view there is nothing to dimension: nothing is made, and it says so.
         let mut tool = DimensionTool::default();
         p.click(&mut tool, None, V(180.0, 125.0));

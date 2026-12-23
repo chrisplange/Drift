@@ -291,6 +291,9 @@ impl DriftApp {
             Command::New => self.request(Pending::New),
             Command::Open => self.request(Pending::Open),
             Command::OpenExample => self.request(Pending::Example),
+            Command::CloseDrawing => self.request(Pending::Close(self.drawing.id)),
+            Command::NextDrawing => self.step_drawing(true),
+            Command::PreviousDrawing => self.step_drawing(false),
             Command::ShowStart => self.show_start = true,
             Command::Save => self.save(),
             Command::SaveAs => self.save_as(),
@@ -370,6 +373,7 @@ impl DriftApp {
                 self.drawing.editor.make_group();
             }
             Command::Arrange(how) => self.arrange(how, now),
+            Command::ArrangeViews(front) => self.arrange_views(front, now),
             Command::Rename => self.start_rename(),
             Command::Ungroup => {
                 self.drawing.editor.ungroup();

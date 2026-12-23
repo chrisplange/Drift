@@ -285,7 +285,10 @@ fn two_sheet_notes_align_with_a_view_edge() {
     // which lines it up with another view), and the button does it.
     let rows: Vec<_> = h.query_all_by_label("Left").collect();
     assert_eq!(rows.len(), 2);
-    rows[1].click();
+    // (Below the fold of the Inspector, under the view's own rows.)
+    rows[1].scroll_to_me();
+    h.run();
+    h.query_all_by_label("Left").nth(1).unwrap().click();
     h.run();
     h.run();
     // The view stays; each note's text starts at its left edge (as near as the screen

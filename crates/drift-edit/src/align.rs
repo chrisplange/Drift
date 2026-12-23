@@ -133,7 +133,7 @@ fn drawn(
         None => ids.iter().filter_map(|id| ed.doc.shape(*id)).collect(),
     };
     for (id, _) in instances {
-        shapes.extend(ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
+        shapes.extend(ed.doc.instance_shown(*id).into_iter().map(|i| i.shape));
     }
     shapes.retain(|s| !matches!(s, Shape::Point(_)));
     shapes
@@ -199,7 +199,7 @@ impl Editor {
                     && self.instance_snappable(copy)
                     && self.instance_bounds(id).intersects(&here)
                 {
-                    for item in self.doc.instance_items(id) {
+                    for item in self.doc.instance_shown(id) {
                         offer(&item.shape, 1, Source::Copy(id));
                     }
                 }
@@ -230,7 +230,7 @@ impl Editor {
             },
             Source::Copy(id) => self
                 .doc
-                .instance_items(id)
+                .instance_shown(id)
                 .iter()
                 .any(|i| matches!(i.shape, Shape::Line { a, b } if landed(a, edge.a) && landed(b, edge.b)))
                 .then_some(*edge),

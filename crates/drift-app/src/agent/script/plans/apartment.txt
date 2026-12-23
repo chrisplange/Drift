@@ -14,8 +14,8 @@ window w1 6' in living.south centred
 window w2 4' in bed.south centred
 window w3 4' in bed.east centred
 window w4 2' in bath.north centred
-text "LIVING" at 8',11' align centre
-text "BEDROOM" at 23' 6",8' align centre
+label living "LIVING"
+label bed "BEDROOM"
 label hall "HALL"
 label bath "BATH"
 

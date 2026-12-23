@@ -268,3 +268,13 @@ impl std::fmt::Display for DocumentError {
 }
 
 impl std::error::Error for DocumentError {}
+
+#[cfg(test)]
+mod size_tests {
+    /// The canvas goes through every entity each frame: one that grows slows it (what a
+    /// block shows a curve by, #820, is kept beside the entities for that).
+    #[test]
+    fn an_entity_stays_small() {
+        assert!(std::mem::size_of::<super::Entity>() <= 56);
+    }
+}

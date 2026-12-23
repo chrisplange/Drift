@@ -256,7 +256,8 @@ impl DriftApp {
     pub(crate) fn install_update_and_quit(&mut self) {
         // (Another window may have opened while the unsaved-changes prompt was up.)
         if self.other_windows_block_update() {
-            self.discard_session = false;
+            // (Nothing closes after all: what was answered "Don't save" is asked again.)
+            self.stop_closing();
             return;
         }
         if let Phase::Ready(plan) = &self.updates.phase {

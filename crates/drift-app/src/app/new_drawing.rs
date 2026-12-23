@@ -285,12 +285,14 @@ impl crate::DriftApp {
     pub(crate) fn step_history(&mut self, undo: bool) {
         let before = self.drawing.editor.doc.logo().to_owned();
         let sheets = self.sheets_followed();
+        let views = self.views_followed();
         if undo {
             self.drawing.editor.undo();
         } else {
             self.drawing.editor.redo();
         }
         self.follow_stepped_sheets(sheets);
+        self.follow_stepped_views(views);
         let after = self.drawing.editor.doc.logo();
         if after != before {
             let after = after.to_owned();
@@ -302,7 +304,7 @@ impl crate::DriftApp {
     /// (not opened or restored), no file, nothing to save, nothing in it.
     pub(crate) fn untouched_new_drawing(&self) -> bool {
         let doc = &self.drawing.editor.doc;
-        self.drawing_from_new
+        self.drawing.from_new
             && self.drawing.file.path.is_none()
             && !self.is_dirty()
             && doc.is_empty()
@@ -315,7 +317,7 @@ impl crate::DriftApp {
     /// nothing in it, was (an opened file keeps its own name, also in the browser, where it
     /// has no path). That one starts as new drawings do now.
     pub(crate) fn kept_blank_restored(&mut self) {
-        self.drawing_from_new = self.drawing.file.name == crate::UNTITLED;
+        self.drawing.from_new = self.drawing.file.name == crate::UNTITLED;
         self.refresh_untouched_drawing();
     }
 

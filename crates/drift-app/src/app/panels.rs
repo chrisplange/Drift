@@ -713,8 +713,10 @@ impl DriftApp {
             .iter()
             .filter(|s| s.category == category)
         {
-            let parts =
-                breaks.contains(&spec.command) && !KEEP_WITH_PREVIOUS.contains(&spec.command);
+            // (A sheet's views are arranged apart from the model's fills and shapes.)
+            let parts = breaks.contains(&spec.command)
+                && !KEEP_WITH_PREVIOUS.contains(&spec.command)
+                || spec.command == Command::ArrangeViews(true);
             if MENU_ELSEWHERE.contains(&spec.command) {
                 pending |= parts;
                 continue;
@@ -1003,6 +1005,7 @@ impl DriftApp {
                     None,
                     Some(C::Save),
                     Some(C::SaveAs),
+                    Some(C::CloseDrawing),
                     None,
                     Some(C::DrawingSettings),
                     Some(C::SheetSetup),
@@ -1673,6 +1676,7 @@ impl DriftApp {
                 theme::section(ui, &title);
                 self.shapes_fill_section(ui, &shapes);
             }
+            self.shown_when_section(ui);
             theme::section(ui, "Arrange");
             self.arrange_icons(ui);
         }

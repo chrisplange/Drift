@@ -177,7 +177,8 @@ impl DriftApp {
             .view
             .view_drag
             .as_ref()
-            .is_some_and(|d| d.moves_frames_only());
+            .is_some_and(|d| d.moves_frames_only())
+            || self.drawing.view.title_drag.is_some();
         if moving
             && let Some(c) = &self.drawing.trace_cache
             && c.sheet == id

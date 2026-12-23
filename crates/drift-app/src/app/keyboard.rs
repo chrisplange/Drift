@@ -344,7 +344,8 @@ impl DriftApp {
         // A view being dragged, or a box being dragged round views, holds the pointer (and
         // a drag holds a step open): no tool is taken until it is let go of.
         let view = &self.drawing.view;
-        let dragging = view.view_drag.is_some() || view.view_box.is_some();
+        let dragging =
+            view.view_drag.is_some() || view.view_box.is_some() || view.title_drag.is_some();
         // S, N, D and Measure: the tools that work on paper, by the keys they have in the
         // model.
         for (id, tool) in [
@@ -418,10 +419,14 @@ impl DriftApp {
         }
         // Delete deletes a picked annotation of the sheet's, or takes the picked views
         // off the sheet (they stay in the model). With several views picked in the Views
-        // list, it deletes those: what reads as picked is what goes.
-        if ctx.input(|i| {
-            i.modifiers.is_none() && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
-        }) && let Some(id) = self.current_sheet()
+        // list, it deletes those: what reads as picked is what goes. (Not from under a drag,
+        // whose step is open.)
+        if !dragging
+            && ctx.input(|i| {
+                i.modifiers.is_none()
+                    && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+            })
+            && let Some(id) = self.current_sheet()
             && !self.delete_picked_on_sheet()
             && self.drawing.view.sheet_pick != crate::app::sheet_editor::SheetPick::Annotation
         {
@@ -449,7 +454,10 @@ impl DriftApp {
                 nudge *= 10.0;
             }
         });
-        if nudge != DVec2::ZERO && self.drawing.view.view_drag.is_none() {
+        if nudge != DVec2::ZERO
+            && self.drawing.view.view_drag.is_none()
+            && self.drawing.view.title_drag.is_none()
+        {
             self.nudge_on_sheet(ctx, nudge);
         }
     }

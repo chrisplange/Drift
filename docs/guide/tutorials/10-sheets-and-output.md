@@ -299,8 +299,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
 - **The title**, once it is ticked, can be dragged on the sheet: the view stays, and the title
-  goes on following it. **Title text** replaces the view's name on this sheet, **Rule** sets the
-  line's length, and **Under it** adds a **Scale bar** and the sheets the view is **Referenced on**.
+  goes on following it. **Title text** replaces the view's name on this sheet, **Rule** gives the
+  line a length of its own, and **Under it** adds a **Scale bar** and the sheets the view is **Referenced on**.
 - **X** and **Y:** where the middle of its frame is, measured from the lower left corner of
   the sheet's drawing area (in mm, or in inches in an imperial drawing). Type the same
   numbers for a view on another sheet and it sits in the same place there. A typed place

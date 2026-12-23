@@ -197,17 +197,16 @@ fn occupied(sheet: &Sheet, placed: &[PlacedView], model: Bounds) -> Vec<Bounds> 
     placed
         .iter()
         .enumerate()
-        .map(|(i, v)| {
+        .flat_map(|(i, v)| {
             let b = if drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds()) {
                 drawing_extent(v, model)
             } else {
                 v.frame.bounds()
             };
-            // (With its title, wherever that is.)
-            match drift_draft::sheet::view_title_bounds(sheet, placed, i) {
-                Some(title) => b.union(title),
-                None => b,
-            }
+            // (Its title apart: it may be moved, or be in the corner of a view that fills the
+            // sheet, and the paper between is free.)
+            let title = drift_draft::sheet::view_title_bounds(sheet, placed, i);
+            std::iter::once(b).chain(title)
         })
         .collect()
 }
@@ -328,6 +327,7 @@ impl DriftApp {
         self.drawing.view.detail_draft = None;
         // (A line's grip held mid-drag goes back: its step isn't left open on another sheet.)
         self.cancel_paper_points();
+        self.cancel_title_drag();
         self.cancel_note_drag();
         self.drawing.view.paper_draw = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.

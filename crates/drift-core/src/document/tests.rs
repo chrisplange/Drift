@@ -1709,6 +1709,20 @@ fn a_views_references_are_the_sheets_that_show_its_marks() {
         doc.placed_views(s)[0].referenced_on.clone()
     };
     assert_eq!(on(&doc), ["A-101", "Spare"]);
+    // A detail moved off its view's crop is outlined nowhere, and two sheets of one number
+    // are named once.
+    let was = doc.view(detail).unwrap().clone();
+    let mut away = was.clone();
+    away.center = DVec2::new(5000.0, 0.0);
+    doc.set_view(detail, away);
+    assert!(doc.view_referenced_on(detail).is_empty());
+    doc.set_view(detail, was);
+    let spare = doc.sheet(ids[3]).unwrap().clone();
+    let mut twin = spare.clone();
+    twin.fields.number = "A-101".into();
+    doc.set_sheet(ids[3], twin);
+    assert_eq!(doc.view_referenced_on(section), ["A-101"]);
+    doc.set_sheet(ids[3], spare);
     // Renumbered, it follows; with the mark off sheets, or notes off in the view, it goes.
     let mut s = doc.sheet(ids[0]).unwrap().clone();
     s.fields.number = "A-111".into();

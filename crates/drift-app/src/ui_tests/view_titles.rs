@@ -74,7 +74,7 @@ fn a_title_in_hand_is_given_up_by_esc_and_undo() {
     let Some((mut h, p)) = titled(Caption::default()) else {
         return;
     };
-    let steps = depth(&h);
+    let (steps, frame) = (depth(&h), view(&h, &p).frame.at);
     let hold = |h: &mut Harness<'_, DriftApp>| {
         let from = on_title(h, &p);
         h.hover_at(from);
@@ -95,6 +95,23 @@ fn a_title_in_hand_is_given_up_by_esc_and_undo() {
     h.run();
     assert_eq!(view(&h, &p).caption.offset, V(0.0, 0.0));
     assert_eq!(depth(&h), steps);
+    // Keys that change the sheet wait, and another sheet shown gives it up.
+    let at = hold(&mut h);
+    for key in [Key::ArrowRight, Key::Delete] {
+        h.key_press(key);
+        h.run();
+    }
+    assert_eq!(depth(&h), steps);
+    assert_eq!(view(&h, &p).frame.at, frame);
+    h.state_mut().show_sheet(None);
+    h.run();
+    button(&h, at, false);
+    h.run();
+    assert_eq!(view(&h, &p).caption.offset, V(0.0, 0.0));
+    assert_eq!(depth(&h), steps);
+    h.state_mut().show_sheet(Some(p.sheet));
+    h.run();
+    h.run();
     let at = hold(&mut h);
     h.state_mut().undo();
     h.run();
@@ -135,8 +152,28 @@ fn a_title_with_its_own_text_is_typed_and_the_view_keeps_its_name() {
     let now = view(&h, &p);
     assert_eq!(
         (now.caption.text.as_str(), now.name),
-        ("Ground floor", name)
+        ("Ground floor", name.clone())
     );
+    // Emptied and typed again, or emptied and given up, the view still keeps its name.
+    click(&mut h, at);
+    h.key_press(Key::Backspace);
+    h.run();
+    h.run();
+    assert_eq!(view(&h, &p).caption.text, "");
+    h.event(Event::Text("Level 1".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let now = view(&h, &p);
+    assert_eq!((now.caption.text.as_str(), &now.name), ("Level 1", &name));
+    click(&mut h, at);
+    h.key_press(Key::Backspace);
+    h.run();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    let now = view(&h, &p);
+    assert_eq!((now.caption.text.as_str(), &now.name), ("Level 1", &name));
     // Another view shown there says its own name.
     let other = {
         let ed = &mut h.state_mut().drawing.editor;

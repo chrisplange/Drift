@@ -184,6 +184,10 @@ const BAR_DEPTH: f64 = 6.5;
 const REFERENCES_DEPTH: f64 = 3.4;
 /// The longest a title's scale bar is, unless its rule is given a length.
 const BAR_LENGTH: f64 = 40.0;
+/// Room for what is written past the end of a title's scale bar: its last number and unit.
+const BAR_OVERHANG: f64 = 5.0;
+/// The narrowest a title's list of sheets is before it goes on to another line.
+const REFERENCES_WIDTH: f64 = 60.0;
 /// The radius of the ring round a view's number.
 const NUMBER_RING: f64 = 3.2;
 
@@ -198,6 +202,27 @@ struct TitleLayout {
     /// How long its rule is.
     rule: f64,
     depth: f64,
+    /// The sheets that refer to it, a line at a time.
+    references: Vec<String>,
+    /// The widest of what is under the rule.
+    under: f64,
+}
+
+/// `sheets` as a title lists them, in lines no wider than `room` (a sheet's number is never
+/// cut in two).
+fn reference_lines(sheets: &[String], room: f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for (k, sheet) in sheets.iter().enumerate() {
+        let comma = if k + 1 < sheets.len() { "," } else { "" };
+        match lines.last_mut() {
+            None => lines.push(format!("Referenced on {sheet}{comma}")),
+            Some(line) if label_width(&format!("{line} {sheet}{comma}")) <= room => {
+                *line = format!("{line} {sheet}{comma}");
+            }
+            Some(_) => lines.push(format!("{sheet}{comma}")),
+        }
+    }
+    lines
 }
 
 impl TitleLayout {
@@ -210,10 +235,19 @@ impl TitleLayout {
         if set.bar {
             depth += BAR_DEPTH;
         }
-        if !view.referenced_on.is_empty() {
-            depth += REFERENCES_DEPTH;
-        }
         let frame = view.frame.bounds();
+        let wide = set.rule.unwrap_or(0.0).max(frame.max.x - frame.min.x);
+        let references = reference_lines(&view.referenced_on, wide.max(REFERENCES_WIDTH));
+        depth += REFERENCES_DEPTH * references.len() as f64;
+        let bar = if set.bar {
+            set.rule.unwrap_or(BAR_LENGTH) + BAR_OVERHANG
+        } else {
+            0.0
+        };
+        let under = references
+            .iter()
+            .map(|l| label_width(l))
+            .fold(bar, f64::max);
         // Inside the drawing area's corner for a view that fills it.
         let (x, top) = if fills_drawing_area(sheet, frame) {
             (frame.min.x + 6.0, frame.min.y + 6.0 + depth)
@@ -237,6 +271,8 @@ impl TitleLayout {
             text,
             height,
             depth,
+            references,
+            under,
         })
     }
 
@@ -244,7 +280,7 @@ impl TitleLayout {
         let text = styled_width(&self.text, self.height, TextStyle::BOLD);
         Bounds {
             min: DVec2::new(self.x, self.top - self.depth),
-            max: DVec2::new(self.left + self.rule.max(text), self.top),
+            max: DVec2::new(self.left + self.rule.max(text).max(self.under), self.top),
         }
     }
 }
@@ -368,9 +404,9 @@ fn views_and_spots(
                 d.push(FRAME_LAYER, pen, prim);
             }
         }
-        if !view.referenced_on.is_empty() {
-            let on = format!("Referenced on {}", view.referenced_on.join(", "));
-            label(d, DVec2::new(left, foot - REFERENCES_DEPTH), &on, MUTED);
+        for line in &title.references {
+            foot -= REFERENCES_DEPTH;
+            label(d, DVec2::new(left, foot), line, MUTED);
         }
         spots.push(FieldSpot {
             field: SheetField::ViewName(i),
@@ -1639,6 +1675,11 @@ pub(crate) fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (S
 }
 
 /// A small tracked label in capitals.
+/// How wide [`label`] writes `text`.
+fn label_width(text: &str) -> f64 {
+    styled_width(&text.to_uppercase(), LABEL, TextStyle::BOLD.tracked(TRACK))
+}
+
 fn label(d: &mut Drawing, at: DVec2, text: &str, color: Rgb) {
     d.styled_text(
         FRAME_LAYER,
@@ -2799,6 +2840,28 @@ mod tests {
             b.min.cmpge(area.min).all() && b.max.cmple(area.max).all(),
             "{b:?}"
         );
+        // A long list of sheets goes on to more lines, every one in its box.
+        views[0].frame.size = DVec2::new(80.0, 60.0);
+        views[0].referenced_on = (1..=20).map(|n| format!("A-{n:03}")).collect();
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        let d = views_drawn(&sheet, &views);
+        let lines: Vec<(DVec2, String)> = d
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Text { at, text, .. } if text.contains("A-0") => Some((*at, text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.len() > 1, "{lines:?}");
+        for (at, text) in &lines {
+            assert!(
+                at.y > b.min.y && at.x + label_width(text) <= b.max.x + 1e-9,
+                "{text}"
+            );
+        }
+        let all: Vec<String> = lines.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(all.join(" ").matches("A-0").count(), 20);
         // One without a title has no box.
         views[0].title = false;
         assert_eq!(view_title_bounds(&sheet, &views, 0), None);

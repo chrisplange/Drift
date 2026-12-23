@@ -616,16 +616,10 @@ impl Document {
                 let d = v.detail.as_ref()?;
                 let showing = self.sheets_showing(view);
                 let first = self.sheet(*showing.first()?)?;
-                let near = v.center.clamp(crop.min, crop.max);
-                let half = v.size * 0.5;
-                let off = near - v.center;
-                let apart = match d.shape {
-                    crate::DetailShape::Circle => off.length() >= half.x,
-                    crate::DetailShape::Rectangle => off.abs().cmpge(half).any(),
-                };
-                if apart {
+                if !outline_meets(v, d.shape, crop) {
                     return None;
                 }
+                let half = v.size * 0.5;
                 let here = sheet.viewports.iter().any(|p| p.view == view);
                 let number = first.fields.number.trim();
                 let text = match (here, number) {
@@ -720,7 +714,10 @@ impl Document {
     /// view `id`: a section or elevation mark that points at it, or the view it is a detail of.
     pub fn view_referenced_on(&self, id: ViewId) -> Vec<String> {
         let marks = self.marks_of_view(id);
-        let parent = self.views.get(&id).and_then(|v| v.detail.as_ref()?.parent);
+        let detail = self
+            .views
+            .get(&id)
+            .and_then(|v| Some((v, v.detail.as_ref()?)));
         let shows = |p: &crate::Viewport| {
             if p.view == id {
                 return false;
@@ -744,16 +741,26 @@ impl Document {
                             .any(|w| crop.clip_segment(w[0], w[1]).is_some()),
                     })
             };
-            parent == Some(p.view) || marks.iter().any(seen)
+            let called_out = detail
+                .is_some_and(|(v, d)| d.parent == Some(p.view) && outline_meets(v, d.shape, crop));
+            called_out || marks.iter().any(seen)
         };
-        self.sheets
+        let mut on: Vec<String> = Vec::new();
+        for s in self
+            .sheets
             .values()
             .filter(|s| s.viewports.iter().any(shows))
-            .map(|s| match s.fields.number.trim() {
-                "" => s.name.clone(),
-                number => number.to_owned(),
-            })
-            .collect()
+        {
+            let number = match s.fields.number.trim() {
+                "" => s.name.trim(),
+                number => number,
+            };
+            // (Two sheets may have one number: it is said once.)
+            if !number.is_empty() && !on.iter().any(|n| n == number) {
+                on.push(number.to_owned());
+            }
+        }
+        on
     }
 
     /// Whether view `view` prints dimension `id` where it is placed on a sheet, by the rules
@@ -872,5 +879,15 @@ impl Document {
         }
         self.set_view(view_id, view);
         self.set_sheet(id, sheet);
+    }
+}
+
+/// Whether detail view `v`'s outline is anywhere on `crop`, the crop of the view it is of.
+fn outline_meets(v: &View, shape: crate::DetailShape, crop: crate::Bounds) -> bool {
+    let half = v.size * 0.5;
+    let off = v.center.clamp(crop.min, crop.max) - v.center;
+    match shape {
+        crate::DetailShape::Circle => off.length() < half.x,
+        crate::DetailShape::Rectangle => off.abs().cmplt(half).all(),
     }
 }

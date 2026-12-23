@@ -41,29 +41,28 @@ pub(crate) fn caption_rows(ui: &mut egui::Ui, view: &mut PlacedView) -> bool {
     });
     theme::row(ui, "Rule", |ui| {
         let mut own = set.rule.is_some();
-        if theme::checkbox(ui, &mut own, "")
+        if theme::checkbox(ui, &mut own, "Length")
             .on_hover_text("Off: as long as the title")
             .changed()
         {
             set.rule = own.then_some(RULE_START);
         }
-        match &mut set.rule {
-            Some(length) => {
-                let field = egui::DragValue::new(length)
-                    .speed(0.5)
-                    .range(5.0..=MOST_RULE)
-                    .suffix(" mm");
-                typing |= theme::drag(ui, field).changed();
-            }
-            None => {
-                ui.label(egui::RichText::new("Fits the title").weak());
-            }
+        if let Some(length) = &mut set.rule {
+            let field = egui::DragValue::new(length)
+                .speed(0.5)
+                .range(5.0..=MOST_RULE)
+                // (A shorter one in a file isn't changed by looking at it.)
+                .clamp_existing_to_range(false)
+                .suffix(" mm");
+            typing |= theme::drag(ui, field).changed();
         }
     });
     theme::row(ui, "Under it", |ui| {
-        theme::checkbox(ui, &mut set.bar, "Scale bar");
-        theme::checkbox(ui, &mut set.references, "Referenced on")
-            .on_hover_text("The sheets with a mark that points at the view");
+        ui.vertical(|ui| {
+            theme::checkbox(ui, &mut set.bar, "Scale bar");
+            theme::checkbox(ui, &mut set.references, "Referenced on")
+                .on_hover_text("The sheets with a mark that points at the view");
+        });
     });
     if set.offset != DVec2::ZERO
         && ui
@@ -93,6 +92,8 @@ impl DriftApp {
         let map = self.paper_map(rect);
         if self.drawing.view.title_drag.is_none()
             && response.drag_started_by(PointerButton::Primary)
+            // (With Alt it is the view's drawing that slides, and with Shift a box adds.)
+            && !ui.input(|i| i.modifiers.alt || i.modifiers.shift)
             && let Some(from) = ui.input(|i| i.pointer.press_origin())
             && Self::sheet_annotation_at(layouts, from).is_none()
             // (A handle of the picked view's frame comes first.)
@@ -114,6 +115,12 @@ impl DriftApp {
         let Some(drag) = self.drawing.view.title_drag.clone() else {
             return false;
         };
+        // (The view may have gone from there meanwhile: what it was isn't put on another.)
+        let its = |v: &PlacedView| v.id == drag.was.id && v.port == drag.was.port;
+        if drag.sheet != id || !views.get(drag.index).is_some_and(its) {
+            self.cancel_title_drag();
+            return true;
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             let mut moved = drag.was.clone();
             let mut to = drag.was.caption.offset + map.to_world(pos) - drag.from;

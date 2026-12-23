@@ -16,6 +16,8 @@ enum Kept {
     SheetName,
     /// A revision of the drawing's list, on every sheet that has it.
     Issue(IssueId),
+    /// A view's title that has a text of its own on this sheet, in place of the view's name.
+    Caption,
 }
 
 /// A sheet's field being typed.
@@ -155,6 +157,19 @@ impl DriftApp {
                 let issue = row.and_then(|(_, r)| r.issue);
                 issue.map_or(Kept::Sheet, Kept::Issue)
             }
+            SheetField::ViewName(i) => {
+                // (Counted among the views that are placed: one that is missing isn't.)
+                let doc = &self.drawing.editor.doc;
+                let port = sheet
+                    .viewports
+                    .iter()
+                    .filter(|p| doc.view(p.view).is_some())
+                    .nth(i);
+                match port {
+                    Some(p) if !blank(&p.caption.text) => Kept::Caption,
+                    _ => Kept::Sheet,
+                }
+            }
             _ => Kept::Sheet,
         }
     }
@@ -186,7 +201,7 @@ impl DriftApp {
         };
         match field {
             SheetField::Title => match kept {
-                Kept::Sheet | Kept::Issue(_) => f.title.clone(),
+                Kept::Sheet | Kept::Issue(_) | Kept::Caption => f.title.clone(),
                 Kept::Project => p.name.clone(),
                 Kept::SheetName => sheet.name.clone(),
             },
@@ -214,12 +229,9 @@ impl DriftApp {
                     [&r.rev, &r.description, &r.date, &r.by][i.min(3)].clone()
                 })
             }
-            SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| {
-                if v.caption.text.trim().is_empty() {
-                    v.name.clone()
-                } else {
-                    v.caption.text.clone()
-                }
+            SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| match kept {
+                Kept::Caption => v.caption.text.clone(),
+                _ => v.name.clone(),
             }),
             SheetField::ViewScale(i) => scale(views.get(i)),
             SheetField::ViewNumber(i) => {
@@ -269,7 +281,7 @@ impl DriftApp {
         let f = &mut sheet.fields;
         match edit.field {
             SheetField::Title => match edit.kept {
-                Kept::Sheet | Kept::Issue(_) => f.title = text,
+                Kept::Sheet | Kept::Issue(_) | Kept::Caption => f.title = text,
                 Kept::Project => project.name = text,
                 Kept::SheetName => sheet.name = text,
             },
@@ -322,13 +334,12 @@ impl DriftApp {
                 }
             }
             SheetField::ViewName(i) => {
-                // (A title with a text of its own keeps the view's name as it is; emptied, it
-                // shows the name again.)
+                // (A title that had a text of its own when the typing began keeps the view's
+                // name as it is, though it is emptied on the way.)
                 if let Some(v) = views.get_mut(i) {
-                    if v.caption.text.trim().is_empty() {
-                        v.name = text;
-                    } else {
-                        v.caption.text = text;
+                    match edit.kept {
+                        Kept::Caption => v.caption.text = text,
+                        _ => v.name = text,
                     }
                 }
             }
@@ -479,6 +490,7 @@ impl DriftApp {
         self.drawing.view.field_hover = None;
         let mods = ui.input(|i| i.modifiers);
         if self.drawing.view.view_drag.is_some()
+            || self.drawing.view.title_drag.is_some()
             || self.drawing.view.view_box.is_some()
             || response.dragged()
             || response.secondary_clicked()

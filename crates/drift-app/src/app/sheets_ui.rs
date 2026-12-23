@@ -895,7 +895,7 @@ impl DriftApp {
     }
 
     /// A new sheet titled after the file.
-    fn fresh_sheet(&self, name: &str) -> Sheet {
+    pub(crate) fn fresh_sheet(&self, name: &str) -> Sheet {
         let mut sheet = Sheet::new(name);
         let last = self
             .drawing

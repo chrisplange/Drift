@@ -24,8 +24,9 @@ pub(crate) struct PendingModel {
     pub sheet: bool,
     /// The views as last drawn, and what with.
     drawn: Option<(Options, Result<ViewSet, String>)>,
-    /// The page they make, and what it was made with.
-    page: Option<(Options, bool, Page)>,
+    /// The page they make, and what it was made with (no page if they have too many lines to
+    /// make it each time, or it couldn't be made).
+    page: Option<(Options, bool, Option<Page>)>,
     /// How tall the dialog was drawn last.
     tall: f32,
 }
@@ -50,7 +51,7 @@ impl PendingModel {
 
     #[cfg(test)]
     pub(crate) fn page_shown(&self) -> Option<&Drawing> {
-        self.page.as_ref().map(|(.., page)| &page.drawing)
+        self.page.as_ref()?.2.as_ref().map(|page| &page.drawing)
     }
 
     /// The model's name, without its extension.
@@ -61,46 +62,54 @@ impl PendingModel {
 
 /// The units a model may be in: what the dialog calls them, and their millimetres.
 const UNITS: [(&str, &str, f64); 5] = [
-    ("mm", "millimetres", 1.0),
-    ("cm", "centimetres", 10.0),
-    ("m", "metres", METRE),
-    ("in", "inches", 25.4),
+    ("mm", "millimeters", 1.0),
+    ("cm", "centimeters", 10.0),
+    ("m", "meters", METRE),
+    ("in", "inches", INCH),
     ("ft", "feet", 304.8),
 ];
 const METRE: f64 = 1000.0;
+const INCH: f64 = 25.4;
 
 /// Over this many curves, the mesh is more likely a sculpt than a part.
 const MANY_CURVES: usize = 20_000;
 /// Over this many, the preview shows the lines without making the page.
 const TOO_MANY_TO_PREVIEW: usize = 5_000;
 
-/// The unit a model is more likely in than the one chosen, by its longest side as that has it:
-/// a part under 3 mm is likely in metres (as Blender writes them), and one over 100 m in
-/// millimetres. `None` when the size is a likely one.
-fn likelier_unit(longest_mm: f64, unit_mm: f64) -> Option<(&'static str, f64)> {
+/// The units a model is more likely in than the one chosen, the likeliest first, by its longest
+/// side as that has it: a part under 3 mm is likely in meters (as Blender writes them) or
+/// inches, and one over 100 m in millimeters. In an `imperial` drawing inches are likelier, and
+/// asked after for parts of up to a foot of them. Empty when the size is a likely one.
+fn likelier_units(longest_mm: f64, unit_mm: f64, imperial: bool) -> Vec<(&'static str, f64)> {
     let in_file = longest_mm / unit_mm;
-    let to = if unit_mm < METRE && longest_mm > 0.0 && longest_mm < 3.0 {
-        METRE
+    let small = if imperial { 12.0 } else { 3.0 };
+    let to: &[f64] = if unit_mm < INCH && longest_mm > 0.0 && longest_mm < small {
+        if imperial {
+            &[INCH, METRE]
+        } else {
+            &[METRE, INCH]
+        }
     } else if unit_mm > 1.0 && longest_mm > 100.0 * METRE {
-        1.0
+        &[1.0]
     } else {
-        return None;
+        &[]
     };
-    // (Only one that gives a likelier size.)
-    let (_, name, mm) = UNITS.into_iter().find(|(.., mm)| *mm == to)?;
-    (3.0..=100.0 * METRE)
-        .contains(&(in_file * to))
-        .then_some((name, mm))
+    // (Only those that give a likelier size.)
+    to.iter()
+        .filter(|mm| (3.0..=100.0 * METRE).contains(&(in_file * **mm)))
+        .filter_map(|to| UNITS.into_iter().find(|(.., mm)| mm == to))
+        .map(|(_, name, mm)| (name, mm))
+        .collect()
 }
 
-/// Millimetres to three figures, for a size that may be tiny or vast (`0.12 mm`, `4.5 km`).
-fn rough_length(mm: f64) -> String {
-    let (v, unit) = if mm >= 1e6 {
-        (mm / 1e6, "km")
-    } else if mm >= 1e4 {
-        (mm / 1e3, "m")
-    } else {
-        (mm, "mm")
+/// A length to three figures, for a size that may be tiny or vast (`0.12 mm`, `120 m`, `4.7 in`).
+fn rough_length(mm: f64, imperial: bool) -> String {
+    let (v, unit) = match mm {
+        _ if imperial && mm >= 24.0 * INCH => (mm / 304.8, "ft"),
+        _ if imperial => (mm / INCH, "in"),
+        _ if mm >= 1e6 => (mm / 1e6, "km"),
+        _ if mm >= 1e4 => (mm / 1e3, "m"),
+        _ => (mm, "mm"),
     };
     let places = (2 - v.max(1e-9).log10().floor() as i32).clamp(0, 9) as usize;
     let text = format!("{v:.places$}");
@@ -112,10 +121,27 @@ fn rough_length(mm: f64) -> String {
     format!("{text} {unit}")
 }
 
+/// Whether there is nothing at all in a drawing, so its views can go at the origin and set its
+/// scale.
+fn is_bare(doc: &Document) -> bool {
+    doc.is_empty()
+        && doc.instances().next().is_none()
+        && doc.texts().next().is_none()
+        && doc.annotations().next().is_none()
+        && doc.underlays().next().is_none()
+        && doc.views().next().is_none()
+        && doc.sheets().all(|(_, s)| s.annotations.is_empty())
+}
+
 /// Draw `set` in `doc`, moved by `at`, with a view of each on sheet `on` (or none), inside the
-/// caller's transaction. The views made, and their scale.
-fn place(doc: &mut Document, set: &ViewSet, on: Option<SheetId>, at: DVec2) -> model::Placement {
-    let empty = doc.iter().next().is_none();
+/// caller's transaction. In a `bare` drawing they set its scale. The views made, and theirs.
+fn place(
+    doc: &mut Document,
+    set: &ViewSet,
+    on: Option<SheetId>,
+    at: DVec2,
+    bare: bool,
+) -> model::Placement {
     let all = set.bounds();
     let mut style = doc.draft_style();
     let area = on
@@ -128,7 +154,7 @@ fn place(doc: &mut Document, set: &ViewSet, on: Option<SheetId>, at: DVec2) -> m
         Some(area) => drift_core::sheets::fit_scale(all.size() + margin, area.size(), imperial),
         None => style.scale,
     };
-    if empty {
+    if bare {
         // Notes and dimensions on the canvas at the size they will have on the sheet.
         style.scale = scale;
         doc.set_draft_style(style);
@@ -165,6 +191,11 @@ impl DriftApp {
         as_: Option<ImportAs>,
         now: f64,
     ) {
+        if as_ == Some(ImportAs::Underlay) {
+            let why = "a 3D model can't be an underlay: use File › Import to draw views of it";
+            self.set_status(format!("Could not import {name}: {why}"), true, now);
+            return;
+        }
         match reading(|| Mesh::read(name, bytes)) {
             Ok(mesh) => {
                 let mut options = Options::new(name);
@@ -194,20 +225,18 @@ impl DriftApp {
         {
             return;
         }
-        pending.page = None;
         let stem = pending.stem().to_owned();
-        let set = match pending.views() {
-            Ok(set) if !set.views.is_empty() && set.curve_count() <= TOO_MANY_TO_PREVIEW => {
-                set.clone()
-            }
-            _ => return,
-        };
-        let page = reading(|| Ok(self.draw_model_page(pending, &set, stem, painter)));
+        let set = pending
+            .views()
+            .as_ref()
+            .ok()
+            .filter(|set| !set.views.is_empty() && set.curve_count() <= TOO_MANY_TO_PREVIEW);
+        let page = set.cloned().and_then(|set| {
+            reading(|| Ok(self.draw_model_page(pending, &set, stem, painter))).ok()
+        });
         // (The page was set in the scratch drawing's font.)
         drift_draft::font::set_drawing_font(self.drawing.editor.drawing_font());
-        if let Ok(page) = page {
-            pending.page = Some((pending.options.clone(), pending.sheet, page));
-        }
+        pending.page = Some((pending.options.clone(), pending.sheet, page));
     }
 
     fn draw_model_page(
@@ -232,10 +261,22 @@ impl DriftApp {
             doc.set_fonts(own.fonts().clone());
             number = own.sheets().count() + 1;
             sheet.name = format!("Sheet {number}");
-            if !own.is_empty() {
-                doc.set_draft_style(own.draft_style());
+            doc.set_draft_style(own.draft_style());
+            // Its layers for models are used again, as they are now.
+            for (_, layer) in own
+                .layers()
+                .filter(|(_, l)| model::LAYERS.contains(&&*l.name))
+            {
+                doc.add_layer(layer.clone());
             }
         }
+        // The first sheet names the project, as in `push_sheet`.
+        if !sheet.fields.title.is_empty() {
+            let mut project = doc.project().clone();
+            project.name = std::mem::take(&mut sheet.fields.title);
+            doc.set_project(project);
+        }
+        let bare = pending.new_drawing || is_bare(&self.drawing.editor.doc);
         if !pending.sheet {
             sheet = Sheet {
                 title_block: TitleBlock::None,
@@ -244,7 +285,7 @@ impl DriftApp {
         }
         doc.begin();
         let id = doc.add_sheet(sheet);
-        let added = place(&mut doc, set, Some(id), DVec2::ZERO);
+        let added = place(&mut doc, set, Some(id), DVec2::ZERO, bare);
         doc.commit("Views");
         let mut ed = Editor::new(doc);
         let mut sheet = ed.doc.sheet(id).cloned().unwrap_or_else(|| Sheet::new(""));
@@ -286,6 +327,16 @@ impl DriftApp {
         } else {
             self.drawing.editor.doc.units()
         };
+        // The layers it will use that don't show.
+        let off: Vec<String> = if pending.new_drawing {
+            Vec::new()
+        } else {
+            let layers = self.drawing.editor.doc.layers().map(|(_, l)| l);
+            layers
+                .filter(|l| model::LAYERS.contains(&&*l.name) && !(l.visible && l.printable))
+                .map(|l| l.name.clone())
+                .collect()
+        };
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
@@ -298,7 +349,10 @@ impl DriftApp {
                 // and the buttons scrolls.
                 let mut ready = false;
                 let most = (window.y - 140.0).max(80.0);
-                egui::ScrollArea::vertical()
+                // (A bar that stays: a small window may cut the options off between two rows,
+                // where nothing else shows there are more.)
+                ui.spacing_mut().scroll.floating = false;
+                let output = egui::ScrollArea::vertical()
                     .max_height(most)
                     // (Or it takes only the room the dialog had last frame, and the dialog grows
                     // to its height bit by bit.)
@@ -307,15 +361,26 @@ impl DriftApp {
                         ready = preview(ui, &mut pending, (window.y - 480.0).clamp(140.0, 380.0));
                         ui.add_space(8.0);
                         about(ui, &mut pending, units);
+                        for name in &off {
+                            let amber = theme::amber(ui.visuals().dark_mode);
+                            ui.colored_label(
+                                amber,
+                                format!("The layer {name} is off or not printed"),
+                            );
+                        }
                         ui.add_space(6.0);
                         choices(ui, &mut pending);
                     });
+                theme::fade_bottom(ui, &output, frame.fill);
                 theme::dialog_buttons(ui, |ui| {
                     if ui.button("Cancel").clicked() {
                         choice = Some(false);
                     }
                     let go = theme::primary_button("Draw views", ui.visuals().dark_mode);
-                    if ui.add_enabled(ready, go).clicked() {
+                    // (Enter draws them, unless it is for the control with the keyboard.)
+                    let enter = ui.memory(|m| m.focused().is_none())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.add_enabled(ready, go).clicked() || (ready && enter) {
                         choice = Some(true);
                     }
                 });
@@ -338,7 +403,15 @@ impl DriftApp {
     }
 
     /// Bring the views in, as the dialog says.
-    pub(crate) fn finish_model(&mut self, mut pending: PendingModel, now: f64) {
+    pub(crate) fn finish_model(&mut self, pending: PendingModel, now: f64) {
+        let name = pending.name.clone();
+        if drift_platform::crash::catch(|| self.draw_model(pending, now)).is_err() {
+            self.import_failed(&name, now);
+        }
+    }
+
+    /// [`DriftApp::finish_model`], unguarded.
+    fn draw_model(&mut self, mut pending: PendingModel, now: f64) {
         let name = pending.name.clone();
         let set = match pending.views().clone() {
             Ok(set) => set,
@@ -357,7 +430,8 @@ impl DriftApp {
         self.abort_operation();
         let all = set.bounds();
         // Beside what is drawn already.
-        let at = if self.drawing.editor.doc.iter().next().is_none() {
+        let bare = is_bare(&self.drawing.editor.doc);
+        let at = if bare {
             DVec2::ZERO
         } else {
             let drawn = self.fit_bounds();
@@ -368,13 +442,12 @@ impl DriftApp {
         };
         self.drawing.editor.doc.begin();
         let sheet = pending.sheet.then(|| self.push_sheet());
-        let added = place(&mut self.drawing.editor.doc, &set, sheet, at);
+        let added = place(&mut self.drawing.editor.doc, &set, sheet, at, bare);
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
             return;
         }
         let far = std::mem::take(&mut self.drawing.editor.out.far_off);
-        self.drawing.view.fit_target = Some(self.fit_bounds());
         let views = match added.views.len() {
             1 => "1 view".to_owned(),
             n => format!("{n} views"),
@@ -385,7 +458,12 @@ impl DriftApp {
             summary.push_str(&format!(" at {scale}"));
             self.show_sheet(Some(id));
             self.drawing.view.sheet_view = 0;
+        } else {
+            self.show_sheet(None);
         }
+        // (After the sheet is shown: leaving a view that was entered puts back what the model
+        // showed before.)
+        self.drawing.view.fit_target = Some(self.fit_bounds());
         if !added.report.notes.is_empty() || !added.report.skipped.is_empty() || !far.is_empty() {
             let skipped = added.report.skipped.iter();
             self.drawing.import_report = Some(ImportSummary {
@@ -407,23 +485,34 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
     };
     let (size, notes, count) = (set.size, set.notes.clone(), set.curve_count());
     let amber = theme::amber(ui.visuals().dark_mode);
-    let [w, d, h] = size.to_array().map(|v| units.format_length(v));
-    let unit = if units.length.is_metric() {
-        format!(" {}", units.length.symbol())
-    } else {
-        String::new()
-    };
-    ui.label(format!("{w} wide × {d} deep × {h} high{unit}"));
+    let imperial = !units.length.is_metric();
     let longest = size.max_element();
-    if let Some((unit, mm)) = likelier_unit(longest, pending.options.unit_mm) {
+    let likelier = likelier_units(longest, pending.options.unit_mm, imperial);
+    if likelier.is_empty() {
+        let [w, d, h] = size.to_array().map(|v| units.format_length(v));
+        let unit = if imperial {
+            String::new()
+        } else {
+            format!(" {}", units.length.symbol())
+        };
+        ui.label(format!("{w} × {d} × {h}{unit} (wide × deep × high)"));
+    } else {
+        let names: Vec<&str> = likelier.iter().map(|(name, _)| *name).collect();
+        ui.colored_label(
+            amber,
+            format!(
+                "That is {} across. Is the file in {}?",
+                rough_length(longest, imperial),
+                names.join(" or ")
+            ),
+        );
         ui.horizontal_wrapped(|ui| {
-            let across = rough_length(longest);
-            ui.colored_label(
-                amber,
-                format!("That is {across} across. Is the file in {unit}?"),
-            );
-            if ui.button(format!("Use {unit}")).clicked() {
-                pending.options.unit_mm = mm;
+            for (name, mm) in &likelier {
+                let size = rough_length(longest / pending.options.unit_mm * mm, imperial);
+                let button = followed(ui.button(format!("Use {name} ({size})")));
+                if button.clicked() {
+                    pending.options.unit_mm = *mm;
+                }
             }
         });
     }
@@ -464,7 +553,7 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
                         .range(0.0..=100.0)
                         .max_decimals(1)
                         .suffix(" %");
-                    let field = theme::drag_sized(ui, 60.0, field)
+                    let field = followed(theme::drag_sized(ui, 60.0, field))
                         .on_hover_text("How far through the model, from the near side");
                     if field.changed() {
                         options.cut = through / 100.0;
@@ -475,30 +564,34 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
             ui.label("File's unit");
             ui.horizontal_wrapped(|ui| {
                 for (label, _, mm) in UNITS {
-                    theme::radio_value(ui, &mut options.unit_mm, mm, label)
+                    followed(theme::radio_value(ui, &mut options.unit_mm, mm, label))
                         .on_hover_text("OBJ and STL files don't say what unit they are in");
                 }
             });
             ui.end_row();
             ui.label("Up in the file");
             ui.horizontal(|ui| {
-                theme::radio_value(ui, &mut options.up, Up::Z, "Z");
-                theme::radio_value(ui, &mut options.up, Up::Y, "Y");
+                followed(theme::radio_value(ui, &mut options.up, Up::Z, "Z"));
+                followed(theme::radio_value(ui, &mut options.up, Up::Y, "Y"));
             });
             ui.end_row();
         });
     ui.add_space(4.0);
-    theme::checkbox(ui, &mut pending.options.hidden, "Hidden lines")
-        .on_hover_text("Dashed, in all but the sections and the isometric view");
-    theme::checkbox(ui, &mut pending.sheet, "Put the views on a new sheet");
+    followed(theme::checkbox(
+        ui,
+        &mut pending.options.hidden,
+        "Hidden lines",
+    ))
+    .on_hover_text("Dashed, in all but the sections and the isometric view");
+    let sheet = "Put the views on a new sheet";
+    followed(theme::checkbox(ui, &mut pending.sheet, sheet));
     ui.horizontal_wrapped(|ui| {
         let (now, other, to) = match pending.options.angle {
             Angle::Third => ("Laid out in third angle.", Angle::First, "Use first angle"),
             Angle::First => ("Laid out in first angle.", Angle::Third, "Use third angle"),
         };
         ui.label(egui::RichText::new(now).weak());
-        if ui
-            .link(to)
+        if followed(ui.link(to))
             .on_hover_text("Kept for next time (also in Preferences › General)")
             .clicked()
         {
@@ -507,9 +600,17 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
     });
 }
 
+/// Scrolled to when the keyboard gets to it.
+fn followed(response: egui::Response) -> egui::Response {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
+}
+
 fn side_box(ui: &mut egui::Ui, sides: &mut BTreeSet<Side>, side: Side, label: &str) {
     let mut on = sides.contains(&side);
-    if theme::checkbox(ui, &mut on, label).changed() {
+    if followed(theme::checkbox(ui, &mut on, label)).changed() {
         if on {
             sides.insert(side);
         } else {
@@ -548,7 +649,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> bool {
             return false;
         }
     }
-    if let Some((.., page)) = &pending.page {
+    if let Some((.., Some(page))) = &pending.page {
         page.paint(ui, &painter, rect);
     } else if let Ok(set) = pending.views() {
         sketch(&painter, rect, set, ink, faint);
@@ -570,7 +671,24 @@ impl Page {
             let edge = ui.visuals().widgets.noninteractive.bg_stroke;
             painter.rect(paper, 0.0, Color32::WHITE, edge, egui::StrokeKind::Outside);
         }
-        crate::output::paint_drawing(painter, &self.drawing, at, px);
+        if self.paper {
+            crate::output::paint_drawing(painter, &self.drawing, at, px);
+        } else {
+            // On the canvas: no white behind the views, and lines that show on it.
+            let mut drawing = self.drawing.clone();
+            drawing
+                .items
+                .retain(|i| !matches!(i.prim, drift_draft::page::Prim::Fill { mask: true, .. }));
+            if ui.visuals().dark_mode {
+                let [r, g, b, _] = ui.visuals().text_color().to_array();
+                for i in &mut drawing.items {
+                    if drift_core::sheets::luminance(i.pen.color) < 60 {
+                        i.pen.color = drift_core::Rgb([r, g, b]);
+                    }
+                }
+            }
+            crate::output::paint_drawing(painter, &drawing, at, px);
+        }
         for (p, name) in &self.names {
             let font = egui::FontId::proportional(11.0);
             let below = at(*p) + egui::vec2(0.0, 4.0);
@@ -652,32 +770,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unlikely_size_asks_after_the_likelier_unit() {
-        let to = |longest: f64, unit: f64| likelier_unit(longest, unit).map(|(name, _)| name);
-        // A 120 mm part from Blender, in metres.
-        assert_eq!(to(0.12, 1.0), Some("metres"));
-        assert_eq!(to(0.12 * 25.4, 25.4), None, "3 mm is a size a part has");
-        // A 120 mm part read as metres.
-        assert_eq!(to(120_000.0, 1000.0), Some("millimetres"));
-        for (longest, unit) in [(120.0, 1.0), (3.0, 1.0), (60_000.0, 1000.0), (5e6, 1.0)] {
-            assert_eq!(to(longest, unit), None, "{longest} {unit}");
+    fn an_unlikely_size_asks_after_the_likelier_units() {
+        let to = |longest: f64, unit: f64, imperial: bool| -> Vec<&str> {
+            likelier_units(longest, unit, imperial)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect()
+        };
+        // A 120 mm part from Blender, in meters; it might be 3 mm in inches.
+        assert_eq!(to(0.12, 1.0, false), ["meters", "inches"]);
+        assert_eq!(to(0.05, 1.0, false), ["meters"]);
+        // Parts of 2 and 5 inches read as millimeters.
+        assert_eq!(to(2.0, 1.0, false), ["meters", "inches"]);
+        assert_eq!(to(2.0, 1.0, true), ["inches", "meters"]);
+        assert_eq!(to(5.0, 1.0, true), ["inches", "meters"]);
+        assert!(to(5.0, 1.0, false).is_empty(), "a size a part has");
+        // A 120 mm part read as meters.
+        assert_eq!(to(120_000.0, 1000.0, false), ["millimeters"]);
+        for (longest, unit) in [
+            (120.0, 1.0),
+            (3.0, 1.0),
+            (60_000.0, 1000.0),
+            (5e6, 1.0),
+            (1.0, 25.4),
+            // Unlikely whichever it is in.
+            (1e-9, 1.0),
+            (0.0, 1.0),
+        ] {
+            assert!(to(longest, unit, false).is_empty(), "{longest} {unit}");
         }
-        // One that is unlikely either way isn't asked about.
-        assert_eq!(to(1e-9, 1.0), None);
-        assert_eq!(to(0.0, 1.0), None);
     }
 
     #[test]
     fn rough_lengths_read_as_people_say_them() {
-        for (mm, text) in [
-            (0.12, "0.12 mm"),
-            (0.001234, "0.00123 mm"),
-            (2.0, "2 mm"),
-            (120_000.0, "120 m"),
-            (100_000.4, "100 m"),
-            (4_500_000.0, "4.5 km"),
+        for (mm, text, inches) in [
+            (0.12, "0.12 mm", "0.00472 in"),
+            (2.0, "2 mm", "0.0787 in"),
+            (50.8, "50.8 mm", "2 in"),
+            (120_000.0, "120 m", "394 ft"),
+            (4_500_000.0, "4.5 km", "14764 ft"),
         ] {
-            assert_eq!(rough_length(mm), text);
+            assert_eq!(rough_length(mm, false), text);
+            assert_eq!(rough_length(mm, true), inches);
         }
     }
 }

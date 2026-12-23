@@ -3,9 +3,11 @@
 
 use drift_core::DVec3;
 
-/// The widest angle one straight edge of a circle may span. A hexagon or an octagon is a shape
-/// of its own; twelve sides and up are taken for a circle.
-const WIDEST: f64 = 0.62; // 35.5°
+/// The widest angle one straight edge of a circle may span, 31°: a hexagon or an octagon is a
+/// shape of its own; twelve sides and up are taken for a circle. The same as the angle faces
+/// meet at in an edge ([`CREASE`](super::project::CREASE)), so a prism is one or the other in
+/// every view.
+pub(super) const WIDEST: f64 = 31.0 * std::f64::consts::PI / 180.0;
 /// The fewest edges in a row taken for an arc.
 const FEWEST: usize = 4;
 

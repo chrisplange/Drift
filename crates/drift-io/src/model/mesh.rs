@@ -66,7 +66,7 @@ impl Mesh {
     }
 
     /// With vertices at the same place made one, and triangles without area on them dropped.
-    fn welded(&self) -> Mesh {
+    pub(super) fn welded(&self) -> Mesh {
         let (lo, _) = self.bounds();
         let tol = (self.diagonal() * WELD).max(f64::MIN_POSITIVE);
         let cell = |v: DVec3| ((v - lo) / (tol * 2.0)).floor();
@@ -115,6 +115,11 @@ impl Mesh {
     }
 }
 
+/// Without the byte-order mark some editors start a text file with.
+fn unmarked(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn too_many() -> String {
     format!("it has over {MAX_TRIANGLES} triangles: export it with a coarser mesh")
 }
@@ -124,8 +129,9 @@ fn too_many() -> String {
 fn read_obj(text: &str) -> Result<Mesh, String> {
     let mut mesh = Mesh::default();
     // (A long face may be carried over lines with a backslash.)
-    let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
+    let text = unmarked(text).replace("\\\r\n", " ").replace("\\\n", " ");
     for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default();
         let mut words = line.split_whitespace();
         match words.next() {
             Some("v") => {
@@ -185,6 +191,29 @@ fn triangulate(face: &[u32], vertices: &[DVec3], out: &mut Vec<[u32; 3]>) {
     let v = if u.cross(v).dot(normal) < 0.0 { -v } else { v };
     let flat = |i: u32| DVec2::new(at(i).dot(u), at(i).dot(v));
     let mut left: Vec<(u32, DVec2)> = face.iter().map(|i| (*i, flat(*i))).collect();
+    if round_about(&left) {
+        // Every other corner, again and again: a fan from one corner would do too, but its
+        // triangles are thinner. (Trying each corner as an ear takes far longer, and most
+        // faces of many sides are the ends of round parts.)
+        while left.len() > 3 {
+            let (n, mut k) = (left.len(), 0);
+            let mut kept = Vec::with_capacity(n / 2 + 1);
+            while k < n {
+                let (a, b, c) = (left[k], left[(k + 1) % n], left[(k + 2) % n]);
+                kept.push(a);
+                if k + 1 < n && n - (k + 1 - kept.len()) > 3 && turn(a.1, b.1, c.1) > 1e-9 {
+                    out.push([a.0, b.0, c.0]);
+                    k += 2;
+                } else {
+                    k += 1;
+                }
+            }
+            if kept.len() == n {
+                break;
+            }
+            left = kept;
+        }
+    }
     while left.len() > 3 {
         let n = left.len();
         let corner = |i: usize| (left[(i + n - 1) % n].1, left[i].1, left[(i + 1) % n].1);
@@ -209,7 +238,7 @@ fn triangulate(face: &[u32], vertices: &[DVec3], out: &mut Vec<[u32; 3]>) {
         };
         // (On a polygon of very many sides, the first good one: looking at them all for each
         // ear takes the cube of the sides.)
-        let i = if n > 256 {
+        let i = if n > 64 {
             (0..n).find(|i| shape(*i) > 1e-9 && ear(*i))
         } else {
             (0..n)
@@ -223,53 +252,94 @@ fn triangulate(face: &[u32], vertices: &[DVec3], out: &mut Vec<[u32; 3]>) {
     out.push([left[0].0, left[1].0, left[2].0]);
 }
 
+/// How far the way turns left at `b`, against the size of the triangle there.
+fn turn(a: DVec2, b: DVec2, c: DVec2) -> f64 {
+    let long = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    (b - a).perp_dot(c - b) / (long * long).max(f64::MIN_POSITIVE)
+}
+
+/// Whether a polygon has no hollows: it turns left all the way, and once round.
+fn round_about(polygon: &[(u32, DVec2)]) -> bool {
+    let n = polygon.len();
+    let at = |i: usize| polygon[i % n].1;
+    let mut turned = 0.0;
+    (0..n).all(|i| {
+        let (a, b, c) = (at(i), at(i + 1), at(i + 2));
+        turned += (b - a).angle_to(c - b);
+        turn(a, b, c) >= -1e-9
+    }) && turned < 1.5 * std::f64::consts::TAU
+}
+
 /// STL, binary or text.
 fn read_stl(bytes: &[u8]) -> Result<Mesh, String> {
     // A binary file's length follows from its triangle count. (Its header may say "solid",
     // so that doesn't tell them apart.)
-    if let Some(count) = bytes.get(80..84) {
-        let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
-        if count
-            .checked_mul(50)
-            .is_some_and(|n| n + 84 <= bytes.len() && n + 84 + 2 >= bytes.len())
-        {
-            if count > MAX_TRIANGLES {
-                return Err(too_many());
-            }
-            let mut mesh = Mesh::default();
-            for facet in bytes[84..].chunks_exact(50) {
-                // Past the facet's own normal, which files often leave zero.
-                let numbers: Vec<f64> = facet[12..48]
-                    .chunks_exact(4)
-                    .map(|b| f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
-                    .collect();
-                push_facet(&mut mesh, &numbers);
-            }
-            return Ok(mesh);
-        }
+    let count = bytes
+        .get(80..84)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize);
+    let length = |count: usize| count.checked_mul(50).and_then(|n| n.checked_add(84));
+    let over = count.and_then(|c| bytes.len().checked_sub(length(c)?));
+    if let (Some(count), Some(0..=2)) = (count, over) {
+        return read_binary_stl(bytes, count);
     }
     let text = String::from_utf8_lossy(bytes);
-    if !text.trim_start().starts_with("solid") {
-        return Err("it isn't an STL file, or it is cut short".into());
+    let text = unmarked(&text);
+    let mut words = text.split_whitespace();
+    let is = |word: Option<&str>, what: &str| word.is_some_and(|w| w.eq_ignore_ascii_case(what));
+    if is(words.next(), "solid") && words.any(|w| w.eq_ignore_ascii_case("facet")) {
+        return read_text_stl(text);
+    }
+    match (count, over) {
+        // Some programs write more after the triangles.
+        (Some(count), Some(_)) if count > 0 => read_binary_stl(bytes, count),
+        _ => Err("it isn't an STL file, or it is cut short".into()),
+    }
+}
+
+fn read_binary_stl(bytes: &[u8], count: usize) -> Result<Mesh, String> {
+    if count > MAX_TRIANGLES {
+        return Err(too_many());
     }
     let mut mesh = Mesh::default();
+    for facet in bytes[84..].chunks_exact(50).take(count) {
+        // Past the facet's own normal, which files often leave zero.
+        let numbers: Vec<f64> = facet[12..48]
+            .chunks_exact(4)
+            .map(|b| f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+            .collect();
+        push_facet(&mut mesh, &numbers);
+    }
+    Ok(mesh)
+}
+
+fn read_text_stl(text: &str) -> Result<Mesh, String> {
+    let mut mesh = Mesh::default();
     let mut numbers = Vec::new();
+    let mut open = false;
     for line in text.lines() {
         let mut words = line.split_whitespace();
-        match words.next() {
-            Some("vertex") => numbers.extend(words.filter_map(|w| w.parse::<f64>().ok())),
-            Some("endfacet") => {
+        let Some(word) = words.next().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        match word.as_str() {
+            "facet" => open = true,
+            "vertex" => numbers.extend(words.filter_map(|w| w.parse::<f64>().ok())),
+            "endfacet" => {
                 if numbers.len() != 9 {
                     return Err("a facet isn't three vertices".into());
                 }
                 push_facet(&mut mesh, &numbers);
                 numbers.clear();
+                open = false;
                 if mesh.triangles.len() > MAX_TRIANGLES {
                     return Err(too_many());
                 }
             }
             _ => {}
         }
+    }
+    if open {
+        return Err("it is cut short: its last facet isn't whole".into());
     }
     Ok(mesh)
 }

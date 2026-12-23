@@ -13,9 +13,10 @@ use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
 use super::lines::{Ellipse, Ink, Linework, joined, less};
 use super::mesh::Mesh;
 
-/// Faces that meet at more than this are an edge (cosine of 30°): under it they are facets of
-/// one round surface.
-const CREASE: f64 = 0.866_025_4;
+/// Faces that meet at more than this are an edge (the cosine of 31°, so the sides of a
+/// twelve-sided prism, at 30°, aren't whatever the file's rounding): under it they are facets
+/// of one round surface.
+pub(super) const CREASE: f64 = 0.857_167_3;
 
 /// Where a view is looked at from: `right` × `up` = `toward`, the way to the looker.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,16 +60,21 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
     let mut work = Linework::new(size);
     let section = cut.map(|depth| section(mesh, camera, depth, size));
     let mesh = section.as_ref().map_or(mesh, |s| &s.kept);
-    let capped = section.as_ref().map_or(&[][..], |s| &s.outline);
+    let capped = Outline::new(section.as_ref().map_or(&[][..], |s| &s.outline));
     let normals = normals(mesh, size);
     let (edges, circles) = edges(mesh, &normals, camera, size, section.as_ref());
     let ellipses: Vec<Option<usize>> = circles
         .iter()
         .map(|c| Ellipse::of(c, |p| camera.flat(p)).map(|e| work.ellipse(e)))
         .collect();
-    let front = Front::new(mesh, camera, size);
+    let mut front = Front::new(mesh, camera, size);
+    let nearest = nearest(mesh, camera, &edges);
     let mut near = Vec::new();
-    for e in &edges {
+    for e in edges
+        .iter()
+        .zip(nearest)
+        .filter_map(|(e, n)| n.then_some(e))
+    {
         let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
         let (p, q) = (camera.flat(a), camera.flat(b));
         let length = p.distance(q);
@@ -81,13 +87,15 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
             e.round.is_some_and(|beside| {
                 let tri = mesh.triangles[t];
                 (tri.contains(&e.a) || tri.contains(&e.b))
-                    && beside.iter().any(|n| n.dot(normals[t]).abs() > CREASE)
+                    // (The same way: the face a bore breaks out through at a slant may be
+                    // near level with its wall, but looks the other way, and hides it.)
+                    && beside.iter().any(|n| n.dot(normals[t]) > CREASE)
             })
         });
         if let Some(cut) = cut
             && depth.0.min(depth.1) < cut - size * 1e-6
         {
-            behind_cut(p, q, capped, &mut near);
+            capped.hides(p, q, &mut near);
         }
         let scrap = (size * 1e-5 / length).min(0.4);
         // Bits seen or hidden for less than this are the mesh's own unevenness.
@@ -122,6 +130,35 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
     }
     out.shapes = work.shapes();
     out
+}
+
+/// Which edges have no other straight before them, end for end (as the rims of the fins of a
+/// stack have). One that does draws nothing the other doesn't: whatever hides the nearer hides
+/// it too, so where it shows the nearer shows, and where it is hidden there is a line already.
+fn nearest(mesh: &Mesh, camera: &Camera, edges: &[Edge]) -> Vec<bool> {
+    let mut first: HashMap<[u64; 4], (usize, (f64, f64))> = HashMap::new();
+    let mut nearest = vec![true; edges.len()];
+    for (i, e) in edges.iter().enumerate() {
+        let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
+        let (p, q) = (camera.flat(a), camera.flat(b));
+        let depth = (a.dot(camera.toward), b.dot(camera.toward));
+        let turned = (q.x, q.y) < (p.x, p.y);
+        let (p, q) = if turned { (q, p) } else { (p, q) };
+        let depth = if turned { (depth.1, depth.0) } else { depth };
+        // (Adding nothing makes a negative zero the usual one.)
+        let key = [p.x, p.y, q.x, q.y].map(|v| (v + 0.0).to_bits());
+        let Some((other, before)) = first.get_mut(&key) else {
+            first.insert(key, (i, depth));
+            continue;
+        };
+        if before.0 >= depth.0 && before.1 >= depth.1 {
+            nearest[i] = false;
+        } else if depth.0 >= before.0 && depth.1 >= before.1 {
+            nearest[*other] = false;
+            (*other, *before) = (i, depth);
+        }
+    }
+    nearest
 }
 
 /// Each triangle's normal. One too thin to have a sure one takes that of the face over its
@@ -306,14 +343,48 @@ struct Facet {
 }
 
 /// The triangles by where they are on the view, to find those before an edge.
+///
+/// In grids of several sizes, each triangle in the one its size suits, so it is in a few cells
+/// whether it is a facet of a fillet or the whole face of a plate: in one fine grid, a stack of
+/// plates fills every cell with every plate.
 struct Front {
     facets: Vec<Option<Facet>>,
+    /// The nearest depth of each.
+    near: Vec<f64>,
     lo: DVec2,
+    /// The coarsest first: what is large hides most.
+    grids: Vec<Grid>,
+    tol: f64,
+    /// The last edge each was tried against.
+    tried: Vec<u32>,
+    edge: u32,
+}
+
+struct Grid {
     cell: f64,
     wide: usize,
     high: usize,
+    /// The triangles in each cell, the nearest first.
     cells: Vec<Vec<u32>>,
-    tol: f64,
+}
+
+/// A triangle is across this many cells of its grid, at most.
+const ACROSS: f64 = 8.0;
+
+impl Grid {
+    fn column(&self, x: f64) -> usize {
+        ((x / self.cell).max(0.0) as usize).min(self.wide - 1)
+    }
+
+    fn row(&self, y: f64) -> usize {
+        ((y / self.cell).max(0.0) as usize).min(self.high - 1)
+    }
+
+    /// The bottom and top of a row, a little over.
+    fn band(&self, y: usize, tol: f64) -> (f64, f64) {
+        let bottom = y as f64 * self.cell;
+        (bottom - tol, bottom + self.cell + tol)
+    }
 }
 
 impl Front {
@@ -329,121 +400,154 @@ impl Front {
                 |(lo, hi), p| (lo.min(p), hi.max(p)),
             );
         let extent = (hi - lo).max(DVec2::ZERO);
-        // About as many cells as triangles.
-        let count_across = (mesh.triangles.len() as f64).sqrt().clamp(1.0, 1000.0);
-        let cell = (extent.max_element() / count_across).max(f64::MIN_POSITIVE);
-        let count = |length: f64| ((length / cell).floor() as usize).min(1000) + 1;
-        let (wide, high) = (count(extent.x), count(extent.y));
-        let mut front = Self {
-            facets: Vec::with_capacity(mesh.triangles.len()),
-            lo,
-            cell,
-            wide,
-            high,
-            cells: vec![Vec::new(); wide * high],
-            tol: size * 1e-6,
-        };
+        // The finest has about as many cells as triangles; each other's are twice as large.
+        let finest = (mesh.triangles.len() as f64).sqrt().clamp(1.0, 1000.0);
+        let mut grids = Vec::new();
+        let mut across = finest;
+        loop {
+            let cell = (extent.max_element() / across).max(f64::MIN_POSITIVE);
+            let count = |length: f64| ((length / cell) as usize).min(1000) + 1;
+            let (wide, high) = (count(extent.x), count(extent.y));
+            grids.push(Grid {
+                cell,
+                wide,
+                high,
+                cells: vec![Vec::new(); wide * high],
+            });
+            if across <= ACROSS {
+                break;
+            }
+            across *= 0.5;
+        }
+        grids.reverse();
+        let count = mesh.triangles.len();
+        let tol = size * 1e-6;
+        let mut facets = Vec::with_capacity(count);
+        let mut near = vec![f64::MIN; count];
         for (i, t) in mesh.triangles.iter().enumerate() {
-            let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
+            let corners = t.map(|i| mesh.vertices[i as usize]);
+            let [a, b, c] = corners;
             let n = (b - a).cross(c - a);
             let toward = n.dot(camera.toward);
             // One seen edge-on hides nothing its neighbours don't; nor does a sliver (as a cut
             // close by a vertex leaves), whose plane is only rounding.
-            let [p, q, r] = t.map(|i| flat[i as usize]);
+            let mut at = t.map(|i| flat[i as usize]);
+            let [p, q, r] = at;
             let long = p.distance(q).max(q.distance(r)).max(r.distance(p));
-            if toward.abs() <= (n.length() * 1e-5).max(long * front.tol * 2.0) {
-                front.facets.push(None);
+            if toward.abs() <= (n.length() * 1e-5).max(long * tol * 2.0) {
+                facets.push(None);
                 continue;
             }
-            let mut at = t.map(|i| flat[i as usize]);
-            let facet = Facet {
-                at: {
-                    if toward < 0.0 {
-                        at.swap(1, 2);
-                    }
-                    at
-                },
-                depth: a.dot(camera.toward),
-                slope: -camera.flat(n) / toward,
-            };
-            let at = facet.at;
-            let bottom = front.cell_of(at[0].min(at[1]).min(at[2])).1;
-            let top = front.cell_of(at[0].max(at[1]).max(at[2])).1;
-            for y in bottom..=top {
-                // Only the cells of the row it is in: a fan's long thin ones would each fill
-                // most of the grid by their boxes.
-                let (from, to) = front.row(y);
+            if toward < 0.0 {
+                at.swap(1, 2);
+            }
+            near[i] = corners
+                .iter()
+                .map(|p| p.dot(camera.toward))
+                .fold(f64::MIN, f64::max);
+            let (low, high) = (
+                at[0].min(at[1]).min(at[2]) - lo,
+                at[0].max(at[1]).max(at[2]) - lo,
+            );
+            // The finest grid it isn't across too many cells of.
+            let size = (high - low).max_element();
+            let level = grids
+                .iter()
+                .rposition(|g| size <= g.cell * ACROSS)
+                .unwrap_or(0);
+            let grid = &mut grids[level];
+            for y in grid.row(low.y)..=grid.row(high.y) {
+                // Only the cells of the row it is in.
+                let (from, to) = grid.band(y, tol);
                 let (mut x0, mut x1) = (f64::MAX, f64::MIN);
                 for k in 0..3 {
-                    let (a, b) = (at[k], at[(k + 1) % 3]);
+                    let (a, b) = (at[k] - lo, at[(k + 1) % 3] - lo);
                     if a.y.max(b.y) < from || a.y.min(b.y) > to {
                         continue;
                     }
-                    let (s, t) = across(a, b, from, to);
+                    let (s, t) = across_band(a, b, from, to);
                     x0 = x0.min(s);
                     x1 = x1.max(t);
                 }
                 if x0 > x1 {
                     continue;
                 }
-                let pad = front.tol;
-                let x0 = front.cell_of(DVec2::new(x0 - pad, lo.y)).0;
-                let x1 = front.cell_of(DVec2::new(x1 + pad, lo.y)).0;
-                for x in x0..=x1 {
-                    front.cells[y * wide + x].push(i as u32);
+                for x in grid.column(x0 - tol)..=grid.column(x1 + tol) {
+                    grid.cells[y * grid.wide + x].push(i as u32);
                 }
             }
-            front.facets.push(Some(facet));
+            facets.push(Some(Facet {
+                at,
+                depth: a.dot(camera.toward),
+                slope: -camera.flat(n) / toward,
+            }));
         }
-        front
-    }
-
-    fn cell_of(&self, p: DVec2) -> (usize, usize) {
-        let c = ((p - self.lo) / self.cell).max(DVec2::ZERO);
-        (
-            (c.x as usize).min(self.wide - 1),
-            (c.y as usize).min(self.high - 1),
-        )
-    }
-
-    /// The bottom and top of a row, a little over.
-    fn row(&self, y: usize) -> (f64, f64) {
-        let bottom = self.lo.y + y as f64 * self.cell;
-        (bottom - self.tol, bottom + self.cell + self.tol)
+        for cell in grids.iter_mut().flat_map(|g| &mut g.cells) {
+            cell.sort_by(|a, b| near[*b as usize].total_cmp(&near[*a as usize]));
+        }
+        Self {
+            facets,
+            near,
+            lo,
+            grids,
+            tol,
+            tried: vec![0; count],
+            edge: 0,
+        }
     }
 
     /// The parts (0 to 1) of the edge from `p` to `q` that triangles are in front of, less those
-    /// `skip` passes over.
+    /// `skip` passes over. No more are looked for once all of it is.
     fn hides(
-        &self,
+        &mut self,
         p: DVec2,
         q: DVec2,
         depth: (f64, f64),
         out: &mut Vec<(f64, f64)>,
         skip: impl Fn(usize) -> bool,
     ) {
-        let mut seen = HashSet::new();
-        let pad = DVec2::splat(self.tol);
-        let from = self.cell_of(p.min(q) - pad);
-        let to = self.cell_of(p.max(q) + pad);
-        for y in from.1..=to.1 {
-            // The cells of this row the edge goes through.
-            let (bottom, top) = self.row(y);
-            let (s, t) = across(p, q, bottom, top);
-            let x0 = self.cell_of(DVec2::new(s - self.tol, self.lo.y)).0;
-            let x1 = self.cell_of(DVec2::new(t + self.tol, self.lo.y)).0;
-            for x in x0..=x1 {
-                for &t in &self.cells[y * self.wide + x] {
-                    let Some(facet) = &self.facets[t as usize] else {
-                        continue;
-                    };
-                    if (x0 != x1 || from.1 != to.1) && !seen.insert(t) {
-                        continue;
+        self.edge += 1;
+        let far = depth.0.min(depth.1);
+        let (a, b) = (p - self.lo, q - self.lo);
+        // Joined as they come, to see when they cover it all.
+        let slack = 1e-9;
+        let whole =
+            |out: &[(f64, f64)]| matches!(out, [(s, t)] if *s <= slack && *t >= 1.0 - slack);
+        for grid in &self.grids {
+            let rows = (a.y.min(b.y) - self.tol, a.y.max(b.y) + self.tol);
+            for y in grid.row(rows.0)..=grid.row(rows.1) {
+                // The cells of this row the edge goes through.
+                let (bottom, top) = grid.band(y, self.tol);
+                let (s, t) = across_band(a, b, bottom, top);
+                for x in grid.column(s - self.tol)..=grid.column(t + self.tol) {
+                    let before = out.len();
+                    for &t in &grid.cells[y * grid.wide + x] {
+                        let t = t as usize;
+                        if self.near[t] <= far {
+                            // This and the rest are behind all of it.
+                            break;
+                        }
+                        if std::mem::replace(&mut self.tried[t], self.edge) == self.edge {
+                            continue;
+                        }
+                        if let Some(facet) = &self.facets[t]
+                            && let Some(span) = facet.hides(p, q, depth, self.tol)
+                            && !skip(t)
+                        {
+                            out.push(span);
+                            if out.len() >= before + 16 || whole(&[span]) {
+                                *out = joined(std::mem::take(out), slack);
+                                if whole(out) {
+                                    return;
+                                }
+                            }
+                        }
                     }
-                    if let Some(span) = facet.hides(p, q, depth, self.tol)
-                        && !skip(t as usize)
-                    {
-                        out.push(span);
+                    if out.len() > before {
+                        *out = joined(std::mem::take(out), slack);
+                        if whole(out) {
+                            return;
+                        }
                     }
                 }
             }
@@ -452,7 +556,7 @@ impl Front {
 }
 
 /// The least and greatest x of the line from `a` to `b` between two heights.
-fn across(a: DVec2, b: DVec2, bottom: f64, top: f64) -> (f64, f64) {
+fn across_band(a: DVec2, b: DVec2, bottom: f64, top: f64) -> (f64, f64) {
     let rise = b.y - a.y;
     if rise.abs() <= (top - bottom) * 1e-6 {
         return (a.x.min(b.x), a.x.max(b.x));
@@ -502,8 +606,8 @@ type CutLoop = Vec<(DVec2, DVec2, Option<Circle>)>;
 struct Section {
     /// What is behind the cut.
     kept: Mesh,
-    /// Vertices from here on were made by the cut.
-    made: u32,
+    /// Which of its vertices are on the cut.
+    on: Vec<bool>,
     /// The outline as straight pieces.
     outline: Vec<(DVec2, DVec2)>,
     loops: Vec<CutLoop>,
@@ -512,7 +616,7 @@ struct Section {
 
 impl Section {
     fn on_cut(&self, vertex: u32) -> bool {
-        vertex >= self.made
+        self.on.get(vertex as usize).copied().unwrap_or(false)
     }
 }
 
@@ -528,7 +632,7 @@ fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
         vertices: mesh.vertices.clone(),
         triangles: Vec::new(),
     };
-    let made = kept.vertices.len() as u32;
+    let mut on: Vec<bool> = over.iter().map(|d| d.abs() <= size * 1e-9).collect();
     let mut cuts: HashMap<(u32, u32), u32> = HashMap::new();
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for t in &mesh.triangles {
@@ -543,6 +647,10 @@ fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
         let alone = (0..3).find(|k| front(t[*k]) == (ahead == 1)).unwrap_or(0);
         let [a, b, c] = [t[alone], t[(alone + 1) % 3], t[(alone + 2) % 3]];
         let mut cut = |i: u32, j: u32| {
+            // Through a vertex: there, not at a new one in its place.
+            if let Some(v) = [i, j].into_iter().find(|v| on[*v as usize]) {
+                return v;
+            }
             *cuts.entry((i.min(j), i.max(j))).or_insert_with(|| {
                 let (i, j) = (i.min(j) as usize, i.max(j) as usize);
                 let x = (over[i] / (over[i] - over[j])).clamp(0.0, 1.0);
@@ -552,15 +660,24 @@ fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
             })
         };
         let (ab, ac) = (cut(a, b), cut(a, c));
-        if ahead == 1 {
-            kept.triangles.push([ab, b, c]);
-            kept.triangles.push([ab, c, ac]);
-            next.entry(ac).or_default().push(ab);
+        let mut keep = |t: [u32; 3]| {
+            if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+                kept.triangles.push(t);
+            }
+        };
+        let (from, to) = if ahead == 1 {
+            keep([ab, b, c]);
+            keep([ab, c, ac]);
+            (ac, ab)
         } else {
-            kept.triangles.push([a, ab, ac]);
-            next.entry(ab).or_default().push(ac);
+            keep([a, ab, ac]);
+            (ab, ac)
+        };
+        if from != to {
+            next.entry(from).or_default().push(to);
         }
     }
+    on.resize(kept.vertices.len(), true);
     let flat = |i: u32| camera.flat(kept.vertices[i as usize]);
     let outline = next
         .iter()
@@ -568,17 +685,22 @@ fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
         .collect();
     let mut open = false;
     let mut loops = Vec::new();
-    while let Some(&first) = next.iter().find(|(_, to)| !to.is_empty()).map(|(a, _)| a) {
+    while let Some(&first) = next.keys().next() {
         let mut points = vec![first];
         let mut at = first;
-        while let Some(to) = next.get_mut(&at).and_then(Vec::pop) {
+        while let Some(ways) = next.get_mut(&at) {
+            let Some(to) = ways.pop() else {
+                break;
+            };
+            if ways.is_empty() {
+                next.remove(&at);
+            }
             points.push(to);
             at = to;
             if at == first {
                 break;
             }
         }
-        next.retain(|_, to| !to.is_empty());
         if at != first {
             open = true;
         }
@@ -590,7 +712,7 @@ fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
     }
     Section {
         kept,
-        made,
+        on,
         outline,
         loops,
         open,
@@ -642,34 +764,76 @@ fn outlined(mut points: Vec<DVec3>, size: f64) -> CutLoop {
         .collect()
 }
 
-/// The parts of the edge from `p` to `q`, behind the cut, that the cut solid is before.
-fn behind_cut(p: DVec2, q: DVec2, outline: &[(DVec2, DVec2)], out: &mut Vec<(f64, f64)>) {
-    let d = q - p;
-    let mut at = vec![0.0, 1.0];
-    for (a, b) in outline {
-        let e = *b - *a;
-        let cross = d.perp_dot(e);
-        if cross == 0.0 {
-            continue;
+/// What a section cuts, by its outline's sides in rows up the view.
+struct Outline<'a> {
+    sides: &'a [(DVec2, DVec2)],
+    rows: Vec<Vec<u32>>,
+    bottom: f64,
+    row: f64,
+}
+
+impl<'a> Outline<'a> {
+    fn new(sides: &'a [(DVec2, DVec2)]) -> Self {
+        let heights = || sides.iter().flat_map(|(a, b)| [a.y, b.y]);
+        let bottom = heights().fold(f64::MAX, f64::min);
+        let top = heights().fold(f64::MIN, f64::max);
+        let count = sides.len().clamp(1, 1000);
+        let mut outline = Self {
+            sides,
+            rows: vec![Vec::new(); count],
+            bottom,
+            row: ((top - bottom) / count as f64).max(f64::MIN_POSITIVE),
+        };
+        for (i, (a, b)) in sides.iter().enumerate() {
+            for row in outline.at(a.y.min(b.y))..=outline.at(a.y.max(b.y)) {
+                outline.rows[row].push(i as u32);
+            }
         }
-        let t = (*a - p).perp_dot(e) / cross;
-        let s = (*a - p).perp_dot(d) / cross;
-        if t > 0.0 && t < 1.0 && (-1e-9..=1.0 + 1e-9).contains(&s) {
-            at.push(t);
-        }
+        outline
     }
-    at.sort_by(f64::total_cmp);
-    for w in at.windows(2) {
-        if w[1] - w[0] > 1e-9 && inside(p + d * ((w[0] + w[1]) * 0.5), outline) {
-            out.push((w[0], w[1]));
+
+    fn at(&self, y: f64) -> usize {
+        (((y - self.bottom) / self.row).max(0.0) as usize).min(self.rows.len() - 1)
+    }
+
+    /// The parts of the edge from `p` to `q`, behind the cut, that the cut solid is before.
+    fn hides(&self, p: DVec2, q: DVec2, out: &mut Vec<(f64, f64)>) {
+        let d = q - p;
+        let (left, right) = (p.x.min(q.x), p.x.max(q.x));
+        let mut at = vec![0.0, 1.0];
+        for side in self.rows[self.at(p.y.min(q.y))..=self.at(p.y.max(q.y))]
+            .iter()
+            .flatten()
+        {
+            let (a, b) = self.sides[*side as usize];
+            if a.x.max(b.x) < left || a.x.min(b.x) > right {
+                continue;
+            }
+            let e = b - a;
+            let cross = d.perp_dot(e);
+            if cross == 0.0 {
+                continue;
+            }
+            let t = (a - p).perp_dot(e) / cross;
+            let s = (a - p).perp_dot(d) / cross;
+            if t > 0.0 && t < 1.0 && (-1e-9..=1.0 + 1e-9).contains(&s) {
+                at.push(t);
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        for w in at.windows(2) {
+            let middle = p + d * ((w[0] + w[1]) * 0.5);
+            let beside = self.rows[self.at(middle.y)].iter();
+            if w[1] - w[0] > 1e-9 && inside(middle, beside.map(|i| self.sides[*i as usize])) {
+                out.push((w[0], w[1]));
+            }
         }
     }
 }
 
 /// Whether `p` is within an outline: an odd number of its sides are to the right.
-fn inside(p: DVec2, outline: &[(DVec2, DVec2)]) -> bool {
+fn inside(p: DVec2, outline: impl Iterator<Item = (DVec2, DVec2)>) -> bool {
     outline
-        .iter()
         .filter(|(a, b)| {
             (a.y > p.y) != (b.y > p.y) && a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) > p.x
         })
@@ -691,13 +855,28 @@ fn pieces(loops: &[CutLoop], size: f64) -> Vec<Vec<Vec<Shape>>> {
                 .is_some_and(|(a, b)| a.0.distance(b.1) <= size * 1e-6)
     };
     // How many loops each is in: an even number is an outside.
+    let boxes: Vec<(DVec2, DVec2)> = sides
+        .iter()
+        .map(|l| {
+            let none = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+            l.iter()
+                .fold(none, |(lo, hi), (a, _)| (lo.min(*a), hi.max(*a)))
+        })
+        .collect();
     let around = |i: usize| -> Vec<usize> {
         let Some((a, b)) = sides[i].first() else {
             return Vec::new();
         };
         let p = (*a + *b) * 0.5;
         (0..loops.len())
-            .filter(|j| *j != i && closed(&loops[*j]) && inside(p, &sides[*j]))
+            .filter(|j| {
+                let (lo, hi) = boxes[*j];
+                *j != i
+                    && p.cmpge(lo).all()
+                    && p.cmple(hi).all()
+                    && closed(&loops[*j])
+                    && inside(p, sides[*j].iter().copied())
+            })
             .collect()
     };
     let around: Vec<Vec<usize>> = (0..loops.len()).map(around).collect();

@@ -26,6 +26,13 @@ pub(crate) const IMPORT_FILE: FileType = FileType {
     extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
 };
 
+/// What the Underlays section's Import takes: a drawing, to trace.
+#[cfg(not(test))]
+const UNDERLAY_FILE: FileType = FileType {
+    name: "DWG, DXF, SVG, PDF or Illustrator",
+    extensions: &["dwg", "dxf", "svg", "pdf", "ai"],
+};
+
 /// What File → Open takes: sketches, and every drawing Import takes (each opens as a new
 /// drawing, through the import dialog).
 pub(crate) const OPEN_FILE: FileType = FileType {
@@ -226,7 +233,8 @@ impl DriftApp {
         });
         // (Tests pick their files themselves: no system dialog.)
         #[cfg(not(test))]
-        self.files.open(IMPORT_FILE);
+        self.files
+            .open(if underlay { UNDERLAY_FILE } else { IMPORT_FILE });
     }
 
     /// A file opened to import: ask how it should come in, starting on `as_` (editable
@@ -245,7 +253,7 @@ impl DriftApp {
     }
 
     /// A panic while importing `name` was caught: undo what it had begun, and say so.
-    fn import_failed(&mut self, name: &str, now: f64) {
+    pub(crate) fn import_failed(&mut self, name: &str, now: f64) {
         if self.drawing.editor.doc.in_transaction() {
             self.drawing.editor.doc.rollback();
         }
@@ -701,6 +709,7 @@ impl DriftApp {
         // A sketch opens, or goes in as a block; a CAD drawing can also be imported.
         let sketch = crate::app::document::is_sketch_file(path);
         let as_block = crate::app::block_files_ui::holds_blocks(&name);
+        let model = drift_io::model::is_model(&name);
         let title = if sketch {
             name.clone()
         } else {
@@ -721,7 +730,11 @@ impl DriftApp {
                         Dropped::Import(ImportAs::NewDrawing),
                         !sketch,
                         "Open as new drawing",
-                        "A new drawing of its own, with its curves, fills and text to edit",
+                        if model {
+                            "Choose which views of it to draw, in a new drawing"
+                        } else {
+                            "A new drawing of its own, with its curves, fills and text to edit"
+                        },
                     ),
                     (
                         Dropped::Open,
@@ -733,7 +746,11 @@ impl DriftApp {
                         Dropped::Import(ImportAs::Geometry),
                         !sketch,
                         "Import into this drawing…",
-                        "As curves to edit, or as an underlay to trace: the import dialog asks",
+                        if model {
+                            "Choose which views of it to draw, in this one"
+                        } else {
+                            "As curves to edit, or as an underlay to trace: the import dialog asks"
+                        },
                     ),
                     (
                         Dropped::Block,

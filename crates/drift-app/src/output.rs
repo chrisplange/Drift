@@ -27,7 +27,7 @@ use drift_edit::fills::PatternLibrary;
 const ANNOTATION_LAYER: &str = "ANNOTATIONS";
 /// Pen widths (mm) for thin drafting lines and for unweighted geometry.
 const THIN: f64 = 0.18;
-const HAIRLINE: f64 = 0.13;
+pub(crate) const HAIRLINE: f64 = 0.13;
 /// Construction geometry on paper, as on the canvas: a light grey.
 const CONSTRUCTION_GREY: Rgb = Rgb([0x8e, 0x9a, 0xb0]);
 

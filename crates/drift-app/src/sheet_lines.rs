@@ -45,11 +45,11 @@ fn ends_of(shape: &PaperShape, back: f64) -> Option<[End; 2]> {
             points,
             closed: false,
         } => {
-            let n = points.len();
+            let (start, end) = (*points.first()?, *points.last()?);
             // (The nearest corner that isn't the end itself.)
-            let first = points.iter().find(|p| **p != points[0])?;
-            let last = points.iter().rev().find(|p| **p != points[n - 1])?;
-            Some([toward(points[0], *first)?, toward(points[n - 1], *last)?])
+            let first = points.iter().find(|p| **p != start)?;
+            let last = points.iter().rev().find(|p| **p != end)?;
+            Some([toward(start, *first)?, toward(end, *last)?])
         }
         PaperShape::Polyline { .. } | PaperShape::Circle { .. } => None,
         PaperShape::Arc {
@@ -70,49 +70,88 @@ fn ends_of(shape: &PaperShape, back: f64) -> Option<[End; 2]> {
     }
 }
 
+/// The page's own width for a weight of none: what a hairline prints at everywhere else.
+const HAIRLINE: f64 = crate::output::HAIRLINE;
+
+/// What is stroked of a line: its shape, less what its closed arrowheads cover.
+enum Body {
+    Polyline {
+        points: Vec<DVec2>,
+        closed: bool,
+    },
+    Circle {
+        center: DVec2,
+        radius: f64,
+    },
+    /// From angle `start`, `sweep` radians anticlockwise.
+    Arc {
+        center: DVec2,
+        radius: f64,
+        start: f64,
+        sweep: f64,
+    },
+}
+
 /// `shape` with each end that has a closed arrowhead pulled back into the head by `by` mm
 /// (`pull[k]`: whether end `k` is), so a heavy line's square end doesn't show past the tip.
-/// An end whose last piece is too short for that is left.
-fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> PaperShape {
-    let mut s = shape.clone();
-    match &mut s {
-        PaperShape::Polyline { points, .. } => {
-            let n = points.len();
-            if pull[0] && n >= 2 {
-                let d = points[1] - points[0];
-                if d.length() > by * 1.5 {
-                    points[0] += d.normalize() * by;
+/// An end whose last piece is too short for that is left. An arc keeps the turn it has (a
+/// whole turn stays whole: it isn't worked out again from its two angles).
+fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> Body {
+    match shape {
+        PaperShape::Polyline { points, closed } => {
+            let mut points = points.clone();
+            if pull[0]
+                && let [first, next, ..] = points[..]
+            {
+                let d = next - first;
+                if d.length() > by * 1.5
+                    && let Some(p) = points.first_mut()
+                {
+                    *p = first + d.normalize() * by;
                 }
             }
-            if pull[1] && n >= 2 {
-                let d = points[n - 2] - points[n - 1];
-                if d.length() > by * 1.5 {
-                    points[n - 1] += d.normalize() * by;
+            if pull[1]
+                && let [.., before, last] = points[..]
+            {
+                let d = before - last;
+                if d.length() > by * 1.5
+                    && let Some(p) = points.last_mut()
+                {
+                    *p = last + d.normalize() * by;
                 }
+            }
+            Body::Polyline {
+                points,
+                closed: *closed,
             }
         }
-        PaperShape::Circle { .. } => {}
+        PaperShape::Circle { center, radius } => Body::Circle {
+            center: *center,
+            radius: *radius,
+        },
         PaperShape::Arc {
-            radius, from, to, ..
+            center,
+            radius,
+            from,
+            to,
         } => {
-            let sweep = PaperShape::arc_sweep(*from, *to);
+            let (mut start, mut sweep) = (*from, PaperShape::arc_sweep(*from, *to));
             let turn = by / *radius;
             let pulls = f64::from(u8::from(pull[0]) + u8::from(pull[1]));
             if turn * pulls * 1.5 < sweep {
-                // (Kept as the same arc: its end stays the angle it was, less the pull.)
-                let end = *from + sweep;
                 if pull[0] {
-                    *from += turn;
+                    start += turn;
                 }
-                if pull[1] {
-                    *to = end - turn;
-                } else {
-                    *to = end;
-                }
+                sweep -= turn * pulls;
+            }
+            Body::Arc {
+                center: *center,
+                radius: *radius,
+                start,
+                sweep,
             }
         }
     }
-    s
 }
 
 /// A head's outline at `end`, `len` mm long: an arrowhead's three corners (tip in the
@@ -144,7 +183,10 @@ pub fn page_prims(
     let stroke = Pen {
         color: pen.color.unwrap_or(Pen::BLACK),
         line_type: pen.line_type,
-        ..Pen::new(pen.weight.mm())
+        ..Pen::new(match pen.weight.mm() {
+            w if w > 0.0 => w,
+            _ => HAIRLINE,
+        })
     };
     let solid = Pen {
         line_type: LineType::Continuous,
@@ -157,21 +199,21 @@ pub fn page_prims(
     let pull = [0, 1].map(|k| has(k) && ends[k] == LeaderEnd::Arrow);
     let body = pulled_back(shape, pull, len * 0.5);
     let prim = match body {
-        PaperShape::Polyline { points, closed } => match points[..] {
+        Body::Polyline { points, closed } => match points[..] {
             [a, b] if !closed => Prim::Line(a, b),
             _ => Prim::Polyline { points, closed },
         },
-        PaperShape::Circle { center, radius } => Prim::Circle { center, radius },
-        PaperShape::Arc {
+        Body::Circle { center, radius } => Prim::Circle { center, radius },
+        Body::Arc {
             center,
             radius,
-            from,
-            to,
+            start,
+            sweep,
         } => Prim::Arc {
             center,
             radius,
-            start: from,
-            sweep: PaperShape::arc_sweep(from, to),
+            start,
+            sweep,
         },
     };
     let mut out = vec![(stroke, prim)];
@@ -187,9 +229,11 @@ pub fn page_prims(
                 },
             )),
             LeaderEnd::Arrow | LeaderEnd::Dot => {
-                let triangles = (1..points.len() - 1)
-                    .map(|i| [points[0], points[i], points[i + 1]])
-                    .collect();
+                // (A fan from its first corner.)
+                let triangles = match points.split_first() {
+                    Some((first, rest)) => rest.windows(2).map(|w| [*first, w[0], w[1]]).collect(),
+                    None => Vec::new(),
+                };
                 out.push((
                     solid,
                     Prim::Fill {
@@ -424,6 +468,47 @@ mod tests {
         assert!((*start - 1.5 / 50.0).abs() < 1e-12);
         assert!((*sweep - (std::f64::consts::FRAC_PI_2 - 3.0 / 50.0)).abs() < 1e-12);
         assert_eq!(prims.len(), 3);
+    }
+
+    #[test]
+    fn a_whole_turn_of_an_arc_prints_whole_and_a_hairline_at_the_pages_hairline() {
+        // An arc whose two angles are the same is a whole turn, whatever the angle: the
+        // page gets all of it (worked out again from `from + 2π` it could come to nothing).
+        for k in 0..2000 {
+            let from = -std::f64::consts::PI + f64::from(k) * 0.003_141_3;
+            let arc = PaperShape::Arc {
+                center: V(0.0, 0.0),
+                radius: 20.0,
+                from,
+                to: from,
+            };
+            let prims = page_prims(&arc, &pen(25), [LeaderEnd::None; 2], 3.0);
+            let [(_, Prim::Arc { start, sweep, .. })] = &prims[..] else {
+                panic!("{prims:?}");
+            };
+            assert_eq!((*start, *sweep), (from, std::f64::consts::TAU), "{from}");
+        }
+        // (The value the page once lost.)
+        let from = 2.443_934_345_926_329;
+        let arc = PaperShape::Arc {
+            center: V(0.0, 0.0),
+            radius: 20.0,
+            from,
+            to: from,
+        };
+        let prims = page_prims(&arc, &pen(25), [LeaderEnd::OpenArrow; 2], 3.0);
+        assert!(matches!(prims[0].1, Prim::Arc { sweep, .. } if sweep == std::f64::consts::TAU));
+        // A weight of none is the page's hairline, as a layer's is: not a width of nothing.
+        let line = PaperShape::line(V(0.0, 0.0), V(10.0, 0.0));
+        let prims = page_prims(&line, &pen(0), [LeaderEnd::None; 2], 3.0);
+        assert_eq!(prims[0].0.width, crate::output::HAIRLINE);
+        // A shape with nothing in it (never one in a drawing) puts nothing to trip on.
+        let none = PaperShape::Polyline {
+            points: Vec::new(),
+            closed: false,
+        };
+        let prims = page_prims(&none, &pen(25), [LeaderEnd::Arrow; 2], 3.0);
+        assert_eq!(prims.len(), 1);
     }
 
     #[test]

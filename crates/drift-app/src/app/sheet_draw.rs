@@ -130,6 +130,11 @@ impl PaperDraw {
             },
             (PaperTool::Arc, [c, start]) => {
                 let (a, b) = ((*start - *c).to_angle(), (at - *c).to_angle());
+                // (An end where the start is, a second click on it, is no arc yet: a whole
+                // turn is the circle tool's.)
+                if a == b {
+                    return None;
+                }
                 let (from, to) = if self.anticlockwise.unwrap_or(true) {
                     (a, b)
                 } else {
@@ -673,10 +678,17 @@ pub(crate) fn line_rows(
     });
     theme::row(ui, "Color", |ui| {
         let width = ui.available_width();
-        let unset = crate::colour::Unset::Ink;
-        if let Some(c) =
-            crate::colour::colour_button(ui, "Line color", first.color, unset, None, dark, width)
-        {
+        // Lines of different colours show no one colour's: "Mixed", until one is chosen
+        // for them all (its own swatch in the picker changes nothing).
+        let mixed = differ(pens.iter().map(|p| p.color));
+        let (shown, unset) = if mixed {
+            (None, crate::colour::Unset::Named("Mixed"))
+        } else {
+            (first.color, crate::colour::Unset::Ink)
+        };
+        let chosen =
+            crate::colour::colour_button(ui, "Line color", shown, unset, None, dark, width);
+        if let Some(c) = chosen.filter(|c| !mixed || c.is_some()) {
             for (pen, _) in lines.iter_mut() {
                 pen.color = c;
             }
@@ -774,5 +786,9 @@ mod tests {
             panic!();
         };
         assert!((from - std::f64::consts::FRAC_PI_2).abs() < 1e-12 && to == 0.0);
+        // A second click on its start (or out along the same ray) ends nothing: an arc
+        // isn't a whole turn by accident.
+        assert_eq!(a.shape_with(V(10.0, 0.0)), None);
+        assert_eq!(a.shape_with(V(25.0, 0.0)), None);
     }
 }

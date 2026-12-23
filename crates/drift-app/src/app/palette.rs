@@ -500,6 +500,14 @@ impl DriftApp {
             Command::DrawingSettings => self.open_drawing_settings(ctx),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
+            Command::SheetDraw(tool) => {
+                if let Some(id) = self
+                    .current_sheet()
+                    .filter(|_| self.drawing.view.sheet_preview)
+                {
+                    self.start_paper_draw(id, tool);
+                }
+            }
             Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),

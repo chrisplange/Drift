@@ -121,6 +121,29 @@ impl PaperShape {
         }
     }
 
+    /// Whether it is a rectangle: a closed polyline of four corners, each a right angle
+    /// (so one with a corner dragged out of square no longer is).
+    pub fn is_rectangle(&self) -> bool {
+        let PaperShape::Polyline {
+            points,
+            closed: true,
+        } = self
+        else {
+            return false;
+        };
+        let [a, b, c, d] = points[..] else {
+            return false;
+        };
+        let (u, v) = (b - a, d - a);
+        // (Opposite sides alike, and the two at a corner square to each other, to within
+        // what a drag or a file's rounding leaves.)
+        let slack = 1e-9 * (u.length() + v.length()).max(1.0);
+        u.length() > 0.0
+            && v.length() > 0.0
+            && (a + c - b - d).length() <= slack
+            && u.dot(v).abs() <= slack * u.length().max(v.length())
+    }
+
     /// Whether it has two ends (so arrowheads have somewhere to go).
     pub fn is_open(&self) -> bool {
         match self {
@@ -264,7 +287,9 @@ impl PaperShape {
                 points.len() >= if *closed { 3 } else { 2 }
                     && points.len() <= MAX_PAPER_POINTS
                     && points.iter().all(|p| paper(*p))
-                    && points.iter().any(|p| *p != points[0])
+                    && points
+                        .split_first()
+                        .is_some_and(|(first, rest)| rest.iter().any(|p| p != first))
             }
             PaperShape::Circle { center, radius } => paper(*center) && radius_ok(*radius),
             PaperShape::Arc {
@@ -381,9 +406,9 @@ impl SheetAnnotation {
             SheetAnnotation::Note { .. } => "Sheet leader note",
             SheetAnnotation::Dimension { .. } => "Sheet dimension",
             SheetAnnotation::Line { shape, .. } => match shape {
-                PaperShape::Polyline { points, closed } => match (points.len(), closed) {
-                    (2, false) => "Sheet line",
-                    (4, true) => "Sheet rectangle",
+                PaperShape::Polyline { points, closed } => match (&points[..], closed) {
+                    ([_, _], false) => "Sheet line",
+                    _ if shape.is_rectangle() => "Sheet rectangle",
                     _ => "Sheet polyline",
                 },
                 PaperShape::Circle { .. } => "Sheet circle",
@@ -1318,6 +1343,22 @@ mod tests {
 
     #[test]
     fn a_shapes_grips_edit_it() {
+        // A rectangle is called one while it is one: a corner dragged out of square makes
+        // it a polyline, as four corners clicked askew are.
+        let named =
+            |shape: PaperShape| SheetAnnotation::line(shape, PaperPen::default()).type_name();
+        let rect = PaperShape::rectangle(V(0.0, 0.0), V(4.0, 3.0));
+        assert_eq!(named(rect.clone()), "Sheet rectangle");
+        assert_eq!(named(rect.moved(V(0.1, 0.7))), "Sheet rectangle");
+        assert_eq!(
+            named(rect.with_grip(2, V(6.0, 5.0)).unwrap()),
+            "Sheet polyline"
+        );
+        let open = PaperShape::Polyline {
+            points: vec![V(0.0, 0.0), V(4.0, 0.0), V(4.0, 3.0), V(0.0, 3.0)],
+            closed: false,
+        };
+        assert_eq!(named(open), "Sheet polyline");
         let near = |a: DVec2, b: DVec2| a.distance(b) < 1e-9;
         // A polyline: each corner is a grip, and goes where it is dragged.
         let line = PaperShape::line(V(0.0, 0.0), V(10.0, 0.0));

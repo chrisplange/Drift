@@ -459,7 +459,7 @@ Center marks, callouts, ordinates and section and elevation marks are drawn in t
 #### Lines on the paper
 
 **Sheet line**, **Sheet rectangle**, **Sheet circle** and **Sheet arc** on the sheet's rail
-draw on the paper itself, in paper millimetres. What they make belongs to the sheet and is tied to nothing in
+(or by name from the command palette) draw on the paper itself, in paper millimetres. What they make belongs to the sheet and is tied to nothing in
 the model, so it stays where you put it whatever the views do: a matchline, a border round
 a group of views, a triangle round a revision.
 

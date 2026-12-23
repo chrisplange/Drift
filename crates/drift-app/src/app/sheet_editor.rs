@@ -251,6 +251,8 @@ impl DriftApp {
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         self.drawing.add_view_on = None;
         self.drawing.view.detail_draft = None;
+        // (A line's grip held mid-drag goes back: its step isn't left open on another sheet.)
+        self.cancel_paper_points();
         self.drawing.view.paper_draw = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview

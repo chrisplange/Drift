@@ -24,6 +24,7 @@ use std::sync::LazyLock;
 use eframe::egui::Key;
 
 use crate::DriftApp;
+use crate::app::sheet_draw::PaperTool;
 use crate::app::view_align::AlignTo;
 use crate::dock::Panel;
 use crate::icons::Glyph;
@@ -36,6 +37,8 @@ use drift_edit::tools::ToolKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Tool(ToolKind),
+    /// On a sheet: draw a line, rectangle, circle or arc on its paper.
+    SheetDraw(crate::app::sheet_draw::PaperTool),
     /// The select tool as Lasso (a drag from nothing draws a lasso).
     LassoSelect,
     Arrange(Arrange),
@@ -650,6 +653,7 @@ impl Spec {
     ) -> Spec {
         let icon = match command {
             Command::Tool(kind) => Some(Icon::Tool(kind)),
+            Command::SheetDraw(tool) => Some(Icon::Tool(tool.icon())),
             Command::Panel(p) => Some(Icon::Glyph(crate::app::dock_ui::glyph(p))),
             Command::Delete => Some(Icon::Glyph(Glyph::Delete)),
             Command::Move => Some(Icon::Glyph(Glyph::Move)),
@@ -2478,6 +2482,53 @@ fn table() -> Vec<Spec> {
             "CENTERMARK",
         ]),
         tool("annotate.view", C::Annotate, ToolKind::View).aliases(&["VIEWBASE", "MVIEW", "MV"]),
+        // Linework on a sheet's own paper: the sheet rail's tools, found by name here too
+        // (the model's Line, Rectangle, Circle and Arc go back to the model).
+        Spec::new(
+            "annotate.sheet_line",
+            C::Annotate,
+            K::SheetDraw(PaperTool::Line),
+            "Sheet line",
+            "Draw a line or polyline on this sheet's paper: it shows only on this sheet and \
+             follows no view",
+        )
+        .guard(Guard::Idle)
+        .when(When::Sheet)
+        .repeat(false)
+        .words("paper polyline matchline detail linework arrow layout"),
+        Spec::new(
+            "annotate.sheet_rectangle",
+            C::Annotate,
+            K::SheetDraw(PaperTool::Rectangle),
+            "Sheet rectangle",
+            "Draw a rectangle on this sheet's paper, by two opposite corners",
+        )
+        .guard(Guard::Idle)
+        .when(When::Sheet)
+        .repeat(false)
+        .words("paper box frame border linework layout"),
+        Spec::new(
+            "annotate.sheet_circle",
+            C::Annotate,
+            K::SheetDraw(PaperTool::Circle),
+            "Sheet circle",
+            "Draw a circle on this sheet's paper, by its centre and a point on it",
+        )
+        .guard(Guard::Idle)
+        .when(When::Sheet)
+        .repeat(false)
+        .words("paper round bubble linework layout"),
+        Spec::new(
+            "annotate.sheet_arc",
+            C::Annotate,
+            K::SheetDraw(PaperTool::Arc),
+            "Sheet arc",
+            "Draw an arc on this sheet's paper, by its centre, its start and its end",
+        )
+        .guard(Guard::Idle)
+        .when(When::Sheet)
+        .repeat(false)
+        .words("paper curve linework layout"),
         // Measure without adding a dimension (#694).
         tool("annotate.measure", C::Annotate, ToolKind::Measure)
             .keys(const { &[cmd(Key::D)] })

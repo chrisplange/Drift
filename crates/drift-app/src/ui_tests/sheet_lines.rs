@@ -278,6 +278,12 @@ fn rectangles_circles_arcs_and_polylines_are_drawn_on_the_paper() {
     h.run();
     click_paper(&mut h, V(60.0, 230.0));
     click_paper(&mut h, V(80.0, 230.0));
+    // (A second click on its start, a double-click, makes no whole-turn arc: it still
+    // waits for its end.)
+    click_paper(&mut h, V(80.0, 230.0));
+    assert_eq!(lines(&h, p.sheet).len(), 2);
+    assert_eq!(depth(&h), before + 2);
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Arc));
     for y in [228.0, 224.0, 218.0] {
         let at = on_paper(&h, V(79.0, y));
         h.hover_at(at);
@@ -459,4 +465,182 @@ fn a_sheet_line_is_picked_moved_copied_and_deleted_with_notes() {
         .collect();
     assert_eq!(left, [line, note]);
     assert_eq!(depth(&h), at_depth + 2);
+}
+
+fn status(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
+/// The middle of a two-point line.
+fn middle(points: &[DVec2]) -> DVec2 {
+    (points[0] + points[1]) * 0.5
+}
+
+#[test]
+fn a_sheet_line_is_copied_and_pasted_on_its_sheet_and_another() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (line, _) = with_line_and_note(&mut h, &p);
+    let before = depth(&h);
+    // Copy the line alone: the system clipboard gets its mark, not words; nothing changes.
+    click_paper(&mut h, V(65.0, 60.0));
+    assert_eq!(h.state().picked_sheet_annotations(), [line].into());
+    h.event(Event::Copy);
+    h.run();
+    let held = h.state().drawing.view.sheet_clipboard.clone();
+    let (copies, text) = held.expect("held");
+    assert_eq!(text, crate::app::sheet_select::COPIED_LINE);
+    assert_eq!((copies.views(), copies.annotations()), (0, 1));
+    assert_eq!(depth(&h), before);
+    // Ctrl+V: held by the pointer by its middle, and a click puts it down, one step.
+    h.event(Event::Paste(text.clone()));
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_some());
+    assert_eq!(depth(&h), before);
+    click_paper(&mut h, V(200.0, 250.0));
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    assert_eq!(depth(&h), before + 1);
+    let pasted = h.state().picked_sheet_annotation().expect("picked").1;
+    assert_ne!(pasted, line);
+    let copy = line_points(&h, &p, pasted);
+    assert!(near(middle(&copy), V(200.0, 250.0)), "{copy:?}");
+    assert!(near(copy[1] - copy[0], V(50.0, 0.0)), "{copy:?}");
+    assert_eq!(
+        line_points(&h, &p, line),
+        [V(40.0, 60.0), V(90.0, 60.0)],
+        "the first stayed"
+    );
+    // Other words on the clipboard aren't taken for it.
+    h.event(Event::Paste("something else".into()));
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none());
+    assert_eq!(lines(&h, p.sheet).len(), 2);
+    // Ctrl+Shift+V on another sheet: there at once, where it was copied from, with its pen.
+    h.state_mut().show_sheet(Some(p.other));
+    h.run();
+    h.run();
+    h.event(Event::ModifiersChanged(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    ));
+    h.event(Event::Paste(text.clone()));
+    h.run();
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_none(), "put at once");
+    assert_eq!(depth(&h), before + 2);
+    let there = lines(&h, p.other);
+    let [(shape, pen, ends)] = &there[..] else {
+        panic!("one line on the other sheet: {there:?}");
+    };
+    assert_eq!(corners(shape).0, [V(40.0, 60.0), V(90.0, 60.0)]);
+    assert_eq!((*pen, *ends), (PaperPen::default(), [LeaderEnd::None; 2]));
+    assert_eq!(
+        lines(&h, p.sheet).len(),
+        2,
+        "the first sheet's are as they were"
+    );
+    // In the model its mark isn't pasted as words: it says where it goes.
+    h.state_mut().show_sheet(None);
+    h.run();
+    h.run();
+    h.state_mut().status = None;
+    h.event(Event::Paste(text));
+    h.run();
+    assert_eq!(h.state().drawing.editor.doc.texts().count(), 0);
+    assert!(status(&h).contains("Copied from a sheet"), "{}", status(&h));
+    assert_eq!(depth(&h), before + 2);
+}
+
+#[test]
+fn the_paper_tools_are_commands_on_a_sheet_and_a_held_grip_is_let_go_with_its_sheet() {
+    use crate::commands::{Command, When, registry, spec};
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (line, _) = with_line_and_note(&mut h, &p);
+    let ctx = h.ctx.clone();
+    // Each tool on the rail is a command by the same name, for the palette's search; it
+    // takes the tool in hand on the sheet shown.
+    for tool in PaperTool::ALL {
+        let s = spec(Command::SheetDraw(tool)).expect("registered");
+        assert_eq!((s.title, s.when), (tool.label(), When::Sheet));
+        assert!(s.when.holds(h.state_mut()));
+        h.state_mut().run_command(&ctx, Command::SheetDraw(tool));
+        h.run();
+        assert_eq!(h.state().paper_tool(), Some(tool));
+        assert!(h.state().drawing.view.sheet_preview);
+    }
+    assert_eq!(
+        registry()
+            .iter()
+            .filter(|s| matches!(s.command, Command::SheetDraw(_)))
+            .count(),
+        PaperTool::ALL.len()
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().paper_tool(), None);
+
+    // A grip held mid-drag when another sheet is shown: the line goes back and the step
+    // is closed, not carried onto the other sheet.
+    let before = depth(&h);
+    click_paper(&mut h, V(65.0, 60.0));
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, line)));
+    let (from, to) = (on_paper(&h, V(90.0, 60.0)), on_paper(&h, V(95.0, 75.0)));
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    assert!(h.state().drawing.view.paper_grip.is_some());
+    assert!(near(line_points(&h, &p, line)[1], V(95.0, 75.0)));
+    h.state_mut().show_sheet(Some(p.other));
+    h.run();
+    assert!(h.state().drawing.view.paper_grip.is_none());
+    assert_eq!(
+        line_points(&h, &p, line),
+        [V(40.0, 60.0), V(90.0, 60.0)],
+        "as it was"
+    );
+    button(&h, to, false);
+    h.run();
+    h.run();
+    assert_eq!(depth(&h), before);
+    assert_eq!(line_points(&h, &p, line), [V(40.0, 60.0), V(90.0, 60.0)]);
+    assert!(lines(&h, p.other).is_empty());
+    // In the model the commands wait for a sheet.
+    h.state_mut().show_sheet(None);
+    h.run();
+    assert!(!When::Sheet.holds(h.state_mut()));
+}
+
+#[test]
+fn several_lines_picked_show_what_they_share_and_mixed_where_they_differ() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (line, _) = with_line_and_note(&mut h, &p);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let red = PaperPen {
+        color: Some(drift_core::Rgb([200, 0, 0])),
+        ..PaperPen::default()
+    };
+    ed.doc
+        .add_sheet_annotation(
+            p.sheet,
+            SheetAnnotation::line(PaperShape::line(V(40.0, 70.0), V(90.0, 70.0)), red),
+        )
+        .unwrap();
+    ed.commit("Set up");
+    h.run();
+    // One line: its colour (none of its own: the ink's).
+    click_paper(&mut h, V(65.0, 60.0));
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, line)));
+    let colour = |h: &Harness<'_, DriftApp>| h.get_by_label("Line color").value();
+    assert_eq!(colour(&h).as_deref(), Some("Ink"));
+    // Both, by a box: one black and one red is neither's colour.
+    let (a, b) = (on_paper(&h, V(20.0, 95.0)), on_paper(&h, V(110.0, 52.0)));
+    drag(&mut h, a, b);
+    assert_eq!(h.state().picked_sheet_annotations().len(), 2);
+    assert_eq!(colour(&h).as_deref(), Some("Mixed"));
 }

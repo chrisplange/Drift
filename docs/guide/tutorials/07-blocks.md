@@ -32,7 +32,7 @@ in the office). One turns into the other, see [Groups and blocks](#groups-and-bl
 Open the **Blocks** panel (the cube icon, at the end of the panel tabs). Under **Library**,
 pick a category: **Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**, or **Laundry
 and utility**. Each family (**Door – Single Swing**, **Base Cabinet**, **Bed**…) shows its
-standard US sizes as tiles. A **Base Cabinet** or **Wall Cabinet** is a **Single Door** or a
+standard US sizes as tiles. A **Base Cabinet**, **Wall Cabinet**, **Tall Cabinet** or **Sink Base** is a **Single Door** or a
 **Double Door** instead, and takes any size. The search field at the top searches every category: try `queen` or
 `36 door`.
 
@@ -42,7 +42,7 @@ The blocks are drawn to real sizes and clearances in plan, legible at 1/4" = 1'-
 Swings, glass and bedding are thin lines; wall cabinets and door heads are hidden lines;
 countertops and vanity tops have a light fill.
 
-A base or wall cabinet has its own values in the **Inspector**, under **Values**:
+A cabinet or sink base has its own values in the **Inspector**, under **Values**:
 
 | Value | What it does |
 |---|---|
@@ -50,6 +50,7 @@ A base or wall cabinet has its own values in the **Inspector**, under **Values**
 | **Swing** | How far the doors open, 0° to 170° |
 | **Open** | Ticked, the doors stand open; unticked, they are shut |
 | **Knob** | Ticked, the doors have knobs |
+| **TwoBowls** | A sink base only: ticked, two bowls; unticked, one |
 
 ## 3. Place copies
 

@@ -37,7 +37,7 @@ place wc "Toilet" against bath.east offset 1200 mm from bath.se
 place vanity "Vanity 24" against bath.east offset 1850 mm from bath.se
 place sofa1 "Sofa 210" against living.west centred
 place coffee "Coffee table" at 1.7 m,2.4 m angle 90
-place sink "Sink base 36" against kitchen.south centred
+place sink "Sink base double door" against kitchen.south centred
 place dw "Dishwasher" right of sink
 place base1 "Base cabinet single door" left of sink with Width = 24 in
 place stove "Range 30" against kitchen.north offset 1690 mm from kitchen.nw

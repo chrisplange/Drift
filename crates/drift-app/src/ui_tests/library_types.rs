@@ -437,3 +437,40 @@ fn a_cabinet_is_placed_from_its_tile_and_takes_values() {
         assert!(shut.y < 25.6 * library::INCH, "{shut:?}");
     }
 }
+
+/// A sink base's box gives it one bowl or two; a tall cabinet is placed from its tile.
+#[test]
+fn a_sink_base_has_one_bowl_or_two() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().show_panel(Panel::Blocks);
+    h.state_mut().library_category = Some(Category::Kitchen);
+    h.run();
+    h.get_by_label("Tall Cabinet – Single Door");
+    h.get_by_label("Tall Cabinet – Double Door");
+    h.get_by_label("Sink Base – Double Door");
+    h.get_by_label("Sink Base – Single Door").click();
+    h.run();
+    click_world(&mut h, DVec2::ZERO);
+    h.key_press(Key::Escape);
+    h.run();
+    let copy = h.state().drawing.editor.doc.instances().next().unwrap().0;
+    h.state_mut().drawing.editor.selected_instances = [copy].into();
+    h.state_mut().show_panel(Panel::Inspector);
+    let bounds = h.state().fit_bounds();
+    h.state_mut().drawing.view.fit_target = Some(bounds);
+    h.run();
+    h.run();
+    let circles = |h: &Harness<'_, DriftApp>| {
+        let shown = h.state().drawing.editor.doc.instance_shown(copy);
+        let circle =
+            |i: &&drift_core::BlockItem| matches!(i.shape, drift_core::Shape::Circle { .. });
+        shown.iter().filter(circle).count()
+    };
+    // (The faucet, and a drain in each bowl.)
+    assert_eq!(circles(&h), 2);
+    h.get_by_role_and_label(Role::CheckBox, "TwoBowls").click();
+    h.run();
+    h.run();
+    assert_eq!(circles(&h), 3);
+    save_png("drift_sink_base.png", &mut h);
+}

@@ -1,6 +1,6 @@
 //! Kitchen cabinets and appliances in plan. Each is based at its back-left corner on the
-//! wall and reaches down into the room; islands are based at their centre. Base and wall
-//! cabinets with doors are in [`super::cabinets`].
+//! wall and reaches down into the room; islands are based at their centre. Cabinets
+//! with doors are in [`super::cabinets`].
 
 use super::{Category, Entry, Pen, Sketch, inches};
 
@@ -33,25 +33,6 @@ fn sink(s: &mut Sketch, cx: f64, back: f64, width: f64, depth: f64, bowls: usize
         s.circle((bx + bowl / 2.0, (y0 + y1) / 2.0), 1.0);
     }
     s.circle((cx, y1 + back / 2.0), 0.75);
-}
-
-/// A tall (pantry or oven) cabinet: full height, marked with an X.
-pub fn tall_cabinet(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    s.rect(0.0, -depth, width, 0.0);
-    s.pen(Pen::Thin);
-    s.line((0.0, 0.0), (width, -depth));
-    s.line((0.0, -depth), (width, 0.0));
-    s
-}
-
-/// A sink base: a base cabinet with a sink of `bowls` bowls centred on it.
-pub fn sink_base(width: f64, depth: f64, bowls: usize) -> Sketch {
-    let mut s = Sketch::new();
-    let top = depth + OVERHANG;
-    counter(&mut s, 0.0, width, top);
-    sink(&mut s, width / 2.0, 3.5, width - 6.0, top - 7.0, bowls);
-    s
 }
 
 /// A dishwasher under the counter: the counter, and the machine below it hidden.
@@ -117,29 +98,6 @@ pub fn island(width: f64, depth: f64, overhang: f64, bowls: usize) -> Sketch {
 pub fn entries() -> Vec<Entry> {
     let c = Category::Kitchen;
     let mut v = super::cabinets::entries();
-    for w in [18.0, 24.0, 30.0, 36.0] {
-        v.push(Entry::new(
-            c,
-            "Tall Cabinet",
-            inches(w),
-            (w, BASE_DEPTH),
-            tall_cabinet(w, BASE_DEPTH),
-        ));
-    }
-    for (w, bowls) in [(30.0, 1), (33.0, 2), (36.0, 2)] {
-        let name = if bowls == 1 {
-            inches(w)
-        } else {
-            format!("{} Double Bowl", inches(w))
-        };
-        v.push(Entry::new(
-            c,
-            "Sink Base",
-            name,
-            (w, BASE_DEPTH),
-            sink_base(w, BASE_DEPTH, bowls),
-        ));
-    }
     v.push(Entry::new(
         c,
         "Dishwasher",

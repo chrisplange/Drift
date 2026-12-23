@@ -17,8 +17,7 @@ fn placed(c: Category) -> bool {
     !matches!(c, Category::Doors | Category::Windows)
 }
 
-/// `text` in words and numbers, lower case: `Sink Base – 36" Double Bowl` is sink, base, 36,
-/// double, bowl.
+/// `text` in words and numbers, lower case: `Table – Side 20" Round` is table, side, 20, round.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())

@@ -2105,7 +2105,8 @@ fn library_names_find_what_they_say() {
         ("queen bed", true, "Bed – Queen"),
         ("Bed 160 x 200 cm", true, "Bed – 160 × 200 cm"),
         ("Bed – Queen", false, "Bed – Queen"),
-        ("Sink base 36", false, "Sink Base – 36 Double Bowl"),
+        ("Sink base double door", false, "Sink Base – Double Door"),
+        ("sink base", false, "Sink Base – Single Door"),
         ("Base cabinets", false, "Base Cabinet – Single Door"),
         (
             "double door wall cabinet",
@@ -2160,7 +2161,7 @@ fn library_names_find_what_they_say() {
     }
     let e = find("Sink base 99", false).unwrap_err();
     assert!(
-        e.contains("no `Sink base 99`") && e.contains("Sink Base – 30"),
+        e.contains("no `Sink base 99`") && e.contains("Sink Base – Single Door"),
         "{e}"
     );
     let e = find("spaceship", false).unwrap_err();
@@ -2250,7 +2251,7 @@ fn pieces_go_beside_one_another() {
         let v = run(
             &mut s,
             &format!(
-                "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base 36\" against k.{wall}\n\
+                "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base double door\" against k.{wall} with Open = no\n\
                  place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = no\n\
                  place f \"Refrigerator 30\" right of dw gap 50"
             ),
@@ -2290,15 +2291,15 @@ fn pieces_go_beside_one_another() {
 /// past the side leaves no gap, and an open door overlaps nothing.
 #[test]
 fn cabinets_touch_with_their_doors_open() {
-    for kind in ["Base", "Wall"] {
+    for kind in ["Base cabinet", "Wall cabinet", "Tall cabinet", "Sink base"] {
         let mut s = Session::new();
         let v = run(
             &mut s,
             &format!(
                 "room k 5 m x 5 m at 0,0 walls 200 fixed\n\
-                 place a \"{kind} cabinet double door\" against k.north centred\n\
-                 place b \"{kind} cabinet single door\" right of a with Width = 18 in, Swing = 120\n\
-                 place c \"{kind} cabinet single door\" left of a mirror\n\
+                 place a \"{kind} double door\" against k.north centred\n\
+                 place b \"{kind} single door\" right of a with Width = 30 in, Swing = 120\n\
+                 place c \"{kind} single door\" left of a mirror\n\
                  place d \"Island 48 x 36\" at 2.5 m,3.4 m"
             ),
         );
@@ -2681,7 +2682,7 @@ fn the_documented_furniture_runs() {
          room kitchen 4 m x 4 m at 20 m,0 walls 200 fixed\nroom dining 4 m x 4 m at 30 m,0 walls 200 fixed\n\
          place queen \"Bed Queen\" against bed.north\nplace n1 \"Nightstand\" right of queen\n\
          place wc \"Toilet\" against bath.east offset 450 from bath.se\n\
-         place sink \"Sink base 36\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
+         place sink \"Sink base double door\" against kitchen.south centred\nplace dw \"Dishwasher\" right of sink\n\
          place base \"Base cabinet single door\" right of dw with Width = 18 in, Swing = 45\n\
          place t1 \"Dining table 6 seats\" in dining\nplace sofa \"Sofa\" at 2 m,-3 m angle 90",
     );

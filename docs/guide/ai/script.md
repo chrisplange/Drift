@@ -317,7 +317,7 @@ id from an earlier script (`explode i5`) works too. The block stays, for other c
 place queen "Bed Queen" against bed.north
 place n1 "Nightstand" right of queen
 place wc "Toilet" against bath.east offset 450 from bath.se
-place sink "Sink base 36" against kitchen.south centred
+place sink "Sink base double door" against kitchen.south centred
 place dw "Dishwasher" right of sink
 place base "Base cabinet single door" right of dw with Width = 18 in, Swing = 45
 place t1 "Dining table 6 seats" in dining
@@ -327,9 +327,9 @@ place sofa "Sofa" at 2 m,3 m angle 90
 A name in quotes is a piece of the built-in library ([Blocks](../tutorials/07-blocks.md)):
 kitchen, bath, furniture, lighting, laundry and utility, each to its real size. Loose names work:
 `"Bed Queen"`, `"queen bed"`. Where a family comes in metric and US sizes, you get the
-drawing's. A name without a size gives the family's first. Base and wall cabinets have no list of
+drawing's. A name without a size gives the family's first. Cabinets and sink bases have no list of
 sizes: `with` says a `Width`, a `Depth`, and how far the doors `Swing` (`Open = no` shuts them,
-`Knob = no` hides the knobs). Their open doors don't count as their size, so a run of them touches. The result says what each name
+`Knob = no` hides the knobs; for a sink base, `TwoBowls = yes`). Their open doors don't count as their size, so a run of them touches. The result says what each name
 got (`from_library`). If a name could be several things (`"Table"`), the error lists them. If the drawing has a block
 of its own with that piece's name, the error says so: place yours by its id, or rename it. Doors and windows aren't
 among them: use `door` and `window`.

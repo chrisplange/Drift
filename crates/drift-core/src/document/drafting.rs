@@ -139,6 +139,16 @@ impl Document {
                 }
             }
         }
+        // (What a file can hold: see `drift-io`.)
+        match a {
+            Annotation::Section { via, .. } if via.len() > crate::MOST_CORNERS => {
+                return Err(DocumentError::InvalidValue);
+            }
+            Annotation::Elevation { more, .. } if more.len() > crate::MOST_ARMS => {
+                return Err(DocumentError::InvalidValue);
+            }
+            _ => {}
+        }
         Ok(())
     }
 

@@ -111,6 +111,7 @@ fn drawing(n: f64) -> Document {
     })
     .unwrap();
     doc.add_annotation(Annotation::Section {
+        via: Vec::new(),
         a: DVec2::new(-50.0, 150.0),
         b: DVec2::new(450.0, 150.0),
         label: "A".into(),
@@ -120,6 +121,7 @@ fn drawing(n: f64) -> Document {
     })
     .unwrap();
     doc.add_annotation(Annotation::Elevation {
+        more: Vec::new(),
         at: DVec2::new(200.0, -80.0),
         angle: 90.0,
         label: "1".into(),

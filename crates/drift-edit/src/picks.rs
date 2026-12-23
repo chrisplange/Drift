@@ -413,7 +413,7 @@ impl Editor {
             };
             let mut copy = on.mapped(f);
             // A copied mark is a new mark: it isn't the view's.
-            copy.set_view(None);
+            copy.unlink(&|_| true);
             let shown = self.doc.shown(AnnotationRef::Annotation(*id));
             let look = self.doc.style_override(AnnotationRef::Annotation(*id));
             if let Ok(new) = self.doc.add_annotation(copy) {

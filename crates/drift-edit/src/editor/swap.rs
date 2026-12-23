@@ -141,6 +141,9 @@ impl Editor {
                 "{old} isn't a driving dimension"
             )));
         }
+        if let Swap::Drive(id) = adding {
+            self.can_drive_as_drawn(id)?;
+        }
         let lowering = self.lowering();
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         self.doc.begin();

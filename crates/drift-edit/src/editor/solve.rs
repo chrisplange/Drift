@@ -634,7 +634,9 @@ impl Editor {
             self.out.inform(cut.notice());
         }
         // (After the walls: an offset's source may be a wall's face.)
-        self.follow_offsets();
+        if self.follow_offsets() {
+            self.refresh_driven();
+        }
         self.follow_paths();
         // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
         // corner rounded or points welded take a locked line's end with them, which the solve
@@ -684,6 +686,9 @@ impl Editor {
     }
 
     /// Update driven dimensions to the geometry's current measurements (inside a transaction).
+    /// A length of 0 can't be stored (older builds refuse a file that has one), so a dimension
+    /// that comes to measure 0 keeps its last value: to say what one reads, ask
+    /// [`dimension_value`](Self::dimension_value).
     pub(crate) fn refresh_driven(&mut self) {
         let driven: Vec<_> = self
             .doc

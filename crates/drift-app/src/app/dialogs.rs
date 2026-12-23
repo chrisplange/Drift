@@ -483,6 +483,9 @@ impl DriftApp {
                     });
                 }
             }
+            Err(EditError::Invalid(why)) => {
+                self.set_status(format!("Can't make it driving: {why}"), true, now);
+            }
             Err(e) => self.set_status(format!("Can't make it driving: it {e}"), true, now),
         }
     }

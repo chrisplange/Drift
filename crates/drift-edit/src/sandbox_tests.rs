@@ -424,6 +424,90 @@ fn a_dimension_to_a_wall_follows_check_sketchs_fix() {
     }
 }
 
+/// A reference dimension across the gap that fix closes reads 0, and can't be made to drive
+/// (the length it keeps is the gap's, and would open it again).
+#[test]
+fn a_dimension_across_a_closed_gap_reads_nothing_and_stays_a_reference() {
+    let mut doc = Document::default();
+    let a = doc.add_point(v(0.0, 0.0));
+    let b = doc.add_point(v(100.0, 0.0));
+    doc.add_line(a, b).unwrap();
+    let (c, d) = (doc.add_point(v(0.0, 50.0)), doc.add_point(v(100.0, 50.0)));
+    wall(&mut doc, c, d);
+    let low = doc.add_point(v(50.0, 0.0));
+    let near = doc.add_point(v(50.0, 44.5));
+    doc.add_line(low, near).unwrap();
+    let mut ed = Editor::new(doc);
+    let issues = ed.check_sketch(1.0);
+    let short = issues.iter().find_map(|i| match *i {
+        crate::checker::Issue::Short { point, curve, .. } if point == near => Some((*i, curve)),
+        _ => None,
+    });
+    let (issue, line) = short.expect("the end short of the wall");
+    let value = 0.0;
+    let across = Constraint::PointLineDistance {
+        point: near,
+        line,
+        value,
+    };
+    let id = ed.add_dimension(across, None).unwrap();
+    assert!(ed.doc.is_driven(id));
+    assert!((ed.dimension_value(id).unwrap() - 0.5).abs() < 1e-9);
+    assert!(ed.fix_issue(&issue));
+    assert_eq!(ed.dimension_value(id), Some(0.0));
+    let shown = ed.dimension_edit_text(id).unwrap();
+    assert_eq!(shown, ed.doc.units().format_length(0.0));
+    assert!(ed.set_driven(id, false).is_err());
+    assert!(ed.undo());
+    assert!((ed.dimension_value(id).unwrap() - 0.5).abs() < 1e-9);
+
+    // Between two sketch points brought to one height, where nothing else stops it driving.
+    let level = Constraint::VerticalDistance {
+        a: low,
+        b: near,
+        value,
+    };
+    let id = ed.add_driven_dimension(level, None).unwrap();
+    // (Off 0 by rounding is no different.)
+    for off in [0.0, 1e-12] {
+        ed.doc.begin();
+        ed.doc.set_point(near, v(70.0, off)).unwrap();
+        assert!(ed.commit("Move"));
+        assert_eq!(ed.dimension_value(id), Some(off));
+        assert!(ed.set_driven(id, false).is_err());
+        assert!(ed.doc.is_driven(id));
+        assert_eq!(ed.doc.point(near).unwrap(), v(70.0, off));
+    }
+}
+
+/// Opening a drawing whose offset has to be repaired measures the references on it again.
+#[test]
+fn opening_brings_references_up_to_date() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [a, b] = [v(0.0, 0.0), v(100.0, 0.0)].map(|at| ed.doc.add_point(at));
+    let source = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Setup");
+    let x = ed.offset(source, 5.0, v(50.0, 20.0)).unwrap();
+    let [near, _] = ends(&ed, ed.offset_curves(x)[0]);
+    let across = Constraint::VerticalDistance {
+        a,
+        b: near,
+        value: 0.0,
+    };
+    let id = ed.add_driven_dimension(across, None).unwrap();
+    // As a build that left the offset behind saved it.
+    let mut doc = ed.doc.clone();
+    for p in [a, b] {
+        let at = doc.point(p).unwrap();
+        doc.set_point(p, at + v(0.0, 7.0)).unwrap();
+    }
+    doc.set_constraint(id, across.with_value(2.0)).unwrap();
+    let ed = Editor::new(doc);
+    let value = ed.doc.constraint(id).unwrap().value().unwrap();
+    assert!((value - 5.0).abs() < 1e-9, "{value}");
+}
+
 /// A line held short of a wall by its dimension isn't pulled there.
 #[test]
 fn check_sketch_leaves_a_line_its_dimension_holds() {
